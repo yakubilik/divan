@@ -373,6 +373,30 @@ async function list() {
   check('list: the computer\'s answer replaces the copy on screen',
     same(Object.keys(st().chats).sort(), ['p', 'r']) && st().chatsLoaded === true);
 
+  // Switching while the outgoing computer still owes its `hello`: that request
+  // fails, and must not end the new computer's switch or empty the list.
+  {
+    await st().switchHost('h2');
+    await st().refresh();
+    const answer = client.call;
+    let drop;
+    client.call = (type, d) => (type === 'hello' ? new Promise((_, no) => { drop = no; }) : answer(type, d));
+    client.setStatus('connecting'); client.setStatus('online');
+    disk.delete(H.listKeyOf('h1'));                      // nothing of h1's to draw at once
+    await st().switchHost('h1');
+    client.setStatus('connecting');
+    const shown = Object.keys(st().chats);
+    drop?.(Object.assign(new Error('connection lost'), { code: 'offline' }));
+    await new Promise((r) => setImmediate(r));
+    check('list: an outgoing computer\'s late hello failure leaves the new one\'s switch alone',
+      !!drop && shown.length > 0 && same(Object.keys(st().chats), shown) && st().switching === true,
+      JSON.stringify({ drop: !!drop, shown, now: Object.keys(st().chats), switching: st().switching }));
+    client.call = answer;
+    client.setStatus('online');
+    disk.set(H.listKeyOf('h1'), keptList);
+    await st().refresh();
+  }
+
   // A computer that refuses this phone: its copy is not shown.
   await st().switchHost('h2');
   await new Promise((r) => setImmediate(r));

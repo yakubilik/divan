@@ -123,6 +123,23 @@ const ready = (async () => {
     checks.push([`new chat: a refused chat.create leaves the list where it was and says why, with Try again (which creates and opens it) and Choose settings (the New chat sheet) — ${JSON.stringify({ stayed, dialog: d && { title: d.title, message: d.message, buttons: d.buttons.map((b) => b.text) }, sheet, retried })}`,
       stayed && !!words && sheet && retried && before.includes('Refunds')]);
 
+    // 3b · another computer chosen while the agents are being read: nothing is
+    //      created there with this one's folder, and no dialog about the old one
+    stand();
+    let dropAgents;
+    R.store.set({ listAgents: () => new Promise((_, no) => { dropAgents = no; }) });
+    list();
+    pen()[0]?.press();
+    await flush();
+    const was = current().activeHostId;
+    R.store.set({ activeHostId: 'another' });
+    dropAgents(Object.assign(new Error('connection lost'), { code: 'offline' }));
+    await flush();
+    const away = { made: made(), dialogs: dialogs.length, pushed: R.nav.pushed() };
+    R.store.set({ activeHostId: was });
+    checks.push([`new chat: choosing another computer while one is opening creates nothing there and says nothing — ${JSON.stringify(away)}`,
+      away.made.length === 0 && away.dialogs === 0 && away.pushed.length === 0]);
+
     // 4 · after that, a row still opens its own chat and a long press still opens the sheet
     R.nav.reset();
     list();

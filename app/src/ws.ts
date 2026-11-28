@@ -274,7 +274,15 @@ export class RacClient {
     this.hushUntil = 0;
     if (this.timer) clearTimeout(this.timer);
     this.closeSocket();
+    this.dropPending();
     this.open();
+  }
+
+  /** Nobody is going to answer what was asked on the socket that just went. */
+  private dropPending() {
+    const waiting = [...this.pending.values()];
+    this.pending.clear();
+    for (const p of waiting) p.reject(connError('wsDropped'));
   }
 
   private closeSocket() {
@@ -289,6 +297,7 @@ export class RacClient {
     this.wanted = false;
     if (this.timer) clearTimeout(this.timer);
     this.closeSocket();
+    this.dropPending();
     this.setStatus('idle');
   }
 
@@ -411,8 +420,7 @@ export class RacClient {
     this.clearConnectTimer();
     if (this.ws === ws) this.ws = null;
     this.stopHeartbeat();
-    for (const p of this.pending.values()) p.reject(connError('wsDropped'));
-    this.pending.clear();
+    this.dropPending();
     this.markLost('socket', code);
     failed('error');
   }
@@ -422,8 +430,7 @@ export class RacClient {
     this.clearConnectTimer();
     this.ws = null;
     this.stopHeartbeat();
-    for (const p of this.pending.values()) p.reject(connError('wsDropped'));
-    this.pending.clear();
+    this.dropPending();
     if (code === 4401 || code === 1008) { this.setStatus('unauthorized'); this.wanted = false; return; }
     if (this.status === 'online') this.hush();
     this.markLost('socket', code);
@@ -536,8 +543,7 @@ export class RacClient {
     console.warn(`ws: socket not answering (${reason}), reconnecting`);
     this.markLost(reason, null);
     this.closeSocket();
-    for (const p of this.pending.values()) p.reject(connError('wsDropped'));
-    this.pending.clear();
+    this.dropPending();
     this.hush();
     this.setStatus('offline');
     if (this.timer) clearTimeout(this.timer);
@@ -621,8 +627,12 @@ export class RacClient {
     // into a dead socket waits out its whole timeout, and that is the chat that
     // "shows nothing". A dead one is replaced at once and the request waits
     // for the new one.
-    if (this.status === 'online' && this.silentFor() > STALE_MS) await this.probe('probe');
+    const url = this.url;
+    // Another computer chosen while this waits was not asked this.
+    const same = () => { if (this.url !== url) throw connError('wsDropped'); };
+    if (this.status === 'online' && this.silentFor() > STALE_MS) { await this.probe('probe'); same(); }
     await this.ready();
+    same();
     return this.request<T>(type, data, timeoutMs);
   }
 

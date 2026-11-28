@@ -112,12 +112,17 @@ export default function ChatPlace() {
     if (!words || creating.current) return;
     if (!freshCwd(hostInfo)) { go(() => router.push('/new-chat')); return; }
     creating.current = true;
+    const host = useStore.getState().activeHostId;
     try {
       const chat = (await openFresh())!;
+      if (useStore.getState().activeHostId !== host) return;
       await send(chat.id, words);
+      if (useStore.getState().activeHostId !== host) return;
       setFirst('');
       router.replace(`/chat/${chat.id}`);
     } catch (e: any) {
+      // Another computer was chosen meanwhile: the words stay in the field.
+      if (useStore.getState().activeHostId !== host) return;
       alert(T('couldNotOpen'), e?.message ?? String(e));
     } finally {
       creating.current = false;
@@ -133,10 +138,14 @@ export default function ChatPlace() {
     if (creating.current) return;
     creating.current = true;
     setStarting(true);
+    const host = useStore.getState().activeHostId;
     try {
       const chat = (await openFresh())!;
+      if (useStore.getState().activeHostId !== host) return;
       router.push(`/chat/${chat.id}`);
     } catch (e: any) {
+      // Another computer was chosen meanwhile: nobody is waiting for this one.
+      if (useStore.getState().activeHostId !== host) return;
       // The list stays where it was; the dialog says why and offers the two
       // ways on: the same press again, or the sheet with every choice in it.
       alert(T('couldNotStart'), e?.message ?? String(e), [

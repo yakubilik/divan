@@ -95,6 +95,10 @@ export async function openFresh(o: FreshDeps): Promise<Chat | null> {
   if (!cwd) return null;
   const account = freshAccount(o.defaults, o.accounts);
   const agents = o.defaults.lastAgent === null ? []
-    : await o.listAgents(account || null, cwd, o.defaults.provider).catch(() => []);
+    // A list that cannot be read costs the agent, not the chat. A connection
+    // that went does not: another computer may have been chosen, and it must
+    // not be asked for a chat in this one's folder.
+    : await o.listAgents(account || null, cwd, o.defaults.provider)
+        .catch((e) => { if (e?.code === 'offline') throw e; return []; });
   return o.createChat(freshChat({ defaults: o.defaults, catalog: o.catalog, cwd, account, agent: freshAgent(o.defaults, agents) }));
 }

@@ -434,6 +434,36 @@ const ready = (async () => {
     await s.c.advance(20000);
     check('ws: cancelling a pending connection does not redial', s.sockets.length === 2);
   }
+  // ── choosing another computer (28 Nov 2026: New chat span for 30 s) ────────
+  {
+    const s = sandbox(), client = await online(s);
+    let failed = null;
+    client.call('chat.create', {}).catch((e) => { failed = e; });
+    await flush();
+    client.disconnect();                                 // what `switchHost` does
+    client.connect('100.64.0.2', 8790, 'other');
+    await flush();
+    check('ws: a request out when another computer is chosen fails at once, not after its timeout',
+      failed?.code === 'offline');
+  }
+  {
+    const s = sandbox(), client = await online(s);
+    let failed = null;
+    await s.c.advance(1);
+    s.c.skip(18_000);                                    // past STALE_MS: the call probes first
+    client.call('chat.create', {}).catch((e) => { failed = e; });
+    await flush();
+    client.disconnect();
+    client.connect('100.64.0.2', 8790, 'other');
+    await flush();
+    await s.c.advance(1000);                             // the new one is asleep: not waited for
+    const soon = failed?.code === 'offline';
+    s.sockets.at(-1).open();
+    await flush();
+    await s.c.advance(3000);
+    check('ws: a request still waiting on the old computer is never sent to the new one',
+      soon && !s.sockets.at(-1).sent.some((m) => JSON.stringify(m).includes('chat.create')));
+  }
 
   // ── the LAN door (2026-11-06: tailnet reconnects of 136-782 s at home) ──────
   const crypto = require('crypto');

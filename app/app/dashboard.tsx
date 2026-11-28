@@ -417,7 +417,9 @@ function DashComposer({ view, lock = null }: {
         // new chat opens too (`freshCwd`).
         const cwd = repo ?? freshCwd(hostInfo) ?? undefined;
         const agent = picks.agent !== undefined ? picks.agent
-          : hermes?.id ?? (await listAgents(account || null, cwd ?? null, mm.provider).catch(() => [] as Agent[]))
+          : hermes?.id ?? (await listAgents(account || null, cwd ?? null, mm.provider)
+              // A dropped connection may be a switch: see openFresh.
+              .catch((e) => { if (e?.code === 'offline') throw e; return [] as Agent[]; }))
               .find((a) => a.installed && (a.name === 'hermes' || a.id === 'hermes'))?.id ?? null;
         const pcm = catalog?.[mm.provider] ?? null;
         const pdm = defaults?.byProvider?.[mm.provider];

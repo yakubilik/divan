@@ -568,6 +568,7 @@ export const useStore = create<State>((set, get) => {
   }));
 
   async function afterConnect(attempt = 0): Promise<void> {
+    const host = get().activeHostId;
     try {
       // Why the last socket went, so the daemon's log can say (see ws.ts).
       const reconnect = client.takeReconnect() ?? undefined;
@@ -610,6 +611,8 @@ export const useStore = create<State>((set, get) => {
       // read the same since_seq, so whichever answer landed last won and the
       // events only the other one had seen were dropped.
     } catch (e) {
+      // Another computer was chosen: what is on screen is its switch, not ours.
+      if (get().activeHostId !== host) return;
       console.warn('hello failed', e);
       // The daemon answers slowly right after a restart; try once more before giving up.
       if (attempt < 2 && get().conn === 'online') { setTimeout(() => void afterConnect(attempt + 1), 3000); return; }
@@ -1337,11 +1340,13 @@ export const useStore = create<State>((set, get) => {
     },
 
     loadUstabasi: async () => {
+      const host = get().activeHostId;
       try {
         const snap = await client.call<UstabasiSnapshot>('ustabasi.list', {});
         set({ ustabasi: { available: !!snap?.available, tickets: snap?.tickets ?? [], queue: snap?.queue ?? {} },
               ustabasiError: null, ustabasiOld: false });
       } catch (e: any) {
+        if (get().activeHostId !== host) return;   // the computer chosen since has its own answer
         // Three different silences, and the wall says which: a daemon that
         // predates the two requests, a queue that would not open, and a
         // connection that went away mid-poll (which is already on screen).
