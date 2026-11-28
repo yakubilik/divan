@@ -37,6 +37,19 @@ other device watching it. The answer to a `ping` is the one exception to the
 queue's order: it carries no state, so it goes out ahead of whatever is queued,
 and a heartbeat is never stuck behind a history replay or a long stream.
 
+A socket opened with `&parts=1` beside the token takes a long message in parts.
+Any message longer than 32768 characters comes as consecutive frames
+```json
+{"type": "part", "msg": 7, "part": 0, "of": 41, "data": "{\"id\": 2, \"type\": \"ok\", ..."}
+```
+whose `data`, joined in order from `part` 0 to `of - 1`, is the message's own
+text: parse it and read it as if it had come whole. Nothing but a `ping`'s
+answer comes between two parts of a message. The daemon writes a frame whole
+and its next send waits for that frame to drain, so a 1.3 MB `chat.list` reply
+in one frame used to hold the heartbeat's answer for as long as the phone took
+to read all of it — past the phone's patience and past the twenty seconds
+above (#726). A client without `parts=1` gets every message whole.
+
 A socket opened with `&once=1` beside the token is a one-shot: a client asking
 one thing of a computer it is not connected to (the phone reads every paired
 computer for its Divan screens). The daemon logs it at debug as a one-shot

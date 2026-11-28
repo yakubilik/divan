@@ -15,6 +15,16 @@ live or by replay.
 message, so a person (or a simulator screenshot) can see at a glance whether
 the chat on screen is live. `--tick-ms 0` turns the numbered events off.
 
+`--fill-chats N` adds N chats whose rows are the size of the real ones
+(~1.3 KB each in `chat.list`): 1000 of them make the 1.3 MB reply the phone
+asked for on every connect when its socket kept dying (#726). `--big-chat-mb M`
+adds a chat whose tool outputs come to M MB, for a timeline reply that size;
+its id and the characters of output in it are printed as `big_chat` and
+`big_chars`. `--sndbuf BYTES` fixes every accepted socket's send buffer at
+that size: macOS grows a loopback socket's buffer up to 4 MB, so a frame of a
+megabyte fits in the kernel at once, where in front of the phone on 28 Nov
+2026 the Mac's send queue held ~130 KB and the rest waited in the daemon.
+
 Run it again with the same --home and --port and it is the same computer
 after a restart: same device token, same chat, sequence numbers carrying on.
 
@@ -42,6 +52,9 @@ ap.add_argument("--host", default="127.0.0.1")
 ap.add_argument("--drop-ack", action="store_true",
                 help="a chat.send whose text has [drop-ack] in it is accepted, and then its socket "
                      "is closed before the answer goes out — once per client id (#292)")
+ap.add_argument("--fill-chats", type=int, default=0)
+ap.add_argument("--big-chat-mb", type=float, default=0)
+ap.add_argument("--sndbuf", type=int, default=0)
 args = ap.parse_args()
 os.environ["DIVAN_HOME"] = args.home
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -93,7 +106,41 @@ async def main() -> None:
         known["chat_id"] = srv.db.create_chat(title="soak")["id"]
         state.write_text(json.dumps(known))
     chat_id = known["chat_id"]
+    if args.fill_chats and "filled" not in known:
+        # Rows like the real ones: a long title, a preview, a working folder.
+        for i in range(args.fill_chats):
+            c = srv.db.create_chat(title=f"Chat {i}: " + "a long working title, as they get " * 2,
+                                   cwd=f"/srv/work/projects/project-{i % 40}/a/working/folder/of/the/chat")
+            srv.db.update_chat(c["id"], last_preview=("The last thing said in it, cut to the length "
+                                                      "the list shows \u00e9 " * 6)[:200],
+                               session_ids=json.dumps({f"account-{k}": f"{i:08d}-0000-4000-8000-{k:012d}"
+                                                       for k in range(6)}))
+        known["filled"] = args.fill_chats
+        state.write_text(json.dumps(known))
+    if args.big_chat_mb and "big_chat" not in known:
+        big = srv.db.create_chat(title="big timeline")["id"]
+        chars, piece = 0, ("tool output line with an \u00e9 in it " * 3 + "\n") * 2500
+        while chars < args.big_chat_mb * 1024 * 1024:
+            srv.db.append_event(big, "tool.result", {"tool_use_id": f"t{chars}", "output": piece})
+            chars += len(piece)
+        known.update(big_chat=big, big_chars=chars)
+        state.write_text(json.dumps(known))
 
+    if args.sndbuf:
+        import socket
+
+        from uvicorn.protocols.http.h11_impl import H11Protocol
+        protocols = [H11Protocol]
+        with contextlib.suppress(ImportError):
+            from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
+            protocols.append(HttpToolsProtocol)
+        for proto in protocols:
+            def made(self, transport, _real=proto.connection_made):
+                sock = transport.get_extra_info("socket")
+                if sock is not None:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, args.sndbuf)
+                return _real(self, transport)
+            proto.connection_made = made
     uc = uvicorn.Config(srv.app, host=args.host, port=args.port, log_level="warning",
                         ws_ping_interval=None, ws_ping_timeout=None)
     server = uvicorn.Server(uc)
@@ -119,7 +166,9 @@ async def main() -> None:
             await srv.broadcast(ev)
 
     ticker = asyncio.gather(tick(), say())
-    print(json.dumps({"port": args.port, "token": known["token"], "chat_id": chat_id}), flush=True)
+    print(json.dumps({"port": args.port, "token": known["token"], "chat_id": chat_id,
+                      **({"big_chat": known["big_chat"], "big_chars": known["big_chars"]}
+                         if "big_chat" in known else {})}), flush=True)
 
     loop = asyncio.get_running_loop()
     stdin_closed = loop.run_in_executor(None, sys.stdin.read)

@@ -127,6 +127,20 @@ UPLOAD_CHUNK = 1024 * 1024
 # Requests that are answered only when they fail, if sent without an id.
 QUIET_TYPES = {"voice.audio", "voice.playback", "voice.barge", "voice.ready"}
 SEND_TIMEOUT_S = 20.0
+# The longest message sent to a client that asked for parts (`?parts=1`) in
+# one frame. Anything longer goes as consecutive `part` frames of at most this
+# many characters, with a heartbeat's answer let through between them.
+#
+# Why (ticket #726, 28 Nov 2026): the reply to the phone's `chat.list` on
+# connect was 1.3 MB in a single frame (999 chats). The server's WebSocket
+# writes a frame whole and only makes the *next* send wait for the buffer to
+# drain, so everything after it — the answer to the phone's own heartbeat
+# included — waited for 1.3 MB to cross a link the phone was draining at
+# ~50 KB/s. The phone saw no answer to its pings and redialled; the daemon saw a
+# send take over SEND_TIMEOUT_S and dropped it; the new socket asked for the
+# list again. In parts, each send waits for one part, not for the whole list,
+# and the heartbeat is answered within one part's time.
+PART_CHARS = 32 * 1024
 # Answers that say "this socket is alive" and nothing else. They go out ahead of
 # whatever is queued for the client (see Outbox).
 URGENT_TYPES = {"ping"}
@@ -143,21 +157,29 @@ class Outbox:
     order waits for all of it to be written first — on a slow link that is the
     phone giving up on a socket that was working. So pings are answered from
     the front.
+
+    Every message carries a label — what it is, "chat.list ok" or "event
+    turn.delta" — so that a send that never finishes can be named in the log.
     """
 
     def __init__(self) -> None:
-        self._urgent: deque[str] = deque()
-        self._normal: deque[str] = deque()
+        self._urgent: deque[tuple[str, str]] = deque()
+        self._normal: deque[tuple[str, str]] = deque()
         self._ready = asyncio.Event()
 
     def qsize(self) -> int:
         return len(self._normal)
 
-    def put_nowait(self, msg: str, urgent: bool = False) -> None:
-        (self._urgent if urgent else self._normal).append(msg)
+    def put_nowait(self, msg: str, urgent: bool = False, label: str = "?") -> None:
+        (self._urgent if urgent else self._normal).append((msg, label))
         self._ready.set()
 
-    async def get(self) -> str:
+    def urgent_now(self) -> tuple[str, str] | None:
+        """An urgent message if one is waiting, without waiting for one: what
+        goes out between the parts of a long message."""
+        return self._urgent.popleft() if self._urgent else None
+
+    async def get(self) -> tuple[str, str]:
         while not (self._urgent or self._normal):
             self._ready.clear()
             await self._ready.wait()
@@ -187,22 +209,28 @@ class Conn:
     and how long since its last `ping` was answered — a socket the phone gave up
     on mid-heartbeat looks nothing like one iOS took away in the background.
     """
-    __slots__ = ("opened", "transport", "peer", "last_ping", "dropped")
+    __slots__ = ("opened", "transport", "peer", "last_ping", "dropped", "parts", "stuck")
 
-    def __init__(self, via: str | None, peer: str) -> None:
+    def __init__(self, via: str | None, peer: str, parts: bool = False) -> None:
         self.opened = time.monotonic()
         self.transport = "tunnel" if via else "direct"
         self.peer = via if via else f"{peer} ({_network(peer)})"
         self.last_ping: float | None = None
         # Why the daemon closed it, when it was the daemon.
         self.dropped: str | None = None
+        # The client takes a long message in `part` frames (see PART_CHARS).
+        self.parts = parts
+        # For a slow_send drop: the message whose send did not finish, its
+        # size, and what had been sent before it (see Server._writer).
+        self.stuck: str | None = None
 
     def describe(self, code, reason: str) -> str:
         since = (f"{time.monotonic() - self.last_ping:.1f}s" if self.last_ping is not None
                  else "never")
         return (f"code={code} reason={reason!r} lifetime={time.monotonic() - self.opened:.1f}s "
                 f"transport={self.transport} peer={self.peer} since_ping={since}"
-                + (f" dropped_by_daemon={self.dropped}" if self.dropped else ""))
+                + (f" dropped_by_daemon={self.dropped}" if self.dropped else "")
+                + (f" {self.stuck}" if self.stuck else ""))
 
 # ── git status (for the panel) ───────────────────────────────────────────────
 # The panel's project grid shows a branch, a dirty count and a last commit for
@@ -1430,8 +1458,9 @@ class Server:
         msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
                           "seq": event.get("seq"), "data": event.get("data"), "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
+        label = f"event {event['event']}"
         for ws in list(self.outbox):
-            self._enqueue(ws, msg)
+            self._enqueue(ws, msg, label=label)
         if self.cfg.office:
             self.office_feed.observe(event)
         # After the event itself, so a call never says a turn is done before
@@ -1446,13 +1475,13 @@ class Server:
             self._sweeps.add(task)
             task.add_done_callback(self._sweeps.discard)
 
-    def _enqueue(self, ws: WebSocket, msg: str, urgent: bool = False) -> None:
+    def _enqueue(self, ws: WebSocket, msg: str, urgent: bool = False, label: str = "?") -> None:
         """Hand one message to a client's writer. Never waits on the socket."""
         q = self.outbox.get(ws)
         if q is None:
             return
         if urgent:
-            q.put_nowait(msg, urgent=True)
+            q.put_nowait(msg, urgent=True, label=label)
             return
         if q.qsize() >= OUTBOX_MAX:
             # Hopelessly behind. Closing it is kinder than growing the queue:
@@ -1461,9 +1490,10 @@ class Server:
             self._mark_dropped(ws, "behind")
             self._drop(ws)
             return
-        q.put_nowait(msg)
+        q.put_nowait(msg, label=label)
 
-    async def send_to(self, ws: WebSocket, payload: dict, urgent: bool = False) -> None:
+    async def send_to(self, ws: WebSocket, payload: dict, urgent: bool = False,
+                      label: str | None = None) -> None:
         """One message to one client, through that client's queue.
 
         Replies go the same way as events so the two keep their order: a
@@ -1471,7 +1501,10 @@ class Server:
         would be folded in twice by the client. `urgent` is for the one answer
         that has no order to keep — a heartbeat's (see Outbox).
         """
-        self._enqueue(ws, json.dumps(payload, ensure_ascii=False, default=str), urgent)
+        if label is None:
+            label = (f"event {payload.get('event')}" if payload.get("type") == "event"
+                     else str(payload.get("type")))
+        self._enqueue(ws, json.dumps(payload, ensure_ascii=False, default=str), urgent, label)
 
     def _mark_dropped(self, ws: WebSocket, why: str) -> None:
         c = self.conns.get(ws)
@@ -1495,19 +1528,71 @@ class Server:
             t.cancel()
 
     async def _writer(self, ws: WebSocket, q: Outbox) -> None:
-        """Drain one client's queue onto its socket, for as long as it lives."""
+        """Drain one client's queue onto its socket, for as long as it lives.
+
+        A message longer than PART_CHARS goes to a client that takes parts as
+        consecutive `part` frames — `{type: "part", msg, part, of, data}`, the
+        message's own text cut in pieces, which the client joins and reads as
+        if it had come whole. Between two parts, whatever urgent message is
+        waiting (a heartbeat's answer) goes first. A client that did not ask
+        for parts gets every message whole, as before.
+        """
+        conn = self.conns.get(ws)
+        parts = bool(conn and conn.parts)
+        sent = {"bytes": 0, "msgs": 0, "last": None}
+        serial = 0
+
+        async def send(text: str, label: str, size: int, part: str = "") -> bool:
+            try:
+                await asyncio.wait_for(ws.send_text(text), timeout=SEND_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                last = sent["last"]
+                # The send that waits is often not the one that filled the
+                # buffer: a frame is written whole and the next send waits for
+                # it to drain. So the line names both.
+                stuck = (f"stuck={label!r} stuck_bytes={size}{part} sent_bytes={sent['bytes']} "
+                         f"sent_msgs={sent['msgs']} "
+                         + (f"last={last[0]!r} last_bytes={last[1]}" if last else "last=none"))
+                log.warning("a client took over %ss to accept a message; dropping it: %s",
+                            SEND_TIMEOUT_S, stuck)
+                self._mark_dropped(ws, "slow_send")
+                c = self.conns.get(ws)
+                if c is not None and c.stuck is None:
+                    c.stuck = stuck
+                return False
+            except Exception as exc:
+                self._mark_dropped(ws, f"send_failed:{type(exc).__name__}")
+                return False
+            n = len(text.encode("utf-8"))
+            sent["bytes"] += n
+            sent["msgs"] += 1
+            sent["last"] = (label + part, n)
+            return True
+
         try:
             while True:
-                msg = await q.get()
-                try:
-                    await asyncio.wait_for(ws.send_text(msg), timeout=SEND_TIMEOUT_S)
-                except asyncio.TimeoutError:
-                    log.warning("a client took over %ss to accept a message; dropping it",
-                                SEND_TIMEOUT_S)
-                    self._mark_dropped(ws, "slow_send")
-                    break
-                except Exception as exc:
-                    self._mark_dropped(ws, f"send_failed:{type(exc).__name__}")
+                msg, label = await q.get()
+                size = len(msg.encode("utf-8"))
+                if not parts or len(msg) <= PART_CHARS:
+                    if not await send(msg, label, size):
+                        break
+                    continue
+                serial += 1
+                of = -(-len(msg) // PART_CHARS)
+                ok = True
+                for i in range(of):
+                    if i:
+                        while ok and (u := q.urgent_now()) is not None:
+                            ok = await send(u[0], u[1], len(u[0].encode("utf-8")))
+                    if not ok:
+                        break
+                    frame = json.dumps({"type": "part", "msg": serial, "part": i, "of": of,
+                                        "data": msg[i * PART_CHARS:(i + 1) * PART_CHARS]},
+                                       ensure_ascii=False)
+                    ok = await send(frame, label, size, f" part={i + 1}/{of}")
+                    if not ok:
+                        break
+                if not ok:
                     break
         except asyncio.CancelledError:
             pass
@@ -2525,7 +2610,8 @@ class Server:
         self.clients[ws] = dev
         conn = self.conns[ws] = Conn(tunnel_via(ws.headers.get("cf-connecting-ip"),
                                                 ws.client.host if ws.client else None),
-                                     ws.client.host if ws.client else "?")
+                                     ws.client.host if ws.client else "?",
+                                     parts=ws.query_params.get("parts") == "1")
         self.outbox[ws] = Outbox()
         self.writers[ws] = asyncio.create_task(self._writer(ws, self.outbox[ws]))
         # Written to disk here and when the socket closes, which is what lets
@@ -2602,7 +2688,7 @@ class Server:
             log.warning("%s failed: %s", typ, exc)
             out = {"id": rid, "type": "error",
                    "data": {"message": str(exc), "code": getattr(exc, "code", None)}}
-        await self.send_to(ws, out, urgent=typ in URGENT_TYPES)
+        await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}")
 
     # ── handlers ───────────────────────────────────────────────────────────
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
