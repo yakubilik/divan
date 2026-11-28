@@ -133,6 +133,20 @@ process.on('message', async (m) => {
       await client.call('ping', {}, 10000);
       if (replaying) await replaying;
       say({ re, ms: Date.now() - t0, status: client.status });
+    } else if (m.cmd === 'call') {
+      // One request as a screen makes it, and what came back: its size, and
+      // for a timeline, how many events and how much tool output.
+      const t0 = Date.now();
+      try {
+        const r = await client.call(m.type, m.data ?? {}, m.ms ?? 60000);
+        const events = Array.isArray(r?.events) ? r.events : null;
+        say({ re, ok: true, ms: Date.now() - t0, chars: JSON.stringify(r).length,
+              chats: Array.isArray(r?.chats) ? r.chats.length : null,
+              events: events ? events.length : null,
+              output: events ? events.reduce((n, e) => n + (e.data?.output?.length ?? 0), 0) : null });
+      } catch (e) {
+        say({ re, ok: false, ms: Date.now() - t0, error: String(e?.message || e) });
+      }
     } else if (m.cmd === 'once') {
       // What loadDivan does for a computer the phone is not connected to.
       const out = [];

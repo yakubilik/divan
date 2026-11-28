@@ -603,7 +603,7 @@ class VoiceSession:
                    **data}
         msg = json.dumps({"type": "event", "event": event, "chat_id": self.chat_id, "seq": None,
                           "data": payload, "ts": time.time()}, ensure_ascii=False)
-        self.hub.server._enqueue(self.ws, msg)
+        self.hub.server._enqueue(self.ws, msg, label=f"event {event}")
 
     def set_state(self, state: str) -> None:
         if state != self.state:

@@ -26,10 +26,44 @@ function overTunnel(host: string): boolean {
     && host === location.hostname;
 }
 
-/** The socket's address, secure when it has to be. */
+/** The socket's address, secure when it has to be. `parts=1` asks the daemon
+ *  for long messages in parts (see PartJoiner). */
 export function wsUrl(host: string, port: number, token: string): string {
   const scheme = overTunnel(host) ? 'wss' : 'ws';
-  return `${scheme}://${host}:${port}/ws?token=${encodeURIComponent(token)}`;
+  return `${scheme}://${host}:${port}/ws?token=${encodeURIComponent(token)}&parts=1`;
+}
+
+/** A long message, put back together from the `part` frames it came in (#726).
+ *
+ *  The reply to `chat.list` on connect was 1.3 MB in one frame. The daemon
+ *  writes a frame whole and only its next send waits for it to drain, so the
+ *  answer to this phone's own heartbeat waited behind all of it: on a link the
+ *  phone drained at ~50 KB/s the pings went unanswered, the phone redialled,
+ *  the daemon dropped the socket as a slow reader, and the new socket asked for
+ *  the list again. Now a long message comes as `{type: "part", msg, part, of,
+ *  data}` frames, the message's own text in pieces, with the heartbeat's answer
+ *  free to go between them; joined, it is read exactly as if it came whole. */
+export class PartJoiner {
+  private msg: unknown = null;
+  private chunks: string[] = [];
+
+  /** The whole message's text once its last part is in, else null. */
+  take(m: { msg?: unknown; part?: unknown; of?: unknown; data?: unknown }): string | null {
+    if (typeof m.data !== 'string' || typeof m.part !== 'number' || typeof m.of !== 'number') return null;
+    // A first part, or one that does not follow on from what is held: what is
+    // held can never be finished, so it goes.
+    if (m.part === 0 || m.msg !== this.msg || m.part !== this.chunks.length) {
+      this.chunks = [];
+      this.msg = m.msg;
+      if (m.part !== 0) return null;
+    }
+    this.chunks.push(m.data);
+    if (this.chunks.length < m.of) return null;
+    const whole = this.chunks.join('');
+    this.chunks = [];
+    this.msg = null;
+    return whole;
+  }
 }
 
 /** Where `/upload`, `/files` and `/screen.jpg` live, by the same rule. */
@@ -182,6 +216,7 @@ export class RacClient {
   private ws: WebSocket | null = null;
   private rid = 0;
   private pending = new Map<number, Pending>();
+  private parts = new PartJoiner();
   private listeners = new Set<(ev: RacEvent) => void>();
   private statusListeners = new Set<(s: ConnStatus) => void>();
   private linkListeners = new Set<(s: ConnStatus) => void>();
@@ -323,6 +358,7 @@ export class RacClient {
       return;
     }
     this.ws = ws;
+    this.parts = new PartJoiner();
     let opened = false;
     this.connectTimer = setTimeout(() => {
       if (this.ws !== ws || ws.readyState !== WebSocket.CONNECTING) return;
@@ -535,6 +571,11 @@ export class RacClient {
   private handle(raw: string) {
     let m: any;
     try { m = JSON.parse(raw); } catch { return; }
+    if (m?.type === 'part') {
+      const whole = this.parts.take(m);
+      if (whole !== null) this.handle(whole);
+      return;
+    }
     if ((m.type === 'ok' || m.type === 'error') && this.pending.has(m.id)) {
       const p = this.pending.get(m.id)!;
       this.pending.delete(m.id);
@@ -679,9 +720,15 @@ export function callOnce<T = any>(host: string, port: number, token: string,
     ws.onerror = () => {};
     ws.onclose = (e: any) => finish(() => reject(
       e?.code === 4401 ? new Error(t('copyUnauthorized')) : connError('wsNotConnected')));
+    const parts = new PartJoiner();
     ws.onmessage = (m) => {
       let msg: any;
       try { msg = JSON.parse(String(m.data)); } catch { return; }
+      if (msg?.type === 'part') {
+        const whole = parts.take(msg);
+        if (whole === null) return;
+        try { msg = JSON.parse(whole); } catch { return; }
+      }
       if (msg.id !== 1) return;                         // host.status arrives first
       if (msg.type === 'ok') finish(() => resolve(msg.data as T));
       else if (msg.type === 'error') finish(() => reject(rpcError(msg.data)));
