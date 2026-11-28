@@ -16,7 +16,7 @@ module.exports = function withOnnxruntimePod(config) {
   return withPodfile(config, (cfg) => {
     const podfile = cfg.modResults.contents;
     if (podfile.includes("pod 'onnxruntime-c'")) return cfg;
-    const at = podfile.search(/^\s*use_expo_modules!.*$/m);
+    const at = podfile.indexOf('use_expo_modules!');
     if (at < 0) throw new Error('with-onnxruntime-pod: no use_expo_modules! line in the Podfile');
     const end = podfile.indexOf('\n', at);
     cfg.modResults.contents = podfile.slice(0, end + 1) + LINE + '\n' + podfile.slice(end + 1);

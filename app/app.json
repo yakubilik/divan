@@ -106,7 +106,8 @@
       ],
       "./plugins/with-tts-models.js",
       "./plugins/with-share-extension.js",
-      "./plugins/with-onnxruntime-pod.js"
+      "./plugins/with-onnxruntime-pod.js",
+      "./plugins/with-pod-deployment-floor.js"
     ],
     "experiments": {
       "typedRoutes": false
