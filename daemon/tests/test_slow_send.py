@@ -75,7 +75,7 @@ class Writers:
 
 def _chat_list(n: int) -> dict:
     """A reply the size of the phone's: many chats, non-ASCII text in them."""
-    return {"chats": [{"id": f"{i:012x}", "title": f"Chat {i} über café \U0001F680",
+    return {"chats": [{"id": f"{i:012x}", "title": f"Chat {i} \u00fcber café \U0001F680",
                        "last_preview": "x" * 900} for i in range(n)]}
 
 
