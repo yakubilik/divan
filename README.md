@@ -286,7 +286,8 @@ tells it to. The whole design is about that sentence being safe to say.
   Claude/Codex sign-in to move it to another computer. Only a tailnet device
   may ask (or import one); a tunnel browser is refused, and the machine-list
   gateway refuses both rather than relay them to another computer.
-- **Face ID** can lock the app, and can be required before entering bypass mode.
+- **Face ID** locks the app by default once a computer is paired, and can be
+  required before entering bypass mode. Both are switches in Settings.
 
 One default worth knowing about: **the daemon updates itself.** `auto_update` is
 on, which means the daemon runs whatever is pushed to the `origin` it follows:
