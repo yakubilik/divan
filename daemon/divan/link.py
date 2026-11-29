@@ -558,6 +558,12 @@ class Door:
             for t in pending:
                 t.cancel()
             await asyncio.gather(*ways, return_exceptions=True)
+        except asyncio.CancelledError:
+            # The daemon is stopping. A phone that is slow to take the rest
+            # must not hold its exit for two minutes: cut, and the ending
+            # below finds nothing left to wait for.
+            raw.abort()
+            raise
         finally:
             if up_writer is not None:
                 up_writer.close()
