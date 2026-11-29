@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Question or idea
+    url: https://github.com/yakubilik/divan/discussions/categories/q-a
+    about: How do I, why does it, would it make sense to... Ask in Discussions; issues are for bugs and concrete changes.
   - name: Security issue
     url: https://github.com/yakubilik/divan/security/advisories/new
     about: Please report vulnerabilities privately, not as a public issue.

@@ -18,6 +18,26 @@ design/  the artboards the interface was drawn from
 client and a daemon that disagree fail in ways that are miserable to debug from
 a phone on a bus.
 
+## How a change gets in
+
+Fork the repository, branch off `main`, and open a pull request against `main`.
+New here? The issues labelled
+[good first issue](https://github.com/yakubilik/divan/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+are small and each says how to check the fix. Questions go to
+[Discussions](https://github.com/yakubilik/divan/discussions) rather than to an
+issue, and everyone follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+`main` is protected by the ruleset in `.github/rulesets/main.json`: a pull
+request needs every CI job green and one approval, and `main` can be neither
+force-pushed nor deleted. It matters more than usual here, because every
+installed daemon with `auto_update` on follows `main` within a quarter of an
+hour, so a bad merge runs on other people's computers. A check is required by
+its name, so a renamed job or matrix entry would leave every pull request
+waiting for a check that never comes; `scripts/test_required_checks.py` fails
+when the ruleset and `.github/workflows/ci.yml` disagree, and runs on CI. If you
+rename or add a job, change the ruleset file in the same pull request; the
+maintainer then applies it with the command in that script's docstring.
+
 ## Getting set up
 
 ```bash
@@ -78,6 +98,7 @@ cd web && npm test                             # the wall's figures, and a ticke
 
 cd <the repo root>
 python3 scripts/check-links.py                 # no dead path in the docs
+python3 scripts/test_required_checks.py        # main requires exactly the jobs CI runs
 ```
 
 **Add a test by adding a file, never by editing `package.json`.** `npm test`
