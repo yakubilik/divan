@@ -611,7 +611,12 @@ def _passthrough(dialect: str, args: list[str]) -> bool:
     real CLI as they are."""
     if dialect == "claude":
         return "--input-format" not in args
-    return args != ["app-server"]
+    # `app-server` alone, or followed by nothing but `-c key=value` overrides
+    # (an agent's own MCP server): a session either way. `app-server daemon`,
+    # `app-server generate-ts` and the rest are subcommands.
+    rest = args[1:]
+    session = args[:1] == ["app-server"] and len(rest) % 2 == 0 and all(a == "-c" for a in rest[::2])
+    return not session
 
 
 def _detaching(parent: int) -> bool:

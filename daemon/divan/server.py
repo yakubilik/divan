@@ -297,6 +297,7 @@ class Server:
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
                                        agent_prompt=self._agent_prompt,
+                                       agent_installed=self._agent_installed,
                                        pool_pick=self._pool_pick,
                                        pool_next=self._pool_next_for,
                                        naming_env=self._naming_env,
@@ -626,6 +627,17 @@ class Server:
             return agents.builtin(home)["prompt"]
         a = agents.find(aid, home, chat.get("cwd"))
         return agents.body(a["path"]) if a else None
+
+    def _agent_installed(self, chat: dict) -> bool:
+        """Whether the chat's agent is a store pack's definition as this app
+        wrote it, which is what lets the daemon change what the chat is
+        started with (`hermes.py`). Not an agent of the person's own that
+        carries the same name, wherever it is kept."""
+        aid = chat.get("agent_id")
+        if not aid or self.cfg.demo or aid == agents.CREATOR_ID:
+            return False
+        home = self._account(chat.get("account_id"), chat["provider"]).home
+        return agents.is_store_bundle(agents.find(aid, home, chat.get("cwd")))
 
     async def h_lang_get(self, dev: Device, d: dict) -> dict:
         """A language pack for the phone app or the web panel (divan/lang.py):

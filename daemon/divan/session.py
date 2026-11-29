@@ -151,6 +151,7 @@ class ChatSession:
     # set by SessionManager: chat -> the account's CLI home (raises if removed)
     resolve_account = None
     agent_prompt = None
+    agent_installed = None
     # set by SessionManager: chat -> an account id to move to, or None to stay.
     # The pool's whole decision lives behind this; a pinned chat, or a daemon
     # with the pool off, simply always gets None back.
@@ -351,6 +352,7 @@ class ChatSession:
             model=chat["model"], effort=chat.get("effort"), perm_mode=chat["perm_mode"],
             agent_prompt=self.agent_prompt(chat) if self.agent_prompt else None,
             agent_name=chat.get("agent_id"),
+            agent_installed=bool(self.agent_installed(chat)) if self.agent_installed else False,
             cwd=chat["cwd"], session_id=chat.get("provider_session_id"),
             max_turns=chat.get("max_turns"), max_budget_usd=chat.get("max_budget_usd"),
             chat_id=self.chat_id, bypass_asks=self.cfg.bypass_asks,
@@ -1264,11 +1266,12 @@ HELD_SENDS = "held_sends"
 class SessionManager:
     def __init__(self, db: DB, cfg: Config, broadcast: BroadcastFn, notify: NotifyFn,
                  resolve_account=None, agent_prompt=None, pool_pick=None, pool_next=None,
-                 naming_env=None, live_account=None):
+                 naming_env=None, live_account=None, agent_installed=None):
         self.db, self.cfg, self.broadcast, self.notify = db, cfg, broadcast, notify
         self.resolve_account = resolve_account
         self.naming_env = naming_env
         self.agent_prompt = agent_prompt
+        self.agent_installed = agent_installed
         self.pool_pick = pool_pick
         self.pool_next = pool_next
         self.live_account = live_account
@@ -1284,6 +1287,7 @@ class SessionManager:
             s.resolve_account = self.resolve_account
             s.naming_env = self.naming_env
             s.agent_prompt = self.agent_prompt
+            s.agent_installed = self.agent_installed
             s.pool_pick = self.pool_pick
             s.pool_next = self.pool_next
             s.live_account = self.live_account

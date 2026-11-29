@@ -110,7 +110,9 @@ for the reason in
 - **A message reaches a running turn** at its next step rather than waiting
   behind it, the way typing into a running Claude Code session does.
 - **Agents.** The agents defined on the computer are listed on the phone and
-  in the panel, and a card can start a chat with one.
+  in the panel, and a card can start a chat with one. The one called Hermes
+  runs on [Hermes Agent's own skills and memory](docs/hermes.md) when Hermes
+  Agent is installed.
 - **The app, drawn again.** Every screen matches the artboards in `design/`,
   in light and dark, following the phone's own appearance.
 
