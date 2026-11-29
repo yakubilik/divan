@@ -61,6 +61,39 @@ jobs:
         working-directory: daemon
         run: python -m pytest -q tests
 
+  ustabasi:
+    name: ustabasi · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    # The ticket queue in ustabasi/ (docs/ustabasi.md): its whole suite, with the fake
+    # claude, gh, npm and xcrun of ustabasi/tests/fakebin, so no token is spent. macOS is
+    # where it has always run. Linux is new with the move into this repository and reports
+    # without failing the build (`experimental`, on the step: a job-level flag would still
+    # leave a red check for the ruleset to block on) until it has been seen green there;
+    # then the flag goes.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, experimental: false }
+          - { os: ubuntu-latest, experimental: true }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: A git identity
+        # the queue commits a merge, and a runner has no identity of its own
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+      - name: Tests
+        continue-on-error: ${{ matrix.experimental }}
+        env:
+          USTABASI_TEST_JOBS: "4"
+        run: sh ustabasi/scripts/test.sh
+
   app:
     name: app · typecheck and judgements
     runs-on: ubuntu-latest

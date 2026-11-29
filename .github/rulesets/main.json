@@ -38,6 +38,8 @@
           { "context": "daemon · py3.11 · ubuntu-latest", "integration_id": 15368 },
           { "context": "daemon · py3.13 · ubuntu-latest", "integration_id": 15368 },
           { "context": "daemon · py3.13 · macos-latest", "integration_id": 15368 },
+          { "context": "ustabasi · macos-latest", "integration_id": 15368 },
+          { "context": "ustabasi · ubuntu-latest", "integration_id": 15368 },
           { "context": "app · typecheck and judgements", "integration_id": 15368 },
           { "context": "nothing private, nothing not-English", "integration_id": 15368 },
           { "context": "docs · links", "integration_id": 15368 },
