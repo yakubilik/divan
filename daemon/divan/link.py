@@ -240,14 +240,36 @@ def take_code(code: str) -> str | None:
     return str(entry.get("name") or "iPhone")
 
 
-def pair_link(fp: str, code: str, addrs: list[str], name: str) -> str:
+def pair_link(fp: str, code: str, addrs: list[str], name: str, relay: str = "") -> str:
     """What `divan pair --link` prints and the QR code holds.
 
     Its own path, `link`, so that an app from before this door says it does
-    not recognise the code instead of pairing with half of one.
+    not recognise the code instead of pairing with half of one. `relay` is
+    where the phone finds this computer when none of `addrs` answers.
     """
     q = [("v", "2"), ("fp", fp), ("code", code), ("name", name), *(("a", a) for a in addrs)]
+    if relay:
+        q.append(("r", relay))
     return "divan://link?" + urlencode(q)
+
+
+async def splice(a_reader: asyncio.StreamReader, a_writer: asyncio.StreamWriter,
+                 b_reader: asyncio.StreamReader, b_writer: asyncio.StreamWriter) -> None:
+    """Carry bytes both ways until either side closes. Either side closing
+    ends both: a half-open pipe would hold a socket on the daemon for a phone
+    that has already gone."""
+    async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+        while data := await src.read(65536):
+            dst.write(data)
+            await dst.drain()
+
+    ways = [asyncio.create_task(pump(a_reader, b_writer)), asyncio.create_task(pump(b_reader, a_writer))]
+    try:
+        await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in ways:
+            t.cancel()
+        await asyncio.gather(*ways, return_exceptions=True)
 
 
 # ── the door ─────────────────────────────────────────────────────────────────
@@ -371,23 +393,132 @@ class Door:
         up_writer = None
         try:
             up_reader, up_writer = await asyncio.open_connection(*self.upstream)
-
-            async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
-                while data := await src.read(65536):
-                    dst.write(data)
-                    await dst.drain()
-
-            # Either side closing ends both. A half-open pipe would hold a
-            # socket on the daemon for a phone that has already gone.
-            ways = [asyncio.create_task(pump(reader, up_writer)),
-                    asyncio.create_task(pump(up_reader, writer))]
-            done, pending = await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
-            for t in pending:
-                t.cancel()
-            await asyncio.gather(*ways, return_exceptions=True)
+            await splice(reader, writer, up_reader, up_writer)
         finally:
             if up_writer is not None:
                 up_writer.close()
             self._open[dev.id] -= 1
             if not self._open[dev.id]:
                 del self._open[dev.id]
+
+
+# ── the relay (relay/divan_relay.py) ─────────────────────────────────────────
+# The door only helps a phone that can dial this computer. Away from home it
+# cannot: the computer is behind a router. A relay is a program somewhere both
+# can dial out to, which joins the two connections and nothing more. The phone
+# still opens TLS to *this door*, through it, pinned exactly as before; the
+# relay holds no key and carries bytes it cannot read.
+
+RELAY_MAGIC = b"DIVAN-RELAY/1 "
+RELAY_PROOF_CONTEXT = b"divan-relay-host-v1:"
+#: How often the registration says it is still here, and how long it waits to
+#: hear anything back before it decides the relay is gone and dials again.
+RELAY_PING_S = 25
+RELAY_QUIET_S = 60
+#: Phones being carried at once; the door has its own, smaller, per device.
+RELAY_CARRY_MAX = 128
+
+
+def relay_name(fp: str) -> str:
+    """The server name a phone puts in its TLS handshake to be routed here:
+    the pin, in two labels because one holds 63 characters and it is 64."""
+    return f"{fp[:32]}.{fp[32:]}.divan-link"
+
+
+def parse_relay(text: str) -> tuple[str, int] | None:
+    """`host:port` from config.toml, or None for anything else."""
+    host, _, port = (text or "").strip().rpartition(":")
+    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+        return None
+    return host.strip("[]"), int(port)
+
+
+class RelayClient:
+    """Keeps this daemon registered at a relay, and fetches each phone that
+    calls there into the door."""
+
+    def __init__(self, identity: Identity, relay: tuple[str, int], door_port: int):
+        self.identity = identity
+        self.relay = relay
+        self.door_port = door_port
+        self.registered = asyncio.Event()
+        self._carrying: set[asyncio.Task] = set()
+
+    async def run(self) -> None:
+        wait = 1.0
+        while True:
+            try:
+                await self._session()
+                wait = 1.0
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as exc:
+                log.warning("link: relay %s:%d: %s", *self.relay, exc or type(exc).__name__)
+            finally:
+                self.registered.clear()
+            # A relay that is down is asked again, a little later each time and
+            # never less often than every half minute.
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, 30.0)
+
+    async def _session(self) -> None:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(*self.relay), 10)
+        try:
+            writer.write(RELAY_MAGIC + b"HOST\n")
+            await writer.drain()
+            words = (await asyncio.wait_for(reader.readline(), 10)).split()
+            # Signed only if it is what a nonce looks like: this key also signs
+            # certificates, and it does not sign whatever a relay hands it.
+            if len(words) != 2 or words[0] != b"NONCE" or len(words[1]) != 64 \
+                    or any(c not in b"0123456789abcdef" for c in words[1]):
+                raise ValueError("not a relay")
+            sig = self.identity.key.sign(RELAY_PROOF_CONTEXT + words[1], ec.ECDSA(hashes.SHA256()))
+            writer.write(b"PROOF " + base64.b64encode(self.identity.der) + b" " + base64.b64encode(sig) + b"\n")
+            await writer.drain()
+            answer = (await asyncio.wait_for(reader.readline(), 10)).strip()
+            if answer != b"OK":
+                raise ValueError(f"refused: {answer.decode('ascii', 'replace') or 'closed'}")
+            log.info("link: registered at relay %s:%d", *self.relay)
+            self.registered.set()
+            pinger = asyncio.create_task(self._ping(writer))
+            try:
+                while True:
+                    line = await asyncio.wait_for(reader.readline(), RELAY_QUIET_S)
+                    if not line:
+                        raise ConnectionError("relay closed the connection")
+                    words = line.split()
+                    if len(words) == 2 and words[0] == b"CONN" and len(self._carrying) < RELAY_CARRY_MAX:
+                        task = asyncio.create_task(self._carry(words[1]))
+                        self._carrying.add(task)
+                        task.add_done_callback(self._carrying.discard)
+            finally:
+                pinger.cancel()
+        finally:
+            writer.close()
+
+    @staticmethod
+    async def _ping(writer: asyncio.StreamWriter) -> None:
+        while True:
+            await asyncio.sleep(RELAY_PING_S)
+            writer.write(b"PING\n")
+            await writer.drain()
+
+    async def _carry(self, cid: bytes) -> None:
+        """One phone: a second connection to the relay, joined to the door.
+
+        To the door on loopback, not into the daemon: the phone's TLS ends at
+        the door wherever it came from, so a caller through the relay is held
+        to the same certificate as one on the same Wi-Fi.
+        """
+        writers: list[asyncio.StreamWriter] = []
+        try:
+            r_reader, r_writer = await asyncio.wait_for(asyncio.open_connection(*self.relay), 10)
+            writers.append(r_writer)
+            r_writer.write(RELAY_MAGIC + b"ACCEPT " + cid + b"\n")
+            await r_writer.drain()
+            d_reader, d_writer = await asyncio.open_connection("127.0.0.1", self.door_port)
+            writers.append(d_writer)
+            await splice(r_reader, r_writer, d_reader, d_writer)
+        except (OSError, asyncio.TimeoutError):
+            pass
+        finally:
+            for w in writers:
+                w.close()

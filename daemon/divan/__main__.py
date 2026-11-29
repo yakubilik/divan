@@ -106,12 +106,20 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # handing what passes to this daemon's own port. Loopback when the
         # daemon is bound there, which it is unless `--bind` said otherwise.
         door = None
+        relayer = None
         if cfg.link:
             from .link import Door, Identity
             inner = next((b for b in binds if b.startswith("127.")), binds[0])
             door = Door(cfg, Identity.load(), (inner, cfg.port), on_paired=srv.link_paired)
             await door.start(None, cfg.resolve_link_port())
             print(f"link door on port {cfg.resolve_link_port()}, every interface")
+            from .link import RelayClient, parse_relay
+            relay_at = parse_relay(cfg.link_relay)
+            if cfg.link_relay and relay_at is None:
+                print(f"link_relay is not host:port, ignored: {cfg.link_relay!r}", file=sys.stderr)
+            if relay_at is not None:
+                relayer = asyncio.create_task(
+                    RelayClient(door.identity, relay_at, cfg.resolve_link_port()).run())
         reaper = asyncio.create_task(srv.reaper())
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())
@@ -153,6 +161,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
             watch.cancel()
             learner.cancel()
             stop.cancel()
+            if relayer is not None:
+                relayer.cancel()
             if door is not None:
                 await door.close()
             # Held CLIs are let go of, not stopped: the next daemon takes them
@@ -242,7 +252,8 @@ def _pair_link(cfg: Config, name: str) -> None:
     addrs = [f"{ip}:{port}" for ip in dict.fromkeys([lan_ip(), tailscale_ip()]) if ip]
     if not addrs:
         raise SystemExit("No address a phone could reach this computer on (no network?).")
-    text = link.pair_link(link.Identity.load().fp, link.mint_code(name), addrs, cfg.host_name)
+    relay = cfg.link_relay if link.parse_relay(cfg.link_relay) else ""
+    text = link.pair_link(link.Identity.load().fp, link.mint_code(name), addrs, cfg.host_name, relay)
     try:
         import qrcode
         qr = qrcode.QRCode(border=1)

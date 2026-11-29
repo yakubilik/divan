@@ -176,6 +176,10 @@ class Config:
     # `link_port` 0 means two above `port` (one above is the board's).
     link: bool = False
     link_port: int = 0
+    # A relay for the link door, `host:port` (relay/divan_relay.py, on a server
+    # of your own): where a phone finds this computer when it cannot dial it.
+    # The relay joins two connections and reads neither. Empty is no relay.
+    link_relay: str = ""
     tunnel_allow_ips: list[str] = field(default_factory=list)
     # Cloudflare Access in front of the tunnel's hostname: a sign-in at the
     # edge, which then puts a signed token on every request it lets through.
@@ -335,6 +339,7 @@ class Config:
             "bind": self.bind,
             "link": self.link,
             "link_port": self.link_port,
+            "link_relay": self.link_relay,
             "tunnel_allow_ips": self.tunnel_allow_ips,
             "tunnel_access_team": self.tunnel_access_team,
             "tunnel_access_aud": self.tunnel_access_aud,

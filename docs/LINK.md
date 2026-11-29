@@ -97,8 +97,54 @@ such connections.
   would judge it (`docs/TUNNEL.md`). It is a paired device either way.
 - A link device is an ordinary device, not a tunnel one: what a tailnet phone
   may ask for, it may ask for.
-- There is still no server in the middle. The door is on your computer and the
-  phone dials it directly, so it reaches as far as your network lets it: the
-  same Wi-Fi, or a port you forwarded yourself.
+- By itself the door reaches as far as your network lets it: the same Wi-Fi,
+  or a port you forwarded yourself. Further than that is what the relay is for.
+
+## The relay: away from home
+
+A phone on mobile data cannot dial a computer behind a router. Both can dial
+out, so a relay is a program somewhere both can reach that joins the two
+connections, and nothing else. It is one file, `relay/divan_relay.py`, and you
+run it on a server of your own (`relay/README.md`). Then:
+
+```toml
+link = true
+link_relay = "relay.example.org:8793"
+```
+
+and `divan pair --link` adds `&r=relay.example.org:8793` to the link.
+
+The phone's TLS does not end at the relay. It ends at the door, exactly as on
+the same Wi-Fi: same pin, same client certificate, same refusals. The relay has
+no key and is handed none.
+
+- **The daemon registers.** It dials the relay, sends `DIVAN-RELAY/1 HOST`, is
+  given `NONCE <64 hex>`, and answers `PROOF <base64 certificate> <base64
+  signature>`: its identity certificate, and an ECDSA signature by that key
+  over `divan-relay-host-v1:` followed by the nonce. The relay checks the
+  signature and from then on knows this connection by the certificate's
+  sha256, the pin. `OK`, or `ERR not_allowed` from a relay started with
+  `--allow` and a list this pin is not on. The daemon sends `PING` every 25
+  seconds and is answered `PONG`; it dials again, with a growing pause, when
+  the connection goes.
+- **The phone calls.** It opens TLS to the relay's address with the server
+  name `<first 32 hex of the pin>.<last 32>.divan-link`. A TLS handshake's
+  first record carries that name in the clear, so the relay reads it without
+  being a party to the handshake, and sends the daemon `CONN <id>`. A name
+  nobody registered under is answered with the TLS alert `unrecognized_name`.
+- **The daemon fetches.** It dials the relay a second time, `DIVAN-RELAY/1
+  ACCEPT <id>`, and joins that connection to its own door on loopback. The
+  relay releases the phone's handshake into it and carries bytes both ways
+  until either side closes, or neither has sent anything for ten minutes.
+
+What the relay can do: refuse to carry, and see the pin a phone asked for, the
+two addresses, and the size and timing of what went by. What it cannot: read
+it, change it without ending the connection, or stand in for either end. A
+relay open to any daemon can be used by strangers to carry bytes between two
+machines of their own, which is why one you run for yourself should be started
+with `--allow`.
+
+`daemon/scripts/test_link_relay.py` runs a real relay between a real door and
+a phone.
 
 `daemon/scripts/test_link.py` holds a real door to all of the above.

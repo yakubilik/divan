@@ -180,6 +180,7 @@ python scripts/test_scrub.py
 python scripts/test_uninstall.py # the launchd label goes on uninstall, old ones too
 python scripts/test_rename.py    # the data home, the pairing link, a chat's environment
 python scripts/test_link.py      # the link door lets in a phone it paired, and nobody else
+python scripts/test_link_relay.py  # and the same through the relay
 python scripts/test_migrate_to_divan.py
 ```
 

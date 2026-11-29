@@ -239,8 +239,11 @@ This is a program that runs shell commands on your computer when your phone
 tells it to. The whole design is about that sentence being safe to say.
 
 - **It does not listen on the internet.** The daemon binds the Tailscale
-  address and `127.0.0.1`, nothing else. There is no relay, no account, no
-  cloud. Your phone reaches your computer or it reaches nothing. Adding `"lan"`
+  address and `127.0.0.1`, nothing else. There is no account, no cloud and
+  no server of ours. Your phone reaches your computer or it reaches nothing.
+  (The link door, off by default, is the way to do without a tailnet: TLS
+  pinned at pairing and, for away from home, a relay you run yourself that
+  cannot read what it carries. `docs/LINK.md`.) Adding `"lan"`
   to `bind` also opens the computer's private local-network address, so a
   phone at home skips the tunnel; it asks that address to prove it is your
   computer (`/lan/proof`) before it sends its token there. That hop is plain

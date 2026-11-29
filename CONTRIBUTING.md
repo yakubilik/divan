@@ -10,6 +10,7 @@ app/     iOS app        (Expo Router, React Native, zustand)
 web/     desktop panel  (React + Vite, built into the daemon)
 daemon/  the daemon     (Python 3.11–3.13, websockets, SQLite)
 docs/    the protocol, and notes that outlive a session
+relay/   the link door's relay: one file, for a server of your own
 design/  the artboards the interface was drawn from
 ```
 
@@ -65,6 +66,7 @@ python scripts/smoke.py --token TOKEN          # 18 protocol checks, no model tu
 .venv312/bin/python scripts/test_titles.py
 .venv312/bin/python scripts/test_push.py
 .venv312/bin/python scripts/test_link.py       # the link door: who gets through, and who does not
+.venv312/bin/python scripts/test_link_relay.py # the same through relay/divan_relay.py, which reads nothing
 .venv312/bin/python scripts/test_ustabasi.py   # the queue's snapshot, its one write, its readings
 .venv312/bin/python scripts/test_ustabasi_run.py  # a run's log, read a page at a time
 .venv312/bin/python scripts/test_divan.py      # the board, the mirror, and one answer per machine
@@ -230,6 +232,8 @@ or tokens. Small, readable, and on its own.
 
 ## What is not
 
-Anything that puts a server between the phone and the computer. That is the one
-design decision the whole project is built around: your machine, your account,
-your network, no middle.
+Anything that puts a server of ours between the phone and the computer, or a
+server of anybody's that can read what passes. That is the one design decision
+the whole project is built around: your machine, your account, your network,
+no middle. The relay in `relay/` is the edge of it, not an exception to it:
+whoever uses one runs it, and it carries TLS it holds no key to.

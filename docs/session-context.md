@@ -16,7 +16,9 @@ iPhone app  ──WebSocket /ws──▶  daemon (the `daemon/` folder of this r
 ```
 
 There is no cloud in the middle. Nothing is relayed through a third party; the
-phone reaches the computer directly over the local network or a tailnet.
+phone reaches the computer directly over the local network or a tailnet, or,
+where the owner has turned the link door on (`docs/LINK.md`), over TLS pinned
+at pairing, through a relay of their own when the two cannot dial each other.
 
 Two things this is **not**, both of which sessions have confused it with:
 

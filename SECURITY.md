@@ -18,7 +18,7 @@ That is the product. What the design does is bound it.
 **What it defends against**
 
 - *Anyone who is not on your tailnet.* The daemon binds the Tailscale address
-  and `127.0.0.1`, nothing else. There is no relay and no account, so there is
+  and `127.0.0.1`, nothing else. There is no account and no server of ours, so there is
   no server holding your sessions and nothing to breach but your own machine.
   A tunnel is the one way past that, and it is off: see `docs/TUNNEL.md` and
   the paragraph below.
@@ -87,6 +87,11 @@ That is the product. What the design does is bound it.
   else gets a failed handshake, or one bounded line in which to offer a
   pairing code that works once and for ten minutes. It defends nothing against
   whoever can read `~/.divan/link/identity.pem`: that file is this computer.
+  With `link_relay` set, the daemon also keeps a connection open to a relay
+  (`relay/divan_relay.py`, on a server you run) so a phone away from home can
+  be joined to the door. The relay holds no key: the phone's TLS still ends at
+  the door, so a relay that is hostile, or broken into, can refuse to carry
+  and can see who called whom, when, and how much, and nothing else.
 - *A tunnel you put in front of it yourself.* `docs/TUNNEL.md` describes
   reaching the panel from a browser that is not on the tailnet, through a
   Cloudflare tunnel. It moves the boundary: `bind` no longer decides who can
@@ -182,7 +187,7 @@ nothing in by itself — a tunnelled request needs it *and* a tunnel device's
 token. The mail address in it is written to the log when that device connects.
 
 No credential is logged, and the daemon has nothing else to authenticate
-against — there is no account, no relay and no server of ours.
+against — there is no account and no server of ours.
 
 ## If you think you are exposed
 
