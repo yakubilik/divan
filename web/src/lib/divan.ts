@@ -115,6 +115,7 @@ export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: nu
   return {
     snapshot: {
       machine: snap?.machine ?? '',
+      plane: snap?.plane ?? '',
       os: snap?.os, os_version: snap?.os_version, daemon_version: snap?.daemon_version,
       at: typeof snap?.at === 'number' ? snap.at : at,
       projects: snap?.projects ?? [],
