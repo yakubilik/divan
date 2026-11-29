@@ -15,13 +15,14 @@ files at all. It is not Hermes Agent, and the store says so.
 
 Install Hermes Agent the way its own documentation says (`hermes` ends up on
 the PATH). The next time a Hermes chat's tool is started, it runs on the
-install. This is only for the Hermes the app installed: a `hermes.md` of your
-own, or one a repository carries, is left as written.
+install. This is only for the Hermes the app installed, as the app wrote it:
+a `hermes.md` of your own, one a repository carries, or the installed one
+after you have rewritten its opening, is left as written.
 
 - **Tools.** `skills_list`, `skill_view`, `skill_manage` and `memory` are
   Hermes's own functions, called with Hermes's own schemas, served to the chat
   over MCP by `daemon/divan/hermes_host.py`, which runs inside the Hermes
-  install under Hermes's interpreter.
+  install under Hermes's interpreter. The server is called `divan-hermes`.
 - **System prompt.** The guidance for those tools, the memory and user-profile
   blocks and the skill index are built by the Hermes functions that build them
   for Hermes's own prompt, under the switches of Hermes's own config, and are
@@ -40,8 +41,8 @@ Hermes Agent).
 On Claude Code, in a chat whose permission mode asks before tools run, listing
 skills is not asked about. Opening a skill is, because Hermes fetches the
 programs a skill says it needs when the skill is opened; so are `memory` and
-`skill_manage`. On Codex the tool's own approval policy decides; that has not
-been tried against a signed-in Codex.
+`skill_manage`. On Codex the server starts and lists its tools; how Codex's
+own approval policy treats them has not been tried against a signed-in Codex.
 
 If `write_approval` is on in Hermes's config, a write is staged and Hermes's
 answer names a command of its own interface; approving it is done in Hermes.

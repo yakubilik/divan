@@ -422,6 +422,31 @@ SKILL_HINTS: dict[str, str] = {
 }
 
 
+def is_store_bundle(agent: dict | None) -> bool:
+    """Whether an agent is a skill pack's definition as this app wrote it.
+
+    "This app put a file there" (`_app_installed`) is not enough to tell: the
+    agent creator writes into the same folder, and a person may have rewritten
+    the file since. The definition is recognised by what `bundle_file` writes
+    at its top, for the pack its file is named after. Anything else in that
+    place is somebody's own agent and is treated as one.
+    """
+    if not agent or not agent.get("installed"):
+        return False
+    stem = Path(agent["path"]).stem
+    src = _BY_ID.get(stem)
+    if not src or src.get("kind") != "bundle":
+        return False
+    text = body(agent["path"])
+    for template in (PROMPTS.get(stem), BUNDLE_AGENT):
+        if template:
+            opening = template.split("Skills available to you:", 1)[0].replace("{NAME}", src["label"])
+            # the hints paragraph, when there is one, is put right after this
+            if text.startswith(opening.rstrip()):
+                return True
+    return False
+
+
 def bundle_file(src: dict, names: list[str],
                 skills_root: Path | None = None) -> str:
     """The agent definition written for a skill pack, header and all.

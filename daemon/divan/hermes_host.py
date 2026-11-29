@@ -41,7 +41,7 @@ import os
 import sys
 from typing import Any
 
-SERVER_NAME = "hermes"
+SERVER_NAME = "divan-hermes"
 
 #: The Hermes tools a chat is given. Each is the name of a Hermes tool; none is
 #: defined here. Not here: everything the host loop already has (a shell, files,
@@ -67,8 +67,11 @@ def definitions() -> dict[str, dict[str, Any]]:
     """Hermes's own definition of each tool, as its model would be shown it."""
     from model_tools import get_tool_definitions
 
+    # Only the two toolsets these tools belong to: asking for all of them has
+    # Hermes check every provider it could talk to, which is slow and noisy.
     found = {d["function"]["name"]: d["function"]
-             for d in (get_tool_definitions(quiet_mode=True) or [])
+             for d in (get_tool_definitions(enabled_toolsets=["skills", "memory"],
+                                            quiet_mode=True) or [])
              if isinstance(d, dict) and d.get("type") == "function"}
     return {name: found[name] for name in TOOLS if name in found}
 
@@ -205,13 +208,15 @@ def main(argv: list[str]) -> int:
     os.environ.setdefault("HERMES_REDACT_SECRETS", "true")
     command = argv[0] if argv else ""
     if command == "prompt":
-        # Anything Hermes prints while it imports must not be read as the answer.
-        out, sys.stdout = sys.stdout, sys.stderr
-        try:
-            section = prompt_section()
-        finally:
-            sys.stdout = out
-        print(json.dumps(section))
+        # Anything written to stdout while Hermes imports must not be read as
+        # the answer, a child process's output included: the descriptor itself
+        # is pointed at stderr, and the answer goes to a copy kept aside.
+        sys.stdout.flush()
+        answer = os.fdopen(os.dup(1), "w", encoding="utf-8")
+        os.dup2(2, 1)
+        section = prompt_section()
+        answer.write(json.dumps(section) + "\n")
+        answer.close()
         return 0
     if command == "serve":
         import anyio

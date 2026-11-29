@@ -42,14 +42,17 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 log = logging.getLogger("rac.hermes")
 
-#: The MCP server's name in both tools, and so the prefix of its tools.
-SERVER = "hermes"
+#: The MCP server's name in both tools, and so the prefix of its tools. Not
+#: plain `hermes`: a person who uses Hermes Agent may well have a server of
+#: that name in their own settings, and on Codex two of one name are merged.
+SERVER = "divan-hermes"
 #: Asked of nobody, in any permission mode: it lists names and descriptions.
 #: `skill_view` is not here although it reads. Hermes lets a skill name the
 #: programs it needs and fetches them when the skill is opened, and a chat that
@@ -75,12 +78,20 @@ RUNTIME_TTL_S = 300
 #: "Not installed" is believed for much less: the next chat after an install
 #: should find it.
 MISSING_TTL_S = 20
+#: An install that answered the launcher but could not give its prompt (no MCP
+#: library, a broken update, an import that hangs) is not started again for
+#: this long. Every start of every Hermes chat would otherwise pay for it, and
+#: the chats taken back after a restart all at once.
+BROKEN_TTL_S = 120
+#: Hermes interpreters started at the same time. A restart takes back every
+#: chat at once, and each start imports all of Hermes.
+ATTACH_AT_ONCE = 2
 
 AGENT = """You are Hermes, running inside this tool.
 
 What you know how to do is Hermes Agent's own, installed on this computer: the \
-tools of the `hermes` server ({TOOLS}) read and write its home. Where the text \
-below names one of those tools, it means the tool of that name on the `hermes` \
+tools of the `{SERVER}` server ({TOOLS}) read and write its home. Where the text \
+below names one of those tools, it means the tool of that name on the `{SERVER}` \
 server. What they hold is the same in every chat and on every model this tool \
 runs, which is the point of them.{MEMORY}
 
@@ -215,41 +226,50 @@ def compose(data: dict) -> str:
     """The agent's definition: who it is here, then Hermes's own sections in
     the order Hermes puts them."""
     names = [str(t) for t in data["tools"]]
-    head = (AGENT.replace("{TOOLS}", ", ".join(names))
+    head = (AGENT.replace("{SERVER}", SERVER).replace("{TOOLS}", ", ".join(names))
             .replace("{MEMORY}", MEMORY_NOTE if "memory" in names else ""))
     memory = data.get("memory") if isinstance(data.get("memory"), list) else []
     parts = [head, data.get("guidance"), *memory, data.get("skills")]
     return "\n\n".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
 
 
+_broken: tuple[float, list[str] | None] = (0.0, None)
+_starting = threading.BoundedSemaphore(ATTACH_AT_ONCE)
+
+
 def attach(chat_id: str | None, cwd: str | None = None) -> Brain | None:
     """Everything a Hermes chat needs from the install, or None without one.
     Blocking (it starts Hermes): call it from a thread. Never raises: a chat
     that cannot have Hermes is started as the skill pack, not refused."""
+    global _broken
     try:
         cmd = runtime()
         if cmd is None:
             return None
-        data = section(cmd, cwd)
-        if data is None:
-            # Hermes may have been updated since the command was learned. Only
-            # a command that actually changed is worth a second start.
-            again = runtime(fresh=True)
-            if again is None or again == cmd:
-                return None
-            cmd, data = again, section(again, cwd)
+        at, bad = _broken
+        if bad == cmd and time.monotonic() - at < BROKEN_TTL_S:
+            return None
+        with _starting:
+            data = section(cmd, cwd)
             if data is None:
-                return None
+                # Hermes may have been updated since the command was learned.
+                # Only a command that actually changed is worth a second start.
+                again = runtime(fresh=True)
+                if again is not None and again != cmd:
+                    cmd, data = again, section(again, cwd)
+        if data is None:
+            _broken = (time.monotonic(), cmd)
+            return None
         return Brain(prompt=compose(data), server=server(chat_id, cmd))
     except Exception:
         log.exception("hermes: could not attach the install")
         return None
 
 
-def codex_overrides(srv: dict) -> list[str]:
-    """`-c` arguments that give `codex app-server` the server. Each value is
+def codex_overrides(name: str, srv: dict) -> list[str]:
+    """`-c` arguments that give `codex app-server` a server. Each value is
     TOML, and a JSON string or list of strings is the same thing in TOML."""
-    key = f"mcp_servers.{SERVER}"
+    key = f"mcp_servers.{name}"
     def toml(value) -> str:
         # Not ASCII-escaped: JSON writes a character outside the basic plane
         # as two \u escapes, which TOML refuses.
@@ -257,7 +277,9 @@ def codex_overrides(srv: dict) -> list[str]:
     out = ["-c", f"{key}.command={toml(srv['command'])}",
            "-c", f"{key}.args={toml(srv['args'])}",
            # Hermes is slow to import, and the tool gives a server ten seconds.
-           "-c", f"{key}.startup_timeout_sec=60"]
+           "-c", f"{key}.startup_timeout_sec=60",
+           # Opening a skill can fetch the programs it says it needs.
+           "-c", f"{key}.tool_timeout_sec=600"]
     for k, v in (srv.get("env") or {}).items():
         out += ["-c", f"{key}.env.{k}={toml(v)}"]
     return out

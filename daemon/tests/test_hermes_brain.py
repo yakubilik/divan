@@ -45,9 +45,11 @@ SCHEMAS = {
     "memory": json.loads(%r),
     "terminal": {"type": "object", "properties": {"command": {"type": "string"}}},
 }
-def get_tool_definitions(quiet_mode=False):
+TOOLSET = {"skills_list": "skills", "skill_view": "skills", "skill_manage": "skills",
+           "memory": "memory", "terminal": "terminal"}
+def get_tool_definitions(enabled_toolsets=None, quiet_mode=False):
     return [{"type": "function", "function": {"name": n, "description": "Hermes " + n, "parameters": s}}
-            for n, s in SCHEMAS.items()]
+            for n, s in SCHEMAS.items() if enabled_toolsets is None or TOOLSET[n] in enabled_toolsets]
 def handle_function_call(name, args, session_id=None):
     if args.get("name") == "missing":
         return json.dumps({"success": False, "error": "Skill 'missing' not found."})
@@ -125,6 +127,7 @@ def _install(tmp_path: Path, monkeypatch, last_statement: str = RUNS_MODULE,
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setattr(hermes, "launcher", lambda: str(exe))
     monkeypatch.setattr(hermes, "_runtime", (0.0, None))
+    monkeypatch.setattr(hermes, "_broken", (0.0, None))
     return tree
 
 
@@ -159,7 +162,7 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     p = _claude(tmp_path)
     asyncio.run(p._prepare())
     o = p._options()
-    srv = o.mcp_servers["hermes"]
+    srv = o.mcp_servers[hermes.SERVER]
     assert srv["type"] == "stdio" and srv["args"][-2:] == [str(hermes.HOST), "serve"]
     assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1"}
     # Hermes's own sections, in Hermes's order, after who the agent is here
@@ -173,7 +176,7 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     assert "divan:arxiv" not in text and not o.plugins
     # only the listing is never asked about: opening a skill can fetch what it
     # needs, and writing is writing
-    assert p._session_allow == {"mcp__hermes__skills_list"}
+    assert p._session_allow == {f"mcp__{hermes.SERVER}__skills_list"}
 
 
 def test_a_store_hermes_has_turned_off_is_not_in_the_prompt(monkeypatch, tmp_path):
@@ -201,6 +204,18 @@ def test_without_an_install_it_knows_the_chat_is_what_it_was(monkeypatch, tmp_pa
     o = p._options()
     assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
     assert "divan:arxiv" in o.system_prompt["append"]
+    # and nothing is allowed unasked on the strength of an install that is not there
+    assert not p._session_allow
+
+
+def test_a_broken_install_is_not_started_for_every_chat(monkeypatch, tmp_path):
+    _install(tmp_path, monkeypatch, mcp=False)
+    asked = []
+    real = hermes.section
+    monkeypatch.setattr(hermes, "section", lambda cmd, cwd=None: asked.append(cwd) or real(cmd, cwd))
+    for _ in range(3):
+        assert hermes.attach("chat", str(tmp_path)) is None
+    assert len(asked) == 1
 
 
 def test_each_start_asks_again(monkeypatch, tmp_path):
@@ -213,7 +228,7 @@ def test_each_start_asks_again(monkeypatch, tmp_path):
     assert not p._options().mcp_servers
     _install(tmp_path, monkeypatch)
     asyncio.run(p._prepare())
-    assert "hermes" in p._options().mcp_servers and not p._options().plugins
+    assert hermes.SERVER in p._options().mcp_servers and not p._options().plugins
     _no_install(monkeypatch)
     asyncio.run(p._prepare())
     o = p._options()
@@ -257,8 +272,8 @@ def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
     p = CodexProvider(cfg, emit, None)
 
     async def go():
-        await p._ensure()
         try:
+            await p._ensure()
             # Still kept outside the daemon: the overrides must not make the
             # relay take the session for a subcommand and run it bare.
             return "hermes-codex" in held.live_keys()
@@ -275,11 +290,57 @@ def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
         key, _, value = pair.partition("=")
         given[key] = tomllib.loads(f"v = {value}")["v"]
     want = hermes.server("hermes-codex", hermes.runtime())
-    assert given["mcp_servers.hermes.command"] == want["command"]
-    assert given["mcp_servers.hermes.args"] == want["args"]
-    assert given["mcp_servers.hermes.env.DIVAN_CHAT_ID"] == "hermes-codex"
+    key = f"mcp_servers.{hermes.SERVER}"
+    assert given[f"{key}.command"] == want["command"]
+    assert given[f"{key}.args"] == want["args"]
+    assert given[f"{key}.env.DIVAN_CHAT_ID"] == "hermes-codex"
     start = next(l["obj"] for l in lines if l["obj"].get("method") == "thread/start")
     assert "<available_skills>" in start["params"]["developerInstructions"]
+
+
+def test_a_codex_subcommand_is_still_run_as_it_is():
+    """Only `app-server` with nothing but overrides after it is a session."""
+    session = ["app-server", "-c", "mcp_servers.x.command=\"y\""]
+    assert not held._passthrough("codex", ["app-server"]) and not held._passthrough("codex", session)
+    for args in (["app-server", "daemon"], ["app-server", "generate-json-schema", "--out", "x"],
+                 ["app-server", "-c", "a=b", "daemon"], ["app-server", "--help"], ["mcp", "list"]):
+        assert held._passthrough("codex", args), args
+
+
+def test_the_agent_is_known_by_what_the_app_wrote_not_by_its_name(monkeypatch, tmp_path):
+    """The store's Hermes is the one that is changed. A `hermes.md` the agent
+    creator wrote into the same folder, or the store's own after the person
+    rewrote it, is theirs."""
+    folder = tmp_path / "accounts" / "default" / "agents"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(agents, "ACCOUNTS_DIR", tmp_path / "accounts")
+    path = folder / "hermes.md"
+
+    def written(text: str) -> dict:
+        path.write_text(text, encoding="utf-8")
+        return agents._one(path, "user")
+    store = agents.bundle_file(agents._BY_ID["hermes"], ["arxiv"])
+    assert agents.is_store_bundle(written(store))
+    assert not agents.is_store_bundle(written("---\nname: hermes\n---\nYou are my own courier.\n"))
+    assert not agents.is_store_bundle(written(store.replace("You are Hermes", "You are Hermes, my way")))
+    assert not agents.is_store_bundle(None)
+
+
+def test_a_chat_carries_that_answer_to_its_tool(tmp_path):
+    from divan.config import Config
+    from divan.db import DB
+    from divan.session import ChatSession
+
+    async def nothing(*a, **k):
+        pass
+    db = DB(tmp_path / "db.sqlite")
+    chat = db.create_chat(provider="claude", model="opus", effort="high", perm_mode="bypass",
+                          cwd=str(tmp_path))
+    s = ChatSession(chat, db, Config(), nothing, nothing)
+    s.agent_prompt = lambda chat: "You are Hermes"
+    assert not s._make_provider(chat).cfg.agent_installed
+    s.agent_installed = lambda chat: True
+    assert s._make_provider(chat).cfg.agent_installed
 
 
 def test_the_tools_a_chat_calls_are_hermes_own(monkeypatch, tmp_path):

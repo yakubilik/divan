@@ -43,8 +43,8 @@ class ProviderConfig:
     # the system prompt, which is what makes the chat that agent
     agent_prompt: str | None = None
     agent_name: str | None = None
-    # Whether that agent is one this app installed, and not a file of the
-    # person's own or of the repository's that carries the same name.
+    # Whether that agent is a store pack's definition as this app wrote it, and
+    # not a file of the person's own or of a repository's with the same name.
     agent_installed: bool = False
     # MCP servers the chat's agent brings with it, by name, each as a stdio
     # server: {"command", "args", "env"}. Filled by `Provider.attach_agent`.
@@ -134,9 +134,9 @@ class Provider(ABC):
         be had, the config is put back to the skill pack.
 
         Returns the tools nobody is asked about, as (server, tool), for a
-        provider that asks before a tool runs. They are returned whether or
-        not the install answered this time: a tool kept through a daemon
-        restart still has the server it was started with.
+        provider that asks before a tool runs; none when the install was not
+        attached, so that a server of the person's own with the same name is
+        asked about as it always was.
         """
         from .. import hermes
         if not (self.cfg.agent_installed and self._pack_prompt
@@ -153,7 +153,7 @@ class Provider(ABC):
                 self.cfg.agent_prompt, self.cfg.skill_plugin = brain.prompt, False
                 servers[hermes.SERVER] = brain.server
             self.cfg.mcp_servers = servers
-        return [(hermes.SERVER, tool) for tool in hermes.READ_TOOLS]
+        return [(hermes.SERVER, tool) for tool in hermes.READ_TOOLS] if brain else []
 
     def scratch_dir(self) -> str | None:
         """The chat's own temp folder, its CLI's TMPDIR; None without a chat.

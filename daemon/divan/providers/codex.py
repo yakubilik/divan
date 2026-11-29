@@ -163,7 +163,8 @@ class CodexProvider(Provider):
         # An agent's own servers go in as config overrides, which is how the
         # tool is given a server without writing into the person's config.toml.
         await self.attach_agent()
-        extra = [a for srv in self.cfg.mcp_servers.values() for a in hermes.codex_overrides(srv)]
+        extra = [a for name, srv in self.cfg.mcp_servers.items()
+                 for a in hermes.codex_overrides(name, srv)]
         argv = [cli, "app-server", *extra]
         # Held outside the daemon (`held.py`): the relay stands in for
         # `codex app-server`, and the app-server outlives a daemon restart.
