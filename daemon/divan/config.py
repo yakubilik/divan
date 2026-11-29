@@ -488,7 +488,7 @@ class Config:
         self._hand_seen = {"voice": self.voice, "voice_call": self.voice_call}
 
     def _keep_link(self) -> None:
-        """`link` and `link_port` are only ever set by hand, and the file is
+        """`link`, `link_port` and `link_relay` are only ever set by hand, and the file is
         what counts: a door closed in config.toml must not be written open
         again by a daemon that started while it was on. The running process
         still needs a restart to act on it."""
@@ -500,6 +500,8 @@ class Config:
             self.link = raw["link"] is True
         if isinstance(raw.get("link_port"), int):
             self.link_port = raw["link_port"]
+        if isinstance(raw.get("link_relay"), str):
+            self.link_relay = raw["link_relay"]
 
     def refresh_tunnel(self) -> bool:
         """Re-read the tunnel's settings if config.toml changed under us.
