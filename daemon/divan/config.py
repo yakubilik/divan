@@ -307,6 +307,10 @@ class Config:
         # A listener the tailnet does not guard: only `link = true` opens it. A
         # quoted "false", or any other typo, is a closed door.
         cfg.link = raw.get("link") is True
+        if not isinstance(cfg.link_port, int) or isinstance(cfg.link_port, bool):
+            cfg.link_port = 0
+        if not isinstance(cfg.link_relay, str):
+            cfg.link_relay = ""
         cfg.voice = raw.get("voice") is not False
         cfg.voice_call = raw.get("voice_call") is not False
         cfg._hand_seen = {"voice": cfg.voice, "voice_call": cfg.voice_call}

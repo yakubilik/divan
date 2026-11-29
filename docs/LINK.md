@@ -78,17 +78,21 @@ and is answered with one line, after which the connection is closed:
 
 `bad_code` is a code that is unknown, spent or past its ten minutes. `bad_key`
 is a `pub` that is not a point on P-256; it is checked first and does not spend
-the code. Anything that is not such a line gets no answer.
+the code. `{"ok": false, "error": "failed"}` is the daemon unable to write the
+new device down: the code is spent and nothing was paired. A phone that has
+already closed its side when its line is read gets no answer, and its code is
+not spent. Anything that is not such a line gets no answer.
 
 A connection counts as a stranger from the moment it is accepted until it has
 shown a certificate of a paired device: through the handshake, and through the
 pairing line. The door holds at most 48 strangers at once, six from any one
 address (a v6 address is counted as its /64), and 24 from loopback, which is
 where a relay's callers all arrive from; among those 24 a caller is counted by
-the source the relay saw, six each. A newcomer is never the one turned away,
+the source the relay saw, six each. A newcomer is not the one turned away,
 since it may be a paired phone that has not finished its handshake: whichever
 of those limits is full, the stranger within it who has proved nothing for
-longest is closed instead. So a crowd spends its own places, as long as it
+longest is closed instead (only when every one of them is already on its way
+out is the newcomer closed). So a crowd spends its own places, as long as it
 dials from few addresses; enough addresses at once can still crowd the door,
 and nothing here limits how fast one address may come back. A handshake gets
 ten seconds, and a stranger's connection is closed without waiting more than
@@ -155,7 +159,8 @@ no key and is handed none.
 - **The daemon fetches.** It dials the relay a second time, `DIVAN-RELAY/1
   ACCEPT <id>`, and joins that connection to its own door on loopback. The
   relay releases the phone's handshake into it and carries bytes both ways
-  until either side closes, or neither has sent anything for ten minutes.
+  until either side closes, or neither has sent anything for ten minutes
+  (noticed within another ten).
   The daemon carries at most 128 such connections at once.
 
 The relay carries at most 128 connections for one daemon and lets one source

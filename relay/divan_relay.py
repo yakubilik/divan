@@ -51,7 +51,6 @@ import secrets
 import socket
 
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -158,6 +157,20 @@ async def send(writer: asyncio.StreamWriter, data: bytes) -> None:
     except asyncio.TimeoutError:
         writer.transport.abort()
         raise
+
+
+async def shut(writer: asyncio.StreamWriter) -> None:
+    """Close, and mean it. A socket with unsent bytes outlives `close()` for
+    as long as its peer declines to read them, so it is given a moment and
+    then cut. Whatever counted this connection goes on counting it until
+    this has returned."""
+    try:
+        writer.close()
+        await asyncio.wait_for(writer.wait_closed(), SEND_S)
+    except Exception:
+        pass
+    finally:
+        writer.transport.abort()
 
 
 def pin_of(name: str | None) -> str | None:
@@ -298,7 +311,7 @@ class Relay:
             pass
         finally:
             known()
-            writer.close()
+            await shut(writer)
             self.by_addr[addr] -= 1
             if not self.by_addr[addr]:
                 del self.by_addr[addr]
@@ -324,7 +337,10 @@ class Relay:
                 return
             pub.verify(base64.b64decode(words[2], validate=True),
                        PROOF_CONTEXT + name.lower() + b":" + nonce, ec.ECDSA(hashes.SHA256()))
-        except (ValueError, InvalidSignature):
+        except Exception:
+            # Not a certificate, not a curve this library reads, not a
+            # signature, not this key's: all the same answer, and none of
+            # them a line in the log that a stranger can have at will.
             return
         fp = hashlib.sha256(der).hexdigest()
         if self.allow is not None and fp not in self.allow:
@@ -394,6 +410,8 @@ class Relay:
             await splice(reader, writer, d_reader, d_writer, self.idle)
         finally:
             self.parked.pop(cid, None)
+            # The phone's socket is really gone before its place is given up.
+            await shut(writer)
             host.open -= 1
             host.by_source[addr] -= 1
             if not host.by_source[addr]:

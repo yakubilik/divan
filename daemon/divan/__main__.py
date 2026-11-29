@@ -110,14 +110,15 @@ def cmd_serve(args: argparse.Namespace) -> None:
         if cfg.link:
             from .link import Door, Identity
             inner = next((b for b in binds if b.startswith("127.")), binds[0])
-            door = Door(cfg, Identity.load(), (inner, cfg.port), on_paired=srv.link_paired)
             try:
+                door = Door(cfg, Identity.load(), (inner, cfg.port), on_paired=srv.link_paired)
                 await door.start(None, cfg.resolve_link_port())
                 print(f"link door on port {cfg.resolve_link_port()}, every interface")
-            except OSError as exc:
-                # A port somebody else holds costs the door, not the daemon:
-                # the phones that come over the tailnet are not this door's.
-                print(f"link door not opened: port {cfg.resolve_link_port()}: {exc}", file=sys.stderr)
+            except (OSError, ValueError) as exc:
+                # A port somebody else holds, or an identity file that cannot
+                # be read, costs the door and not the daemon: the phones that
+                # come over the tailnet are not this door's.
+                print(f"link door not opened (port {cfg.resolve_link_port()}): {exc}", file=sys.stderr)
                 logging.getLogger("rac.link").error("link door not opened: %s", exc)
                 door = None
             from .link import RelayClient, parse_relay

@@ -86,6 +86,10 @@ STRANGERS_LOCAL = 24
 #: seconds by default, and a stranger who never says it would hold a socket
 #: that nothing here was counting any more.
 GOODBYE_S = 2
+#: ...and how long a paired phone's connection is given to take what is still
+#: on its way once the daemon has finished: the tail of a download on a slow
+#: line. It stays counted as that device's for as long.
+PIPE_GOODBYE_S = 120
 #: What a pairing code looks like. Anything else is not looked up.
 CODE_SHAPE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 #: Open connections for one device. A phone holds one socket and a handful of
@@ -439,6 +443,11 @@ class Door:
         # whatever became of the TLS on top of it.
         raw = writer.transport
         self._waiting[me] = (key, local, raw)
+        sock = writer.get_extra_info("socket")
+        if sock is not None:
+            # A phone that drove out of range mid-upload says nothing, ever.
+            # The kernel asks after it, so its place does not stay taken.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         self._strangers += 1
         self._strangers_at[key] = self._strangers_at.get(key, 0) + 1
         counted = True
@@ -481,7 +490,7 @@ class Door:
                 self._told(f"unpaired:{key}", "link: %s showed the certificate of a device that is not paired", addr)
                 return
             uncount()
-            await self._pipe(reader, writer, dev)
+            await self._pipe(reader, writer, dev, raw)
         except (ConnectionError, ssl.SSLError, asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
             pass
         except Exception:
@@ -534,8 +543,10 @@ class Door:
             self._told(f"code:{key}", "link: %s tried a pairing code that is unknown, spent or expired", addr)
             await self._say(writer, {"ok": False, "error": "bad_code"})
             return
-        dev, token = self.cfg.add_device(name)
+        had = set(self.cfg.devices)
+        dev = None
         try:
+            dev, token = self.cfg.add_device(name)
             cert = self.identity.sign_device(pub, dev.id)
             dev.link_fp = fingerprint(cert)
             self.cfg.save()
@@ -549,12 +560,18 @@ class Door:
             # The phone never got its token, or the device could not be written
             # down: either way this device is nobody's. The code is spent;
             # pairing again takes a new one.
-            self.cfg.devices.pop(dev.id, None)
+            for made in set(self.cfg.devices) - had:
+                self.cfg.devices.pop(made, None)
             try:
                 self.cfg.save()
             except OSError:
                 pass
             log.warning("link: pairing from %s was not completed (%r); nothing was paired", addr, exc)
+            try:
+                # If it is still there to hear it: the code is gone, and why.
+                await self._say(writer, {"ok": False, "error": "failed"})
+            except Exception:
+                pass
             return
         log.warning("link: paired device %s (%s) from %s", dev.name, dev.id, addr)
         if self.on_paired is not None:
@@ -565,7 +582,8 @@ class Door:
         writer.write(json.dumps(answer, separators=(",", ":")).encode() + b"\n")
         await writer.drain()
 
-    async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, dev: Device) -> None:
+    async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, dev: Device,
+                    raw: asyncio.BaseTransport) -> None:
         if self._open.get(dev.id, 0) >= PER_DEVICE_MAX:
             log.warning("link: device %s (%s) has %d connections open; refusing another",
                         dev.name, dev.id, PER_DEVICE_MAX)
@@ -578,6 +596,16 @@ class Door:
         finally:
             if up_writer is not None:
                 up_writer.close()
+            # Closed here, while it still counts as this device's: a TLS close
+            # waits for the other side, and a device that never answers must
+            # not be able to pile such sockets up beyond its limit.
+            try:
+                writer.close()
+                await asyncio.wait_for(writer.wait_closed(), PIPE_GOODBYE_S)
+            except Exception:
+                pass
+            finally:
+                raw.abort()
             self._open[dev.id] -= 1
             if not self._open[dev.id]:
                 del self._open[dev.id]
@@ -611,7 +639,9 @@ def relay_name(fp: str) -> str:
 
 def parse_relay(text: str) -> tuple[str, int] | None:
     """`host:port` from config.toml, or None for anything else."""
-    host, _, port = (text or "").strip().rpartition(":")
+    if not isinstance(text, str):
+        return None
+    host, _, port = text.strip().rpartition(":")
     if not host or not port.isdigit() or not 0 < int(port) < 65536:
         return None
     return host.strip("[]"), int(port)
@@ -736,5 +766,13 @@ class RelayClient:
         except (OSError, asyncio.TimeoutError):
             pass
         finally:
+            # Cut if they will not close: a relay that stopped reading must
+            # not be able to keep a socket of this daemon's.
             for w in writers:
-                w.close()
+                try:
+                    w.close()
+                    await asyncio.wait_for(w.wait_closed(), GOODBYE_S)
+                except Exception:
+                    pass
+                finally:
+                    w.transport.abort()
