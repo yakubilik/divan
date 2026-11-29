@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A blind relay for Divan's link door (docs/LINK.md).
 
-    python divan_relay.py --port 8793 [--allow <fingerprint> ...]
+    python divan_relay.py --name relay.example.org:8793 [--allow <fingerprint> ...]
 
 A phone that is not on the same network as its computer cannot dial it: the
 computer is behind a router and has no address the phone can reach. Both can
@@ -17,10 +17,13 @@ secret.
 
 How the two sides find each other:
 
-- A daemon dials in and says `DIVAN-RELAY/1 HOST`. It is given a nonce and
-  proves it holds its identity key by signing it; from then on it is known here
-  by its certificate's sha256, the same pin its phones hold. It keeps this
-  connection open and nothing private ever travels on it.
+- A daemon dials in and says `DIVAN-RELAY/1 HOST <the address it dialled>`.
+  It is given a nonce and proves it holds its identity key by signing the
+  nonce together with that address; from then on it is known here by its
+  certificate's sha256, the same pin its phones hold. The address is in the
+  signature so that a proof made for one relay is no use at another: `--name`
+  is what this relay answers to, and a proof for any other name is refused.
+  The daemon keeps this connection open and nothing private travels on it.
 - A phone simply starts TLS, with the pin as the server name. The first record
   of a TLS handshake carries that name in the clear, so the relay reads the
   name without being a party to anything, and tells the daemon it has a caller.
@@ -41,7 +44,9 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import logging
+import re
 import secrets
 import socket
 
@@ -69,9 +74,20 @@ HOST_QUIET_S = 90
 #: A spliced pair with no byte either way for this long is closed. The app
 #: pings its socket every 15 s, so only a dead pair is ever this quiet.
 IDLE_S = 600
-PER_HOST_MAX = 64
+#: A write to somebody who has stopped reading is given this long.
+SEND_S = 10
+#: Connections being carried for one daemon, and how many of them one source
+#: may hold: a phone opens a socket and a handful of requests at once, and no
+#: one address should be able to take every place a daemon has.
+PER_HOST_MAX = 128
+PER_SOURCE_HOST_MAX = 16
+#: Connections of every kind from one source (a v6 source is its /64).
 PER_ADDR_MAX = 128
 PARKED_MAX = 256
+#: Connections that have not yet said what they are, at once, from everybody.
+FRESH_MAX = 512
+#: What a relay's own name may look like: `host:port`.
+NAME_SHAPE = re.compile(rb"[A-Za-z0-9.\-\[\]:]{3,255}")
 
 # A fatal TLS alert, `unrecognized_name`: what a phone is told when the daemon
 # it asked for is not here, so that it reads as "not reachable" rather than as
@@ -114,6 +130,27 @@ def server_name(hello: bytes) -> str | None:
     return None
 
 
+def source_key(addr: str) -> str:
+    """What a source is counted under: a v4 address is itself, a v6 one its
+    /64, since that much is one machine's to dial from."""
+    try:
+        ip = ipaddress.ip_address(addr.split("%")[0])
+    except ValueError:
+        return addr
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
+async def send(writer: asyncio.StreamWriter, data: bytes) -> None:
+    """Write to a peer that may have stopped reading. A drain with no limit is
+    a task held for as long as somebody else likes."""
+    writer.write(data)
+    await asyncio.wait_for(writer.drain(), SEND_S)
+
+
 def pin_of(name: str | None) -> str | None:
     """The fingerprint a server name stands for, or None."""
     if not name or not name.endswith(NAME_SUFFIX):
@@ -128,18 +165,30 @@ async def splice(a_reader: asyncio.StreamReader, a_writer: asyncio.StreamWriter,
                  b_reader: asyncio.StreamReader, b_writer: asyncio.StreamWriter,
                  idle: float | None = None) -> None:
     """Carry bytes both ways until either side closes, or neither has said
-    anything for `idle` seconds."""
+    anything for `idle` seconds. Neither: a long download is one direction
+    silent for as long as it takes, and that is not idleness."""
+    loop = asyncio.get_running_loop()
+    last = loop.time()
+
     async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+        nonlocal last
         while True:
-            data = await (asyncio.wait_for(src.read(65536), idle) if idle else src.read(65536))
+            try:
+                data = await (asyncio.wait_for(src.read(65536), idle) if idle else src.read(65536))
+            except asyncio.TimeoutError:
+                if loop.time() - last >= idle:
+                    return
+                continue
             if not data:
                 return
+            last = loop.time()
             dst.write(data)
             await dst.drain()
+            last = loop.time()
 
     ways = [asyncio.create_task(pump(a_reader, b_writer)), asyncio.create_task(pump(b_reader, a_writer))]
     try:
-        _, pending = await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
     finally:
         for t in ways:
             t.cancel()
@@ -151,17 +200,26 @@ class Host:
         self.fp = fp
         self.writer = writer
         self.open = 0
+        #: How many of those each source holds.
+        self.by_source: dict[str, int] = {}
 
 
 class Relay:
-    def __init__(self, allow: set[str] | None = None, idle: float = IDLE_S):
+    def __init__(self, allow: set[str] | None = None, idle: float = IDLE_S, name: str | None = None):
         self.allow = allow
         self.idle = idle
+        #: The `host:port` daemons are told to dial. A proof names the relay
+        #: it was made for, and with this set only one made for this relay is
+        #: taken. None takes a proof for any name (a test, or a relay embedded
+        #: in something else); the command line always sets it.
+        self.name = name
         self.hosts: dict[str, Host] = {}
-        #: Phones waiting for their daemon: id -> a future the daemon's second
-        #: connection is handed over through.
-        self.parked: dict[str, asyncio.Future] = {}
+        #: Phones waiting for their daemon: id -> the future the daemon's
+        #: second connection is handed over through, and the event that says
+        #: the phone's side is finished with it.
+        self.parked: dict[str, tuple[asyncio.Future, asyncio.Event]] = {}
         self.by_addr: dict[str, int] = {}
+        self.fresh = 0
         self._server: asyncio.Server | None = None
 
     async def start(self, host: str | None, port: int) -> None:
@@ -179,40 +237,55 @@ class Relay:
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
-        addr = peer[0] if peer else "?"
-        if self.by_addr.get(addr, 0) >= PER_ADDR_MAX:
-            writer.close()
+        addr = source_key(peer[0]) if peer else "?"
+        if self.by_addr.get(addr, 0) >= PER_ADDR_MAX or self.fresh >= FRESH_MAX:
+            writer.transport.abort()
             return
         self.by_addr[addr] = self.by_addr.get(addr, 0) + 1
-        sock = writer.get_extra_info("socket")
-        if sock is not None:
-            # A peer that vanished without closing is found by the kernel
-            # rather than held here for ever.
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        self.fresh += 1
+        fresh = True
+
+        def known() -> None:
+            nonlocal fresh
+            if fresh:
+                fresh = False
+                self.fresh -= 1
+
         try:
+            sock = writer.get_extra_info("socket")
+            if sock is not None:
+                # A peer that vanished without closing is found by the kernel
+                # rather than held here for ever.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             head = await asyncio.wait_for(reader.readexactly(5), HELLO_S)
             if head[0] == 0x16:
-                await self._phone(head, reader, writer)
+                await self._phone(head, reader, writer, addr, known)
             elif head == MAGIC[:5]:
                 line = head + await asyncio.wait_for(reader.readline(), HELLO_S)
                 words = line[len(MAGIC):].split()
-                if line.startswith(MAGIC) and words == [b"HOST"]:
-                    await self._host(reader, writer, addr)
+                if line.startswith(MAGIC) and len(words) == 2 and words[0] == b"HOST":
+                    await self._host(words[1], reader, writer, addr, known)
                 elif line.startswith(MAGIC) and len(words) == 2 and words[0] == b"ACCEPT":
-                    await self._accept(words[1].decode("ascii", "replace"), reader, writer)
+                    await self._accept(words[1].decode("ascii", "replace"), reader, writer, known)
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, ValueError, OSError):
             pass
         finally:
+            known()
             writer.close()
             self.by_addr[addr] -= 1
             if not self.by_addr[addr]:
                 del self.by_addr[addr]
 
     # ── a daemon registering ────────────────────────────────────────────────
-    async def _host(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, addr: str) -> None:
+    async def _host(self, name: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                    addr: str, known) -> None:
+        if not NAME_SHAPE.fullmatch(name):
+            return
+        if self.name is not None and name.decode().lower() != self.name.lower():
+            await send(writer, b"ERR wrong_name\n")
+            return
         nonce = secrets.token_hex(32).encode()
-        writer.write(b"NONCE " + nonce + b"\n")
-        await writer.drain()
+        await send(writer, b"NONCE " + nonce + b"\n")
         words = (await asyncio.wait_for(reader.readline(), HELLO_S)).split()
         if len(words) != 3 or words[0] != b"PROOF":
             return
@@ -221,13 +294,13 @@ class Relay:
             pub = x509.load_der_x509_certificate(der).public_key()
             if not isinstance(pub, ec.EllipticCurvePublicKey):
                 return
-            pub.verify(base64.b64decode(words[2], validate=True), PROOF_CONTEXT + nonce, ec.ECDSA(hashes.SHA256()))
+            pub.verify(base64.b64decode(words[2], validate=True),
+                       PROOF_CONTEXT + name.lower() + b":" + nonce, ec.ECDSA(hashes.SHA256()))
         except (ValueError, InvalidSignature):
             return
         fp = hashlib.sha256(der).hexdigest()
         if self.allow is not None and fp not in self.allow:
-            writer.write(b"ERR not_allowed\n")
-            await writer.drain()
+            await send(writer, b"ERR not_allowed\n")
             log.warning("refused daemon %s… from %s: not on the allow list", fp[:8], addr)
             return
         # The same daemon again is the same daemon after its network changed:
@@ -237,8 +310,8 @@ class Relay:
             old.writer.close()
         me = Host(fp, writer)
         self.hosts[fp] = me
-        writer.write(b"OK\n")
-        await writer.drain()
+        known()
+        await send(writer, b"OK\n")
         log.info("daemon %s… registered from %s (%d here)", fp[:8], addr, len(self.hosts))
         try:
             while True:
@@ -246,65 +319,88 @@ class Relay:
                 if not line:
                     return
                 if line.strip() == b"PING":
-                    writer.write(b"PONG\n")
-                    await writer.drain()
+                    # A daemon that pings and never reads the answers is not
+                    # one to keep a place for.
+                    await send(writer, b"PONG\n")
         finally:
             if self.hosts.get(fp) is me:
                 del self.hosts[fp]
                 log.info("daemon %s… gone (%d here)", fp[:8], len(self.hosts))
 
     # ── a phone calling ─────────────────────────────────────────────────────
-    async def _phone(self, head: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _phone(self, head: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                     addr: str, known) -> None:
         size = int.from_bytes(head[3:5], "big")
         if not 4 <= size <= 16384:
             return
         hello = await asyncio.wait_for(reader.readexactly(size), HELLO_S)
         host = self.hosts.get(pin_of(server_name(hello)) or "")
-        if host is None or host.open >= PER_HOST_MAX or len(self.parked) >= PARKED_MAX:
-            writer.write(ALERT_UNKNOWN_NAME)
-            await writer.drain()
+        if host is None or host.open >= PER_HOST_MAX or len(self.parked) >= PARKED_MAX \
+                or host.by_source.get(addr, 0) >= PER_SOURCE_HOST_MAX:
+            await send(writer, ALERT_UNKNOWN_NAME)
             return
+        known()
         cid = secrets.token_hex(16)
         fetched: asyncio.Future = asyncio.get_running_loop().create_future()
-        self.parked[cid] = fetched
-        host.open += 1
         done = asyncio.Event()
+        self.parked[cid] = (fetched, done)
+        host.open += 1
+        host.by_source[addr] = host.by_source.get(addr, 0) + 1
+        d_writer = None
         try:
-            host.writer.write(b"CONN " + cid.encode() + b"\n")
-            await host.writer.drain()
-            d_reader, d_writer, d_done = await asyncio.wait_for(fetched, HELLO_S)
-            done = d_done
-            d_writer.write(head + hello)
-            await d_writer.drain()
+            try:
+                await send(host.writer, b"CONN " + cid.encode() + b"\n")
+            except (asyncio.TimeoutError, ConnectionError, OSError):
+                # Its control channel is not being read. That daemon is not
+                # here in any sense a phone could use.
+                host.writer.close()
+                raise
+            d_reader, d_writer = await asyncio.wait_for(fetched, HELLO_S)
+            await send(d_writer, head + hello)
             await splice(reader, writer, d_reader, d_writer, self.idle)
         finally:
             self.parked.pop(cid, None)
             host.open -= 1
+            host.by_source[addr] -= 1
+            if not host.by_source[addr]:
+                del host.by_source[addr]
+            # Whatever happened, the daemon's side is let go of: it only ever
+            # waits on this.
             done.set()
 
-    async def _accept(self, cid: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        fetched = self.parked.pop(cid, None)
-        if fetched is None or fetched.done():
+    async def _accept(self, cid: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, known) -> None:
+        parked = self.parked.pop(cid, None)
+        if parked is None or parked[0].done():
             return
+        known()
+        fetched, done = parked
         # The phone's side does the carrying; this side only has to keep its
         # socket open until that is over.
-        done = asyncio.Event()
-        fetched.set_result((reader, writer, done))
+        fetched.set_result((reader, writer))
         await done.wait()
 
 
 async def main() -> None:
     ap = argparse.ArgumentParser(description="A blind relay for Divan's link door.")
     ap.add_argument("--host", default=None, help="address to listen on (default: every interface)")
-    ap.add_argument("--port", type=int, default=8793)
-    ap.add_argument("--allow", nargs="*", metavar="FINGERPRINT",
+    ap.add_argument("--port", type=int, default=None, help="default: the port in --name")
+    ap.add_argument("--name", required=True, metavar="HOST:PORT",
+                    help="the address daemons are told to dial (`link_relay` in their config.toml); "
+                         "a daemon's proof names it, and one made for another relay is refused")
+    ap.add_argument("--allow", nargs="+", metavar="FINGERPRINT",
                     help="only these daemons may register (the `fp` in `divan pair --link`)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    allow = {a.lower() for a in args.allow} if args.allow else None
-    relay = Relay(allow)
-    await relay.start(args.host, args.port)
-    log.info("relay on port %d, %s", relay.port,
+    if not NAME_SHAPE.fullmatch(args.name.encode()) or not args.name.rpartition(":")[2].isdigit():
+        ap.error("--name must be host:port")
+    allow = None
+    if args.allow is not None:
+        allow = {a.lower() for a in args.allow}
+        if any(not re.fullmatch(r"[0-9a-f]{64}", a) for a in allow):
+            ap.error("--allow takes fingerprints: 64 hex characters each")
+    relay = Relay(allow, name=args.name)
+    await relay.start(args.host, args.port or int(args.name.rpartition(":")[2]))
+    log.info("relay %s on port %d, %s", args.name, relay.port,
              f"{len(allow)} daemon(s) allowed" if allow else "open to any daemon")
     await asyncio.Event().wait()
 

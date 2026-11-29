@@ -82,14 +82,15 @@ the code. Anything that is not such a line gets no answer.
 
 A connection counts as a stranger from the moment it is accepted until it has
 shown a certificate of a paired device: through the handshake, and through the
-pairing line. The door holds at most 48 strangers at once and six from any one
-address (a v6 address is counted as its /64; loopback is not counted, which is
-where a relay on the same machine would hand its callers over). A seventh from
-one address is closed at once. When all 48 places are taken the newcomer is
-still let in, since it may be a paired phone that has not finished its
-handshake, and the stranger who has proved nothing for longest is closed
-instead. A handshake gets ten seconds, and a stranger's connection is closed
-without waiting more than two for a TLS goodbye.
+pairing line. The door holds at most 48 strangers at once: six from any one
+address (a v6 address is counted as its /64) and 24 from loopback, which is
+where a relay's callers all arrive from. A newcomer is never the one turned
+away, since it may be a paired phone that has not finished its handshake: when
+its address is full, the stranger from that address who has proved nothing for
+longest is closed instead, and when all 48 places are taken, the one who has
+waited longest of all. So a crowd spends its own places. A handshake gets ten
+seconds, and a stranger's connection is closed without waiting more than two
+for a TLS goodbye.
 
 **A client certificate this identity did not sign** fails the handshake.
 
@@ -130,13 +131,17 @@ The phone's TLS does not end at the relay. It ends at the door, exactly as on
 the same Wi-Fi: same pin, same client certificate, same refusals. The relay has
 no key and is handed none.
 
-- **The daemon registers.** It dials the relay, sends `DIVAN-RELAY/1 HOST`, is
-  given `NONCE <64 hex>`, and answers `PROOF <base64 certificate> <base64
+- **The daemon registers.** It dials the relay and sends `DIVAN-RELAY/1 HOST
+  <relay>`, the relay as `link_relay` names it, lower-cased. It is given
+  `NONCE <64 hex>` and answers `PROOF <base64 certificate> <base64
   signature>`: its identity certificate, and an ECDSA signature by that key
-  over `divan-relay-host-v1:` followed by the nonce. The relay checks the
-  signature and from then on knows this connection by the certificate's
-  sha256, the pin. `OK`, or `ERR not_allowed` from a relay started with
-  `--allow` and a list this pin is not on. The daemon sends `PING` every 25
+  over `divan-relay-host-v1:<relay>:<nonce>`. The relay's name is in what is
+  signed so that a proof made for one relay cannot be passed along to
+  another; a relay answers `ERR wrong_name` to any name but its own
+  (`--name`), which is why `link_relay` has to be written the way the relay
+  was started. Then `OK`, or `ERR not_allowed` from a relay started with
+  `--allow` and a list this pin is not on. From then on the relay knows this
+  connection by the certificate's sha256, the pin. The daemon sends `PING` every 25
   seconds and is answered `PONG`; it dials again, with a growing pause, when
   the connection goes.
 - **The phone calls.** It opens TLS to the relay's address with the server
@@ -148,6 +153,14 @@ no key and is handed none.
   ACCEPT <id>`, and joins that connection to its own door on loopback. The
   relay releases the phone's handshake into it and carries bytes both ways
   until either side closes, or neither has sent anything for ten minutes.
+  The daemon carries at most 128 such connections at once.
+
+The relay carries at most 128 connections for one daemon and lets one source
+address hold 16 of them, so that no one address can take every place a daemon
+has. It cannot tell a paired phone from a stranger, which is the price of
+being blind: several addresses together can still fill a daemon's places at
+the relay, and the door then sees them as strangers from loopback and gives
+them its 24.
 
 What the relay can do: refuse to carry, and see the pin a phone asked for, the
 two addresses, and the size and timing of what went by. What it cannot: read

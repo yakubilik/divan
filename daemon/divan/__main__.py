@@ -119,7 +119,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 print(f"link_relay is not host:port, ignored: {cfg.link_relay!r}", file=sys.stderr)
             if relay_at is not None:
                 relayer = asyncio.create_task(
-                    RelayClient(door.identity, relay_at, cfg.resolve_link_port()).run())
+                    RelayClient(door.identity, relay_at, cfg.resolve_link_port(), cfg.link_relay).run())
         reaper = asyncio.create_task(srv.reaper())
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())

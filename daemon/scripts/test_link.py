@@ -168,6 +168,9 @@ async def main() -> None:
     # at once, and gives the places back when they leave.
     spare = Phone()
     ok, _ = await spare.pair(port, link.mint_code("Spare phone"))
+    # Everything here dials from loopback, which has a limit of its own (a
+    # relay's callers arrive there); lifted for this part to meet the door's.
+    local_limit, link.STRANGERS_LOCAL = link.STRANGERS_LOCAL, 10_000
     silent = [await asyncio.open_connection("127.0.0.1", port) for _ in range(link.STRANGERS_MAX + 30)]
     await asyncio.sleep(0.5)
     held = 0
@@ -193,6 +196,27 @@ async def main() -> None:
     await asyncio.sleep(0.3)
     back = await spare.echo(port, with_cert=True)
     check(back == b"daemon heard: hello daemon\n", "with every place taken, a paired phone is still let in", repr(back))
+    for _r, w in silent:
+        w.close()
+    await asyncio.sleep(0.5)
+    link.STRANGERS_LOCAL = local_limit
+
+    # Loopback's own share: a crowd brought by a relay fills that and no more,
+    # and a paired phone coming the same way still gets through it.
+    silent = [await asyncio.open_connection("127.0.0.1", port) for _ in range(link.STRANGERS_LOCAL + 10)]
+    await asyncio.sleep(0.5)
+    held = 0
+    for r, _w in silent:
+        try:
+            await asyncio.wait_for(r.read(1), 0.01)
+        except asyncio.TimeoutError:
+            held += 1
+        except OSError:
+            pass
+    back = await spare.echo(port, with_cert=True)
+    check(held == link.STRANGERS_LOCAL and back == b"daemon heard: hello daemon\n",
+          "loopback holds its own share of the places, and a paired phone still gets through it",
+          f"{held} held, limit {link.STRANGERS_LOCAL}; phone got {back!r}")
     for _r, w in silent:
         w.close()
     await asyncio.sleep(0.5)

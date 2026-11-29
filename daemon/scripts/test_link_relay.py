@@ -77,6 +77,7 @@ async def main() -> None:
 
     relay = divan_relay.Relay()
     await relay.start("127.0.0.1", 0)
+    relay.name = f"127.0.0.1:{relay.port}"
     registration = link.RelayClient(identity, ("127.0.0.1", relay.port), door.ports[0])
     running = asyncio.create_task(registration.run())
     await asyncio.wait_for(registration.registered.wait(), 5)
@@ -125,11 +126,16 @@ async def main() -> None:
     check(refused, "a phone asking for a daemon that is not here is turned away")
 
     # Who may register.
-    async def register(sign_with, relay_port: int) -> bytes:
+    async def register(sign_with, relay_port: int, name: bytes | None = None) -> bytes:
+        name = name or f"127.0.0.1:{relay_port}".encode()
         r, w = await asyncio.open_connection("127.0.0.1", relay_port)
-        w.write(b"DIVAN-RELAY/1 HOST\n")
-        nonce = (await r.readline()).split()[1]
-        sig = sign_with.sign(link.RELAY_PROOF_CONTEXT + nonce, ec.ECDSA(hashes.SHA256()))
+        w.write(b"DIVAN-RELAY/1 HOST " + name + b"\n")
+        first = await r.readline()
+        if not first.startswith(b"NONCE"):
+            w.close()
+            return first
+        nonce = first.split()[1]
+        sig = sign_with.sign(link.RELAY_PROOF_CONTEXT + name + b":" + nonce, ec.ECDSA(hashes.SHA256()))
         w.write(b"PROOF " + base64.b64encode(identity.der) + b" " + base64.b64encode(sig) + b"\n")
         await w.drain()
         said = await asyncio.wait_for(r.read(64), 3)
@@ -140,6 +146,23 @@ async def main() -> None:
     said = await register(ec.generate_private_key(ec.SECP256R1()), relay.port)
     check(said == b"" and relay.hosts.get(identity.fp) is held,
           "somebody showing the daemon's certificate without its key does not take its place", repr(said))
+
+    said = await register(identity.key, relay.port, name=b"another.relay:8793")
+    check(said.strip() == b"ERR wrong_name" and relay.hosts.get(identity.fp) is held,
+          "a proof made for another relay is not taken here", repr(said))
+
+    # One source may not take every place a daemon has at the relay.
+    crowd = []
+    turned = 0
+    for _ in range(divan_relay.PER_SOURCE_HOST_MAX + 4):
+        try:
+            crowd.append(await dial(relay.port, identity.fp))
+        except (ssl.SSLError, ConnectionError, OSError, asyncio.TimeoutError):
+            turned += 1
+    check(turned == 4, "one source holds a bounded share of a daemon's places", f"{turned} turned away")
+    for _r, w in crowd:
+        w.close()
+    await asyncio.sleep(0.5)
 
     closed = divan_relay.Relay(allow={"f" * 64})
     await closed.start("127.0.0.1", 0)

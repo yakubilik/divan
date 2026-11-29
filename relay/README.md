@@ -14,19 +14,27 @@ is will do. Python 3.11 or newer.
 
 ```bash
 pip install "cryptography>=42"
-python divan_relay.py --port 8793 --allow <fingerprint>
+python divan_relay.py --name your.server:8793 --allow <fingerprint>
 ```
 
 or
 
 ```bash
 docker build -t divan-relay .
-docker run -d --restart unless-stopped -p 8793:8793 divan-relay --allow <fingerprint>
+docker run -d --restart unless-stopped -p 8793:8793 divan-relay \
+  --name your.server:8793 --allow <fingerprint>
 ```
 
+`--name` is the address computers are told to dial, exactly as it will be
+written in their `link_relay`. A computer signs that name when it registers,
+and the relay refuses a proof made for any other, so one relay cannot pass
+itself off as your computer at another.
+
 `<fingerprint>` is the `fp` in the link `divan pair --link` prints, one per
-computer that may use this relay. Without `--allow` the relay carries for any
-daemon that can reach it, which on the open internet means for strangers too.
+computer that may use this relay; each is 64 hex characters. Leave `--allow`
+out altogether and the relay carries for any daemon that can reach it, which
+on the open internet means for strangers too. (`--allow` with nothing after it
+is an error, not "everybody".)
 
 Open the port in the server's firewall, then on the computer:
 
