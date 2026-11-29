@@ -299,6 +299,11 @@ interface State {
   /** The picture of the product each listed chat is filed under, by project id. */
   projectMarks: Record<string, ProjectMark>;
   showArchived: boolean;
+  /** The archive comes a page at a time (`chat.archived`): whether the
+   *  computer has older archived chats than the ones in hand, and whether a
+   *  page is on its way. */
+  archiveMore: boolean;
+  archiveLoading: boolean;
   events: Record<string, RacEvent[]>;
   live: Record<string, LiveText | null>;
   progress: Record<string, TurnProgress | null>;
@@ -325,6 +330,8 @@ interface State {
   unlock: () => Promise<boolean>;
   lock: () => void;
   refresh: () => Promise<void>;
+  /** The next page of the archive, when it is scrolled to the end. */
+  loadMoreArchived: () => Promise<void>;
   refreshHost: () => Promise<void>;
   // Where the active computer stands against origin/main.
   updateStatus: UpdateStatus | null;
@@ -449,6 +456,13 @@ const inFlightOpen = new Map<string, Promise<void>>();
 /** Chats on screen from this phone's own copy that the computer has not yet
  *  been asked about: how far behind the copy is, is not known. */
 const fromCopy = new Set<string>();
+
+/** How many archived chats come at a time: the first page with the list, the
+ *  next ones as the archive is scrolled to its end. */
+export const ARCHIVE_PAGE = 10;
+/** The oldest `updated_at` of the archived chats in hand: the next page is
+ *  older than this. */
+let archiveCursor: number | null = null;
 
 /** chat id -> the last sequence number it held when the socket went. A
  *  reconnect is caught up from here, not from the newest event in hand: the
@@ -936,7 +950,7 @@ export const useStore = create<State>((set, get) => {
     loginBusy: false, loginSubmitting: false, installLog: '',
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
-    chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
+    chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
     agents: [], agentsLoaded: false, storeSources: [], storeLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
     ustabasi: null, ustabasiError: null, ustabasiOld: false, divan: {}, openCard: null,
     chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
@@ -1098,9 +1112,15 @@ export const useStore = create<State>((set, get) => {
     },
 
     refresh: async () => {
-      const r = await client.call('chat.list', { include_archived: true });
+      // Every chat in the list, but only the newest page of the archive: sent
+      // whole it was 1.4 MB at 1001 archived chats (29 Nov 2026), and the
+      // phone stopped reading it part way. The rest comes as it is scrolled.
+      const r = await client.call('chat.list', { include_archived: true, archived_limit: ARCHIVE_PAGE });
       const chats: Record<string, Chat> = {};
       for (const c of r.chats as Chat[]) chats[c.id] = c;
+      const archived = (r.chats as Chat[]).filter((c) => c.archived);
+      archiveCursor = archived.length ? Math.min(...archived.map((c) => c.updated_at)) : null;
+      set({ archiveMore: archived.length >= ARCHIVE_PAGE });
       // Swapping the list and dropping the old computer's per-chat state in one
       // set() is what makes the switch a single frame instead of a flicker.
       const people = r.people ?? NOBODY;
@@ -1109,6 +1129,30 @@ export const useStore = create<State>((set, get) => {
       if (get().switching) settleSwitch({ chats, groups: r.groups, people, agentMarks, projectMarks, chatsLoaded: true });
       else set({ chats, groups: r.groups, people, agentMarks, projectMarks, chatsLoaded: true });
       saveListSoon();
+    },
+
+    loadMoreArchived: async () => {
+      const st = get();
+      if (!st.archiveMore || st.archiveLoading || st.conn !== 'online') return;
+      const host = st.activeHostId;
+      set({ archiveLoading: true });
+      try {
+        const r = await client.call('chat.archived', { before: archiveCursor, limit: ARCHIVE_PAGE });
+        if (get().activeHostId !== host) return;
+        const page = (r.chats ?? []) as Chat[];
+        if (page.length) archiveCursor = Math.min(...page.map((c) => c.updated_at));
+        const chats = { ...get().chats };
+        // A chat already in hand is the newer copy of it.
+        for (const c of page) if (!chats[c.id]) chats[c.id] = c;
+        set({ chats, archiveMore: !!r.more && page.length > 0,
+              agentMarks: { ...get().agentMarks, ...(r.agent_marks ?? {}) },
+              projectMarks: { ...get().projectMarks, ...(r.project_marks ?? {}) } });
+      } catch {
+        // A computer from before chat.archived sent its whole archive already.
+        set({ archiveMore: false });
+      } finally {
+        set({ archiveLoading: false });
+      }
     },
 
     setShowArchived: (v) => { set({ showArchived: v }); },
