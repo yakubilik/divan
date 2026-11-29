@@ -117,6 +117,10 @@ class Device:
     # tunnel, and every other one only off it. A row from before the field is
     # a device that was never the tunnel's.
     tunnel: bool = False
+    # The sha256 of the certificate this device was given when it paired
+    # through the link door (link.py). The door lets a connection through only
+    # for a certificate found here, so removing the device closes that too.
+    link_fp: str | None = None
     # Where a tunnel device last connected from, and every address it has
     # connected from before — a new one is worth telling the phone about, and
     # only once. The second is a list of `tunnel_key`s: a v6 address is its /64.
@@ -165,6 +169,13 @@ class Config:
     # only if that address is listed here. Addresses or CIDR blocks, IPv4 or
     # IPv6. Empty means nobody, which is the point — starting a tunnel opens
     # nothing by itself, and a tailnet client never meets this list at all.
+    # The link door (link.py): TLS on its own port, on every interface, for a
+    # phone that is not on the tailnet. Both ends are pinned at pairing, and a
+    # connection that passes is handed to the port above. Off until somebody
+    # turns it on by hand: it is a listener the tailnet does not guard.
+    # `link_port` 0 means two above `port` (one above is the board's).
+    link: bool = False
+    link_port: int = 0
     tunnel_allow_ips: list[str] = field(default_factory=list)
     # Cloudflare Access in front of the tunnel's hostname: a sign-in at the
     # edge, which then puts a signed token on every request it lets through.
@@ -322,6 +333,8 @@ class Config:
             "host_name": self.host_name,
             "port": self.port,
             "bind": self.bind,
+            "link": self.link,
+            "link_port": self.link_port,
             "tunnel_allow_ips": self.tunnel_allow_ips,
             "tunnel_access_team": self.tunnel_access_team,
             "tunnel_access_aud": self.tunnel_access_aud,
@@ -632,6 +645,9 @@ class Config:
         if addr.version == 6:
             return str(ipaddress.ip_network(f"{addr}/64", strict=False))
         return str(addr)
+
+    def resolve_link_port(self) -> int:
+        return self.link_port or self.port + 2
 
     def resolve_bind(self) -> list[str]:
         out: list[str] = []

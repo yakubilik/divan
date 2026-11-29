@@ -1,0 +1,393 @@
+"""The link door: a way in that does not need a tailnet.
+
+Everything else this daemon serves is plain `ws://` and `http://`, and leans on
+the tailnet twice: WireGuard keeps the hop secret, and only a tailnet member can
+reach the port at all. A phone on the same Wi-Fi without Tailscale gets neither,
+and a phone anywhere else gets nothing.
+
+This door leans on nobody. It is TLS 1.3 with both ends checking the other
+against what they exchanged when they paired:
+
+- The daemon holds one identity, a key and a self-signed certificate. The
+  certificate's sha256 is in the pairing link, so the phone knows exactly which
+  certificate to expect and refuses any other. No name, no authority, no date
+  is consulted: the pin is the whole check, and it was carried by a QR code
+  somebody held a phone up to.
+- The phone makes a key of its own (one that never leaves the phone) and sends
+  the public half when it pairs. The daemon signs a certificate for it with its
+  identity, and from then on only a connection presenting a certificate this
+  identity signed, for a device that is still on the list, is let through.
+
+Behind the door is the daemon itself, on loopback: the bytes of a connection
+that passed are handed to the ordinary port unread, so the WebSocket, uploads
+and files all work as they do on a tailnet, and the device token is still asked
+for by every one of them. A connection that did not pass never reaches that
+port. What a stranger can touch is the TLS handshake and one bounded line.
+
+Pairing through this door does not put a lasting secret in the QR code. The
+link carries a code that works once and for ten minutes; the device token is
+made when the code is spent and travels back inside the pinned connection.
+
+Off unless `link = true` in config.toml.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import datetime
+import hashlib
+import json
+import logging
+import os
+import secrets
+import ssl
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from . import config as config_mod
+from .config import Config, Device
+
+log = logging.getLogger("rac.link")
+
+#: How long a pairing code is good for. Long enough to walk to the phone and
+#: scan; short enough that a photograph of the screen is worth nothing by the
+#: time anybody looks at it.
+PAIR_TTL_S = 600
+#: A pairing request is one line of JSON: a code and a 65-byte key, base64.
+#: Anything longer is not a pairing request.
+PAIR_LINE_MAX = 4096
+#: How long a connection that has shown no certificate gets to say its line.
+PAIR_WAIT_S = 10
+#: Connections that have not proved anything yet, at once. Past this the door
+#: stops listening to new strangers rather than queueing them.
+STRANGERS_MAX = 16
+#: Open connections for one device. A phone holds one socket and a handful of
+#: requests; this is room for that many times over and a wall for a loop.
+PER_DEVICE_MAX = 64
+
+_YEARS = datetime.timedelta(days=365 * 30)
+
+
+def link_dir() -> Path:
+    # Read at call time: the tests point DIVAN_HOME somewhere else before the
+    # import, and a second daemon on one machine has a home of its own.
+    return config_mod.CONFIG_DIR / "link"
+
+
+def fingerprint(der: bytes) -> str:
+    return hashlib.sha256(der).hexdigest()
+
+
+def read_point(point: bytes) -> ec.EllipticCurvePublicKey:
+    """A phone's public key as its keychain hands it over: the uncompressed
+    P-256 point, 65 bytes. Anything else raises ValueError — the identity
+    vouches for one curve, and a key it cannot read is not one it signs."""
+    if len(point) != 65 or point[0] != 4:
+        raise ValueError("not an uncompressed P-256 point")
+    return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+class Identity:
+    """This daemon's key and certificate: what a phone pins, and what signs a
+    phone's certificate in turn."""
+
+    def __init__(self, key: ec.EllipticCurvePrivateKey, cert: x509.Certificate, path: Path):
+        self.key = key
+        self.cert = cert
+        self.path = path
+        self.der = cert.public_bytes(serialization.Encoding.DER)
+        self.fp = fingerprint(self.der)
+
+    @classmethod
+    def load(cls) -> "Identity":
+        """The identity on disk, made on first use.
+
+        `divan pair --link` and the daemon can both be the first to ask, in two
+        processes, and two identities would mean a QR code that pins one while
+        the door presents the other. So the file is put in place with a link,
+        which fails if somebody was faster, and whoever lost reads the winner's.
+        """
+        path = link_dir() / "identity.pem"
+        if not path.exists():
+            key = ec.generate_private_key(ec.SECP256R1())
+            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "divan")])
+            now = datetime.datetime.now(datetime.timezone.utc)
+            cert = (
+                x509.CertificateBuilder()
+                .subject_name(name).issuer_name(name)
+                .public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(days=1))
+                .not_valid_after(now + _YEARS)
+                .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+                .add_extension(x509.KeyUsage(
+                    digital_signature=True, key_cert_sign=True, content_commitment=False,
+                    key_encipherment=False, data_encipherment=False, key_agreement=False,
+                    crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+                .sign(key, hashes.SHA256())
+            )
+            pem = key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption()) + cert.public_bytes(serialization.Encoding.PEM)
+            tmp = path.with_name(f"identity.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+            _write_private(tmp, pem)
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                pass
+            finally:
+                tmp.unlink(missing_ok=True)
+        pem = path.read_bytes()
+        key = serialization.load_pem_private_key(pem, password=None)
+        cert = x509.load_pem_x509_certificate(pem)
+        if not isinstance(key, ec.EllipticCurvePrivateKey):
+            raise ValueError(f"{path} does not hold an EC key")
+        return cls(key, cert, path)
+
+    def sign_device(self, pub: ec.EllipticCurvePublicKey, device_id: str) -> bytes:
+        """A certificate for a phone's public key (see `read_point`), as DER."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, device_id)]))
+            .issuer_name(self.cert.subject)
+            .public_key(pub)
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + _YEARS)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(
+                digital_signature=True, key_cert_sign=False, content_commitment=False,
+                key_encipherment=False, data_encipherment=False, key_agreement=False,
+                crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+            .sign(self.key, hashes.SHA256())
+        )
+        return cert.public_bytes(serialization.Encoding.DER)
+
+    def server_context(self) -> ssl.SSLContext:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(str(self.path))
+        ctx.load_verify_locations(cadata=self.cert.public_bytes(serialization.Encoding.PEM).decode())
+        # Optional, not required: a phone that is pairing has no certificate
+        # yet. One that shows none is offered the pairing line and nothing
+        # else; one that shows a certificate this identity did not sign fails
+        # the handshake here, before any of our code runs.
+        ctx.verify_mode = ssl.CERT_OPTIONAL
+        # No resumption. A resumed session would carry the certificate of the
+        # handshake it resumes, and a device removed since must not ride it.
+        ctx.num_tickets = 0
+        return ctx
+
+
+# ── pairing codes ────────────────────────────────────────────────────────────
+# Minted by `divan pair --link` in one process and spent by the door in another,
+# so they live in a file. Only the hash is kept: a code read off this disk is no
+# more use than a token's hash is.
+
+def _pending_path() -> Path:
+    return link_dir() / "pending.json"
+
+
+def _read_pending() -> dict:
+    try:
+        raw = json.loads(_pending_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    now = time.time()
+    return {h: e for h, e in raw.items()
+            if isinstance(e, dict) and isinstance(e.get("exp"), (int, float)) and e["exp"] > now}
+
+
+def _write_pending(pending: dict) -> None:
+    path = _pending_path()
+    tmp = path.with_name(f"pending.{os.getpid()}.tmp")
+    _write_private(tmp, json.dumps(pending).encode())
+    tmp.replace(path)
+
+
+def mint_code(name: str, ttl: float = PAIR_TTL_S) -> str:
+    """A pairing code for a device to be called `name`: good once, for `ttl`."""
+    code = secrets.token_urlsafe(24)
+    pending = _read_pending()
+    pending[hashlib.sha256(code.encode()).hexdigest()] = {"name": name, "exp": time.time() + ttl}
+    _write_pending(pending)
+    return code
+
+
+def take_code(code: str) -> str | None:
+    """Spend a code. The device's name if it was good, and it is gone either
+    way: a second phone with the same photograph gets None."""
+    pending = _read_pending()
+    entry = pending.pop(hashlib.sha256(code.encode()).hexdigest(), None)
+    if entry is None:
+        return None
+    _write_pending(pending)
+    return str(entry.get("name") or "iPhone")
+
+
+def pair_link(fp: str, code: str, addrs: list[str], name: str) -> str:
+    """What `divan pair --link` prints and the QR code holds.
+
+    Its own path, `link`, so that an app from before this door says it does
+    not recognise the code instead of pairing with half of one.
+    """
+    q = [("v", "2"), ("fp", fp), ("code", code), ("name", name), *(("a", a) for a in addrs)]
+    return "divan://link?" + urlencode(q)
+
+
+# ── the door ─────────────────────────────────────────────────────────────────
+
+class Door:
+    """The listener. `upstream` is the daemon's own port on loopback."""
+
+    def __init__(self, cfg: Config, identity: Identity, upstream: tuple[str, int],
+                 on_paired=None):
+        self.cfg = cfg
+        self.identity = identity
+        self.upstream = upstream
+        #: Called with the new Device once a phone has paired here, so that the
+        #: phones already paired can be told. Whether that was them is theirs
+        #: to judge; that it happened is not something to learn later.
+        self.on_paired = on_paired
+        self._servers: list[asyncio.Server] = []
+        self._strangers = 0
+        self._open: dict[str, int] = {}
+
+    async def start(self, host: str | None, port: int) -> None:
+        self._servers.append(await asyncio.start_server(
+            self._serve, host, port, ssl=self.identity.server_context(),
+            ssl_handshake_timeout=PAIR_WAIT_S))
+
+    @property
+    def ports(self) -> list[int]:
+        return sorted({s.getsockname()[1] for srv in self._servers for s in srv.sockets})
+
+    async def close(self) -> None:
+        for srv in self._servers:
+            srv.close()
+        self._servers = []
+
+    def _device_for(self, der: bytes) -> Device | None:
+        fp = fingerprint(der)
+
+        def find() -> Device | None:
+            for d in self.cfg.devices.values():
+                if d.link_fp and secrets.compare_digest(d.link_fp, fp):
+                    return d
+            return None
+
+        # The certificate is good for thirty years; the device list is what
+        # says whether it is good today. Re-read on a miss, like a token: a
+        # `revoke` from the CLI is in the file before it is in this process.
+        self.cfg.reload_devices()
+        return find()
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = writer.get_extra_info("peername")
+        addr = peer[0] if peer else "?"
+        try:
+            tls = writer.get_extra_info("ssl_object")
+            der = tls.getpeercert(binary_form=True) if tls is not None else None
+            if der is None:
+                await self._pair(reader, writer, addr)
+                return
+            dev = self._device_for(der)
+            if dev is None:
+                log.warning("link: %s showed the certificate of a device that is not paired", addr)
+                return
+            await self._pipe(reader, writer, dev)
+        except (ConnectionError, ssl.SSLError, asyncio.IncompleteReadError, OSError):
+            pass
+        finally:
+            writer.close()
+
+    async def _pair(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, addr: str) -> None:
+        if self._strangers >= STRANGERS_MAX:
+            return
+        self._strangers += 1
+        try:
+            try:
+                line = await asyncio.wait_for(reader.readline(), PAIR_WAIT_S)
+                if len(line) > PAIR_LINE_MAX:
+                    return
+                ask = json.loads(line)
+                code, point = str(ask["code"]), base64.b64decode(str(ask["pub"]), validate=True)
+            except (asyncio.TimeoutError, ValueError, KeyError, TypeError):
+                # Too slow, too long, or not the one line this side of the door
+                # understands. Nothing is said back: there is nobody to tell.
+                return
+            try:
+                pub = read_point(point)
+            except ValueError:
+                # Before the code is looked at: a key this identity cannot sign
+                # should not cost the person their one code.
+                await self._say(writer, {"ok": False, "error": "bad_key"})
+                return
+            name = take_code(code)
+            if name is None:
+                log.warning("link: %s tried a pairing code that is unknown, spent or expired", addr)
+                await self._say(writer, {"ok": False, "error": "bad_code"})
+                return
+            dev, token = self.cfg.add_device(name)
+            cert = self.identity.sign_device(pub, dev.id)
+            dev.link_fp = fingerprint(cert)
+            self.cfg.save()
+            log.warning("link: paired device %s (%s) from %s", dev.name, dev.id, addr)
+            await self._say(writer, {
+                "ok": True, "device_id": dev.id, "token": token,
+                "cert": base64.b64encode(cert).decode(),
+                "name": self.cfg.host_name, "port": self.cfg.port})
+            if self.on_paired is not None:
+                self.on_paired(dev)
+        finally:
+            self._strangers -= 1
+
+    @staticmethod
+    async def _say(writer: asyncio.StreamWriter, answer: dict) -> None:
+        writer.write(json.dumps(answer, separators=(",", ":")).encode() + b"\n")
+        await writer.drain()
+
+    async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, dev: Device) -> None:
+        if self._open.get(dev.id, 0) >= PER_DEVICE_MAX:
+            log.warning("link: device %s (%s) has %d connections open; refusing another",
+                        dev.name, dev.id, PER_DEVICE_MAX)
+            return
+        self._open[dev.id] = self._open.get(dev.id, 0) + 1
+        up_writer = None
+        try:
+            up_reader, up_writer = await asyncio.open_connection(*self.upstream)
+
+            async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+                while data := await src.read(65536):
+                    dst.write(data)
+                    await dst.drain()
+
+            # Either side closing ends both. A half-open pipe would hold a
+            # socket on the daemon for a phone that has already gone.
+            ways = [asyncio.create_task(pump(reader, up_writer)),
+                    asyncio.create_task(pump(up_reader, writer))]
+            done, pending = await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*ways, return_exceptions=True)
+        finally:
+            if up_writer is not None:
+                up_writer.close()
+            self._open[dev.id] -= 1
+            if not self._open[dev.id]:
+                del self._open[dev.id]

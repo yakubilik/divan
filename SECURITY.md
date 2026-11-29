@@ -79,6 +79,14 @@ That is the product. What the design does is bound it.
   predates it; no request turns it on). `account.export`, which hands a
   Claude/Codex sign-in to another computer, is for tailnet devices only: a
   tunnel device and the machine-list gateway are refused.
+- *The link door, if you turn it on.* `link = true` adds a listener on every
+  interface (`docs/LINK.md`), so the tailnet no longer decides who can reach
+  it. What decides is TLS 1.3 with both ends pinned at pairing: the phone
+  accepts only the certificate whose hash was in the QR code, and the daemon
+  passes only a certificate it signed for a device still on its list. Anybody
+  else gets a failed handshake, or one bounded line in which to offer a
+  pairing code that works once and for ten minutes. It defends nothing against
+  whoever can read `~/.divan/link/identity.pem`: that file is this computer.
 - *A tunnel you put in front of it yourself.* `docs/TUNNEL.md` describes
   reaching the panel from a browser that is not on the tailnet, through a
   Cloudflare tunnel. It moves the boundary: `bind` no longer decides who can

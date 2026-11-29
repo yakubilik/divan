@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""The link door lets in a phone it paired, and nobody else. No model turns.
+
+    python scripts/test_link.py
+
+The door (`divan/link.py`) is the one listener here that the tailnet does not
+guard, so what it refuses matters more than what it serves. A real door on a
+real socket, a stand-in for the daemon behind it that answers with what it was
+sent, and clients built the way a phone is: a key of their own, a pin on the
+door's certificate, a certificate the door signed.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import shutil
+import ssl
+import sys
+import tempfile
+from pathlib import Path
+
+HOME = tempfile.mkdtemp(prefix="divan-link-")
+os.environ["DIVAN_HOME"] = HOME
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from cryptography import x509                                              # noqa: E402
+from cryptography.hazmat.primitives import serialization                   # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec                   # noqa: E402
+
+from divan import link                                                     # noqa: E402
+from divan.config import Config                                            # noqa: E402
+
+failures: list[str] = []
+
+
+def check(ok: bool, label: str, detail: str = "") -> None:
+    print(f"  {'ok  ' if ok else 'FAIL'}  {label}{'' if ok else f'  — {detail}'}")
+    if not ok:
+        failures.append(label)
+
+
+class Phone:
+    """A key that stays here, and whatever the door hands back for it."""
+
+    def __init__(self) -> None:
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.point = self.key.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        self.cert_der: bytes | None = None
+
+    def context(self, with_cert: bool) -> ssl.SSLContext:
+        # No authority and no name: the pin is checked by hand after the
+        # handshake, exactly as the app does it.
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        if with_cert:
+            pem = Path(HOME) / f"phone-{id(self)}.pem"
+            pem.write_bytes(
+                self.key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                       serialization.NoEncryption())
+                + x509.load_der_x509_certificate(self.cert_der).public_bytes(serialization.Encoding.PEM))
+            ctx.load_cert_chain(str(pem))
+        return ctx
+
+    async def pair(self, port: int, code: str, point: bytes | None = None) -> tuple[dict, str]:
+        """One pairing line. The answer, and the pin of whoever answered."""
+        r, w = await asyncio.open_connection("127.0.0.1", port, ssl=self.context(False))
+        seen = link.fingerprint(w.get_extra_info("ssl_object").getpeercert(binary_form=True))
+        w.write(json.dumps({"code": code, "pub": base64.b64encode(point or self.point).decode()}).encode() + b"\n")
+        await w.drain()
+        line = await asyncio.wait_for(r.readline(), 5)
+        w.close()
+        answer = json.loads(line) if line else {}
+        if answer.get("ok"):
+            self.cert_der = base64.b64decode(answer["cert"])
+        return answer, seen
+
+    async def echo(self, port: int, with_cert: bool, said: bytes = b"hello daemon\n") -> bytes:
+        """What comes back through the door for `said`; empty if nothing does."""
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", port, ssl=self.context(with_cert))
+            w.write(said)
+            await w.drain()
+            back = await asyncio.wait_for(r.readline(), 3)
+            w.close()
+            return back
+        except (ssl.SSLError, ConnectionError, asyncio.TimeoutError, asyncio.IncompleteReadError, OSError):
+            return b""
+
+
+async def main() -> None:
+    reached: list[bytes] = []
+
+    async def daemon(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        line = await r.readline()
+        reached.append(line)
+        w.write(b"daemon heard: " + line)
+        await w.drain()
+        w.close()
+
+    inner = await asyncio.start_server(daemon, "127.0.0.1", 0)
+    cfg = Config.load()
+    told: list[str] = []
+    identity = link.Identity.load()
+    door = link.Door(cfg, identity, ("127.0.0.1", inner.sockets[0].getsockname()[1]),
+                     on_paired=lambda d: told.append(d.id))
+    await door.start("127.0.0.1", 0)
+    port = door.ports[0]
+
+    check(link.Identity.load().fp == identity.fp, "the identity is made once and read back the same")
+    mode = (link.link_dir() / "identity.pem").stat().st_mode & 0o777
+    check(os.name == "nt" or mode == 0o600, "the identity's key is readable by its owner only", oct(mode))
+
+    # Pairing: the code is spent for a certificate and a token.
+    phone = Phone()
+    code = link.mint_code("Test phone")
+    answer, seen = await phone.pair(port, code)
+    dev = cfg.devices.get(answer.get("device_id", ""))
+    check(seen == identity.fp, "the door presents the certificate the pairing link names")
+    check(bool(answer.get("ok")) and dev is not None and dev.name == "Test phone",
+          "a good code pairs the phone under the name it was minted for", str(answer))
+    check(dev is not None and cfg.find_device_by_token(answer.get("token", "")) is dev
+          and dev.link_fp == link.fingerprint(phone.cert_der or b""),
+          "the answer carries that device's token and the certificate the door will look for")
+    check(told == [answer.get("device_id")], "the phones already paired are told", str(told))
+
+    again, _ = await Phone().pair(port, code)
+    check(again == {"ok": False, "error": "bad_code"}, "the same code a second time is refused", str(again))
+
+    old = link.mint_code("Late phone", ttl=-1)
+    late, _ = await Phone().pair(port, old)
+    check(late.get("error") == "bad_code", "a code past its ten minutes is refused", str(late))
+
+    odd = link.mint_code("Odd key")
+    bad, _ = await Phone().pair(port, odd, point=b"\x04" + b"\x01" * 64)
+    kept, _ = await Phone().pair(port, odd)
+    check(bad.get("error") == "bad_key" and bool(kept.get("ok")),
+          "a key that is not on the curve is refused without spending the code", f"{bad} {kept}")
+
+    # The door itself: through with the certificate, and only with it.
+    reached.clear()
+    back = await phone.echo(port, with_cert=True)
+    check(back == b"daemon heard: hello daemon\n", "a paired phone's bytes reach the daemon and its answer comes back", repr(back))
+
+    reached.clear()
+    back = await phone.echo(port, with_cert=False, said=b"GET / HTTP/1.1\r\n\r\n")
+    check(back == b"" and not reached, "without a certificate nothing reaches the daemon", f"{back!r} {reached!r}")
+
+    stranger = Phone()
+    other = ec.generate_private_key(ec.SECP256R1())
+    forged = link.Identity(other, identity.cert, identity.path)
+    forged.cert = x509.load_der_x509_certificate(identity.der)
+    stranger.cert_der = forged.sign_device(stranger.key.public_key(), "aaaaaaaaaaaa")
+    reached.clear()
+    back = await stranger.echo(port, with_cert=True)
+    check(back == b"" and not reached, "a certificate somebody else signed fails the handshake", f"{back!r} {reached!r}")
+
+    cfg.revoke(answer["device_id"])
+    reached.clear()
+    back = await phone.echo(port, with_cert=True)
+    check(back == b"" and not reached, "a removed device's certificate no longer opens the door", f"{back!r} {reached!r}")
+
+    await door.close()
+    inner.close()
+
+
+asyncio.run(main())
+shutil.rmtree(HOME, ignore_errors=True)
+if failures:
+    print(f"\n{len(failures)} failed")
+    sys.exit(1)
+print("\nall good")

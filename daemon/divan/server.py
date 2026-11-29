@@ -94,6 +94,13 @@ CAPTCHA_PUSH_TEXT = {
     "en": "A captcha is waiting for you: {where}",
 }
 
+# A phone paired through the link door (link.py). Sent to every phone that was
+# already paired: a pairing nobody here made is the one thing about that door
+# worth being woken for.
+LINK_PUSH_TEXT = {
+    "en": "A new device was paired with this computer: {name}",
+}
+
 TUNNEL_PUSH_TEXT = {
     "en": {"new_address": "Tunnel: {name} connected from a new address, {addr}",
            "new_address_as": "Tunnel: {name} ({email}) connected from a new address, {addr}",
@@ -1651,6 +1658,20 @@ class Server:
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
             })
+
+    def link_paired(self, new: Device) -> None:
+        """Tell the phones already paired that another one just was (link.py)."""
+        async def push() -> None:
+            for d in list(self.cfg.devices.values()):
+                if d.id == new.id or not d.push_token:
+                    continue
+                text = LINK_PUSH_TEXT.get(d.lang, LINK_PUSH_TEXT["en"])
+                await send_push([d.push_token], self.cfg.host_name, text.format(name=new.name), {
+                    "kind": "link_paired", "device_id": d.id, "host_name": self.cfg.host_name,
+                })
+        task = asyncio.create_task(push())
+        self._alerts.add(task)
+        task.add_done_callback(self._alerts.discard)
 
     # ── uploads (attachments) ──────────────────────────────────────────────
     async def upload(self, file: UploadFile = File(...), chat_id: str = Form(""), authorization: str = Header(default=""),

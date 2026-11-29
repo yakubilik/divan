@@ -600,6 +600,17 @@ Never answered through the tunnel. A `hello` after a reconnect may add `via`
 (`lan`|`tailnet`), `dials` and `fails` (`timeout`, `error`, `lan-timeout`,
 `lan-error`, `lan-proof`) to `reconnect`; the daemon logs them.
 
+## The link door
+
+With `link = true` the daemon also listens on `port + 2` for TLS 1.3 with both
+ends pinned at pairing (`divan pair --link`). A phone with no client
+certificate may send one pairing line, `{code, pub}`, and is answered with
+`{ok, device_id, token, cert, name, port}` or `{ok: false, error}`
+(`bad_code`, `bad_key`). A phone with the certificate it was given gets a pipe
+to the daemon's own port and speaks everything in this file through it
+unchanged. The whole of it, with the pairing link's format, is in
+`docs/LINK.md`.
+
 ## HTTP: uploads
 
 `POST /upload` (multipart: `file`, `chat_id`), `Authorization: Bearer <token>`.

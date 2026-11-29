@@ -63,6 +63,7 @@ listed), unions `MEMORY.md`, and on a second run changes nothing.
 
 ```
 divan pair --name iPhone   # QR + token + deep link
+divan pair --link          # a one-time code for the link door (docs/LINK.md)
 divan serve                # ws://<tailscale-ip>:8790/ws and 127.0.0.1
 divan web                  # open the desktop panel, paired
 divan devices              # every paired device: tunnel or not, last seen, last address
@@ -178,6 +179,7 @@ python scripts/test_secrets.py
 python scripts/test_scrub.py
 python scripts/test_uninstall.py # the launchd label goes on uninstall, old ones too
 python scripts/test_rename.py    # the data home, the pairing link, a chat's environment
+python scripts/test_link.py      # the link door lets in a phone it paired, and nobody else
 python scripts/test_migrate_to_divan.py
 ```
 

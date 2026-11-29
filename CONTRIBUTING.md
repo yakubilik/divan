@@ -64,6 +64,7 @@ python scripts/smoke.py --token TOKEN          # 18 protocol checks, no model tu
 .venv312/bin/python scripts/test_agents.py
 .venv312/bin/python scripts/test_titles.py
 .venv312/bin/python scripts/test_push.py
+.venv312/bin/python scripts/test_link.py       # the link door: who gets through, and who does not
 .venv312/bin/python scripts/test_ustabasi.py   # the queue's snapshot, its one write, its readings
 .venv312/bin/python scripts/test_ustabasi_run.py  # a run's log, read a page at a time
 .venv312/bin/python scripts/test_divan.py      # the board, the mirror, and one answer per machine
