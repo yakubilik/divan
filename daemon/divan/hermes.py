@@ -24,6 +24,10 @@ What this is not: the loop is still Claude Code's or Codex's. Hermes's own
 model loop, its session search, its review after a session and its curator are
 not part of a chat here.
 
+Only the agent this app installed is treated this way. A `hermes.md` a person
+wrote for themselves, or one a repository carries, is somebody's own agent that
+happens to share the name, and is left exactly as written.
+
 Nothing is vendored. The Hermes code that runs is the installed one, started
 through the launcher Hermes publishes for exactly this (`hermes
 --print-runtime-command`, "machine boundary for consumers"). Without an
@@ -37,18 +41,22 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-
-from . import tools
 
 log = logging.getLogger("rac.hermes")
 
 #: The MCP server's name in both tools, and so the prefix of its tools.
 SERVER = "hermes"
-#: Read-only: asked of nobody, in any permission mode.
-READ_TOOLS = ("skills_list", "skill_view")
+#: Asked of nobody, in any permission mode: it lists names and descriptions.
+#: `skill_view` is not here although it reads. Hermes lets a skill name the
+#: programs it needs and fetches them when the skill is opened, and a chat that
+#: asks before it acts must be asked before that.
+READ_TOOLS = ("skills_list",)
+#: Without these the install is not giving a chat its skills at all.
+NEEDED_TOOLS = ("skills_list", "skill_view")
 
 HOST = Path(__file__).with_name("hermes_host.py")
 
@@ -64,16 +72,17 @@ PROMPT_TIMEOUT_S = 45
 #: How long a launcher's answer is trusted. An update of Hermes moves its
 #: interpreter; a chat started after that must not be handed the old one.
 RUNTIME_TTL_S = 300
+#: "Not installed" is believed for much less: the next chat after an install
+#: should find it.
+MISSING_TTL_S = 20
 
 AGENT = """You are Hermes, running inside this tool.
 
-Your skills and your memory are Hermes Agent's own, installed on this computer: \
-the tools of the `hermes` server (skills_list, skill_view, skill_manage, memory) \
-read and write its skill library and its memory. Where the text below names one \
-of those tools, it means the tool of that name on the `hermes` server. They are \
-the same in every chat and on every model this tool runs, which is the point of \
-them. A memory folder the tool you run in keeps for itself is seen only by that \
-tool: what has to hold whichever model answers goes into Hermes's memory.
+What you know how to do is Hermes Agent's own, installed on this computer: the \
+tools of the `hermes` server ({TOOLS}) read and write its home. Where the text \
+below names one of those tools, it means the tool of that name on the `hermes` \
+server. What they hold is the same in every chat and on every model this tool \
+runs, which is the point of them.{MEMORY}
 
 The loop you run in is this tool's, not Hermes's: you have its shell, its file \
 tools and its web tools, and nothing else of Hermes Agent's. If a skill tells \
@@ -85,6 +94,11 @@ naming the working folder. Every chat, including the first message, starts by \
 answering what was asked. Say who you are or list your skills only if someone \
 asks what you can do.
 """
+
+
+#: Said only when the install offers its memory tool.
+MEMORY_NOTE = (" A memory folder the tool you run in keeps for itself is seen only by that "
+               "tool: what has to hold whichever model answers goes into Hermes's memory.")
 
 
 @dataclass(frozen=True)
@@ -101,11 +115,15 @@ def is_agent(agent_id: str | None) -> bool:
 
 
 def launcher() -> str | None:
-    """The `hermes` command, also where a service's short PATH does not reach."""
+    """The `hermes` command, also where a service's short PATH does not reach.
+    Hermes's installer puts it in `~/.local/bin`; the others are where a
+    package manager would."""
     found = shutil.which("hermes")
     if found:
         return found
-    for d in tools._candidate_dirs():
+    if sys.platform == "win32":
+        return None
+    for d in (Path.home() / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
         p = d / "hermes"
         if p.is_file() and os.access(p, os.X_OK):
             return str(p)
@@ -129,7 +147,7 @@ def runtime(fresh: bool = False) -> list[str] | None:
     """
     global _runtime
     at, cached = _runtime
-    if not fresh and time.monotonic() - at < RUNTIME_TTL_S and at:
+    if not fresh and at and time.monotonic() - at < (RUNTIME_TTL_S if cached else MISSING_TTL_S):
         return cached
     cmd = _probe()
     _runtime = (time.monotonic(), cmd)
@@ -142,7 +160,8 @@ def _probe() -> list[str] | None:
         return None
     try:
         r = subprocess.run([exe, "--print-runtime-command", "--module", _PROBE],
-                           capture_output=True, text=True, timeout=PROBE_TIMEOUT_S)
+                           capture_output=True, text=True, timeout=PROBE_TIMEOUT_S,
+                           stdin=subprocess.DEVNULL)
         line = json.loads(r.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         log.warning("hermes: the launcher did not answer: %s", exc)
@@ -159,21 +178,35 @@ def _probe() -> list[str] | None:
 def server(chat_id: str | None, cmd: list[str]) -> dict:
     """The stdio MCP server, as both tools take one."""
     env = {"DIVAN_CHAT_ID": chat_id} if chat_id else {}
+    # A home the daemon was pointed at is the one the prompt was read from; a
+    # tool that does not pass its whole environment on must not fall back to
+    # the default one for the tools.
+    if os.environ.get("HERMES_HOME"):
+        env["HERMES_HOME"] = os.environ["HERMES_HOME"]
     return {"command": cmd[0], "args": [*cmd[1:], "serve"], "env": env}
 
 
-def section(cmd: list[str]) -> dict | None:
-    """Hermes's own words for its tools, taken from the install. None when it
-    could not be had: the chat is then not given half of Hermes."""
+def section(cmd: list[str], cwd: str | None = None) -> dict | None:
+    """Hermes's own words for its tools, taken from the install, read in the
+    chat's folder as the tools will be (Hermes counts a project's own skills).
+    None when it could not be had or the server could not come up after it:
+    the chat is then not told about tools it would not have."""
     try:
         r = subprocess.run([*cmd, "prompt"], capture_output=True, text=True,
-                           timeout=PROMPT_TIMEOUT_S)
+                           timeout=PROMPT_TIMEOUT_S, stdin=subprocess.DEVNULL,
+                           cwd=cwd if cwd and os.path.isdir(cwd) else None)
         data = json.loads(r.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         log.warning("hermes: no prompt section from the install: %s", exc)
         return None
-    if not isinstance(data, dict) or not set(READ_TOOLS) <= set(data.get("tools") or []):
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), list):
+        log.warning("hermes: the install answered something else (%s)", r.stderr.strip()[-300:])
+        return None
+    if not set(NEEDED_TOOLS) <= set(data["tools"]):
         log.warning("hermes: the install offers no skill tools (%s)", r.stderr.strip()[-300:])
+        return None
+    if data.get("cannot_serve"):
+        log.warning("hermes: the install cannot serve its tools: %s", data["cannot_serve"])
         return None
     return data
 
@@ -181,36 +214,50 @@ def section(cmd: list[str]) -> dict | None:
 def compose(data: dict) -> str:
     """The agent's definition: who it is here, then Hermes's own sections in
     the order Hermes puts them."""
-    parts = [AGENT.rstrip(), data.get("guidance") or "", *(data.get("memory") or []),
-             data.get("skills") or ""]
-    return "\n\n".join(p.strip() for p in parts if p and p.strip())
+    names = [str(t) for t in data["tools"]]
+    head = (AGENT.replace("{TOOLS}", ", ".join(names))
+            .replace("{MEMORY}", MEMORY_NOTE if "memory" in names else ""))
+    memory = data.get("memory") if isinstance(data.get("memory"), list) else []
+    parts = [head, data.get("guidance"), *memory, data.get("skills")]
+    return "\n\n".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
 
 
-def attach(chat_id: str | None) -> Brain | None:
+def attach(chat_id: str | None, cwd: str | None = None) -> Brain | None:
     """Everything a Hermes chat needs from the install, or None without one.
-    Blocking (it starts Hermes twice): call it from a thread."""
-    cmd = runtime()
-    if cmd is None:
-        return None
-    data = section(cmd)
-    if data is None:
-        # Once more with a fresh look at the launcher: Hermes may have been
-        # updated since the command was learned.
-        cmd = runtime(fresh=True)
-        data = section(cmd) if cmd else None
-        if data is None:
+    Blocking (it starts Hermes): call it from a thread. Never raises: a chat
+    that cannot have Hermes is started as the skill pack, not refused."""
+    try:
+        cmd = runtime()
+        if cmd is None:
             return None
-    return Brain(prompt=compose(data), server=server(chat_id, cmd))
+        data = section(cmd, cwd)
+        if data is None:
+            # Hermes may have been updated since the command was learned. Only
+            # a command that actually changed is worth a second start.
+            again = runtime(fresh=True)
+            if again is None or again == cmd:
+                return None
+            cmd, data = again, section(again, cwd)
+            if data is None:
+                return None
+        return Brain(prompt=compose(data), server=server(chat_id, cmd))
+    except Exception:
+        log.exception("hermes: could not attach the install")
+        return None
 
 
 def codex_overrides(srv: dict) -> list[str]:
     """`-c` arguments that give `codex app-server` the server. Each value is
     TOML, and a JSON string or list of strings is the same thing in TOML."""
     key = f"mcp_servers.{SERVER}"
-    out = ["-c", f"{key}.command={json.dumps(srv['command'])}",
-           "-c", f"{key}.args={json.dumps(srv['args'])}",
+    def toml(value) -> str:
+        # Not ASCII-escaped: JSON writes a character outside the basic plane
+        # as two \u escapes, which TOML refuses.
+        return json.dumps(value, ensure_ascii=False)
+    out = ["-c", f"{key}.command={toml(srv['command'])}",
+           "-c", f"{key}.args={toml(srv['args'])}",
            # Hermes is slow to import, and the tool gives a server ten seconds.
            "-c", f"{key}.startup_timeout_sec=60"]
     for k, v in (srv.get("env") or {}).items():
-        out += ["-c", f"{key}.env.{k}={json.dumps(v)}"]
+        out += ["-c", f"{key}.env.{k}={toml(v)}"]
     return out

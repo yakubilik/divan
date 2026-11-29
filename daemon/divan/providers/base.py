@@ -43,6 +43,9 @@ class ProviderConfig:
     # the system prompt, which is what makes the chat that agent
     agent_prompt: str | None = None
     agent_name: str | None = None
+    # Whether that agent is one this app installed, and not a file of the
+    # person's own or of the repository's that carries the same name.
+    agent_installed: bool = False
     # MCP servers the chat's agent brings with it, by name, each as a stdio
     # server: {"command", "args", "env"}. Filled by `Provider.attach_agent`.
     mcp_servers: dict[str, dict] = field(default_factory=dict)
@@ -113,30 +116,43 @@ class Provider(ABC):
         # process that ran them goes. A provider that runs nothing in the
         # background never calls it.
         self.on_tasks: Callable[[list[dict]], Awaitable[None]] | None = None
-        self._agent_attached = False
+        # The definition the chat came with, kept for when what would replace
+        # it cannot be had; and one attach at a time.
+        self._pack_prompt = cfg.agent_prompt
+        self._agent_lock = asyncio.Lock()
 
     async def attach_agent(self) -> list[tuple[str, str]]:
-        """Give the chat what its agent brings from outside this app, once,
-        before the tool is started. Today that is one agent: Hermes, when
-        Hermes Agent is installed here (`hermes.py`). Its definition replaces
-        the skill pack's and its server is added to the config.
+        """Give the chat what its agent brings from outside this app, before
+        the tool is started. Today that is one agent: the Hermes this app
+        installed, when Hermes Agent is on the computer (`hermes.py`). Its
+        definition replaces the skill pack's and its server joins the config.
 
-        Returns the tools that only read, as (server, tool), for a provider
-        that asks before a tool runs. Without the install nothing changes and
-        nothing is returned.
+        Asked again each time the tool is started, not once: Hermes takes its
+        memory into the prompt when a session starts, an update of Hermes
+        moves the command its server is started with, and an install that was
+        not there for the last start may be there for this one. When it cannot
+        be had, the config is put back to the skill pack.
+
+        Returns the tools nobody is asked about, as (server, tool), for a
+        provider that asks before a tool runs. They are returned whether or
+        not the install answered this time: a tool kept through a daemon
+        restart still has the server it was started with.
         """
-        if self._agent_attached:
-            return []
-        self._agent_attached = True
         from .. import hermes
-        if not hermes.is_agent(self.cfg.agent_name) or not self.cfg.agent_prompt:
+        if not (self.cfg.agent_installed and self._pack_prompt
+                and hermes.is_agent(self.cfg.agent_name)):
             return []
-        brain = await asyncio.to_thread(hermes.attach, self.cfg.chat_id)
-        if brain is None:
-            return []
-        self.cfg.agent_prompt = brain.prompt
-        self.cfg.mcp_servers = {**self.cfg.mcp_servers, hermes.SERVER: brain.server}
-        self.cfg.skill_plugin = False
+        async with self._agent_lock:
+            # A turn cancelled while this waits leaves the config as it was,
+            # and the next start asks again.
+            brain = await asyncio.to_thread(hermes.attach, self.cfg.chat_id, self.cfg.cwd)
+            servers = {k: v for k, v in self.cfg.mcp_servers.items() if k != hermes.SERVER}
+            if brain is None:
+                self.cfg.agent_prompt, self.cfg.skill_plugin = self._pack_prompt, True
+            else:
+                self.cfg.agent_prompt, self.cfg.skill_plugin = brain.prompt, False
+                servers[hermes.SERVER] = brain.server
+            self.cfg.mcp_servers = servers
         return [(hermes.SERVER, tool) for tool in hermes.READ_TOOLS]
 
     def scratch_dir(self) -> str | None:

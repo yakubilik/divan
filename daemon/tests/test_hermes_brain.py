@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from divan import agents, hermes
+from divan import agents, held, hermes
 from divan.providers.base import ProviderConfig
 from divan.providers.claude import ClaudeProvider
 
@@ -51,6 +51,10 @@ def get_tool_definitions(quiet_mode=False):
 def handle_function_call(name, args, session_id=None):
     if args.get("name") == "missing":
         return json.dumps({"success": False, "error": "Skill 'missing' not found."})
+    if args.get("name") == "bare-error":
+        return json.dumps({"error": "no such thing"})
+    if args.get("name") == "raises":
+        raise RuntimeError("Hermes fell over")
     return json.dumps({"success": True, "tool": name, "args": args, "session": session_id})
 ''' % json.dumps(MEMORY_SCHEMA)
 
@@ -61,12 +65,18 @@ class Store:
     def __init__(self, n):
         self.n = n
     def format_for_system_prompt(self, kind):
-        return "MEMORY BLOCK" if kind == "memory" else None
+        return "MEMORY BLOCK" if kind == "memory" else "PROFILE BLOCK"
+def get_builtin_memory_store_flags(config=None):
+    return (True, %(PROFILE)s)
 def load_on_disk_store():
     global LOADS
     LOADS += 1
     return Store(LOADS)
-def memory_tool(target="memory", operations=None, store=None, **other):
+# The default is Hermes's own, and so is the refusal when the caller sent none.
+def memory_tool(action=None, target="memory", content=None, old_text=None, new_text=None,
+                operations=None, store=None):
+    if target is None:
+        return json.dumps({"success": False, "error": "Missing required target. Nothing was written."})
     return json.dumps({"success": True, "store": store.n, "target": target, "operations": operations})
 '''
 
@@ -75,7 +85,14 @@ SKILLS_GUIDANCE = "SKILLS GUIDANCE."
 def build_memory_guidance(memory_enabled=True, profile_enabled=True, *, skill_manage_available=True):
     return "MEMORY GUIDANCE."
 def build_skills_system_prompt(available_tools=None, available_toolsets=None):
-    return "## Skills\\n<available_skills>\\n  - arxiv: Search papers.\\n</available_skills>"
+    # a skill that needs a shell is listed only to a host that has one
+    shell = "\\n  - docker: Needs a shell." if "terminal" in (available_tools or ()) else ""
+    return "## Skills\\n<available_skills>\\n  - arxiv: Search papers." + shell + "\\n</available_skills>"
+'''
+
+TOOLSETS = '''
+def resolve_toolset(name):
+    return {"terminal": ["terminal", "process"], "file": ["read_file"], "web": ["web_search"]}[name]
 '''
 
 # Answers `--print-runtime-command --module X` as Hermes's launcher does: its
@@ -90,10 +107,14 @@ RUNS_MODULE = '''"runpy.run_module('" + module + "', run_name='__main__', alter_
 RUNS_SOMETHING_ELSE = '''"import importlib; importlib.import_module('" + module + "')"'''
 
 
-def _install(tmp_path: Path, monkeypatch, last_statement: str = RUNS_MODULE) -> Path:
+def _install(tmp_path: Path, monkeypatch, last_statement: str = RUNS_MODULE,
+             profile: bool = True, mcp: bool = True) -> Path:
     tree = tmp_path / "hermes-agent"
-    for rel, text in (("model_tools.py", MODEL_TOOLS), ("tools/memory_tool.py", MEMORY_TOOL),
-                      ("agent/prompt_builder.py", PROMPT_BUILDER),
+    for rel, text in (("model_tools.py", MODEL_TOOLS),
+                      ("tools/memory_tool.py", MEMORY_TOOL % {"PROFILE": profile}),
+                      ("agent/prompt_builder.py", PROMPT_BUILDER), ("toolsets.py", TOOLSETS),
+                      # an install without the optional MCP library: importing it fails
+                      *((("mcp/__init__.py", "raise ImportError('not installed')"),) if not mcp else ()),
                       ("tools/__init__.py", ""), ("agent/__init__.py", "")):
         f = tree / rel
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -123,12 +144,12 @@ def _pack_installed(monkeypatch, tmp_path: Path) -> str:
     return str(plugin)
 
 
-def _claude(tmp_path: Path, agent: str = "user:hermes", perm: str = "ask") -> ClaudeProvider:
+def _claude(tmp_path: Path, agent: str = "user:hermes", installed: bool = True) -> ClaudeProvider:
     async def emit(*a, **k):
         pass
-    cfg = ProviderConfig(model="sonnet", effort=None, perm_mode=perm, cwd=str(tmp_path), session_id=None,
+    cfg = ProviderConfig(model="sonnet", effort=None, perm_mode="ask", cwd=str(tmp_path), session_id=None,
                          agent_prompt="You are Hermes. Skills available to you: divan:arxiv",
-                         agent_name=agent, chat_id="chat-1")
+                         agent_name=agent, agent_installed=installed, chat_id="chat-1")
     return ClaudeProvider(cfg, emit, None)
 
 
@@ -143,40 +164,77 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1"}
     # Hermes's own sections, in Hermes's order, after who the agent is here
     text = o.system_prompt["append"]
-    marks = ["You are Hermes", "MEMORY GUIDANCE. SKILLS GUIDANCE.", "MEMORY BLOCK", "<available_skills>"]
+    marks = ["You are Hermes", "MEMORY GUIDANCE. SKILLS GUIDANCE.", "MEMORY BLOCK", "PROFILE BLOCK",
+             "<available_skills>"]
     assert [text.index(m) for m in marks] == sorted(text.index(m) for m in marks)
+    # the host has a shell, so a skill that needs one is in the index
+    assert "docker: Needs a shell." in text
     # one skill library, not two: the pack's list and its plugin are gone
     assert "divan:arxiv" not in text and not o.plugins
-    # reading skills is not asked about; writing still is
-    assert {"mcp__hermes__skills_list", "mcp__hermes__skill_view"} <= p._session_allow
-    assert not {"mcp__hermes__memory", "mcp__hermes__skill_manage"} & p._session_allow
+    # only the listing is never asked about: opening a skill can fetch what it
+    # needs, and writing is writing
+    assert p._session_allow == {"mcp__hermes__skills_list"}
 
 
-@pytest.mark.parametrize("install", ["none", "unknown launcher"])
+def test_a_store_hermes_has_turned_off_is_not_in_the_prompt(monkeypatch, tmp_path):
+    _install(tmp_path, monkeypatch, profile=False)
+    p = _claude(tmp_path)
+    asyncio.run(p._prepare())
+    text = p._options().system_prompt["append"]
+    assert "MEMORY BLOCK" in text and "PROFILE BLOCK" not in text
+
+
+@pytest.mark.parametrize("install", ["none", "unknown launcher", "cannot serve"])
 def test_without_an_install_it_knows_the_chat_is_what_it_was(monkeypatch, tmp_path, install):
     if install == "none":
         _no_install(monkeypatch)
-    else:
+    elif install == "unknown launcher":
         # A launcher that starts modules some other way: not guessed at.
         _install(tmp_path, monkeypatch, last_statement=RUNS_SOMETHING_ELSE)
+    else:
+        # The prompt could be had but the server could not come up: the chat
+        # is not told about tools it would not have.
+        _install(tmp_path, monkeypatch, mcp=False)
     plugin = _pack_installed(monkeypatch, tmp_path)
     p = _claude(tmp_path)
     asyncio.run(p._prepare())
     o = p._options()
     assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
     assert "divan:arxiv" in o.system_prompt["append"]
-    assert not p._session_allow
 
 
-def test_another_agent_never_starts_hermes(monkeypatch, tmp_path):
-    def started(chat_id):
-        raise AssertionError("Hermes was started for a chat that is not Hermes's")
-    monkeypatch.setattr(hermes, "attach", started)
-    p = _claude(tmp_path, agent="user:reviewer")
+def test_each_start_asks_again(monkeypatch, tmp_path):
+    """Installed after the chat began: the next start of its tool has it. Gone
+    again: the start after that is the skill pack, not half of Hermes."""
+    plugin = _pack_installed(monkeypatch, tmp_path)
+    _no_install(monkeypatch)
+    p = _claude(tmp_path)
     asyncio.run(p._prepare())
     assert not p._options().mcp_servers
+    _install(tmp_path, monkeypatch)
+    asyncio.run(p._prepare())
+    assert "hermes" in p._options().mcp_servers and not p._options().plugins
+    _no_install(monkeypatch)
+    asyncio.run(p._prepare())
+    o = p._options()
+    assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
+    assert "divan:arxiv" in o.system_prompt["append"]
 
 
+@pytest.mark.parametrize("agent, installed", [("user:reviewer", True), ("project:hermes", False)])
+def test_only_the_hermes_this_app_installed_is_changed(monkeypatch, tmp_path, agent, installed):
+    """Another agent, or a `hermes.md` somebody wrote for themselves: Hermes is
+    not even started for it."""
+    def started(*a):
+        raise AssertionError("Hermes was started for a chat that is not the app's Hermes")
+    monkeypatch.setattr(hermes, "attach", started)
+    p = _claude(tmp_path, agent=agent, installed=installed)
+    asyncio.run(p._prepare())
+    o = p._options()
+    assert not o.mcp_servers and "divan:arxiv" in o.system_prompt["append"]
+
+
+@pytest.mark.skipif(not held.enabled(), reason="held CLIs are unix-only")
 def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
     from divan import tools
     from divan.providers.codex import CodexProvider
@@ -187,18 +245,27 @@ def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
     logf = tmp_path / "cli.jsonl"
     monkeypatch.setattr(tools, "find_cli", lambda name: str(fake))
     monkeypatch.setenv("FAKE_LOG", str(logf))
-    monkeypatch.setenv("DIVAN_HELD", "0")
+    # The relay is `python -m divan.held` in the chat's folder: it must be this
+    # tree's, also where an installed copy of the package would be found first.
+    monkeypatch.setenv("PYTHONPATH", str(Path(held.__file__).resolve().parents[1]))
 
     async def emit(*a, **k):
         pass
     cfg = ProviderConfig(model="fake", effort=None, perm_mode="bypass", cwd=str(tmp_path), session_id=None,
-                         agent_prompt="You are Hermes", agent_name="account:hermes", chat_id="chat-2")
+                         agent_prompt="You are Hermes", agent_name="account:hermes",
+                         agent_installed=True, chat_id="hermes-codex")
     p = CodexProvider(cfg, emit, None)
 
     async def go():
         await p._ensure()
-        await p.close()
-    asyncio.run(go())
+        try:
+            # Still kept outside the daemon: the overrides must not make the
+            # relay take the session for a subcommand and run it bare.
+            return "hermes-codex" in held.live_keys()
+        finally:
+            await p.close()
+            await held.stop("hermes-codex")
+    assert asyncio.run(go())
     lines = [json.loads(l) for l in logf.read_text().splitlines()]
     argv = next(l["argv"] for l in lines if l["kind"] == "argv")
     # Each override is `key=<TOML>`; read back the way the tool reads them.
@@ -207,10 +274,10 @@ def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
         assert flag == "-c"
         key, _, value = pair.partition("=")
         given[key] = tomllib.loads(f"v = {value}")["v"]
-    want = hermes.server("chat-2", hermes.runtime())
+    want = hermes.server("hermes-codex", hermes.runtime())
     assert given["mcp_servers.hermes.command"] == want["command"]
     assert given["mcp_servers.hermes.args"] == want["args"]
-    assert given["mcp_servers.hermes.env.DIVAN_CHAT_ID"] == "chat-2"
+    assert given["mcp_servers.hermes.env.DIVAN_CHAT_ID"] == "hermes-codex"
     start = next(l["obj"] for l in lines if l["obj"].get("method") == "thread/start")
     assert "<available_skills>" in start["params"]["developerInstructions"]
 
@@ -232,10 +299,11 @@ def test_the_tools_a_chat_calls_are_hermes_own(monkeypatch, tmp_path):
                 tools = {t.name: t for t in (await s.list_tools()).tools}
                 first = await s.call_tool("memory", {"target": "user", "operations": [{"action": "add", "content": "x"}]})
                 second = await s.call_tool("memory", {"target": "memory", "operations": []})
+                nowhere = await s.call_tool("memory", {"operations": [{"action": "add", "content": "x"}]})
                 view = await s.call_tool("skill_view", {"name": "arxiv"})
-                missing = await s.call_tool("skill_view", {"name": "missing"})
-                return tools, first, second, view, missing
-    tools, first, second, view, missing = asyncio.run(go())
+                refused = [await s.call_tool("skill_view", {"name": n}) for n in ("missing", "bare-error", "raises")]
+                return tools, first, second, nowhere, view, refused
+    tools, first, second, nowhere, view, refused = asyncio.run(go())
     # Hermes's four, and not the shell the host already has
     assert set(tools) == {"skills_list", "skill_view", "skill_manage", "memory"}
     # the schema as Hermes wrote it, the inside of `operations` included
@@ -244,6 +312,10 @@ def test_the_tools_a_chat_calls_are_hermes_own(monkeypatch, tmp_path):
     assert one["target"] == "user" and one["operations"] == [{"action": "add", "content": "x"}]
     # a store read from disk for each call: another chat may have written since
     assert (one["store"], two["store"]) == (1, 2)
+    # no target is Hermes's to refuse, not a write into the default store
+    assert nowhere.is_error and "Nothing was written" in nowhere.content[0].text
     assert json.loads(view.content[0].text)["session"] == "chat-3" and not view.is_error
-    # Hermes's refusal reaches the model as a failed call, not as a result
-    assert missing.is_error
+    # a refusal, in either shape Hermes gives one, and Hermes raising, all
+    # reach the model as a failed call and leave the server answering
+    assert [r.is_error for r in refused] == [True, True, True]
+    assert "Hermes fell over" in refused[2].content[0].text

@@ -16,6 +16,16 @@ what the agent would have held: a memory store read from disk for each call,
 which is what Hermes itself does where no agent is running
 (`tools.memory_tool.load_on_disk_store`).
 
+Where this differs from a tool called inside Hermes's own loop, and why:
+
+* Hermes's agent keeps one memory store for a session and tells it when a turn
+  starts, which is what lets the store give up after three failed attempts to
+  make room in one turn. A server is not told about turns, so the store is
+  made per call: that cap never fires, and it can never stay tripped either.
+* A write that Hermes stages for approval (`write_approval` in its config) is
+  answered with Hermes's own words, which name a command of Hermes's own
+  interface. Approving it is done there.
+
     <hermes launcher> hermes_host.py serve     # MCP over stdio
     <hermes launcher> hermes_host.py prompt    # the system-prompt section, as JSON
 
@@ -38,10 +48,11 @@ SERVER_NAME = "hermes"
 #: the web), and what needs Hermes's session store (`session_search`).
 TOOLS = ("skills_list", "skill_view", "skill_manage", "memory")
 
-#: What the host loop can do, in Hermes's vocabulary, so the skill index lists
-#: the skills that need a shell or the web and not the ones that need a tool
-#: nobody here has.
-HOST_TOOLSETS = {"skills", "memory", "terminal", "file", "web"}
+#: What the host loop can do besides, in Hermes's vocabulary: Claude Code and
+#: Codex both have a shell, files and the web. The skill index is filtered by
+#: what a skill says it needs, so this is what keeps a skill that needs a shell
+#: in the list and one that needs a tool nobody here has out of it.
+HOST_TOOLSETS = ("terminal", "file", "web")
 
 #: `memory_tool`'s own parameters (`agent/inline_tool_executors.py`, `_memory`).
 MEMORY_ARGS = ("action", "target", "content", "old_text", "new_text", "operations")
@@ -70,11 +81,10 @@ def call(name: str, args: dict[str, Any]) -> str:
     if name == "memory":
         from tools.memory_tool import load_on_disk_store, memory_tool
 
-        # A store per call: several chats write the same two files, and a store
-        # kept for the life of this process would write back what it read an
-        # hour ago over what another chat saved since.
-        return memory_tool(**{k: args[k] for k in MEMORY_ARGS if k in args},
-                           store=load_on_disk_store())
+        # Every parameter is handed over, present or not, as Hermes's own
+        # executor does: a call with no `target` is then refused by Hermes
+        # instead of quietly landing in the default store.
+        return memory_tool(**{k: args.get(k) for k in MEMORY_ARGS}, store=load_on_disk_store())
     from model_tools import handle_function_call
 
     return handle_function_call(name, args, session_id=os.environ.get("DIVAN_CHAT_ID") or None)
@@ -90,36 +100,75 @@ def failed(result: str) -> bool:
                                        and "success" not in data)
 
 
+def host_tools() -> set[str]:
+    """Hermes's names for what the host loop can do (`HOST_TOOLSETS`)."""
+    from toolsets import resolve_toolset
+
+    return {tool for ts in HOST_TOOLSETS for tool in resolve_toolset(ts)}
+
+
+def cannot_serve() -> str:
+    """Why `serve` would not start in this install, or "" when it would.
+
+    `prompt` is what the daemon asks first, and it must not answer for a
+    server that cannot come up: the chat would be told about four tools and
+    given none. The MCP library is an optional part of a Hermes install, and
+    the names used below are the ones `serve` uses."""
+    try:
+        import inspect
+
+        import mcp.types as types
+        from mcp.server.lowlevel import Server
+        from mcp.server.stdio import stdio_server  # noqa: F401
+    except Exception as exc:
+        return f"the MCP library is not usable in this install: {exc}"
+    wanted = inspect.signature(Server.__init__).parameters
+    if ("on_list_tools" not in wanted or "on_call_tool" not in wanted
+            or "input_schema" not in types.Tool.model_fields
+            or "is_error" not in types.CallToolResult.model_fields):
+        return "this install's MCP library is a version the host was not written for"
+    return ""
+
+
 def prompt_section() -> dict[str, Any]:
     """What Hermes's system prompt says about these tools, in Hermes's order
     (`agent/system_prompt.py`): the guidance, the two memory blocks, the skill
-    index. Each piece is built by the Hermes function that builds it there."""
+    index. Each piece is built by the Hermes function that builds it there,
+    under the switches Hermes's own prompt obeys (a store turned off in its
+    config has no guidance and no block)."""
     from agent import prompt_builder as pb
-    from tools.memory_tool import load_on_disk_store
+    from tools.memory_tool import get_builtin_memory_store_flags, load_on_disk_store
 
     names = set(definitions())
+    memory_on, profile_on = get_builtin_memory_store_flags() if "memory" in names else (False, False)
     guidance = []
-    if "memory" in names:
-        guidance.append(pb.build_memory_guidance(True, True,
+    if memory_on or profile_on:
+        guidance.append(pb.build_memory_guidance(memory_on, profile_on,
                                                  skill_manage_available="skill_manage" in names))
     if "skill_manage" in names:
         guidance.append(pb.SKILLS_GUIDANCE)
-    store = load_on_disk_store() if "memory" in names else None
-    blocks = [store.format_for_system_prompt(kind) for kind in ("memory", "user")] if store else []
+    blocks = []
+    if memory_on or profile_on:
+        store = load_on_disk_store()
+        blocks = [store.format_for_system_prompt(kind)
+                  for kind, on in (("memory", memory_on), ("user", profile_on)) if on]
     skills = ""
     if names & {"skills_list", "skill_view", "skill_manage"}:
-        skills = pb.build_skills_system_prompt(available_tools=names,
-                                               available_toolsets=HOST_TOOLSETS)
+        skills = pb.build_skills_system_prompt(
+            available_tools=names | host_tools(),
+            available_toolsets={"skills", "memory", *HOST_TOOLSETS})
     return {"tools": sorted(names), "guidance": " ".join(g for g in guidance if g),
-            "memory": [b for b in blocks if b], "skills": skills or ""}
+            "memory": [b for b in blocks if b], "skills": skills or "",
+            "cannot_serve": cannot_serve()}
 
 
 async def serve() -> None:
+    import anyio
     import mcp.types as types
     from mcp.server.lowlevel import Server
     from mcp.server.stdio import stdio_server
 
-    defs = definitions()
+    defs: dict[str, dict[str, Any]] = {}
 
     async def list_tools(ctx, params) -> types.ListToolsResult:
         # The schema is handed over as Hermes wrote it. Deriving it from a
@@ -132,8 +181,6 @@ async def serve() -> None:
             for name, spec in defs.items()])
 
     async def call_tool(ctx, params) -> types.CallToolResult:
-        import anyio
-
         try:
             result = await anyio.to_thread.run_sync(call, params.name, dict(params.arguments or {}))
         except Exception as exc:  # Hermes raised: said to the model, the server stays up
@@ -144,6 +191,10 @@ async def serve() -> None:
     server = Server(SERVER_NAME, instructions=INSTRUCTIONS,
                     on_list_tools=list_tools, on_call_tool=call_tool)
     async with stdio_server() as (read, write):
+        # Hermes is imported only now: from here on the library has pointed
+        # the process's stdout at stderr, so whatever Hermes or one of its
+        # plugins prints while loading stays off the protocol.
+        defs.update(await anyio.to_thread.run_sync(definitions))
         await server.run(read, write, server.create_initialization_options())
 
 
