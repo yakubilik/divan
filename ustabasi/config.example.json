@@ -1,0 +1,26 @@
+{
+ "slots": 1,
+ "artifact_language": "en",
+ "owner_language": "en",
+ "claude_accounts": [
+  {"name": "main", "dir": "~/.claude"}
+ ],
+ "notify_cmd": [],
+ "worktree_links": {
+  "/path/to/divan": ["daemon/.venv312", "app/node_modules", "web/node_modules"]
+ },
+ "default_verify_cmd": {
+  "/path/to/divan": "sh ustabasi/scripts/test.sh"
+ },
+ "deliveries": [
+  {"name": "Divan app", "repo": "/path/to/divan", "branch": "main",
+   "paths": ["app/"], "cmd": ["/bin/sh", "/path/to/divan/ustabasi/bin/deliver-divan.sh"],
+   "install_cmd": ["/bin/sh", "/path/to/divan/ustabasi/bin/deliver-divan.sh", "--install-only"],
+   "install_retry_minutes": 10,
+   "build_dir": "~/projects/.ustabasi/builds/divan",
+   "build_cache": ["dd"]},
+  {"name": "Divan daemon", "repo": "/path/to/divan", "branch": "main",
+   "paths": ["daemon/", "web/"], "cmd": ["python3", "/path/to/divan/ustabasi/bin/deliver-divan-daemon.py"],
+   "retry_minutes": 5, "builds": false, "done_text": "restarted, panel up to date"}
+ ]
+}

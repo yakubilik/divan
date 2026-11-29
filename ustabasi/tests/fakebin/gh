@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Stand-in for the GitHub CLI, so the CI watch can be tested without GitHub.
+
+Only `gh run list ... --json ...` is answered. Every call is appended to $FAKE_GH_LOG as a
+JSON argv list. What it prints is the content of $FAKE_GH_RUNS (a JSON list of runs, the
+shape `gh run list --json databaseId,workflowName,name,status,conclusion,url` gives), or
+`[]` when that file does not exist yet. FAKE_GH_FAIL=1 makes it exit 1 like an offline gh.
+"""
+import json
+import os
+import sys
+
+log = os.environ.get("FAKE_GH_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\n")
+if os.environ.get("FAKE_GH_FAIL"):
+    sys.stderr.write("error connecting to api.github.com\n")
+    sys.exit(1)
+if sys.argv[1:3] != ["run", "list"]:
+    sys.stderr.write(f"fake gh: unsupported {sys.argv[1:]}\n")
+    sys.exit(2)
+runs = os.environ.get("FAKE_GH_RUNS")
+print(open(runs).read() if runs and os.path.exists(runs) else "[]")

@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Stand-in for `xcrun simctl`, so simulator cleanup can be tested without touching a real one.
+
+The simulators live in $FAKE_XCRUN_DEVICES, a JSON file shaped like `simctl list devices
+--json` ({"devices": {runtime: [{name, udid, state, dataPathSize}, ...]}}); without it there
+are none. `shutdown` and `delete` change that file; deleting a Booted device fails, as it
+does for real. `boot` marks one Booted and stamps its lastBootedAt; `list devices booted`
+lists only the booted ones. Every call is appended to $FAKE_XCRUN_LOG as a JSON argv list.
+FAKE_XCRUN_FAIL=1 makes every call exit 1.
+"""
+import json
+import os
+import sys
+import time
+
+argv = sys.argv[1:]
+log = os.environ.get("FAKE_XCRUN_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps(argv) + "\n")
+if os.environ.get("FAKE_XCRUN_FAIL"):
+    sys.stderr.write("xcrun: error: unable to find utility \"simctl\"\n")
+    sys.exit(1)
+path = os.environ.get("FAKE_XCRUN_DEVICES")
+data = json.load(open(path)) if path and os.path.exists(path) else {"devices": {}}
+
+
+def find(udid):
+    for devices in data["devices"].values():
+        for d in devices:
+            if d["udid"] == udid:
+                return devices, d
+    sys.stderr.write(f"Invalid device: {udid}\n")
+    sys.exit(148)
+
+
+if argv[:3] == ["simctl", "list", "devices"]:
+    if "booted" in argv:
+        print(json.dumps({"devices": {rt: [d for d in ds if d["state"] == "Booted"]
+                                      for rt, ds in data["devices"].items()}}))
+    else:
+        print(json.dumps(data))
+elif argv[:2] == ["simctl", "boot"]:
+    _, d = find(argv[2])
+    if d["state"] == "Booted":
+        sys.stderr.write("Unable to boot device in current state: Booted\n")
+        sys.exit(149)
+    d["state"] = "Booted"
+    d["lastBootedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".%06dZ" % (time.time() % 1 * 1e6)
+elif argv[:2] == ["simctl", "shutdown"]:
+    _, d = find(argv[2])
+    if d["state"] == "Shutdown":
+        sys.stderr.write("Unable to shutdown device in current state: Shutdown\n")
+        sys.exit(149)
+    d["state"] = "Shutdown"
+elif argv[:2] == ["simctl", "delete"]:
+    devices, d = find(argv[2])
+    if d["state"] != "Shutdown":
+        sys.stderr.write("Unable to delete a device in the current state: Booted\n")
+        sys.exit(164)
+    devices.remove(d)
+else:
+    sys.stderr.write(f"fake xcrun: unsupported {argv}\n")
+    sys.exit(2)
+# only what changes the devices writes them, and atomically: a `list` running beside a
+# `boot` or `shutdown` (two tickets and a tick, #327) never reads a half-written file
+if path and argv[:2] != ["simctl", "list"]:
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)

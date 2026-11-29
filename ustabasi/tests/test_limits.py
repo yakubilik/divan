@@ -1,0 +1,193 @@
+"""A usage limit has to be reported in a form a person can act on.
+
+Two windows come back from `claude -p` and they behave nothing alike: the five-hour one is
+worth waiting out, the weekly one parks an account for days. Both used to be printed as a
+bare %H:%M. On 29 Sep 2026 a `seven_day` rejection parked an account until 1 October and
+`ls` said "limited until 15:02" — off a phone that is this afternoon, not the day after
+tomorrow — while the queue pause announced the same bare time.
+
+Run: python3 -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import re
+import sys
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import isolate  # noqa: E402,F401  (before ustabasi: fake xcrun, throwaway state)
+from test_loop import LoopCase  # noqa: E402
+
+from ustabasi import notify  # noqa: E402
+
+DAY = 24 * 3600
+
+
+class WhenTest(unittest.TestCase):
+    """`notify.when`: the date appears exactly when it changes the meaning."""
+
+    def setUp(self):
+        # midday, so neither case is one of those that happens to straddle midnight
+        self.now = time.mktime(time.strptime("2026-09-29 12:00", "%Y-%m-%d %H:%M"))
+
+    def test_today_is_just_a_clock_time(self):
+        self.assertEqual(notify.when(self.now + 3 * 3600, self.now), "15:00")
+
+    def test_another_day_carries_its_date(self):
+        self.assertEqual(notify.when(self.now + 2 * DAY + 3 * 3600, self.now), "01.10 15:00")
+
+    def test_tomorrow_early_is_not_mistaken_for_today(self):
+        """The failure in the field: 10:02 two days out read like ten hours away."""
+        self.assertEqual(notify.when(self.now + 22 * 3600, self.now), "30.09 10:00")
+
+
+class WeeklyLimitTest(LoopCase):
+    """A weekly rejection must not read like a five-hour one."""
+
+    def test_a_weekly_limit_says_so_and_carries_its_date(self):
+        tid = self.ticket()
+        reset = int(time.time()) + 2 * DAY
+        env = {**self.env, "FAKE_WORKER_MODE": "limit_real", "FAKE_LIMIT_TYPE": "seven_day",
+               "FAKE_RESETS_AT": str(reset)}
+        self.cli("tick", env=env)
+        self.wait_for_run_to_end(tid, "worker")
+        self.cli("tick", env=env)
+
+        dated = notify.when(reset + 120)
+        self.assertIn(".", dated, "a reset two days out must be formatted with its date")
+        show = self.cli("show", str(tid), "--events", "100")
+        self.assertIn("weekly limit", show, show)
+        self.assertIn(dated, show, "the event prints a bare time for a two-day window")
+        self.assertIn(dated, self.cli("ls", "--all"))
+        texts = " ".join(n["text"] for n in self.notifications(tid, ("limit",)))
+        self.assertIn("weekly limit", texts, texts)
+        self.assertIn(dated, texts)
+        self.cli("resume")
+
+    def test_a_five_hour_limit_is_named_as_one(self):
+        tid = self.ticket()
+        env = {**self.env, "FAKE_WORKER_MODE": "limit_real",
+               "FAKE_RESETS_AT": str(int(time.time()) + 40 * 60)}
+        self.cli("tick", env=env)
+        self.wait_for_run_to_end(tid, "worker")
+        self.cli("tick", env=env)
+        self.assertIn("session limit", self.cli("show", str(tid), "--events", "100"))
+        self.cli("resume")
+
+
+class PauseEtaTest(LoopCase):
+    """What the pause announces and what the queue honours must be the same instant."""
+
+    def test_the_announced_pause_is_the_pause_that_is_kept(self):
+        tid = self.ticket()
+        reset = int(time.time()) + 2 * DAY
+        env = {**self.env, "FAKE_WORKER_MODE": "limit_real", "FAKE_LIMIT_TYPE": "seven_day",
+               "FAKE_RESETS_AT": str(reset)}
+        self.cli("tick", env=env)
+        self.wait_for_run_to_end(tid, "worker")
+        self.cli("tick", env=env)
+
+        announced = [n["text"] for n in self.notifications(tid, ("limit",))]
+        self.assertTrue(announced, "a paused queue told nobody")
+        said = re.search(r"(\d{2}\.\d{2} \d{2}:\d{2}|\d{2}:\d{2})", announced[-1])
+        self.assertTrue(said, announced[-1])
+        self.assertEqual(said.group(1), notify.when(reset + 120),
+                         "the queue announced a time other than the reset it recorded")
+
+        # and it is kept: while the pause stands nothing starts, whatever else is queued
+        runs_before = self.finished_runs(tid)
+        self.cli("tick", env=env)
+        self.cli("tick", env=env)
+        self.assertEqual(self.finished_runs(tid), runs_before,
+                         "a run started inside the window the queue said it would wait out")
+        self.assertIn("PAUSED", self.cli("ls"))
+        self.cli("resume")
+        self.assertNotIn("PAUSED", self.cli("ls"))
+
+
+class SignedOutTest(LoopCase):
+    """An account that cannot sign in is the account's problem, not the ticket's.
+
+    4 Oct 2026: the main account's OAuth session expired; every run died in thirty seconds
+    with "Failed to authenticate", was counted as a crash, and three tickets went red in
+    ninety seconds while the second account was free.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self._cfg(auth_second_try_seconds=0.5)
+
+    def test_a_signed_out_account_hands_the_ticket_to_the_next_one(self):
+        self._cfg(claude_accounts=[{"name": "a", "dir": str(self.tmp / "acct-a")},
+                                   {"name": "b", "dir": str(self.tmp / "acct-b")}])
+        tid = self.ticket()
+        env = {**self.env, "FAKE_WORKER_MODE": "signed_out", "FAKE_LIMIT_ACCOUNT": "a"}
+        self.run_until(tid, ["[done", "[failed", "[blocked"], env=env)
+        self.assertIn("[done", self.status(tid))
+        self.assertIn("switching to b", self.cli("show", str(tid), "--events", "100"))
+        self.assertEqual(len(self.notifications(tid, ("auth",))), 1)
+        self.assertIn("a signed out", self.cli("ls", "--all"))
+
+    def test_one_failed_sign_in_tries_the_same_account_again_without_a_message(self):
+        """5 Nov 2026: three "/login gerek" for an account that worked in Divan minutes later."""
+        self._cfg(claude_accounts=[{"name": "a", "dir": str(self.tmp / "acct-a")},
+                                   {"name": "b", "dir": str(self.tmp / "acct-b")}])
+        tid = self.ticket()
+        env = {**self.env, "FAKE_WORKER_MODE": "signed_out_once", "FAKE_MARK": str(self.tmp / "mark")}
+        self.run_until(tid, ["[done", "[failed", "[blocked"], env=env)
+        self.assertIn("[done", self.status(tid))
+        events = self.cli("show", str(tid), "--events", "100")
+        self.assertIn("trying it once more", events)
+        self.assertNotIn("switching to b", events)
+        self.assertEqual(self.notifications(tid, ("auth",)), [], "no /login message for one blip")
+        self.assertNotIn("signed out", self.cli("ls", "--all"))
+
+    def test_with_no_account_left_the_queue_waits_instead_of_failing(self):
+        tid = self.ticket()
+        env = {**self.env, "FAKE_WORKER_MODE": "signed_out"}
+        for _ in range(3):
+            self.cli("tick", env=env)
+            time.sleep(0.8)
+            self.cli("tick", env=env)
+            self.cli("resume")          # skip the retry wait: the next tick signs in again
+        self.assertIn("[queued", self.status(tid))
+        self.assertEqual(self.ticket_row(tid)["crashes"], 0)
+        self.assertEqual(len(self.notifications(tid, ("auth",))), 1, "one outage, one message")
+
+        # somebody ran /login: the next clean run closes the outage
+        self.run_until(tid, ["[done", "[failed", "[blocked"])
+        self.assertIn("[done", self.status(tid))
+        self.assertIn("signs in again", self.cli("show", str(tid), "--events", "100"))
+        self.assertNotIn("signed out", self.cli("ls", "--all"))
+
+    def test_a_sign_in_divan_saw_after_the_outage_ends_it(self):
+        """5-6 Nov 2026: `ls` said "main needs /login" for 35 h while chats ran on it."""
+        import sqlite3
+        dv = self.tmp / "divan.sqlite"
+        conn = sqlite3.connect(dv)
+        conn.execute("CREATE TABLE limits (account_key TEXT, window TEXT, payload TEXT, at REAL)")
+        conn.execute("INSERT INTO limits VALUES (?, 'five_hour', '{}', ?)", (self.acct.name, time.time() - 600))
+        conn.commit()
+        self._cfg(divan_db=str(dv))
+        self.cli("tick")            # the queue's database exists from the first pass on
+        state = sqlite3.connect(self.state / "ustabasi.db")
+        state.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('auth_lost:a', ?)", (str(time.time() - 60),))
+        state.commit()
+        state.close()
+
+        self.cli("tick")
+        self.assertIn("a signed out", self.cli("ls", "--all"), "a reading from before the outage proves nothing")
+
+        conn.execute("UPDATE limits SET at=?", (time.time(),))
+        conn.commit()
+        conn.close()
+        self.cli("tick")
+        self.assertNotIn("signed out", self.cli("ls", "--all"))
+
+
+if __name__ == "__main__":
+    unittest.main()

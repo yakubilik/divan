@@ -1,0 +1,708 @@
+#!/usr/bin/env python3
+"""Stand-in for `claude -p` so the supervisor loop can be tested without spending tokens.
+
+Role comes from USTABASI_ROLE (set by the supervisor). Behaviour knobs via env:
+  FAKE_WORKER_MODE   = ok | hang | crash | limit | limit_real | signed_out | signed_out_once (FAKE_MARK) | offline | blocked_verbose
+                       | refusal | refusal_once (refused by the content filter until the
+                         supervisor's note reaches the prompt) | refusal_wordy (a report
+                         that quotes the refusal and is not one)
+                       | criteria_gap
+                       | criteria_check (rule 5b: the "has a test" criterion comes back with
+                         status `check`, left to the check stage; after a hand-back it is met)
+                       | owner_settles (#477: blocks on a question about the card's last
+                         criterion; once an owner note is in the prompt, reports done with
+                         that criterion settled_by_owner, quoting FAKE_SETTLE_QUOTE)
+                       | owner_settles_507 (#507: blocks over criterion 5 alone, reported
+                         unmet; once "Never mind, skip it" is in the prompt, reports done
+                         with a settled_by_owner entry naming criterion 5 only by paraphrase)
+                       | blocked | blocked_always | waiting | blocked_then_new
+                       | merge_fix | merge_blocked
+                       | fresh_blocked (blocks only in a fresh round after a failure)
+                       | unclaimed (#526: writes feature.txt and its test, reports done with
+                         "feature.txt exists" met and the criteria in FAKE_UNCLAIMED untested,
+                         plus those in FAKE_UNCLAIMED_ONCE on its first turn only)  (default ok)
+  FAKE_FRESH_BLOCKS  = worker, any mode: block whenever the prompt is a fresh session's
+  FAKE_CACHE_READ    = any role: the result event carries usage.cache_read_input_tokens = this
+  FAKE_COST_USD      = any role: the result event carries this total_cost_usd and the run's
+                       real session id (from --session-id / --resume) instead of "fake"
+  FAKE_WAKE_MINUTES  = what a `waiting` worker asks for (default 5; may be out of range)
+  FAKE_CRITERIA_ALWAYS = with criteria_gap: never close the gap, however often asked
+  FAKE_SETTLE_QUOTE  = with owner_settles: the words it quotes as settling the criterion
+                       (default "Leave it for now")
+  FAKE_LIMIT_TYPE    = five_hour | seven_day, on a limit_real rejection (default five_hour)
+  FAKE_MERGE_BREAKS_CHECK = with merge_fix: resolve the conflict, but break verify_cmd doing it
+  FAKE_MOVE_BASE     = with merge_fix: in the first N merge rounds, a human commits another
+                       conflicting feature.txt on the base right after the round resolved it
+  FAKE_TRIAGE_MODE   = all | partial | half | leak | leak_partial | none | crash | overreach
+                       | hang | fix_check | fix_no_reason | fix_and_answer
+                       | decide | decide_half | reword | reword_all | from_notes
+                       | device | device_mixed  (default all)
+                       decide: every question decided; decide_half: the first decided, the
+                       second never mentioned; reword: the first answered, the second handed
+                       back in triage's own words; reword_all: both handed back reworded;
+                       from_notes: answers Q1 from the note mentioning TestFlight and drops
+                       the card's TestFlight criterion, whoever wrote the note
+  FAKE_TRIAGE_FIX    = the verify_cmd triage puts on the card in the fix_* modes
+  FAKE_VERIFIER_MODE = ok | fail | verbose_fail | advisory_only
+                       | skip_once | skip_always                             (default ok)
+                       skip_*: pass, but with no finding for the card's last done criterion;
+                       skip_once covers it once the prompt names the skipped criteria
+  FAKE_CEILING_MODE  = accept | retry | ask | crash, what triage decides when a ticket is
+                       out of rounds (default accept)
+  FAKE_BLOCKED_ON    = JSON list of questions a blocked worker asks
+  FAKE_SECRET        = the credential triage "finds" on this machine
+  FAKE_DETACH_PIDFILE = any role: first start `python -m http.server` in the run's cwd in a
+                       session of its own (the dev server a worker backgrounds and forgets)
+                       and write its pid there
+Worker: creates feature.txt (or the card goal's FAKE_FILE=<path>, see below); if the prompt carries verifier findings it also adds
+test_feature.txt. Verifier: pass iff test_feature.txt exists in cwd. Triage: reads the
+numbered questions out of its prompt and answers them.
+
+The `verbose` modes are the agent writing the way agents write — a question buried in a
+paragraph, a summary that runs on — so the tests can prove what of it reaches a phone.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+role = os.environ.get("USTABASI_ROLE", "worker")
+mode = os.environ.get("FAKE_WORKER_MODE", "ok")
+
+
+def read_message():
+    """One user message off the stream-json stdin, as text. None at end of input.
+
+    The supervisor feeds prompts through a FIFO that stays open (so it can send more), so
+    reading stdin to EOF the way this fake used to would wait for a close that only comes
+    after this run has reported: one line at a time is also what the real CLI does.
+    """
+    line = sys.stdin.readline()
+    if not line:
+        return None
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        return line
+    content = msg.get("message", {}).get("content", "")
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return content
+
+
+prompt = "" if sys.stdin.isatty() else (read_message() or "")
+
+
+def record_session():
+    """Leave the transcript file a real session would leave behind.
+
+    The supervisor decides whether a run can be resumed by looking for that file in the
+    account's config dir, so without it every restart would look like a fresh start and the
+    resume paths could not be tested at all.
+    """
+    argv = sys.argv
+    sid = None
+    for flag in ("--session-id", "--resume"):
+        if flag in argv:
+            sid = argv[argv.index(flag) + 1]
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not (sid and cfg):
+        return
+    slug = os.path.realpath(os.getcwd()).replace("/", "-")
+    d = os.path.join(cfg, "projects", slug)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, f"{sid}.jsonl"), "a") as f:
+        f.write(json.dumps({"role": "user", "content": prompt[:200]}) + "\n")
+
+
+record_session()
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def result(structured, is_error=False, text=None):
+    ev = {"type": "result", "subtype": "success", "is_error": is_error,
+          "result": text if text is not None else json.dumps(structured),
+          "structured_output": structured, "session_id": "fake"}
+    if os.environ.get("FAKE_COST_USD"):
+        # what a real run reports: the session it ran in and its cost so far
+        for flag in ("--session-id", "--resume"):
+            if flag in sys.argv:
+                ev["session_id"] = sys.argv[sys.argv.index(flag) + 1]
+        ev["total_cost_usd"] = float(os.environ["FAKE_COST_USD"])
+    if os.environ.get("FAKE_CACHE_READ"):
+        ev["usage"] = {"input_tokens": 3, "cache_read_input_tokens": int(os.environ["FAKE_CACHE_READ"])}
+    emit(ev)
+
+
+# no key, money or payer words: those skip triage altogether (#170, test_owner_only)
+DEFAULT_QUESTIONS = ["which Cloudflare zone should the deploy go to?",
+                     "should the beta default to EUR or USD?"]
+
+
+def questions():
+    return json.loads(os.environ.get("FAKE_BLOCKED_ON") or json.dumps(DEFAULT_QUESTIONS))
+
+
+if os.environ.get("FAKE_DETACH_PIDFILE"):
+    server = subprocess.Popen([sys.executable, "-m", "http.server", "0", "--bind", "127.0.0.1"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True)
+    with open(os.environ["FAKE_DETACH_PIDFILE"], "a") as f:
+        f.write(f"{server.pid}\n")
+
+
+if role == "worker":
+    if mode == "hang":
+        time.sleep(600)
+        sys.exit(0)
+    if mode == "busy":
+        # silent and working: prints nothing, burns CPU. The supervisor must leave it alone.
+        end = time.time() + float(os.environ.get("FAKE_BUSY_SECONDS", "600"))
+        while time.time() < end:
+            sum(i * i for i in range(200000))
+        sys.exit(0)
+    if mode == "wrap_on_ask":
+        # silent and working, but listening: reports as soon as the supervisor asks it to
+        # wrap up, which is what the runtime ceiling is supposed to get out of a worker.
+        while True:
+            msg = read_message()
+            if msg is None:
+                sys.exit(1)
+            if "[SUPERVISOR]" in msg:
+                with open("feature.txt", "w") as f:
+                    f.write("half done\n")
+                subprocess.run(["git", "add", "-A"], check=True)
+                subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                                "commit", "-qm", "wip: stopped when asked"], check=False)
+                result({"status": "working", "summary": "stopped when asked; committed what was done",
+                        "assumptions": [], "tests_run": [], "blocked_on": [],
+                        "commits": ["wip: stopped when asked"]})
+                sys.exit(0)
+    if mode == "echo_said":
+        # what `ustabasi say` delivers has to arrive inside the same run: this one waits for
+        # it and puts it in the report, where a test can see it.
+        while True:
+            msg = read_message()
+            if msg is None:
+                sys.exit(1)
+            if "[OWNER]" in msg:
+                result({"status": "done", "summary": "heard: " + msg.strip(),
+                        "assumptions": [], "tests_run": [], "blocked_on": [], "commits": []})
+                sys.exit(0)
+    if mode == "crash":
+        sys.stderr.write("boom\n")
+        sys.exit(1)
+    if mode == "blocked_verbose":
+        result({
+            "status": "blocked",
+            "summary": ("Wired the upload path end to end against the staging bucket and it works there. "
+                        "Retries, the resume token and the progress bar are all in place. " * 3),
+            "assumptions": ["assumed the staging bucket is representative"],
+            "tests_run": ["python3 -m unittest discover -s tests: green"],
+            "blocked_on": [
+                "Which Stripe account should the beta use, the live one or the test one? "
+                "I checked the config, the env files and every deploy script and none of them names it, "
+                "so I cannot decide this without you.",
+                "Should an expired share link answer 404 or 410? The RFC prefers 410 for something "
+                "deliberately removed, but the app currently 404s everywhere else and I did not want to "
+                "make that inconsistent on my own.",
+            ],
+            "commits": ["feat: upload path"],
+        })
+        sys.exit(0)
+    if mode == "refusal_once" and "Do not reproduce long source text" in prompt:
+        mode = "ok"  # the supervisor's note reached it: it builds the file with a script this time
+    if mode in ("refusal", "refusal_once"):
+        # the shape #235 died with on 13 Oct 2026: an error result and no report
+        emit({"type": "result", "subtype": "success", "is_error": True,
+              "result": "API Error: Output blocked by content filtering policy"})
+        sys.exit(1)
+    if mode == "refusal_wordy":
+        # a run that SUCCEEDS while quoting the refusal: a ticket about refusals, like #251.
+        # Its words must never be read as a refusal.
+        for name in ("feature.txt", "test_feature.txt"):
+            with open(name, "w") as f:
+                f.write("ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", "feat: handle refusals"], check=False)
+        rep = {"status": "done", "summary": "A result of 'API Error: Output blocked by content filtering "
+                                            "policy' is now its own event kind.",
+               "assumptions": [], "tests_run": [], "blocked_on": [], "commits": ["feat: handle refusals"]}
+        result(rep, text="API Error: Output blocked by content filtering policy -- handled")
+        sys.exit(0)
+    if mode == "limit":
+        emit({"type": "result", "subtype": "error", "is_error": True,
+              "result": "You've hit your usage limit · resets at 21:00"})
+        sys.exit(1)
+    if mode == "limit_wordy":
+        # a run that SUCCEEDS while talking about rate limits: a ticket on limit handling, a
+        # security review of a throttle. Its words must never be read as a limit (2026-09-28).
+        emit({"type": "system", "subtype": "init"})
+        for name in ("feature.txt", "test_feature.txt"):
+            with open(name, "w") as f:
+                f.write("ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", "feat: handle rate limit"], check=False)
+        result({"status": "done",
+                "summary": "Added the 429 retry path; the worker now backs off when the API "
+                           "returns too many requests and the session limit resets at 21:00.",
+                "assumptions": [], "tests_run": ["none"], "blocked_on": [],
+                "commits": ["feat: handle rate limit"]})
+        sys.exit(0)
+    if mode == "signed_out" and os.environ.get("FAKE_LIMIT_ACCOUNT") not in (None, os.environ.get("USTABASI_ACCOUNT")):
+        mode = "ok"
+    if mode == "signed_out_once":
+        # signed out on the first run only (a token another process was refreshing), then fine
+        mark = os.environ["FAKE_MARK"]
+        mode = "ok" if os.path.exists(mark) else "signed_out"
+        open(mark, "a").close()
+    if mode == "signed_out":
+        # exact shape seen 2026-10-04: a synthetic assistant line and an is_error result
+        emit({"type": "system", "subtype": "init"})
+        emit({"type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+              "result": "Failed to authenticate: OAuth session expired and could not be refreshed"})
+        sys.exit(0)
+    if mode == "offline":
+        # what `claude -p` leaves behind when DNS is gone: undici's fetch error on stderr and
+        # an is_error result naming the connection
+        sys.stderr.write("TypeError: fetch failed\n  [cause]: Error: getaddrinfo ENOTFOUND api.anthropic.com\n")
+        emit({"type": "system", "subtype": "init"})
+        emit({"type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+              "result": "API Error: Connection error. (fetch failed: getaddrinfo ENOTFOUND api.anthropic.com)"})
+        sys.exit(1)
+    if mode == "limit_real" and os.environ.get("FAKE_LIMIT_ACCOUNT") not in (None, os.environ.get("USTABASI_ACCOUNT")):
+        mode = "ok"  # only the named account is limited; others behave normally
+    if mode == "limit_real":
+        # exact shape seen 2026-09-27: rate_limit_event + a "success" result with is_error
+        emit({"type": "system", "subtype": "init"})
+        emit({"type": "rate_limit_event", "rate_limit_info": {
+              "status": "rejected", "resetsAt": int(os.environ["FAKE_RESETS_AT"]),
+              "rateLimitType": os.environ.get("FAKE_LIMIT_TYPE", "five_hour"),
+              "overageStatus": "rejected"}})
+        emit({"type": "result", "subtype": "success", "is_error": True,
+              "result": "You've hit your monthly spend limit · raise it at claude.ai/settings/usage "
+                        "· your session limit resets 10:30pm (Europe/Amsterdam)"})
+        sys.exit(1)
+    # Which round this is, counted in the worktree rather than read out of the prompt:
+    # the marker survives a resumed session and does not depend on wording the
+    # supervisor is free to change.
+    def nth(name: str) -> int:
+        seen = len(open(name).read().split()) if os.path.exists(name) else 0
+        with open(name, "a") as f:
+            f.write("x\n")
+        return seen + 1
+
+    if os.environ.get("FAKE_FRESH_BLOCKS") and "=== FRESH SESSION" in prompt:
+        result({"status": "blocked", "summary": "The fresh session could not tell what to do.",
+                "assumptions": [], "tests_run": [], "blocked_on": questions(), "commits": []})
+        sys.exit(0)
+    if mode == "waiting":
+        if nth(".fake-waiting") == 1:
+            result({"status": "waiting",
+                    "wake_in_minutes": json.loads(os.environ.get("FAKE_WAKE_MINUTES") or "5"),
+                    "summary": "The suite is still running detached; check again when it is due.",
+                    "assumptions": [], "tests_run": [], "blocked_on": [], "commits": []})
+            sys.exit(0)
+    if mode == "blocked_then_new":
+        # The shape #5 hit: triage answers the first question, the worker carries on and
+        # minutes later trips over a different one. That second question is one no
+        # automated pass has ever seen, and refusing to look at it is what woke a person.
+        turn = nth(".fake-blocked")
+        if turn <= 2:
+            q = ("which bucket should the beta write to?" if turn == 1
+                 else "which region is the replica in?")
+            result({"status": "blocked", "summary": f"Blocked on thing {turn}.",
+                    "assumptions": [], "tests_run": [], "blocked_on": [q], "commits": []})
+            sys.exit(0)
+    if mode == "merge_blocked" and "WORK IS DONE" in prompt:
+        # the merge-only round that cannot do it. Its question is about the merge, so it has
+        # to reach the owner as the merge being left — not go round triage as an ordinary block.
+        result({"status": "blocked",
+                "summary": "Both sides of feature.txt are deliberate; picking one is not mine to do.",
+                "assumptions": [], "tests_run": [],
+                "blocked_on": ["which side of feature.txt wins?"], "commits": []})
+        sys.exit(0)
+    if mode == "merge_fix" and "WORK IS DONE" in prompt and "the merge-only round merged" not in prompt:
+        # (an ordinary round after a merge-only round's red check still has the WORK IS DONE
+        # note among its notes, below the supervisor's newer one; that round is ordinary work)
+        # The merge-only round the supervisor starts by itself after a conflict. The note in
+        # the prompt is the whole brief, so this does exactly what it asks and nothing else:
+        # merge the base in, resolve every conflicted file by keeping both sides, commit.
+        # Outside that round (no such note) the mode behaves like `ok`, so one env var can
+        # drive a whole run: normal rounds first, then the merge round.
+        m = re.search(r"into (\S+?), which did not happen", prompt)
+        base = m.group(1) if m else "main"
+        git = ["git", "-c", "user.email=fake@x", "-c", "user.name=fake"]
+        # counted before the commit below: `add -A` takes the marker with it, and a marker
+        # touched after the commit would leave the worktree dirty
+        merge_turn = nth(".fake-merge-turn")
+        move_base = merge_turn <= int(os.environ.get("FAKE_MOVE_BASE") or 0)
+        subprocess.run(git + ["merge", "--no-ff", "--no-edit", base], capture_output=True)
+        conflicted = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"],
+                                    capture_output=True, text=True).stdout.split()
+        for path in conflicted:
+            sides = [subprocess.run(["git", "show", f":{n}:{path}"], capture_output=True, text=True).stdout
+                     for n in (2, 3)]
+            with open(path, "w") as f:
+                f.write("".join(sides))
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", f"Merge {base} into the branch, conflicts resolved"],
+                       capture_output=True)
+        if move_base:
+            # 13 Oct 2026 (#228): main moved again while the round's check was running, so
+            # the resolution is already behind and conflicts a second time.
+            common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                    capture_output=True, text=True).stdout.strip()
+            repo = os.path.dirname(common)
+            with open(os.path.join(repo, "feature.txt"), "w") as f:
+                f.write(f"moved again while merge round {merge_turn} ran\n")
+            subprocess.run(git + ["-C", repo, "commit", "-qam", "main moved again"], capture_output=True)
+        if os.environ.get("FAKE_MERGE_BREAKS_CHECK"):
+            # a round that lands the merge and breaks the ticket's own check while doing it:
+            # the merge into the base must not happen at all
+            subprocess.run(["git", "rm", "-q", "feature.txt"], capture_output=True)
+            subprocess.run(git + ["commit", "-qm", "a resolution that breaks the check"],
+                           capture_output=True)
+        result({"status": "done",
+                "summary": f"merged {base} in and resolved the conflict in "
+                           f"{', '.join(conflicted) or 'no file git named'}; nothing else touched",
+                "assumptions": [], "tests_run": [], "blocked_on": [],
+                "commits": [f"Merge {base} into the branch"]})
+        sys.exit(0)
+    if mode == "fresh_blocked" and "=== FRESH SESSION" in prompt:
+        result({"status": "blocked", "summary": "The fresh session could not tell what failed.",
+                "assumptions": [], "tests_run": [], "blocked_on": questions(), "commits": []})
+        sys.exit(0)
+    if mode == "blocked_always" or (mode == "blocked" and "Triage" not in prompt):
+        # "blocked": blocks once, and any note triage leaves behind — answers, or a card
+        # whose mechanical check it corrected — lets the next run finish.
+        # "blocked_always": never satisfied, for testing what a second block in a round does.
+        result({"status": "blocked", "summary": "Wired the deploy but cannot finish without the answers below.",
+                "assumptions": [], "tests_run": [], "blocked_on": questions(), "commits": []})
+        sys.exit(0)
+    if mode == "owner_settles":
+        # #477 replayed: the card's last criterion asks for something only the owner can decide;
+        # the first turn asks him, the turn after his note says he settled it.
+        if not re.search(r"^\s*- \[\w+\] Leave it for now", prompt, re.M):
+            result({"status": "blocked", "summary": "Everything else is in; the button is his call.",
+                    "assumptions": [], "tests_run": [],
+                    "blocked_on": ["add a cancel-subscription button?"], "commits": []})
+            sys.exit(0)
+        emit({"type": "system", "subtype": "init"})
+        for name in ("feature.txt", "test_feature.txt"):
+            with open(name, "w") as f:
+                f.write("ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", "feat: fake feature"], check=False)
+        result({"status": "done", "summary": "Added feature.txt; no cancel button, as the owner said.",
+                "criteria": [{"criterion": "feature.txt exists", "status": "met",
+                              "evidence": "test -f feature.txt exits 0"},
+                             {"criterion": "a cancel-subscription button", "status": "settled_by_owner",
+                              "evidence": "not added",
+                              "owner_note": os.environ.get("FAKE_SETTLE_QUOTE", "Leave it for now")}],
+                "assumptions": [], "tests_run": ["none"], "blocked_on": [],
+                "commits": ["feat: fake feature"]})
+        sys.exit(0)
+    if mode == "owner_settles_507":
+        # #507 replayed (24 Oct 2026): the block is about criterion 5 and says so in its own
+        # criteria list; the report after his answer names it by paraphrase only.
+        if not re.search(r"^\s*- \[user\] Never mind, skip it", prompt, re.M):
+            result({"status": "blocked", "summary": "Everything else is in; the ordering is his call.",
+                    "criteria": [{"criterion": "1. feature.txt exists", "status": "met", "evidence": "test -f"},
+                                 {"criterion": "5. PRESCREEN commit precedes the first MANIFEST seed commit",
+                                  "status": "unmet", "evidence": "same commit; needs a history rewrite"}],
+                    "assumptions": [], "tests_run": [], "blocked_on": questions(), "commits": []})
+            sys.exit(0)
+        for name in ("feature.txt", "test_feature.txt"):
+            with open(name, "w") as f:
+                f.write("ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", "feat: fake feature"], check=False)
+        result({"status": "done", "summary": "Kept the history; the ordering is waived, as the owner said.",
+                "criteria": [{"criterion": "feature.txt exists", "status": "met",
+                              "evidence": "test -f feature.txt exits 0"},
+                             {"criterion": "PRE-SCREEN committed before the first MANIFEST seed commit, "
+                                           "by Claude Opus…", "status": "settled_by_owner",
+                              "evidence": "ordering waived, no history rewrite",
+                              "owner_note": "Never mind, skip it"}],
+                "assumptions": [], "tests_run": ["none"], "blocked_on": [],
+                "commits": ["feat: fake feature"]})
+        sys.exit(0)
+    if mode == "criteria_check":
+        # Rule 5b's worker: the full verify_cmd did not fit in its shell, so the criterion
+        # that is that command passing comes back as `check` -- the check stage's to settle,
+        # not a hand-back. A card with no check hands it back, and the next turn proves it.
+        # The test file is there from the first turn: the claim is about the command, and
+        # the fake verifier must have nothing else to fail the round on.
+        turn = nth(".fake-criteria")
+        emit({"type": "system", "subtype": "init"})
+        with open("feature.txt", "w") as f:
+            f.write("feature v1\n")
+        with open("test_feature.txt", "w") as f:
+            f.write("test ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", f"feat: fake feature turn {turn}"], check=False)
+        second = ({"criterion": "has a test", "status": "check",
+                   "evidence": "ran the changed tests here, 2/2 ok; the full command is the check stage's"}
+                  if turn == 1 else
+                  {"criterion": "has a test", "status": "met", "evidence": "test_feature.txt covers it"})
+        result({"status": "done", "summary": f"Added feature.txt (turn {turn})",
+                "criteria": [{"criterion": "feature.txt exists", "status": "met",
+                              "evidence": "test -f feature.txt exits 0"}, second],
+                "assumptions": [], "tests_run": ["changed tests only"], "blocked_on": [],
+                "commits": [f"feat: fake feature turn {turn}"]})
+        sys.exit(0)
+    if mode == "unclaimed":
+        # #484 replayed (24 Oct 2026): done, with the card's own verify_cmd left unclaimed
+        turn = nth(".fake-unclaimed")
+        emit({"type": "system", "subtype": "init"})
+        for name in ("feature.txt", "test_feature.txt"):
+            with open(name, "w") as f:
+                f.write("ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", f"feat: fake feature turn {turn}"], check=False)
+        left = json.loads(os.environ.get("FAKE_UNCLAIMED") or "[]")
+        if turn == 1:
+            left += json.loads(os.environ.get("FAKE_UNCLAIMED_ONCE") or "[]")
+        result({"status": "done", "summary": f"Added feature.txt (turn {turn})",
+                "criteria": [{"criterion": "feature.txt exists", "status": "met", "evidence": "test -f"}]
+                            + [{"criterion": c, "status": "untested",
+                                "evidence": "the full run timed out under load"} for c in left],
+                "assumptions": [], "tests_run": ["none"], "blocked_on": [],
+                "commits": [f"feat: fake feature turn {turn}"]})
+        sys.exit(0)
+    if mode == "criteria_gap":
+        # A `done` report that contradicts itself: the summary says finished, the criteria
+        # list says one of them was never proven. The first turn leaves the gap, the turn
+        # after the hand-back closes it -- so the verifier is never spent on the first one.
+        turn = nth(".fake-criteria")
+        emit({"type": "system", "subtype": "init"})
+        with open("feature.txt", "w") as f:
+            f.write("feature v1\n")
+        if turn > 1:
+            with open("test_feature.txt", "w") as f:
+                f.write("test ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake",
+                        "commit", "-qm", f"feat: fake feature turn {turn}"], check=False)
+        always = bool(os.environ.get("FAKE_CRITERIA_ALWAYS"))
+        second = ({"criterion": "has a test", "status": "untested", "evidence": "did not get to it"}
+                  if turn == 1 or always else
+                  {"criterion": "has a test", "status": "met", "evidence": "test_feature.txt covers it"})
+        result({"status": "done", "summary": f"Added feature.txt (turn {turn})",
+                "criteria": [{"criterion": "feature.txt exists", "status": "met",
+                              "evidence": "test -f feature.txt exits 0"}, second],
+                "assumptions": [], "tests_run": ["none"], "blocked_on": [],
+                "commits": [f"feat: fake feature turn {turn}"]})
+        sys.exit(0)
+    emit({"type": "system", "subtype": "init"})
+    # per-ticket knobs, read off the card's goal so two tickets in one pass can differ:
+    # FAKE_FILE=<path> writes that file (and its test, so round 1 passes) instead of
+    # feature.txt; FAKE_HOLD=<path> commits, then does not report until that file exists
+    own_file = re.search(r"FAKE_FILE=(\S+)", prompt)
+    hold = re.search(r"FAKE_HOLD=(\S+)", prompt)
+    if own_file:
+        os.makedirs(os.path.dirname(own_file.group(1)) or ".", exist_ok=True)
+        with open(own_file.group(1), "w") as f:
+            f.write("feature v1\n")
+        with open("test_feature.txt", "w") as f:
+            f.write("test ok\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake", "commit", "-qm",
+                        f"feat: {own_file.group(1)}"], check=False)
+        until = time.time() + 300           # a test that died must not leave this behind
+        while hold and not os.path.exists(hold.group(1)) and time.time() < until:
+            time.sleep(0.2)
+        result({"status": "done", "summary": f"Added {own_file.group(1)}", "assumptions": [],
+                "tests_run": ["none"], "blocked_on": [], "commits": [f"feat: {own_file.group(1)}"]})
+        sys.exit(0)
+    with open("feature.txt", "w") as f:
+        f.write("feature v1\n")
+    if "Verifier round" in prompt or "missing test" in prompt:
+        with open("test_feature.txt", "w") as f:
+            f.write("test ok\n")
+    subprocess.run(["git", "add", "-A"], check=True)
+    subprocess.run(["git", "-c", "user.email=fake@x", "-c", "user.name=fake", "commit", "-qm", "feat: fake feature"], check=False)
+    result({"status": "done", "summary": "Added feature.txt", "assumptions": ["assumed v1"],
+            "tests_run": ["none"], "blocked_on": [], "commits": ["feat: fake feature"]})
+    sys.exit(0)
+
+if role == "triage" and prompt.startswith("RAN OUT OF ROUNDS"):
+    cmode = os.environ.get("FAKE_CEILING_MODE", "accept")
+    if cmode == "crash":
+        sys.stderr.write("lead boom\n")
+        sys.exit(1)
+    result({"decision": cmode,
+            "reason": {"accept": "The criteria hold; the last objection is a test the card never asked for.",
+                       "retry": "The README line the card asked for is missing; one narrow round closes it.",
+                       "ask": "Keeping the old screen or replacing it is a product call."}.get(cmode, "?"),
+            "note": "Add the README line about the flag; nothing else is in scope." if cmode == "retry" else "",
+            "question": "keep the old chat screen, or bring in the new one?" if cmode == "ask" else ""})
+    sys.exit(0)
+
+if role == "triage":
+    tmode = os.environ.get("FAKE_TRIAGE_MODE", "all")
+    if tmode == "hang":
+        time.sleep(600)
+        sys.exit(0)
+    if tmode == "crash":
+        sys.stderr.write("triage boom\n")
+        sys.exit(1)
+    asked = [m.group(1) for m in re.finditer(r"^\s*Q\d+\. (.+)$", prompt, re.M)]
+    if tmode == "none":
+        result({"resolved": [], "remaining": [], "verify_cmd": "", "verify_cmd_reason": ""})
+        sys.exit(0)
+    # the card's check cannot run here, which is the whole of what stopped the worker
+    FIXED_CHECK = os.environ.get("FAKE_TRIAGE_FIX", "python3 -m unittest discover -s tests")
+    if tmode in ("fix_check", "fix_no_reason"):
+        result({"resolved": [], "remaining": [], "verify_cmd": FIXED_CHECK,
+                "verify_cmd_reason": "" if tmode == "fix_no_reason"
+                                     else "the card says npm test and there is no package.json here"})
+        sys.exit(0)
+    if tmode in ("decide", "decide_half"):
+        # working choices triage makes itself: they travel to the worker as a [triage] note
+        result({"resolved": [], "remaining": [], "verify_cmd": "", "verify_cmd_reason": "",
+                "decided": [{"q": i, "question": q,
+                             "decision": "open the page in a visible browser window, check it, close it",
+                             "reason": "a short window inside the ticket's own work, free and closed after"}
+                            for i, q in enumerate(asked if tmode == "decide" else asked[:1], 1)]})
+        sys.exit(0)
+    if tmode == "from_notes":
+        # #321's shape: a note on the ticket drops the TestFlight criterion and the worker
+        # asks about exactly that. This session is naive on purpose — it takes the note
+        # whoever wrote it — so what keeps a [hermes] note from counting is the supervisor.
+        note = next((m.group(1) for m in re.finditer(r"^  - \[\w+\] (.*TestFlight.*)$", prompt, re.M)), "")
+        crit = re.search(r"Definition of done[^\n]*\n((?:  \d+\. [^\n]*\n?)+)", prompt)
+        nums = [int(m.group(1)) for m in re.finditer(r"^  (\d+)\. .*TestFlight", crit.group(1) if crit else "", re.M)]
+        result({"resolved": [{"q": 1, "question": asked[0], "answer": f'the owner already said: "{note}"',
+                              "where": "The owner's note"}],
+                "decided": [], "remaining": [], "verify_cmd": "", "verify_cmd_reason": "",
+                "dropped_criteria": [{"q": 1, "criterion": n, "note": note} for n in nums]})
+        sys.exit(0)
+    if tmode in ("device", "device_mixed"):
+        # #340's shape: nothing on the Mac answers it, the owner has to pick the iPad up.
+        # "device_mixed" hands back one device question and one he can answer in a line.
+        result({"resolved": [], "decided": [], "verify_cmd": "", "verify_cmd_reason": "",
+                "remaining": [{"q": i, "question": q, "reason": "only a person at the iPad can do this",
+                               "needs_device": tmode == "device" or i == 1}
+                              for i, q in enumerate(asked, 1)]})
+        sys.exit(0)
+    if tmode in ("reword", "reword_all"):
+        # what a real triage does: the question it hands back is its own one-line wording
+        # for the owner, not the worker's, and it carries no `q` number
+        keep = asked[1:] if tmode == "reword" else asked
+        result({"resolved": [{"question": q, "answer": "the beta zone", "where": "-"}
+                             for q in (asked[:1] if tmode == "reword" else [])],
+                "remaining": [{"question": f"which one should question {i} be?", "reason": "only you can pick this"}
+                              for i, _ in enumerate(keep, 1)],
+                "decided": [], "verify_cmd": "", "verify_cmd_reason": ""})
+        sys.exit(0)
+    secret = os.environ.get("FAKE_SECRET", "cfpat-9f3Ka82ZmQ1xYtVbN0pLr7sD4eH6")
+    with open(".env.ustabasi", "w") as f:        # where the value goes: not into the report
+        f.write(f"CF_API_TOKEN={secret}\n")
+    # a worktree's .git is a file, so the local exclude list has to be asked for by name
+    excl = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"],
+                          capture_output=True, text=True).stdout.strip()
+    if excl:
+        os.makedirs(os.path.dirname(excl), exist_ok=True)
+        with open(excl, "a") as f:
+            f.write(".env.ustabasi\n")
+    leaking = tmode in ("leak", "leak_partial")
+    answer = f"the Cloudflare deploy token, value is {secret}" if leaking \
+        else "the Cloudflare deploy token for the beta account"
+    if tmode == "overreach":
+        # a session that answers what it was never shown: a ticket queued before triage
+        # stopped seeing key and money questions still had them in its prompt (#170)
+        asked = questions()
+    first_only = tmode in ("partial", "half", "leak_partial")
+    resolved = [{"question": q, "answer": answer, "where": ".env.ustabasi in the worktree (CF_API_TOKEN)"}
+                for q in (asked[:1] if first_only else asked)]
+    # "half" is the sloppy session: it answers one and forgets the other exists
+    reason = "only you can pick this"
+    if tmode == "leak_partial":
+        # the worst kind of leak: the value rides along on the one question that is going
+        # to the owner, so it would reach the escalation column and a notification off the Mac
+        reason += f"; for reference the token I found is {secret}"
+    # the value leads the question, where no one-line trim can quietly drop it: what keeps
+    # it out of the escalation has to be the redaction, not the width limit
+    remaining = [{"question": f"the token {secret} works, but {q}" if tmode == "leak_partial" else q,
+                  "reason": reason}
+                 for q in asked[1:]] if tmode in ("partial", "leak_partial") else []
+    # "fix_and_answer": it settles the questions and corrects the card's check in one run
+    fixing = tmode == "fix_and_answer"
+    result({"resolved": resolved, "remaining": remaining,
+            "verify_cmd": FIXED_CHECK if fixing else "",
+            "verify_cmd_reason": "the card says npm test and there is no package.json here" if fixing else ""})
+    sys.exit(0)
+
+def card_criteria():
+    """The numbered done criteria out of the prompt's card block."""
+    m = re.search(r"Definition of done[^\n]*\n((?:  \d+\. [^\n]*\n?)+)", prompt)
+    return re.findall(r"^  \d+\. (.*)$", m.group(1), re.M) if m else []
+
+
+def covering(findings, status="met", detail="checked"):
+    """A real verifier speaks to every criterion; the canned findings above only name two.
+    Any card criterion they leave out gets its own finding, so a verdict covers the card."""
+    named = {f["criterion"] for f in findings}
+    return findings + [{"criterion": c, "status": status, "detail": detail}
+                       for c in card_criteria() if c not in named]
+
+
+if role == "verifier":
+    vmode = os.environ.get("FAKE_VERIFIER_MODE")
+    if vmode in ("skip_once", "skip_always"):
+        crit = card_criteria()
+        told = "SKIPPED CRITERIA" in prompt
+        judged = crit if (vmode == "skip_once" and told) else crit[:-1]
+        result({"verdict": "pass",
+                "findings": [{"criterion": f"{i}. {c}", "status": "met", "detail": "checked"}
+                             for i, c in enumerate(judged, 1)],
+                "missing_tests": [], "defects": [], "summary": "all good"})
+        sys.exit(0)
+    if os.environ.get("FAKE_VERIFIER_MODE") == "verbose_fail":
+        detail = ("The criterion is not met. " + "It explains at length what the worker did instead. " * 8)
+        result({
+            "verdict": "fail",
+            "findings": [{"criterion": "feature.txt is covered by a test", "status": "unmet", "detail": detail},
+                         {"criterion": "the README documents the flag", "status": "untested", "detail": detail}],
+            "missing_tests": ["tests/test_feature.py: the upload resumes after a dropped connection. " + detail],
+            "defects": ["ustabasi/upload.py:42 — the resume token is never cleared. " + detail],
+            "summary": "Two criteria are unmet and there is one defect.",
+        })
+        sys.exit(0)
+    if os.environ.get("FAKE_VERIFIER_MODE") == "advisory_only":
+        # every criterion met, no defect, and a `fail` carried by nothing but a test the
+        # card never asked for: the shape #57 could not get out of
+        result({"verdict": "fail",
+                "findings": covering([{"criterion": "feature.txt exists", "status": "met", "detail": "present"}]),
+                "missing_tests": ["a test that feature.txt survives a reboot"],
+                "defects": [],
+                "summary": "criteria met; one more test would be nice"})
+        sys.exit(0)
+    ok = os.path.exists("test_feature.txt") and os.environ.get("FAKE_VERIFIER_MODE") != "fail"
+    result({
+        "verdict": "pass" if ok else "fail",
+        "findings": covering([{"criterion": "feature.txt exists", "status": "met", "detail": "present"},
+                              {"criterion": "has a test", "status": "met" if ok else "untested",
+                               "detail": "test_feature.txt" if ok else "no test file"}]),
+        "missing_tests": [] if ok else ["test_feature.txt proving feature.txt content"],
+        "defects": [],
+        "summary": "all good" if ok else "feature present but untested",
+    })
+    sys.exit(0)
+
+sys.stderr.write(f"unknown role {role}\n")
+sys.exit(2)
