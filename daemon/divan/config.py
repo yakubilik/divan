@@ -331,6 +331,7 @@ class Config:
         # about yet — and an undone `tunnel_access_*` is a sign-in turned off.
         self.refresh_tunnel()
         self._keep_hand_switches()
+        self._keep_link()
         # A `pair` or `revoke` from the CLI since this process last read the
         # file is folded in before writing over it. 27 Nov 2026: the daemon
         # saves every few seconds, and each save wrote its old device list back,
@@ -485,6 +486,20 @@ class Config:
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
         self._hand_seen = {"voice": self.voice, "voice_call": self.voice_call}
+
+    def _keep_link(self) -> None:
+        """`link` and `link_port` are only ever set by hand, and the file is
+        what counts: a door closed in config.toml must not be written open
+        again by a daemon that started while it was on. The running process
+        still needs a restart to act on it."""
+        try:
+            raw = tomllib.loads(CONFIG_PATH.read_text())
+        except Exception:
+            return
+        if "link" in raw:
+            self.link = raw["link"] is True
+        if isinstance(raw.get("link_port"), int):
+            self.link_port = raw["link_port"]
 
     def refresh_tunnel(self) -> bool:
         """Re-read the tunnel's settings if config.toml changed under us.

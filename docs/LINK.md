@@ -82,9 +82,14 @@ the code. Anything that is not such a line gets no answer.
 
 A connection counts as a stranger from the moment it is accepted until it has
 shown a certificate of a paired device: through the handshake, and through the
-pairing line. The door holds at most 48 strangers at once, six from any one
-address (loopback excepted, where the relay's callers arrive), and closes the
-next one immediately. A handshake gets ten seconds.
+pairing line. The door holds at most 48 strangers at once and six from any one
+address (a v6 address is counted as its /64; loopback is not counted, which is
+where a relay on the same machine would hand its callers over). A seventh from
+one address is closed at once. When all 48 places are taken the newcomer is
+still let in, since it may be a paired phone that has not finished its
+handshake, and the stranger who has proved nothing for longest is closed
+instead. A handshake gets ten seconds, and a stranger's connection is closed
+without waiting more than two for a TLS goodbye.
 
 **A client certificate this identity did not sign** fails the handshake.
 
@@ -97,7 +102,8 @@ such connections.
 
 ## What it changes, and what it does not
 
-- The daemon sees a link connection arrive from `127.0.0.1`. Nothing is granted
+- The daemon sees a link connection arrive from `127.0.0.1` (from its first
+  bound address, if it was started without loopback). Nothing is granted
   to loopback without a token, so this opens nothing; it does mean a link
   device could send a `CF-Connecting-IP` header and be judged as the tunnel
   would judge it (`docs/TUNNEL.md`). It is a paired device either way.
@@ -153,4 +159,8 @@ with `--allow`.
 `daemon/scripts/test_link_relay.py` runs a real relay between a real door and
 a phone.
 
-`daemon/scripts/test_link.py` holds a real door to all of the above.
+`daemon/scripts/test_link.py` holds a real door to the pairing rules, the
+three kinds of connection and the limits on strangers. It does not check the
+TLS version floor, the 4096-byte line or the 64 connections per device.
+
+This is the daemon's half. No released app pairs through the door yet.
