@@ -1320,7 +1320,18 @@ export const useStore = create<State>((set, get) => {
 
     createChat: async (d) => {
       const chat = await client.call<Chat>('chat.create', d);
-      set({ chats: { ...get().chats, [chat.id]: chat } });
+      // A chat just made has no history, so its screen has nothing to wait
+      // for: drawn empty at once rather than on the skeleton until a chat.get
+      // that can only say so (29 Nov 2026: two to three seconds after a
+      // reconnect). The screen still asks, and anything live is kept.
+      const st = get();
+      set({
+        chats: { ...st.chats, [chat.id]: chat },
+        ...(st.loadedChats[chat.id] ? {} : {
+          events: { ...st.events, [chat.id]: st.events[chat.id] ?? [] },
+          loadedChats: { ...st.loadedChats, [chat.id]: true },
+        }),
+      });
       return chat;
     },
 
