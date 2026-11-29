@@ -55,6 +55,8 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
     return `${o.heard ? 1 : 0}\n${o.link}`;
   });
   const name = useFleet((s) => (hostKey && s.hosts[hostKey] ? hostName(s.hosts[hostKey]) : ''));
+  // Tried and not answering, which is not the same as not asked yet.
+  const away = useFleet((s) => !!hostKey && ['offline', 'unauthorized'].includes(s.hosts[hostKey]?.status ?? ''));
   const key = hostKey ?? found.key;
   const any = hostKey ? own.slice(2) : found.link;
   const [gate, setGate] = useState<Gate>(null);
@@ -72,6 +74,12 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   // Nothing heard from any computer yet is not "no board".
   const anyHeard = useDivanStore((s) => Object.values(s.snaps).some((x) => !!x?.snapshot));
   const heard = hostKey ? own.startsWith('1') : anyHeard;
+  if (!page && !heard && away) {
+    return (
+      <EmptyState title={`${name || 'That computer'} is not answering`}
+        body="Its board shows here once it is reachable again. Another computer can be picked above." />
+    );
+  }
   if (!page && !heard) return <div style={{ flex: 1 }} data-plane="loading" />;
   if (!page) {
     return (

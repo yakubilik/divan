@@ -243,5 +243,39 @@ ok('it is removed from the directory on the serving computer',
 ok('nothing revokes the browser\'s own token', !sent.slice(sentBefore).some((r) => r.type === 'device.revoke_self'));
 ok('the serving computer stays', rows().some((r) => hostKey(r.cfg) === HOME));
 
+// ── the computer that was picked, after a reload ────────────────────────────
+// The Board and the Office are about the picked computer and have no computer
+// in their address. The pick lived in the tab's memory only, so a reload on
+// either was the first computer's page again, with nothing saying so.
+
+group('a reload keeps the computer that was picked');
+const THINKPAD = '100.82.124.86:8790';
+directory.push({ id: 'p3', name: 'ThinkPad', host: '100.82.124.86', port: 8790, addr: THINKPAD });
+homeSock().event('fleet.changed');
+await until(() => rows().find((r) => r.cfg.via === 'p3')?.status === 'online');
+useFleet.getState().setFocus(THINKPAD);
+/** The page loaded again: the module afresh, over the same storage. */
+const reload = async (n) => (await import(`${pathToFileURL(join(out, 'src', 'lib', 'fleet.js')).href}?load=${n}`)).useFleet;
+const second = await reload(2);
+second.getState().boot();
+ok('a computer from the directory is not there yet when the page starts',
+  !second.getState().hosts[THINKPAD] && second.getState().focus !== THINKPAD);
+await until(() => !!second.getState().hosts[THINKPAD]);
+ok('…and is the picked one again when the directory brings it', second.getState().focus === THINKPAD,
+  String(second.getState().focus));
+const third = await reload(3);
+third.getState().boot();
+third.getState().setFocus(HOME);
+await until(() => !!third.getState().hosts[THINKPAD]);
+ok('one picked by hand before it arrives is not taken back', third.getState().focus === HOME,
+  String(third.getState().focus));
+// The serving computer is in this browser's own storage (second in it, after
+// the Cinema PC), so it is there at once.
+second.getState().setFocus(HOME);
+const fourth = await reload(4);
+fourth.getState().boot();
+ok('a computer this browser paired itself is the picked one from the first moment',
+  fourth.getState().focus === HOME, String(fourth.getState().focus));
+
 console.log(failures ? `\n${failures} failed` : '\nall good');
 process.exit(failures ? 1 : 0);

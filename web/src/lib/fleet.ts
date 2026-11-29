@@ -174,6 +174,26 @@ function saveHosts(hosts: HostConfig[]) {
   localStorage.setItem('rac.hosts', JSON.stringify(hosts));
 }
 
+/** The computer picked last time, by where it answers. Kept because a page
+ *  about one computer (the Board, the Office) has no computer in its address:
+ *  without this a reload, or the same page in a second tab, was the first
+ *  computer's again, with nothing on it saying whose it was. */
+function loadFocus(): string | null {
+  try { return localStorage.getItem('rac.focus') || null; } catch { return null; }
+}
+
+function saveFocus(key: string | null) {
+  try {
+    if (key) localStorage.setItem('rac.focus', key);
+    else localStorage.removeItem('rac.focus');
+  } catch { /* a browser with no storage picks again next time */ }
+}
+
+/** The computer picked last time that this load has not met yet: one that
+ *  comes from the directory arrives after the first reply, not from storage.
+ *  It is picked again when it does, unless the person picked another first. */
+let awaited: string | null = null;
+
 /** Which way the chat list was left last time. Remembered because it is a way
  *  of working, not a filter you re-pick every morning. */
 function loadAllHosts(): boolean {
@@ -221,7 +241,9 @@ export const useFleet = create<FleetState>((set, get) => ({
     const hosts: Record<string, HostSlot> = {};
     for (const cfg of all) hosts[hostKey(cfg)] = emptySlot(cfg);
     const order = all.map(hostKey);
-    set({ hosts, order, ready: true, focus: order[0] ?? null });
+    const kept = loadFocus();
+    awaited = kept && !hosts[kept] ? kept : null;
+    set({ hosts, order, ready: true, focus: kept && hosts[kept] ? kept : (order[0] ?? null) });
     for (const cfg of all) attach(cfg, set, get);
 
     // Dev server only: `npm run dev` runs on its own origin with no pairing in
@@ -288,7 +310,11 @@ export const useFleet = create<FleetState>((set, get) => ({
     });
   },
 
-  setFocus: (key) => set({ focus: key }),
+  setFocus: (key) => {
+    awaited = null;
+    saveFocus(key);
+    set({ focus: key });
+  },
 
   setAllHosts: (on) => {
     localStorage.setItem('rac.allHosts', on ? '1' : '0');
@@ -528,10 +554,12 @@ async function loadDirectory(key: string, set: Setter, get: () => FleetState): P
       continue;
     }
     detach(k);
+    const back = awaited === k;
+    if (back) awaited = null;
     set((s) => ({
       hosts: { ...s.hosts, [k]: emptySlot(cfg) },
       order: s.order.includes(k) ? s.order : [...s.order, k],
-      focus: s.focus ?? k,
+      focus: back ? k : (s.focus ?? k),
     }));
     attach(cfg, set, get);
   }

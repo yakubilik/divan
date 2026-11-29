@@ -14,7 +14,7 @@ import { DraftHead } from './components/DraftHead';
 import { Palette, type Command } from './components/Palette';
 import { FieldSheet, accountName, type Field } from './components/FieldSheet';
 import { ApprovalModal, isGone, type Pending } from './components/ApprovalModal';
-import { Machine } from './screens/Machine';
+import { ComputerPicker, Machine } from './screens/Machine';
 import { Panes } from './screens/Panes';
 import { usePanes } from './lib/panes';
 import { Overview, type ProjectTab } from './screens/Overview';
@@ -894,6 +894,13 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  /** Whose board, whose office: said on the page, and changed there. Neither
+   *  has a computer in its address, and a frame says nothing about where it
+   *  came from, so with several computers the page read as the wrong one's. */
+  const whose = fleet.order.length > 1 ? (
+    <div data-whose="" style={{ padding: '8px 16px', flexShrink: 0 }}><ComputerPicker /></div>
+  ) : null;
+
   if (fleet.ready && !fleet.order.length) {
     return (
       <>
@@ -929,12 +936,18 @@ export function App() {
             served through that computer (screens/Plane.tsx). */}
         {view === 'board' && (
           <div data-board-screen="" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            {whose}
             <PlaneFrame key={picked ?? ''} hostKey={picked} fill />
           </div>
         )}
         {/* The office: every agent on the picked computer as a pixel office,
             the page that computer serves (daemon office.py), under the line. */}
-        {view === 'office' && <OfficeFrame onOpen={open} />}
+        {view === 'office' && (
+          <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            {whose}
+            <OfficeFrame onOpen={open} />
+          </div>
+        )}
         {place === 'dashboard' && view !== 'board' && view !== 'office' && (
           <Overview
             view={divan} project={projectIn(divan, project)} onProject={chooseProject}

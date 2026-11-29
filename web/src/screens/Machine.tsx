@@ -184,7 +184,7 @@ export function Machine(props: MachineProps) {
  *  It is the fleet's focus, so the address, the Terminal, Settings and This
  *  computer all follow it. With one computer there is nothing to pick, and
  *  its name is said instead. */
-function ComputerPicker() {
+export function ComputerPicker() {
   const { hosts, order, focus, setFocus } = useFleet();
   const held = (focus && hosts[focus]) ? focus : order[0] ?? null;
   if (!order.length) return null;
