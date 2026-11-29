@@ -297,12 +297,22 @@ async def splice(a_reader: asyncio.StreamReader, a_writer: asyncio.StreamWriter,
     async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
         nonlocal last
         while True:
+            clock = None
             try:
-                data = await (asyncio.wait_for(src.read(65536), idle) if idle else src.read(65536))
-            except asyncio.TimeoutError:
-                if loop.time() - last >= idle:
-                    return
-                continue
+                if idle:
+                    async with asyncio.timeout(idle) as clock:
+                        data = await src.read(65536)
+                else:
+                    data = await src.read(65536)
+            except TimeoutError:
+                # Two things raise this. Our own clock running out, which is
+                # idleness only if the other direction has been silent as
+                # long. And the kernel giving up on a dead peer (ETIMEDOUT is
+                # the same exception), which is the end of this pump: read
+                # again and it raises again, at once, for ever.
+                if clock is not None and clock.expired() and loop.time() - last < idle:
+                    continue
+                return
             if not data:
                 return
             last = loop.time()
@@ -339,12 +349,24 @@ class Door:
         self._strangers_at: dict[str, int] = {}
         #: The strangers themselves, oldest first, so that the one who has
         #: been silent longest can be shown out when the room is full.
-        self._waiting: dict[int, tuple[str, asyncio.BaseTransport]] = {}
+        self._waiting: dict[int, tuple[str, bool, asyncio.BaseTransport]] = {}
         #: Loopback gets the wider limit, STRANGERS_LOCAL: a relay's callers
         #: all arrive from there. A test turns this off to meet the narrow one.
         self.trust_loopback = True
         self._open: dict[str, int] = {}
         self._told = Told()
+        #: Callers a relay client is bringing in: the local port its connection
+        #: will arrive from -> the source the relay saw. They all come from
+        #: loopback, and without this one crowd at the relay could spend every
+        #: place loopback has.
+        self._claims: dict[int, str] = {}
+
+    def claim(self, port: int, source: str) -> None:
+        """The next connection from this loopback port is `source`'s, as far
+        as counting strangers goes."""
+        if len(self._claims) > 4096:
+            self._claims.clear()
+        self._claims[port] = source[:64]
 
     async def start(self, host: str | None, port: int) -> None:
         # Plain TCP, and TLS begun by hand in `_serve`: asyncio's own TLS
@@ -380,27 +402,43 @@ class Door:
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         addr = peer[0] if peer else "?"
-        # One household, one count: a v6 host has a /64 of addresses to dial from.
-        key = self.cfg.tunnel_key(addr)
         local = self.trust_loopback and (addr.startswith("127.") or addr == "::1")
-        # Full, for this address or for everybody. The newcomer may be a paired
-        # phone, which is a stranger too until its handshake ends, so it is let
-        # in and whoever has proved nothing for longest is shown out: from the
-        # same address if it is the address that is full, so that a crowd
-        # spends only its own places.
-        if self._strangers_at.get(key, 0) >= (STRANGERS_LOCAL if local else STRANGERS_PER_ADDR):
-            oldest = next((w for w, (k, _) in self._waiting.items() if k == key), None)
+        claimed = self._claims.pop(peer[1], None) if local and peer else None
+        if claimed is not None:
+            # Brought by the relay: counted as the source the relay saw.
+            key, limit = f"relay:{claimed}", STRANGERS_PER_ADDR
+        elif local:
+            key, limit = "local", STRANGERS_LOCAL
+        else:
+            # One household, one count: a v6 host has a /64 of addresses to dial from.
+            key, limit = self.cfg.tunnel_key(addr), STRANGERS_PER_ADDR
+        from_local = sum(1 for _, g, _ in self._waiting.values() if g) if local else 0
+
+        def show_out(which) -> bool:
+            oldest = next((w for w, (k, g, _) in self._waiting.items() if which(k, g)), None)
             if oldest is None:
+                return False
+            self._waiting.pop(oldest)[2].abort()
+            return True
+
+        # Full: for this source, for loopback as a whole, or for everybody. The
+        # newcomer may be a paired phone, which is a stranger too until its
+        # handshake ends, so it is let in and whoever has proved nothing for
+        # longest is shown out, from the same crowd that is full, so that a
+        # crowd spends only its own places.
+        if self._strangers_at.get(key, 0) >= limit:
+            if not show_out(lambda k, g: k == key):
                 writer.transport.abort()
                 return
-            self._waiting.pop(oldest)[1].abort()
-        elif self._strangers >= STRANGERS_MAX and self._waiting:
-            self._waiting.pop(next(iter(self._waiting)))[1].abort()
+        elif local and from_local >= STRANGERS_LOCAL:
+            show_out(lambda k, g: g)
+        elif self._strangers >= STRANGERS_MAX:
+            show_out(lambda k, g: True)
         me = id(writer)
         # The socket itself. Kept because it is what has to be shut in the end,
         # whatever became of the TLS on top of it.
         raw = writer.transport
-        self._waiting[me] = (key, raw)
+        self._waiting[me] = (key, local, raw)
         self._strangers += 1
         self._strangers_at[key] = self._strangers_at.get(key, 0) + 1
         counted = True
@@ -583,10 +621,14 @@ class RelayClient:
     """Keeps this daemon registered at a relay, and fetches each phone that
     calls there into the door."""
 
-    def __init__(self, identity: Identity, relay: tuple[str, int], door_port: int, name: str = ""):
+    def __init__(self, identity: Identity, relay: tuple[str, int], door_port: int, name: str = "",
+                 door: "Door | None" = None):
         self.identity = identity
         self.relay = relay
         self.door_port = door_port
+        #: The door on this machine, to be told whose caller is coming.
+        self.door = door
+        self._since = 0.0
         #: The relay as config.toml names it. It goes into what is signed, so
         #: that this daemon's proof is good at the relay it dialled and at no
         #: other: a relay could otherwise pass a second relay's nonce along and
@@ -603,9 +645,11 @@ class RelayClient:
             except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as exc:
                 log.warning("link: relay %s:%d: %s", *self.relay, str(exc) or type(exc).__name__)
             finally:
-                # A session that got as far as registering was a working
-                # relay: the next dial is prompt again.
-                if self.registered.is_set():
+                # A registration that held for a minute was a working relay:
+                # the next dial is prompt again. One that was dropped at once
+                # (another machine with the same identity, a relay that says
+                # yes and hangs up) is not hammered every second for it.
+                if self.registered.is_set() and time.monotonic() - self._since >= 60:
                     wait = 1.0
                 self.registered.clear()
             # A relay that is down is asked again, a little later each time and
@@ -632,6 +676,7 @@ class RelayClient:
             if answer != b"OK":
                 raise ValueError(f"refused: {answer.decode('ascii', 'replace') or 'closed'}")
             log.info("link: registered at relay %s:%d", *self.relay)
+            self._since = time.monotonic()
             self.registered.set()
             pinger = asyncio.create_task(self._ping(writer))
             try:
@@ -640,8 +685,9 @@ class RelayClient:
                     if not line:
                         raise ConnectionError("relay closed the connection")
                     words = line.split()
-                    if len(words) == 2 and words[0] == b"CONN" and len(self._carrying) < RELAY_CARRY_MAX:
-                        task = asyncio.create_task(self._carry(words[1]))
+                    if len(words) in (2, 3) and words[0] == b"CONN" and len(self._carrying) < RELAY_CARRY_MAX:
+                        source = words[2].decode("ascii", "replace") if len(words) == 3 else ""
+                        task = asyncio.create_task(self._carry(words[1], source))
                         self._carrying.add(task)
                         task.add_done_callback(self._carrying.discard)
             finally:
@@ -656,7 +702,7 @@ class RelayClient:
             writer.write(b"PING\n")
             await writer.drain()
 
-    async def _carry(self, cid: bytes) -> None:
+    async def _carry(self, cid: bytes, source: str = "") -> None:
         """One phone: a second connection to the relay, joined to the door.
 
         To the door on loopback, not into the daemon: the phone's TLS ends at
@@ -672,7 +718,19 @@ class RelayClient:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             r_writer.write(RELAY_MAGIC + b"ACCEPT " + cid + b"\n")
             await r_writer.drain()
-            d_reader, d_writer = await asyncio.open_connection("127.0.0.1", self.door_port)
+            # The door is told whose caller this is before the connection
+            # exists, so the port is taken first and dialled from second.
+            way = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            way.setblocking(False)
+            try:
+                way.bind(("127.0.0.1", 0))
+                if self.door is not None and source:
+                    self.door.claim(way.getsockname()[1], source)
+                await asyncio.get_running_loop().sock_connect(way, ("127.0.0.1", self.door_port))
+                d_reader, d_writer = await asyncio.open_connection(sock=way)
+            except BaseException:
+                way.close()
+                raise
             writers.append(d_writer)
             await splice(r_reader, r_writer, d_reader, d_writer, RELAY_IDLE_S)
         except (OSError, asyncio.TimeoutError):

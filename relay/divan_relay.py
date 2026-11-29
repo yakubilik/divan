@@ -84,8 +84,12 @@ PER_SOURCE_HOST_MAX = 16
 #: Connections of every kind from one source (a v6 source is its /64).
 PER_ADDR_MAX = 128
 PARKED_MAX = 256
-#: Connections that have not yet said what they are, at once, from everybody.
+#: Connections that have not yet said what they are, at once: from everybody,
+#: and from one source. Past either, the one that has been silent longest
+#: makes way, so that a crowd of silent sockets cannot keep out a daemon
+#: coming to fetch its caller.
 FRESH_MAX = 512
+FRESH_PER_SOURCE = 16
 #: What a relay's own name may look like: `host:port`.
 NAME_SHAPE = re.compile(rb"[A-Za-z0-9.\-\[\]:]{3,255}")
 
@@ -146,9 +150,14 @@ def source_key(addr: str) -> str:
 
 async def send(writer: asyncio.StreamWriter, data: bytes) -> None:
     """Write to a peer that may have stopped reading. A drain with no limit is
-    a task held for as long as somebody else likes."""
+    a task held for as long as somebody else likes; and a socket with unsent
+    bytes is not closed by closing it, so one that would not drain is cut."""
     writer.write(data)
-    await asyncio.wait_for(writer.drain(), SEND_S)
+    try:
+        await asyncio.wait_for(writer.drain(), SEND_S)
+    except asyncio.TimeoutError:
+        writer.transport.abort()
+        raise
 
 
 def pin_of(name: str | None) -> str | None:
@@ -173,12 +182,22 @@ async def splice(a_reader: asyncio.StreamReader, a_writer: asyncio.StreamWriter,
     async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
         nonlocal last
         while True:
+            clock = None
             try:
-                data = await (asyncio.wait_for(src.read(65536), idle) if idle else src.read(65536))
-            except asyncio.TimeoutError:
-                if loop.time() - last >= idle:
-                    return
-                continue
+                if idle:
+                    async with asyncio.timeout(idle) as clock:
+                        data = await src.read(65536)
+                else:
+                    data = await src.read(65536)
+            except TimeoutError:
+                # Two things raise this. Our own clock running out, which is
+                # idleness only if the other direction has been silent as
+                # long. And the kernel giving up on a dead peer (ETIMEDOUT is
+                # the same exception), which is the end of this pump: read
+                # again and it raises again, at once, for ever.
+                if clock is not None and clock.expired() and loop.time() - last < idle:
+                    continue
+                return
             if not data:
                 return
             last = loop.time()
@@ -219,7 +238,8 @@ class Relay:
         #: the phone's side is finished with it.
         self.parked: dict[str, tuple[asyncio.Future, asyncio.Event]] = {}
         self.by_addr: dict[str, int] = {}
-        self.fresh = 0
+        #: Connections that have not said what they are, oldest first.
+        self.fresh: dict[int, tuple[str, asyncio.BaseTransport]] = {}
         self._server: asyncio.Server | None = None
 
     async def start(self, host: str | None, port: int) -> None:
@@ -238,18 +258,22 @@ class Relay:
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         addr = source_key(peer[0]) if peer else "?"
-        if self.by_addr.get(addr, 0) >= PER_ADDR_MAX or self.fresh >= FRESH_MAX:
+        if self.by_addr.get(addr, 0) >= PER_ADDR_MAX:
             writer.transport.abort()
             return
+        mine = [w for w, (k, _) in self.fresh.items() if k == addr]
+        if len(mine) >= FRESH_PER_SOURCE:
+            self.fresh.pop(mine[0])[1].abort()
+        elif len(self.fresh) >= FRESH_MAX:
+            self.fresh.pop(next(iter(self.fresh)))[1].abort()
+        me = id(writer)
+        self.fresh[me] = (addr, writer.transport)
         self.by_addr[addr] = self.by_addr.get(addr, 0) + 1
-        self.fresh += 1
-        fresh = True
+        # One deadline for saying what it is, however many lines that takes.
+        deadline = asyncio.get_running_loop().time() + HELLO_S
 
         def known() -> None:
-            nonlocal fresh
-            if fresh:
-                fresh = False
-                self.fresh -= 1
+            self.fresh.pop(me, None)
 
         try:
             sock = writer.get_extra_info("socket")
@@ -257,15 +281,18 @@ class Relay:
                 # A peer that vanished without closing is found by the kernel
                 # rather than held here for ever.
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-            head = await asyncio.wait_for(reader.readexactly(5), HELLO_S)
+            async with asyncio.timeout_at(deadline):
+                head = await reader.readexactly(5)
+                line = b""
+                if head[0] != 0x16 and head == MAGIC[:5]:
+                    line = head + await reader.readline()
             if head[0] == 0x16:
-                await self._phone(head, reader, writer, addr, known)
-            elif head == MAGIC[:5]:
-                line = head + await asyncio.wait_for(reader.readline(), HELLO_S)
+                await self._phone(head, reader, writer, addr, known, deadline)
+            elif line.startswith(MAGIC):
                 words = line[len(MAGIC):].split()
-                if line.startswith(MAGIC) and len(words) == 2 and words[0] == b"HOST":
-                    await self._host(words[1], reader, writer, addr, known)
-                elif line.startswith(MAGIC) and len(words) == 2 and words[0] == b"ACCEPT":
+                if len(words) == 2 and words[0] == b"HOST":
+                    await self._host(words[1], reader, writer, addr, known, deadline)
+                elif len(words) == 2 and words[0] == b"ACCEPT":
                     await self._accept(words[1].decode("ascii", "replace"), reader, writer, known)
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, ValueError, OSError):
             pass
@@ -278,7 +305,7 @@ class Relay:
 
     # ── a daemon registering ────────────────────────────────────────────────
     async def _host(self, name: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-                    addr: str, known) -> None:
+                    addr: str, known, deadline: float) -> None:
         if not NAME_SHAPE.fullmatch(name):
             return
         if self.name is not None and name.decode().lower() != self.name.lower():
@@ -286,7 +313,8 @@ class Relay:
             return
         nonce = secrets.token_hex(32).encode()
         await send(writer, b"NONCE " + nonce + b"\n")
-        words = (await asyncio.wait_for(reader.readline(), HELLO_S)).split()
+        async with asyncio.timeout_at(deadline):
+            words = (await reader.readline()).split()
         if len(words) != 3 or words[0] != b"PROOF":
             return
         try:
@@ -329,11 +357,12 @@ class Relay:
 
     # ── a phone calling ─────────────────────────────────────────────────────
     async def _phone(self, head: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-                     addr: str, known) -> None:
+                     addr: str, known, deadline: float) -> None:
         size = int.from_bytes(head[3:5], "big")
         if not 4 <= size <= 16384:
             return
-        hello = await asyncio.wait_for(reader.readexactly(size), HELLO_S)
+        async with asyncio.timeout_at(deadline):
+            hello = await reader.readexactly(size)
         host = self.hosts.get(pin_of(server_name(hello)) or "")
         if host is None or host.open >= PER_HOST_MAX or len(self.parked) >= PARKED_MAX \
                 or host.by_source.get(addr, 0) >= PER_SOURCE_HOST_MAX:
@@ -349,11 +378,16 @@ class Relay:
         d_writer = None
         try:
             try:
-                await send(host.writer, b"CONN " + cid.encode() + b"\n")
+                # The source goes along, so that the door can tell one crowd
+                # at the relay from another (it sees them all at loopback).
+                await send(host.writer, b"CONN " + cid.encode() + b" " + addr.encode() + b"\n")
             except (asyncio.TimeoutError, ConnectionError, OSError):
                 # Its control channel is not being read. That daemon is not
-                # here in any sense a phone could use.
-                host.writer.close()
+                # here in any sense a phone could use: cut it and forget it
+                # now, rather than park more phones on it until it times out.
+                host.writer.transport.abort()
+                if self.hosts.get(host.fp) is host:
+                    del self.hosts[host.fp]
                 raise
             d_reader, d_writer = await asyncio.wait_for(fetched, HELLO_S)
             await send(d_writer, head + hello)

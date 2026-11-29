@@ -78,7 +78,7 @@ async def main() -> None:
     relay = divan_relay.Relay()
     await relay.start("127.0.0.1", 0)
     relay.name = f"127.0.0.1:{relay.port}"
-    registration = link.RelayClient(identity, ("127.0.0.1", relay.port), door.ports[0])
+    registration = link.RelayClient(identity, ("127.0.0.1", relay.port), door.ports[0], door=door)
     running = asyncio.create_task(registration.run())
     await asyncio.wait_for(registration.registered.wait(), 5)
     check(list(relay.hosts) == [identity.fp], "a daemon that signs the relay's nonce is registered under its pin")
@@ -126,7 +126,8 @@ async def main() -> None:
     check(refused, "a phone asking for a daemon that is not here is turned away")
 
     # Who may register.
-    async def register(sign_with, relay_port: int, name: bytes | None = None) -> bytes:
+    async def register(sign_with, relay_port: int, name: bytes | None = None,
+                       signed_for: bytes | None = None) -> bytes:
         name = name or f"127.0.0.1:{relay_port}".encode()
         r, w = await asyncio.open_connection("127.0.0.1", relay_port)
         w.write(b"DIVAN-RELAY/1 HOST " + name + b"\n")
@@ -135,7 +136,8 @@ async def main() -> None:
             w.close()
             return first
         nonce = first.split()[1]
-        sig = sign_with.sign(link.RELAY_PROOF_CONTEXT + name + b":" + nonce, ec.ECDSA(hashes.SHA256()))
+        sig = sign_with.sign(link.RELAY_PROOF_CONTEXT + (signed_for or name) + b":" + nonce,
+                             ec.ECDSA(hashes.SHA256()))
         w.write(b"PROOF " + base64.b64encode(identity.der) + b" " + base64.b64encode(sig) + b"\n")
         await w.drain()
         said = await asyncio.wait_for(r.read(64), 3)
@@ -151,16 +153,44 @@ async def main() -> None:
     check(said.strip() == b"ERR wrong_name" and relay.hosts.get(identity.fp) is held,
           "a proof made for another relay is not taken here", repr(said))
 
-    # One source may not take every place a daemon has at the relay.
+    said = await register(identity.key, relay.port, signed_for=b"another.relay:8793")
+    check(said == b"" and relay.hosts.get(identity.fp) is held,
+          "nor is a proof signed for another relay and presented under this one's name", repr(said))
+
+    # One source may not take every place a daemon has at the relay. Paired
+    # connections, held open: those are the ones that stay.
     crowd = []
     turned = 0
     for _ in range(divan_relay.PER_SOURCE_HOST_MAX + 4):
         try:
-            crowd.append(await dial(relay.port, identity.fp))
+            crowd.append(await dial(relay.port, identity.fp, pem))
         except (ssl.SSLError, ConnectionError, OSError, asyncio.TimeoutError):
             turned += 1
     check(turned == 4, "one source holds a bounded share of a daemon's places", f"{turned} turned away")
     for _r, w in crowd:
+        w.close()
+    await asyncio.sleep(0.5)
+
+    # A crowd of strangers through the relay is counted at the door as the
+    # source the relay saw, six places, and a paired phone still gets through.
+    silent = []
+    for _ in range(link.STRANGERS_PER_ADDR + 4):
+        try:
+            silent.append(await dial(relay.port, identity.fp))
+        except (ssl.SSLError, ConnectionError, OSError, asyncio.TimeoutError):
+            pass
+    await asyncio.sleep(0.3)
+    counted = dict(door._strangers_at)
+    r, w = await dial(relay.port, identity.fp, pem)
+    w.write(b"still here\n")
+    await w.drain()
+    back = await asyncio.wait_for(r.readline(), 5)
+    w.close()
+    check(list(counted.values()) == [link.STRANGERS_PER_ADDR] and next(iter(counted)).startswith("relay:")
+          and back == b"daemon heard: still here\n",
+          "strangers brought by the relay are counted by where they came from, and a paired phone gets past them",
+          f"{counted} {back!r}")
+    for _r, w in silent:
         w.close()
     await asyncio.sleep(0.5)
 

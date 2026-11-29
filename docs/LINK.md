@@ -82,15 +82,17 @@ the code. Anything that is not such a line gets no answer.
 
 A connection counts as a stranger from the moment it is accepted until it has
 shown a certificate of a paired device: through the handshake, and through the
-pairing line. The door holds at most 48 strangers at once: six from any one
-address (a v6 address is counted as its /64) and 24 from loopback, which is
-where a relay's callers all arrive from. A newcomer is never the one turned
-away, since it may be a paired phone that has not finished its handshake: when
-its address is full, the stranger from that address who has proved nothing for
-longest is closed instead, and when all 48 places are taken, the one who has
-waited longest of all. So a crowd spends its own places. A handshake gets ten
-seconds, and a stranger's connection is closed without waiting more than two
-for a TLS goodbye.
+pairing line. The door holds at most 48 strangers at once, six from any one
+address (a v6 address is counted as its /64), and 24 from loopback, which is
+where a relay's callers all arrive from; among those 24 a caller is counted by
+the source the relay saw, six each. A newcomer is never the one turned away,
+since it may be a paired phone that has not finished its handshake: whichever
+of those limits is full, the stranger within it who has proved nothing for
+longest is closed instead. So a crowd spends its own places, as long as it
+dials from few addresses; enough addresses at once can still crowd the door,
+and nothing here limits how fast one address may come back. A handshake gets
+ten seconds, and a stranger's connection is closed without waiting more than
+two for a TLS goodbye.
 
 **A client certificate this identity did not sign** fails the handshake.
 
@@ -147,7 +149,8 @@ no key and is handed none.
 - **The phone calls.** It opens TLS to the relay's address with the server
   name `<first 32 hex of the pin>.<last 32>.divan-link`. A TLS handshake's
   first record carries that name in the clear, so the relay reads it without
-  being a party to the handshake, and sends the daemon `CONN <id>`. A name
+  being a party to the handshake, and sends the daemon `CONN <id> <source>`,
+  the source being the address the phone came from (a v6 one as its /64). A name
   nobody registered under is answered with the TLS alert `unrecognized_name`.
 - **The daemon fetches.** It dials the relay a second time, `DIVAN-RELAY/1
   ACCEPT <id>`, and joins that connection to its own door on loopback. The
@@ -159,8 +162,10 @@ The relay carries at most 128 connections for one daemon and lets one source
 address hold 16 of them, so that no one address can take every place a daemon
 has. It cannot tell a paired phone from a stranger, which is the price of
 being blind: several addresses together can still fill a daemon's places at
-the relay, and the door then sees them as strangers from loopback and gives
-them its 24.
+the relay. At the door they are strangers from loopback, sharing its 24
+places, six to each source the relay named. A connection that has not said
+what it is gets ten seconds in all to do so; the relay holds 512 of those, 16
+from one source, and closes the longest-silent one to admit the next.
 
 What the relay can do: refuse to carry, and see the pin a phone asked for, the
 two addresses, and the size and timing of what went by. What it cannot: read
