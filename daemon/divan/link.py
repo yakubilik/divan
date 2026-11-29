@@ -84,9 +84,9 @@ STRANGERS_PER_ADDR = 6
 GOODBYE_S = 2
 #: ...and the most a paired phone's connection is given to take what is still
 #: on its way once the daemon has finished: the tail of a download on a slow
-#: line. It stays counted as that device's for as long. (asyncio's own TLS
-#: goodbye gives up after thirty seconds once the bytes are out; this is the
-#: bound on the whole of it.)
+#: line. It stays counted as that device's for as long. Waited for before the
+#: close is begun, because asyncio's TLS close throws away whatever has not
+#: left thirty seconds after it starts.
 PIPE_GOODBYE_S = 120
 #: What a pairing code looks like. Anything else is not looked up.
 CODE_SHAPE = re.compile(r"[A-Za-z0-9_-]{16,128}")
@@ -282,6 +282,35 @@ def pair_link(fp: str, code: str, addrs: list[str], name: str) -> str:
     return "divan://link?" + urlencode(q)
 
 
+async def finish(writer: asyncio.StreamWriter, raw: asyncio.BaseTransport | None = None,
+                 tail: float = 0, goodbye: float = GOODBYE_S) -> None:
+    """End a connection that has done its work, and be sure it has ended.
+
+    What is still waiting to be written is given up to `tail` seconds to
+    leave: the end of a download on a slow line. Then the close, which for TLS
+    waits on the other side's goodbye, gets `goodbye` seconds, and then the
+    socket is cut whether or not anybody answered. Cut, too, if the task doing
+    this is cancelled. `raw` is the socket under a TLS writer; closing is not
+    done until that is gone.
+    """
+    transports = [t for t in (writer.transport, raw) if t is not None]
+    try:
+        if tail:
+            loop = asyncio.get_running_loop()
+            end = loop.time() + tail
+            while loop.time() < end and not any(t.is_closing() for t in transports) \
+                    and any(t.get_write_buffer_size() for t in transports):
+                await asyncio.sleep(0.1)
+        writer.close()
+        # Shielded: giving up on the wait must not cancel what was waited on.
+        await asyncio.wait_for(asyncio.shield(writer.wait_closed()), goodbye)
+    except Exception:
+        pass
+    finally:
+        for t in transports:
+            t.abort()
+
+
 # ── the door ─────────────────────────────────────────────────────────────────
 
 class Door:
@@ -359,11 +388,6 @@ class Door:
         # whatever became of the TLS on top of it.
         raw = writer.transport
         self._waiting[me] = raw
-        sock = writer.get_extra_info("socket")
-        if sock is not None:
-            # A phone that drove out of range mid-upload says nothing, ever.
-            # The kernel asks after it, so its place does not stay taken.
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         self._strangers += 1
         self._strangers_at[key] = self._strangers_at.get(key, 0) + 1
         counted = True
@@ -381,6 +405,11 @@ class Door:
                 del self._strangers_at[key]
 
         try:
+            sock = writer.get_extra_info("socket")
+            if sock is not None:
+                # A phone that drove out of range mid-upload says nothing, ever.
+                # The kernel asks after it, so its place does not stay taken.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             try:
                 # No `ssl_shutdown_timeout` here: Python 3.11 does not have it,
                 # and on a paired phone's pipe it would cut a slow download
@@ -421,15 +450,14 @@ class Door:
                 # never finished the handshake has nothing coming.
                 try:
                     if tls_up:
-                        writer.close()
-                        await asyncio.wait_for(asyncio.shield(writer.wait_closed()), GOODBYE_S)
-                except Exception:
-                    pass
+                        await finish(writer, raw, tail=GOODBYE_S)
                 finally:
                     raw.abort()
                     uncount()
             else:
-                writer.close()
+                # Already ended by `_pipe`, unless it turned the device away
+                # for having too many open: then this is where it ends.
+                await finish(writer, raw)
 
     async def _pair(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                     addr: str, key: str) -> None:
@@ -533,16 +561,12 @@ class Door:
         finally:
             if up_writer is not None:
                 up_writer.close()
-            # Closed here, while it still counts as this device's: a TLS close
-            # waits for the other side, and a device that never answers must
-            # not be able to pile such sockets up beyond its limit.
+            # Ended here, while it still counts as this device's: a device
+            # that never takes its bytes or never says goodbye must not be
+            # able to pile such sockets up beyond its limit.
             try:
-                writer.close()
-                await asyncio.wait_for(asyncio.shield(writer.wait_closed()), PIPE_GOODBYE_S)
-            except Exception:
-                pass
+                await finish(writer, raw, tail=PIPE_GOODBYE_S)
             finally:
-                raw.abort()
-            self._open[dev.id] -= 1
-            if not self._open[dev.id]:
-                del self._open[dev.id]
+                self._open[dev.id] -= 1
+                if not self._open[dev.id]:
+                    del self._open[dev.id]
