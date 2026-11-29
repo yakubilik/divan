@@ -284,8 +284,9 @@ const fifth = await reload(5);
 fifth.getState().boot();
 const waited = fifth.getState().pending === '100.99.99.99:8790';
 await until(() => fifth.getState().pending === null);
-ok('one the directory no longer has is waited for only until the directory answers',
-  waited && fifth.getState().pending === null && !!fifth.getState().hosts[fifth.getState().focus],
+ok('one the directory no longer has is waited for only until the directory answers, and then forgotten',
+  waited && fifth.getState().pending === null && !!fifth.getState().hosts[fifth.getState().focus]
+  && !store.has('rac.focus'),
   JSON.stringify([waited, fifth.getState().pending, fifth.getState().focus]));
 
 console.log(failures ? `\n${failures} failed` : '\nall good');

@@ -479,7 +479,11 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
         })))
         .then(() => get().refresh(key))
         .then(() => loadDirectory(key, set, get))
-        .catch((e) => console.warn('rac: greeting', key, 'failed', e));
+        .catch((e) => {
+          console.warn('rac: greeting', key, 'failed', e);
+          // The directory is asked at the end of that chain: it was not.
+          if (get().pending && directoryKey(get()) === key) set(() => ({ pending: null }));
+        });
       // Turkish is the one other language the panel speaks; its words are the
       // computer's (lib/lang.ts). A daemon from before lang.get just says no.
       c.call('lang.get', { lang: 'tr' })
@@ -577,8 +581,12 @@ async function loadDirectory(key: string, set: Setter, get: () => FleetState): P
     }));
     attach(cfg, set, get);
   }
-  // The directory has answered: a computer it did not bring is not waited for.
-  if (get().pending) set(() => ({ pending: null }));
+  // The directory has answered: a computer it did not bring is not waited
+  // for, now or on the next load.
+  if (get().pending) {
+    saveFocus(null);
+    set(() => ({ pending: null }));
+  }
 }
 
 function detach(key: string) {
