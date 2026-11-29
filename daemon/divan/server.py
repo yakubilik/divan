@@ -3825,8 +3825,16 @@ class Server:
         already on a card has its status written onto it. Nothing here moves a
         card — that is the whole point of the mirror being a separate field —
         and nothing here writes to the queue.
+
+        Every open ticket goes out, but only the newest `closed_limit` finished
+        ones (done or cancelled). The whole history, each ticket with its goal,
+        criteria, notes and verdict, came to 6.7 MB for 714 tickets on 29 Nov
+        2026; the phone asked for it on every connect and once a minute for its
+        badge, stopped reading its socket while it parsed, and was dropped as a
+        slow client ten times in a day. `closed_total` says how many there are.
         """
-        return await self._mirrored_queue()
+        snap = await self._mirrored_queue()
+        return ustabasimod.trim_closed(snap, d.get("closed_limit"))
 
     async def _mirrored_queue(self, git: bool = True) -> dict:
         """The queue's snapshot, with the board brought up to date from it.
