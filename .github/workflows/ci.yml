@@ -107,6 +107,10 @@ jobs:
         # string the app asks for in a file `tsc` is not looking at. It needs
         # nothing installed, so it runs here rather than behind an npm install.
         run: python scripts/test_i18n_keys.py
+      - name: Main requires exactly the checks this file runs
+        # The ruleset on main names its required checks, and a name no job
+        # produces leaves every pull request waiting forever. See the script.
+        run: python scripts/test_required_checks.py
       - name: The product has one name
         # The old name is allowed in the history files and in the marked legacy
         # blocks, and nowhere else; the allowlist is in the test.

@@ -385,6 +385,16 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). In short: `docs/PROTOCOL.md` is the
 contract between the three pieces, and a change that touches the wire should
 change that file in the same commit.
 
+- **Start small.** Issues labelled
+  [good first issue](https://github.com/yakubilik/divan/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+  each say what is wrong, where to look and how to check the fix.
+- **Fork, branch, pull request.** Fork the repository, make a branch off `main`,
+  and open a pull request against `main`. CI has to be green and a maintainer
+  approves before it is merged.
+- **Questions** go to [Discussions](https://github.com/yakubilik/divan/discussions),
+  security problems to [private reporting](SECURITY.md), never to a public issue.
+- Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## License
 
 [MIT](LICENSE). The vendor logos in `app/assets/` are not covered by it — see
