@@ -1193,6 +1193,9 @@ group('the Board and the Office follow the computer that is picked');
     && D.planeOf(snaps, MINE).heard);
   ok('…so one with no Plane has none, whatever its neighbour has',
     D.planeOf(snaps, OTHER).link === '' && D.planeOf(snaps, OTHER).heard);
+  ok('…and one with a Plane and no product yet has its workspace\'s page',
+    D.planeOf({ [OTHER]: D.answered({ projects: [], plane: 'http://plane.example/own/projects/' }, 1) }, OTHER)
+      .link === 'http://plane.example/own/projects/');
   ok('…and one that has not answered is not yet known to have none',
     !D.planeOf({ [MINE]: snaps[MINE] }, OTHER).heard && !D.planeOf(snaps, null).heard);
 

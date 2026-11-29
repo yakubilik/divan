@@ -4017,6 +4017,10 @@ class Server:
         if usage_for:
             await self._fresh_usage(usage_for)
         return {**board, "at": time.time(),
+                # This computer's own board, whatever products it has: the
+                # workspace's page. A computer with a Plane and no product on
+                # it yet has a board all the same, and an empty one.
+                "plane": self.cfg.plane_url(""),
                 "os": platform.system(), "os_version": _os_version(),
                 "daemon_version": __version__,
                 # Per machine, because the sign-ins are: this is the one number
