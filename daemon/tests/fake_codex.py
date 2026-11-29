@@ -57,6 +57,11 @@ def turn(tid: str, text: str) -> None:
     note("turn/completed", {"threadId": "th1", "turn": {"id": tid, "status": "completed"}})
 
 
+if LOG:
+    # What it was started with: the config overrides are arguments, not requests.
+    with open(LOG, "a") as f:
+        f.write(json.dumps({"kind": "argv", "obj": {}, "argv": sys.argv[1:], "pid": os.getpid()}) + "\n")
+
 n = 0
 for raw in sys.stdin:
     line = raw.strip()

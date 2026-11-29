@@ -380,10 +380,12 @@ class ClaudeProvider(Provider):
         # this app's (`agents.default_plugin`), not in the person's own
         # settings, so the tool has to be shown it. Only for a chat that runs
         # an agent: every other chat on this account stays as it was.
-        if c.agent_prompt and not c.account_home:
+        if c.agent_prompt and not c.account_home and c.skill_plugin:
             plugin = agents.default_plugin()
             if plugin:
                 kw["plugins"] = [{"type": "local", "path": plugin}]
+        if c.mcp_servers:
+            kw["mcp_servers"] = {name: {"type": "stdio", **srv} for name, srv in c.mcp_servers.items()}
         if c.effort:
             kw["effort"] = c.effort
         if c.max_turns:
@@ -429,6 +431,13 @@ class ClaudeProvider(Provider):
                      self.cfg.cwd, self.cfg.model, self._session_id)
         return self._client
 
+    async def _prepare(self) -> None:
+        """What the chat's agent brings is learned before the options are
+        written. Its read-only tools are never asked about: listing skills is
+        not something to wake a phone for."""
+        for server, tool in await self.attach_agent():
+            self._session_allow.add(f"mcp__{server}__{tool}")
+
     async def _connect(self) -> ClaudeSDKClient:
         """A connected client, or nothing left behind.
 
@@ -438,6 +447,7 @@ class ClaudeProvider(Provider):
         (7 Nov 2026). Disconnecting takes the relay away, and a relay leaving
         without a detach marker stops the held CLI with it.
         """
+        await self._prepare()
         client = ClaudeSDKClient(options=self._options())
         try:
             await client.connect()

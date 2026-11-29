@@ -1,6 +1,7 @@
 """Provider interface: one instance per chat, drives one CLI session."""
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -42,6 +43,13 @@ class ProviderConfig:
     # the system prompt, which is what makes the chat that agent
     agent_prompt: str | None = None
     agent_name: str | None = None
+    # MCP servers the chat's agent brings with it, by name, each as a stdio
+    # server: {"command", "args", "env"}. Filled by `Provider.attach_agent`.
+    mcp_servers: dict[str, dict] = field(default_factory=dict)
+    # Whether the built-in account's skill-pack plugin is shown to the tool. An
+    # agent that brings its own skills (`hermes.py`) turns it off: two skill
+    # libraries under one name is one too many.
+    skill_plugin: bool = True
     # where this session is and how it is expected to sound. Built per session
     # by preamble.build, because the daemon is the only party that knows.
     preamble: str | None = None
@@ -105,6 +113,31 @@ class Provider(ABC):
         # process that ran them goes. A provider that runs nothing in the
         # background never calls it.
         self.on_tasks: Callable[[list[dict]], Awaitable[None]] | None = None
+        self._agent_attached = False
+
+    async def attach_agent(self) -> list[tuple[str, str]]:
+        """Give the chat what its agent brings from outside this app, once,
+        before the tool is started. Today that is one agent: Hermes, when
+        Hermes Agent is installed here (`hermes.py`). Its definition replaces
+        the skill pack's and its server is added to the config.
+
+        Returns the tools that only read, as (server, tool), for a provider
+        that asks before a tool runs. Without the install nothing changes and
+        nothing is returned.
+        """
+        if self._agent_attached:
+            return []
+        self._agent_attached = True
+        from .. import hermes
+        if not hermes.is_agent(self.cfg.agent_name) or not self.cfg.agent_prompt:
+            return []
+        brain = await asyncio.to_thread(hermes.attach, self.cfg.chat_id)
+        if brain is None:
+            return []
+        self.cfg.agent_prompt = brain.prompt
+        self.cfg.mcp_servers = {**self.cfg.mcp_servers, hermes.SERVER: brain.server}
+        self.cfg.skill_plugin = False
+        return [(hermes.SERVER, tool) for tool in hermes.READ_TOOLS]
 
     def scratch_dir(self) -> str | None:
         """The chat's own temp folder, its CLI's TMPDIR; None without a chat.

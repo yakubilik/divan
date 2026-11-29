@@ -222,7 +222,10 @@ def _mark_families(items: list[dict]) -> None:
 SOURCES: list[dict] = [
     {"include": ["skills/"], "branch": "master", "id": "hermes", "repo": "AlexAI-MCP/hermes-CCC",
      "label": "Hermes", "kind": "bundle", "glyph": "🪽", "color": "#7C6BD8",
-     "note": "Nous Research's Hermes, ported to Claude Code",
+     # Said as what it is. The pack is a third party's port of Hermes Agent's
+     # skills, last changed in April 2026; it is not Hermes Agent. A computer
+     # that has Hermes Agent itself runs the chat on that instead (`hermes.py`).
+     "note": "A community skill pack ported from Hermes Agent; with Hermes Agent installed, its own skills and memory",
      "about": "One agent with many abilities: it reads the right skill for the job instead of improvising."},
 ]
 _BY_ID = {s["id"]: s for s in SOURCES}
