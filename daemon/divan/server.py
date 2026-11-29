@@ -63,6 +63,9 @@ from .providers.demo import DemoProvider
 
 log = logging.getLogger("rac.server")
 
+# How many archived chats `chat.list` sends when it is not told (see h_chat_list).
+ARCHIVED_IN_LIST = 100
+
 # How long a provider's model list is trusted before it is read again. The CLIs
 # on this machine update themselves overnight, and a daemon that runs for weeks
 # would otherwise offer the models of the week it started.
@@ -2965,7 +2968,14 @@ class Server:
 
     async def h_chat_list(self, dev: Device, d: dict) -> dict:
         self.cfg.refresh_tunnel()
-        chats = self.db.list_chats(bool(d.get("include_archived")))
+        # The archive grows by a couple of dozen chats a day and is sent whole
+        # on every connect: at 1001 archived chats (29 Nov 2026) the answer was
+        # 1.4 MB, the phone stopped reading it part way, the socket was dropped
+        # for a slow send and the app never got its list. Only the newest are
+        # sent unless a client asks for all of them (`archived_limit: null`).
+        limit = d.get("archived_limit", ARCHIVED_IN_LIST)
+        chats = self.db.list_chats(bool(d.get("include_archived")),
+                                   None if limit is None else int(limit))
         return {"chats": chats,
                 "agent_marks": await asyncio.to_thread(self._agent_marks, chats),
                 # The picture of every product a listed chat is filed under (`projectmarks`).
@@ -2974,6 +2984,17 @@ class Server:
                 # Who shares this computer, and which of them is asking. A chat
                 # with no owner written on it is the first person's.
                 "people": {"names": self.cfg.person_names(), "me": self.cfg.person_of(dev.id)}}
+
+    async def h_chat_archived(self, dev: Device, d: dict) -> dict:
+        """One page of the archive, newest first: the archive screen asks for
+        the next page as it is scrolled, from the oldest `updated_at` it holds."""
+        limit = min(max(int(d.get("limit") or 10), 1), 50)
+        before = d.get("before")
+        rows = self.db.archived_page(None if before is None else float(before), limit + 1)
+        chats = rows[:limit]
+        return {"chats": chats, "more": len(rows) > limit,
+                "agent_marks": await asyncio.to_thread(self._agent_marks, chats),
+                "project_marks": await asyncio.to_thread(self._project_marks, chats)}
 
     def _owner(self, dev: Device | None, asked: object = None) -> str | None:
         """Whose a new chat is: the person named, if there is such a person,

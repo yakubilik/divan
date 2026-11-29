@@ -348,10 +348,31 @@ class DB:
     _CHATS = ("SELECT chats.*, projects.name AS project FROM chats "
               "LEFT JOIN projects ON projects.id = chats.project_id")
 
-    def list_chats(self, include_archived: bool = False) -> list[dict]:
-        q = self._CHATS + ("" if include_archived else " WHERE chats.archived=0")
-        q += " ORDER BY chats.pinned DESC, chats.updated_at DESC"
-        return [_chat_row(r) for r in self._c.execute(q).fetchall()]
+    def list_chats(self, include_archived: bool = False,
+                   archived_limit: int | None = None) -> list[dict]:
+        """Every chat in the list, and the archived ones too when asked.
+
+        `archived_limit` keeps only the newest that many archived chats; the
+        ones in the list are never cut.
+        """
+        order = " ORDER BY chats.pinned DESC, chats.updated_at DESC"
+        if not include_archived or archived_limit is None:
+            q = self._CHATS + ("" if include_archived else " WHERE chats.archived=0") + order
+            return [_chat_row(r) for r in self._c.execute(q).fetchall()]
+        q = (self._CHATS + " WHERE chats.archived=0 OR chats.id IN (SELECT id FROM chats"
+             " WHERE archived=1 ORDER BY updated_at DESC LIMIT ?)" + order)
+        return [_chat_row(r) for r in self._c.execute(q, (max(0, int(archived_limit)),)).fetchall()]
+
+    def archived_page(self, before: float | None, limit: int) -> list[dict]:
+        """Archived chats, newest first, older than `before` (updated_at)."""
+        q = self._CHATS + " WHERE chats.archived=1"
+        args: list[Any] = []
+        if before is not None:
+            q += " AND chats.updated_at < ?"
+            args.append(float(before))
+        q += " ORDER BY chats.updated_at DESC LIMIT ?"
+        args.append(max(1, int(limit)))
+        return [_chat_row(r) for r in self._c.execute(q, args).fetchall()]
 
     def get_chat(self, cid: str) -> dict | None:
         r = self._c.execute(self._CHATS + " WHERE chats.id=?", (cid,)).fetchone()
