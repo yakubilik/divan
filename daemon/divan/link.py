@@ -631,6 +631,12 @@ class Door:
         try:
             up_reader, up_writer = await asyncio.open_connection(*self.upstream)
             await splice(reader, writer, up_reader, up_writer)
+        except asyncio.CancelledError:
+            # The daemon is stopping. A phone that is slow to take the rest
+            # must not hold its exit for two minutes: cut, and the ending
+            # below finds nothing left to wait for.
+            raw.abort()
+            raise
         finally:
             if up_writer is not None:
                 up_writer.close()
