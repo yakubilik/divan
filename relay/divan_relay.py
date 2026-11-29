@@ -75,6 +75,9 @@ HOST_QUIET_S = 90
 IDLE_S = 600
 #: A write to somebody who has stopped reading is given this long.
 SEND_S = 10
+#: What is still on its way to a peer when the other side has finished is
+#: given this long to arrive before the connection is closed.
+TAIL_S = 120
 #: Connections being carried for one daemon, and how many of them one source
 #: may hold: a phone opens a socket and a handful of requests at once, and no
 #: one address should be able to take every place a daemon has.
@@ -160,11 +163,21 @@ async def send(writer: asyncio.StreamWriter, data: bytes) -> None:
 
 
 async def shut(writer: asyncio.StreamWriter) -> None:
-    """Close, and mean it. A socket with unsent bytes outlives `close()` for
-    as long as its peer declines to read them, so it is given a moment and
-    then cut. Whatever counted this connection goes on counting it until
-    this has returned."""
+    """Close, and mean it.
+
+    What is still waiting to be written gets up to TAIL_S to leave: the end
+    of a download on a slow line, which a plain close would throw away the
+    moment it gave up. Then the close gets SEND_S, and then the socket is
+    cut, because one with unsent bytes outlives `close()` for as long as its
+    peer declines to read them. Whatever counted this connection goes on
+    counting it until this has returned.
+    """
+    transport = writer.transport
     try:
+        loop = asyncio.get_running_loop()
+        end = loop.time() + TAIL_S
+        while loop.time() < end and not transport.is_closing() and transport.get_write_buffer_size():
+            await asyncio.sleep(0.1)
         writer.close()
         # Shielded: giving up on the wait must not cancel what was waited
         # on, or the next one to wait for this writer is cancelled with it.
@@ -172,7 +185,7 @@ async def shut(writer: asyncio.StreamWriter) -> None:
     except Exception:
         pass
     finally:
-        writer.transport.abort()
+        transport.abort()
 
 
 def pin_of(name: str | None) -> str | None:

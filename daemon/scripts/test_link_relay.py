@@ -36,6 +36,7 @@ from divan import link                                                     # noq
 from divan.config import Config                                            # noqa: E402
 
 failures: list[str] = []
+BIG = 3_000_000
 
 
 def check(ok: bool, label: str, detail: str = "") -> None:
@@ -65,7 +66,8 @@ async def main() -> None:
     async def daemon(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
         line = await r.readline()
         seen_by_daemon.append(line)
-        w.write(b"daemon heard: " + line)
+        # "big" is a download: a lot at once, and the daemon hangs up at once.
+        w.write(b"x" * BIG if line == b"big\n" else b"daemon heard: " + line)
         await w.drain()
         w.close()
 
@@ -105,6 +107,22 @@ async def main() -> None:
     back = await asyncio.wait_for(r.readline(), 5)
     w.close()
     check(back == b"daemon heard: hello from far away\n", "a paired phone's request reaches the daemon and comes back", repr(back))
+
+    # The long way round has three places a download's tail can be dropped
+    # when the daemon hangs up first: the door, the daemon's leg to the relay,
+    # and the relay's leg to the phone.
+    r, w = await dial(relay.port, identity.fp, pem)
+    w.write(b"big\n")
+    await w.drain()
+    await asyncio.sleep(1.5)                  # a phone slow to start reading
+    got = 0
+    try:
+        while chunk := await asyncio.wait_for(r.read(65536), 10):
+            got += len(chunk)
+    except (asyncio.TimeoutError, OSError, ssl.SSLError):
+        pass
+    w.close()
+    check(got == BIG, "a download the daemon has finished writing reaches a slow phone whole", f"{got} of {BIG}")
 
     seen_by_daemon.clear()
     try:

@@ -34,6 +34,7 @@ from divan import link                                                     # noq
 from divan.config import Config                                            # noqa: E402
 
 failures: list[str] = []
+BIG = 3_000_000
 
 
 def check(ok: bool, label: str, detail: str = "") -> None:
@@ -98,7 +99,8 @@ async def main() -> None:
     async def daemon(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
         line = await r.readline()
         reached.append(line)
-        w.write(b"daemon heard: " + line)
+        # "big" is a download: a lot at once, and the daemon hangs up at once.
+        w.write(b"x" * BIG if line == b"big\n" else b"daemon heard: " + line)
         await w.drain()
         w.close()
 
@@ -145,6 +147,21 @@ async def main() -> None:
     reached.clear()
     back = await phone.echo(port, with_cert=True)
     check(back == b"daemon heard: hello daemon\n", "a paired phone's bytes reach the daemon and its answer comes back", repr(back))
+
+    # The daemon is done the moment it has written; the phone is not. What is
+    # still on its way when the daemon hangs up has to arrive all the same.
+    r, w = await asyncio.open_connection("127.0.0.1", port, ssl=phone.context(True))
+    w.write(b"big\n")
+    await w.drain()
+    await asyncio.sleep(1.5)                  # a phone slow to start reading
+    got = 0
+    try:
+        while chunk := await asyncio.wait_for(r.read(65536), 10):
+            got += len(chunk)
+    except (asyncio.TimeoutError, OSError, ssl.SSLError):
+        pass
+    w.close()
+    check(got == BIG, "a download the daemon has finished writing still reaches a slow phone whole", f"{got} of {BIG}")
 
     reached.clear()
     back = await phone.echo(port, with_cert=False, said=b"GET / HTTP/1.1\r\n\r\n")
