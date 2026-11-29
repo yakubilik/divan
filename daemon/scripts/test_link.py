@@ -178,7 +178,7 @@ async def main() -> None:
             held += 1
         except OSError:
             pass
-    check(held == link.STRANGERS_MAX, "silent connections past the limit are closed at once",
+    check(held == link.STRANGERS_MAX, "the door holds a fixed number of silent connections, whoever keeps dialling",
           f"{held} held of {len(silent)}, limit {link.STRANGERS_MAX}")
     for _r, w in silent:
         w.close()
@@ -186,6 +186,51 @@ async def main() -> None:
     back = await spare.echo(port, with_cert=True)
     check(bool(ok.get("ok")) and back == b"daemon heard: hello daemon\n",
           "and once they leave, a paired phone gets in again", repr(back))
+
+    # While the room is full a paired phone still gets in: the stranger who
+    # has been silent longest makes way.
+    silent = [await asyncio.open_connection("127.0.0.1", port) for _ in range(link.STRANGERS_MAX)]
+    await asyncio.sleep(0.3)
+    back = await spare.echo(port, with_cert=True)
+    check(back == b"daemon heard: hello daemon\n", "with every place taken, a paired phone is still let in", repr(back))
+    for _r, w in silent:
+        w.close()
+    await asyncio.sleep(0.5)
+
+    # A stranger who finishes the handshake and then says nothing useful is
+    # not left holding a socket while the TLS goodbye waits for an answer.
+    r, w = await asyncio.open_connection("127.0.0.1", port, ssl=Phone().context(False))
+    w.write(b"\n")
+    await w.drain()
+    try:
+        gone = await asyncio.wait_for(r.read(), link.GOODBYE_S + 3) == b""
+    except (asyncio.TimeoutError, OSError, ssl.SSLError) as exc:
+        gone = not isinstance(exc, asyncio.TimeoutError)
+    w.close()
+    check(gone, "a stranger who goes quiet after the handshake is closed within seconds")
+
+    # From one address, six. Loopback is exempt in life, so the exemption is
+    # lifted here to meet the limit at all.
+    door.trust_loopback = False
+    some = [await asyncio.open_connection("127.0.0.1", port) for _ in range(link.STRANGERS_PER_ADDR + 5)]
+    await asyncio.sleep(0.5)
+    held = 0
+    for r, _w in some:
+        try:
+            await asyncio.wait_for(r.read(1), 0.01)
+        except asyncio.TimeoutError:
+            held += 1
+        except OSError:
+            pass
+    check(held == link.STRANGERS_PER_ADDR, "one address holds six places and no more", f"{held} held")
+    for _r, w in some:
+        w.close()
+    door.trust_loopback = True
+    await asyncio.sleep(0.5)
+
+    # A code that is not a code is refused without a traceback.
+    odd, _ = await Phone().pair(port, "\ud800" * 20)
+    check(odd.get("error") == "bad_code", "a code that is not text a code could be is refused quietly", str(odd))
 
     # The switch itself: only a literal true.
     from divan import config as config_mod

@@ -257,7 +257,7 @@ def _pair_link(cfg: Config, name: str) -> None:
 
 def cmd_pair(args: argparse.Namespace) -> None:
     cfg = Config.load()
-    if args.link:
+    if getattr(args, "link", False):
         return _pair_link(cfg, args.name)
     dev, token = cfg.add_device(args.name)
     # The phone must reach the Tailscale address even when the daemon only binds

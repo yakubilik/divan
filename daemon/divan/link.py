@@ -39,8 +39,10 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import ssl
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlencode
@@ -52,6 +54,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from . import config as config_mod
 from .config import Config, Device
+from .security import Told
 
 log = logging.getLogger("rac.link")
 
@@ -73,6 +76,13 @@ STRANGERS_MAX = 48
 #: ...and from one address. Loopback is exempt: that is where the relay's
 #: callers arrive from, all of them.
 STRANGERS_PER_ADDR = 6
+#: How long a connection that ends without having proved anything is given to
+#: close politely. A TLS close waits for the other side's goodbye, thirty
+#: seconds by default, and a stranger who never says it would hold a socket
+#: that nothing here was counting any more.
+GOODBYE_S = 2
+#: What a pairing code looks like. Anything else is not looked up.
+CODE_SHAPE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 #: Open connections for one device. A phone holds one socket and a handful of
 #: requests; this is room for that many times over and a wall for a loop.
 PER_DEVICE_MAX = 64
@@ -227,8 +237,12 @@ def mint_code(name: str, ttl: float = PAIR_TTL_S) -> str:
                 old.unlink(missing_ok=True)
         except (OSError, ValueError, AttributeError):
             old.unlink(missing_ok=True)
-    _write_private(folder / f"{hashlib.sha256(code.encode()).hexdigest()}.json",
-                   json.dumps({"name": name, "exp": now + ttl}).encode())
+    path = folder / f"{hashlib.sha256(code.encode()).hexdigest()}.json"
+    # Whole or not there: another `pair --link` sweeping at this moment must
+    # not find the file empty and take it for rubbish.
+    tmp = folder / f"{path.stem}.{os.getpid()}.tmp"
+    _write_private(tmp, json.dumps({"name": name, "exp": now + ttl}).encode())
+    tmp.replace(path)
     return code
 
 
@@ -279,7 +293,14 @@ class Door:
         self._context = identity.server_context()
         self._strangers = 0
         self._strangers_at: dict[str, int] = {}
+        #: The strangers themselves, oldest first, so that the one who has
+        #: been silent longest can be shown out when the room is full.
+        self._waiting: dict[int, asyncio.BaseTransport] = {}
+        #: Loopback is not held to the per-address limit: a relay's callers
+        #: all arrive from there. A test turns this off to meet the limit.
+        self.trust_loopback = True
         self._open: dict[str, int] = {}
+        self._told = Told()
 
     async def start(self, host: str | None, port: int) -> None:
         # Plain TCP, and TLS begun by hand in `_serve`: asyncio's own TLS
@@ -315,27 +336,52 @@ class Door:
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         addr = peer[0] if peer else "?"
-        local = addr.startswith("127.") or addr == "::1"
-        if self._strangers >= STRANGERS_MAX or \
-                (not local and self._strangers_at.get(addr, 0) >= STRANGERS_PER_ADDR):
-            writer.close()
+        # One household, one count: a v6 host has a /64 of addresses to dial from.
+        key = self.cfg.tunnel_key(addr)
+        local = self.trust_loopback and (addr.startswith("127.") or addr == "::1")
+        if not local and self._strangers_at.get(key, 0) >= STRANGERS_PER_ADDR:
+            writer.transport.abort()
             return
-        proven = False
-
-        def prove() -> None:
-            nonlocal proven
-            if proven:
-                return
-            proven = True
-            self._strangers -= 1
-            self._strangers_at[addr] -= 1
-            if not self._strangers_at[addr]:
-                del self._strangers_at[addr]
-
+        if self._strangers >= STRANGERS_MAX and self._waiting:
+            # Full. The newcomer may be a paired phone, which is a stranger too
+            # until its handshake ends, so it is let in and whoever has proved
+            # nothing for longest is shown out.
+            self._waiting.pop(next(iter(self._waiting))).abort()
+        me = id(writer)
+        # The socket itself. Kept because it is what has to be shut in the end,
+        # whatever became of the TLS on top of it.
+        raw = writer.transport
+        self._waiting[me] = raw
         self._strangers += 1
-        self._strangers_at[addr] = self._strangers_at.get(addr, 0) + 1
+        self._strangers_at[key] = self._strangers_at.get(key, 0) + 1
+        counted = True
+        tls_up = False
+
+        def uncount() -> None:
+            nonlocal counted
+            if not counted:
+                return
+            counted = False
+            self._waiting.pop(me, None)
+            self._strangers -= 1
+            self._strangers_at[key] -= 1
+            if not self._strangers_at[key]:
+                del self._strangers_at[key]
+
         try:
-            await writer.start_tls(self._context, ssl_handshake_timeout=PAIR_WAIT_S)
+            try:
+                await writer.start_tls(self._context, ssl_handshake_timeout=PAIR_WAIT_S,
+                                       ssl_shutdown_timeout=GOODBYE_S)
+            except AttributeError:
+                # Gone in the instant the handshake ended. asyncio then has no
+                # TLS transport to hand back, stores None in the writer and
+                # trips over it, here and again in the writer's destructor.
+                # Give the writer its dead socket back to look at.
+                if writer.transport is not None:
+                    raise
+                writer._transport = raw
+                return
+            tls_up = True
             tls = writer.get_extra_info("ssl_object")
             der = tls.getpeercert(binary_form=True) if tls is not None else None
             if der is None:
@@ -343,19 +389,33 @@ class Door:
                 return
             dev = self._device_for(der)
             if dev is None:
-                log.warning("link: %s showed the certificate of a device that is not paired", addr)
+                self._told(f"unpaired:{key}", "link: %s showed the certificate of a device that is not paired", addr)
                 return
-            prove()
+            uncount()
             await self._pipe(reader, writer, dev)
         except (ConnectionError, ssl.SSLError, asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
             pass
         except Exception:
             # Nothing a stranger sends may end up as a traceback asyncio prints
-            # for a callback nobody was watching.
-            log.exception("link: connection from %s", addr)
+            # for a callback nobody was watching, or as a line per connection.
+            self._told(f"error:{key}", "link: connection from %s failed: %r", addr, sys.exc_info()[1])
         finally:
-            prove()
-            writer.close()
+            if counted:
+                # Still a stranger: it stays counted until its socket is
+                # really gone. One that got as far as TLS may have an answer
+                # on its way and is given a moment for it to leave; one that
+                # never finished the handshake has nothing coming.
+                try:
+                    if tls_up:
+                        writer.close()
+                        await asyncio.wait_for(writer.wait_closed(), GOODBYE_S)
+                except Exception:
+                    pass
+                finally:
+                    raw.abort()
+                    uncount()
+            else:
+                writer.close()
 
     async def _pair(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, addr: str) -> None:
         try:
@@ -375,20 +435,27 @@ class Door:
             # should not cost the person their one code.
             await self._say(writer, {"ok": False, "error": "bad_key"})
             return
-        name = take_code(code)
+        name = take_code(code) if CODE_SHAPE.fullmatch(code) else None
         if name is None:
-            log.warning("link: %s tried a pairing code that is unknown, spent or expired", addr)
+            self._told(f"code:{addr}", "link: %s tried a pairing code that is unknown, spent or expired", addr)
             await self._say(writer, {"ok": False, "error": "bad_code"})
             return
         dev, token = self.cfg.add_device(name)
         cert = self.identity.sign_device(pub, dev.id)
         dev.link_fp = fingerprint(cert)
         self.cfg.save()
+        try:
+            await self._say(writer, {
+                "ok": True, "device_id": dev.id, "token": token,
+                "cert": base64.b64encode(cert).decode(),
+                "name": self.cfg.host_name, "port": self.cfg.port})
+        except (ConnectionError, ssl.SSLError, OSError):
+            # The phone never got its token, so this device is nobody's. The
+            # code is spent; pairing again takes a new one.
+            self.cfg.revoke(dev.id, remember=False)
+            log.warning("link: %s left before its pairing answer; nothing was paired", addr)
+            return
         log.warning("link: paired device %s (%s) from %s", dev.name, dev.id, addr)
-        await self._say(writer, {
-            "ok": True, "device_id": dev.id, "token": token,
-            "cert": base64.b64encode(cert).decode(),
-            "name": self.cfg.host_name, "port": self.cfg.port})
         if self.on_paired is not None:
             self.on_paired(dev)
 
