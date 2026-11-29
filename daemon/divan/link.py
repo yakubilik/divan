@@ -777,11 +777,14 @@ class RelayClient:
             pass
         finally:
             # Cut if they will not close: a relay that stopped reading must
-            # not be able to keep a socket of this daemon's.
-            for w in writers:
+            # not be able to keep a socket of this daemon's. The relay's side
+            # first and with patience, since the tail of a download may still
+            # be on its way out through it; the door's side has nothing left.
+            for n, w in enumerate(writers):
                 try:
                     w.close()
-                    await asyncio.wait_for(w.wait_closed(), GOODBYE_S)
+                    await asyncio.wait_for(asyncio.shield(w.wait_closed()),
+                                           PIPE_GOODBYE_S if n == 0 else GOODBYE_S)
                 except Exception:
                     pass
                 finally:

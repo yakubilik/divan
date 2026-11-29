@@ -166,7 +166,9 @@ async def shut(writer: asyncio.StreamWriter) -> None:
     this has returned."""
     try:
         writer.close()
-        await asyncio.wait_for(writer.wait_closed(), SEND_S)
+        # Shielded: giving up on the wait must not cancel what was waited
+        # on, or the next one to wait for this writer is cancelled with it.
+        await asyncio.wait_for(asyncio.shield(writer.wait_closed()), SEND_S)
     except Exception:
         pass
     finally:
@@ -311,10 +313,13 @@ class Relay:
             pass
         finally:
             known()
-            await shut(writer)
-            self.by_addr[addr] -= 1
-            if not self.by_addr[addr]:
-                del self.by_addr[addr]
+            try:
+                await shut(writer)
+            finally:
+                # Whatever became of the close, the count is given back.
+                self.by_addr[addr] -= 1
+                if not self.by_addr[addr]:
+                    del self.by_addr[addr]
 
     # ── a daemon registering ────────────────────────────────────────────────
     async def _host(self, name: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -410,15 +415,18 @@ class Relay:
             await splice(reader, writer, d_reader, d_writer, self.idle)
         finally:
             self.parked.pop(cid, None)
-            # The phone's socket is really gone before its place is given up.
-            await shut(writer)
-            host.open -= 1
-            host.by_source[addr] -= 1
-            if not host.by_source[addr]:
-                del host.by_source[addr]
-            # Whatever happened, the daemon's side is let go of: it only ever
-            # waits on this.
+            # Whatever happened, the daemon's side is let go of first: it only
+            # ever waits on this, and has no reason to wait for the phone's
+            # socket to finish closing.
             done.set()
+            try:
+                # The phone's socket is really gone before its place is given up.
+                await shut(writer)
+            finally:
+                host.open -= 1
+                host.by_source[addr] -= 1
+                if not host.by_source[addr]:
+                    del host.by_source[addr]
 
     async def _accept(self, cid: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, known) -> None:
         parked = self.parked.pop(cid, None)
