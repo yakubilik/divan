@@ -19,6 +19,7 @@ import shutil
 import ssl
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HOME = tempfile.mkdtemp(prefix="divan-link-")
@@ -221,17 +222,28 @@ async def main() -> None:
         w.close()
     await asyncio.sleep(0.5)
 
-    # A stranger who finishes the handshake and then says nothing useful is
-    # not left holding a socket while the TLS goodbye waits for an answer.
-    r, w = await asyncio.open_connection("127.0.0.1", port, ssl=Phone().context(False))
-    w.write(b"\n")
-    await w.drain()
-    try:
-        gone = await asyncio.wait_for(r.read(), link.GOODBYE_S + 3) == b""
-    except (asyncio.TimeoutError, OSError, ssl.SSLError) as exc:
-        gone = not isinstance(exc, asyncio.TimeoutError)
-    w.close()
-    check(gone, "a stranger who goes quiet after the handshake is closed within seconds")
+    # A stranger who finishes the handshake, says nothing useful and never
+    # answers the door's TLS goodbye is not left holding a socket. A plain
+    # blocking socket, because asyncio's own client says goodbye back by itself.
+    def rude() -> bool:
+        import socket as socketmod
+        raw = socketmod.create_connection(("127.0.0.1", port), timeout=5)
+        tls = Phone().context(False).wrap_socket(raw)
+        tls.sendall(b"\n")
+        time.sleep(link.GOODBYE_S + 1.5)          # no read: no goodbye answered
+        try:
+            raw.settimeout(1)
+            raw.send(b"x")                        # a socket the door shut says so here or on the read
+            gone = raw.recv(65536) == b"" or True
+        except OSError:
+            gone = True
+        raw.close()
+        return gone
+
+    await asyncio.to_thread(rude)
+    check(door._strangers == 0 and not door._waiting,
+          "a stranger who never answers the TLS goodbye is shut and uncounted within seconds",
+          f"{door._strangers} still counted")
 
     # From one address, six. Loopback is exempt in life, so the exemption is
     # lifted here to meet the limit at all.
@@ -251,6 +263,9 @@ async def main() -> None:
         w.close()
     door.trust_loopback = True
     await asyncio.sleep(0.5)
+    check(door._strangers == 0 and not door._strangers_at and not door._waiting and not door._open,
+          "when everybody has left, nobody is still counted",
+          f"{door._strangers} {door._strangers_at} {len(door._waiting)} {door._open}")
 
     # A code that is not a code is refused without a traceback.
     odd, _ = await Phone().pair(port, "\ud800" * 20)

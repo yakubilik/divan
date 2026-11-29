@@ -111,13 +111,21 @@ def cmd_serve(args: argparse.Namespace) -> None:
             from .link import Door, Identity
             inner = next((b for b in binds if b.startswith("127.")), binds[0])
             door = Door(cfg, Identity.load(), (inner, cfg.port), on_paired=srv.link_paired)
-            await door.start(None, cfg.resolve_link_port())
-            print(f"link door on port {cfg.resolve_link_port()}, every interface")
+            try:
+                await door.start(None, cfg.resolve_link_port())
+                print(f"link door on port {cfg.resolve_link_port()}, every interface")
+            except OSError as exc:
+                # A port somebody else holds costs the door, not the daemon:
+                # the phones that come over the tailnet are not this door's.
+                print(f"link door not opened: port {cfg.resolve_link_port()}: {exc}", file=sys.stderr)
+                logging.getLogger("rac.link").error("link door not opened: %s", exc)
+                door = None
             from .link import RelayClient, parse_relay
             relay_at = parse_relay(cfg.link_relay)
             if cfg.link_relay and relay_at is None:
                 print(f"link_relay is not host:port, ignored: {cfg.link_relay!r}", file=sys.stderr)
-            if relay_at is not None:
+            # No door, no relay: there would be nothing to bring a caller to.
+            if relay_at is not None and door is not None:
                 relayer = asyncio.create_task(
                     RelayClient(door.identity, relay_at, cfg.resolve_link_port(), cfg.link_relay).run())
         reaper = asyncio.create_task(srv.reaper())
