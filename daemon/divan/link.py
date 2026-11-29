@@ -82,9 +82,11 @@ STRANGERS_PER_ADDR = 6
 #: seconds by default, and a stranger who never says it would hold a socket
 #: that nothing here was counting any more.
 GOODBYE_S = 2
-#: ...and how long a paired phone's connection is given to take what is still
+#: ...and the most a paired phone's connection is given to take what is still
 #: on its way once the daemon has finished: the tail of a download on a slow
-#: line. It stays counted as that device's for as long.
+#: line. It stays counted as that device's for as long. (asyncio's own TLS
+#: goodbye gives up after thirty seconds once the bytes are out; this is the
+#: bound on the whole of it.)
 PIPE_GOODBYE_S = 120
 #: What a pairing code looks like. Anything else is not looked up.
 CODE_SHAPE = re.compile(r"[A-Za-z0-9_-]{16,128}")
@@ -420,7 +422,7 @@ class Door:
                 try:
                     if tls_up:
                         writer.close()
-                        await asyncio.wait_for(writer.wait_closed(), GOODBYE_S)
+                        await asyncio.wait_for(asyncio.shield(writer.wait_closed()), GOODBYE_S)
                 except Exception:
                     pass
                 finally:
@@ -474,7 +476,15 @@ class Door:
             # The phone never got its token, or the device could not be written
             # down: either way this device is nobody's. The code is spent;
             # pairing again takes a new one.
-            for made in set(self.cfg.devices) - had:
+            # Only what this pairing made. `add_device` saves, and a save
+            # folds in whatever `divan pair` wrote meanwhile: those devices
+            # are somebody else's and stay. When `add_device` itself failed
+            # there is no `dev` to name, so it is the one that is neither from
+            # before nor on disk.
+            mine = [dev.id] if dev is not None else [
+                d for d in self.cfg.devices
+                if d not in had and d not in getattr(self.cfg, "_disk_ids", ())]
+            for made in mine:
                 self.cfg.devices.pop(made, None)
             try:
                 self.cfg.save()
@@ -528,7 +538,7 @@ class Door:
             # not be able to pile such sockets up beyond its limit.
             try:
                 writer.close()
-                await asyncio.wait_for(writer.wait_closed(), PIPE_GOODBYE_S)
+                await asyncio.wait_for(asyncio.shield(writer.wait_closed()), PIPE_GOODBYE_S)
             except Exception:
                 pass
             finally:
