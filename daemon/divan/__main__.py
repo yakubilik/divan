@@ -110,8 +110,14 @@ def cmd_serve(args: argparse.Namespace) -> None:
             from .link import Door, Identity
             inner = next((b for b in binds if b.startswith("127.")), binds[0])
             door = Door(cfg, Identity.load(), (inner, cfg.port), on_paired=srv.link_paired)
-            await door.start(None, cfg.resolve_link_port())
-            print(f"link door on port {cfg.resolve_link_port()}, every interface")
+            try:
+                await door.start(None, cfg.resolve_link_port())
+                print(f"link door on port {cfg.resolve_link_port()}, every interface")
+            except OSError as exc:
+                # A port somebody else holds costs the door, not the daemon:
+                # the phones that come over the tailnet are not this door's.
+                print(f"link door not opened: port {cfg.resolve_link_port()}: {exc}", file=sys.stderr)
+                logging.getLogger("rac.link").error("link door not opened: %s", exc)
         reaper = asyncio.create_task(srv.reaper())
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())

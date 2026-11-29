@@ -71,7 +71,7 @@ PAIR_WAIT_S = 10
 #: still in the TLS handshake or at the pairing line. Counted from the accept,
 #: before any handshake, because each one is a file descriptor of the daemon's:
 #: a stranger who opens sockets and says nothing must run out of these, not of
-#: those. Past the limit a new connection is closed at once.
+#: those.
 STRANGERS_MAX = 48
 #: ...and from one address. Loopback is exempt: that is where the relay's
 #: callers arrive from, all of them.
@@ -370,8 +370,10 @@ class Door:
 
         try:
             try:
-                await writer.start_tls(self._context, ssl_handshake_timeout=PAIR_WAIT_S,
-                                       ssl_shutdown_timeout=GOODBYE_S)
+                # No `ssl_shutdown_timeout` here: Python 3.11 does not have it,
+                # and on a paired phone's pipe it would cut a slow download
+                # short. A stranger's goodbye is bounded in the `finally`.
+                await writer.start_tls(self._context, ssl_handshake_timeout=PAIR_WAIT_S)
             except AttributeError:
                 # Gone in the instant the handshake ended. asyncio then has no
                 # TLS transport to hand back, stores None in the writer and
@@ -385,7 +387,7 @@ class Door:
             tls = writer.get_extra_info("ssl_object")
             der = tls.getpeercert(binary_form=True) if tls is not None else None
             if der is None:
-                await self._pair(reader, writer, addr)
+                await self._pair(reader, writer, addr, key)
                 return
             dev = self._device_for(der)
             if dev is None:
@@ -417,7 +419,8 @@ class Door:
             else:
                 writer.close()
 
-    async def _pair(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, addr: str) -> None:
+    async def _pair(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                    addr: str, key: str) -> None:
         try:
             line = await asyncio.wait_for(reader.readline(), PAIR_WAIT_S)
             if len(line) > PAIR_LINE_MAX:
@@ -435,25 +438,36 @@ class Door:
             # should not cost the person their one code.
             await self._say(writer, {"ok": False, "error": "bad_key"})
             return
+        if reader.at_eof():
+            # Said its line and left. Nobody is there to take a token, so the
+            # code is not spent on them.
+            return
         name = take_code(code) if CODE_SHAPE.fullmatch(code) else None
         if name is None:
-            self._told(f"code:{addr}", "link: %s tried a pairing code that is unknown, spent or expired", addr)
+            self._told(f"code:{key}", "link: %s tried a pairing code that is unknown, spent or expired", addr)
             await self._say(writer, {"ok": False, "error": "bad_code"})
             return
         dev, token = self.cfg.add_device(name)
-        cert = self.identity.sign_device(pub, dev.id)
-        dev.link_fp = fingerprint(cert)
-        self.cfg.save()
         try:
+            cert = self.identity.sign_device(pub, dev.id)
+            dev.link_fp = fingerprint(cert)
+            self.cfg.save()
             await self._say(writer, {
                 "ok": True, "device_id": dev.id, "token": token,
                 "cert": base64.b64encode(cert).decode(),
                 "name": self.cfg.host_name, "port": self.cfg.port})
-        except (ConnectionError, ssl.SSLError, OSError):
-            # The phone never got its token, so this device is nobody's. The
-            # code is spent; pairing again takes a new one.
-            self.cfg.revoke(dev.id, remember=False)
-            log.warning("link: %s left before its pairing answer; nothing was paired", addr)
+            if writer.transport is None or writer.transport.is_closing():
+                raise ConnectionError("gone before the answer")
+        except Exception as exc:
+            # The phone never got its token, or the device could not be written
+            # down: either way this device is nobody's. The code is spent;
+            # pairing again takes a new one.
+            self.cfg.devices.pop(dev.id, None)
+            try:
+                self.cfg.save()
+            except OSError:
+                pass
+            log.warning("link: pairing from %s was not completed (%r); nothing was paired", addr, exc)
             return
         log.warning("link: paired device %s (%s) from %s", dev.name, dev.id, addr)
         if self.on_paired is not None:

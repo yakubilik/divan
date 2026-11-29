@@ -83,8 +83,9 @@ the code. Anything that is not such a line gets no answer.
 A connection counts as a stranger from the moment it is accepted until it has
 shown a certificate of a paired device: through the handshake, and through the
 pairing line. The door holds at most 48 strangers at once and six from any one
-address (a v6 address is counted as its /64; loopback is not counted, which is
-where a relay on the same machine would hand its callers over). A seventh from
+address (a v6 address is counted as its /64; loopback is spared that one
+limit, not the 48, since a relay on the same machine would hand every caller
+over from there). A seventh from
 one address is closed at once. When all 48 places are taken the newcomer is
 still let in, since it may be a paired phone that has not finished its
 handshake, and the stranger who has proved nothing for longest is closed
