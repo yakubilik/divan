@@ -28,7 +28,7 @@ export default function Settings() {
 
   async function toggleFaceId(key: 'faceIdLaunch' | 'faceIdBypass', v: boolean) {
     if (!v) { const ok = await authenticate(T('authToDisable')); if (!ok) return; }
-    await setPrefs({ [key]: v });
+    await setPrefs(key === 'faceIdLaunch' ? { faceIdLaunch: v, faceIdLaunchChosen: true } : { [key]: v });
   }
   const err = (e: any) => alert(T('error'), e.message);
   const pickFrom = async (ref: React.RefObject<View | null>, items: { value: string; label: string }[],

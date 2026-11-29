@@ -100,6 +100,10 @@ export interface StoredHost extends HostConfig { id: string }
 export type ChatView = 'grouped' | 'flat';
 export interface Prefs {
   faceIdLaunch: boolean; faceIdBypass: boolean; chatView: ChatView;
+  // Set the first time the person moves the launch switch themselves. Until
+  // then the lock is the default's to decide, not a stored `false` from a build
+  // whose default was off (see `init`).
+  faceIdLaunchChosen?: boolean;
   // Which voice reads the concierge's answers, per language. Chosen on the call
   // screen; empty means "whatever the phone has that sounds best".
   /** Keyed by language tag, e.g. 'tr-TR'. */
@@ -419,7 +423,7 @@ export function agentAccountOf(d: Defaults): string | null {
   return d.agentAccountId !== undefined ? d.agentAccountId : (d.byProvider?.claude?.account_id ?? null);
 }
 const NOBODY: { names: string[]; me: string | null } = { names: [], me: null };
-const PREFS: Prefs = { faceIdLaunch: false, faceIdBypass: true, chatView: 'grouped', voiceIds: {} };
+const PREFS: Prefs = { faceIdLaunch: true, faceIdBypass: true, chatView: 'grouped', voiceIds: {} };
 
 async function loadJSON<T>(key: string, fallback: T): Promise<T> {
   try {
@@ -952,6 +956,10 @@ export const useStore = create<State>((set, get) => {
         }
       } catch {}
       const prefs = await loadJSON(PREFS_KEY, PREFS);
+      // The app locks by default. Any change to a preference writes all of them,
+      // so a phone that set its chat view under the old default holds a `false`
+      // nobody chose; only a switch the person moved themselves outlives this.
+      if (!prefs.faceIdLaunchChosen) prefs.faceIdLaunch = true;
       const last = (await SecureStore.getItemAsync(ACTIVE_KEY).catch(() => null)) || null;
       // A cold start always opens on the launch computer, not on whichever one
       // was in use when the app was last killed (src/launch.ts).
@@ -965,7 +973,10 @@ export const useStore = create<State>((set, get) => {
         : (stored as DefaultsByHost));
       const host = hosts.find((h) => h.id === active) ?? null;
       set({ hosts, activeHostId: active, host, defaultsByHost: byHost,
-            defaults: defaultsFor(byHost, active), prefs, locked: prefs.faceIdLaunch, ready: true });
+            defaults: defaultsFor(byHost, active), prefs,
+            // Before a computer is paired there is nothing behind the lock, and a
+            // first launch that opens on a Face ID prompt explains nothing.
+            locked: prefs.faceIdLaunch && hosts.length > 0, ready: true });
       // The chats as this phone last saw them, on screen while the socket is
       // still being dialled (history.ts).
       if (host) void listFromDisk(host.id);
@@ -1049,7 +1060,7 @@ export const useStore = create<State>((set, get) => {
       return ok;
     },
 
-    lock: () => { if (get().prefs.faceIdLaunch) set({ locked: true }); },
+    lock: () => { if (get().prefs.faceIdLaunch && get().hosts.length > 0) set({ locked: true }); },
 
     refreshHost: async () => {
       const info = await client.call('host.info', {});
