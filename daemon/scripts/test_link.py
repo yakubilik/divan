@@ -204,22 +204,27 @@ async def main() -> None:
     def rude() -> bool:
         import socket as socketmod
         raw = socketmod.create_connection(("127.0.0.1", port), timeout=5)
+        watch = raw.dup()                         # wrapping takes `raw` away; this still sees the socket
         tls = Phone().context(False).wrap_socket(raw)
         tls.sendall(b"\n")
         time.sleep(link.GOODBYE_S + 1.5)          # no read: no goodbye answered
+        watch.settimeout(2)
         try:
-            raw.settimeout(1)
-            raw.send(b"x")                        # a socket the door shut says so here or on the read
-            gone = raw.recv(65536) == b"" or True
+            while watch.recv(65536):              # whatever the door said, then the end
+                pass
+            shut = True
+        except ConnectionError:
+            shut = True                           # cut rather than closed: gone all the same
         except OSError:
-            gone = True
-        raw.close()
-        return gone
+            shut = False                          # still open and silent
+        watch.close()
+        tls.close()
+        return shut
 
-    await asyncio.to_thread(rude)
-    check(door._strangers == 0 and not door._waiting,
+    shut = await asyncio.to_thread(rude)
+    check(shut and door._strangers == 0 and not door._waiting,
           "a stranger who never answers the TLS goodbye is shut and uncounted within seconds",
-          f"{door._strangers} still counted")
+          f"shut={shut}, {door._strangers} still counted")
 
     # From one address, six. Loopback is exempt in life, so the exemption is
     # lifted here to meet the limit at all.

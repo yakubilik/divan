@@ -78,7 +78,10 @@ and is answered with one line, after which the connection is closed:
 
 `bad_code` is a code that is unknown, spent or past its ten minutes. `bad_key`
 is a `pub` that is not a point on P-256; it is checked first and does not spend
-the code. Anything that is not such a line gets no answer.
+the code. `{"ok": false, "error": "failed"}` is the daemon unable to write the
+new device down: the code is spent and nothing was paired. A phone that has
+already closed its side when its line is read gets no answer, and its code is
+not spent. Anything that is not such a line gets no answer.
 
 A connection counts as a stranger from the moment it is accepted until it has
 shown a certificate of a paired device: through the handshake, and through the
