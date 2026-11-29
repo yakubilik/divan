@@ -243,5 +243,51 @@ ok('it is removed from the directory on the serving computer',
 ok('nothing revokes the browser\'s own token', !sent.slice(sentBefore).some((r) => r.type === 'device.revoke_self'));
 ok('the serving computer stays', rows().some((r) => hostKey(r.cfg) === HOME));
 
+// ── the computer that was picked, after a reload ────────────────────────────
+// The Board and the Office are about the picked computer and have no computer
+// in their address. The pick lived in the tab's memory only, so a reload on
+// either was the first computer's page again, with nothing saying so.
+
+group('a reload keeps the computer that was picked');
+const THINKPAD = '100.82.124.86:8790';
+directory.push({ id: 'p3', name: 'ThinkPad', host: '100.82.124.86', port: 8790, addr: THINKPAD });
+homeSock().event('fleet.changed');
+await until(() => rows().find((r) => r.cfg.via === 'p3')?.status === 'online');
+useFleet.getState().setFocus(THINKPAD);
+/** The page loaded again: the module afresh, over the same storage. */
+const reload = async (n) => (await import(`${pathToFileURL(join(out, 'src', 'lib', 'fleet.js')).href}?load=${n}`)).useFleet;
+const second = await reload(2);
+second.getState().boot();
+ok('a computer from the directory is not there yet when the page starts, and is waited for',
+  !second.getState().hosts[THINKPAD] && second.getState().pending === THINKPAD);
+await until(() => !!second.getState().hosts[THINKPAD]);
+ok('…and is the picked one again when the directory brings it', second.getState().focus === THINKPAD,
+  String(second.getState().focus));
+// The same computer the page started on, named by an address or a chat: it is
+// already in focus, and that must still end the wait for the other one.
+const third = await reload(3);
+third.getState().boot();
+const started = third.getState().focus;
+third.getState().setFocus(started);
+await until(() => !!third.getState().hosts[THINKPAD]);
+ok('one picked before it arrives is not taken back, even the one the page started on',
+  third.getState().focus === started && third.getState().pending === null, String(third.getState().focus));
+// The serving computer is in this browser's own storage (second in it, after
+// the Cinema PC), so it is there at once.
+third.getState().setFocus(HOME);
+const fourth = await reload(4);
+fourth.getState().boot();
+ok('a computer this browser paired itself is the picked one from the first moment',
+  fourth.getState().focus === HOME && fourth.getState().pending === null, String(fourth.getState().focus));
+store.set('rac.focus', '100.99.99.99:8790');
+const fifth = await reload(5);
+fifth.getState().boot();
+const waited = fifth.getState().pending === '100.99.99.99:8790';
+await until(() => fifth.getState().pending === null);
+ok('one the directory no longer has is waited for only until the directory answers, and then forgotten',
+  waited && fifth.getState().pending === null && !!fifth.getState().hosts[fifth.getState().focus]
+  && !store.has('rac.focus'),
+  JSON.stringify([waited, fifth.getState().pending, fifth.getState().focus]));
+
 console.log(failures ? `\n${failures} failed` : '\nall good');
 process.exit(failures ? 1 : 0);

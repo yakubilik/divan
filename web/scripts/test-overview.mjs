@@ -1207,6 +1207,12 @@ group('the Board and the Office follow the computer that is picked');
   ok('…and waits for that computer, not for any computer, before saying it',
     waiting.includes('data-plane="loading"') && !waiting.includes('No board'), waiting.slice(0, 300));
 
+  seed(F.useFleet, { hosts: { ...hosts, [OTHER]: { ...hosts[OTHER], status: 'offline' } } });
+  const away = renderToStaticMarkup(h(PlaneUI.PlaneFrame, { hostKey: OTHER, fill: true }));
+  ok('…and one that was tried and does not answer says that, rather than waiting for good',
+    away.includes('No answer from other-mac') && !away.includes('data-plane'), away.slice(0, 300));
+  seed(F.useFleet, { hosts });
+
   const office = renderToStaticMarkup(h(OfficeUI.OfficeFrame, { onOpen() {} }));
   ok('the Office page frames the picked computer\'s office',
     /<iframe[^>]+src="http:\/\/100\.64\.0\.2:8790\/office\//.test(office), office.slice(0, 300));
