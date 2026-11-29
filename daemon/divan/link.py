@@ -64,9 +64,15 @@ PAIR_TTL_S = 600
 PAIR_LINE_MAX = 4096
 #: How long a connection that has shown no certificate gets to say its line.
 PAIR_WAIT_S = 10
-#: Connections that have not proved anything yet, at once. Past this the door
-#: stops listening to new strangers rather than queueing them.
-STRANGERS_MAX = 16
+#: Connections that have proved nothing yet, at once: accepted, and either
+#: still in the TLS handshake or at the pairing line. Counted from the accept,
+#: before any handshake, because each one is a file descriptor of the daemon's:
+#: a stranger who opens sockets and says nothing must run out of these, not of
+#: those. Past the limit a new connection is closed at once.
+STRANGERS_MAX = 48
+#: ...and from one address. Loopback is exempt: that is where the relay's
+#: callers arrive from, all of them.
+STRANGERS_PER_ADDR = 6
 #: Open connections for one device. A phone holds one socket and a handful of
 #: requests; this is room for that many times over and a wall for a loop.
 PER_DEVICE_MAX = 64
@@ -196,47 +202,52 @@ class Identity:
 
 # ── pairing codes ────────────────────────────────────────────────────────────
 # Minted by `divan pair --link` in one process and spent by the door in another,
-# so they live in a file. Only the hash is kept: a code read off this disk is no
-# more use than a token's hash is.
+# so they live on disk: one file per code, named by the code's hash. Only the
+# hash is kept; a code read off this disk is no more use than a token's hash.
+#
+# One file each, rather than one list, because spending has to happen exactly
+# once and the two processes share no lock. Removing a file does: of any number
+# of callers, the filesystem lets one succeed. A list rewritten by both lost
+# codes that had just been minted and, worse, brought back ones just spent.
 
-def _pending_path() -> Path:
-    return link_dir() / "pending.json"
-
-
-def _read_pending() -> dict:
-    try:
-        raw = json.loads(_pending_path().read_text())
-    except (OSError, ValueError):
-        return {}
-    now = time.time()
-    return {h: e for h, e in raw.items()
-            if isinstance(e, dict) and isinstance(e.get("exp"), (int, float)) and e["exp"] > now}
-
-
-def _write_pending(pending: dict) -> None:
-    path = _pending_path()
-    tmp = path.with_name(f"pending.{os.getpid()}.tmp")
-    _write_private(tmp, json.dumps(pending).encode())
-    tmp.replace(path)
+def _pending_dir() -> Path:
+    return link_dir() / "pending"
 
 
 def mint_code(name: str, ttl: float = PAIR_TTL_S) -> str:
     """A pairing code for a device to be called `name`: good once, for `ttl`."""
     code = secrets.token_urlsafe(24)
-    pending = _read_pending()
-    pending[hashlib.sha256(code.encode()).hexdigest()] = {"name": name, "exp": time.time() + ttl}
-    _write_pending(pending)
+    folder = _pending_dir()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    now = time.time()
+    for old in folder.glob("*.json"):
+        # Codes nobody came for. Swept here, where a person is waiting anyway.
+        try:
+            if json.loads(old.read_text()).get("exp", 0) <= now:
+                old.unlink(missing_ok=True)
+        except (OSError, ValueError, AttributeError):
+            old.unlink(missing_ok=True)
+    _write_private(folder / f"{hashlib.sha256(code.encode()).hexdigest()}.json",
+                   json.dumps({"name": name, "exp": now + ttl}).encode())
     return code
 
 
 def take_code(code: str) -> str | None:
     """Spend a code. The device's name if it was good, and it is gone either
     way: a second phone with the same photograph gets None."""
-    pending = _read_pending()
-    entry = pending.pop(hashlib.sha256(code.encode()).hexdigest(), None)
-    if entry is None:
+    path = _pending_dir() / f"{hashlib.sha256(code.encode()).hexdigest()}.json"
+    try:
+        entry = json.loads(path.read_text())
+    except (OSError, ValueError):
+        entry = None
+    try:
+        path.unlink()
+    except OSError:
+        # Never there, or somebody spent it between the read and here.
         return None
-    _write_pending(pending)
+    if not isinstance(entry, dict) or not isinstance(entry.get("exp"), (int, float)) \
+            or entry["exp"] <= time.time():
+        return None
     return str(entry.get("name") or "iPhone")
 
 
@@ -287,13 +298,17 @@ class Door:
         #: to judge; that it happened is not something to learn later.
         self.on_paired = on_paired
         self._servers: list[asyncio.Server] = []
+        self._context = identity.server_context()
         self._strangers = 0
+        self._strangers_at: dict[str, int] = {}
         self._open: dict[str, int] = {}
 
     async def start(self, host: str | None, port: int) -> None:
-        self._servers.append(await asyncio.start_server(
-            self._serve, host, port, ssl=self.identity.server_context(),
-            ssl_handshake_timeout=PAIR_WAIT_S))
+        # Plain TCP, and TLS begun by hand in `_serve`: asyncio's own TLS
+        # server holds every half-open handshake itself, uncounted, until its
+        # timeout, and a few hundred silent sockets were enough to leave the
+        # whole daemon without a file descriptor to open its database with.
+        self._servers.append(await asyncio.start_server(self._serve, host, port))
 
     @property
     def ports(self) -> list[int]:
@@ -322,7 +337,27 @@ class Door:
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         addr = peer[0] if peer else "?"
+        local = addr.startswith("127.") or addr == "::1"
+        if self._strangers >= STRANGERS_MAX or \
+                (not local and self._strangers_at.get(addr, 0) >= STRANGERS_PER_ADDR):
+            writer.close()
+            return
+        proven = False
+
+        def prove() -> None:
+            nonlocal proven
+            if proven:
+                return
+            proven = True
+            self._strangers -= 1
+            self._strangers_at[addr] -= 1
+            if not self._strangers_at[addr]:
+                del self._strangers_at[addr]
+
+        self._strangers += 1
+        self._strangers_at[addr] = self._strangers_at.get(addr, 0) + 1
         try:
+            await writer.start_tls(self._context, ssl_handshake_timeout=PAIR_WAIT_S)
             tls = writer.get_extra_info("ssl_object")
             der = tls.getpeercert(binary_form=True) if tls is not None else None
             if der is None:
@@ -332,52 +367,52 @@ class Door:
             if dev is None:
                 log.warning("link: %s showed the certificate of a device that is not paired", addr)
                 return
+            prove()
             await self._pipe(reader, writer, dev)
-        except (ConnectionError, ssl.SSLError, asyncio.IncompleteReadError, OSError):
+        except (ConnectionError, ssl.SSLError, asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
             pass
+        except Exception:
+            # Nothing a stranger sends may end up as a traceback asyncio prints
+            # for a callback nobody was watching.
+            log.exception("link: connection from %s", addr)
         finally:
+            prove()
             writer.close()
 
     async def _pair(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, addr: str) -> None:
-        if self._strangers >= STRANGERS_MAX:
-            return
-        self._strangers += 1
         try:
-            try:
-                line = await asyncio.wait_for(reader.readline(), PAIR_WAIT_S)
-                if len(line) > PAIR_LINE_MAX:
-                    return
-                ask = json.loads(line)
-                code, point = str(ask["code"]), base64.b64decode(str(ask["pub"]), validate=True)
-            except (asyncio.TimeoutError, ValueError, KeyError, TypeError):
-                # Too slow, too long, or not the one line this side of the door
-                # understands. Nothing is said back: there is nobody to tell.
+            line = await asyncio.wait_for(reader.readline(), PAIR_WAIT_S)
+            if len(line) > PAIR_LINE_MAX:
                 return
-            try:
-                pub = read_point(point)
-            except ValueError:
-                # Before the code is looked at: a key this identity cannot sign
-                # should not cost the person their one code.
-                await self._say(writer, {"ok": False, "error": "bad_key"})
-                return
-            name = take_code(code)
-            if name is None:
-                log.warning("link: %s tried a pairing code that is unknown, spent or expired", addr)
-                await self._say(writer, {"ok": False, "error": "bad_code"})
-                return
-            dev, token = self.cfg.add_device(name)
-            cert = self.identity.sign_device(pub, dev.id)
-            dev.link_fp = fingerprint(cert)
-            self.cfg.save()
-            log.warning("link: paired device %s (%s) from %s", dev.name, dev.id, addr)
-            await self._say(writer, {
-                "ok": True, "device_id": dev.id, "token": token,
-                "cert": base64.b64encode(cert).decode(),
-                "name": self.cfg.host_name, "port": self.cfg.port})
-            if self.on_paired is not None:
-                self.on_paired(dev)
-        finally:
-            self._strangers -= 1
+            ask = json.loads(line)
+            code, point = str(ask["code"]), base64.b64decode(str(ask["pub"]), validate=True)
+        except (asyncio.TimeoutError, ValueError, KeyError, TypeError):
+            # Too slow, too long, or not the one line this side of the door
+            # understands. Nothing is said back: there is nobody to tell.
+            return
+        try:
+            pub = read_point(point)
+        except ValueError:
+            # Before the code is looked at: a key this identity cannot sign
+            # should not cost the person their one code.
+            await self._say(writer, {"ok": False, "error": "bad_key"})
+            return
+        name = take_code(code)
+        if name is None:
+            log.warning("link: %s tried a pairing code that is unknown, spent or expired", addr)
+            await self._say(writer, {"ok": False, "error": "bad_code"})
+            return
+        dev, token = self.cfg.add_device(name)
+        cert = self.identity.sign_device(pub, dev.id)
+        dev.link_fp = fingerprint(cert)
+        self.cfg.save()
+        log.warning("link: paired device %s (%s) from %s", dev.name, dev.id, addr)
+        await self._say(writer, {
+            "ok": True, "device_id": dev.id, "token": token,
+            "cert": base64.b64encode(cert).decode(),
+            "name": self.cfg.host_name, "port": self.cfg.port})
+        if self.on_paired is not None:
+            self.on_paired(dev)
 
     @staticmethod
     async def _say(writer: asyncio.StreamWriter, answer: dict) -> None:

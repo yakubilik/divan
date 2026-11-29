@@ -48,8 +48,9 @@ divan://link?v=2&fp=<pin, 64 hex>&code=<one-time code>&name=<computer>&a=<ip:por
 The code works once and for ten minutes. It is not a token: the device token
 is made when the code is spent and comes back inside the pinned connection, so
 a photograph of the QR code is worth nothing ten minutes later, and nothing at
-all once the phone has used it. Only the code's hash is on disk
-(`~/.divan/link/pending.json`). Every phone already paired, with notifications
+all once the phone has used it. Only the code's hash is on disk, as the name
+of a file under `~/.divan/link/pending/`; spending the code is removing that
+file, which only one caller can do. Every phone already paired, with notifications
 on, is told when another one pairs here.
 
 The path is `link`, not `pair`, so an app from before this door says it does
@@ -77,8 +78,13 @@ and is answered with one line, after which the connection is closed:
 
 `bad_code` is a code that is unknown, spent or past its ten minutes. `bad_key`
 is a `pub` that is not a point on P-256; it is checked first and does not spend
-the code. Anything that is not such a line gets no answer. At most sixteen
-connections may be at this stage at once.
+the code. Anything that is not such a line gets no answer.
+
+A connection counts as a stranger from the moment it is accepted until it has
+shown a certificate of a paired device: through the handshake, and through the
+pairing line. The door holds at most 48 strangers at once, six from any one
+address (loopback excepted, where the relay's callers arrive), and closes the
+next one immediately. A handshake gets ten seconds.
 
 **A client certificate this identity did not sign** fails the handshake.
 

@@ -163,6 +163,38 @@ async def main() -> None:
     back = await phone.echo(port, with_cert=True)
     check(back == b"" and not reached, "a removed device's certificate no longer opens the door", f"{back!r} {reached!r}")
 
+    # Strangers who say nothing. Each accepted socket is one of the daemon's
+    # file descriptors, so the door holds a bounded number and shuts the rest
+    # at once, and gives the places back when they leave.
+    spare = Phone()
+    ok, _ = await spare.pair(port, link.mint_code("Spare phone"))
+    silent = [await asyncio.open_connection("127.0.0.1", port) for _ in range(link.STRANGERS_MAX + 30)]
+    await asyncio.sleep(0.5)
+    held = 0
+    for r, _w in silent:
+        try:
+            await asyncio.wait_for(r.read(1), 0.01)
+        except asyncio.TimeoutError:
+            held += 1
+        except OSError:
+            pass
+    check(held == link.STRANGERS_MAX, "silent connections past the limit are closed at once",
+          f"{held} held of {len(silent)}, limit {link.STRANGERS_MAX}")
+    for _r, w in silent:
+        w.close()
+    await asyncio.sleep(0.5)
+    back = await spare.echo(port, with_cert=True)
+    check(bool(ok.get("ok")) and back == b"daemon heard: hello daemon\n",
+          "and once they leave, a paired phone gets in again", repr(back))
+
+    # The switch itself: only a literal true.
+    from divan import config as config_mod
+    config_mod.CONFIG_PATH.write_text('link = "false"\n')
+    quoted = Config.load().link
+    config_mod.CONFIG_PATH.write_text("link = true\n")
+    check(quoted is False and Config.load().link is True,
+          'link = "false" in quotes does not open the door; link = true does')
+
     await door.close()
     inner.close()
 
