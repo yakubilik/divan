@@ -1210,7 +1210,7 @@ group('the Board and the Office follow the computer that is picked');
   seed(F.useFleet, { hosts: { ...hosts, [OTHER]: { ...hosts[OTHER], status: 'offline' } } });
   const away = renderToStaticMarkup(h(PlaneUI.PlaneFrame, { hostKey: OTHER, fill: true }));
   ok('…and one that was tried and does not answer says that, rather than waiting for good',
-    away.includes('other-mac is not answering') && !away.includes('data-plane'), away.slice(0, 300));
+    away.includes('No answer from other-mac') && !away.includes('data-plane'), away.slice(0, 300));
   seed(F.useFleet, { hosts });
 
   const office = renderToStaticMarkup(h(OfficeUI.OfficeFrame, { onOpen() {} }));

@@ -134,6 +134,12 @@ interface FleetState {
   activity: Activity[];
   /** which computer the chat/projects/agents screens are looking at */
   focus: string | null;
+  /** The computer picked last time that this load has not met yet: one that
+   *  comes from the directory arrives after the first replies, not from
+   *  storage. It is picked again when it does, and until the directory has
+   *  answered a page about one computer waits rather than show another's.
+   *  Anything that picks a computer meanwhile ends the wait. */
+  pending: string | null;
   /** chats from every paired computer in one list, rather than just `focus`.
    *  `focus` keeps running underneath it — it is still the computer a new chat
    *  would start on, and the one the other screens look at. */
@@ -189,11 +195,6 @@ function saveFocus(key: string | null) {
   } catch { /* a browser with no storage picks again next time */ }
 }
 
-/** The computer picked last time that this load has not met yet: one that
- *  comes from the directory arrives after the first reply, not from storage.
- *  It is picked again when it does, unless the person picked another first. */
-let awaited: string | null = null;
-
 /** Which way the chat list was left last time. Remembered because it is a way
  *  of working, not a filter you re-pick every morning. */
 function loadAllHosts(): boolean {
@@ -225,6 +226,7 @@ export const useFleet = create<FleetState>((set, get) => ({
   order: [],
   activity: [],
   focus: null,
+  pending: null,
   allHosts: loadAllHosts(),
   ready: false,
 
@@ -242,8 +244,9 @@ export const useFleet = create<FleetState>((set, get) => ({
     for (const cfg of all) hosts[hostKey(cfg)] = emptySlot(cfg);
     const order = all.map(hostKey);
     const kept = loadFocus();
-    awaited = kept && !hosts[kept] ? kept : null;
     set({ hosts, order, ready: true, focus: kept && hosts[kept] ? kept : (order[0] ?? null) });
+    // Only a directory can bring a computer that is not in storage.
+    if (kept && !hosts[kept] && directoryKey(get())) set({ pending: kept });
     for (const cfg of all) attach(cfg, set, get);
 
     // Dev server only: `npm run dev` runs on its own origin with no pairing in
@@ -265,7 +268,8 @@ export const useFleet = create<FleetState>((set, get) => ({
     set((s) => ({
       hosts: { ...s.hosts, [key]: emptySlot(cfg) },
       order: s.order.includes(key) ? s.order : [...s.order, key],
-      focus: s.focus ?? key,
+      focus: s.pending === key ? key : (s.focus ?? key),
+      pending: s.pending === key ? null : s.pending,
     }));
     detach(key);
     attach(cfg, set, get);
@@ -302,6 +306,7 @@ export const useFleet = create<FleetState>((set, get) => ({
     catch { /* going anyway */ }
     detach(key);
     saveHosts(loadHosts().filter((h) => hostKey(h) !== key));
+    if (loadFocus() === key) saveFocus(null);
     set((s) => {
       const hosts = { ...s.hosts };
       delete hosts[key];
@@ -311,9 +316,10 @@ export const useFleet = create<FleetState>((set, get) => ({
   },
 
   setFocus: (key) => {
-    awaited = null;
+    // The same computer again is still a decision: it ends a wait for another.
+    if (get().focus === key && !get().pending) return;
     saveFocus(key);
-    set({ focus: key });
+    set({ focus: key, pending: null });
   },
 
   setAllHosts: (on) => {
@@ -462,6 +468,10 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
       lastOnline: status === 'online' ? Date.now() : slot.lastOnline,
     }));
     for (const tap of statusTaps) tap(key, status);
+    // The directory's own computer cannot be reached: nothing is coming from it.
+    if ((status === 'offline' || status === 'unauthorized') && get().pending && directoryKey(get()) === key) {
+      set(() => ({ pending: null }));
+    }
     if (status === 'online') {
       c.call('hello', { device_name: cfg.name || 'Panel' })
         .then((r: any) => patch(set, key, (slot) => ({
@@ -508,6 +518,7 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
 /** Forget a row in this tab only: its socket and its slot. */
 function dropSlot(key: string, set: Setter) {
   detach(key);
+  if (loadFocus() === key) saveFocus(null);
   set((s) => {
     if (!s.hosts[key]) return {};
     const hosts = { ...s.hosts };
@@ -532,7 +543,11 @@ async function loadDirectory(key: string, set: Setter, get: () => FleetState): P
   let peers: DirectoryPeer[];
   try {
     peers = (await get().call<{ peers?: DirectoryPeer[] }>(key, 'fleet.list', {})).peers ?? [];
-  } catch { return; }
+  } catch {
+    // No directory to wait for: the computer picked last time is not coming.
+    if (get().pending) set(() => ({ pending: null }));
+    return;
+  }
   const wanted = new Map<string, HostConfig>();
   for (const p of peers) {
     if (p.addr === key) continue;
@@ -554,15 +569,16 @@ async function loadDirectory(key: string, set: Setter, get: () => FleetState): P
       continue;
     }
     detach(k);
-    const back = awaited === k;
-    if (back) awaited = null;
     set((s) => ({
       hosts: { ...s.hosts, [k]: emptySlot(cfg) },
       order: s.order.includes(k) ? s.order : [...s.order, k],
-      focus: back ? k : (s.focus ?? k),
+      focus: s.pending === k ? k : (s.focus ?? k),
+      pending: s.pending === k ? null : s.pending,
     }));
     attach(cfg, set, get);
   }
+  // The directory has answered: a computer it did not bring is not waited for.
+  if (get().pending) set(() => ({ pending: null }));
 }
 
 function detach(key: string) {

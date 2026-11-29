@@ -258,24 +258,35 @@ useFleet.getState().setFocus(THINKPAD);
 const reload = async (n) => (await import(`${pathToFileURL(join(out, 'src', 'lib', 'fleet.js')).href}?load=${n}`)).useFleet;
 const second = await reload(2);
 second.getState().boot();
-ok('a computer from the directory is not there yet when the page starts',
-  !second.getState().hosts[THINKPAD] && second.getState().focus !== THINKPAD);
+ok('a computer from the directory is not there yet when the page starts, and is waited for',
+  !second.getState().hosts[THINKPAD] && second.getState().pending === THINKPAD);
 await until(() => !!second.getState().hosts[THINKPAD]);
 ok('…and is the picked one again when the directory brings it', second.getState().focus === THINKPAD,
   String(second.getState().focus));
+// The same computer the page started on, named by an address or a chat: it is
+// already in focus, and that must still end the wait for the other one.
 const third = await reload(3);
 third.getState().boot();
-third.getState().setFocus(HOME);
+const started = third.getState().focus;
+third.getState().setFocus(started);
 await until(() => !!third.getState().hosts[THINKPAD]);
-ok('one picked by hand before it arrives is not taken back', third.getState().focus === HOME,
-  String(third.getState().focus));
+ok('one picked before it arrives is not taken back, even the one the page started on',
+  third.getState().focus === started && third.getState().pending === null, String(third.getState().focus));
 // The serving computer is in this browser's own storage (second in it, after
 // the Cinema PC), so it is there at once.
-second.getState().setFocus(HOME);
+third.getState().setFocus(HOME);
 const fourth = await reload(4);
 fourth.getState().boot();
 ok('a computer this browser paired itself is the picked one from the first moment',
-  fourth.getState().focus === HOME, String(fourth.getState().focus));
+  fourth.getState().focus === HOME && fourth.getState().pending === null, String(fourth.getState().focus));
+store.set('rac.focus', '100.99.99.99:8790');
+const fifth = await reload(5);
+fifth.getState().boot();
+const waited = fifth.getState().pending === '100.99.99.99:8790';
+await until(() => fifth.getState().pending === null);
+ok('one the directory no longer has is waited for only until the directory answers',
+  waited && fifth.getState().pending === null && !!fifth.getState().hosts[fifth.getState().focus],
+  JSON.stringify([waited, fifth.getState().pending, fifth.getState().focus]));
 
 console.log(failures ? `\n${failures} failed` : '\nall good');
 process.exit(failures ? 1 : 0);

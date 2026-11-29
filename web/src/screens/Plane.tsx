@@ -12,6 +12,7 @@
 import { useEffect, useState } from 'react';
 import { planePass } from '../lib/actions';
 import { hostName, useFleet } from '../lib/fleet';
+import { dialable } from '../lib/ws';
 import { planeOf, useDivanStore } from '../lib/divan';
 import { Button, EmptyState } from '../ui/divan';
 import { P } from '../ui/kit';
@@ -55,8 +56,19 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
     return `${o.heard ? 1 : 0}\n${o.link}`;
   });
   const name = useFleet((s) => (hostKey && s.hosts[hostKey] ? hostName(s.hosts[hostKey]) : ''));
-  // Tried and not answering, which is not the same as not asked yet.
-  const away = useFleet((s) => !!hostKey && ['offline', 'unauthorized'].includes(s.hosts[hostKey]?.status ?? ''));
+  // Tried and not answering, which is not the same as not asked yet: a row
+  // this page cannot dial itself is offline only until the directory's takes
+  // its place. Kept through the redials that follow a failure, or the page
+  // would blink between this and nothing for as long as the computer is away.
+  const status = useFleet((s) => {
+    const slot = hostKey ? s.hosts[hostKey] : null;
+    if (!slot) return '';
+    return !slot.cfg.via && !dialable(slot.cfg.host) ? 'idle' : slot.status;
+  });
+  const failed = status === 'offline' || status === 'unauthorized';
+  const [away, setAway] = useState(failed);
+  if (failed && !away) setAway(true);
+  if ((status === 'online' || status === 'idle') && away) setAway(false);
   const key = hostKey ?? found.key;
   const any = hostKey ? own.slice(2) : found.link;
   const [gate, setGate] = useState<Gate>(null);
@@ -76,8 +88,8 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   const heard = hostKey ? own.startsWith('1') : anyHeard;
   if (!page && !heard && away) {
     return (
-      <EmptyState title={`${name || 'That computer'} is not answering`}
-        body="Its board shows here once it is reachable again. Another computer can be picked above." />
+      <EmptyState title={`No answer from ${name || 'that computer'}`}
+        body="Its board shows here once this panel can reach it." />
     );
   }
   if (!page && !heard) return <div style={{ flex: 1 }} data-plane="loading" />;
