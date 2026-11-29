@@ -300,6 +300,9 @@ class Config:
         pool = raw.pop("pool", {})
         cfg = cls(**{k: v for k, v in raw.items() if k in cls.__dataclass_fields__})
         cfg.terminal = _terminal_setting(raw)
+        # A listener the tailnet does not guard: only `link = true` opens it. A
+        # quoted "false", or any other typo, is a closed door.
+        cfg.link = raw.get("link") is True
         cfg.voice = raw.get("voice") is not False
         cfg.voice_call = raw.get("voice_call") is not False
         cfg._hand_seen = {"voice": cfg.voice, "voice_call": cfg.voice_call}
