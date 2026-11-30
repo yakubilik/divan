@@ -35,7 +35,7 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
     (m, a, b, c) => (/\.(js|json)$/.test(b) ? m : `${a}${b}.js${c}`)));
 }
 const { blocks, tell, langOf, workOf } = await import(pathToFileURL(join(out, 'src/lib/steps.js')));
-const { resetPacks } = await import(pathToFileURL(join(out, 'src/lib/lang.js')));
+const { resetPacks, setPacks, pack } = await import(pathToFileURL(join(out, 'src/lib/lang.js')));
 // The Turkish words are the computer's language pack (lib/lang.ts); without one
 // the Turkish checks are skipped and the panel is English throughout.
 const packs = createRequire(import.meta.url)('../../scripts/lang.cjs');
@@ -104,6 +104,19 @@ group('a title under its project’s heading');
   // A product name with a letter outside ASCII (c with cedilla).
   ok('by the name the product goes by too', bareTitle('Acm\u00e7 · Design', '/Users/x/projects', 'Acm\u00e7') === 'Design');
   ok('and keeps a dot that is the person’s own', bareTitle('Fix · the thing', '/Users/x/projects/grikoc') === 'Fix · the thing');
+}
+
+group('a computer without a pack does not take another computer’s away');
+{
+  // `lang.get` is asked of every computer the panel reaches; one with no pack answers {}.
+  resetPacks();
+  setPacks('tr', { 'web/steps': { probe: 1 } });
+  setPacks('tr', {});
+  setPacks('tr', null);
+  ok('the pack stays', pack('tr', 'web/steps')?.probe === 1);
+  setPacks('tr', { 'web/steps': { probe: 2 } });
+  ok('a newer pack still replaces it', pack('tr', 'web/steps')?.probe === 2);
+  resetPacks();
 }
 
 console.log(failures ? `\n${failures} failed` : '\nall good');

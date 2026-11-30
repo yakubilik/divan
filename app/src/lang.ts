@@ -5,7 +5,8 @@
  *  read out of a question's grammar, the Turkish voice's lexicon) it asks the
  *  computer for once connected (`lang.get`, see docs/PROTOCOL.md) and keeps on
  *  the phone, so the next launch has it before any socket is open. A computer
- *  without a pack answers with none, and everything falls back to English.
+ *  without a pack answers with none: a phone that never had one falls back to
+ *  English, one that has another computer's keeps it (`setPacks`).
  *
  *  The same module as web/src/lib/lang.ts, but kept in a file the store hands
  *  over (`keepPacksIn`) rather than localStorage, and with no React in it: the
@@ -52,9 +53,16 @@ export function hasLang(lang: string): boolean {
   return !!packs[lang] && Object.keys(packs[lang]).length > 0;
 }
 
-/** What `lang.get` answered: replaces that language's packs and keeps them. */
+/** What `lang.get` answered: replaces that language's packs and keeps them.
+ *
+ *  An empty answer (a computer with no pack of that language) is not a reason to
+ *  forget the packs another computer gave: a phone that talks to two computers, one
+ *  with the pack and one without, would otherwise lose the Turkish voice's lexicon
+ *  and the call's lines each time it connected to the one without. Only another
+ *  pack replaces a pack. */
 export function setPacks(lang: string, got: Record<string, Pack> | null | undefined): void {
   const next = got && typeof got === 'object' ? got : {};
+  if (Object.keys(next).length === 0 && Object.keys(packs[lang] ?? {}).length > 0) return;
   if (JSON.stringify(packs[lang] ?? {}) === JSON.stringify(next)) return;
   packs = { ...packs, [lang]: next };
   try { void Promise.resolve(storage?.write(JSON.stringify(packs))).catch(() => {}); } catch { /* kept for this launch only */ }

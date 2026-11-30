@@ -69,7 +69,7 @@ socket, not as the device connecting and disconnecting.
 | `host.git` | `{paths?}` | `{repos: {<path>: {is_git, branch, dirty, staged, untracked, subject, author, committed_at}}}` — read-only git status, for the desktop panel's project grid. Without `paths`, every allowed project. Runs in a thread pool behind a 20 s cache. `host.projects` does not carry this: the phone's folder picker would have to wait on dozens of git calls every time it opened. |
 | `device.prefs` | `{push_approval?, push_done?, push_token?}` | the device's current preferences |
 | `device.revoke_self` | – | revokes this device's token |
-| `lang.get` | `{lang, names?}` | `{lang, packs: {name: data}}` — the language pack a client reads its words of another language from (the repository holds English only; the packs live on the computer, `$DIVAN_LANG_DIR` or `<DIVAN_HOME>/lang`, see `daemon/divan/lang.py`). `names` lists packs such as `app/tts-words` or `web/steps`; without it every pack under `app/` and `web/` is sent. Only those two areas are served, and a name outside them is refused. A pack the computer does not have is left out, so a computer with no pack answers `packs: {}` and the client stays in English |
+| `lang.get` | `{lang, names?}` | `{lang, packs: {name: data}}` — the language pack a client reads its words of another language from (the repository holds English only; the packs live on the computer, `$DIVAN_LANG_DIR` or `<DIVAN_HOME>/lang`, see `daemon/divan/lang.py`). `names` lists packs such as `app/tts-words` or `web/steps`; without it every pack under `app/` and `web/` is sent. Only those two areas are served, and a name outside them is refused. A pack the computer does not have is left out, so a computer with no pack answers `packs: {}`: a client that has no pack stays in English, and one that already holds a pack from another computer keeps it (an empty answer never replaces a pack) |
 | `group.list` / `group.create {name}` / `group.rename {group_id,name}` / `group.delete {group_id}` | | |
 | `chat.list` | `{include_archived?, archived_limit?}` | `{chats, groups, agent_marks, project_marks, people}`. With `include_archived`, only the newest `archived_limit` archived chats come (100 when not given, all with `null`); the rest are paged with `chat.archived`. A chat carries `project_id` and `project`: the product it is work on and that product's name, filed by this computer from the folders its agent's recent tool calls were in — first by the folder it opened in, then for good by the first turn that works in a product — `""` when nothing claims it. `agent_marks` is `{agent id: {glyph, color, label}}`; `project_marks` is `{project id: {image, label}}`, `image` a PNG data URI from `<data home>/project-icons/<slug>.png`, for each listed chat's product that has one. A row wears its product's picture, else its agent's mark, else its tool's icon. It is read-only: `group_id` is where a person files a chat, and outranks it |
 | `chat.archived` | `{before?, limit?}` | `{chats, more, agent_marks, project_marks}`: one page of the archive, newest first, older than `before` (an `updated_at`); `limit` 10 by default, at most 50 |
@@ -561,7 +561,7 @@ Requests (phone → daemon):
 
 | type | data | returns |
 |---|---|---|
-| `voice.start` | `{chat_id?, lang: "tr-TR", sample_rate: 16000, client: {build, device}, session_id?}` | `{session_id, turn_id}`. With `chat_id` the call is about that chat (a *chat call*); without, it is about the whole computer (the *general call*). With the `session_id` of a session this device lost less than 30 s ago it is resumed instead: `{session_id, turn_id, resumed: true}`, under a new turn id, and nothing of the interrupted turn is replayed |
+| `voice.start` | `{chat_id?, lang: "tr-TR", sample_rate: 16000, client: {build, device}, session_id?}` | `{session_id, turn_id}`. With `chat_id` the call is about that chat (a *chat call*); without, it is about the whole computer (the *general call*). With the `session_id` of a session this device lost less than 30 s ago it is resumed instead: `{session_id, turn_id, resumed: true}`, under a new turn id, and nothing of the interrupted turn is replayed. Its `voice.state` comes before the answer (a chat still working is `working`), and when the line went in the middle of the caller's words, which no commit carried, the resumed session asks for them again (`kind: notice`) |
 | `voice.ready` | `{session_id, t_client_ms}` | – . The phone's player is running (it has produced audible output once). Until then, or for 3 s after `voice.start`, the daemon says nothing on its own (progress, questions, a finished agent's reply); its answers to the caller are not held, since the caller cannot have spoken before the phone was listening. The same handshake as medkit's `client_ready` |
 | `voice.audio` | `{session_id, seq, t_client_ms, pcm_b64}` | – . `seq` counts from 0 with no gaps; a gap is filled with silence of the same length (the time passed) and counted, a repeat is dropped |
 | `voice.playback` | `{session_id, turn_id, piece, state: "started" \| "done" \| "stopped", played_ms, t_client_ms}` | – . While the current turn is playing the daemon listens over it with the barge-in threshold (−35 dBFS for 120 ms) instead of the speech threshold (−45 dBFS for 60 ms) |
@@ -622,8 +622,12 @@ How the daemon treats a turn:
 * What is said about an action is a fixed line built from what the action
   returned; the model's own words on that turn are discarded, and any sentence
   of its that claims an action it never took is dropped.
-* A chat this call handed work to is followed: a tool call becomes at most one
-  `progress` line per 20 s, an approval request becomes a `question`, and the
+* An action whose result is not out 0.5 s after the commit (on the general
+  call the CLI layer's tool call alone takes 1.5-3 s) gets one short `ack`
+  line first, then its result.
+* A chat this call handed work to is followed: a tool call becomes a
+  `progress` line 20 s, then 40 s, then 60 s apart while that chat's turn runs
+  (from 20 s again for its next turn), an approval request becomes a `question`, and the
   turn's end becomes the spoken form of the agent's reply (`kind: reply`), only
   after that chat's `turn.done` has been sent. None of it is said while the
   caller is talking or a turn of theirs is still being answered; it waits.

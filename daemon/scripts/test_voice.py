@@ -207,7 +207,8 @@ class Scripted:
     """The conversational layer as a scripted stream. In `act` mode a request
     (by its verb) is an intent and nothing is said; a question is answered.
     `talk` never acts; `slow` answers at length, a sentence every 350 ms;
-    `brain-fail` fails every time."""
+    `brain-fail` fails every time. `act-slow` is `act` the way the CLI layer
+    does it: the tool call comes late, and the model's turn after it later."""
 
     def __init__(self, mode: str, chat_id: str | None):
         self.mode, self.chat_id = mode, chat_id
@@ -220,6 +221,11 @@ class Scripted:
         await asyncio.sleep(3.2 if self.mode == "late" else 0.15)   # a slow or a warm model's first token
         if self.mode == "brain-fail":
             raise RuntimeError("model unavailable")
+        if self.mode == "act-slow" and REQUEST.search(text):
+            await asyncio.sleep(0.6)
+            intend("start", {"project": "app", "instruction": text})
+            await asyncio.sleep(3.5)
+            return
         if self.mode == "act" and REQUEST.search(text):
             if self.chat_id:
                 intend("forward", {})
@@ -671,6 +677,32 @@ async def acks(phone: Phone, fx: dict) -> None:
                 if e["data"]["kind"] == "ack" and start <= e["_at"] <= info["speech_end_wall"] + 0.7]
         check(not over, "no acknowledgement is said while the caller is talking again", str(over))
         await phone.call("voice.stop", {"session_id": c.sid})
+
+        # The CLI layer's way: the intent only after its tool call, the stream
+        # open 3.5 s longer for the model's turn after it. The "OK" covers that
+        # wait rather than coming after it.
+        SLOW_START[0] = 0.0
+        c = Caller(phone, "ack-cli")
+        await c.start(client={"build": "test", "device": "ack-cli", "mode": "act-slow"})
+        await phone.tell("voice.ready", {"session_id": c.sid, "t_client_ms": int(time.time() * 1000)})
+        await c.say(fx["long-request"])
+        quiet = asyncio.create_task(c.quiet(6.0))
+        ack = await phone.until(lambda e: e["event"] == "voice.say" and e["data"]["session_id"] == c.sid
+                                and e["data"]["kind"] == "ack", 10, "an acknowledgement")
+        d = ack["data"]
+        for state in ("started", "done"):
+            await phone.tell("voice.playback", {"session_id": c.sid, "turn_id": d["turn_id"], "piece": d["piece"],
+                                                "state": state, "played_ms": 400, "t_client_ms": 0})
+        await quiet
+        says = [e for e in phone.voice(c.sid, "voice.say") if e["data"]["text"] and e["data"]["turn_id"] == d["turn_id"]]
+        result = [e for e in says if e["data"]["text"] == LINES["started"].format(where="app")]
+        check(len(says) == 2 and says[0] is ack and result and result[0]["_at"] - ack["_at"] >= 1.5,
+              "a request the CLI layer takes its time over is acknowledged from the commit, before its result",
+              str([(e["data"]["kind"], e["data"]["text"], round(e["_at"] - ack["_at"], 2)) for e in says]))
+        states = [e["data"]["state"] for e in phone.voice(c.sid, "voice.state") if e["_at"] > ack["_at"]]
+        check(states[:2] == ["speaking", "thinking"] or states[:1] == ["thinking"],
+              "once the acknowledgement has been played the call is thinking again, not speaking", str(states))
+        await phone.call("voice.stop", {"session_id": c.sid})
     finally:
         SLOW_START[0] = 0.0
 
@@ -734,6 +766,8 @@ async def errors(phone: Phone, fx: dict, port, token) -> None:
     turns = phone2.voice(c.sid, "voice.turn")
     check(len(turns) == 1 and norm(turns[0]["data"]["committed_text"]) == norm(fx["short-greeting"]["reference"]),
           "and it goes on hearing turns", str([t["data"] for t in turns]))
+    check(not any(e["data"]["text"] == LINES["unheard"] for e in phone2.voice(c.sid, "voice.say")),
+          "a turn that was being answered when the line went is not asked for again")
     stop = await phone2.call("voice.stop", {"session_id": c.sid})
     check(stop["ok"] and len(stop["turns"]) >= 1, "voice.stop answers with the session's turn timings")
     try:
@@ -741,8 +775,53 @@ async def errors(phone: Phone, fx: dict, port, token) -> None:
         check(False, "a stopped session refuses audio")
     except RuntimeError as exc:
         check(voice.E_NO_SESSION in str(exc), "a stopped session refuses audio with its code", str(exc))
-    phone2.reader.cancel()
+
+    # The line goes in the middle of a sentence: those words never reach
+    # anyone, so the resumed call asks for them instead of waiting in silence.
+    c = Caller(phone2, "drop-mid")
+    await c.start(client={"build": "test", "device": "drop-mid", "mode": "talk"})
+    await c.stream(fx["long-request"]["samples"][:RATE * 2])
     await phone2.ws.close()
+    await asyncio.sleep(0.5)
+    phone3 = await connect(port, token)
+    c.phone = phone3
+    r = await c.start(session_id=c.sid)
+    await c.quiet(1.0)
+    said = [(e["data"]["kind"], e["data"]["text"]) for e in phone3.voice(c.sid, "voice.say") if e["data"]["text"]]
+    check(r.get("resumed") and said == [("notice", LINES["unheard"])],
+          "a dropped line mid-sentence is resumed with a request to say it again", str(said))
+    await phone3.call("voice.stop", {"session_id": c.sid})
+    phone2.reader.cancel()
+    phone3.reader.cancel()
+    await phone3.ws.close()
+
+
+# ── 5b · progress lines while an agent works ─────────────────────────────────
+async def progress(srv, port, token) -> None:
+    print("progress: heard less often the longer the agent's turn runs, from the start again for the next")
+    phone = await connect(port, token)
+    c = Caller(phone, "progress")
+    await c.start()
+    await phone.tell("voice.ready", {"session_id": c.sid, "t_client_ms": int(time.time() * 1000)})
+    await asyncio.sleep(0.2)
+    s = srv.voice.sessions[c.sid]
+    s.watch.add("chat-x")
+    tools = iter(["Bash", "Read", "Edit", "Bash", "Read", "Bash", "Edit"])
+
+    async def tool(back: float) -> int:
+        """A tool call `back` seconds after the last progress line; how many lines were said by now."""
+        s.last_progress = time.time() - back
+        s.observe({"chat_id": "chat-x", "event": "tool.use", "data": {"tool": next(tools)}})
+        await asyncio.sleep(0.1)
+        return len([e for e in phone.voice(c.sid, "voice.say") if e["data"]["kind"] == "progress"])
+
+    got = [await tool(back) for back in (1e9, 21, 21, 41, 41, 59, 61)]
+    check(got == [1, 2, 2, 3, 3, 3, 4], "lines 20 s, then 40 s, then 60 s apart", str(got))
+    s.observe({"chat_id": "chat-x", "event": "turn.error", "data": {}})
+    check(s.progress_said == 0, "the agent's turn over: the next one starts at 20 s again")
+    await phone.call("voice.stop", {"session_id": c.sid})
+    phone.reader.cancel()
+    await phone.ws.close()
 
 
 # ── 6 · the fast layer kept warm between calls ───────────────────────────────
@@ -948,6 +1027,7 @@ async def main() -> None:
             await chat_bridge(phone, fx, projects)
             await acks(phone, fx)
             await errors(phone, fx, port, token)
+            await progress(srv, port, token)
             await keep_warm(srv, port, token, fx, projects)
         check(not phone.replies or all(m["type"] == "error" for m in phone.replies),
               "audio, playback and barge-in messages get no receipts", str(phone.replies[:2]))
