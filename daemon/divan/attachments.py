@@ -62,6 +62,32 @@ def media_type_of(path: str | Path) -> str | None:
     """The Content-Type to serve a media file with; None leaves it to guessing."""
     return MEDIA_TYPES.get(Path(path).suffix.lower())
 
+
+# What `/files` shows in the browser rather than hands over as a download. The
+# panel is served from the same origin, and keeps every computer's token where a
+# script on that origin can read it: an .html or .svg shown inline there, from
+# a repository an agent linked or relayed from a peer, ran as the panel did.
+INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif",
+                "image/avif", "image/bmp", "application/pdf", "application/json"}
+# Text a browser would render as a document rather than show as text.
+ACTIVE_TEXT = {"text/html", "text/xml", "text/xsl"}
+# Whatever is shown runs nothing and reaches nothing: an opaque origin, no
+# script. Not on a PDF, whose viewer will not open in a sandboxed document.
+FILES_CSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+
+
+def served_inert(content_type: str | None) -> tuple[bool, dict[str, str]]:
+    """Whether a file of this Content-Type may be shown inline, and the headers
+    every `/files` answer carries so that nothing in it runs on the panel's
+    origin."""
+    mt = (content_type or "").split(";")[0].strip().lower()
+    inline = (mt in INLINE_TYPES or mt.startswith(("audio/", "video/"))
+              or (mt.startswith("text/") and mt not in ACTIVE_TEXT))
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if mt != "application/pdf":
+        headers["Content-Security-Policy"] = FILES_CSP
+    return inline, headers
+
 # `![alt](target)` or `[label](target)` where target is a local path: absolute
 # (`/…`, `~/…`, `C:\…`), optionally `file://`, optionally wrapped in `<…>`
 # (the Markdown spelling for a path with spaces). URLs are not matched.

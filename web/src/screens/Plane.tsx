@@ -39,7 +39,7 @@ function workspaceOf(url: string): string {
   return m ? `${m[1]}projects/` : url;
 }
 
-type Gate = { base: string; upstream: string } | { error: string } | null;
+type Gate = { base: string; upstream: string; ticket?: string } | { error: string } | null;
 
 /** Plane in a frame. `url` is a page of Plane at its own address (what the
  *  snapshot carries); without one, the workspace's project list.
@@ -71,8 +71,12 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   if ((status === 'online' || status === 'idle') && away) setAway(false);
   const key = hostKey ?? found.key;
   const any = hostKey ? own.slice(2) : found.link;
+  const page = url || (any ? workspaceOf(any) : '');
   const [gate, setGate] = useState<Gate>(null);
   const [opened] = useState(() => Date.now().toString(36));
+  // Asked again once there is a page to show: the ticket in the answer lives
+  // two minutes, and a computer can take longer than that to say which page.
+  const hasPage = !!page;
   useEffect(() => {
     if (!key) return;
     let alive = true;
@@ -80,9 +84,8 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
     planePass(key).then((g) => { if (alive) setGate(g); },
       (e) => { if (alive) setGate({ error: String(e?.message ?? e) }); });
     return () => { alive = false; };
-  }, [key]);
+  }, [key, hasPage]);
 
-  const page = url || (any ? workspaceOf(any) : '');
   // Nothing heard from any computer yet is not "no board".
   const anyHeard = useDivanStore((s) => Object.values(s.snaps).some((x) => !!x?.snapshot));
   const heard = hostKey ? own.startsWith('1') : anyHeard;
@@ -114,7 +117,10 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   // A fresh address each time the board is opened: Plane's pages say nothing
   // about caching, so a browser may keep one for days and never ask again —
   // and a page kept from before a Plane patch (ops/plane) is the old Plane.
-  const src = `${served}${served.includes('?') ? '&' : '?'}divan=${opened}`;
+  // The ticket lets this frame in: the gateway trades it for a pass of its
+  // own and sends the frame on to the same address without it.
+  const ticket = gate.ticket && served.startsWith(gate.base) ? `&divan_pass=${encodeURIComponent(gate.ticket)}` : '';
+  const src = `${served}${served.includes('?') ? '&' : '?'}divan=${opened}${ticket}`;
   return (
     <iframe
       data-plane="" title="Board" src={src}

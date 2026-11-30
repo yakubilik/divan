@@ -672,7 +672,12 @@ Files stay under `~/.divan/uploads/<chat_id>/`.
 Two kinds qualify: anything under the uploads folder (the phone sent it), and
 anything the path policy allows — inside an allowed root, outside every denied
 path, not a secret (`.env*`, keys, `.git/`, `.ssh/`, …). `download=1` sets a
-`Content-Disposition: attachment` so a browser saves instead of showing.
+`Content-Disposition: attachment` so a browser saves instead of showing. Only a
+picture, a recording, a PDF or plain text is ever shown; anything else (an HTML
+page, an SVG) is an attachment whatever was asked, and every answer carries
+`X-Content-Type-Options: nosniff` and, but for a PDF, a sandboxing
+`Content-Security-Policy`: the panel shares this origin and keeps its tokens on
+it. `/peer/<id>/files` holds a peer's file to the same rule.
 
 The agent has no upload button. To show a file it writes the path into its
 message as Markdown — `![caption](/abs/path.png)` or `[name](/abs/path.pdf)` —

@@ -40,6 +40,8 @@ def served():
     for name in AUDIO:
         (root / name).write_bytes(BODY)
     (root / "notes.txt").write_text("plain")
+    (root / "page.html").write_text("<script>localStorage</script>")
+    (root / "logo.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>')
     cfg = Config.load()
     cfg.allowed_roots = [str(root)]
     _, token = cfg.add_device("phone")
@@ -94,3 +96,14 @@ def test_other_files_keep_their_guessed_type(served):
 def test_no_token_no_file(served):
     client, root, _ = served
     assert client.get("/files", params={"path": str(root / "song.m4a")}).status_code == 401
+
+
+def test_a_page_or_a_drawing_is_never_shown_on_the_panels_origin(served):
+    """The panel's tokens live on this origin; a file shown here runs as the panel."""
+    for name in ("page.html", "logo.svg"):
+        r = get(served, name)
+        assert r.headers["content-disposition"].startswith("attachment"), name
+        assert r.headers["x-content-type-options"] == "nosniff"
+        assert "sandbox" in r.headers["content-security-policy"]
+    r = get(served, "notes.txt")
+    assert "content-disposition" not in r.headers and "sandbox" in r.headers["content-security-policy"]

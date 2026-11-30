@@ -64,6 +64,10 @@ BLOCKED = {
     "account.export": "a sign-in is moved from the phone, not through the gateway",
     "account.import": "a sign-in is moved from the phone, not through the gateway",
 }
+# Keyed the way the peer finds a handler (`Server._dispatch`: "h_" + the type
+# with every "." made "_"), so that `account_export` is the request
+# `account.export` is: matched by its spelling, it went through.
+_BLOCKED_HANDLERS = {k.replace(".", "_"): v for k, v in BLOCKED.items()}
 
 
 class PeerError(Exception):
@@ -321,10 +325,14 @@ def filter_request(raw: str) -> tuple[str | None, dict | None]:
         return raw, None
     if not isinstance(req, dict):
         return raw, None
-    typ = req.get("type")
-    if typ in BLOCKED:
+    typ = req.get("type", "")
+    if not isinstance(typ, str):
+        return None, {"id": req.get("id"), "type": "error", "data": {
+            "code": "bad_request", "message": "a request is an object with a string type"}}
+    blocked = _BLOCKED_HANDLERS.get(typ.replace(".", "_"))
+    if blocked is not None:
         return None, {"id": req.get("id"), "type": "error",
-                      "data": {"code": "forbidden", "message": BLOCKED[typ]}}
+                      "data": {"code": "forbidden", "message": blocked}}
     if typ == "hello" and isinstance(req.get("data"), dict) and "device_name" in req["data"]:
         req = {**req, "data": {k: v for k, v in req["data"].items() if k != "device_name"}}
         return json.dumps(req), None
