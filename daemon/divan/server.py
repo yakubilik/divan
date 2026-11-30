@@ -310,6 +310,7 @@ class Server:
                                        agent_installed=self._agent_installed,
                                        pool_pick=self._pool_pick,
                                        pool_next=self._pool_next_for,
+                                       pool_on=self._pool_on,
                                        naming_env=self._naming_env,
                                        live_account=self._live_account)
         self.clients: dict[WebSocket, Device] = {}
@@ -884,6 +885,9 @@ class Server:
                                        "accounts": self.pool.states()}, "ts": time.time()})
         return {"settings": self.cfg.pool, "accounts": self.pool.states()}
 
+    def _pool_on(self, chat: dict) -> bool:
+        return self.pool.settings.enabled and not chat.get("pool_pinned")
+
     async def _pool_pick(self, chat: dict) -> str | None:
         """Which sign-in should this chat's next turn open on?
 
@@ -896,7 +900,7 @@ class Server:
         anybody has to remember. `pool_pinned` is the way out of it, for the
         chat that has to stay on one sign-in.
         """
-        if not self.pool.settings.enabled or chat.get("pool_pinned"):
+        if not self._pool_on(chat):
             return None
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
@@ -1009,7 +1013,7 @@ class Server:
         answers a different question: the decision to move has already been
         made and acted on, and all that is left is where to.
         """
-        if not self.pool.settings.enabled or chat.get("pool_pinned"):
+        if not self._pool_on(chat):
             return None
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
