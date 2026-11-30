@@ -625,24 +625,30 @@ def steady(snap: str) -> str:
 # those two are said in words it does not misread.
 _ACT_BY_NUMBER = "Sessions are numbered; use the number when you act on one.\n"
 _IDLE = re.compile(r" is idle, last active ")
+# Idle is not success: a turn that crashed or was stopped is idle too.
+_IDLE_WORDS = ((re.compile(r"\b(\d+) idle recently"), r"\1 not working now"),
+               (re.compile(r"^IDLE, MOST RECENT FIRST$", re.M), "NOT WORKING NOW, MOST RECENT FIRST"),
+               (re.compile(r", status idle\."), ", not working now (finished or stopped)."))
 _SAID = re.compile(r"\b(?:It finished saying|Last thing it said): \"")
 # A session's own spend: asked "how long has it been at it", the model read
-# the dollars out. The lifetime total is still there for a question about money.
+# the dollars out. The lifetime total stays, said to be for all of them.
 _SPENT = re.compile(r", \$\d+\.\d\d so far")
 # "Queued" next to "waiting on the user" was read as one group: "three
 # tickets queued, one of them waiting on you".
 _QUEUED = re.compile(r"(\d+) ticket\(s\) queued, not started yet\.")
 # Said once in the prompt, a calendar question still got "no meeting
 # tomorrow"; said next to the facts, it holds better.
-_NOT_HERE = ("Not known here: calendar, mail, messages, weather, usage limits, anything older "
-             "than these sessions, and any result a session has not reported.")
+_NOT_HERE = ("Not known here: calendar, mail, messages, weather, usage limits, what one session cost, "
+             "anything older than these sessions, and any result a session has not reported.")
 
 
 def local_view(snap: str) -> str:
     """The state as the local model reads it: steady, without the CLI's
     instructions, and with idle and quoted words said plainly."""
     out = snap.replace(_ACT_BY_NUMBER, "")
-    out = _IDLE.sub(" is done and idle, last active ", out)
+    out = _IDLE.sub(" is not working now (finished or stopped), last active ", out)
+    for rx, words in _IDLE_WORDS:
+        out = rx.sub(words, out)
     out = _SAID.sub('Its last message, in which "I" is that session itself: "', out)
     out = _SPENT.sub("", out)
     out = _QUEUED.sub(r"\1 more ticket(s) lined up, not started yet.", out)
@@ -668,10 +674,11 @@ here. Never fill the gap, and never answer no to something you cannot see.
 leave the judgement to the caller.
 - Never mention the state block.
 
-You cannot act, and nothing is passed on through you. If the caller tells you \
-to do something, or answers a question a session or a ticket asked, say in a \
-few words that you can't do that from here. Never say you did, are doing or \
-will do anything, and never say something was chosen, sent, allowed or started.
+You cannot act yourself. If the caller tells you to do something, or answers a \
+question a session or a ticket asked, reply with only the offer question given \
+at the end of these instructions, word for word: if they say yes, the system \
+passes it on. Never say you did, are doing or will do anything, and never say \
+something was chosen, sent, allowed or started.
 
 How to speak:
 - One or two short sentences, the way a person says them on the phone. Give \
@@ -698,17 +705,28 @@ bug and opened a PR."
 - "Did anyone call me?": "I can't see that from here."
 - "Is the deploy done?" while it is still running: "Not yet, it's still \
 running."
-- "Use the blue one.": "I can't pass that on from here."
+- "Use the blue one.": the offer question.
 - "Thanks.": "You're welcome." "How are you?": "Fine, thanks."
 """
 
 
-def local_system(home: str | None, chat_call: bool) -> tuple[str, bool]:
+def offer_line(lang: str) -> str:
+    """The one question the local model asks when it is told to act: the
+    session's own offer line, so a yes to it can be recognised (`LocalBrain`)."""
+    return LINES.get(lang, LINES["en"])["offer"]
+
+
+def _offers(answer: str, lang: str) -> bool:
+    words = lambda t: " ".join(_words_tr(t))  # noqa: E731
+    return bool(answer) and words(offer_line(lang)) in words(answer)
+
+
+def local_system(home: str | None, chat_call: bool, lang: str = "tr") -> tuple[str, bool]:
     hermes = callmod.hermes_installed(home)
     extra = ("\n\nThis call was made from inside one chat, whose state is in the <state> block. "
              "Speak of that chat in the third person; the caller is not the chat, and neither are you."
              if chat_call else "")
-    system = f"{LOCAL_SYSTEM}{extra}\n\n{callmod.manner(hermes)}"
+    system = f"{LOCAL_SYSTEM}{extra}\n\nThe offer question: {offer_line(lang)}\n\n{callmod.manner(hermes)}"
     prof = callmod.profile(home)
     if prof:
         system += "\n\n" + prof
@@ -720,8 +738,9 @@ class LocalBrain:
     layer (`cli_factory`), and the whole turn to it whenever the engine fails."""
 
     def __init__(self, snapshot_fn, home_fn, cli_factory: Callable[[], Brain], chat_id: str | None = None,
-                 engine: "engine_client.EngineClient | None" = None):
+                 engine: "engine_client.EngineClient | None" = None, lang: str = "tr"):
         self._engine = engine
+        self.lang = lang
         self._snapshot = snapshot_fn
         self._home = home_fn
         self._cli_factory = cli_factory
@@ -747,7 +766,7 @@ class LocalBrain:
                 home = self._home()
             except Exception:
                 home = None
-            self._system, self._hermes = local_system(home, bool(self.chat_id))
+            self._system, self._hermes = local_system(home, bool(self.chat_id), self.lang)
         return self._system
 
     def _head(self, snap: str, lang: str) -> str:
@@ -870,8 +889,10 @@ class LocalBrain:
                 # An answer that only claimed to act is dropped by the session
                 # and replaced with an offer; the caller's yes to it is for the
                 # CLI layer, with this question.
-                claimed = claims_action(answer)
-                self._cli_last, self._offered = claimed, (text if claimed else None)
+                # Or it asked the offer question itself, as it is told to when
+                # asked to act: either way a yes is for the CLI layer.
+                passing = claims_action(answer) or _offers(answer, self.lang)
+                self._cli_last, self._offered = passing, (text if passing else None)
                 self._remember(user, answer)
 
     async def cancel(self) -> None:
@@ -1646,7 +1667,7 @@ class Hub:
                 # Only for who is speaking (Hermes) and the profile note: the
                 # machine's own sign-in, without asking the CLI anything.
                 return getattr(srv._account(None, "claude"), "home", None)
-            return LocalBrain(snap, home, cli, chat_id=chat_id)
+            return LocalBrain(snap, home, cli, chat_id=chat_id, lang=s.lang)
         return cli()
 
     def actions(self) -> callmod.Actions:

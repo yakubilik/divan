@@ -189,7 +189,8 @@ check(any("Running" in l and "Hermes" in l and "about 20 minutes in" in l for l 
 check(any("Waiting on the user" in l and "Fix login" in l and "Stripe" in l for l in lines),
       "the one waiting on the person, with what it asks")
 check(any("3 ticket(s) queued" in l for l in lines), "and how many are queued")
-check(lines[0].endswith(": 1 running, 1 waiting on the user, 3 queued"), "the counts head the section", lines[0])
+check(lines[0].endswith(": 1 running, 1 waiting on the user; separately 3 more lined up, not started"),
+      "the counts head the section", lines[0])
 check("/" not in section and "http" not in section and not any(c.isdigit() and len(c) > 3
       for c in section.replace(".", " ").replace(",", " ").split()),
       "no path, no URL, no long id", section)

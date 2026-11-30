@@ -553,7 +553,8 @@ def queue_section(queue: dict | None, now: float | None = None) -> str | None:
     # The counts up front: a small model asked "what is in the queue" added
     # the lines up wrong, and past the cut above the lines are not all there.
     return (f"TICKET QUEUE (background workers, by title): {len(running)} running, "
-            f"{len(waiting)} waiting on the user, {len(queued)} queued\n" + "\n".join(lines))
+            f"{len(waiting)} waiting on the user; separately {len(queued)} more lined up, not started\n"
+            + "\n".join(lines))
 
 
 def snapshot(db, sessions, host_name: str = "this computer",

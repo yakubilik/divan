@@ -233,6 +233,12 @@ class ClaimEngine(FakeEngine):
         yield {"ev": "done"}
 
 
+class OfferEngine(FakeEngine):
+    async def chat(self, session, messages, tools, **kw):
+        yield {"ev": "delta", "text": voice.offer_line("en")}
+        yield {"ev": "done"}
+
+
 class FakeCLI:
     def __init__(self):
         self.asked: list[str] = []
@@ -295,6 +301,11 @@ def local_layer() -> None:
         check(cli.asked[-1] == "can the login one run its tests again yes",
               "a yes to the offer made after a local claim reaches the CLI with the question it answers",
               cli.asked[-1])
+        offer = voice.LocalBrain(lambda: ("x", []), lambda: None, lambda: cli, engine=OfferEngine(), lang="en")
+        await ask(offer, "use the blue one")
+        await ask(offer, "yes")
+        check(cli.asked[-1] == "use the blue one yes",
+              "a yes to the offer the local model asks itself reaches the CLI with what it answers", cli.asked[-1])
         down = voice.LocalBrain(lambda: ("x", []), lambda: None, lambda: cli, engine=FakeEngine(fail=True))
         said, _ = await ask(down, "how are things")
         check(said == "Sent." and cli.asked[-1] == "how are things" and down.timing.get("handed"),
@@ -317,11 +328,15 @@ def local_layer() -> None:
     view = voice.local_view('Sessions are numbered; use the number when you act on one.\nmac.\n'
                             '- [1] "x" in app (opus) is idle, last active 2 hours ago, $1.20 so far. '
                             'It finished saying: "I fixed it."\n- 3 ticket(s) queued, not started yet.')
-    check("act on one" not in view and "$1.20" not in view and "done and idle" in view
+    check("act on one" not in view and "$1.20" not in view and "not working now" in view
           and '"I" is that session itself: "I fixed it."' in view and "3 more ticket(s) lined up" in view
           and view.endswith(voice._NOT_HERE),
           "the local model reads the state without the CLI's instructions, with idle and quotes said plainly",
           view)
+    view = voice.local_view("2 session(s) working, 0 waiting on the user, 1 idle recently.\n\n"
+                            "IDLE, MOST RECENT FIRST\n- [1] \"build\" in app (opus) is idle, last active 2 minutes ago.")
+    check("idle" not in view and "done" not in view,
+          "a session that is not working is not said to be done: a crashed turn is idle too", view[:120])
     check(voice.steady("working, 12m 3s into this turn; 45s into this turn")
           == "working, 12 minutes into this turn; under a minute into this turn",
           "running turns are counted in minutes for the local layer")
