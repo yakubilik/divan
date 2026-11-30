@@ -290,7 +290,8 @@ class Config:
     # product with no entry opens the workspace's project list; no `url` and
     # there is no board at all. `bot_label` and `human_label` name the board's
     # two who-does-it labels (plane_sync.labels; `bot` and `human` when
-    # unset). Written by hand.
+    # unset). `via` is where this machine itself dials Plane when it cannot
+    # reach `url`: a local port that leads there. Written by hand.
     plane: dict = field(default_factory=dict)
 
     # ── persistence ────────────────────────────────────────────────────────

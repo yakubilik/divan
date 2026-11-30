@@ -289,6 +289,29 @@ def _without_pass(raw: str) -> str:
                      if p.strip() and not p.strip().startswith(PASS_COOKIE + "="))
 
 
+class Via(httpx.AsyncBaseTransport):
+    """Plane at an address of this machine's own (`[plane] via`): a local port
+    that leads to it when its own address does not. Plane is still asked by its
+    own name, which is what its pages and the phone know it by."""
+
+    def __init__(self, via: str, inner: httpx.AsyncBaseTransport | None = None) -> None:
+        self.at = httpx.URL(via)
+        self.inner = inner or httpx.AsyncHTTPTransport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        request.url = request.url.copy_with(scheme=self.at.scheme, host=self.at.host, port=self.at.port)
+        return await self.inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
+
+def via_of(plane: dict) -> str:
+    """`[plane] via`, or nothing when it is not an http address."""
+    via = str(plane.get("via") or "").strip()
+    return via if via.startswith(("http://", "https://")) and urlsplit(via).hostname else ""
+
+
 # ── the gateway ───────────────────────────────────────────────────────────
 class PlaneGateway:
     """An ASGI app: everything that reaches it goes to Plane."""
@@ -298,7 +321,7 @@ class PlaneGateway:
 
     def __init__(self, upstream: str, key: bytes, ancestors: list[str],
                  session_for: Callable[[str], str | None] | None = None,
-                 labels: tuple[str, str] = (BOT, HUMAN)) -> None:
+                 labels: tuple[str, str] = (BOT, HUMAN), via: str = "") -> None:
         u = urlsplit(upstream.rstrip("/"))
         # The queue's label and the person label (plane_sync.labels).
         self.labels = labels
@@ -312,8 +335,9 @@ class PlaneGateway:
         self.key = key
         # Who may frame Plane: the panel's own origins.
         self.ancestors = " ".join(sorted(set(a.rstrip("/") for a in ancestors if a)))
+        self.via = via
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0),
-                                        follow_redirects=False)
+                                        follow_redirects=False, transport=Via(via) if via else None)
         self._told = Told()
 
     # who is asking, and from where
@@ -559,9 +583,14 @@ class PlaneGateway:
         msg = await receive()  # websocket.connect
         if msg["type"] != "websocket.connect":
             return
+        at = {}
+        if self.via:
+            v = urlsplit(self.via)
+            url = ("wss" if v.scheme == "https" else "ws") + url[url.index(":"):]
+            at = {"host": v.hostname, "port": v.port or (443 if v.scheme == "https" else 80)}
         try:
             up = await websockets.connect(
-                url, additional_headers=self._upstream_headers(h, _WS_SKIP | {"origin"}),
+                url, **at, additional_headers=self._upstream_headers(h, _WS_SKIP | {"origin"}),
                 origin=self.upstream, subprotocols=protocols or None,
                 open_timeout=10, ping_interval=None, max_size=None)
         except Exception as e:  # noqa: BLE001 - any failure is "Plane does not answer"

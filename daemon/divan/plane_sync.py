@@ -142,9 +142,11 @@ class PlaneSync:
         key = self._key()
         if not base or not ws or not key:
             return None
+        from .plane_gateway import Via, via_of
+        via = via_of(self.cfg.plane)
         return httpx.AsyncClient(base_url=f"{base}/api/v1/workspaces/{ws}/",
                                  headers={"X-API-Key": key}, timeout=20.0,
-                                 transport=self._transport)
+                                 transport=self._transport or (Via(via) if via else None))
 
     async def _meta(self, c, pid: str) -> None:
         if pid not in self._states:
