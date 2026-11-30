@@ -307,6 +307,18 @@ checks.push(
     && P.parsePairCode('{"host":"100.64.1.2"}') === null
     && P.parsePairCode('https://example.com') === null
     && P.parsePairCode('') === null],
+  // What `divan pair --link` prints (daemon/divan/link.py `pair_link`), as Python writes it.
+  ['a code for the link door is read whole: the pin, the code, every address, the relay and the tunnel',
+    eq(P.parseLinkCode('divan://link?v=2&fp=' + 'AB'.repeat(32) + '&code=' + 'c'.repeat(32)
+                       + '&name=Desk+Mac&a=192.168.1.5%3A8792&a=100.64.1.2%3A8792&r=relay.example.org%3A8793&w=Link.Example.org'),
+       { fp: 'ab'.repeat(32), code: 'c'.repeat(32), name: 'Desk Mac', addrs: ['192.168.1.5:8792', '100.64.1.2:8792'],
+         relay: 'relay.example.org:8793', tunnel: 'link.example.org' })
+    && P.parsePairCode('divan://link?v=2&fp=' + 'ab'.repeat(32) + '&code=' + 'c'.repeat(32) + '&a=192.168.1.5%3A8792') === null],
+  ['…and one with no pin, no code or no way to the computer is no code',
+    P.parseLinkCode('divan://link?v=2&fp=abc&code=' + 'c'.repeat(32) + '&a=192.168.1.5%3A8792') === null
+    && P.parseLinkCode('divan://link?v=2&fp=' + 'ab'.repeat(32) + '&code=short&a=192.168.1.5%3A8792') === null
+    && P.parseLinkCode('divan://link?v=2&fp=' + 'ab'.repeat(32) + '&code=' + 'c'.repeat(32)) === null
+    && P.parseLinkCode('divan://pair?host=100.64.1.2&token=t') === null],
 );
 
 // A field's `placeholder` is not one of these: it says what goes in the box.

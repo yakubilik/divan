@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { WebView } from 'react-native-webview';
 import { useStore, useT } from '../src/store';
 import { httpBase } from '../src/ws';
+import { addressOf } from '../src/reach';
 import { useColors } from '../src/theme';
 import { BackBar, Button, EmptyState, Spinner } from '../src/components/ui';
 
@@ -21,7 +22,8 @@ export default function OfficeScreen() {
   const [down, setDown] = useState(false);
   const [loading, setLoading] = useState(true);
   const [round, setRound] = useState(0);
-  const url = host ? `${httpBase(host.host, host.port)}/office/?token=${encodeURIComponent(host.token)}` : '';
+  const at = host && addressOf(host);
+  const url = host && at ? `${httpBase(at.host, at.port)}/office/?token=${encodeURIComponent(host.token)}` : '';
 
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>

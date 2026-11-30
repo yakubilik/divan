@@ -10,6 +10,7 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import * as Clipboard from 'expo-clipboard';
 import { useStore, useT } from '../src/store';
 import { client } from '../src/ws';
+import { addressOf } from '../src/reach';
 import { useColors } from '../src/theme';
 import { Icon, Spinner, Text, TextInput } from '../src/components/ui';
 import { alert } from '../src/components/overlay';
@@ -132,7 +133,8 @@ export default function Screen() {
   const tick = useRef(0);
   const alive = useRef(true);
 
-  const base = host ? `http://${host.host}:${host.port}` : null;
+  const at = host && addressOf(host);
+  const base = at ? `http://${at.host}:${at.port}` : null;
 
   // Which slot is on screen, in a ref as well as in state. `nextFrame` is
   // called from a timer set before the state has settled, and reading `front`

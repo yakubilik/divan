@@ -7,6 +7,7 @@ import { em, useColors } from '../src/theme';
 import { BackBar, Button, Card, Icon, Label, Note, Radio, Spinner, Text } from '../src/components/ui';
 import { alert } from '../src/components/overlay';
 import { callOnce } from '../src/ws';
+import { reach } from '../src/reach';
 import type { CliAccount, Provider } from '../src/protocol';
 
 const NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
@@ -39,7 +40,8 @@ export default function MoveSignIn() {
       const found: Source[] = [];
       await Promise.all(others.map(async (h) => {
         try {
-          const r = await callOnce<{ accounts: CliAccount[] }>(h.host, h.port, h.token, 'account.list', {});
+          const at = await reach(h);
+          const r = await callOnce<{ accounts: CliAccount[] }>(at.host, at.port, h.token, 'account.list', {});
           for (const a of r.accounts) {
             if ((!provider || a.provider === provider) && a.logged_in) found.push({ hostId: h.id, hostName: h.name, account: a });
           }

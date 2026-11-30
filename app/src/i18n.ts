@@ -20,6 +20,12 @@ const en = {
   pairSubtitle: 'Run this on your computer:',
   pairConnect: 'Connect', pairManualBtn: 'Enter IP and token',
   pairBadCode: 'Unrecognized code', pairBadCodeBody: 'This is not a divan pairing code.',
+  pairLinkUnreachable: "Can't reach the computer",
+  pairLinkUnreachableBody: 'It did not answer, or it is not the computer this code is for. Check that it is on, then run the command again for a new code.',
+  pairLinkRefused: 'Code not accepted',
+  pairLinkRefusedBody: 'A pairing code works once, for ten minutes. Run the command again for a new one.',
+  pairLinkUnavailable: 'This build cannot use this code',
+  pairLinkUnavailableBody: 'Pairing without a tailnet needs a newer build of the app.',
   // chats
   chats: 'Chats', search: 'Search', archive: 'Archive', ungrouped: 'Daily', computer: 'Computer',
   active: '{n} active', connecting: 'connecting', unauthorized: 'no access', offline: 'offline',

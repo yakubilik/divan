@@ -6,7 +6,8 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
 import { useStore, useT } from '../src/store';
 import { HOME } from '../src/shell';
-import { DEFAULT_PORT, parsePairCode } from '../src/pair';
+import { DEFAULT_PORT, linkLabel, parseLinkCode, parsePairCode, type LinkCode } from '../src/pair';
+import { pairLink } from '../modules/link';
 import { ON_COLOUR, RADIUS, useTokens } from '../src/theme';
 import { Button, Card, FieldRow, Group, ListRow, Tap } from '../src/components/divan';
 import { PageHead } from '../src/components/machine';
@@ -44,7 +45,7 @@ export default function Pair() {
   const [busy, setBusy] = useState(false);
   const [scanned, setScanned] = useState(false);
   const [copied, setCopied] = useState(false);
-  const params = useLocalSearchParams<{ host?: string; port?: string; token?: string; name?: string; device_id?: string; add?: string }>();
+  const params = useLocalSearchParams<{ host?: string; port?: string; token?: string; name?: string; device_id?: string; add?: string; link?: string }>();
   const adding = params.add === '1' || hostCount > 0;
   const denied = perm ? !perm.granted && !perm.canAskAgain : false;
   const showCamera = !manual && !denied && !!perm?.granted;
@@ -55,6 +56,12 @@ export default function Pair() {
       void finish({ host: String(params.host), port: Number(params.port) || DEFAULT_PORT, token: String(params.token), name: String(params.name || params.host), device_id: params.device_id ? String(params.device_id) : undefined });
     }
   }, [params.host, params.token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Deep link: divan://link?v=2&fp=..&code=..  (app/link.tsx hands it over whole)
+  useEffect(() => {
+    const code = params.link ? parseLinkCode(String(params.link)) : null;
+    if (code && !busy) void finishLink(code);
+  }, [params.link]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The camera is what this screen is for; ask for it straight away rather
   // than behind a tap. A refusal lands on the typed-in form.
@@ -71,8 +78,29 @@ export default function Pair() {
     } finally { setBusy(false); }
   }
 
+  /** A code for the link door: the phone makes its key, spends the code and
+   *  is handed its token over a connection it has checked for itself. What
+   *  is stored is the pin and where the door is, not an address to trust. */
+  async function finishLink(c: LinkCode) {
+    setBusy(true);
+    try {
+      const route = { fp: c.fp, addrs: c.addrs, relay: c.relay, tunnel: c.tunnel };
+      const paired = await pairLink(route, c.code);
+      await addHost({ host: linkLabel(c), port: paired.port || DEFAULT_PORT, token: paired.token,
+                      name: paired.name || c.name, device_id: paired.device_id, link: route });
+      if (router.canGoBack()) router.dismissAll();
+      router.replace(HOME);
+    } catch (e: any) {
+      const why = e?.code === 'unreachable' ? 'pairLinkUnreachable'
+        : e?.code === 'unavailable' ? 'pairLinkUnavailable' : 'pairLinkRefused';
+      alert(T(why), T(`${why}Body`), [{ text: 'OK', onPress: () => setScanned(false) }]);
+    } finally { setBusy(false); }
+  }
+
   function onScan({ data }: { data: string }) {
     if (busy || scanned) return;
+    const link = parseLinkCode(data);
+    if (link) { setScanned(true); void finishLink(link); return; }
     const cfg = parsePairCode(data);
     setScanned(true);
     if (!cfg) {

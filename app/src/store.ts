@@ -4,6 +4,7 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
+import { addressOf, reach, unreach } from './reach';
 import { t as tt, type Key } from './i18n';
 import { dismissChatNotifications } from './push';
 import type { Agent, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, StoreSource, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
@@ -317,6 +318,9 @@ interface State {
 
   init: () => Promise<void>;
   addHost: (cfg: HostConfig) => Promise<void>;
+  /** Back in the foreground: a linked computer's local port is asked for
+   *  again, and dialled again if it is no longer the one the socket knows. */
+  relink: () => void;
   switchHost: (id: string) => Promise<void>;
   removeHost: (id: string) => Promise<void>;
   setDefaults: (d: Partial<Defaults>) => Promise<void>;
@@ -871,11 +875,21 @@ export const useStore = create<State>((set, get) => {
     return h.lan && h.device_id ? { host: h.lan, deviceId: h.device_id } : null;
   }
 
+  /** Dial a stored computer. A linked one (src/reach.ts) at the local port
+   *  that leads to it, which is opened first; it has no LAN door of its own,
+   *  the link module tries the computer's addresses itself. */
+  function dial(h: StoredHost) {
+    if (!h.link) { client.connect(h.host, h.port, h.token, lanOf(h)); return; }
+    void reach(h).then((at) => {
+      if (get().host?.id === h.id) client.connect(at.host, at.port, h.token, null);
+    }).catch(() => {});   // no local port to be had; the next foreground asks again
+  }
+
   /** The computer said which local-network address it listens on, if any:
    *  hand it to the socket for the next dial, and keep it for a cold start. */
   function learnLan(info: any) {
     const h = get().host;
-    if (!h || !h.device_id) return;
+    if (!h || !h.device_id || h.link) return;
     const lan: string | null = Array.isArray(info?.lan) && typeof info.lan[0] === 'string' ? info.lan[0] : null;
     client.setLan(lan ? { host: lan, deviceId: h.device_id } : null);
     if ((h.lan ?? null) === lan) return;
@@ -896,7 +910,7 @@ export const useStore = create<State>((set, get) => {
       set({ ...perHost(), switching: false });
     }
     if (h) {
-      client.connect(h.host, h.port, h.token, lanOf(h));
+      dial(h);
       void listFromDisk(h.id);
     }
   }
@@ -927,7 +941,8 @@ export const useStore = create<State>((set, get) => {
       if (get().conn !== 'online') throw new Error(tt('wsNotConnected'));
       return await client.call<T>(type, data, DIVAN_TIMEOUT_MS);
     }
-    return await callOnce<T>(h.host, h.port, h.token, type, data, DIVAN_TIMEOUT_MS);
+    const at = await reach(h);
+    return await callOnce<T>(at.host, at.port, h.token, type, data, DIVAN_TIMEOUT_MS);
   }
 
   /** Whether a paired computer is the one the live socket is on. By pairing
@@ -996,7 +1011,16 @@ export const useStore = create<State>((set, get) => {
       if (host) void listFromDisk(host.id);
       // What the last run left unsent, before the socket that will send it.
       await outbox.load();
-      if (host) client.connect(host.host, host.port, host.token, lanOf(host));
+      if (host) dial(host);
+    },
+
+    relink: () => {
+      const h = get().host;
+      if (!h?.link) return;
+      const was = addressOf(h)?.port ?? null;
+      void reach(h).then((at) => {
+        if (at.port !== was && get().host?.id === h.id) client.connect(at.host, at.port, h.token, null);
+      }).catch(() => {});
     },
 
     addHost: async (cfg) => {
@@ -1019,6 +1043,8 @@ export const useStore = create<State>((set, get) => {
       if (wasActive) {
         try { await client.call('device.revoke_self', {}); } catch {}
       }
+      const gone = get().hosts.find((h) => h.id === id);
+      if (gone) unreach(gone);            // a linked computer's key and certificate
       const hosts = get().hosts.filter((h) => h.id !== id);
       const active = wasActive ? (hosts[0]?.id ?? null) : get().activeHostId;
       const byHost = { ...get().defaultsByHost };
@@ -1369,7 +1395,8 @@ export const useStore = create<State>((set, get) => {
       const form = new FormData();
       form.append('chat_id', chatId);
       form.append('file', { uri, name, type: guessMime(name) } as any);
-      const res = await fetch(`${httpBase(h.host, h.port)}/upload`, {
+      const at = await reach(h);
+      const res = await fetch(`${httpBase(at.host, at.port)}/upload`, {
         method: 'POST', headers: { Authorization: `Bearer ${h.token}` }, body: form,
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.detail || `${tt('uploadFailed')} (${res.status})`);
@@ -1446,7 +1473,7 @@ export const useStore = create<State>((set, get) => {
           if (active && get().conn !== 'online') throw new Error(tt('wsNotConnected'));
           const snap = active
             ? await client.call<DivanSnapshot>('divan.snapshot', {}, DIVAN_TIMEOUT_MS)
-            : await callOnce<DivanSnapshot>(h.host, h.port, h.token, 'divan.snapshot', {}, DIVAN_TIMEOUT_MS);
+            : await reach(h).then((at) => callOnce<DivanSnapshot>(at.host, at.port, h.token, 'divan.snapshot', {}, DIVAN_TIMEOUT_MS));
           put(answered(snap, Date.now() / 1000));
         } catch (e: any) {
           // The last answer stays, and `silent` is where that rule lives — the
@@ -1782,6 +1809,7 @@ export function useT() {
 /** Absolute, authenticated URL for a file that lives on the active computer. */
 export function fileUrl(path: string): string | null {
   const h = useStore.getState().host;
-  if (!h) return null;
-  return `${httpBase(h.host, h.port)}/files?path=${encodeURIComponent(path)}&token=${encodeURIComponent(h.token)}`;
+  const at = h && addressOf(h);
+  if (!h || !at) return null;
+  return `${httpBase(at.host, at.port)}/files?path=${encodeURIComponent(path)}&token=${encodeURIComponent(h.token)}`;
 }
