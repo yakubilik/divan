@@ -4678,7 +4678,7 @@ class Server:
                     key, home_chat_id=chat["id"], provider=chat["provider"],
                     account_id=chat.get("account_id"), model=chat.get("model"),
                     effort=chat.get("effort"), cwd=chat.get("cwd"))
-                self.db.update_chat(chat["id"], pinned=1)
+                self.db.update_chat(chat["id"], pinned=1, title_by="user")
                 log.info("agent %s lives in chat %s from now on", key, chat["id"])
             return res
         key = str(d.get("agent_id") or "")
@@ -4711,7 +4711,8 @@ class Server:
         if not _agentless(key):
             spec["agent_id"] = key
         chat = await self.open_as_agent(spec)
-        self.db.update_chat(chat["id"], pinned=1)
+        # Named after its agent for good: the chat is the agent's, whatever it talks about.
+        self.db.update_chat(chat["id"], pinned=1, title_by="user")
         self.db.residents.put_resident(key, home_chat_id=chat["id"], provider=chat["provider"],
                                        account_id=chat.get("account_id"), model=chat.get("model"),
                                        cwd=chat.get("cwd"))
@@ -4866,7 +4867,13 @@ class Server:
             agent = (await self._resident_for(d))["agent_id"]
         routines = self.db.residents.routines(agent)
         runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20)))
-        return {"routines": [residentsmod.routine_public(r) for r in routines], "runs": runs}
+        out = []
+        for r in routines:
+            row = residentsmod.routine_public(r)
+            res = self.db.residents.resident(r["agent_id"]) or {}
+            row["held"], row["next_effective"] = residentsmod.held(r, res)
+            out.append(row)
+        return {"routines": out, "runs": runs}
 
     def _titled(self, runs: list[dict]) -> list[dict]:
         titles = {r["id"]: r["title"] for r in self.db.residents.routines()}

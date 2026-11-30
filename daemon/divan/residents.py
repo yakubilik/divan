@@ -450,6 +450,9 @@ def run_prompt(routine: dict, proactivity: str, now: float | None = None) -> str
         "message, then say why in a sentence.",
         "Do the whole job in this turn: do not start background agents or background commands, "
         "and do not end before what you started has finished.",
+        "Look, do not change: unless the instructions below say to, do not modify anything — no "
+        "fetch --prune, pull, push or commit, no files written inside a repository or its .git "
+        "folder. Keep any notes you need in your own scratch folder ($TMPDIR).",
         "This run executes an existing routine. Do not create, change or remove routines from "
         "here, whatever the instructions say about recurring times.]",
         "",
@@ -494,7 +497,9 @@ def home_note(label: str, tool: str) -> str:
         "- Talk like a person on a phone call: short, one thing at a time. The owner should never wait "
         "on you to have a conversation.\n"
         f"- Anything that takes more than a minute of work: {work}.\n"
-        "- When they want something regularly or later, set a routine instead of promising to remember.\n"
+        "- When they want something regularly or later, set a routine instead of promising to remember. "
+        "When they ask to run a routine now, run it as the routine (`divan routine run ID`); never do "
+        "its work yourself in this chat, or there is no record that the routine works.\n"
         "- A report from your routine is yours: if they answer it, carry it on.\n"
         "- Ask before anything that sends, publishes, pays or deletes.\n"
         "</home>"
@@ -515,6 +520,8 @@ def skill_line(python: str) -> str:
         "each run is told by itself how to stay silent, so the instructions need not say it. "
         f"Also `{cmd} list`, `pause ID`, `resume ID`, `rm ID`, `run ID` (now), and "
         f"`{python} -m divan resident set --proactivity off|low|normal|high --quiet 22:00-08:00`. "
+        "A routine should look, not change things, unless the person asked for a change. To run one now, "
+        f"use `{cmd} run ID` rather than doing its work yourself. "
         "Each routine runs as you, in this chat's folder, in a chat of its own; what it finds "
         f"arrives in your home chat (`{python} -m divan resident show` says which: the chat your "
         "first routine was set from). Say in one line what you set and when it runs."
@@ -1057,6 +1064,35 @@ STAGES = (0, 10, 50, 200)
 def stage(work: int) -> int:
     """1 to 4."""
     return sum(1 for t in STAGES if work >= t)
+
+
+def held(routine: dict, res: dict, now: float | None = None) -> tuple[str | None, float | None]:
+    """Why a routine will not run at its next time, if something holds it, and
+    when it actually will: what a sheet should promise instead of `next_run_at`."""
+    now = time.time() if now is None else now
+    nxt = routine.get("next_run_at")
+    if not routine.get("enabled") or nxt is None:
+        return None, None
+    if res.get("paused"):
+        return "paused", None
+    if routine.get("kind") != "check":
+        return None, nxt
+    if res.get("proactivity") == "off":
+        return "proactivity_off", None
+    if not in_quiet(nxt, res.get("quiet_start"), res.get("quiet_end")):
+        return None, nxt
+    try:
+        sched = parse_schedule(routine["schedule"], now)
+    except ResidentError:
+        return None, nxt
+    t = nxt
+    for _ in range(2000):
+        t = sched.next_after(t)
+        if t is None:
+            return "quiet_hours", None
+        if not in_quiet(t, res.get("quiet_start"), res.get("quiet_end")):
+            return "quiet_hours", t
+    return "quiet_hours", None
 
 
 def public(res: dict) -> dict:

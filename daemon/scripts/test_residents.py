@@ -310,6 +310,15 @@ async def main() -> None:
     check(R.doing([ev("tool.result", "2"), ev("tool.use", "2", tool="Read", input={})]) == "",
           "and nothing between steps")
 
+    # what a sheet promises: the real next time, past quiet hours
+    rq = {"enabled": 1, "kind": "check", "schedule": "every 1h", "next_run_at": local(2026, 12, 1, 23, 0)}
+    res_q = {"quiet_start": 22 * 60, "quiet_end": 7 * 60}
+    why, nxt = R.held(rq, res_q, now=local(2026, 12, 1, 22, 30))
+    check(why == "quiet_hours" and nxt == local(2026, 12, 2, 7, 0), f"held by quiet hours until 07:00 (got {why}, {nxt})")
+    check(R.held({**rq, "kind": "task"}, res_q)[0] is None, "a task is not held by quiet hours")
+    check(R.held(rq, {"paused": 1})[0] == "paused" and R.held(rq, {"proactivity": "off"})[0] == "proactivity_off",
+          "paused and proactivity off hold a check")
+
     # 10. presence
     res = {"agent_id": "user:hermes", "home_chat_id": "home1"}
     home = {"status": "idle", "done_at": 0, "seen_at": 0, "bg": []}

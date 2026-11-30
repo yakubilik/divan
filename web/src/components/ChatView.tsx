@@ -184,7 +184,10 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
         <AgentFigure r={resident} height={64} state={(resident.presence?.state ?? 'idle') as PresenceState} />
       )}
       <div className="dv-chatname" style={{ flex: '1 1 0', minWidth: 120 }}>
-        <TitleField chat={chat} onRename={onRename} />
+        {/* An agent's home is called what the agent is called. */}
+        {resident?.label
+          ? <div style={{ fontSize: 17, fontWeight: 600, color: C.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{resident.label}</div>
+          : <TitleField chat={chat} onRename={onRename} />}
         <div style={{
           fontSize: 12, color: C.mute, display: 'flex', alignItems: 'center', gap: 6, marginTop: 2,
         }}>
@@ -423,6 +426,21 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
               <span className="dv-meta">filed under {filedUnder}</span>
             </div>
           )}
+          {resident && !log.loading && !log.items.length && (
+            // An agent's home on its first day: what it is for, and the first
+            // thing worth asking it.
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '48px 20px', textAlign: 'center' }}>
+              <AgentFigure r={resident} height={128} state="idle" />
+              <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{resident.label}</div>
+              <div style={{ fontSize: 13, color: C.text2, maxWidth: 440 }}>
+                {resident.description ? `${resident.description}. ` : ''}
+                This chat never resets; what {resident.label} finds on its own arrives here.
+              </div>
+              <div style={{ fontSize: 13, color: C.mute, maxWidth: 440 }}>
+                Try: “every morning at 8, tell me what changed in my projects” or “keep an eye on my CI and tell me only if it breaks”.
+              </div>
+            </div>
+          )}
           <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={tickets} busy={busy} />
         </div>
       </div>
@@ -431,6 +449,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
         <ChatComposer
           chat={chat} hostKey={hostKey ?? ''} busy={busy} sending={sending}
           onSend={onSend} onInterrupt={onInterrupt} onUpload={onUpload}
+          placeholder={resident?.label ? `Message ${resident.label}…` : undefined}
         />
       </div>
     </div>

@@ -762,6 +762,9 @@ export interface Routine {
   last_status: string | null;
   fail_streak: number;
   created_by: string | null;
+  /** What holds it at its next time (`paused`, `proactivity_off`, `quiet_hours`), and when it really runs. */
+  held?: string | null;
+  next_effective?: number | null;
 }
 
 export interface RoutineRun {

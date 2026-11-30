@@ -28,9 +28,6 @@ const STAGE_NAMES: Record<string, string[]> = {
   engineer: ['High-school student', 'Engineering student', 'Field engineer', 'Chief engineer'],
 };
 
-/** Two bars: the icon set has a stop square but no pause. */
-const PAUSE = 'M9 6v12M15 6v12';
-
 const LOCALE = 'en-GB';
 
 /** The picture for a character in a state. */
@@ -84,7 +81,7 @@ function Mark({ state, ring }: { state: PresenceState; ring: string }) {
   return (
     <span className="dv-agent-moves" style={{
       ...base, minWidth: 15, height: 15, borderRadius: 8, padding: '0 3px', boxSizing: 'border-box',
-      background: warn ? C.warn : C.surface2, color: warn ? C.onWarn : C.mute,
+      background: warn ? C.warn : C.surface3, color: warn ? C.onWarn : C.text2,
       fontSize: 10, fontWeight: 600, lineHeight: '11px', textAlign: 'center',
       animation: warn ? 'dv-agent-pop 0.9s ease-in-out 2' : undefined,
     }}>{glyph}</span>
@@ -124,6 +121,7 @@ function lineOf(r: Resident): string {
   if (st === 'thinking') return p?.step || SAYS.thinking;
   if (st === 'working' && p?.detail) return p.step ? `${p.detail} · ${p.step}` : `${SAYS.working}: ${p.detail}`;
   if ((st === 'needs_you' || st === 'failed') && p?.detail) return `${SAYS[st]}: ${p.detail}`;
+  if (st === 'news' && r.last) return `New: ${r.last}`;
   if (st === 'idle' && r.last) return r.last;
   return SAYS[st];
 }
@@ -229,7 +227,8 @@ export function Roster({ hostKey, selected, onOpen }: {
         );
       })}
       {sheet && <AgentSheet hostKey={hostKey} agentId={sheet} onClose={() => setSheet(null)}
-        onOpenChat={(r) => { setSheet(null); void open(r); }} />}
+        onOpenChat={(r) => { setSheet(null); void open(r); }}
+        onOpenRun={(cid) => { setSheet(null); onOpen(hostKey, cid); }} />}
       {making && <NewAgent hostKey={hostKey} onClose={() => setMaking(false)}
         onMade={(cid) => { setMaking(false); onOpen(hostKey, cid); }} />}
     </div>
@@ -318,8 +317,9 @@ function parseQuiet(q: string | null): [string, string] | null {
 interface Editable { label?: string; description?: string; character?: string | null; persona?: string; editable: boolean }
 
 /** One agent: who it is, how often it speaks up, and what it does on its own. */
-function AgentSheet({ hostKey, agentId, onClose, onOpenChat }: {
+function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
   hostKey: string; agentId: string; onClose: () => void; onOpenChat: (r: Resident) => void;
+  onOpenRun: (chatId: string) => void;
 }) {
   const r = useFleet((s) => s.hosts[hostKey]?.residents.find((x) => x.agent_id === agentId));
   const call = useFleet((s) => s.call);
@@ -340,8 +340,10 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat }: {
   useEffect(() => { void load(); }, [agentId, r?.routines, r?.presence?.state]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!r) return null;
   const fail = (e: any) => setErr(e?.message ?? String(e));
-  const set = (data: Record<string, unknown>) => call(hostKey, 'resident.set', { agent_id: agentId, ...data }).catch(fail);
-  const routine = (type: string, data: Record<string, unknown>) => call(hostKey, type, data).then(load).catch(fail);
+  const set = (data: Record<string, unknown>) =>
+    call(hostKey, 'resident.set', { agent_id: agentId, ...data }).then(() => { setErr(''); load(); }).catch(fail);
+  const routine = (type: string, data: Record<string, unknown>) =>
+    call(hostKey, type, data).then(() => { setErr(''); return load(); }).catch(fail);
   const startEdit = async () => {
     try { setEditing(await call<Editable>(hostKey, 'agent.get', { agent_id: agentId })); } catch (e) { fail(e); }
   };
@@ -366,8 +368,15 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat }: {
             <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{name}</div>
             {r.description && <div style={{ fontSize: 13, color: C.text2, marginTop: 2 }}>{r.description}</div>}
             <div style={{ fontSize: 12, color: lineColour(st), marginTop: 6 }}>
-              {lineOf(r)}{lastReport && st === 'idle' ? ` · reported ${when(lastReport.ended_at)}` : ''}
+              {st === 'idle' || st === 'news' ? SAYS[st] : lineOf(r)}
+              {lastReport ? ` · last report ${when(lastReport.ended_at)}` : ''}
             </div>
+            {r.last && (
+              <div style={{
+                fontSize: 12, color: C.mute, marginTop: 2, display: '-webkit-box', WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical', overflow: 'hidden',
+              }}>Last said: {r.last}</div>
+            )}
             {r.character && GROWING.has(r.character) && (
               <div style={{ fontSize: 12, color: C.mute, marginTop: 2 }}>
                 {STAGE_NAMES[r.character][(r.stage ?? 1) - 1]} · {plural(r.work ?? 0, 'thing', 'things')} done
@@ -437,12 +446,16 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat }: {
         {routines.map((x) => (
           <div key={x.id} style={{
             display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', marginBottom: 6,
-            border: `1px solid ${C.border}`, borderRadius: R.card, opacity: x.enabled ? 1 : 0.6,
+            border: `1px solid ${C.border}`, borderRadius: R.card,
           }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ flex: 1, minWidth: 0, opacity: x.enabled ? 1 : 0.6 }}>
               <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{x.title}</div>
               <div style={{ fontSize: 12, color: C.mute }}>
-                {sayAt(x.schedule)} · {x.enabled ? `next ${when(x.next_run_at)}` : 'paused'}
+                {sayAt(x.schedule)} · {!x.enabled ? 'paused'
+                  : x.held === 'quiet_hours' ? (x.next_effective ? `next ${when(x.next_effective)}, after quiet hours` : 'held by quiet hours')
+                  : x.held === 'proactivity_off' ? 'held: speaks up only when asked'
+                  : x.held === 'paused' ? `held: ${name} is paused`
+                  : `next ${when(x.next_run_at)}`}
                 {' · '}{x.kind === 'check' ? 'speaks only if it matters' : 'reports every time'}
                 {x.fail_streak > 0 ? ` · ${plural(x.fail_streak, 'failure', 'failures')} in a row` : ''}
               </div>
@@ -458,9 +471,9 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat }: {
                 <button type="button" title="Run now" aria-label="Run now" onClick={() => void routine('routine.run', { id: x.id })} style={iconBtn}>
                   <Icon path={P.bolt} size={13} color={C.text} />
                 </button>
-                <button type="button" title={x.enabled ? 'Pause' : 'Resume'} aria-label={x.enabled ? 'Pause' : 'Resume'}
-                  onClick={() => void routine('routine.update', { id: x.id, enabled: !x.enabled })} style={iconBtn}>
-                  <Icon path={x.enabled ? PAUSE : P.play} size={13} color={C.text} width={2.2} />
+                <button type="button" onClick={() => void routine('routine.update', { id: x.id, enabled: !x.enabled })}
+                  style={{ ...btn(), height: 28, padding: '0 10px', fontSize: 12 }}>
+                  {x.enabled ? 'Pause' : 'Resume'}
                 </button>
                 <button type="button" title="Remove" aria-label="Remove" onClick={() => setRemoving(x.id)} style={iconBtn}>
                   <Icon path={P.trash} size={13} color={C.danger} />
@@ -472,11 +485,16 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat }: {
 
         {runs.length > 0 && <Label>RECENT RUNS</Label>}
         {runs.slice(0, 8).map((x) => (
-          <div key={x.id} title={x.note ?? ''} style={{ display: 'flex', gap: 8, fontSize: 12, color: C.mute, padding: '2px 0' }}>
+          <div key={x.id} title={x.note ?? (x.chat_id ? 'Open this run' : '')} role={x.chat_id ? 'button' : undefined}
+            onClick={() => { if (x.chat_id) onOpenRun(x.chat_id); }}
+            style={{ display: 'flex', gap: 8, fontSize: 12, color: C.mute, padding: '3px 4px', borderRadius: R.btn,
+                     cursor: x.chat_id ? 'pointer' : 'default' }}
+            onMouseEnter={(e) => { if (x.chat_id) e.currentTarget.style.background = C.surface2; }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}>
             <span style={{ width: 128, flexShrink: 0 }}>{when(x.started_at)}</span>
             <span style={{ color: C.text, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.title}</span>
             <span style={{ color: x.status === 'failed' ? C.danger : x.status === 'reported' ? C.ok : C.mute }}>
-              {{ quiet: 'nothing to say', reported: 'reported', failed: 'did not run', running: 'running', skipped: 'skipped' }[x.status]}
+              {{ quiet: 'nothing to say', reported: 'reported', failed: 'failed', running: 'running', skipped: 'skipped' }[x.status]}
             </span>
           </div>
         ))}
@@ -527,6 +545,9 @@ function CharacterGrid({ value, onPick, used = {}, size = 64 }: {
 function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () => void; onMade: (chatId: string) => void }) {
   const call = useFleet((s) => s.call);
   const residents = useFleet((s) => s.hosts[hostKey]?.residents ?? []);
+  const projects = useFleet((s) => s.hosts[hostKey]?.projects ?? []);
+  const home = useFleet((s) => s.hosts[hostKey]?.info?.default_cwd ?? '');
+  const [cwd, setCwd] = useState<string>('');
   const used = useMemo(() => Object.fromEntries(residents.filter((r) => r.character && !GROWING.has(r.character))
     .map((r) => [r.character as string, r.label || ''])), [residents]);
   const [character, setCharacter] = useState<string>('doctor');
@@ -543,7 +564,7 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
     try {
       const out = await call<{ chat_id: string }>(hostKey, 'agent.create', {
         name, label: name, description: about, character, prompt: persona, proactivity: speaks,
-        brief: brief && speaks !== 'off',
+        brief: brief && speaks !== 'off', cwd: cwd || undefined,
       });
       onMade(out.chat_id);
     } catch (e: any) { setErr(e?.message ?? String(e)); setBusy(false); }
@@ -593,6 +614,11 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
               background: 'none', border: 'none', padding: 0, marginTop: 10, cursor: 'pointer', color: C.text2, fontSize: 12, textDecoration: 'underline',
             }}>Add a personality</button>
           )}
+          <Label>WORKS IN</Label>
+          <select value={cwd} onChange={(e) => setCwd(e.target.value)} style={field}>
+            <option value="">{home ? `The usual folder (${home.split('/').pop()})` : 'The usual folder'}</option>
+            {projects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
+          </select>
           <Label>SPEAKS UP</Label>
           <SpeaksUp value={speaks} onPick={setSpeaks} />
           {speaks !== 'off' && (
@@ -611,5 +637,53 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** Every computer's agents on the Dashboard, under the composer: who is
+ *  working, who has news, who needs you — the first thing the page answers
+ *  about them, in a row of characters. Nothing where there are none. */
+export function AgentsStrip({ onChat }: { onChat?: (host: string, chatId: string) => void }) {
+  const hosts = useFleet((s) => s.hosts);
+  const order = useFleet((s) => s.order);
+  const call = useFleet((s) => s.call);
+  const all = order.flatMap((k) => (hosts[k]?.status === 'online' ? hosts[k].residents : []).map((r) => ({ k, r })))
+    .sort((a, b) => RANK[stateOf(a.r)] - RANK[stateOf(b.r)]);
+  if (!all.length) return null;
+  const open = async (k: string, r: Resident) => {
+    let cid = r.home_chat_id;
+    if (!cid) {
+      try { cid = (await call<{ chat_id: string }>(k, 'resident.home', { agent_id: r.agent_id })).chat_id; } catch { return; }
+    }
+    if (cid) onChat?.(k, cid);
+  };
+  const attention = all.filter(({ r }) => ['needs_you', 'failed', 'news'].includes(stateOf(r))).length;
+  return (
+    <section style={{ marginTop: 32 }} aria-labelledby="agents">
+      <div className="dv-sec">
+        <h3 id="agents">Agents</h3>
+        <span className="dv-meta">{attention ? `${attention} for you` : `${all.length}`}</span>
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+        {all.map(({ k, r }) => {
+          const st = stateOf(r);
+          return (
+            <button key={`${k}/${r.agent_id}`} type="button" onClick={() => void open(k, r)} style={{
+              display: 'flex', alignItems: 'center', gap: 10, padding: '6px 14px 6px 8px', width: 280, textAlign: 'left',
+              background: C.surface, border: `1px solid ${st === 'needs_you' ? C.warn : C.border}`, borderRadius: R.card, cursor: 'pointer',
+            }}>
+              <AgentFigure r={r} state={st} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 14, fontWeight: 500, color: C.text }}>{r.label || r.agent_id}</div>
+                <div style={{
+                  fontSize: 12, color: lineColour(st), display: '-webkit-box', WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical', overflow: 'hidden',
+                }}>{lineOf(r)}</div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
   );
 }
