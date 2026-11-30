@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -47,6 +48,7 @@ import secrets
 import time
 from pathlib import Path
 from typing import Callable
+from http.cookiejar import DefaultCookiePolicy
 from urllib.parse import urlsplit
 
 import httpx
@@ -289,6 +291,10 @@ def _without_pass(raw: str) -> str:
                      if p.strip() and not p.strip().startswith(PASS_COOKIE + "="))
 
 
+#: websockets 15 looks for a proxy by itself; before that there is none to refuse.
+PROXY_ARG = "proxy" in inspect.signature(websockets.connect).parameters
+
+
 class Via(httpx.AsyncBaseTransport):
     """Plane at an address of this machine's own (`[plane] via`): a local port
     that leads to it when its own address does not. Plane is still asked by its
@@ -307,9 +313,19 @@ class Via(httpx.AsyncBaseTransport):
 
 
 def via_of(plane: dict) -> str:
-    """`[plane] via`, or nothing when it is not an http address."""
+    """`[plane] via`, or nothing when it is not a plain http address with a
+    port: it is typed by hand, and a slip must not stop the daemon."""
     via = str(plane.get("via") or "").strip()
-    return via if via.startswith(("http://", "https://")) and urlsplit(via).hostname else ""
+    if not via:
+        return ""
+    try:
+        u = urlsplit(via)
+        if u.scheme == "http" and u.hostname and u.port and httpx.URL(via).host:
+            return f"http://{u.netloc}"
+    except (ValueError, httpx.InvalidURL):
+        pass
+    log.error("[plane] via is not http://host:port, ignored: %r", via)
+    return ""
 
 
 # ── the gateway ───────────────────────────────────────────────────────────
@@ -338,6 +354,9 @@ class PlaneGateway:
         self.via = via
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0),
                                         follow_redirects=False, transport=Via(via) if via else None)
+        # One client, everybody's requests: a cookie Plane sets for one person
+        # must not be kept and sent along with the next person's.
+        self.client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         self._told = Told()
 
     # who is asking, and from where
@@ -586,8 +605,10 @@ class PlaneGateway:
         at = {}
         if self.via:
             v = urlsplit(self.via)
-            url = ("wss" if v.scheme == "https" else "ws") + url[url.index(":"):]
-            at = {"host": v.hostname, "port": v.port or (443 if v.scheme == "https" else 80)}
+            url = "ws" + url[url.index(":"):]
+            at = {"host": v.hostname, "port": v.port}
+            if PROXY_ARG:
+                at["proxy"] = None       # a port on this machine is no proxy's to dial
         try:
             up = await websockets.connect(
                 url, **at, additional_headers=self._upstream_headers(h, _WS_SKIP | {"origin"}),

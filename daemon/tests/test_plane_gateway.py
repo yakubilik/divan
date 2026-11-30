@@ -270,4 +270,16 @@ def test_plane_is_dialled_where_via_says_and_asked_by_its_own_name():
     asyncio.run(gate(scope, receive, send))
     assert asked == [("http://127.0.0.1:8897/y?q=1", "thinkpad:8090", "http://thinkpad:8090")]
     assert dict(sent[0]["headers"])[b"location"] == b"http://100.1.2.3:8791/x"
-    assert gw.via_of({"via": "http://127.0.0.1:8897"}) and not gw.via_of({"via": "ftp://x"}) and not gw.via_of({})
+    assert gw.via_of({"via": "http://127.0.0.1:8897/"}) == "http://127.0.0.1:8897"
+    for bad in ("ftp://x", "http://127.0.0.1:889x", "http://[::1", "http://127.0.0.1:88970", "https://x:1", "http://x", ""):
+        assert gw.via_of({"via": bad}) == ""
+    assert gw.via_of({}) == ""
+
+
+def test_a_cookie_plane_sets_for_one_person_is_not_sent_for_the_next():
+    import httpx
+    gate = g()
+    answer = httpx.Response(200, headers={"set-cookie": "session-id=yakup; Path=/"},
+                            request=httpx.Request("GET", "http://thinkpad:8090/"))
+    gate.client.cookies.extract_cookies(answer)
+    assert "cookie" not in gate.client.build_request("GET", "http://thinkpad:8090/").headers
