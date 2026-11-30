@@ -162,5 +162,18 @@ group('which engine a browser gets');
     D.fallsBackToWhisper('network') && !D.fallsBackToWhisper('not-allowed'));
 }
 
+group('which computer listens');
+{
+  const host = (os, transcription = true, status = 'online') => ({ status, info: { os, transcription } });
+  const fleet = { win: host('Windows'), mac: host('Darwin'), off: host('Darwin', true, 'offline') };
+  ok('a chat on Windows is heard by the Mac', D.listener(fleet, 'win') === 'mac');
+  ok('a chat on a Mac is heard by that Mac', D.listener({ ...fleet, mac2: host('Darwin') }, 'mac2') === 'mac2');
+  ok('…and by its own computer when no Mac is online',
+    D.listener({ win: fleet.win, off: fleet.off }, 'win') === 'win');
+  ok('a Mac reached directly before one relayed',
+    D.listener({ win: fleet.win, far: { ...host('Darwin'), cfg: { via: 'x' } }, near: host('Darwin') }, 'win') === 'near');
+  ok('nobody, when nothing can listen', D.listener({ win: host('Windows', false) }, 'win') === null);
+}
+
 console.log(failures ? `\n${failures} failed` : '\nall good');
 process.exit(failures ? 1 : 0);

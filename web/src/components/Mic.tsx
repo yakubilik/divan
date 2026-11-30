@@ -12,7 +12,7 @@
  */
 import { useEffect, useMemo, useRef } from 'react';
 import { dictate, warmDictation } from '../lib/actions';
-import { appendSpeech, dictateLang, langName, useDictation, type Dictation } from '../lib/dictate';
+import { appendSpeech, dictateLang, langName, listener, useDictation, type Dictation } from '../lib/dictate';
 import { useFleet } from '../lib/fleet';
 import { C } from '../lib/theme';
 import { Composer } from '../ui/divan';
@@ -40,14 +40,14 @@ export function useMic({ hostKey, folder, onCommit }: {
     return [...out];
   }, [hosts, folder]);
 
-  const canWhisper = !!hostKey && hosts[hostKey]?.info?.transcription === true;
+  const ear = hostKey ? listener(hosts, hostKey) : null;
   const mic = useDictation({
     names,
     onCommit,
-    whisper: canWhisper
+    whisper: ear
       ? {
-        warm: () => warmDictation(hostKey!),
-        send: (pcm, prompt, lang, context) => dictate(hostKey!, pcm, prompt, lang, context),
+        warm: () => warmDictation(ear),
+        send: (pcm, prompt, lang, context) => dictate(ear, pcm, prompt, lang, context),
       }
       : undefined,
   });
