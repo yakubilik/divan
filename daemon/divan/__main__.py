@@ -147,6 +147,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
                           file=sys.stderr)
                     logging.getLogger("rac.link").error("tunnel carrier not opened: %s", exc)
                     carrier = None
+        linked = asyncio.create_task(srv.link_peers.run())
         reaper = asyncio.create_task(srv.reaper())
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())
@@ -178,6 +179,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
         try:
             await asyncio.gather(*(s.serve() for s in servers))
         finally:
+            linked.cancel()
             reaper.cancel()
             updater.cancel()
             resumer.cancel()
@@ -383,7 +385,7 @@ def cmd_peer(args: argparse.Namespace) -> None:
     connecting with it, and keeps it in peers.json. The token is never printed
     back: `list` shows names and addresses only.
     """
-    from . import fleet
+    from . import fleet, link_peer
     cfg = Config.load()
     peers = fleet.Directory(CONFIG_DIR / "peers.json")
     if args.what == "list":
@@ -393,27 +395,43 @@ def cmd_peer(args: argparse.Namespace) -> None:
             print("(no peers)")
         return
     if args.what == "remove":
-        gone = peers.remove(args.target)
+        gone = peers.get(args.target)
         if gone is None:
             print("no such peer")
             sys.exit(1)
-        asyncio.run(fleet.revoke(gone))
+        peers.remove(gone.id)
+        asyncio.run(fleet.retire(gone, None, peers))
         print(f"removed {gone.name} ({gone.id})")
         return
-    try:
-        fields = fleet.parse_link(args.target)
-        info = asyncio.run(fleet.probe(fields["host"], fields["port"], fields["token"]))
-    except fleet.PeerError as exc:
-        print(f"{exc.code}: {exc}", file=sys.stderr)
+    asked = getattr(args, "replace", None)
+    old = peers.get(asked) if asked else None
+    if asked and old is None:
+        print("no such peer to replace", file=sys.stderr)
         sys.exit(2)
     names = cfg.person_names()
     owner = args.owner or (names[0] if names else None)
     if owner and names and owner not in names:
         print(f"no such person: {owner}", file=sys.stderr)
         sys.exit(2)
-    peer, replaced = peers.put(fields, str(info.get("name") or fields["name"])[:80], owner)
+    from . import link
+    identity = link.link_dir() / "identity.pem"
+    try:
+        fields = asyncio.run(fleet.register(args.target, link.Identity.load().fp if identity.exists() else ""))
+    except fleet.PeerError as exc:
+        print(f"{exc.code}: {exc}", file=sys.stderr)
+        sys.exit(2)
+    old = old or peers.match(fields)
+    old_pem = None
+    if old is not None and old.link and link_peer.pem_path(old.link["fp"]).exists():
+        old_pem = link_peer.pem_path(old.link["fp"]).read_bytes()
+    try:
+        peer, replaced = peers.put(fields, str(fields["info"].get("name") or fields["name"])[:80], owner, cfg.port, asked)
+    except (link_peer.LinkPeerError, OSError) as exc:
+        asyncio.run(fleet.give_back(fields))
+        print(f"not registered: {exc}", file=sys.stderr)
+        sys.exit(2)
     if replaced is not None:
-        asyncio.run(fleet.revoke(replaced))
+        asyncio.run(fleet.retire(replaced, old_pem, peers))
     print(f"{'re-paired' if replaced else 'registered'} {peer.name} ({peer.id}) at {peer.addr}")
 
 
@@ -977,8 +995,9 @@ def main() -> None:
     s.set_defaults(fn=cmd_demo_seed)
     s = sub.add_parser("peer", help="the other computers this one shows in the panel")
     s.add_argument("what", choices=["add", "list", "remove"])
-    s.add_argument("target", nargs="?", default="", help="add: the pairing link; remove: the peer id")
+    s.add_argument("target", nargs="?", default="", help="add: the link `divan pair` or `divan pair --link` printed; remove: the peer id")
     s.add_argument("--owner", help="whose credential it is (a name in `people`); default the first")
+    s.add_argument("--replace", metavar="ID", help="add: the row this is another way to reach, which keeps its id")
     s.set_defaults(fn=cmd_peer)
     s = sub.add_parser("devices"); s.set_defaults(fn=cmd_devices)
     s = sub.add_parser("revoke"); s.add_argument("device_id"); s.set_defaults(fn=cmd_revoke)
