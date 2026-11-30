@@ -75,6 +75,7 @@ URGENT_STREAK = 6             # ... and goes first at most this many steps in a 
 PROGRESS_EVERY_S = 0.5        # an answer still being computed says so this often
 FINAL_WAIT_S = 0.35           # a waiting turbo transcription runs before any more tokens after this
 CHECKPOINTS = 4               # cache snapshots kept per conversation
+SHARED_PROMPTS = 4            # system prompts kept for the next call, whoever's
 SESSION_IDLE_S = 900          # a conversation's cache is dropped after this much quiet
 CACHE_BUDGET = 3 << 30        # all conversations' snapshots together
 MAX_TOKENS = 160
@@ -173,7 +174,7 @@ class TurnModel:
 
 
 # ── conversations ────────────────────────────────────────────────────────────
-@dataclass
+@dataclass(eq=False)
 class Checkpoint:
     tokens: tuple
     cache: list
@@ -282,6 +283,7 @@ class Worker(threading.Thread):
         self.final: deque[SttJob] = deque()
         self.chats: deque[ChatJob] = deque()
         self.sessions: dict[tuple, Session] = {}
+        self.shared: list[Checkpoint] = []      # system prompts of recent calls (see `_nearest`)
         self.model = None
         self.tokenizer = None
         self.whisper: dict[str, Any] = {}
@@ -537,7 +539,7 @@ class Worker(threading.Thread):
             later = self._encode(job.messages + [{"role": "assistant", "content": "x"},
                                                  {"role": "user", "content": "y"}], job.tools)
             job.mark = min(self._common(job.tokens, later), len(job.tokens) - 1)
-        cp = job.session.best(job.tokens)
+        cp = self._nearest(job)
         if cp is not None:
             job.cache = copy.deepcopy(cp.cache)
             job.reused = len(cp.tokens)
@@ -615,13 +617,38 @@ class Worker(threading.Thread):
             job.progressed = now
             job.emit({"id": job.id, "ev": "progress", "done": job.done_prefill, "of": len(job.tokens)})
 
+    def _nearest(self, job: ChatJob) -> Checkpoint | None:
+        """The longest snapshot the prompt begins with: the conversation's
+        own first, then any other's. Every call of a daemon opens with the
+        same system prompt, so a new call starts from the last one's instead
+        of computing 1,400 tokens while the caller says hello. Only tokens
+        the prompt already holds are reused, so nothing of another
+        conversation reaches this one; snapshots are copied before use and
+        never changed, so sharing the object is safe."""
+        best = job.session.best(job.tokens)
+        with self.cond:
+            others = [c for s in self.sessions.values() if s is not job.session for c in s.checkpoints]
+        for cp in [*self.shared, *others]:
+            n = len(cp.tokens)
+            if (best is None or n > len(best.tokens)) and n <= len(job.tokens) - 1 \
+                    and tuple(job.tokens[:n]) == cp.tokens:
+                best = cp
+        if best is not None and not any(best is c for c in job.session.checkpoints):
+            job.session.keep(best)
+        return best
+
     def _checkpoint(self, job: ChatJob) -> None:
         """Keep the cache as it stands at `job.mark` for later turns."""
         n = job.done_prefill
         if n <= job.reused or n != job.mark:
             return
         cache = copy.deepcopy(job.cache)
-        job.session.keep(Checkpoint(tuple(job.tokens[:n]), cache, _cache_bytes(cache)))
+        cp = Checkpoint(tuple(job.tokens[:n]), cache, _cache_bytes(cache))
+        job.session.keep(cp)
+        if job.prefill_only and not job.open_end:
+            # A call's system prompt outlives the call: kept apart from any
+            # conversation, for the next call of the day.
+            self.shared = [c for c in self.shared if c.tokens != cp.tokens][-(SHARED_PROMPTS - 1):] + [cp]
 
     # What the model writes that is not speech: a tool call, or thinking that
     # leaked through a template that ignored the switch.
