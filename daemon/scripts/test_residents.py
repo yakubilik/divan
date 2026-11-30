@@ -265,6 +265,20 @@ async def main() -> None:
     check(host2.started == [] and host2.delivered and db.residents.run(run_id)["status"] == "reported",
           "2. a run left going is waited for again, not started again")
 
+    # a delivery cut off by a restart is finished by the next process, once
+    db, host, sched = fresh(t0)
+    r = sched.add("user:hermes", "cut", "x", "daily 08:00")
+    run_id = db.residents.claim(db.residents.routine(r["id"]), local(2026, 12, 1, 8, 0))
+    db.residents.set_run(run_id, status="reported", chat_id="c", delivered=2, result="the report")
+    host3 = FakeHost()
+    sched3 = R.Scheduler(db.residents, host3, clock=Clock(local(2026, 12, 1, 8, 20)))
+    await sched3.recover()
+    await settle(sched3)
+    await sched3.recover()
+    await settle(sched3)
+    check(host3.delivered == [("cut", "reported", "the report")] and db.residents.run(run_id)["delivered"] == 1,
+          "2. a delivery cut off by a restart arrives once afterwards")
+
     # 9. notes reach the next turn once
     db, host, sched = fresh(t0)
     R.push_note(db, "home1", {"at": t0, "title": "mail", "status": "reported", "text": "Two mails."})

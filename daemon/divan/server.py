@@ -1640,7 +1640,7 @@ class Server:
 
     async def notify(self, kind: str, chat: dict) -> None:
         title = chat.get("title", "Chat")
-        if kind == "done" and (chat.get("archived") or chat.get("background")):
+        if kind == "done" and chat.get("archived"):
             # Put out of the list while it worked (the publication repairs, 20 Nov 2026:
             # a chat that does not need the owner should not message them): its end is not news.
             return
@@ -3304,6 +3304,13 @@ class Server:
 
     async def h_chat_delete(self, dev: Device, d: dict) -> dict:
         cid = d["chat_id"]
+        # A chat with no agent that had routines was their agent: they go with it.
+        if self.db.residents.resident(f"chat:{cid}"):
+            for r in self.db.residents.routines(f"chat:{cid}"):
+                self.db.residents.remove_routine(r["id"])
+            self.db.residents.drop_resident(f"chat:{cid}")
+            self._presence.pop(f"chat:{cid}", None)
+            self.resident_changed(f"chat:{cid}")
         await self.sessions.drop(cid)
         self.db.delete_chat(cid)
         shutil.rmtree(UPLOAD_DIR / "".join(c for c in cid if c.isalnum())[:32], ignore_errors=True)
@@ -4686,7 +4693,7 @@ class Server:
         label = key
         try:
             found = agents.find(key, self._account(res.get("account_id"), provider).home, res.get("cwd"))
-            label = (found or {}).get("label") or key.split(":", 1)[-1]
+            label = (found or {}).get("label") or ("Routines" if _agentless(key) else key.split(":", 1)[-1])
         except Exception:
             pass
         spec = {"provider": provider, "title": label, "model": res.get("model"),
@@ -4712,7 +4719,7 @@ class Server:
     async def h_resident_home(self, dev: Device, d: dict) -> dict:
         """`{agent_id, account_id?, provider?}` -> `{resident, chat_id}`: the
         agent's home chat, made a resident and given one if it had neither."""
-        res = await self._resident_for(d, create=True)
+        res = await self._resident_for(d, create=d.get("create", True) is not False)
         cid = await self.resident_home(res)
         self._presence_soon()
         return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"])), "chat_id": cid}

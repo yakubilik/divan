@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS routine_runs (
   chat_id TEXT,
   note TEXT,
   delivered INTEGER DEFAULT 0,
+  result TEXT,
   UNIQUE(routine_id, slot)
 );
 CREATE INDEX IF NOT EXISTS idx_runs_agent ON routine_runs(agent_id, id);
@@ -499,6 +500,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     have = {r[1] for r in conn.execute("PRAGMA table_info(routines)")}
     if "cwd" not in have:
         conn.execute("ALTER TABLE routines ADD COLUMN cwd TEXT")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(routine_runs)")}
+    if "result" not in have:
+        conn.execute("ALTER TABLE routine_runs ADD COLUMN result TEXT")
     conn.commit()
 
 
@@ -534,6 +538,9 @@ class Store:
 
     def residents(self) -> list[dict]:
         return self._all("SELECT * FROM residents ORDER BY created_at")
+
+    def drop_resident(self, agent_id: str) -> None:
+        self._write("DELETE FROM residents WHERE agent_id=?", (agent_id,))
 
     def resident_by_home(self, chat_id: str) -> dict | None:
         return self._one("SELECT * FROM residents WHERE home_chat_id=?", (chat_id,))
@@ -623,10 +630,15 @@ class Store:
     def running(self) -> list[dict]:
         return self._all("SELECT * FROM routine_runs WHERE status='running' ORDER BY id")
 
+    def undelivered(self) -> list[dict]:
+        """Results that were on their way to the home chat when the last
+        process stopped (`delivered` 2: due, not yet in)."""
+        return self._all("SELECT * FROM routine_runs WHERE delivered=2 ORDER BY id")
+
     def delivered_since(self, agent_id: str, since: float) -> int:
         r = self._c.execute(
             "SELECT COUNT(*) FROM routine_runs r JOIN routines t ON t.id=r.routine_id "
-            "WHERE r.agent_id=? AND r.delivered=1 AND t.kind='check' AND r.ended_at>=?",
+            "WHERE r.agent_id=? AND r.delivered IN (1, 2) AND t.kind='check' AND r.ended_at>=?",
             (agent_id, since)).fetchone()
         return int(r[0])
 
@@ -822,6 +834,16 @@ class Scheduler:
     async def recover(self) -> None:
         """Finish the runs the last process left going. The CLI outlived it;
         only the waiting has to be picked up again."""
+        for run in self.store.undelivered():
+            r = self.store.routine(run["routine_id"])
+            if r is None or not run.get("result"):
+                self.store.set_run(run["id"], delivered=0)
+                continue
+            res = self.store.resident(r["agent_id"]) or {"agent_id": r["agent_id"]}
+            status = "failed" if run["status"] == "failed" else "reported"
+            task = asyncio.create_task(self._deliver(res, r, run["id"], run["result"], status))
+            self.tasks[-run["id"]] = task
+            task.add_done_callback(lambda _t, i=-run["id"]: self.tasks.pop(i, None))
         for run in self.store.running():
             r = self.store.routine(run["routine_id"])
             if r is None:
@@ -885,7 +907,7 @@ class Scheduler:
             self.store.set_routine(routine["id"], last_status="quiet")
             self.host.changed(agent_id)
             return
-        self.store.set_run(run_id, status="reported", ended_at=now)
+        self.store.set_run(run_id, status="reported", ended_at=now, result=outcome.text.strip()[:20000])
         self.store.set_routine(routine["id"], last_status="reported")
         if fresh["kind"] == "check" and self.store.delivered_since(agent_id, start_of_day(now)) >= DAILY_CAP:
             self.store.set_run(run_id, note="kept, not sent: the daily cap was reached")
@@ -896,8 +918,12 @@ class Scheduler:
 
     async def _deliver(self, res: dict, routine: dict, run_id: int, text: str, status: str) -> None:
         run = self.store.run(run_id) or {"id": run_id}
-        if run.get("delivered"):
+        if run.get("delivered") == 1:
             return
+        # Due before it is attempted: a delivery that is waiting for the home
+        # chat's turn when the daemon stops is finished by the next one.
+        self.store.set_run(run_id, delivered=2, result=text[:20000])
+        run = self.store.run(run_id) or run
         try:
             await self.host.deliver(res, routine, run, text, status)
             self.store.set_run(run_id, delivered=1)

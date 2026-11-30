@@ -296,7 +296,7 @@ def cmd_resident(args: argparse.Namespace) -> None:
             data["paused"] = False
         r = asyncio.run(_protocol(cfg, "resident.set", data))["resident"]
     else:
-        r = asyncio.run(_protocol(cfg, "resident.home", data))["resident"]
+        r = asyncio.run(_protocol(cfg, "resident.home", {**data, "create": False}))["resident"]
     p = r.get("presence") or {}
     print(f"{r['agent_id']}: proactivity {r['proactivity']}, quiet hours {r.get('quiet_hours') or 'none'}, "
           f"{'paused' if r.get('paused') else 'active'}, {r.get('routines', 0)} routine(s) on, "
