@@ -27,6 +27,13 @@ the user asks for them.
   *listing* of file paths from those repositories, used so that the store is not
   empty when GitHub's API is rate-limited. It contains no third-party content.
 
+## Code adapted from other projects
+
+- **Hermes Agent** (Nous Research, MIT): the routine scheduler's contract and
+  its silence matcher in `daemon/divan/residents.py` follow Hermes Agent's
+  `cron/scheduler.py` and `gateway/response_filters.py`. Copyright (c) 2025
+  Nous Research; the MIT licence's permission notice applies to those parts.
+
 ## Fonts and icons the app ships
 
 - **Geist** and **Geist Mono** (`app/assets/fonts/*.ttf`) are licensed under

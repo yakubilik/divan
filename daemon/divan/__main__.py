@@ -152,6 +152,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())
         follower = asyncio.create_task(srv.follow_tickets())
+        # Resident agents' routines, and what each agent is doing now.
+        routines = asyncio.create_task(srv.residents_loop())
         # Plane's board and the queue: a queue-labelled item moved to In Progress
         # is filed, and what the queue does with it comes back (plane_sync.py).
         planer = asyncio.create_task(srv.plane_sync.loop()) if cfg.plane.get("url") else None
@@ -184,6 +186,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             updater.cancel()
             resumer.cancel()
             follower.cancel()
+            routines.cancel()
             if planer is not None:
                 planer.cancel()
             warmer.cancel()
@@ -203,6 +206,101 @@ def cmd_serve(args: argparse.Namespace) -> None:
             await srv.concierge.close()
 
     asyncio.run(main())
+
+
+def _here(args: argparse.Namespace) -> dict:
+    """Which agent a routine command is about: the chat it is run from, the
+    way `ustabasi add` knows its chat, or one named with `--agent`."""
+    here = os.environ.get("DIVAN_CHAT_ID")
+    if getattr(args, "agent", None):
+        return {"agent_id": args.agent, **({"from_chat": here} if here else {})}
+    chat = getattr(args, "chat", None) or here
+    if not chat:
+        raise SystemExit("run this from inside a Divan chat, or name the agent with --agent")
+    return {"chat_id": chat, **({"from_chat": here} if here and here != chat else {})}
+
+
+def _from() -> dict:
+    here = os.environ.get("DIVAN_CHAT_ID")
+    return {"from_chat": here} if here else {}
+
+
+def _when(t: float | None) -> str:
+    return time.strftime("%a %d %b %H:%M", time.localtime(t)) if t else "-"
+
+
+def _routine_line(r: dict) -> str:
+    state = "on" if r.get("enabled") else "off"
+    last = f", last {r['last_status']} {_when(r.get('last_run_at'))}" if r.get("last_status") else ""
+    return (f"{r['id']}  [{state}] {r['title']} ({r['kind']}, {r['schedule']}) "
+            f"next {_when(r.get('next_run_at'))}{last}")
+
+
+def cmd_routine(args: argparse.Namespace) -> None:
+    """`divan routine add|list|pause|resume|rm|run|runs`: an agent's own schedule,
+    from the chat it lives in. See docs/RESIDENTS.md."""
+    cfg = Config.load()
+    what = args.what
+
+    def call(typ: str, data: dict) -> dict:
+        return asyncio.run(_protocol(cfg, typ, data))
+
+    if what == "add":
+        prompt = " ".join(args.prompt).strip()
+        if prompt == "-" or not prompt:
+            prompt = sys.stdin.read().strip()
+        r = call("routine.add", {**_here(args), "title": args.title, "prompt": prompt,
+                                 "schedule": args.schedule, "kind": args.kind, "model": args.model})
+        print("added  " + _routine_line(r))
+    elif what == "list":
+        r = call("routine.list", _here(args))
+        for x in r.get("routines") or []:
+            print(_routine_line(x))
+        if not r.get("routines"):
+            print("no routines")
+        if args.runs:
+            for x in r.get("runs") or []:
+                print(f"  run {x['id']}  {x.get('title')}: {x['status']} {_when(x.get('started_at'))}"
+                      + (f"  ({x['note']})" if x.get("note") else ""))
+    elif what in ("pause", "resume"):
+        r = call("routine.update", {**_from(), "id": args.id, "enabled": what == "resume"})
+        print(_routine_line(r))
+    elif what == "rm":
+        call("routine.remove", {**_from(), "id": args.id})
+        print(f"removed {args.id}")
+    elif what == "run":
+        r = call("routine.run", {**_from(), "id": args.id})
+        print(f"started run {r['run_id']}; its result arrives in the agent's chat")
+    elif what == "edit":
+        data = {**_from(), "id": args.id}
+        for k in ("title", "schedule", "kind", "model"):
+            if getattr(args, k, None):
+                data[k] = getattr(args, k)
+        if args.prompt:
+            data["prompt"] = " ".join(args.prompt)
+        print(_routine_line(call("routine.update", data)))
+
+
+def cmd_resident(args: argparse.Namespace) -> None:
+    """`divan resident set|show`: how forward the agent is, and when it keeps quiet."""
+    cfg = Config.load()
+    data = _here(args)
+    if args.what == "set":
+        if args.proactivity:
+            data["proactivity"] = args.proactivity
+        if args.quiet is not None:
+            data["quiet_hours"] = args.quiet
+        if args.pause:
+            data["paused"] = True
+        if args.unpause:
+            data["paused"] = False
+        r = asyncio.run(_protocol(cfg, "resident.set", data))["resident"]
+    else:
+        r = asyncio.run(_protocol(cfg, "resident.home", {**data, "create": False}))["resident"]
+    p = r.get("presence") or {}
+    print(f"{r['agent_id']}: proactivity {r['proactivity']}, quiet hours {r.get('quiet_hours') or 'none'}, "
+          f"{'paused' if r.get('paused') else 'active'}, {r.get('routines', 0)} routine(s) on, "
+          f"now {p.get('state', '?')}, home chat {r.get('home_chat_id')}")
 
 
 def cmd_secret(args: argparse.Namespace) -> None:
@@ -1006,6 +1104,36 @@ def main() -> None:
     s = sub.add_parser("unlock", help="lift a tunnel lock on an address, without a restart")
     s.add_argument("addr"); s.set_defaults(fn=cmd_unlock)
     s = sub.add_parser("status"); s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("routine", help="an agent's own schedule: add, list, pause, resume, rm, run")
+    rt = s.add_subparsers(dest="what", required=True)
+    for name in ("add", "list", "pause", "resume", "rm", "run", "edit"):
+        q = rt.add_parser(name)
+        q.add_argument("--agent", help="the agent, when not run from its chat")
+        q.add_argument("--chat", help="the chat, when DIVAN_CHAT_ID is not set")
+        if name in ("pause", "resume", "rm", "run", "edit"):
+            q.add_argument("id")
+        if name in ("add", "edit"):
+            q.add_argument("--title", required=name == "add")
+            q.add_argument("--schedule", required=name == "add",
+                           help="every 30m | daily 08:00 | weekdays 09:00 | mon,thu 09:30 | at 2026-12-01 09:00 | cron")
+            q.add_argument("--kind", choices=["check", "task"], default="check" if name == "add" else None)
+            q.add_argument("--model")
+            q.add_argument("prompt", nargs="*", help="the instructions; '-' or nothing reads stdin")
+        if name == "list":
+            q.add_argument("--runs", action="store_true", help="the newest runs too")
+    s.set_defaults(fn=cmd_routine)
+    s = sub.add_parser("resident", help="an agent's proactivity, quiet hours and pause")
+    rs = s.add_subparsers(dest="what", required=True)
+    for name in ("set", "show"):
+        q = rs.add_parser(name)
+        q.add_argument("--agent")
+        q.add_argument("--chat")
+        if name == "set":
+            q.add_argument("--proactivity", choices=["off", "low", "normal", "high"])
+            q.add_argument("--quiet", help="22:00-08:00, or off")
+            q.add_argument("--pause", action="store_true")
+            q.add_argument("--unpause", action="store_true")
+    s.set_defaults(fn=cmd_resident)
     s = sub.add_parser("secret", help="keep a key from stdin in the keychain, to share in a chat")
     s.add_argument("what", choices=["put"])
     s.add_argument("name", help="a-z, 0-9 and '-': the item becomes rac-secret-<name>")

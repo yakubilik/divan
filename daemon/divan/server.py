@@ -53,10 +53,11 @@ from .office import DivanOffice, OfficeTap
 from . import captcha as captchamod
 from . import term as termmod
 from . import ustabasi as ustabasimod
+from . import residents as residentsmod
 from . import divan as divanmod
 from .session import HELD_SENDS
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
-                      approval_gone,
+                      approval_gone, plain,
                       with_project)
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
@@ -85,7 +86,7 @@ STEP_PAIR_S = 600.0
 # Only English is written here; a device that asks for a language this table
 # does not carry is answered in English rather than refused.
 PUSH_TEXT = {
-    "en": {"approval": "Approval pending", "done": "Task finished"},
+    "en": {"approval": "Approval pending", "done": "Task finished", "report": "New message"},
 }
 
 # What the tunnel has to say for itself, in the same languages `hello` accepts.
@@ -113,6 +114,8 @@ TUNNEL_PUSH_TEXT = {
 
 # The Turkish texts come from the language pack (tr/daemon/server.json).
 _TR = langmod.load("tr", "daemon/server")
+if isinstance(_TR.get("push_text"), dict):
+    PUSH_TEXT["tr"] = {**PUSH_TEXT["en"], **_TR["push_text"]}
 if isinstance(_TR.get("captcha_push"), str):
     CAPTCHA_PUSH_TEXT["tr"] = _TR["captcha_push"]
 if isinstance(_TR.get("tunnel_push"), dict):
@@ -461,6 +464,10 @@ class Server:
         # The streaming voice session (voice.py): one per call, each with its
         # own warm fast layer, all following the chats they handed work to.
         self.voice = voicemod.Hub(self)
+        # Resident agents: their routines, the runs, and what each is doing now.
+        self.residents = residentsmod.Scheduler(self.db.residents, ResidentHost(self))
+        self._presence: dict[str, dict] = {}
+        self._presence_task: asyncio.Task | None = None
         # Shells on a pty (term.py), whose output goes only to the sockets
         # attached to each one rather than to every client.
         self.terms = termmod.Terms(self.send_to)
@@ -1490,6 +1497,8 @@ class Server:
         # After the event itself, so a call never says a turn is done before
         # the phone has been told that it is.
         self.voice.observe(event)
+        if event.get("event") == "chat.updated" and self._presence:
+            self._presence_soon()
 
     def _sweep_later(self, key: str | None) -> None:
         """A reading for this account was just written down; let the pool act
@@ -1640,6 +1649,10 @@ class Server:
                 continue
             if kind == "approval" and d.push_approval:
                 body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["approval"]
+            elif kind == "report" and d.push_done:
+                # Something an agent did on its own: a routine's result in
+                # its home chat. The banner names the chat, never the words.
+                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["report"]
             elif kind == "done" and d.push_done:
                 # Sent to connected phones too. A phone that is looking at this
                 # very chat silences it itself — the computer cannot know what
@@ -1654,7 +1667,9 @@ class Server:
             # guess whose it was, and opened it against whichever one it
             # happened to be connected to, which does not have it.
             await send_push([d.push_token], title, body, {
-                "chat_id": chat.get("id"), "kind": kind,
+                # A report opens its chat the way a finished turn does; a
+                # phone from before reports knows `done` and nothing else.
+                "chat_id": chat.get("id"), "kind": "done" if kind == "report" else kind,
                 "device_id": d.id, "host_name": self.cfg.host_name,
             })
 
@@ -3289,6 +3304,13 @@ class Server:
 
     async def h_chat_delete(self, dev: Device, d: dict) -> dict:
         cid = d["chat_id"]
+        # A chat with no agent that had routines was their agent: they go with it.
+        if self.db.residents.resident(f"chat:{cid}"):
+            for r in self.db.residents.routines(f"chat:{cid}"):
+                self.db.residents.remove_routine(r["id"])
+            self.db.residents.drop_resident(f"chat:{cid}")
+            self._presence.pop(f"chat:{cid}", None)
+            self.resident_changed(f"chat:{cid}")
         await self.sessions.drop(cid)
         self.db.delete_chat(cid)
         shutil.rmtree(UPLOAD_DIR / "".join(c for c in cid if c.isalnum())[:32], ignore_errors=True)
@@ -4608,6 +4630,236 @@ class Server:
     # The longest a person can ask for: a year. Anything past it is a typo.
     AUTO_ARCHIVE_MAX_H = 24 * 365
 
+    # ── resident agents ─────────────────────────────────────────────────────
+    # The protocol half of `residents.py`: an agent's home chat, its routines
+    # and runs, and what it is doing now. See docs/RESIDENTS.md.
+
+    def _resident_err(self, exc: "residentsmod.ResidentError") -> Err:
+        return Err(exc.code, str(exc))
+
+    def _not_from_a_run(self, d: dict) -> None:
+        """A routine's run neither makes nor changes routines, whichever agent
+        or chat it names: `from_chat` is the chat the command ran in."""
+        for key in ("from_chat", "chat_id"):
+            chat = self.db.get_chat(str(d[key])) if d.get(key) else None
+            if chat and chat.get("background"):
+                raise Err("background_chat", "a routine's run does not make or change routines")
+
+    async def _resident_for(self, d: dict, create: bool = False) -> dict:
+        """The resident a request is about: by `agent_id`, or by `chat_id` —
+        the chat an agent is talking in, which becomes its home when it has
+        none. A routine's own run never makes routines."""
+        store = self.db.residents
+        if d.get("chat_id"):
+            chat = self.db.get_chat(str(d["chat_id"]))
+            if chat is None:
+                raise Err("no_chat", "no such chat")
+            if chat.get("background"):
+                raise Err("background_chat", "a routine's run does not make or change routines")
+            # A chat with no agent is its own resident: two such chats in two
+            # projects are not one agent, and each hears from its own routines.
+            key = chat.get("agent_id") or f"chat:{chat['id']}"
+            res = store.resident(key)
+            home = self.db.get_chat(res["home_chat_id"]) if res and res.get("home_chat_id") else None
+            if res is None or home is None or home.get("background"):
+                if not create and res is None:
+                    raise Err("no_resident", "this agent has no routines yet")
+                res = store.put_resident(
+                    key, home_chat_id=chat["id"], provider=chat["provider"],
+                    account_id=chat.get("account_id"), model=chat.get("model"),
+                    effort=chat.get("effort"), cwd=chat.get("cwd"))
+                self.db.update_chat(chat["id"], pinned=1)
+                log.info("agent %s lives in chat %s from now on", key, chat["id"])
+            return res
+        key = str(d.get("agent_id") or "")
+        if not key:
+            raise Err("no_resident", "say which agent, or which chat")
+        res = store.resident(key)
+        if res is None:
+            if not create:
+                raise Err("no_resident", "this agent has no routines yet")
+            res = store.put_resident(key, provider=d.get("provider") or "claude",
+                                     account_id=d.get("account_id"))
+        return res
+
+    async def resident_home(self, res: dict) -> str:
+        """The agent's home chat, opened the first time it is needed."""
+        cid = res.get("home_chat_id")
+        chat = self.db.get_chat(cid) if cid else None
+        if chat is not None and not chat.get("background"):
+            return cid
+        key = res["agent_id"]
+        provider = res.get("provider") or "claude"
+        label = key
+        try:
+            found = agents.find(key, self._account(res.get("account_id"), provider).home, res.get("cwd"))
+            label = (found or {}).get("label") or ("Routines" if _agentless(key) else key.split(":", 1)[-1])
+        except Exception:
+            pass
+        spec = {"provider": provider, "title": label, "model": res.get("model"),
+                "effort": res.get("effort"), "cwd": res.get("cwd"), "account_id": res.get("account_id")}
+        if not _agentless(key):
+            spec["agent_id"] = key
+        chat = await self.h_chat_create(None, {k: v for k, v in spec.items() if v})
+        self.db.update_chat(chat["id"], pinned=1)
+        self.db.residents.put_resident(key, home_chat_id=chat["id"], provider=chat["provider"],
+                                       account_id=chat.get("account_id"), model=chat.get("model"),
+                                       cwd=chat.get("cwd"))
+        log.info("opened home chat %s for agent %s", chat["id"], key)
+        return chat["id"]
+
+    def _resident_row(self, res: dict) -> dict:
+        n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"])
+        return {**residentsmod.public(res), "routines": n,
+                "presence": self._presence.get(res["agent_id"]) or self._presence_of(res)}
+
+    async def h_resident_list(self, dev: Device, d: dict) -> dict:
+        return {"residents": [self._resident_row(r) for r in self.db.residents.residents()]}
+
+    async def h_resident_home(self, dev: Device, d: dict) -> dict:
+        """`{agent_id, account_id?, provider?}` -> `{resident, chat_id}`: the
+        agent's home chat, made a resident and given one if it had neither."""
+        res = await self._resident_for(d, create=d.get("create", True) is not False)
+        cid = await self.resident_home(res)
+        self._presence_soon()
+        return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"])), "chat_id": cid}
+
+    async def h_resident_set(self, dev: Device, d: dict) -> dict:
+        """`{agent_id | chat_id, proactivity?, quiet_hours?, paused?}`."""
+        self._not_from_a_run(d)
+        res = await self._resident_for(d, create=True)
+        fields: dict = {}
+        if d.get("proactivity") is not None:
+            if d["proactivity"] not in residentsmod.PROACTIVITY:
+                raise Err("bad_proactivity", "proactivity is one of " + ", ".join(residentsmod.PROACTIVITY))
+            fields["proactivity"] = d["proactivity"]
+        if "quiet_hours" in d:
+            try:
+                fields["quiet_start"], fields["quiet_end"] = residentsmod.parse_quiet(d["quiet_hours"])
+            except residentsmod.ResidentError as exc:
+                raise self._resident_err(exc)
+        if d.get("paused") is not None:
+            fields["paused"] = 1 if d["paused"] else 0
+        res = self.db.residents.put_resident(res["agent_id"], **fields)
+        self.resident_changed(res["agent_id"])
+        return {"resident": self._resident_row(res)}
+
+    async def h_routine_list(self, dev: Device, d: dict) -> dict:
+        """`{agent_id? | chat_id?}` -> `{routines, runs}`: every routine (of one
+        agent when named) and the newest runs, each run with its routine's title."""
+        agent = None
+        if d.get("agent_id") or d.get("chat_id"):
+            agent = (await self._resident_for(d))["agent_id"]
+        routines = self.db.residents.routines(agent)
+        runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20)))
+        return {"routines": [residentsmod.routine_public(r) for r in routines], "runs": runs}
+
+    def _titled(self, runs: list[dict]) -> list[dict]:
+        titles = {r["id"]: r["title"] for r in self.db.residents.routines()}
+        return [{**r, "title": titles.get(r["routine_id"])} for r in runs]
+
+    async def h_routine_add(self, dev: Device, d: dict) -> dict:
+        """`{chat_id | agent_id, title, prompt, schedule, kind?, model?}` -> the routine."""
+        self._not_from_a_run(d)
+        res = await self._resident_for(d, create=True)
+        asking = self.db.get_chat(str(d["chat_id"])) if d.get("chat_id") else None
+        try:
+            r = self.residents.add(res["agent_id"], d.get("title"), d.get("prompt"), d.get("schedule"),
+                                   kind=d.get("kind") or "check", model=d.get("model"),
+                                   cwd=(asking or {}).get("cwd") or d.get("cwd"),
+                                   created_by="agent" if dev is not None and dev.name == "cli" else "person")
+        except residentsmod.ResidentError as exc:
+            raise self._resident_err(exc)
+        log.info("routine %s (%s, %s) added for %s", r["id"], r["title"], r["schedule"], res["agent_id"])
+        return residentsmod.routine_public(r)
+
+    async def h_routine_update(self, dev: Device, d: dict) -> dict:
+        """`{id, title?, prompt?, schedule?, kind?, model?, enabled?}` -> the routine."""
+        self._not_from_a_run(d)
+        try:
+            r = self.residents.update(str(d.get("id") or ""), **{k: d.get(k) for k in (
+                "title", "prompt", "schedule", "kind", "model", "enabled") if k in d})
+        except residentsmod.ResidentError as exc:
+            raise self._resident_err(exc)
+        return residentsmod.routine_public(r)
+
+    async def h_routine_remove(self, dev: Device, d: dict) -> dict:
+        self._not_from_a_run(d)
+        try:
+            self.residents.remove(str(d.get("id") or ""))
+        except residentsmod.ResidentError as exc:
+            raise self._resident_err(exc)
+        return {"removed": True}
+
+    async def h_routine_run(self, dev: Device, d: dict) -> dict:
+        """`{id}` -> `{run_id}`: one run now, beside the schedule."""
+        self._not_from_a_run(d)
+        try:
+            return {"run_id": self.residents.run_now(str(d.get("id") or ""))}
+        except residentsmod.ResidentError as exc:
+            raise self._resident_err(exc)
+
+    async def h_routine_runs(self, dev: Device, d: dict) -> dict:
+        runs = self.db.residents.runs(routine_id=d.get("routine_id"), agent_id=d.get("agent_id"),
+                                      limit=min(100, int(d.get("limit") or 20)))
+        return {"runs": self._titled(runs)}
+
+    # presence
+    def _presence_of(self, res: dict) -> dict:
+        home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
+        runs = self._titled(self.db.residents.runs(agent_id=res["agent_id"], limit=10))
+        chats = {r["chat_id"]: self.db.get_chat(r["chat_id"]) or {}
+                 for r in runs if r["status"] == "running" and r.get("chat_id")}
+        return residentsmod.presence(res, home, runs, chats)
+
+    def resident_changed(self, agent_id: str | None = None) -> None:
+        """Routines moved: tell the screens, and look at presence again."""
+        task = asyncio.create_task(self.broadcast({"seq": None, "chat_id": None, "event": "routines.changed",
+                                                   "data": {"agent_id": agent_id}, "ts": time.time()}))
+        self._alerts.add(task)
+        task.add_done_callback(self._alerts.discard)
+        self._presence_soon()
+
+    def _presence_soon(self) -> None:
+        """Work presence out again in a moment: a turn sends several
+        `chat.updated` in a row, and one look after them is enough."""
+        if self._presence_task and not self._presence_task.done():
+            return
+
+        async def later() -> None:
+            await asyncio.sleep(0.4)
+            await self.presence_refresh()
+        self._presence_task = asyncio.create_task(later())
+
+    async def presence_refresh(self) -> None:
+        for res in self.db.residents.residents():
+            try:
+                p = self._presence_of(res)
+            except Exception:
+                log.exception("presence of %s", res["agent_id"])
+                continue
+            old = self._presence.get(res["agent_id"])
+            if old and {k: v for k, v in old.items() if k != "since"} == \
+                    {k: v for k, v in p.items() if k != "since"}:
+                continue
+            self._presence[res["agent_id"]] = p
+            await self.broadcast({"seq": None, "chat_id": p.get("home_chat_id"), "event": "agent.presence",
+                                  "data": p, "ts": time.time()})
+
+    async def residents_loop(self) -> None:
+        """The scheduler, and presence looked at again each minute (quiet
+        hours begin and end without any chat moving)."""
+        async def clock() -> None:
+            while True:
+                await self.presence_refresh()
+                await asyncio.sleep(60)
+        tick = asyncio.create_task(clock())
+        try:
+            await self.residents.loop()
+        finally:
+            tick.cancel()
+            await self.residents.close()
+
     async def h_chat_autoarchive(self, dev: Device, d: dict) -> dict:
         """Read, or with `hours`, set how long a chat may be quiet before it is
         archived. 0 turns it off. Written to config.toml, and the sweep runs at
@@ -4646,3 +4898,115 @@ def _ver(cmd: list[str]) -> str | None:
         return (r.stdout or r.stderr).strip().splitlines()[0][:40]
     except Exception:
         return None
+
+
+def _agentless(agent_id: str) -> bool:
+    """A resident that is a chat with no agent rather than an agent."""
+    return agent_id == "default" or agent_id.startswith("chat:")
+
+
+class ResidentHost(residentsmod.Host):
+    """What the routine scheduler does through the daemon: a run is a chat
+    like any other, on the agent's own account and through the session layer,
+    so its approvals reach the phone and its CLI survives a restart."""
+
+    #: A run's chat that sits idle with no turn finished this long has lost its
+    #: turn (a restart it did not survive) and is counted as failed.
+    LOST_S = 120.0
+    #: How long a report waits for the home chat's turn to end before it goes
+    #: in anyway.
+    DELIVER_WAIT_S = 600.0
+
+    def __init__(self, server: "Server"):
+        self.s = server
+
+    async def start(self, resident: dict, routine: dict, prompt: str, opened) -> str:
+        srv = self.s
+        provider = resident.get("provider") or "claude"
+        spec = {"provider": provider, "model": routine.get("model") or resident.get("model"),
+                "effort": resident.get("effort"), "account_id": resident.get("account_id"),
+                "cwd": routine.get("cwd") or resident.get("cwd"), "title": routine["title"],
+                "background": True}
+        if not _agentless(resident["agent_id"]):
+            spec["agent_id"] = resident["agent_id"]
+        chat = await srv.h_chat_create(None, {k: v for k, v in spec.items() if v})
+        cid = chat["id"]
+        opened(cid)
+        await srv.sessions.get(cid).send(prompt, None, silent=True)
+        # Filed with the jobs that run out of sight; an approval it stops on
+        # still brings it back to the list.
+        srv.db.update_chat(cid, archived=1)
+        if s := srv.sessions.peek(cid):
+            s.archived_by_hand()
+        return cid
+
+    async def wait(self, chat_id: str, timeout: float) -> residentsmod.Outcome:
+        srv = self.s
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        idle_since: float | None = None
+        while True:
+            chat = srv.db.get_chat(chat_id)
+            if chat is None:
+                return residentsmod.Outcome(error="its chat was deleted")
+            s = srv.sessions.peek(chat_id)
+            # Only an agent left running will come back with more to say; a
+            # shell left in the background (a server, a tail) will not.
+            agents_out = any((b or {}).get("kind") in ("local_agent", "local_workflow")
+                             for b in chat.get("bg") or [])
+            busy = bool(s and s.is_busy()) or chat.get("status") != "idle" or agents_out
+            if busy:
+                idle_since = None
+            else:
+                ends = srv.db.tail_events(chat_id, ("turn.done", "turn.error"), limit=1)
+                idle_since = idle_since or loop.time()
+                # Idle twice in a row: a turn that hands over to a background
+                # agent's continuation is idle for a moment in between.
+                if ends and loop.time() - idle_since >= 2.0:
+                    if ends[0]["event"] == "turn.error":
+                        return residentsmod.Outcome(error=str((ends[0]["data"] or {}).get("message") or "error"))
+                    said = srv.db.tail_events(chat_id, ("message.assistant",), limit=1)
+                    text = str((said[0]["data"] or {}).get("text") or "") if said else ""
+                    self._file_away(chat_id)
+                    return residentsmod.Outcome(text=text)
+                if not ends and loop.time() - idle_since > self.LOST_S:
+                    return residentsmod.Outcome(error="the run stopped without finishing")
+            if loop.time() > deadline:
+                if s:
+                    await s.interrupt()
+                return residentsmod.Outcome(error=f"it took longer than {int(timeout // 60)} minutes")
+            await asyncio.sleep(1.0)
+
+    def _file_away(self, chat_id: str) -> None:
+        chat = self.s.db.get_chat(chat_id)
+        if chat and not chat.get("archived"):
+            self.s.db.update_chat(chat_id, archived=1)
+
+    async def deliver(self, resident: dict, routine: dict, run: dict, text: str, status: str) -> None:
+        srv = self.s
+        home = await srv.resident_home(srv.db.residents.resident(resident["agent_id"]) or resident)
+        # Not into the middle of a turn: the answer being written would be
+        # split around it, and the turn's closing preview would be the report.
+        loop = asyncio.get_running_loop()
+        until = loop.time() + self.DELIVER_WAIT_S
+        while (s := srv.sessions.peek(home)) and s.is_busy() and loop.time() < until:
+            await asyncio.sleep(2.0)
+        now = time.time()
+        await srv.sessions.get(home).emit("message.assistant", {
+            "segment": residentsmod.DELIVERED_SEGMENT + int(run["id"]), "text": text,
+            "origin": {"kind": "routine", "routine_id": routine["id"], "run_id": run["id"],
+                       "title": routine["title"], "status": status, "chat_id": run.get("chat_id")},
+        }, True)
+        srv.db.update_chat(home, last_preview=plain(text)[:200])
+        chat = srv.db.mark_chat(home, done_at=now, done_failed=1 if status == "failed" else 0)
+        await srv.broadcast({"seq": None, "chat_id": home, "event": "chat.updated", "data": chat, "ts": now})
+        residentsmod.push_note(srv.db, home, {"at": now, "title": routine["title"], "status": status,
+                                              "text": text, "run_id": run["id"]})
+        await srv.notify("report", chat)
+        log.info("routine %s run %s: delivered to %s (%s)", routine["id"], run["id"], home, status)
+
+    def changed(self, agent_id: str) -> None:
+        try:
+            self.s.resident_changed(agent_id)
+        except RuntimeError:            # no running loop: a test driving the store alone
+            pass

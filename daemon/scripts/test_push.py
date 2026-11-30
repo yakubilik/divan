@@ -72,7 +72,7 @@ async def bodies(devices: list[Device], kind: str) -> list[dict]:
 async def main() -> None:
     print("the table is English and only English")
     check(list(PUSH_TEXT) == ["en"], "one row, 'en'", repr(list(PUSH_TEXT)))
-    check(set(PUSH_TEXT["en"]) == {"approval", "done"}, "and it answers both kinds",
+    check(set(PUSH_TEXT["en"]) == {"approval", "done", "report"}, "and it answers every kind",
           repr(sorted(PUSH_TEXT["en"])))
 
     print("\na language the table does not carry is answered in English")
