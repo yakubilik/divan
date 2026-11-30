@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -47,6 +48,7 @@ import secrets
 import time
 from pathlib import Path
 from typing import Callable
+from http.cookiejar import DefaultCookiePolicy
 from urllib.parse import urlsplit
 
 import httpx
@@ -289,6 +291,43 @@ def _without_pass(raw: str) -> str:
                      if p.strip() and not p.strip().startswith(PASS_COOKIE + "="))
 
 
+#: websockets 15 looks for a proxy by itself; before that there is none to refuse.
+PROXY_ARG = "proxy" in inspect.signature(websockets.connect).parameters
+
+
+class Via(httpx.AsyncBaseTransport):
+    """Plane at an address of this machine's own (`[plane] via`): a local port
+    that leads to it when its own address does not. Plane is still asked by its
+    own name, which is what its pages and the phone know it by."""
+
+    def __init__(self, via: str, inner: httpx.AsyncBaseTransport | None = None) -> None:
+        self.at = httpx.URL(via)
+        self.inner = inner or httpx.AsyncHTTPTransport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        request.url = request.url.copy_with(scheme=self.at.scheme, host=self.at.host, port=self.at.port)
+        return await self.inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
+
+def via_of(plane: dict) -> str:
+    """`[plane] via`, or nothing when it is not a plain http address with a
+    port: it is typed by hand, and a slip must not stop the daemon."""
+    via = str(plane.get("via") or "").strip()
+    if not via:
+        return ""
+    try:
+        u = urlsplit(via)
+        if u.scheme == "http" and u.hostname and u.port and httpx.URL(via).host:
+            return f"http://{u.netloc}"
+    except (ValueError, httpx.InvalidURL):
+        pass
+    log.error("[plane] via is not http://host:port, ignored: %r", via)
+    return ""
+
+
 # ── the gateway ───────────────────────────────────────────────────────────
 class PlaneGateway:
     """An ASGI app: everything that reaches it goes to Plane."""
@@ -298,7 +337,7 @@ class PlaneGateway:
 
     def __init__(self, upstream: str, key: bytes, ancestors: list[str],
                  session_for: Callable[[str], str | None] | None = None,
-                 labels: tuple[str, str] = (BOT, HUMAN)) -> None:
+                 labels: tuple[str, str] = (BOT, HUMAN), via: str = "") -> None:
         u = urlsplit(upstream.rstrip("/"))
         # The queue's label and the person label (plane_sync.labels).
         self.labels = labels
@@ -312,8 +351,12 @@ class PlaneGateway:
         self.key = key
         # Who may frame Plane: the panel's own origins.
         self.ancestors = " ".join(sorted(set(a.rstrip("/") for a in ancestors if a)))
+        self.via = via
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0),
-                                        follow_redirects=False)
+                                        follow_redirects=False, transport=Via(via) if via else None)
+        # One client, everybody's requests: a cookie Plane sets for one person
+        # must not be kept and sent along with the next person's.
+        self.client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         self._told = Told()
 
     # who is asking, and from where
@@ -559,9 +602,16 @@ class PlaneGateway:
         msg = await receive()  # websocket.connect
         if msg["type"] != "websocket.connect":
             return
+        at = {}
+        if self.via:
+            v = urlsplit(self.via)
+            url = "ws" + url[url.index(":"):]
+            at = {"host": v.hostname, "port": v.port}
+            if PROXY_ARG:
+                at["proxy"] = None       # a port on this machine is no proxy's to dial
         try:
             up = await websockets.connect(
-                url, additional_headers=self._upstream_headers(h, _WS_SKIP | {"origin"}),
+                url, **at, additional_headers=self._upstream_headers(h, _WS_SKIP | {"origin"}),
                 origin=self.upstream, subprotocols=protocols or None,
                 open_timeout=10, ping_interval=None, max_size=None)
         except Exception as e:  # noqa: BLE001 - any failure is "Plane does not answer"

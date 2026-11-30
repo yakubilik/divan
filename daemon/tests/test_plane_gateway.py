@@ -244,3 +244,42 @@ def test_a_plane_page_is_never_kept_by_the_browser():
     hs = dict(sent[0]["headers"])
     assert sent[0]["status"] == 200 and hs[b"cache-control"] == b"no-cache"
     assert b"data-divan-lock" in sent[1]["body"]
+
+
+def test_plane_is_dialled_where_via_says_and_asked_by_its_own_name():
+    import httpx
+    asked = []
+
+    async def plane(req):
+        asked.append((str(req.url), req.headers["host"], req.headers.get("origin")))
+        return httpx.Response(302, headers={"location": "http://thinkpad:8090/x"}, stream=httpx.ByteStream(b""))
+
+    gate = gw.PlaneGateway("http://thinkpad:8090", KEY, [], via="http://127.0.0.1:8897")
+    gate.client = httpx.AsyncClient(transport=gw.Via(gate.via, httpx.MockTransport(plane)))
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(m):
+        sent.append(m)
+
+    scope = {"type": "http", "method": "GET", "path": "/y", "query_string": b"q=1",
+             "headers": [(b"host", b"100.1.2.3:8791"), (b"origin", b"http://100.1.2.3:8791"),
+                         (b"cookie", f"{gw.PASS_COOKIE}={gw.mint(KEY, 'Yakup')}".encode())]}
+    asyncio.run(gate(scope, receive, send))
+    assert asked == [("http://127.0.0.1:8897/y?q=1", "thinkpad:8090", "http://thinkpad:8090")]
+    assert dict(sent[0]["headers"])[b"location"] == b"http://100.1.2.3:8791/x"
+    assert gw.via_of({"via": "http://127.0.0.1:8897/"}) == "http://127.0.0.1:8897"
+    for bad in ("ftp://x", "http://127.0.0.1:889x", "http://[::1", "http://127.0.0.1:88970", "https://x:1", "http://x", ""):
+        assert gw.via_of({"via": bad}) == ""
+    assert gw.via_of({}) == ""
+
+
+def test_a_cookie_plane_sets_for_one_person_is_not_sent_for_the_next():
+    import httpx
+    gate = g()
+    answer = httpx.Response(200, headers={"set-cookie": "session-id=yakup; Path=/"},
+                            request=httpx.Request("GET", "http://thinkpad:8090/"))
+    gate.client.cookies.extract_cookies(answer)
+    assert "cookie" not in gate.client.build_request("GET", "http://thinkpad:8090/").headers

@@ -2249,7 +2249,7 @@ class Server:
             ancestors.append(f"https://*.{parent}")
         from .plane_sync import labels
         return PlaneGateway(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
-                            labels=labels(self.cfg.plane))
+                            labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane))
 
     async def plane_pass(self, request: Request, response: Response, authorization: str = Header(default=""),
                          cf_connecting_ip: str | None = Header(default=None)) -> dict:
