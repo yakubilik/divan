@@ -411,13 +411,10 @@ def main() -> None:
         sent.clear(), logged.clear()
         got = ws_code(client, panel, ELSEWHERE, access=signed())
         settle(srv, client)
-        check(got == 0 and {s["tokens"][0]: s["body"] for s in sent} == {
-            f"ExponentPushToken[{name}]": text.get(lang, text["en"])["new_address_as"].format(name="laptop", email=ME, addr=ELSEWHERE)
-            for name, lang in (("iPhone", "tr"), ("here", "en"))}
-              and all(ME in s["body"] and s["data"]["kind"] == "tunnel_new_address" for s in sent),
-              "the new-address push names the mail", repr((got, sent)))
+        check(got == 0 and sent == [],
+              "a new address Access vouched for is the owner's own: no push", repr((got, sent)))
         check(any(ln.startswith("device connected: laptop") and ME in ln for ln in logged),
-              "and so does the connection log", repr(logged))
+              "the connection log names the mail", repr(logged))
 
     published = None
     srv, client = start()

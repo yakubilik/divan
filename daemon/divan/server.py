@@ -99,7 +99,6 @@ CAPTCHA_PUSH_TEXT = {
 
 TUNNEL_PUSH_TEXT = {
     "en": {"new_address": "Tunnel: {name} connected from a new address, {addr}",
-           "new_address_as": "Tunnel: {name} ({email}) connected from a new address, {addr}",
            "locked": "Tunnel: {addr} is locked out for 10 minutes after {n} wrong tokens."
                      " To lift it now, on the computer: divan unlock {addr}"},
 }
@@ -1659,10 +1658,7 @@ class Server:
         for d in list(self.cfg.devices.values()):
             if not d.push_token:
                 continue
-            text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])
-            # The same event either way, so the same kind; only the sentence
-            # has a name more in it when Access said who signed in.
-            text = text[kind + "_as" if words.get("email") else kind]
+            text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])[kind]
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
             })
@@ -2329,7 +2325,7 @@ class Server:
             # owner's own: a push for it is one more banner about himself
             # (30 Nov 2026). Only an arrival nobody vouched for is news.
             if not email:
-                self._alert("new_address", name=dev.name, addr=via, email=email)
+                self._alert("new_address", name=dev.name, addr=via)
         return dev, ""
 
     def refusal(self, token: str, dev: Device | None) -> str:
