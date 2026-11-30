@@ -397,7 +397,11 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
                   <button type="button" onClick={() => setEditing(null)} style={btn()}>Cancel</button>
                   <button type="button" style={btn(true)} onClick={() => {
-                    call(hostKey, 'agent.update', { agent_id: agentId, label: editing.label ?? name, character: editing.character ?? r.character })
+                    call(hostKey, 'agent.update', {
+                      agent_id: agentId,
+                      ...(editing.label && editing.label !== name ? { label: editing.label } : {}),
+                      ...(editing.character && editing.character !== r.character ? { character: editing.character } : {}),
+                    })
                       .then(() => setEditing(null)).catch(fail);
                   }}>Save</button>
                 </div>

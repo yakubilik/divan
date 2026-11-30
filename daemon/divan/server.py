@@ -4877,12 +4877,16 @@ class Server:
         Only an agent made here; its home chat takes the new definition on its next turn."""
         res, home = self._resident_agent(str(d.get("agent_id") or ""))
         found = agents.find(res["agent_id"], home, None) if not _agentless(res["agent_id"]) else None
+        if not found and not _agentless(res["agent_id"]):
+            raise Err("no_agent", "that agent is not on this computer")
         if not found or Path(found["path"]).parent.resolve() != agents.PANEL_AGENTS.resolve():
-            # Not made here: its definition stays as it is; its name and look
-            # on the roster are the roster's.
+            # Not made here (or a chat with no agent): its definition stays as
+            # it is; its name and look on the roster are the roster's.
+            if any(d.get(k) is not None for k in ("description", "persona", "color")):
+                raise Err("agent_not_yours", "only the name and look of an agent not made here are changed")
             if d.get("character") and d["character"] not in agents.CHARACTERS:
                 raise Err("bad_agent", "unknown character")
-            fields = {k: agents._one_line(d[k]) for k in ("label", "character") if d.get(k)}
+            fields = {k: agents._one_line(d[k])[:40] for k in ("label", "character") if d.get(k)}
             res = self.db.residents.put_resident(res["agent_id"], **fields)
             self.resident_changed(res["agent_id"])
             return {"resident": self._resident_row(res)}
