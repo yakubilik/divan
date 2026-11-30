@@ -252,7 +252,7 @@ def test_plane_is_dialled_where_via_says_and_asked_by_its_own_name():
 
     async def plane(req):
         asked.append((str(req.url), req.headers["host"], req.headers.get("origin")))
-        return httpx.Response(302, headers={"location": "http://thinkpad:8090/x"})
+        return httpx.Response(302, headers={"location": "http://thinkpad:8090/x"}, stream=httpx.ByteStream(b""))
 
     gate = gw.PlaneGateway("http://thinkpad:8090", KEY, [], via="http://127.0.0.1:8897")
     gate.client = httpx.AsyncClient(transport=gw.Via(gate.via, httpx.MockTransport(plane)))
