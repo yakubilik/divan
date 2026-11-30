@@ -56,6 +56,10 @@ TMP = Path(tempfile.mkdtemp(prefix="rac-voice-"))
 os.environ.setdefault("DIVAN_LANG_DIR", str(Path(os.environ.get("DIVAN_HOME") or Path.home() / ".divan")
                                             .expanduser() / "lang"))
 os.environ["DIVAN_HOME"] = str(TMP / "rac")
+# The stand-in runs are about the daemon's own code: a voice engine running on
+# this computer (docs/voice-engine.md) must not change which layers a call
+# gets. `--engine` points at one on purpose.
+os.environ["DIVAN_VOICE_ENGINE"] = str(TMP / "no-engine.sock")
 os.environ["USTABASI_STATE_DIR"] = str(TMP / "nowhere")
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(BENCH))
