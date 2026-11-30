@@ -43,7 +43,8 @@ ticket 150 and the end-to-end tuning is 151; neither is done here.
   (done, doing or about to do: "I ran", "I'm looking", "let me fix", "I've
   sent", said in Turkish) is dropped.
 - **Progress is real.** A chat the call handed work to is followed through the
-  server's own event stream: a `tool.use` becomes at most one line per 20 s, an
+  server's own event stream: a `tool.use` becomes a line at most every 20 s,
+  then 40 s, then 60 s while that agent's turn runs, an
   `approval.request` is asked aloud, and the agent's reply is spoken (through
   `call.spoken_reply`) only after its `turn.done` has gone out. Nothing is said
   over the caller or over a turn of theirs still being answered. An ordinary

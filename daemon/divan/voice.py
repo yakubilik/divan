@@ -95,6 +95,7 @@ FINAL_STT_MS = 1200     # quiet after which the commit's (slower, better) transc
 PREROLL_MS = 300        # audio kept before the first loud frame: a soft onset is still a word
 PAD_MS = 200            # audio kept after the last loud frame, for the same reason at the end
 MAX_TURN_MS = 60_000    # an utterance longer than this is committed where it stands
+LOST_SPEECH_MS = 400    # speech cut off by a dropped socket that is worth asking for again
 
 # With the shared engine's turn model (voice_engine.py, Smart Turn v3): the
 # audio itself says whether a sentence is finished. Checked after this much
@@ -109,8 +110,9 @@ INCOMPLETE_REPLY_MS = 1200
 
 READY_CAP_S = 3.0       # the daemon says nothing on its own until the phone's player is live, or this long
 RESUME_S = 30.0         # a dropped session can be picked up again for this long
-PROGRESS_GAP_S = 20.0   # at most one progress line this often
-ACK_AFTER_S = 1.2       # an action that has not answered by now gets an "OK" first
+PROGRESS_GAP_S = 20.0   # at most one progress line this often...
+PROGRESS_GAP_MAX_S = 60.0   # ... the gap doubling after each line of the same agent turn, up to this
+ACK_AFTER_S = 0.5       # an action not answered this long after the commit gets an "OK" first
 STT_TIMEOUT_S = 15.0
 ENGINE_STT_TIMEOUT_S = 5.0
 FIRST_TOKEN_TIMEOUT_S = 12.0
@@ -875,6 +877,7 @@ class VoiceSession:
         self.watch: set[str] = {self.chat_id} if self.chat_id else set()
         self.notes: list[tuple[str, str]] = []      # (kind, text) waiting for a quiet moment
         self.last_progress = 0.0
+        self.progress_said: dict[str, int] = {}   # chat -> progress lines since its turn began
         self.last_line = ""
         self.acks = itertools.cycle(LINES[self.lang]["ack"])
         self.engine_turn = bool(data.get("_engine_turn"))   # the engine's turn model is there
@@ -883,6 +886,7 @@ class VoiceSession:
         self.finals: dict[int, asyncio.Task] = {}    # end sample -> commit transcription
         self.deadlines: list[tuple[int, asyncio.Future]] = []
         self.detached_at: float | None = None
+        self.lost = False                # the socket dropped while the caller's words were uncommitted
         self.metrics: list[dict] = []
         self.tasks: set[asyncio.Task] = set()
         self.closed = False
@@ -968,8 +972,10 @@ class VoiceSession:
             return False
         if turn.pieces == 0:
             turn.marks.setdefault("first_say_wall", time.time())
-            if self.state != "hearing":
-                self.set_state("speaking")
+        # Every piece, not only the first: after an "OK" the screen went back to
+        # thinking, and the result read out after it is speaking again.
+        if self.state not in ("hearing", "speaking"):
+            self.set_state("speaking")
         self.emit("voice.say", {"piece": turn.pieces, "text": text, "last": last, "kind": kind}, turn.id)
         turn.pieces += 1
         if last:
@@ -1227,6 +1233,8 @@ class VoiceSession:
                     log.warning("voice %s: reply failed (%r, try %d)", self.id, exc, attempt + 1)
                     await stream.aclose()
                     await self.brain.cancel()
+                    if turn.intents and not turn.withdrawn:
+                        return       # the action is recorded: the commit runs it and says its result
                     if attempt >= RETRIES or turn.pieces or turn.withdrawn:
                         self.emit("voice.error", {"code": E_REPLY, "message": str(exc)[:200],
                                                   "retry_in_ms": 0}, turn.id)
@@ -1275,6 +1283,31 @@ class VoiceSession:
         self.partials = {}
         self.utt = None
         turn.commit = self._spawn(self._finish(turn, task, end))
+        self._spawn(self._ack_when_slow(turn))
+
+    async def _ack_when_slow(self, turn: Turn) -> None:
+        """An action the caller is waiting on gets an acknowledgement when its
+        result is not out ACK_AFTER_S after the commit.
+
+        Counted from the commit, not from the start of the action: on the
+        general call a request goes to the CLI layer, whose tool call and the
+        model turn after it take 1.5-3 s, and the action only starts after
+        that. Timed from the action, the "OK" came after all of that silence,
+        or never. Only a turn that has an intent is acknowledged (a question
+        is answered, not acknowledged), only once, and never once anything of
+        the turn has been said or the caller is talking again."""
+        due = time.monotonic() + ACK_AFTER_S
+        while not (turn.commit is not None and turn.commit.done()):
+            if not self.live(turn) or turn.pieces or turn.closed or turn.withdrawn:
+                return
+            # Only once the commit's own words are in: an "OK" for an action
+            # whose words then come back empty would be a promise nobody keeps.
+            if (turn.intents and turn.final and time.monotonic() >= due
+                    and "executed_wall" not in turn.marks):
+                turn.marks["ack_piece"] = turn.pieces
+                self.say(turn, next(self.acks), "ack", False)
+                return
+            await asyncio.sleep(0.05)
 
     async def _final_after_reply(self, turn: Turn, clip: Clip) -> str | None:
         """The commit's transcription, held while the reply is still waiting
@@ -1335,10 +1368,8 @@ class VoiceSession:
         lines = LINES[self.lang]
         routed = "conversation"
         said: list[str] = []
-        ack = None
-        if self.live(turn):
-            ack = asyncio.get_running_loop().call_later(
-                ACK_AFTER_S, lambda: self.say(turn, next(self.acks), "ack", False))
+        # A slow action is acknowledged by `_ack_when_slow`, which has been
+        # watching since the commit.
         try:
             for verb, args in turn.intents[:3]:
                 try:
@@ -1373,9 +1404,7 @@ class VoiceSession:
                     log.warning("voice %s: %s failed: %s", self.id, verb, exc)
                     said.append(lines["failed"])
         finally:
-            if ack is not None:
-                ack.cancel()
-        turn.marks["executed_wall"] = time.time()
+            turn.marks["executed_wall"] = time.time()
         for i, line in enumerate(said):
             self.say(turn, line, "reply", i == len(said) - 1)
         self.close_turn(turn)
@@ -1424,19 +1453,27 @@ class VoiceSession:
         if name == "tool.use":
             now = time.time()
             line = lines["tool"].get(data.get("tool"), lines["tool"]["*"])
-            if now - self.last_progress < PROGRESS_GAP_S or line == self.last_line:
+            # A long turn is heard about less and less often: 20 s after the
+            # first line, 40 s after the second, then once a minute, rather
+            # than a line every 20 s for its whole length.
+            said = self.progress_said.get(cid, 0)
+            gap = min(PROGRESS_GAP_S * 2 ** max(0, said - 1), PROGRESS_GAP_MAX_S)
+            if now - self.last_progress < gap or line == self.last_line:
                 return
             self.last_progress = now
+            self.progress_said[cid] = said + 1
             self.note("progress", line)
         elif name == "approval.request":
             what = lines["approval_what"].get(data.get("tool"), lines["approval_what"]["*"])
             self.note("question", lines["approval_danger"] if data.get("danger")
                       else lines["approval"].format(what=what))
         elif name == "turn.done":
+            self.progress_said.pop(cid, None)
             said = spoken_reply(last_reply(self.hub.server.db, cid), self.lang)
             if said:
                 self.note("reply", said)
         elif name == "turn.error":
+            self.progress_said.pop(cid, None)
             self.note("progress", lines["turn_error"])
         elif name == "chat.updated" and self.utt is None and self.turn_quiet():
             self.set_state(self._resting())
@@ -1483,6 +1520,12 @@ class VoiceSession:
                 self.playing = False
                 if self.utt is None and self.turn_quiet():
                     self.set_state(self._resting())
+            elif (state == "done" and not t.closed and d.get("piece") == t.marks.get("ack_piece")
+                  and t.pieces == t.marks["ack_piece"] + 1 and self.utt is None):
+                # The "OK" is over and the action's result is not out yet: the
+                # call is waiting on it, not speaking.
+                self.playing = False
+                self.set_state("thinking")
 
     def barge(self, d: dict) -> None:
         """The phone heard the caller over playback and has stopped its player."""
@@ -1611,6 +1654,12 @@ class Hub:
             old.new_turn(old.total, kind="note").closed = True
             old.state = ""
             old.set_state(old._resting())
+            if old.lost:
+                # What the caller was saying when the line went never reached
+                # anyone: ask for it again rather than wait in silence for an
+                # answer that is not coming.
+                old.lost = False
+                old.note("notice", LINES[old.lang]["unheard"])
             return {"session_id": old.id, "turn_id": old.turn_id, "resumed": True}
         for s in [s for s in self.sessions.values() if s.ws is ws]:
             await self.stop_session(s)
@@ -1660,6 +1709,11 @@ class Hub:
     def detach(self, ws) -> None:
         for s in self.sessions.values():
             if s.ws is ws:
+                t = s.turn
+                # Words of the caller's that no commit will ever carry: the
+                # utterance still open, or one waiting for its commit.
+                s.lost = t is not None and t.kind == "user" and not t.committed and not t.pieces and (
+                    bool(t.text) or (s.utt is not None and s.ms(s.last_speech - s.utt) >= LOST_SPEECH_MS))
                 s.cancel(s.turn, "error")
                 s.ws = None
                 s.detached_at = time.time()
