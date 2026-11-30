@@ -72,20 +72,20 @@ func endpoint(_ text: String) -> (NWEndpoint.Host, NWEndpoint.Port)? {
 /// the computer from the lock screen. What stands between somebody holding the
 /// phone and the computer is the lock on the app, not the key.
 public enum LinkKeys {
-  static func tag(_ fp: String) -> Data { Data("dev.divan.link.\(fp)".utf8) }
+  /// Every attempt at pairing has a key of its own, and this begins its tag.
+  static func prefix(_ fp: String) -> String { "dev.divan.link.\(fp)." }
   static func label(_ fp: String) -> String { "dev.divan.link.\(fp)" }
-  static func pending(_ fp: String) -> Data { Data("dev.divan.link.pending.\(fp)".utf8) }
 
   /// A new key for this computer, beside any there was: a code that turns out
-  /// to be spent must not cost the pairing that works. `keep` puts it in
-  /// place, `drop` throws it away. Returns the public half as the door wants
-  /// it: the uncompressed point, 65 bytes.
-  public static func make(_ fp: String) throws -> Data {
-    drop(fp)
+  /// to be spent must not cost the pairing that works. `keep` lets go of the
+  /// others, `drop` of this one. Returns its tag, and the public half as the
+  /// door wants it: the uncompressed point, 65 bytes.
+  public static func make(_ fp: String) throws -> (tag: Data, point: Data) {
+    let tag = Data((prefix(fp) + UUID().uuidString).utf8)
     func create(enclave: Bool) -> SecKey? {
       var priv: [String: Any] = [
         kSecAttrIsPermanent as String: true,
-        kSecAttrApplicationTag as String: pending(fp),
+        kSecAttrApplicationTag as String: tag,
       ]
       var attrs: [String: Any] = [
         kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -108,17 +108,22 @@ public enum LinkKeys {
           let point = SecKeyCopyExternalRepresentation(pub, nil) as Data? else {
       throw LinkError("key", "could not make a key for this computer")
     }
-    return point
+    return (tag, point)
   }
 
-  /// Keep the certificate the door signed, beside the key it is for, and let
-  /// go of the pair it replaces.
-  public static func keep(_ fp: String, cert der: Data) throws {
+  /// Keep the certificate the door signed for the key with this tag, and let
+  /// go of whatever this computer had before. Nothing is let go of until the
+  /// new pair is whole: until then the old one still works.
+  public static func keep(_ fp: String, cert der: Data, for tag: Data) throws {
     guard let cert = SecCertificateCreateWithData(nil, der as CFData) else {
       throw LinkError("cert", "the computer answered with something that is not a certificate")
     }
-    let oldCerts = certificates(fp)
-    let oldKeys = keys(fp)
+    func point(_ key: SecKey?) -> Data? { key.flatMap { SecKeyCopyExternalRepresentation($0, nil) as Data? } }
+    guard let mine = keys(fp).first(where: { $0.tag == tag })?.key,
+          let want = point(SecKeyCopyPublicKey(mine)), point(SecCertificateCopyKey(cert)) == want else {
+      throw LinkError("cert", "the certificate is not for this phone's key")
+    }
+    let oldCerts = certificates(fp).filter { (SecCertificateCopyData($0) as Data) != der }
     let status = SecItemAdd([
       kSecClass as String: kSecClassCertificate,
       kSecValueRef as String: cert,
@@ -128,41 +133,35 @@ public enum LinkKeys {
     guard status == errSecSuccess || status == errSecDuplicateItem else {
       throw LinkError("cert", "could not keep the certificate (\(status))")
     }
-    let moved = SecItemUpdate([
-      kSecClass as String: kSecClassKey,
-      kSecAttrApplicationTag as String: pending(fp),
-    ] as CFDictionary, [kSecAttrApplicationTag as String: tag(fp)] as CFDictionary)
-    guard moved == errSecSuccess else {
-      SecItemDelete([kSecClass as String: kSecClassCertificate, kSecValueRef as String: cert] as CFDictionary)
-      throw LinkError("key", "could not keep the key (\(moved))")
-    }
-    // Only now: until here the old pair would still have worked.
-    for key in oldKeys {
-      SecItemDelete([kSecClass as String: kSecClassKey, kSecValueRef as String: key] as CFDictionary)
-    }
-    for one in oldCerts where (SecCertificateCopyData(one) as Data) != der {
-      SecItemDelete([kSecClass as String: kSecClassCertificate, kSecValueRef as String: one] as CFDictionary)
+    for old in keys(fp) where old.tag != tag { drop(old.tag) }
+    for old in oldCerts {
+      SecItemDelete([kSecClass as String: kSecClassCertificate, kSecValueRef as String: old] as CFDictionary)
     }
   }
 
-  static func keys(_ fp: String) -> [SecKey] {
+  /// One key, by its tag: that of a pairing that came to nothing.
+  public static func drop(_ tag: Data) {
+    SecItemDelete([
+      kSecClass as String: kSecClassKey,
+      kSecAttrApplicationTag as String: tag,
+    ] as CFDictionary)
+  }
+
+  static func keys(_ fp: String) -> [(tag: Data, key: SecKey)] {
     var out: CFTypeRef?
     let status = SecItemCopyMatching([
       kSecClass as String: kSecClassKey,
-      kSecAttrApplicationTag as String: tag(fp),
       kSecReturnRef as String: true,
+      kSecReturnAttributes as String: true,
       kSecMatchLimit as String: kSecMatchLimitAll,
     ] as CFDictionary, &out)
-    guard status == errSecSuccess else { return [] }
-    return out as? [SecKey] ?? []
-  }
-
-  /// A pairing that came to nothing: its key, and nothing else.
-  public static func drop(_ fp: String) {
-    SecItemDelete([
-      kSecClass as String: kSecClassKey,
-      kSecAttrApplicationTag as String: pending(fp),
-    ] as CFDictionary)
+    guard status == errSecSuccess, let all = out as? [[String: Any]] else { return [] }
+    let begin = Data(prefix(fp).utf8)
+    return all.compactMap { item in
+      guard let tag = item[kSecAttrApplicationTag as String] as? Data, tag.starts(with: begin),
+            let ref = item[kSecValueRef as String] else { return nil }
+      return (tag, ref as! SecKey)
+    }
   }
 
   static func certificates(_ fp: String) -> [SecCertificate] {
@@ -201,11 +200,7 @@ public enum LinkKeys {
   }
 
   public static func forget(_ fp: String) {
-    drop(fp)
-    SecItemDelete([
-      kSecClass as String: kSecClassKey,
-      kSecAttrApplicationTag as String: tag(fp),
-    ] as CFDictionary)
+    for one in keys(fp) { drop(one.tag) }
     SecItemDelete([
       kSecClass as String: kSecClassCertificate,
       kSecAttrLabel as String: label(fp),
@@ -355,6 +350,8 @@ final class LinkFeed {
   private var kept = Data()
   private var reading = false
   private var stopped = false
+  private var writing = 0
+  private var over = false
   private var send: ((Data, @escaping (Bool) -> Void) -> Void)?
 
   /// `ended` is called when the connection has, after what it said was sent.
@@ -373,13 +370,15 @@ final class LinkFeed {
     self.send = send
     let first = kept
     kept = Data()
-    if first.isEmpty { read() } else { pass(first, last: false) }
+    if first.isEmpty { read() } else { pass(first) }
   }
 
-  private func pass(_ data: Data, last: Bool) {
+  private func pass(_ data: Data) {
+    writing += 1
     send?(data) { [weak self] ok in
       guard let self, !self.stopped else { return }
-      if !ok || last { self.ended() } else { self.read() }
+      self.writing -= 1
+      if !ok { self.ended() } else if !self.over { self.read() } else if self.writing == 0 { self.ended() }
     }
   }
 
@@ -389,13 +388,13 @@ final class LinkFeed {
     src.receive(minimumIncompleteLength: 1, maximumLength: Self.early) { [weak self] data, _, complete, error in
       guard let self, !self.stopped else { return }
       self.reading = false
-      let over = complete || error != nil
+      self.over = complete || error != nil
       guard let data, !data.isEmpty else {
-        if over { self.ended() } else { self.read() }
+        if !self.over { self.read() } else if self.writing == 0 { self.ended() }
         return
       }
-      if self.send != nil { return self.pass(data, last: over) }
-      if over { return self.ended() }
+      if self.send != nil { return self.pass(data) }
+      if self.over { return self.ended() }
       self.kept.append(data)
       if self.kept.count < Self.early { self.read() }
     }
@@ -616,15 +615,15 @@ public enum LinkPairing {
   public static func pair(route: LinkRoute, code: String, queue: DispatchQueue,
                           done: @escaping (Result<[String: Any], LinkError>) -> Void) {
     queue.async {
-      let point: Data
-      do { point = try LinkKeys.make(route.fp) } catch {
+      let tag: Data, point: Data
+      do { (tag, point) = try LinkKeys.make(route.fp) } catch {
         return done(.failure(error as? LinkError ?? LinkError("key", "\(error)")))
       }
       let dial = LinkDial(route: route, identity: nil, queue: queue)
       dial.start { conn in
         _ = dial   // held until it has answered
         guard let conn else {
-          LinkKeys.drop(route.fp)
+          LinkKeys.drop(tag)
           return done(.failure(LinkError(
             "unreachable", "the computer did not answer, or is not the one this code is for")))
         }
@@ -634,7 +633,7 @@ public enum LinkPairing {
         var got = Data()
         func fail(_ e: LinkError) {
           conn.cancel()
-          LinkKeys.drop(route.fp)
+          LinkKeys.drop(tag)
           done(.failure(e))
         }
         func read() {
@@ -648,7 +647,7 @@ public enum LinkPairing {
                     let cert = (answer["cert"] as? String).flatMap({ Data(base64Encoded: $0) }) else {
                 return fail(LinkError(answer["error"] as? String ?? "refused", "the computer refused this code"))
               }
-              do { try LinkKeys.keep(route.fp, cert: cert) } catch {
+              do { try LinkKeys.keep(route.fp, cert: cert, for: tag) } catch {
                 return fail(error as? LinkError ?? LinkError("cert", "\(error)"))
               }
               conn.cancel()

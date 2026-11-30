@@ -278,6 +278,12 @@ export class RacClient {
     this.open();
   }
 
+  /** Whether this is the address being kept connected to. */
+  aims(host: string, port: number): boolean {
+    return (this.wanted || this.status === 'unauthorized')
+      && this.target?.host === host && this.target.port === port;
+  }
+
   /** Nobody is going to answer what was asked on the socket that just went. */
   private dropPending() {
     const waiting = [...this.pending.values()];

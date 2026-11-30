@@ -880,6 +880,15 @@ export const useStore = create<State>((set, get) => {
 
   /** A linked computer whose local port could not be opened, tried again. */
   let redial: ReturnType<typeof setTimeout> | null = null;
+  let switchTurn = 0;
+
+  /** The stored computers have been read (`init`). */
+  function loaded(): Promise<void> {
+    if (get().ready) return Promise.resolve();
+    return new Promise((done) => {
+      const off = useStore.subscribe((s) => { if (s.ready) { off(); done(); } });
+    });
+  }
 
   /** Dial a stored computer. A linked one (src/reach.ts) at the local port
    *  that leads to it, which is opened first; it has no LAN door of its own,
@@ -894,7 +903,9 @@ export const useStore = create<State>((set, get) => {
     }).catch(() => {
       // No local port to be had, so there is no socket to say so: this does.
       if (!mine()) return;
+      client.disconnect();       // its port is gone, and so is whatever it held
       set({ conn: 'offline' });
+      if (redial) clearTimeout(redial);
       if (get().switching) settleSwitch({ chats: {}, groups: [], people: NOBODY });
       redial = setTimeout(() => { redial = null; if (mine()) dial(h); }, REDIAL_MS);
     });
@@ -1037,16 +1048,19 @@ export const useStore = create<State>((set, get) => {
       // that knows a port iOS has since taken away.
       void reach(h).then((at) => {
         if (get().host?.id !== h.id) return;
-        client.connect(at.host, at.port, h.token, null);
+        if (!client.aims(at.host, at.port)) client.connect(at.host, at.port, h.token, null);
         client.poke();
       }).catch(() => { if (get().host?.id === h.id) dial(h); });
     },
 
     addHost: async (cfg) => {
+      // A link can arrive before the stored computers have: added to a list
+      // not read yet, it would be written over all of them.
+      await loaded();
+      await reachable(cfg);
       const id = cfg.device_id || `${cfg.host}:${cfg.port}`;
       // one entry per computer — re-pairing the same one replaces its token
       const hosts = [...get().hosts.filter((h) => h.id !== id && !sameComputer(h, cfg)), { ...cfg, id }];
-      await reachable(cfg);
       await persistHosts(hosts, id);
       connectTo(hosts.find((h) => h.id === id)!);
     },
@@ -1054,7 +1068,10 @@ export const useStore = create<State>((set, get) => {
     switchHost: async (id) => {
       const h = get().hosts.find((x) => x.id === id);
       if (!h || id === get().activeHostId) return;
+      // Asked for another while this one's port was opening, or removed: that wins.
+      const turn = ++switchTurn;
       await reachable(h);
+      if (turn !== switchTurn || !get().hosts.some((x) => x.id === id)) return;
       await persistHosts(get().hosts, id);
       connectTo(h, true);
     },

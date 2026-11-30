@@ -62,6 +62,7 @@ export default function Pair() {
   // before the stored computers are loaded, nobody is.
   const open = useStore((s) => s.ready && !s.locked);
   const asked = useRef('');
+  const pairing = useRef(false);
   useEffect(() => {
     if (!params.link || !open || asked.current === params.link) return;
     asked.current = String(params.link);
@@ -69,7 +70,7 @@ export default function Pair() {
     if (!code) { alert(T('pairBadCode'), T('pairBadCodeBody')); return; }
     alert(T('pairLinkAsk', { name: code.name }), T('pairLinkAskBody'), [
       { text: T('cancel'), style: 'cancel' },
-      { text: T('pairConnect'), onPress: () => { void finishLink(code); } },
+      { text: T('pairConnect'), onPress: () => { if (!useStore.getState().locked) void finishLink(code); } },
     ]);
   }, [params.link, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -92,6 +93,8 @@ export default function Pair() {
    *  is handed its token over a connection it has checked for itself. What
    *  is stored is the pin and where the door is, not an address to trust. */
   async function finishLink(c: LinkCode) {
+    if (pairing.current) return;        // one at a time, whichever way a code came
+    pairing.current = true;
     setBusy(true);
     try {
       const route = { fp: c.fp, addrs: c.addrs, relay: c.relay, tunnel: c.tunnel };
@@ -104,7 +107,7 @@ export default function Pair() {
       const why = e?.code === 'unreachable' ? 'pairLinkUnreachable'
         : e?.code === 'unavailable' ? 'pairLinkUnavailable' : 'pairLinkRefused';
       alert(T(why), T(`${why}Body`), [{ text: 'OK', onPress: () => setScanned(false) }]);
-    } finally { setBusy(false); }
+    } finally { pairing.current = false; setBusy(false); }
   }
 
   function onScan({ data }: { data: string }) {
