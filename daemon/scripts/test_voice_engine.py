@@ -314,6 +314,14 @@ def local_layer() -> None:
             raised = True
         check(raised and w.engine, "a daemon with no whisper of its own keeps using the engine after a failure")
     engine_client.set_client(None)
+    view = voice.local_view('Sessions are numbered; use the number when you act on one.\nmac.\n'
+                            '- [1] "x" in app (opus) is idle, last active 2 hours ago, $1.20 so far. '
+                            'It finished saying: "I fixed it."\n- 3 ticket(s) queued, not started yet.')
+    check("act on one" not in view and "$1.20" not in view and "done and idle" in view
+          and '"I" is that session itself: "I fixed it."' in view and "3 more ticket(s) lined up" in view
+          and view.endswith(voice._NOT_HERE),
+          "the local model reads the state without the CLI's instructions, with idle and quotes said plainly",
+          view)
     check(voice.steady("working, 12m 3s into this turn; 45s into this turn")
           == "working, 12 minutes into this turn; under a minute into this turn",
           "running turns are counted in minutes for the local layer")

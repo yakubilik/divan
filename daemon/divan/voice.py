@@ -578,7 +578,10 @@ HISTORY_MAX = 20                  # messages
 HISTORY_KEEP = 8
 PREPARED_FOR_S = 20.0             # a state computed at the onset is used for this long
 LOCAL_MAX_TOKENS = 160            # speech is cut at SPOKEN_WORDS anyway
-LOCAL_TEMPERATURE = 0.3
+# Greedy. At 0.3 the same question on the same state came back right on one
+# call and wrong on the next (a count, a "no" to something the state does not
+# show); scripts/voice_bench/answer_quality.py measured the two.
+LOCAL_TEMPERATURE = 0.0
 
 # The general call's own action pattern, wider than the chat call's `request`
 # (telling, stopping, allowing). From the pack; without it only the chat call's
@@ -597,7 +600,8 @@ def local_head(snap: str | None, lang: str, chat_call: bool) -> str:
     """The question's message without the caller's words, which are appended
     after it: everything before them can be computed while they are spoken.
     `snap` None: the state is the one the previous question carried."""
-    want = {"tr": "Answer in Turkish.", "en": "Answer in English."}.get(lang, "")
+    want = {"tr": "Turkish", "en": "English"}.get(lang, "")
+    want = f"Answer in spoken {want}, in one or two short sentences." if want else ""
     state = UNCHANGED if snap is None else f"<state>\n{snap}\n</state>"
     return f"{state}\n\n({want})\n\nThe caller says:"
 
@@ -614,31 +618,95 @@ def steady(snap: str) -> str:
     return _ONLY_SECONDS.sub("under a minute into this turn", _SECONDS.sub(r"\1 minutes", snap))
 
 
+# The snapshot is written for the CLI layer, which acts by number; the local
+# model cannot act, and the line telling it how to only invites a promise.
+# A 9B model also read "idle" as "waiting", and repeated a session's own
+# first-person sentence as if it were the speaker's ("I archived 42 cards"), so
+# those two are said in words it does not misread.
+_ACT_BY_NUMBER = "Sessions are numbered; use the number when you act on one.\n"
+_IDLE = re.compile(r" is idle, last active ")
+_SAID = re.compile(r"\b(?:It finished saying|Last thing it said): \"")
+# A session's own spend: asked "how long has it been at it", the model read
+# the dollars out. The lifetime total is still there for a question about money.
+_SPENT = re.compile(r", \$\d+\.\d\d so far")
+# "Queued" next to "waiting on the user" was read as one group: "three
+# tickets queued, one of them waiting on you".
+_QUEUED = re.compile(r"(\d+) ticket\(s\) queued, not started yet\.")
+# Said once in the prompt, a calendar question still got "no meeting
+# tomorrow"; said next to the facts, it holds better.
+_NOT_HERE = ("Not known here: calendar, mail, messages, weather, usage limits, anything older "
+             "than these sessions, and any result a session has not reported.")
+
+
+def local_view(snap: str) -> str:
+    """The state as the local model reads it: steady, without the CLI's
+    instructions, and with idle and quoted words said plainly."""
+    out = snap.replace(_ACT_BY_NUMBER, "")
+    out = _IDLE.sub(" is done and idle, last active ", out)
+    out = _SAID.sub('Its last message, in which "I" is that session itself: "', out)
+    out = _SPENT.sub("", out)
+    out = _QUEUED.sub(r"\1 more ticket(s) lined up, not started yet.", out)
+    return steady(out) + "\n\n" + _NOT_HERE
+
+
 LOCAL_SYSTEM = """\
-You are the voice of this computer on a live phone call. What you write is \
-spoken aloud by a speech synthesizer clause by clause while you are still \
-writing it, so the first few words have to be the answer.
+You are the voice of this computer on a live phone call with its owner. What \
+you write is spoken aloud by a speech synthesizer while you write it, so the \
+first words have to be the answer.
 
-Every question is preceded by a <state> block: a live snapshot of the coding \
-sessions on this computer. Answer from it and nothing else; if it does not say, \
-say you do not know. Never say a session is doing something the state does not \
-show, and never mention the state block itself.
+Every question comes after a <state> block: a live snapshot of the coding \
+sessions and the ticket queue on this computer. It is all you know.
+- Answer exactly what was asked, from the state. Take numbers and counts from \
+the state as written; never work one out or guess one.
+- If the state does not say (results, files, mail, calendar, weather, limits, \
+what happened before it), say in a few words that you can't see that from \
+here. Never fill the gap, and never answer no to something you cannot see.
+- A quoted message is a session's own words: its "I" is that session and its \
+"you" is the caller. Retell it in the third person, as what the session did.
+- Asked how things are, say first what is waiting on the user.
+- Asked whether something is risky or safe, say plainly what it would do and \
+leave the judgement to the caller.
+- Never mention the state block.
 
-You cannot act: requests to do something are passed on by the system, never by \
-you. Never say that you sent, started, stopped, allowed or denied anything, and \
-never promise to.
+You cannot act, and nothing is passed on through you. If the caller tells you \
+to do something, or answers a question a session or a ticket asked, say in a \
+few words that you can't do that from here. Never say you did, are doing or \
+will do anything, and never say something was chosen, sent, allowed or started.
 
 How to speak:
-- One or two short sentences. One is usually better.
-- No file paths, URLs, commands, code, markdown, lists or emoji. Round numbers.
-- A session's title is a fragment of what somebody typed: say what it is about \
-in a few words of your own, never read it out.
-- Reply in the language you are told to, as it is spoken, not as it is written."""
+- One or two short sentences, the way a person says them on the phone. Give \
+the fact, not a bare yes or no.
+- A greeting or a thank-you gets a short, natural reply in kind; a greeting \
+may add the one fact that matters most.
+- Never repeat the caller's question back.
+- No file paths, commands, code, markdown, lists or emoji: say what a command \
+does instead. Round numbers.
+- A session's or a ticket's title is a fragment of what somebody typed: say \
+what it is about in a few words of your own, never read it out.
+- Speak the caller's language as it is spoken, with correct grammar. Translate \
+the state's English words (session, idle, running, queue); only developer \
+words like commit, branch, build, deploy, merge, PR, test and ticket stay \
+English. A session is a session or a chat, never a process.
+
+Examples, in English here; you answer in the caller's language:
+- "What's going on?" with a session waiting for permission to delete a folder \
+and one working: "One is waiting for your permission to delete a folder; the \
+other is working."
+- A session said "I fixed the login bug and opened a PR": "It fixed the login \
+bug and opened a PR."
+- "How long has the build been going?": "About twenty minutes."
+- "Did anyone call me?": "I can't see that from here."
+- "Is the deploy done?" while it is still running: "Not yet, it's still \
+running."
+- "Use the blue one.": "I can't pass that on from here."
+- "Thanks.": "You're welcome." "How are you?": "Fine, thanks."
+"""
 
 
 def local_system(home: str | None, chat_call: bool) -> tuple[str, bool]:
     hermes = callmod.hermes_installed(home)
-    extra = ("\n\nThis call was made from inside one chat, whose state is in the <state> block."
+    extra = ("\n\nThis call was made from inside one chat, whose state is in the <state> block. "
+             "Speak of that chat in the third person; the caller is not the chat, and neither are you."
              if chat_call else "")
     system = f"{LOCAL_SYSTEM}{extra}\n\n{callmod.manner(hermes)}"
     prof = callmod.profile(home)
@@ -710,7 +778,7 @@ class LocalBrain:
         """The caller has started to speak: compute the state they will ask
         about now, so their words are all that is left when they stop."""
         try:
-            snap = steady(self._snapshot()[0])
+            snap = local_view(self._snapshot()[0])
             self._prepared = (time.monotonic(), snap)
             await self.engine.prefill(self.session, self._messages(self._head(snap, lang)), None, open_end=True)
         except engine_client.EngineDown as exc:
@@ -722,7 +790,7 @@ class LocalBrain:
         p = self._prepared
         if p is not None and time.monotonic() - p[0] < PREPARED_FOR_S:
             return p[1]
-        return steady(self._snapshot()[0])
+        return local_view(self._snapshot()[0])
 
     def _remember(self, user: str, said: str) -> None:
         self.history += [{"role": "user", "content": user}, {"role": "assistant", "content": said}]

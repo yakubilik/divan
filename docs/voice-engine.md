@@ -52,6 +52,29 @@ language model and 2 GB for whisper).
   longest snapshot its prompt begins with. A reply cancelled because the caller kept
   talking costs nothing to forget.
 
+## What the local model is told
+
+The local model is a 9B model with thinking off, so how the state is put to it
+matters as much as the rules. `voice.local_view` is the snapshot as it reads
+it: without the line telling the CLI layer to act by number, without each
+session's own spend (asked how long a session had been at it, it read the
+dollars out), with "idle" said as "done and idle" (it was taken for
+"waiting"), with a session's quoted words marked as that session's "I" (it
+said "I archived 42 cards" as its own), and with one closing line on what is
+not known here (a calendar question got "no meeting tomorrow"). The queue
+section starts with its counts. Decoding is greedy: at 0.3 the same question
+on the same state was right on one call and wrong on the next.
+
+`scripts/voice_bench/answer_quality.py` measures it: multi-turn scenarios over
+general and chat-call states, built through `call.snapshot` and
+`voice.chat_state`, run through `LocalBrain` on the engine with a stand-in CLI
+layer that only records what it was handed, and judged per answer (correct,
+short, natural, no English beyond developer words, no claimed action, no title
+read out). The cases are the language pack's, since they are in the caller's
+language. On 2026-12-01 (Qwen3.5-9B-4bit, 49 Turkish answers tuned on, 16 held
+out): 51 % to 69 % of answers passing every criterion on the first set, 69 %
+to 94 % on the held-out one; first token unchanged at about 0.11 s.
+
 ## Several callers at once
 
 MLX is not thread safe, so one thread runs every model and a scheduler picks the
