@@ -14,6 +14,9 @@ Guarded here:
   * a limit refusal as the turn's result hands the turn to `pool_next`, which
     carries it on the next sign-in with the transcript, no error shown;
   * with nowhere to go the chat stops as before, saying every account is out;
+  * with the pool off there is no move and no word about the other sign-ins,
+    only the refusal itself (30 Nov 2026: it said every sign-in was out while
+    another one had room);
   * moves are capped, so sign-ins refusing in turn cannot loop forever.
 """
 from __future__ import annotations
@@ -118,6 +121,18 @@ def test_with_nowhere_to_go_it_stops_and_says_so():
         await s._run(None, None, continuation=True)
         assert db.get_chat(s.chat_id)["account_id"] == "claude-a"
         assert "pool.exhausted" in events
+        assert len(calls) == 1
+    asyncio.run(go())
+
+
+def test_with_the_pool_off_it_does_not_claim_every_sign_in_is_out():
+    async def go():
+        db, s, calls, events = _setup([_refused()], [])
+        s.pool_on = lambda _chat: False
+        await s._run(None, None, continuation=True)
+        assert "pool.exhausted" not in events
+        assert "turn.error" in events
+        assert db.get_chat(s.chat_id)["status"] == "idle"
         assert len(calls) == 1
     asyncio.run(go())
 

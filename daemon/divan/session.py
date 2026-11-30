@@ -161,6 +161,10 @@ class ChatSession:
     # before: it costs a subprocess, and a turn that is over its plan must not
     # keep generating through it.
     pool_next = None
+    # `chat -> bool`: may the pool move this chat at all? With it off there is
+    # nothing to hand a refused turn to, and "every sign-in is out of plan"
+    # would be said about sign-ins nobody looked at. None means yes.
+    pool_on = None
     # `(chat, failed) -> account id | None`: the sign-in a chat should run on
     # instead of its own, when its own cannot authenticate. `failed` says a
     # turn was just refused there; without it this only checks.
@@ -1040,6 +1044,7 @@ class ChatSession:
         chat = self.db.get_chat(self.chat_id) or {}
         if (self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
                 and self.pool_next and not chat.get("pool_pinned")
+                and (self.pool_on is None or self.pool_on(chat))
                 and self._limit_moves < LIMIT_MOVES_MAX):
             self._limit_moves += 1
             log.warning("chat %s: account=%s refused the turn for its plan limit; handing it to the pool (%d/%d)",
@@ -1286,7 +1291,7 @@ HELD_SENDS = "held_sends"
 class SessionManager:
     def __init__(self, db: DB, cfg: Config, broadcast: BroadcastFn, notify: NotifyFn,
                  resolve_account=None, agent_prompt=None, pool_pick=None, pool_next=None,
-                 naming_env=None, live_account=None, agent_installed=None):
+                 naming_env=None, live_account=None, agent_installed=None, pool_on=None):
         self.db, self.cfg, self.broadcast, self.notify = db, cfg, broadcast, notify
         self.resolve_account = resolve_account
         self.naming_env = naming_env
@@ -1294,6 +1299,7 @@ class SessionManager:
         self.agent_installed = agent_installed
         self.pool_pick = pool_pick
         self.pool_next = pool_next
+        self.pool_on = pool_on
         self.live_account = live_account
         self.sessions: dict[str, ChatSession] = {}
 
@@ -1310,6 +1316,7 @@ class SessionManager:
             s.agent_installed = self.agent_installed
             s.pool_pick = self.pool_pick
             s.pool_next = self.pool_next
+            s.pool_on = self.pool_on
             s.live_account = self.live_account
             self.sessions[chat_id] = s
         return s
