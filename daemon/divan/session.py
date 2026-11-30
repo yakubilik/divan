@@ -479,15 +479,29 @@ class ChatSession:
         floor and the chat kept the old settings until the idle reaper got to it.
         """
         self.dirty = True
-        if self.is_busy():
-            return
-        await self._rebuild()
+        # Under the send lock: a message being prepared either finishes first
+        # (and the flag rebuilds the next turn) or waits for the close, so a
+        # turn never opens on, or loses, the provider being closed.
+        async with self.lock:
+            if self.is_busy():
+                return
+            await self._rebuild()
+
+    async def _swap_provider(self, chat: dict) -> None:
+        """Put a provider built from `chat` in place, then close the old one:
+        `provider` is never None while a turn is under way."""
+        old, self.provider = self.provider, self._build_provider(chat)
+        self.dirty = False
+        if old:
+            await old.close()
 
     async def _rebuild(self) -> None:
         self.dirty = False
-        if self.provider:
-            await self.provider.close()
-            self.provider = None
+        # Let go before awaiting the close: a turn prepared meanwhile must
+        # build its own provider, not open on the one being closed.
+        old, self.provider = self.provider, None
+        if old:
+            await old.close()
 
     # ── the pool ───────────────────────────────────────────────────────────
     async def _pool_before_turn(self, chat: dict) -> dict:
@@ -637,8 +651,7 @@ class ChatSession:
                 await self._finish(last_preview="Stopped while waiting for the usage limit")
                 return None
             chat = settled
-            await self._rebuild()
-            self.provider = self._build_provider(chat)
+            await self._swap_provider(chat)
             self._recap = None
             await self._set_status("running")
             # Same sign-in, same CLI session: it remembers the turn, so a
@@ -658,8 +671,7 @@ class ChatSession:
             await self._finish(last_preview="Every account is out of plan")
             return None
         chat = await self._rebind(chat, account_id, reason)
-        await self._rebuild()
-        self.provider = self._build_provider(chat)
+        await self._swap_provider(chat)
         self._recap = None
         await self._set_status("running")
         recap = self._build_recap(HANDOVER_NOTE, handover=True)
@@ -907,8 +919,8 @@ class ChatSession:
         async with self.lock:
             if self.is_busy():
                 return          # the turn in flight reads it; see _run below
-            if self.db.get_chat(self.chat_id) is None:
-                return
+            if self.db.get_chat(self.chat_id) is None or self.provider is None:
+                return          # no provider: a settings change just closed the CLI
             self.last_active = time.monotonic()
             await self._set_status("running")
             self.running = asyncio.create_task(self._run(None, None, continuation=True))
@@ -927,8 +939,7 @@ class ChatSession:
                 await self._finish(last_preview="Stopped while waiting for the usage limit")
                 return
             if self.dirty:
-                await self._rebuild()
-                self.provider = self._build_provider(settled)
+                await self._swap_provider(settled)
                 self._recap = (None if settled.get("provider_session_id")
                                else self._build_recap(text or ""))
             await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
@@ -1103,8 +1114,7 @@ class ChatSession:
                 recap = self._build_recap(text or "", handover=text is None)
                 body = text if text is not None else REVIVE_PROMPT
                 again = f"{recap}{body}" if recap else body
-            await self._rebuild()
-            self.provider = self._build_provider(chat)
+            await self._swap_provider(chat)
             owner = self._provider_owner
             self._recap = None
             try:
@@ -1133,8 +1143,9 @@ class ChatSession:
         await asyncio.sleep(LIMIT_BLIP_DELAY_S)
         if self._handover is not None:
             return res, owner
-        await self._rebuild()
-        self.provider = self._build_provider(chat)
+        # Read again: a settings change made during the wait must not be lost.
+        chat = self.db.get_chat(self.chat_id) or chat
+        await self._swap_provider(chat)
         owner = self._provider_owner
         self._recap = None
         try:
