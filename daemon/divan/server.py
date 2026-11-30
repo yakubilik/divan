@@ -4700,13 +4700,28 @@ class Server:
                 "effort": res.get("effort"), "cwd": res.get("cwd"), "account_id": res.get("account_id")}
         if not _agentless(key):
             spec["agent_id"] = key
-        chat = await self.h_chat_create(None, {k: v for k, v in spec.items() if v})
+        chat = await self.open_as_agent(spec)
         self.db.update_chat(chat["id"], pinned=1)
         self.db.residents.put_resident(key, home_chat_id=chat["id"], provider=chat["provider"],
                                        account_id=chat.get("account_id"), model=chat.get("model"),
                                        cwd=chat.get("cwd"))
         log.info("opened home chat %s for agent %s", chat["id"], key)
         return chat["id"]
+
+    async def open_as_agent(self, spec: dict) -> dict:
+        """`chat.create` for a resident's home or run. A chat may carry an agent
+        its account cannot find (an agent installed on another sign-in): such a
+        chat runs without the agent's prompt, and so does its routine, rather
+        than not at all."""
+        spec = {k: v for k, v in spec.items() if v}
+        try:
+            return await self.h_chat_create(None, spec)
+        except Err as exc:
+            if exc.code != "no_agent" or "agent_id" not in spec:
+                raise
+            log.warning("agent %s is not on account %s; opening its chat without it",
+                        spec["agent_id"], spec.get("account_id") or "default")
+            return await self.h_chat_create(None, {k: v for k, v in spec.items() if k != "agent_id"})
 
     def _resident_row(self, res: dict) -> dict:
         n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"])
@@ -4929,7 +4944,7 @@ class ResidentHost(residentsmod.Host):
                 "background": True}
         if not _agentless(resident["agent_id"]):
             spec["agent_id"] = resident["agent_id"]
-        chat = await srv.h_chat_create(None, {k: v for k, v in spec.items() if v})
+        chat = await srv.open_as_agent(spec)
         cid = chat["id"]
         opened(cid)
         await srv.sessions.get(cid).send(prompt, None, silent=True)
