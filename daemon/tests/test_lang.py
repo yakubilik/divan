@@ -30,7 +30,22 @@ def packs(tmp_path, monkeypatch):
     lang.reset()
 
 
+def test_a_home_without_a_pack_reads_the_machines_shared_one(monkeypatch, tmp_path):
+    shared = tmp_path / "shared" / "lang"
+    shared.mkdir(parents=True)
+    monkeypatch.delenv("DIVAN_LANG_DIR", raising=False)
+    monkeypatch.setenv("DIVAN_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(lang, "SHARED_DIR", shared)
+    assert lang.lang_dir() == shared
+    shared.parent.chmod(0o777)
+    assert lang.lang_dir() == tmp_path / "home" / "lang", "a folder anybody can write to is not read"
+    shared.parent.chmod(0o755)
+    (tmp_path / "home" / "lang").mkdir(parents=True)
+    assert lang.lang_dir() == tmp_path / "home" / "lang", "a pack of its own comes first"
+
+
 def test_the_dir_is_the_env_or_the_home(monkeypatch, tmp_path):
+    monkeypatch.setattr(lang, "SHARED_DIR", tmp_path / "no-shared")
     monkeypatch.setenv("DIVAN_LANG_DIR", str(tmp_path / "x"))
     assert lang.lang_dir() == tmp_path / "x"
     monkeypatch.delenv("DIVAN_LANG_DIR")

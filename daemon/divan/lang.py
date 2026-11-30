@@ -32,18 +32,59 @@ _LANG = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$")
 _NAME = re.compile(r"^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")
 
 
+# A machine-wide pack, for the daemons of everyone on a shared computer: each
+# person's daemon has its own home, and nobody should have to copy the pack
+# into every one of them. Used only when the home has none of its own.
+SHARED_DIR = Path(os.environ.get("DIVAN_SHARED_LANG_DIR", "").strip() or "/Users/Shared/divan/lang")
+
+
+def _trusted(uid: int) -> bool:
+    if uid in (0, os.getuid()):
+        return True
+    try:
+        import grp
+        import pwd
+        user = pwd.getpwuid(uid)
+        admin = grp.getgrnam("admin")
+    except (ImportError, KeyError):
+        return False
+    return user.pw_name in admin.gr_mem or user.pw_gid == admin.gr_gid
+
+
+def shared_ok(path: Path) -> bool:
+    """A shared pack holds patterns the daemon runs and lines it speaks, so it
+    is read only from a folder that it, root or an administrator owns and
+    nobody else can write to, all the way up from the pack to its parent."""
+    import stat
+    if not hasattr(os, "getuid"):
+        return False
+    for p in (path, path.parent):
+        try:
+            st = p.lstat()
+        except OSError:
+            return False
+        if (not stat.S_ISDIR(st.st_mode) or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                or not _trusted(st.st_uid)):
+            return False
+    return True
+
+
 def lang_dir() -> Path:
-    """Where the packs are: $DIVAN_LANG_DIR, else <divan home>/lang."""
+    """Where the packs are: $DIVAN_LANG_DIR, else <divan home>/lang, else the
+    machine's shared pack (SHARED_DIR) when it can be trusted."""
     env = os.environ.get("DIVAN_LANG_DIR", "").strip()
     if env:
         return Path(env).expanduser()
     try:
         from .config import resolve_home
+        home = resolve_home() / "lang"
     except ImportError:
         # A tool run outside the daemon's venv (no tomli_w): the same rule, by hand.
-        home = os.environ.get("DIVAN_HOME", "").strip()
-        return (Path(home).expanduser() if home else Path.home() / ".divan") / "lang"
-    return resolve_home() / "lang"
+        h = os.environ.get("DIVAN_HOME", "").strip()
+        home = (Path(h).expanduser() if h else Path.home() / ".divan") / "lang"
+    if not home.is_dir() and shared_ok(SHARED_DIR):
+        return SHARED_DIR
+    return home
 
 
 def available() -> bool:
