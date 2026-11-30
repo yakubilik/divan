@@ -1136,7 +1136,11 @@ class ChatSession:
             except Exception as exc:
                 log.exception("turn crashed while retrying after an authentication failure")
                 from .providers.base import TurnResult
-                res = TurnResult(None, None, None, None, None, True, str(exc))
+                # A process that dies on start right after a refusal is the same
+                # refusal seen from outside (30 Nov 2026: "payment past due", then
+                # exit 1 on the fresh process): keep counting it as one, so the
+                # loop still reaches the next sign-in instead of ending the turn.
+                res = TurnResult(None, None, None, None, None, True, str(exc), auth_failed=True)
         return res, owner
 
     def _windows_allow(self, account_id: str | None) -> bool:
