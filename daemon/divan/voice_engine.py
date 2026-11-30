@@ -433,7 +433,10 @@ class Worker(threading.Thread):
             # waits is only a progress note, and without it a caller's daemon
             # heard nothing for as long as the look ahead took under load, and
             # gave up on an answer that was on its way.
-            out.extend([*ahead, j])
+            # Listed only when its note is due, so its no-op steps do not use
+            # up the look ahead's share of the urgent streak.
+            due = not ahead or time.monotonic() - j.progressed >= PROGRESS_EVERY_S
+            out.extend([*ahead, *([j] if due else [])])
         return out
 
     def _warm_llm(self) -> None:

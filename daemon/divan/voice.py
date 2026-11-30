@@ -908,7 +908,7 @@ class LocalBrain:
                 # CLI layer, with this question.
                 # Or it asked the offer question itself, as it is told to when
                 # asked to act: either way a yes is for the CLI layer.
-                passing = claims_action(answer) or _offers(answer, self.lang)
+                passing = claims_action(answer) or _offers(answer, lang)
                 self._cli_last, self._offered = passing, (text if passing else None)
                 self._remember(user, answer)
 
@@ -1668,12 +1668,14 @@ class Hub:
         self.engine_turn = False         # tests: stand-in recogniser, real turn model
 
     @staticmethod
-    def _kind(chat_id: str | None, local: bool) -> str:
-        return f"{'local' if local else 'cli'}:{chat_id or ''}"
+    def _kind(chat_id: str | None, local: bool, lang: str = "") -> str:
+        # The local layer's prompt is in the call's language (its offer
+        # line): a Turkish call must not take over an English call's.
+        return f"{'local' if local else 'cli'}:{lang if local else ''}:{chat_id or ''}"
 
     def brain_for(self, s: "VoiceSession", d: dict) -> Brain:
         self._expire()
-        key = self._kind(s.chat_id, bool(d.get("_engine_llm")))
+        key = self._kind(s.chat_id, bool(d.get("_engine_llm")), s.lang)
         parked = self.parked.pop(key, None) if self.keep_warm else None
         if parked is not None:
             log.info("voice %s: reusing a warm fast layer", s.id)
@@ -1683,7 +1685,7 @@ class Hub:
     async def park(self, s: "VoiceSession") -> None:
         """A session is over: keep its fast layer for the next call of its
         kind, or close it when one is already kept or keeping is off."""
-        key = self._kind(s.chat_id, isinstance(s.brain, LocalBrain))
+        key = self._kind(s.chat_id, isinstance(s.brain, LocalBrain), s.lang)
         if self.keep_warm and key not in self.parked:
             # A reply cut off by the hang-up still has its tail on the CLI's
             # stream; it is drained before the next call's first question
