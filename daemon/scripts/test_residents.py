@@ -286,6 +286,30 @@ async def main() -> None:
     check("Two mails." in block and R.notes_block(R.pop_notes(db, "home1")) == "",
           "9. the next turn is told what was delivered, once")
 
+    # the panel's own agents: what is written, and what is refused
+    from divan import agents as A
+    from divan.errors import Err
+    acc = tempfile.mkdtemp(dir=HOME)
+    a = A.write_own(acc, "Defne", "Defne", "mail and the day", "doctor", "#C2522D", "Be brief.")
+    check(A.find(a["id"], acc, None)["character"] == "doctor", "an agent made on the panel is found, with its character")
+    for bad in (dict(name="Defne", character="doctor"), dict(name="Ece", character="wizard"), dict(name="!!", character=None)):
+        try:
+            A.write_own(acc, bad["name"], bad["name"], "", bad["character"], None, "x")
+            ok = False
+        except Err:
+            ok = True
+        check(ok, f"refused: {bad}")
+    check([R.stage(n) for n in (0, 9, 10, 49, 50, 200)] == [1, 1, 2, 2, 3, 4], "a growing character's stages")
+    check("Defne" in R.home_note("Defne", "claude") and "background agent" in R.home_note("Defne", "claude")
+          and "background agent" not in R.home_note("Defne", "codex"), "the home note fits the tool")
+
+    ev = lambda kind, i, **d: {"event": kind, "data": {"id": i, **d}}  # noqa: E731
+    check(R.doing([ev("tool.use", "2", tool="Read", input={"file_path": "/a/b/server.py"}),
+                   ev("tool.result", "1"), ev("tool.use", "1", tool="Bash", input={})]) == "Reading server.py",
+          "presence says the step in words")
+    check(R.doing([ev("tool.result", "2"), ev("tool.use", "2", tool="Read", input={})]) == "",
+          "and nothing between steps")
+
     # 10. presence
     res = {"agent_id": "user:hermes", "home_chat_id": "home1"}
     home = {"status": "idle", "done_at": 0, "seen_at": 0, "bg": []}

@@ -8,7 +8,9 @@ import type { ConnStatus } from './ws';
  *  table, just `events` ordered by seq. */
 export type Item =
   | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean }
-  | { kind: 'assistant'; id: string; ts: number; segment: number; text: string; done: boolean; attachments?: any[] }
+  | { kind: 'assistant'; id: string; ts: number; segment: number; text: string; done: boolean; attachments?: any[];
+      /** Set on what an agent's routine delivered on its own (docs/RESIDENTS.md). */
+      origin?: { kind: string; title?: string; status?: string } }
   | { kind: 'thinking'; id: string; ts: number; text: string }
   | {
       kind: 'tool'; id: string; ts: number; tool: string; input: any;
@@ -92,7 +94,8 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
       const seg = Number(d.segment ?? 0);
       const i = lastOpenSegment(items, seg);
       if (i < 0) {
-        return [...items, { kind: 'assistant', id, ts, segment: seg, text: d.text ?? '', done: true, attachments: d.attachments ?? [] }];
+        return [...items, { kind: 'assistant', id, ts, segment: seg, text: d.text ?? '', done: true, attachments: d.attachments ?? [],
+                            ...(d.origin ? { origin: d.origin } : {}) }];
       }
       const next = items.slice();
       next[i] = { ...(next[i] as any), text: d.text ?? '', done: true, id, attachments: d.attachments ?? [] };

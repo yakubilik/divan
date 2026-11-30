@@ -643,7 +643,13 @@ class Server:
         if aid == agents.CREATOR_ID:
             return agents.builtin(home)["prompt"]
         a = agents.find(aid, home, chat.get("cwd"))
-        return agents.body(a["path"]) if a else None
+        if not a:
+            return None
+        prompt = agents.body(a["path"])
+        res = self.db.residents.resident_by_home(chat["id"]) if chat.get("id") else None
+        if res and res["agent_id"] == aid:
+            prompt += "\n\n" + residentsmod.home_note(a.get("label") or a["name"], chat["provider"])
+        return prompt
 
     def _agent_installed(self, chat: dict) -> bool:
         """Whether the chat's agent is a store pack's definition as this app
@@ -1501,7 +1507,7 @@ class Server:
         # After the event itself, so a call never says a turn is done before
         # the phone has been told that it is.
         self.voice.observe(event)
-        if event.get("event") == "chat.updated" and self._presence:
+        if event.get("event") in ("chat.updated", "tool.use", "tool.result") and self._presence:
             self._presence_soon()
 
     def _sweep_later(self, key: str | None) -> None:
@@ -4729,8 +4735,66 @@ class Server:
 
     def _resident_row(self, res: dict) -> dict:
         n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"])
-        return {**residentsmod.public(res), "routines": n,
+        home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
+        look: dict = {}
+        if not _agentless(res["agent_id"]):
+            try:
+                found = agents.find(res["agent_id"], self._account(res.get("account_id"),
+                                    res.get("provider") or "claude").home, res.get("cwd")) or {}
+            except Exception:
+                found = {}
+            look = {k: found.get(k) for k in ("label", "description", "character", "color", "glyph")}
+        if not look.get("label"):
+            look["label"] = (home or {}).get("title") or res["agent_id"].split(":", 1)[-1]
+        work = self.db.residents.work_done(res["agent_id"])
+        if home:
+            work += len(self.db.tail_events(home["id"], ("turn.done",), limit=500))
+        return {**residentsmod.public(res), **look, "routines": n, "work": work,
+                "stage": residentsmod.stage(work),
+                "last": (home or {}).get("last_preview") or "",
                 "presence": self._presence.get(res["agent_id"]) or self._presence_of(res)}
+
+    async def h_agent_create(self, dev: Device, d: dict) -> dict:
+        """`{name, label?, description?, character?, color?, prompt, proactivity?,
+        quiet_hours?, provider?, account_id?, cwd?}` -> `{resident, chat_id}`.
+
+        A new agent, as a person makes one on the panel: its definition is
+        written into the folder of the sign-in its home chat will run on, so
+        the chat finds it, and it becomes a resident with a home at once."""
+        provider = d.get("provider") or "claude"
+        account_id = d.get("account_id") or None
+        if not account_id and not self.cfg.demo:
+            account_id = await self._live_account({"provider": provider, "account_id": None}) or None
+        home = self._account(account_id, provider).home
+        name = str(d.get("name") or d.get("label") or "")
+        persona = str(d.get("prompt") or "").strip()
+        label = str(d.get("label") or name).strip()
+        prompt = (f"You are {label}, one of the owner's resident agents in Divan.\n\n"
+                  + (persona or "Help the owner with whatever they bring to you.")).strip()
+        a = await asyncio.to_thread(agents.write_own, home, name, label, str(d.get("description") or ""),
+                                    d.get("character"), d.get("color"), prompt)
+        res = self.db.residents.put_resident(
+            a["id"], provider=provider, account_id=account_id,
+            cwd=d.get("cwd") or self.new_chat_cwd(),
+            proactivity=d.get("proactivity") if d.get("proactivity") in residentsmod.PROACTIVITY else "normal")
+        if d.get("quiet_hours"):
+            try:
+                qs, qe = residentsmod.parse_quiet(d["quiet_hours"])
+            except residentsmod.ResidentError as exc:
+                raise self._resident_err(exc)
+            res = self.db.residents.put_resident(a["id"], quiet_start=qs, quiet_end=qe)
+        cid = await self.resident_home(res)
+        if d.get("brief"):
+            try:
+                self.residents.add(a["id"], "Morning brief",
+                                   residentsmod.MORNING_BRIEF.format(cwd=res.get("cwd") or "~"),
+                                   "daily 08:00", kind="check", created_by="person", cwd=res.get("cwd"))
+            except residentsmod.ResidentError as exc:
+                log.warning("agent %s: no morning brief: %s", a["id"], exc)
+        log.info("agent %s made on %s by %s, home %s", a["id"], account_id or "default",
+                 dev.name if dev else "-", cid)
+        self.resident_changed(a["id"])
+        return {"resident": self._resident_row(self.db.residents.resident(a["id"])), "chat_id": cid}
 
     async def h_resident_list(self, dev: Device, d: dict) -> dict:
         return {"residents": [self._resident_row(r) for r in self.db.residents.residents()]}
@@ -4829,7 +4893,16 @@ class Server:
         runs = self._titled(self.db.residents.runs(agent_id=res["agent_id"], limit=10))
         chats = {r["chat_id"]: self.db.get_chat(r["chat_id"]) or {}
                  for r in runs if r["status"] == "running" and r.get("chat_id")}
-        return residentsmod.presence(res, home, runs, chats)
+        p = residentsmod.presence(res, home, runs, chats)
+        # What it is on right now, in words: the step its chat is taking.
+        where = (home or {}).get("id") if p["state"] == "thinking" else None
+        if p["state"] == "working":
+            where = next((r["chat_id"] for r in runs if r["status"] == "running" and r.get("chat_id")), None)
+        if where:
+            step = residentsmod.doing(self.db.tail_events(where, ("tool.use", "tool.result"), limit=6))
+            if step:
+                p["step"] = step
+        return p
 
     def resident_changed(self, agent_id: str | None = None) -> None:
         """Routines moved: tell the screens, and look at presence again."""
@@ -4865,9 +4938,25 @@ class Server:
             await self.broadcast({"seq": None, "chat_id": p.get("home_chat_id"), "event": "agent.presence",
                                   "data": p, "ts": time.time()})
 
+    def seed_residents(self) -> None:
+        """The agent every computer starts with is on the roster from the first
+        day: a roster that is empty until somebody makes a routine says
+        nothing about what it is for. Hermes, where it is installed, with no
+        home yet (opened when it is first picked)."""
+        if self.cfg.demo or self.db.residents.residents():
+            return
+        try:
+            found = agents.find("hermes", None, None)
+        except Exception:
+            found = None
+        if found:
+            self.db.residents.put_resident(found["id"], provider="claude", cwd=self.new_chat_cwd())
+            log.info("agent %s put on the roster", found["id"])
+
     async def residents_loop(self) -> None:
         """The scheduler, and presence looked at again each minute (quiet
         hours begin and end without any chat moving)."""
+        self.seed_residents()
         async def clock() -> None:
             while True:
                 await self.presence_refresh()

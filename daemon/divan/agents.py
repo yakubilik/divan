@@ -145,6 +145,9 @@ def _one(path: Path, scope: str) -> dict | None:
         "glyph": h.get("glyph") or GLYPHS[seed % len(GLYPHS)],
         "model": h.get("model") or None,
         "route": h.get("route") or None,
+        # Who it looks like on the panel's roster (`web/public/agents`):
+        # `avatar-1`..`avatar-8`, or a path that grows, `doctor` or `engineer`.
+        "character": h.get("character") or None,
         "scope": scope,
         "path": str(path),
     }
@@ -662,6 +665,34 @@ def _own_agents_dir(account_home: str | None) -> Path:
                         pass
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+CHARACTERS = tuple(f"avatar-{i}" for i in range(1, 9)) + ("doctor", "engineer")
+
+
+def write_own(account_home: str | None, name: str, label: str, description: str,
+              character: str | None, color: str | None, prompt: str) -> dict:
+    """An agent a person made on the panel: a definition file in this
+    account's own folder, the same shape the agent creator writes."""
+    stem = re.sub(r"[^a-z0-9-]+", "-", name.strip().lower()).strip("-")[:40]
+    if not stem:
+        raise Err("bad_agent", "the agent needs a name")
+    if character and character not in CHARACTERS:
+        raise Err("bad_agent", "unknown character")
+    root = _own_agents_dir(account_home)
+    target = root / f"{stem}.md"
+    if target.exists():
+        raise Err("agent_exists", "an agent with that name is already here")
+    clean = lambda v: re.sub(r"[\r\n]+", " ", str(v or "")).strip()  # noqa: E731
+    head = [f"name: {stem}", f"label: {clean(label) or stem}",
+            f"description: {clean(description)[:200] or clean(label) or stem}"]
+    if character:
+        head.append(f"character: {character}")
+    if _hex(color):
+        head.append(f"color: {color}")
+    target.write_text("---\n" + "\n".join(head) + "\n---\n\n" + str(prompt or "").strip() + "\n",
+                      encoding="utf-8")
+    return _one(target, "user") or {}
 
 
 def uninstall(name: str, account_home: str | None) -> bool:
