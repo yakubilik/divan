@@ -576,6 +576,11 @@ class FastLayer(Concierge):
 # answered by the CLI, a request kept is only talked about (and a claim of
 # having acted is dropped, as before).
 FOLLOW_UP_WORDS = 4
+# After the engine let a turn wait past its first-token limit (another job
+# holding the GPU, say: an image being generated beside it made every step six
+# times slower), turns go straight to the CLI layer for this long instead of
+# each one waiting out the limit in silence first.
+ENGINE_SLOW_S = 60.0
 HISTORY_MAX = 20                  # messages
 HISTORY_KEEP = 8
 PREPARED_FOR_S = 20.0             # a state computed at the onset is used for this long
@@ -739,6 +744,8 @@ class LocalBrain:
     """A Brain that talks on the shared engine and hands requests to the CLI
     layer (`cli_factory`), and the whole turn to it whenever the engine fails."""
 
+    slow_until = 0.0              # shared by every call of this daemon (see ENGINE_SLOW_S)
+
     def __init__(self, snapshot_fn, home_fn, cli_factory: Callable[[], Brain], chat_id: str | None = None,
                  engine: "engine_client.EngineClient | None" = None, lang: str = "tr"):
         self._engine = engine
@@ -838,6 +845,12 @@ class LocalBrain:
         self._prepared = None
         user = f"{self._head(snap, lang)} {text}"
         follow_up = self._cli_last and len(text.split()) <= FOLLOW_UP_WORDS
+        if time.monotonic() < LocalBrain.slow_until and not (is_action(text) or follow_up):
+            self._cli_last, self._offered = True, None
+            async for delta in self._handed(text, lang, intend, "engine slow", user):
+                yield delta
+            self._sent = snap
+            return
         if is_action(text) or follow_up:
             # A yes to the offer made after a local answer: the CLI layer never
             # heard what it is a yes to, so it is given the question as well.
@@ -871,6 +884,8 @@ class LocalBrain:
                 if said:
                     raise RuntimeError(f"engine: {exc}") from exc
                 log.info("voice: engine could not answer (%s); asking the CLI layer", exc)
+                if "stalled" in str(exc):
+                    LocalBrain.slow_until = time.monotonic() + ENGINE_SLOW_S
                 self._cli_last, self._offered = True, None
                 async for delta in self._handed(text, lang, intend, f"engine: {exc}"[:80], None):
                     yield delta

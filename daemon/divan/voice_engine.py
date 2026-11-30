@@ -429,7 +429,11 @@ class Worker(threading.Thread):
                 continue
             ahead = [o for o in self.chats if o.session is j.session and o.prefill_only
                      and not o.cancelled and not o.finished]
-            out.extend(ahead or [j])
+            # The answer itself stays in the turn as well: its step while it
+            # waits is only a progress note, and without it a caller's daemon
+            # heard nothing for as long as the look ahead took under load, and
+            # gave up on an answer that was on its way.
+            out.extend([*ahead, j])
         return out
 
     def _warm_llm(self) -> None:

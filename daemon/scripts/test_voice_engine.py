@@ -137,8 +137,9 @@ def scheduler() -> None:
     ahead_b = job(b, prefill_only=True)
     w.chats.extend([ahead_b, streaming_b, ahead_a, turn_a])
     urgent = w._urgent()
-    check(urgent == [ahead_a], "a caller waiting on an answer goes first, through the look ahead it starts from",
-          str([(j.session.key, j.prefill_only) for j in urgent]))
+    check(urgent == [ahead_a, turn_a],
+          "a caller waiting on an answer goes first, through the look ahead it starts from, and the answer "
+          "keeps its turn to say it is on its way", str([(j.session.key, j.prefill_only) for j in urgent]))
     w.chats.remove(ahead_a)
     check(w._urgent() == [turn_a], "then the answer itself")
     turn_a.generated = ve.URGENT_TOKENS
@@ -323,6 +324,19 @@ def local_layer() -> None:
         await ask(offer, "yes")
         check(cli.asked[-1] == "use the blue one yes",
               "a yes to the offer the local model asks itself reaches the CLI with what it answers", cli.asked[-1])
+        class StalledEngine(FakeEngine):
+            async def chat(self, session, messages, tools, **kw):
+                self.chats.append(messages)
+                raise engine_client.EngineDown("the engine's answer stalled")
+                yield {}
+        stalled = StalledEngine()
+        slow = voice.LocalBrain(lambda: ("x", []), lambda: None, lambda: cli, engine=stalled)
+        await ask(slow, "how are things going")
+        asked_engine = len(stalled.chats)
+        await ask(slow, "and the build, how is it going")
+        check(asked_engine == 1 and len(stalled.chats) == 1 and cli.asked[-1] == "and the build, how is it going",
+              "after a stall, the next turns go to the CLI layer at once instead of waiting it out again")
+        voice.LocalBrain.slow_until = 0.0
         down = voice.LocalBrain(lambda: ("x", []), lambda: None, lambda: cli, engine=FakeEngine(fail=True))
         said, _ = await ask(down, "how are things")
         check(said == "Sent." and cli.asked[-1] == "how are things" and down.timing.get("handed"),
