@@ -386,10 +386,22 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
         {editing && (
           <div style={{ marginTop: 16, padding: 14, border: `1px solid ${C.border}`, borderRadius: R.card }}>
             {!editing.editable ? (
-              <div style={{ fontSize: 12, color: C.mute }}>
-                {name} was not made on this panel, so its definition is not changed here.
-                <div style={{ marginTop: 10 }}><button type="button" onClick={() => setEditing(null)} style={btn()}>Close</button></div>
-              </div>
+              <>
+                <Label first>LOOK</Label>
+                <CharacterGrid value={editing.character ?? r.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} size={32} />
+                <Label>NAME</Label>
+                <input value={editing.label ?? name} onChange={(e) => setEditing({ ...editing, label: e.target.value })} style={field} />
+                <div style={{ fontSize: 12, color: C.mute, marginTop: 8 }}>
+                  {name} was installed, not made here: its name and look on the roster are yours to choose, its instructions are not changed.
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+                  <button type="button" onClick={() => setEditing(null)} style={btn()}>Cancel</button>
+                  <button type="button" style={btn(true)} onClick={() => {
+                    call(hostKey, 'agent.update', { agent_id: agentId, label: editing.label ?? name, character: editing.character ?? r.character })
+                      .then(() => setEditing(null)).catch(fail);
+                  }}>Save</button>
+                </div>
+              </>
             ) : (
               <>
                 <Label first>LOOK</Label>

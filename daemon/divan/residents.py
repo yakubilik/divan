@@ -535,6 +535,12 @@ def migrate(conn: sqlite3.Connection) -> None:
     have = {r[1] for r in conn.execute("PRAGMA table_info(routines)")}
     if "cwd" not in have:
         conn.execute("ALTER TABLE routines ADD COLUMN cwd TEXT")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(residents)")}
+    # How an agent this app did not write looks on the roster (Hermes from the
+    # store): its own file is not this app's to change, its look is.
+    for col in ("label", "character"):
+        if col not in have:
+            conn.execute(f"ALTER TABLE residents ADD COLUMN {col} TEXT")
     have = {r[1] for r in conn.execute("PRAGMA table_info(routine_runs)")}
     if "result" not in have:
         conn.execute("ALTER TABLE routine_runs ADD COLUMN result TEXT")

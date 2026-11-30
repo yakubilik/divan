@@ -286,6 +286,12 @@ async def main() -> None:
     check("Two mails." in block and R.notes_block(R.pop_notes(db, "home1")) == "",
           "9. the next turn is told what was delivered, once")
 
+    # an installed agent's look is the roster's to choose, kept on the resident
+    db, host, sched = fresh(t0)
+    db.residents.put_resident("user:hermes", label="Hermes", character="engineer")
+    r = db.residents.resident("user:hermes")
+    check(r["label"] == "Hermes" and r["character"] == "engineer", "a resident keeps a name and a look of its own")
+
     # the panel's own agents: what is written, and what is refused
     from divan import agents as A
     from divan.errors import Err
