@@ -576,11 +576,19 @@ class FastLayer(Concierge):
 # answered by the CLI, a request kept is only talked about (and a claim of
 # having acted is dropped, as before).
 FOLLOW_UP_WORDS = 4
+# After the engine let a turn wait past its first-token limit (another job
+# holding the GPU, say: an image being generated beside it made every step six
+# times slower), turns go straight to the CLI layer for this long instead of
+# each one waiting out the limit in silence first.
+ENGINE_SLOW_S = 60.0
 HISTORY_MAX = 20                  # messages
 HISTORY_KEEP = 8
 PREPARED_FOR_S = 20.0             # a state computed at the onset is used for this long
 LOCAL_MAX_TOKENS = 160            # speech is cut at SPOKEN_WORDS anyway
-LOCAL_TEMPERATURE = 0.3
+# Greedy. At 0.3 the same question on the same state came back right on one
+# call and wrong on the next (a count, a "no" to something the state does not
+# show); scripts/voice_bench/answer_quality.py measured the two.
+LOCAL_TEMPERATURE = 0.0
 
 # The general call's own action pattern, wider than the chat call's `request`
 # (telling, stopping, allowing). From the pack; without it only the chat call's
@@ -599,7 +607,8 @@ def local_head(snap: str | None, lang: str, chat_call: bool) -> str:
     """The question's message without the caller's words, which are appended
     after it: everything before them can be computed while they are spoken.
     `snap` None: the state is the one the previous question carried."""
-    want = {"tr": "Answer in Turkish.", "en": "Answer in English."}.get(lang, "")
+    want = {"tr": "Turkish", "en": "English"}.get(lang, "")
+    want = f"Answer in spoken {want}, in one or two short sentences." if want else ""
     state = UNCHANGED if snap is None else f"<state>\n{snap}\n</state>"
     return f"{state}\n\n({want})\n\nThe caller says:"
 
@@ -616,33 +625,115 @@ def steady(snap: str) -> str:
     return _ONLY_SECONDS.sub("under a minute into this turn", _SECONDS.sub(r"\1 minutes", snap))
 
 
+# The snapshot is written for the CLI layer, which acts by number; the local
+# model cannot act, and the line telling it how to only invites a promise.
+# A 9B model also read "idle" as "waiting", and repeated a session's own
+# first-person sentence as if it were the speaker's ("I archived 42 cards"), so
+# those two are said in words it does not misread.
+_ACT_BY_NUMBER = "Sessions are numbered; use the number when you act on one.\n"
+_IDLE = re.compile(r" is idle, last active ")
+# Idle is not success: a turn that crashed or was stopped is idle too.
+_IDLE_WORDS = ((re.compile(r"\b(\d+) idle recently"), r"\1 not working now"),
+               (re.compile(r"^IDLE, MOST RECENT FIRST$", re.M), "NOT WORKING NOW, MOST RECENT FIRST"),
+               (re.compile(r", status idle\."), ", not working now (finished or stopped)."))
+_SAID = re.compile(r"\b(?:It finished saying|Last thing it said): \"")
+# A session's own spend: asked "how long has it been at it", the model read
+# the dollars out. The lifetime total stays, said to be for all of them.
+_SPENT = re.compile(r", \$\d+\.\d\d so far")
+# "Queued" next to "waiting on the user" was read as one group: "three
+# tickets queued, one of them waiting on you".
+_QUEUED = re.compile(r"(\d+) ticket\(s\) queued, not started yet\.")
+# Said once in the prompt, a calendar question still got "no meeting
+# tomorrow"; said next to the facts, it holds better.
+_NOT_HERE = ("Not known here: calendar, mail, messages, weather, usage limits, what one session cost, "
+             "anything older than these sessions, and any result a session has not reported.")
+
+
+def local_view(snap: str) -> str:
+    """The state as the local model reads it: steady, without the CLI's
+    instructions, and with idle and quoted words said plainly."""
+    out = snap.replace(_ACT_BY_NUMBER, "")
+    out = _IDLE.sub(" is not working now (finished or stopped), last active ", out)
+    for rx, words in _IDLE_WORDS:
+        out = rx.sub(words, out)
+    out = _SAID.sub('Its last message, in which "I" is that session itself: "', out)
+    out = _SPENT.sub("", out)
+    out = _QUEUED.sub(r"\1 more ticket(s) lined up, not started yet.", out)
+    return steady(out) + "\n\n" + _NOT_HERE
+
+
 LOCAL_SYSTEM = """\
-You are the voice of this computer on a live phone call. What you write is \
-spoken aloud by a speech synthesizer clause by clause while you are still \
-writing it, so the first few words have to be the answer.
+You are the voice of this computer on a live phone call with its owner. What \
+you write is spoken aloud by a speech synthesizer while you write it, so the \
+first words have to be the answer.
 
-Every question is preceded by a <state> block: a live snapshot of the coding \
-sessions on this computer. Answer from it and nothing else; if it does not say, \
-say you do not know. Never say a session is doing something the state does not \
-show, and never mention the state block itself.
+Every question comes after a <state> block: a live snapshot of the coding \
+sessions and the ticket queue on this computer. It is all you know.
+- Answer exactly what was asked, from the state. Take numbers and counts from \
+the state as written; never work one out or guess one.
+- If the state does not say (results, files, mail, calendar, weather, limits, \
+what happened before it), say in a few words that you can't see that from \
+here. Never fill the gap, and never answer no to something you cannot see.
+- A quoted message is a session's own words: its "I" is that session and its \
+"you" is the caller. Retell it in the third person, as what the session did.
+- Asked how things are, say first what is waiting on the user.
+- Asked whether something is risky or safe, say plainly what it would do and \
+leave the judgement to the caller.
+- Never mention the state block.
 
-You cannot act: requests to do something are passed on by the system, never by \
-you. Never say that you sent, started, stopped, allowed or denied anything, and \
-never promise to.
+You cannot act yourself. If the caller tells you to do something, or answers a \
+question a session or a ticket asked, reply with only the offer question given \
+at the end of these instructions, word for word: if they say yes, the system \
+passes it on. Never say you did, are doing or will do anything, and never say \
+something was chosen, sent, allowed or started.
 
 How to speak:
-- One or two short sentences. One is usually better.
-- No file paths, URLs, commands, code, markdown, lists or emoji. Round numbers.
-- A session's title is a fragment of what somebody typed: say what it is about \
-in a few words of your own, never read it out.
-- Reply in the language you are told to, as it is spoken, not as it is written."""
+- One or two short sentences, the way a person says them on the phone. Give \
+the fact, not a bare yes or no.
+- A greeting or a thank-you gets a short, natural reply in kind; a greeting \
+may add the one fact that matters most.
+- Never repeat the caller's question back.
+- No file paths, commands, code, markdown, lists or emoji: say what a command \
+does instead. Round numbers.
+- A session's or a ticket's title is a fragment of what somebody typed: say \
+what it is about in a few words of your own, never read it out.
+- Speak the caller's language as it is spoken, with correct grammar. Translate \
+the state's English words (session, idle, running, queue); only developer \
+words like commit, branch, build, deploy, merge, PR, test and ticket stay \
+English. A session is a session or a chat, never a process.
+
+Examples, in English here; you answer in the caller's language:
+- "What's going on?" with a session waiting for permission to delete a folder \
+and one working: "One is waiting for your permission to delete a folder; the \
+other is working."
+- A session said "I fixed the login bug and opened a PR": "It fixed the login \
+bug and opened a PR."
+- "How long has the build been going?": "About twenty minutes."
+- "Did anyone call me?": "I can't see that from here."
+- "Is the deploy done?" while it is still running: "Not yet, it's still \
+running."
+- "Use the blue one.": the offer question.
+- "Thanks.": "You're welcome." "How are you?": "Fine, thanks."
+"""
 
 
-def local_system(home: str | None, chat_call: bool) -> tuple[str, bool]:
+def offer_line(lang: str) -> str:
+    """The one question the local model asks when it is told to act: the
+    session's own offer line, so a yes to it can be recognised (`LocalBrain`)."""
+    return LINES.get(lang, LINES["en"])["offer"]
+
+
+def _offers(answer: str, lang: str) -> bool:
+    words = lambda t: " ".join(_words_tr(t))  # noqa: E731
+    return bool(answer) and words(offer_line(lang)) in words(answer)
+
+
+def local_system(home: str | None, chat_call: bool, lang: str = "tr") -> tuple[str, bool]:
     hermes = callmod.hermes_installed(home)
-    extra = ("\n\nThis call was made from inside one chat, whose state is in the <state> block."
+    extra = ("\n\nThis call was made from inside one chat, whose state is in the <state> block. "
+             "Speak of that chat in the third person; the caller is not the chat, and neither are you."
              if chat_call else "")
-    system = f"{LOCAL_SYSTEM}{extra}\n\n{callmod.manner(hermes)}"
+    system = f"{LOCAL_SYSTEM}{extra}\n\nThe offer question: {offer_line(lang)}\n\n{callmod.manner(hermes)}"
     prof = callmod.profile(home)
     if prof:
         system += "\n\n" + prof
@@ -653,9 +744,12 @@ class LocalBrain:
     """A Brain that talks on the shared engine and hands requests to the CLI
     layer (`cli_factory`), and the whole turn to it whenever the engine fails."""
 
+    slow_until = 0.0              # shared by every call of this daemon (see ENGINE_SLOW_S)
+
     def __init__(self, snapshot_fn, home_fn, cli_factory: Callable[[], Brain], chat_id: str | None = None,
-                 engine: "engine_client.EngineClient | None" = None):
+                 engine: "engine_client.EngineClient | None" = None, lang: str = "tr"):
         self._engine = engine
+        self.lang = lang
         self._snapshot = snapshot_fn
         self._home = home_fn
         self._cli_factory = cli_factory
@@ -681,7 +775,7 @@ class LocalBrain:
                 home = self._home()
             except Exception:
                 home = None
-            self._system, self._hermes = local_system(home, bool(self.chat_id))
+            self._system, self._hermes = local_system(home, bool(self.chat_id), self.lang)
         return self._system
 
     def _head(self, snap: str, lang: str) -> str:
@@ -712,7 +806,7 @@ class LocalBrain:
         """The caller has started to speak: compute the state they will ask
         about now, so their words are all that is left when they stop."""
         try:
-            snap = steady(self._snapshot()[0])
+            snap = local_view(self._snapshot()[0])
             self._prepared = (time.monotonic(), snap)
             await self.engine.prefill(self.session, self._messages(self._head(snap, lang)), None, open_end=True)
         except engine_client.EngineDown as exc:
@@ -724,7 +818,7 @@ class LocalBrain:
         p = self._prepared
         if p is not None and time.monotonic() - p[0] < PREPARED_FOR_S:
             return p[1]
-        return steady(self._snapshot()[0])
+        return local_view(self._snapshot()[0])
 
     def _remember(self, user: str, said: str) -> None:
         self.history += [{"role": "user", "content": user}, {"role": "assistant", "content": said}]
@@ -751,6 +845,12 @@ class LocalBrain:
         self._prepared = None
         user = f"{self._head(snap, lang)} {text}"
         follow_up = self._cli_last and len(text.split()) <= FOLLOW_UP_WORDS
+        if time.monotonic() < LocalBrain.slow_until and not (is_action(text) or follow_up):
+            self._cli_last, self._offered = True, None
+            async for delta in self._handed(text, lang, intend, "engine slow", user):
+                yield delta
+            self._sent = snap
+            return
         if is_action(text) or follow_up:
             # A yes to the offer made after a local answer: the CLI layer never
             # heard what it is a yes to, so it is given the question as well.
@@ -784,6 +884,8 @@ class LocalBrain:
                 if said:
                     raise RuntimeError(f"engine: {exc}") from exc
                 log.info("voice: engine could not answer (%s); asking the CLI layer", exc)
+                if "stalled" in str(exc):
+                    LocalBrain.slow_until = time.monotonic() + ENGINE_SLOW_S
                 self._cli_last, self._offered = True, None
                 async for delta in self._handed(text, lang, intend, f"engine: {exc}"[:80], None):
                     yield delta
@@ -804,8 +906,10 @@ class LocalBrain:
                 # An answer that only claimed to act is dropped by the session
                 # and replaced with an offer; the caller's yes to it is for the
                 # CLI layer, with this question.
-                claimed = claims_action(answer)
-                self._cli_last, self._offered = claimed, (text if claimed else None)
+                # Or it asked the offer question itself, as it is told to when
+                # asked to act: either way a yes is for the CLI layer.
+                passing = claims_action(answer) or _offers(answer, lang)
+                self._cli_last, self._offered = passing, (text if passing else None)
                 self._remember(user, answer)
 
     async def cancel(self) -> None:
@@ -1564,12 +1668,14 @@ class Hub:
         self.engine_turn = False         # tests: stand-in recogniser, real turn model
 
     @staticmethod
-    def _kind(chat_id: str | None, local: bool) -> str:
-        return f"{'local' if local else 'cli'}:{chat_id or ''}"
+    def _kind(chat_id: str | None, local: bool, lang: str = "") -> str:
+        # The local layer's prompt is in the call's language (its offer
+        # line): a Turkish call must not take over an English call's.
+        return f"{'local' if local else 'cli'}:{lang if local else ''}:{chat_id or ''}"
 
     def brain_for(self, s: "VoiceSession", d: dict) -> Brain:
         self._expire()
-        key = self._kind(s.chat_id, bool(d.get("_engine_llm")))
+        key = self._kind(s.chat_id, bool(d.get("_engine_llm")), s.lang)
         parked = self.parked.pop(key, None) if self.keep_warm else None
         if parked is not None:
             log.info("voice %s: reusing a warm fast layer", s.id)
@@ -1579,7 +1685,7 @@ class Hub:
     async def park(self, s: "VoiceSession") -> None:
         """A session is over: keep its fast layer for the next call of its
         kind, or close it when one is already kept or keeping is off."""
-        key = self._kind(s.chat_id, isinstance(s.brain, LocalBrain))
+        key = self._kind(s.chat_id, isinstance(s.brain, LocalBrain), s.lang)
         if self.keep_warm and key not in self.parked:
             # A reply cut off by the hang-up still has its tail on the CLI's
             # stream; it is drained before the next call's first question
@@ -1621,7 +1727,7 @@ class Hub:
                 # Only for who is speaking (Hermes) and the profile note: the
                 # machine's own sign-in, without asking the CLI anything.
                 return getattr(srv._account(None, "claude"), "home", None)
-            return LocalBrain(snap, home, cli, chat_id=chat_id)
+            return LocalBrain(snap, home, cli, chat_id=chat_id, lang=s.lang)
         return cli()
 
     def actions(self) -> callmod.Actions:
