@@ -2325,7 +2325,11 @@ class Server:
             email = ACCESS_EMAIL.get()
             log.warning("tunnel device %s (%s) connected from a new address: %s%s",
                         dev.name, dev.id, via, f", signed in as {email}" if email else "")
-            self._alert("new_address", name=dev.name, addr=via, email=email)
+            # Access only lets in the listed mails, so a sign-in it names is the
+            # owner's own: a push for it is one more banner about himself
+            # (30 Nov 2026). Only an arrival nobody vouched for is news.
+            if not email:
+                self._alert("new_address", name=dev.name, addr=via, email=email)
         return dev, ""
 
     def refusal(self, token: str, dev: Device | None) -> str:
