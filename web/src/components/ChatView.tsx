@@ -13,6 +13,8 @@ import type { Field } from './FieldSheet';
 import type { AgentMark, Chat, Group, LimitWindow } from '../lib/protocol';
 import type { ChatLog } from '../lib/timeline';
 import { useFleet } from '../lib/fleet';
+import { AgentFigure } from './Roster';
+import type { PresenceState, Resident } from '../lib/protocol';
 
 /** The chat's name, which is also where it is renamed: pressed, it becomes a
  *  field in the same place. Save and Discard appear only once the text says
@@ -139,12 +141,14 @@ function ProjectTitle({ name, onDashboard }: { name: string; onDashboard: () => 
   );
 }
 
-function Header({ chat, agent, groupName, project, onDashboard, count, accountLabel, accountLimits, context, now,
+function Header({ chat, agent, resident, groupName, project, onDashboard, count, accountLabel, accountLimits, context, now,
                  onEdit, onRename, onMenu, onDetails, detailsOpen, onCloseView }: {
   chat: Chat; groupName: string | null; count: number; accountLabel: string | null;
   /** Which agent is answering: the first thing asked of a chat that could be
    *  Hermes or the coach (23 Nov 2026). Null for a plain chat. */
   agent?: AgentMark | null;
+  /** Set when this chat is a resident agent's home. */
+  resident?: Resident | null;
   /** The product the chat is filed under, and the way to its page. */
   project?: ChatProject | null;
   onDashboard?: (key: string) => void;
@@ -175,6 +179,10 @@ function Header({ chat, agent, groupName, project, onDashboard, count, accountLa
     }}>
       {/* Basis 0 so a long title claims only the room the chips leave over,
           and a floor of 120 so it never collapses away entirely. */}
+      {resident && (
+        // An agent's home: the agent itself, as the roster draws it.
+        <AgentFigure r={resident} size={42} state={(resident.presence?.state ?? 'idle') as PresenceState} />
+      )}
       <div className="dv-chatname" style={{ flex: '1 1 0', minWidth: 120 }}>
         <TitleField chat={chat} onRename={onRename} />
         <div style={{
@@ -316,6 +324,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
 }) {
   const people = useFleet((f) => (hostKey ? f.hosts[hostKey]?.people?.names : undefined));
   const agent = useFleet((f) => (hostKey && chat?.agent_id ? f.hosts[hostKey]?.agentMarks?.[chat.agent_id] ?? null : null));
+  const resident = useFleet((f) => (hostKey && chat ? f.hosts[hostKey]?.residents.find((r) => r.home_chat_id === chat.id) ?? null : null));
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [menu, setMenu] = useState(false);
@@ -371,7 +380,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg }}>
       <div style={{ position: 'relative', flexShrink: 0 }}>
         <Header
-          chat={chat} agent={agent} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount} accountLabel={accountLabel}
+          chat={chat} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount} accountLabel={accountLabel}
           accountLimits={accountLimits} now={now} onRename={(title) => onUpdate({ title })}
           context={contextUse(log.items.filter((i) => i.kind === 'turn') as any[], liveContext)}
           onEdit={onEdit} onMenu={() => { setDetails(false); setMenu(true); }}
