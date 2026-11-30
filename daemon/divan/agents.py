@@ -777,13 +777,14 @@ def update_own(account_home: str | None, agent_id: str, label: str | None = None
 
 
 def uninstall(name: str, account_home: str | None) -> bool:
-    root = _own_agents_dir(account_home)
     stem = re.sub(r"[^A-Za-z0-9_-]", "-", name)[:60]
-    f = root / f"{stem}.md"
-    if not f.exists() or f.is_symlink():
-        return False
-    f.unlink()
-    return True
+    # The sign-in's own, else one made on the panel (which every sign-in lists).
+    for root in (_own_agents_dir(account_home), PANEL_AGENTS):
+        f = root / f"{stem}.md"
+        if f.exists() and not f.is_symlink():
+            f.unlink()
+            return True
+    return False
 
 
 # ── the built-in agent that writes other agents ───────────────────────────

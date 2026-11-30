@@ -4788,6 +4788,25 @@ class Server:
         self.resident_changed(res["agent_id"])
         return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"]))}
 
+    async def h_agent_remove_resident(self, dev: Device, d: dict) -> dict:
+        """`{agent_id}` -> `{removed}`: an agent off the roster, with its routines.
+        A panel-made agent's definition goes too; its home chat stays, as a chat,
+        so nothing said there is lost."""
+        res, home = self._resident_agent(str(d.get("agent_id") or ""))
+        for r in self.db.residents.routines(res["agent_id"]):
+            self.db.residents.remove_routine(r["id"])
+        found = agents.find(res["agent_id"], home, None) if not _agentless(res["agent_id"]) else None
+        if found and Path(found["path"]).parent.resolve() == agents.PANEL_AGENTS.resolve():
+            Path(found["path"]).unlink(missing_ok=True)
+        if res.get("home_chat_id") and self.db.get_chat(res["home_chat_id"]):
+            chat = self.db.update_chat(res["home_chat_id"], pinned=0)
+            await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated", "data": chat, "ts": time.time()})
+        self.db.residents.drop_resident(res["agent_id"])
+        self._presence.pop(res["agent_id"], None)
+        log.info("agent %s taken off the roster by %s", res["agent_id"], dev.name if dev else "-")
+        self.resident_changed(res["agent_id"])
+        return {"removed": True}
+
     async def h_agent_create(self, dev: Device, d: dict) -> dict:
         """`{name, label?, description?, character?, color?, prompt, proactivity?,
         quiet_hours?, provider?, account_id?, cwd?}` -> `{resident, chat_id}`.

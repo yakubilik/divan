@@ -318,6 +318,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
   const [err, setErr] = useState('');
   const [editing, setEditing] = useState<Editable | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [dropping, setDropping] = useState(false);
   const quiet = parseQuiet(r?.quiet_hours ?? null);
   const [from, setFrom] = useState(quiet?.[0] ?? '22:00');
   const [to, setTo] = useState(quiet?.[1] ?? '08:00');
@@ -490,6 +491,19 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
         ))}
 
         <div style={{ borderTop: `1px solid ${C.border}`, marginTop: 18, paddingTop: 14, display: 'flex', alignItems: 'center', gap: 12 }}>
+          {dropping ? (
+            <>
+              <div style={{ flex: 1, fontSize: 12, color: C.text }}>Remove {name} and its routines? Its chat stays.</div>
+              <button type="button" onClick={() => setDropping(false)} style={btn()}>Keep</button>
+              <button type="button" style={{ ...btn(), color: C.danger }} onClick={() => {
+                call(hostKey, 'agent.remove_resident', { agent_id: agentId }).then(onClose).catch(fail);
+              }}>Remove</button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setDropping(true)} style={{ ...btn(), color: C.danger }}>Remove</button>
+          )}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
           <div style={{ flex: 1, fontSize: 12, color: C.mute }}>
             {r.paused ? `${name} is paused: none of its routines run.` : 'Stops all its routines until you resume.'}
           </div>
