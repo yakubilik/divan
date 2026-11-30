@@ -28,6 +28,8 @@ import logging
 import sys
 from pathlib import Path
 
+from . import residents
+
 log = logging.getLogger("rac.preamble")
 
 STYLE_PATH = Path(__file__).with_name("house_style.md")
@@ -136,6 +138,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"- {DIAGRAM_LINE}",
         f"- {secret_line()}",
         f"- {captcha_line()}",
+        f"- {residents.skill_line(sys.executable)}",
         "",
         "If you are asked how any of this works — ports, storage, accounts, updates,",
         f"security — read {doc}",

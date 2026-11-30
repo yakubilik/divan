@@ -12,7 +12,7 @@ from .accounts import DEFAULT_ID
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
-from . import attachments, naming, preamble, recap, secrets, structured_approval
+from . import attachments, naming, preamble, recap, residents, secrets, structured_approval
 from .pool import Wait
 from .security import PathPolicy
 from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, ProviderConfig
@@ -980,7 +980,10 @@ class ChatSession:
         await self.emit("turn.started", {}, False)
         prompt = None
         if not continuation:
-            prompt, self._recap = (f"{self._recap}{text}" if self._recap else text), None
+            # What the agent's routines delivered here since its last turn, so
+            # the person's answer to a report reaches an agent that has read it.
+            lead = residents.notes_block(residents.pop_notes(self.db, self.chat_id))
+            prompt, self._recap = f"{self._recap or ''}{lead}{text}", None
         try:
             res = (await self.provider.run_continuation() if continuation
                    else await self.provider.run(prompt, attachments))

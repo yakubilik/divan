@@ -397,6 +397,44 @@ computers and relays to them (`daemon/divan/fleet.py`).
   `forbidden` by the gateway itself and never forwarded: a sign-in is moved
   from the phone over the tailnet, not by whoever holds the gateway.
 
+## Resident agents
+
+An agent with a home chat, routines that wake it on their own, and a presence
+([RESIDENTS.md](RESIDENTS.md)). An agent becomes a resident the first time a
+routine is made for it or its home is asked for; the chat a routine is made
+from becomes its home when it has none, and is pinned. `agent_id` is the id
+`agent.list` gives (`user:hermes`), or `default` for chats with no agent.
+
+| type | data | returns |
+|---|---|---|
+| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, routines, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null |
+| `resident.home` | `{agent_id \| chat_id, account_id?, provider?}` | `{resident, chat_id}` — the agent's home chat, opened (and the agent made a resident) the first time |
+| `resident.set` | `{agent_id \| chat_id, proactivity?, quiet_hours?, paused?}` | `{resident}` — `proactivity` is `off`, `low`, `normal` or `high`: `off` stops checks and leaves tasks, the others set how high the bar for reporting is. `quiet_hours: "off"` or null clears them. `paused` stops every routine. `bad_proactivity`, `bad_quiet_hours` |
+| `routine.list` | `{agent_id? \| chat_id?, limit?}` | `{routines, runs}` — one agent's, or every routine on the computer; `runs` newest first, each with its routine's `title` |
+| `routine.add` | `{agent_id \| chat_id, title, prompt, schedule, kind?, model?}` | the routine: `{id, agent_id, title, prompt, schedule, kind, model, enabled, next_run_at, last_run_at, last_status, fail_streak, created_by, created_at}`. `schedule` is `every 30m`, `daily 08:00`, `weekdays 09:00`, `mon,thu 09:30`, `at 2026-12-01 09:00` or a five-field cron line, in the computer's local time. `kind` is `check` (default: may stay silent, held by quiet hours, proactivity and the daily cap) or `task` (always reports, runs regardless). `created_by` is `agent` when it came through `divan routine` from a chat. Refused from a routine's own run chat (`background_chat`). `bad_schedule`, `too_often` (under five minutes apart), `too_many_routines` (twenty enabled per agent), `bad_routine` |
+| `routine.update` | `{id, title?, prompt?, schedule?, kind?, model?, enabled?}` | the routine. `enabled: false` pauses it; `true` resumes it from its next occurrence and clears its failure streak. `no_routine` |
+| `routine.remove` | `{id}` | `{removed}` — its runs stay on record |
+| `routine.run` | `{id}` | `{run_id}` — once, now, beside the schedule. `routine_running` when a run of it is still going |
+| `routine.runs` | `{routine_id? \| agent_id?, limit?}` | `{runs}` — `{id, routine_id, agent_id, slot, started_at, ended_at, status, chat_id, note, delivered, title}`; `status` is `running`, `quiet` (said `[SILENT]`, or nothing, as a check), `reported`, `failed` or `skipped` (missed while the computer was off, or the last run was still going; `note` says which). `delivered` is whether it reached the home chat: a report past the daily cap is kept and not sent |
+
+A run is a background chat (`background: 1`, archived, so the lists put it with
+the jobs) on the agent's account, model and folder. What it reports arrives in
+the home chat as a durable `message.assistant` whose `segment` is 1000000 plus
+the run id, so it never joins a bubble a turn is writing, and whose `origin` is
+`{kind: "routine", routine_id, run_id, title, status, chat_id}` — `status`
+`reported` or `failed`, `chat_id` the run's own chat. The home chat's
+`done_at` moves (the list's "not seen" light) and a push goes out with
+`kind: "done"` and the chat's id, no words of the report in it. The next
+message to the home chat is sent to the agent with what was delivered since
+its last turn in front of it.
+
+Events:
+
+| event | data |
+|---|---|
+| `routines.changed` | `{agent_id}` — a routine was added, changed or removed, or a run started or ended: ask `routine.list` again |
+| `agent.presence` | `{agent_id, state, detail, since, home_chat_id}` — sent when the state moves; `chat_id` on the envelope is the home chat. `state`, worst news first: `paused`, `needs_you` (a run or the home chat waits on an approval), `thinking` (the home chat is in a turn), `working` (a run is going, or the home chat left background work; `detail` names it), `failed` (a run failed since the home chat was last seen), `news` (something was delivered and not yet seen), `resting` (quiet hours), `idle` |
+
 ## Terminal
 
 `term.*` is a shell on the computer, driven from the phone or the panel
