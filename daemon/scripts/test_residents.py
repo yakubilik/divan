@@ -52,9 +52,10 @@ class FakeHost(R.Host):
         self.started: list[str] = []
         self.n = 0
 
-    async def start(self, resident, routine, prompt):
+    async def start(self, resident, routine, prompt, opened):
         self.n += 1
         cid = f"run{self.n}"
+        opened(cid)
         self.started.append(prompt)
         return cid
 
@@ -108,6 +109,15 @@ async def main() -> None:
     a = R.parse_schedule("at 2026-12-01 09:00")
     check(a.next_after(t0) == local(2026, 12, 1, 9, 0) and a.next_after(local(2026, 12, 1, 9, 0)) is None,
           "at runs once")
+    check(R.parse_schedule("5/20 * * * *").cron[0] == {5, 25, 45}, "a step from a start runs to the end")
+    check(R.parse_schedule("0 9 * * mon-sun").cron[4] == set(range(7)), "mon-sun is every day")
+    leap = R.parse_schedule("0 0 29 2 *")
+    check(leap.next_after(local(2028, 2, 29, 0, 0)) == local(2032, 2, 29, 0, 0),
+          "29 February finds the next leap year")
+    both = R.parse_schedule("0 8 */2 * 1")
+    nxt = both.next_after(t0)
+    check(time.localtime(nxt).tm_wday == 0 and time.localtime(nxt).tm_mday % 2 == 1,
+          "a starred day field means both must hold, as cron does it")
     for bad in ("sometimes", "every 0m", "61 8 * * *", "daily 25:00"):
         try:
             R.parse_schedule(bad)
@@ -124,6 +134,12 @@ async def main() -> None:
     except R.ResidentError as exc:
         ok = exc.code == "too_often"
     check(ok, "7. a routine below the five-minute floor is refused")
+    try:
+        sched.add("user:hermes", "two close", "x", "0,59 7,8 * * *")
+        ok = False
+    except R.ResidentError as exc:
+        ok = exc.code == "too_often"
+    check(ok, "7. the floor is the shortest gap, whenever the routine is added")
     for i in range(R.MAX_ENABLED):
         sched.add("user:hermes", f"r{i}", "x", "daily 08:00", created_by="agent")
     try:
@@ -204,6 +220,12 @@ async def main() -> None:
     await settle(sched)
     ran = {db.residents.run(i)["routine_id"] for i in started}
     check(ran == {tsk["id"]}, "5. quiet hours stop the check and not the task")
+    once = sched.add("user:hermes", "one night", "x", "at 2026-12-01 23:30")
+    sched.clock.t = local(2026, 12, 1, 23, 30) + 5
+    sched.tick()
+    rows = db.residents.runs(routine_id=once["id"])
+    check(len(rows) == 1 and rows[0]["status"] == "skipped" and rows[0]["note"] == "quiet hours",
+          "5. a one-shot check held by quiet hours leaves a row saying so")
     db, host, sched = fresh(t0)
     db.residents.put_resident("user:hermes", proactivity="off")
     chk = sched.add("user:hermes", "c", "x", "daily 08:00")

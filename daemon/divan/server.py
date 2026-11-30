@@ -1640,7 +1640,7 @@ class Server:
 
     async def notify(self, kind: str, chat: dict) -> None:
         title = chat.get("title", "Chat")
-        if kind == "done" and chat.get("archived"):
+        if kind == "done" and (chat.get("archived") or chat.get("background")):
             # Put out of the list while it worked (the publication repairs, 20 Nov 2026:
             # a chat that does not need the owner should not message them): its end is not news.
             return
@@ -4630,6 +4630,14 @@ class Server:
     def _resident_err(self, exc: "residentsmod.ResidentError") -> Err:
         return Err(exc.code, str(exc))
 
+    def _not_from_a_run(self, d: dict) -> None:
+        """A routine's run neither makes nor changes routines, whichever agent
+        or chat it names: `from_chat` is the chat the command ran in."""
+        for key in ("from_chat", "chat_id"):
+            chat = self.db.get_chat(str(d[key])) if d.get(key) else None
+            if chat and chat.get("background"):
+                raise Err("background_chat", "a routine's run does not make or change routines")
+
     async def _resident_for(self, d: dict, create: bool = False) -> dict:
         """The resident a request is about: by `agent_id`, or by `chat_id` —
         the chat an agent is talking in, which becomes its home when it has
@@ -4641,7 +4649,9 @@ class Server:
                 raise Err("no_chat", "no such chat")
             if chat.get("background"):
                 raise Err("background_chat", "a routine's run does not make or change routines")
-            key = chat.get("agent_id") or "default"
+            # A chat with no agent is its own resident: two such chats in two
+            # projects are not one agent, and each hears from its own routines.
+            key = chat.get("agent_id") or f"chat:{chat['id']}"
             res = store.resident(key)
             home = self.db.get_chat(res["home_chat_id"]) if res and res.get("home_chat_id") else None
             if res is None or home is None or home.get("background"):
@@ -4681,7 +4691,7 @@ class Server:
             pass
         spec = {"provider": provider, "title": label, "model": res.get("model"),
                 "effort": res.get("effort"), "cwd": res.get("cwd"), "account_id": res.get("account_id")}
-        if key != "default":
+        if not _agentless(key):
             spec["agent_id"] = key
         chat = await self.h_chat_create(None, {k: v for k, v in spec.items() if v})
         self.db.update_chat(chat["id"], pinned=1)
@@ -4709,6 +4719,7 @@ class Server:
 
     async def h_resident_set(self, dev: Device, d: dict) -> dict:
         """`{agent_id | chat_id, proactivity?, quiet_hours?, paused?}`."""
+        self._not_from_a_run(d)
         res = await self._resident_for(d, create=True)
         fields: dict = {}
         if d.get("proactivity") is not None:
@@ -4742,10 +4753,13 @@ class Server:
 
     async def h_routine_add(self, dev: Device, d: dict) -> dict:
         """`{chat_id | agent_id, title, prompt, schedule, kind?, model?}` -> the routine."""
+        self._not_from_a_run(d)
         res = await self._resident_for(d, create=True)
+        asking = self.db.get_chat(str(d["chat_id"])) if d.get("chat_id") else None
         try:
             r = self.residents.add(res["agent_id"], d.get("title"), d.get("prompt"), d.get("schedule"),
                                    kind=d.get("kind") or "check", model=d.get("model"),
+                                   cwd=(asking or {}).get("cwd") or d.get("cwd"),
                                    created_by="agent" if dev is not None and dev.name == "cli" else "person")
         except residentsmod.ResidentError as exc:
             raise self._resident_err(exc)
@@ -4754,6 +4768,7 @@ class Server:
 
     async def h_routine_update(self, dev: Device, d: dict) -> dict:
         """`{id, title?, prompt?, schedule?, kind?, model?, enabled?}` -> the routine."""
+        self._not_from_a_run(d)
         try:
             r = self.residents.update(str(d.get("id") or ""), **{k: d.get(k) for k in (
                 "title", "prompt", "schedule", "kind", "model", "enabled") if k in d})
@@ -4762,6 +4777,7 @@ class Server:
         return residentsmod.routine_public(r)
 
     async def h_routine_remove(self, dev: Device, d: dict) -> dict:
+        self._not_from_a_run(d)
         try:
             self.residents.remove(str(d.get("id") or ""))
         except residentsmod.ResidentError as exc:
@@ -4770,6 +4786,7 @@ class Server:
 
     async def h_routine_run(self, dev: Device, d: dict) -> dict:
         """`{id}` -> `{run_id}`: one run now, beside the schedule."""
+        self._not_from_a_run(d)
         try:
             return {"run_id": self.residents.run_now(str(d.get("id") or ""))}
         except residentsmod.ResidentError as exc:
@@ -4876,6 +4893,11 @@ def _ver(cmd: list[str]) -> str | None:
         return None
 
 
+def _agentless(agent_id: str) -> bool:
+    """A resident that is a chat with no agent rather than an agent."""
+    return agent_id == "default" or agent_id.startswith("chat:")
+
+
 class ResidentHost(residentsmod.Host):
     """What the routine scheduler does through the daemon: a run is a chat
     like any other, on the agent's own account and through the session layer,
@@ -4884,20 +4906,25 @@ class ResidentHost(residentsmod.Host):
     #: A run's chat that sits idle with no turn finished this long has lost its
     #: turn (a restart it did not survive) and is counted as failed.
     LOST_S = 120.0
+    #: How long a report waits for the home chat's turn to end before it goes
+    #: in anyway.
+    DELIVER_WAIT_S = 600.0
 
     def __init__(self, server: "Server"):
         self.s = server
 
-    async def start(self, resident: dict, routine: dict, prompt: str) -> str:
+    async def start(self, resident: dict, routine: dict, prompt: str, opened) -> str:
         srv = self.s
         provider = resident.get("provider") or "claude"
         spec = {"provider": provider, "model": routine.get("model") or resident.get("model"),
                 "effort": resident.get("effort"), "account_id": resident.get("account_id"),
-                "cwd": resident.get("cwd"), "title": routine["title"], "background": True}
-        if resident["agent_id"] != "default":
+                "cwd": routine.get("cwd") or resident.get("cwd"), "title": routine["title"],
+                "background": True}
+        if not _agentless(resident["agent_id"]):
             spec["agent_id"] = resident["agent_id"]
         chat = await srv.h_chat_create(None, {k: v for k, v in spec.items() if v})
         cid = chat["id"]
+        opened(cid)
         await srv.sessions.get(cid).send(prompt, None, silent=True)
         # Filed with the jobs that run out of sight; an approval it stops on
         # still brings it back to the list.
@@ -4916,7 +4943,11 @@ class ResidentHost(residentsmod.Host):
             if chat is None:
                 return residentsmod.Outcome(error="its chat was deleted")
             s = srv.sessions.peek(chat_id)
-            busy = bool(s and s.is_busy()) or chat.get("status") != "idle" or bool(chat.get("bg"))
+            # Only an agent left running will come back with more to say; a
+            # shell left in the background (a server, a tail) will not.
+            agents_out = any((b or {}).get("kind") in ("local_agent", "local_workflow")
+                             for b in chat.get("bg") or [])
+            busy = bool(s and s.is_busy()) or chat.get("status") != "idle" or agents_out
             if busy:
                 idle_since = None
             else:
@@ -4947,6 +4978,12 @@ class ResidentHost(residentsmod.Host):
     async def deliver(self, resident: dict, routine: dict, run: dict, text: str, status: str) -> None:
         srv = self.s
         home = await srv.resident_home(srv.db.residents.resident(resident["agent_id"]) or resident)
+        # Not into the middle of a turn: the answer being written would be
+        # split around it, and the turn's closing preview would be the report.
+        loop = asyncio.get_running_loop()
+        until = loop.time() + self.DELIVER_WAIT_S
+        while (s := srv.sessions.peek(home)) and s.is_busy() and loop.time() < until:
+            await asyncio.sleep(2.0)
         now = time.time()
         await srv.sessions.get(home).emit("message.assistant", {
             "segment": residentsmod.DELIVERED_SEGMENT + int(run["id"]), "text": text,

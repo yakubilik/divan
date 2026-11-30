@@ -211,12 +211,18 @@ def cmd_serve(args: argparse.Namespace) -> None:
 def _here(args: argparse.Namespace) -> dict:
     """Which agent a routine command is about: the chat it is run from, the
     way `ustabasi add` knows its chat, or one named with `--agent`."""
+    here = os.environ.get("DIVAN_CHAT_ID")
     if getattr(args, "agent", None):
-        return {"agent_id": args.agent}
-    chat = getattr(args, "chat", None) or os.environ.get("DIVAN_CHAT_ID")
+        return {"agent_id": args.agent, **({"from_chat": here} if here else {})}
+    chat = getattr(args, "chat", None) or here
     if not chat:
         raise SystemExit("run this from inside a Divan chat, or name the agent with --agent")
-    return {"chat_id": chat}
+    return {"chat_id": chat, **({"from_chat": here} if here and here != chat else {})}
+
+
+def _from() -> dict:
+    here = os.environ.get("DIVAN_CHAT_ID")
+    return {"from_chat": here} if here else {}
 
 
 def _when(t: float | None) -> str:
@@ -257,16 +263,16 @@ def cmd_routine(args: argparse.Namespace) -> None:
                 print(f"  run {x['id']}  {x.get('title')}: {x['status']} {_when(x.get('started_at'))}"
                       + (f"  ({x['note']})" if x.get("note") else ""))
     elif what in ("pause", "resume"):
-        r = call("routine.update", {"id": args.id, "enabled": what == "resume"})
+        r = call("routine.update", {**_from(), "id": args.id, "enabled": what == "resume"})
         print(_routine_line(r))
     elif what == "rm":
-        call("routine.remove", {"id": args.id})
+        call("routine.remove", {**_from(), "id": args.id})
         print(f"removed {args.id}")
     elif what == "run":
-        r = call("routine.run", {"id": args.id})
+        r = call("routine.run", {**_from(), "id": args.id})
         print(f"started run {r['run_id']}; its result arrives in the agent's chat")
     elif what == "edit":
-        data = {"id": args.id}
+        data = {**_from(), "id": args.id}
         for k in ("title", "schedule", "kind", "model"):
             if getattr(args, k, None):
                 data[k] = getattr(args, k)

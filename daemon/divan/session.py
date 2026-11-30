@@ -180,6 +180,10 @@ class ChatSession:
         # turn's own tool calls and reply are not "something happened here",
         # they are what the person just put away (see `emit`).
         self._archived_mid_turn = False
+        # A job's own chat (a routine's run, a posting agent) stays with the
+        # jobs: only a person writing in it, or a question for them, brings it
+        # back to the list. Its turns ending is not news either (`notify`).
+        self._job = bool(chat.get("background"))
         # Messages typed while a turn was still going. The running turn drains
         # them one by one when it finishes, so the phone never has to stop the
         # agent just to get a word in.
@@ -237,7 +241,7 @@ class ChatSession:
             # Something happened here, so an archived chat — archived by hand
             # or for going quiet — is back in the list, and told so before the
             # event itself so the list has the chat the event belongs to.
-            if not self._archived_mid_turn or type_ in WAKES_ARCHIVED:
+            if type_ in WAKES_ARCHIVED or not (self._archived_mid_turn or self._job):
                 self._archived_mid_turn = False
                 chat = self.db.unarchive(self.chat_id)
                 if chat is not None:

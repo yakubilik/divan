@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS routines (
   schedule TEXT NOT NULL,
   kind TEXT NOT NULL DEFAULT 'check',
   model TEXT,
+  cwd TEXT,
   enabled INTEGER DEFAULT 1,
   next_run_at REAL,
   last_run_at REAL,
@@ -114,7 +115,7 @@ DAILY_CAP = 24
 #: Failures in a row after which a routine is switched off.
 FAIL_LIMIT = 10
 #: Runs in flight on this computer at once, every agent together.
-MAX_PARALLEL = 2
+MAX_PARALLEL = 3
 #: How long one run may take before it is stopped and counted as failed.
 RUN_TIMEOUT_S = 45 * 60
 #: Reports remembered for the home chat's next turn, and how much of each.
@@ -238,6 +239,7 @@ def _field(spec: str, lo: int, hi: int, names: dict[str, int] | None = None) -> 
     for part in spec.split(","):
         part = part.strip().lower()
         step = 1
+        stepped = "/" in part
         if "/" in part:
             part, s = part.split("/", 1)
             step = int(s)
@@ -248,9 +250,11 @@ def _field(spec: str, lo: int, hi: int, names: dict[str, int] | None = None) -> 
         elif "-" in part:
             x, y = part.split("-", 1)
             a, b = _num(x, names), _num(y, names)
+            if names and b == 0 and a > 0:
+                b = 7                       # "mon-sun": Sunday is 7 at the end of a range
         else:
             a = _num(part, names)
-            b = hi if "/" in spec and step > 1 else a
+            b = hi if stepped else a
         if a < lo or b > hi or a > b:
             raise ValueError(f"{part} is outside {lo}-{hi}")
         out.update(range(a, b + 1, step))
@@ -280,15 +284,13 @@ class Schedule:
         mins, hours, doms, months, dows, dom_any, dow_any = self.cron
         lt = time.localtime(t + 60 - (t % 60))          # the next whole minute
         y, mo, d, h, mi = lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour, lt.tm_min
-        for _ in range(366 * 2):                         # days searched, at most
+        for _ in range(366 * 9):         # days searched: past the next 29 February
             if mo in months:
                 wd = (calendar.weekday(y, mo, d) + 1) % 7    # cron counts Sunday as 0
-                if dom_any and dow_any:
-                    day_ok = True
-                elif dom_any:
-                    day_ok = wd in dows
-                elif dow_any:
-                    day_ok = d in doms
+                # As cron itself does it: when both day fields are given, either
+                # one is enough; when either begins with "*", both must hold.
+                if dom_any or dow_any:
+                    day_ok = d in doms and wd in dows
                 else:
                     day_ok = d in doms or wd in dows
                 if day_ok:
@@ -305,6 +307,19 @@ class Schedule:
                     mo, y = 1, y + 1
             h, mi = 0, 0
         return None
+
+    def shortest_gap(self, t: float, runs: int = 60) -> float | None:
+        """The shortest time between two of the next `runs` occurrences."""
+        if self.every:
+            return self.every
+        gaps, a = [], self.next_after(t)
+        for _ in range(runs):
+            b = self.next_after(a) if a else None
+            if not b:
+                break
+            gaps.append(b - a)
+            a = b
+        return min(gaps) if gaps else None
 
     def period(self, t: float | None = None) -> float | None:
         """How long apart two runs are, measured from `t`; None for a single one."""
@@ -353,7 +368,7 @@ def _cron(raw: str, expr: str) -> Schedule:
     f = expr.split()
     sched = Schedule(raw, cron=(
         _field(f[0], 0, 59), _field(f[1], 0, 23), _field(f[2], 1, 31), _field(f[3], 1, 12),
-        {x % 7 for x in _field(f[4], 0, 7, _DAYS)}, f[2] == "*", f[4] == "*"))
+        {x % 7 for x in _field(f[4], 0, 7, _DAYS)}, f[2].startswith("*"), f[4].startswith("*")))
     if sched.next_after(time.time()) is None:
         raise ResidentError("bad_schedule", f"{raw!r} never happens")
     return sched
@@ -432,6 +447,8 @@ def run_prompt(routine: dict, proactivity: str, now: float | None = None) -> str
     lines += [
         f"If you could not do the job, put {FAILED_MARKER} alone on the first line of your last "
         "message, then say why in a sentence.",
+        "Do the whole job in this turn: do not start background agents or background commands, "
+        "and do not end before what you started has finished.",
         "This run executes an existing routine. Do not create, change or remove routines from "
         "here, whatever the instructions say about recurring times.]",
         "",
@@ -469,8 +486,9 @@ def skill_line(python: str) -> str:
         "each run is told by itself how to stay silent, so the instructions need not say it. "
         f"Also `{cmd} list`, `pause ID`, `resume ID`, `rm ID`, `run ID` (now), and "
         f"`{python} -m divan resident set --proactivity off|low|normal|high --quiet 22:00-08:00`. "
-        "Each routine runs as you, in a chat of its own; what it finds arrives in this chat. "
-        "Say in one line what you set and when it runs."
+        "Each routine runs as you, in this chat's folder, in a chat of its own; what it finds "
+        f"arrives in your home chat (`{python} -m divan resident show` says which: the chat your "
+        "first routine was set from). Say in one line what you set and when it runs."
     )
 
 
@@ -478,6 +496,9 @@ def skill_line(python: str) -> str:
 
 def migrate(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(routines)")}
+    if "cwd" not in have:
+        conn.execute("ALTER TABLE routines ADD COLUMN cwd TEXT")
     conn.commit()
 
 
@@ -622,8 +643,11 @@ class Host:
     """What the scheduler needs from the daemon. The server implements it; the
     tests hand in a scripted one."""
 
-    async def start(self, resident: dict, routine: dict, prompt: str) -> str:
-        """Open a background chat for one run and start it; its id."""
+    async def start(self, resident: dict, routine: dict, prompt: str,
+                    opened: Callable[[str], None]) -> str:
+        """Open a background chat for one run and start it; its id. `opened`
+        is called with the id before the turn starts, so a daemon that stops in
+        between finds the run's chat on record."""
         raise NotImplementedError
 
     async def wait(self, chat_id: str, timeout: float) -> Outcome:
@@ -654,7 +678,8 @@ class Scheduler:
 
     # routines, as the protocol and the CLI write them
     def add(self, agent_id: str, title: str, prompt: str, schedule: str,
-            kind: str = "check", model: str | None = None, created_by: str = "person") -> dict:
+            kind: str = "check", model: str | None = None, created_by: str = "person",
+            cwd: str | None = None) -> dict:
         title, prompt = str(title or "").strip(), str(prompt or "").strip()
         if not title or not prompt:
             raise ResidentError("bad_routine", "a routine needs a title and instructions")
@@ -666,7 +691,7 @@ class Scheduler:
             raise ResidentError("too_many_routines",
                                 f"an agent can hold {MAX_ENABLED} enabled routines; pause or remove one")
         r = self.store.add_routine(agent_id=agent_id, title=title[:120], prompt=prompt[:8000],
-                                   schedule=sched.text, kind=kind, model=model or None,
+                                   schedule=sched.text, kind=kind, model=model or None, cwd=cwd or None,
                                    next_run_at=sched.next_after(now), created_by=created_by)
         self.host.changed(agent_id)
         return r
@@ -712,7 +737,7 @@ class Scheduler:
 
     def _checked(self, schedule: str, now: float) -> Schedule:
         sched = parse_schedule(schedule, now)
-        period = sched.period(now)
+        period = sched.shortest_gap(now)
         if period is not None and period < FLOOR_S:
             raise ResidentError("too_often", f"a routine runs at most every {FLOOR_S // 60} minutes")
         if sched.next_after(now) is None:
@@ -761,14 +786,18 @@ class Scheduler:
             if now - slot > grace_s(sched, now):
                 # Missed while the computer was off or asleep: one row says so,
                 # however many occurrences went by.
-                self.store.claim(r, slot, status="skipped", note="missed while this computer was off")
+                self.store.claim(r, slot, status="skipped",
+                                 note="too late to run: the computer was off, asleep or busy")
                 self.store.set_routine(r["id"], **advance)
                 continue
-            if res.get("paused"):
-                self.store.set_routine(r["id"], **advance)
-                continue
-            if r["kind"] == "check" and (res.get("proactivity") == "off"
-                                         or in_quiet(now, res.get("quiet_start"), res.get("quiet_end"))):
+            held = ("the agent is paused" if res.get("paused") else
+                    "proactivity is off" if r["kind"] == "check" and res.get("proactivity") == "off" else
+                    "quiet hours" if r["kind"] == "check" and in_quiet(
+                        now, res.get("quiet_start"), res.get("quiet_end")) else None)
+            if held:
+                if nxt is None:
+                    # A one-shot has no next time: say why it did not run.
+                    self.store.claim(r, slot, status="skipped", note=held)
                 self.store.set_routine(r["id"], **advance)
                 continue
             if r["id"] in busy:
@@ -812,7 +841,8 @@ class Scheduler:
         try:
             if chat_id is None:
                 prompt = run_prompt(routine, res.get("proactivity") or "normal", self.clock())
-                chat_id = await self.host.start(res, routine, prompt)
+                chat_id = await self.host.start(res, routine, prompt,
+                                                lambda cid: self.store.set_run(run_id, chat_id=cid))
                 self.store.set_run(run_id, chat_id=chat_id)
             self.host.changed(agent_id)
             outcome = await self.host.wait(chat_id, RUN_TIMEOUT_S)
@@ -942,7 +972,7 @@ def public(res: dict) -> dict:
 
 
 def routine_public(r: dict) -> dict:
-    return {k: r.get(k) for k in ("id", "agent_id", "title", "prompt", "schedule", "kind", "model",
+    return {k: r.get(k) for k in ("id", "agent_id", "title", "prompt", "schedule", "kind", "model", "cwd",
                                   "next_run_at", "last_run_at", "last_status", "fail_streak",
                                   "created_by", "created_at")} | {"enabled": bool(r.get("enabled"))}
 
