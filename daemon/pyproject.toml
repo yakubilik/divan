@@ -26,7 +26,7 @@ dependencies = [
   "tomli-w>=1.0",
   "jsonschema>=4.23",                                   # MCP approval form validation
   "qrcode>=7.4",
-  "websockets>=12",
+  "websockets>=13",
   "pillow>=13",
   "pillow-heif>=0.16; platform_system != 'Darwin'",
   "python-multipart>=0.0.9",

@@ -276,16 +276,19 @@ def take_code(code: str) -> str | None:
     return str(entry.get("name") or "iPhone")
 
 
-def pair_link(fp: str, code: str, addrs: list[str], name: str, relay: str = "") -> str:
+def pair_link(fp: str, code: str, addrs: list[str], name: str, relay: str = "", tunnel: str = "") -> str:
     """What `divan pair --link` prints and the QR code holds.
 
     Its own path, `link`, so that an app from before this door says it does
-    not recognise the code instead of pairing with half of one. `relay` is
-    where the phone finds this computer when none of `addrs` answers.
+    not recognise the code instead of pairing with half of one. `relay` and
+    `tunnel` are where the phone finds this computer when none of `addrs`
+    answers: a relay of your own, or the name a tunnel gave it.
     """
     q = [("v", "2"), ("fp", fp), ("code", code), ("name", name), *(("a", a) for a in addrs)]
     if relay:
         q.append(("r", relay))
+    if tunnel:
+        q.append(("w", tunnel))
     return "divan://link?" + urlencode(q)
 
 
@@ -822,3 +825,184 @@ class RelayClient:
             finally:
                 for w in writers:
                     w.transport.abort()
+
+
+# ── the tunnel ───────────────────────────────────────────────────────────────
+# A relay somebody else runs. A tunnel (`cloudflared`, on this machine, dialling
+# out) gives the computer a public name with no server of your own and no port
+# opened on the router. What a tunnel carries is HTTP, so the phone's TLS to
+# the door travels as the binary frames of a WebSocket: the phone opens
+# `wss://<name>/`, the tunnel hands that to the carrier below on loopback, and
+# the carrier hands the bytes to the door. The TLS the tunnel's operator can
+# read is the outer one, to their edge. Inside it is the same connection a
+# phone on the same Wi-Fi makes, pinned at both ends, and it ends at the door.
+
+#: How often the carrier pings a phone. A tunnel's edge lets go of a WebSocket
+#: that has been silent for 100 seconds, and a chat left open is silent for
+#: longer than that; a phone that does not answer one is gone and is let go.
+TUNNEL_PING_S = 25
+#: Phones being carried at once, as through a relay.
+TUNNEL_CARRY_MAX = 128
+#: One frame. A TLS record is 16 KiB and a phone sends what it read in one go,
+#: 64 KiB at most; anything near this is not a phone.
+TUNNEL_FRAME_MAX = 1 << 20
+#: What only a paired phone's connection has brought back through the door: a
+#: stranger gets a handshake and one line. Past this much the phone is given a
+#: paired phone's patience to take the rest before the socket is cut.
+TUNNEL_PAIRED_BYTES = 1 << 16
+#: The header a Cloudflare tunnel names the caller in. Believed because only
+#: loopback can reach the carrier, and it is used for nothing but counting.
+TUNNEL_SOURCE_HEADER = "CF-Connecting-IP"
+
+_TUNNEL_NAME = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+
+
+def parse_tunnel(text: str) -> str | None:
+    """The name from config.toml, lower-cased, or None for anything that is
+    not a plain host name: the phone dials `wss://<name>/` on 443, and a
+    scheme, a port or a path here would be dialled as part of the name."""
+    if not isinstance(text, str):
+        return None
+    name = text.strip().lower()
+    return name if _TUNNEL_NAME.fullmatch(name) else None
+
+
+class Carrier:
+    """The tunnel's end on this machine: a WebSocket on loopback whose frames
+    are the bytes of one connection to the door."""
+
+    def __init__(self, cfg: Config, door: Door, door_port: int):
+        self.cfg = cfg
+        self.door = door
+        self.door_port = door_port
+        self._server = None
+        self._carrying = 0
+        # What a stranger sends must not become a traceback per connection:
+        # the library logs every handshake that was not one.
+        self._quiet = logging.getLogger("rac.link.tunnel")
+        self._quiet.setLevel(logging.CRITICAL)
+
+    async def start(self, port: int) -> None:
+        from websockets.asyncio.server import serve
+        # Loopback, always: the tunnel runs on this machine. On any other
+        # address this would be the door's bytes without the door's port.
+        self._server = await serve(
+            self._carry, "127.0.0.1", port, process_request=self._admit,
+            max_size=TUNNEL_FRAME_MAX, max_queue=8, compression=None,
+            ping_interval=TUNNEL_PING_S, ping_timeout=TUNNEL_PING_S,
+            open_timeout=PAIR_WAIT_S, close_timeout=GOODBYE_S,
+            server_header=None, logger=self._quiet)
+
+    @property
+    def port(self) -> int:
+        return self._server.sockets[0].getsockname()[1] if self._server and self._server.sockets else 0
+
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            self._server = None
+
+    def _admit(self, connection, request):
+        """Before the handshake is answered: full is said in HTTP, where a
+        tunnel's edge and a person reading a log both understand it."""
+        if self._carrying >= TUNNEL_CARRY_MAX:
+            return connection.respond(503, "busy\n")
+        return None
+
+    def _source(self, ws) -> str:
+        """Who the tunnel says is calling, as the door counts sources. Empty
+        when it does not say: then the caller is one of loopback's."""
+        try:
+            said = (ws.request.headers.get(TUNNEL_SOURCE_HEADER) or "").strip()
+        except Exception:
+            return ""
+        key = self.cfg.tunnel_key(said) if said else ""
+        return key if key and re.fullmatch(r"[0-9A-Fa-f:./]{2,64}", key) else ""
+
+    async def _carry(self, ws) -> None:
+        """One phone: its WebSocket, joined to a connection to the door.
+
+        To the door on loopback, not into the daemon, for the reason a relay's
+        caller goes there: the phone's TLS ends at the door wherever it came
+        from, and is held to the same certificate.
+        """
+        from websockets.exceptions import ConnectionClosed
+        loop = asyncio.get_running_loop()
+        d_writer: asyncio.StreamWriter | None = None
+        brought = 0
+        self._carrying += 1
+        try:
+            # The door is told whose caller this is before the connection
+            # exists, so the port is taken first and dialled from second.
+            way = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            way.setblocking(False)
+            try:
+                way.bind(("127.0.0.1", 0))
+                source = self._source(ws)
+                if source:
+                    self.door.claim(way.getsockname()[1], source)
+                await loop.sock_connect(way, ("127.0.0.1", self.door_port))
+                d_reader, d_writer = await asyncio.open_connection(sock=way)
+            except BaseException:
+                way.close()
+                raise
+            last = loop.time()
+
+            async def up() -> None:
+                nonlocal last
+                async for frame in ws:
+                    if not isinstance(frame, bytes):
+                        return                   # text is nothing of the door's
+                    last = loop.time()
+                    d_writer.write(frame)
+                    await d_writer.drain()
+                    last = loop.time()
+
+            async def down() -> None:
+                nonlocal last, brought
+                while data := await d_reader.read(65536):
+                    last = loop.time()
+                    brought += len(data)
+                    await ws.send(data)
+                    last = loop.time()
+
+            async def idle() -> None:
+                # Pings keep the socket; this is for one that carries nothing.
+                while (quiet := loop.time() - last) < RELAY_IDLE_S:
+                    await asyncio.sleep(min(30.0, RELAY_IDLE_S - quiet))
+
+            ways = [asyncio.create_task(w()) for w in (up, down, idle)]
+            try:
+                await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for t in ways:
+                    t.cancel()
+                await asyncio.gather(*ways, return_exceptions=True)
+        except (OSError, asyncio.TimeoutError, ConnectionClosed):
+            pass
+        except asyncio.CancelledError:
+            # The daemon is stopping, or the tunnel hung up mid-frame. Nothing
+            # here is worth holding either for: both sockets are cut now.
+            if d_writer is not None:
+                d_writer.transport.abort()
+            ws.transport.abort()
+            raise
+        finally:
+            try:
+                # The door's side has nothing left to send. The phone's may:
+                # the tail of a download is still on its way through the
+                # tunnel, and a close that gives up after two seconds cuts the
+                # socket under it. So a connection that carried what only a
+                # paired phone's does waits for that phone's goodbye as long
+                # as the door would; a stranger's gets the stranger's two.
+                if d_writer is not None:
+                    await finish(d_writer)
+                ws.close_timeout = PIPE_GOODBYE_S if brought > TUNNEL_PAIRED_BYTES else GOODBYE_S
+                await asyncio.wait_for(ws.close(), ws.close_timeout + 1)
+            except Exception:
+                pass
+            finally:
+                self._carrying -= 1
+                ws.transport.abort()
+                if d_writer is not None:
+                    d_writer.transport.abort()

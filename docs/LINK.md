@@ -117,7 +117,8 @@ such connections.
 - A link device is an ordinary device, not a tunnel one: what a tailnet phone
   may ask for, it may ask for.
 - By itself the door reaches as far as your network lets it: the same Wi-Fi,
-  or a port you forwarded yourself. Further than that is what the relay is for.
+  or a port you forwarded yourself. Further than that is what the relay is
+  for, or a tunnel.
 
 ## The relay: away from home
 
@@ -181,6 +182,77 @@ with `--allow`.
 
 `daemon/scripts/test_link_relay.py` runs a real relay between a real door and
 a phone.
+
+## A tunnel: away from home, with no server
+
+A relay needs a machine with an address of its own. A tunnel does not: a small
+program on the computer itself dials out to somebody's edge and is given a
+public name there. Cloudflare's (`cloudflared`) is the one this was built
+against; all that is asked of a tunnel is that it carries a WebSocket to a
+port on loopback.
+
+A tunnel carries HTTP and not bare TCP, so the phone's TLS to the door travels
+as the binary frames of a WebSocket. The phone opens `wss://<name>/`; that TLS
+is to the tunnel's edge and is the edge's to read. Inside it the phone begins
+the same handshake it would on the same Wi-Fi, one frame per write, and the
+*carrier* on this machine (`link.Carrier`, loopback only, one port above the
+door) turns the frames back into a connection to the door. The pin, the client
+certificate and every refusal are the door's, exactly as before; the tunnel's
+operator carries TLS they cannot read.
+
+```toml
+link = true
+link_tunnel = "link.example.org"
+```
+
+and `divan pair --link` adds `&w=link.example.org` to the link. The name is a
+host name and nothing else: the phone dials it on 443. Setting the tunnel up,
+with the daemon on its default port:
+
+```bash
+cloudflared tunnel login                     # once, per Cloudflare account
+cloudflared tunnel create divan-link
+cloudflared --config ~/.cloudflared/divan-link.yml \
+  tunnel route dns <tunnel-id> link.example.org
+cloudflared --config ~/.cloudflared/divan-link.yml tunnel run
+```
+
+`~/.cloudflared/divan-link.yml`:
+
+```yaml
+tunnel: <tunnel-id>
+credentials-file: /Users/you/.cloudflared/<tunnel-id>.json
+ingress:
+  - hostname: link.example.org
+    service: http://127.0.0.1:8793       # the carrier: the door's port + 1
+  - service: http_status:404
+```
+
+This is a different tunnel from the panel's (`docs/TUNNEL.md`) and wants
+nothing of that one: no address list and no Cloudflare Access in front of it,
+which a phone's socket could not sign in to. Its name leads to the carrier and
+the carrier leads only to the door, so what a stranger finds there is what
+they find at the door's own port. Do not point this name at the daemon's port.
+
+- The carrier pings every 25 seconds. A tunnel's edge drops a WebSocket that
+  has been silent for 100, and a phone that does not answer is let go.
+- Callers arrive from loopback, as a relay's do. The carrier reads who the
+  tunnel says they are (`CF-Connecting-IP`) and the door counts strangers by
+  that, six to a source, so a crowd behind one address spends only its own
+  places. The header is believed because nothing but loopback can reach the
+  carrier, and it is used for nothing else.
+- At most 128 connections are carried at once; the next is answered `503`
+  before the WebSocket is agreed. A connection that carries nothing either
+  way for ten minutes is let go.
+- When the daemon has finished a download and hung up, a connection that has
+  carried more than a stranger's could is given two minutes for the phone to
+  take the rest and say goodbye, as at the door, before the socket is cut.
+
+What the tunnel's operator can do: refuse to carry, and see the two addresses
+and the size and timing of what went by. Not the pin: that is inside.
+
+`daemon/scripts/test_link_tunnel.py` runs a real door and a real carrier
+against the phone's side of both. The tunnel itself is not in the test.
 
 `daemon/scripts/test_link.py` holds a real door to the pairing rules, the
 three kinds of connection and the limits on strangers. It does not check the

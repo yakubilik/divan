@@ -107,6 +107,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # daemon is bound there, which it is unless `--bind` said otherwise.
         door = None
         relayer = None
+        carrier = None
         if cfg.link:
             from .link import Door, Identity
             inner = next((b for b in binds if b.startswith("127.")), binds[0])
@@ -130,6 +131,22 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 relayer = asyncio.create_task(
                     RelayClient(door.identity, relay_at, cfg.resolve_link_port(), cfg.link_relay,
                                 door=door).run())
+            # A tunnel on this machine, for a phone that is away and a house with
+            # no server for a relay: its end here is a carrier on loopback.
+            from .link import Carrier, parse_tunnel
+            if cfg.link_tunnel and parse_tunnel(cfg.link_tunnel) is None:
+                print(f"link_tunnel is not a host name, ignored: {cfg.link_tunnel!r}", file=sys.stderr)
+            elif cfg.link_tunnel and door is not None:
+                try:
+                    carrier = Carrier(cfg, door, cfg.resolve_link_port())
+                    await carrier.start(cfg.resolve_link_carrier_port())
+                    print(f"link door's tunnel carrier on 127.0.0.1:{cfg.resolve_link_carrier_port()}, "
+                          f"for {parse_tunnel(cfg.link_tunnel)}")
+                except (OSError, ValueError) as exc:
+                    print(f"tunnel carrier not opened (port {cfg.resolve_link_carrier_port()}): {exc}",
+                          file=sys.stderr)
+                    logging.getLogger("rac.link").error("tunnel carrier not opened: %s", exc)
+                    carrier = None
         reaper = asyncio.create_task(srv.reaper())
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())
@@ -173,6 +190,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
             stop.cancel()
             if relayer is not None:
                 relayer.cancel()
+            if carrier is not None:
+                await carrier.close()
             if door is not None:
                 await door.close()
             # Held CLIs are let go of, not stopped: the next daemon takes them
@@ -263,7 +282,8 @@ def _pair_link(cfg: Config, name: str) -> None:
     if not addrs:
         raise SystemExit("No address a phone could reach this computer on (no network?).")
     relay = cfg.link_relay if link.parse_relay(cfg.link_relay) else ""
-    text = link.pair_link(link.Identity.load().fp, link.mint_code(name), addrs, cfg.host_name, relay)
+    tunnel = link.parse_tunnel(cfg.link_tunnel) or ""
+    text = link.pair_link(link.Identity.load().fp, link.mint_code(name), addrs, cfg.host_name, relay, tunnel)
     try:
         import qrcode
         qr = qrcode.QRCode(border=1)

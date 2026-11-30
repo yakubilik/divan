@@ -180,6 +180,12 @@ class Config:
     # of your own): where a phone finds this computer when it cannot dial it.
     # The relay joins two connections and reads neither. Empty is no relay.
     link_relay: str = ""
+    # A tunnel for the link door: the public name a tunnel on this machine
+    # (`cloudflared`) answers to, for when there is no server to put a relay
+    # on. The phone dials `wss://<name>/`, the tunnel hands that to a carrier
+    # on loopback, one port above the door, and the carrier to the door: the
+    # phone's own TLS is inside, and the tunnel reads none of it. Empty is none.
+    link_tunnel: str = ""
     tunnel_allow_ips: list[str] = field(default_factory=list)
     # Cloudflare Access in front of the tunnel's hostname: a sign-in at the
     # edge, which then puts a signed token on every request it lets through.
@@ -311,6 +317,8 @@ class Config:
             cfg.link_port = 0
         if not isinstance(cfg.link_relay, str):
             cfg.link_relay = ""
+        if not isinstance(cfg.link_tunnel, str):
+            cfg.link_tunnel = ""
         cfg.voice = raw.get("voice") is not False
         cfg.voice_call = raw.get("voice_call") is not False
         cfg._hand_seen = {"voice": cfg.voice, "voice_call": cfg.voice_call}
@@ -348,6 +356,7 @@ class Config:
             "link": self.link,
             "link_port": self.link_port,
             "link_relay": self.link_relay,
+            "link_tunnel": self.link_tunnel,
             "tunnel_allow_ips": self.tunnel_allow_ips,
             "tunnel_access_team": self.tunnel_access_team,
             "tunnel_access_aud": self.tunnel_access_aud,
@@ -492,7 +501,7 @@ class Config:
         self._hand_seen = {"voice": self.voice, "voice_call": self.voice_call}
 
     def _keep_link(self) -> None:
-        """`link`, `link_port` and `link_relay` are only ever set by hand, and
+        """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and
         the file is what counts: a door closed in config.toml, or a line taken
         out of it, must not be written back by a daemon that started while it
         was on. The running process still needs a restart to act on it."""
@@ -505,6 +514,8 @@ class Config:
         self.link_port = port if isinstance(port, int) and not isinstance(port, bool) else 0
         relay = raw.get("link_relay")
         self.link_relay = relay if isinstance(relay, str) else ""
+        tunnel = raw.get("link_tunnel")
+        self.link_tunnel = tunnel if isinstance(tunnel, str) else ""
 
     def refresh_tunnel(self) -> bool:
         """Re-read the tunnel's settings if config.toml changed under us.
@@ -676,6 +687,11 @@ class Config:
 
     def resolve_link_port(self) -> int:
         return self.link_port or self.port + 2
+
+    def resolve_link_carrier_port(self) -> int:
+        """Where a tunnel on this machine finds the door's carrier: loopback,
+        one above the door."""
+        return self.resolve_link_port() + 1
 
     def resolve_bind(self) -> list[str]:
         out: list[str] = []

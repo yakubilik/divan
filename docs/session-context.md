@@ -15,10 +15,11 @@ iPhone app  ──WebSocket /ws──▶  daemon (the `daemon/` folder of this r
                                    └── claude / codex CLI, one per chat
 ```
 
-There is no cloud in the middle. Nothing is relayed through a third party; the
-phone reaches the computer directly over the local network or a tailnet, or,
-where the owner has turned the link door on (`docs/LINK.md`), over TLS pinned
-at pairing, through a relay of their own when the two cannot dial each other.
+There is no cloud in the middle that can read anything. The phone reaches the
+computer directly over the local network or a tailnet, or, where the owner has
+turned the link door on (`docs/LINK.md`), over TLS pinned at pairing. When the
+two cannot dial each other that TLS is carried by a relay of the owner's own
+or by a tunnel they set up, either of which sees bytes it cannot read.
 
 Two things this is **not**, both of which sessions have confused it with:
 
