@@ -27,6 +27,13 @@ the user asks for them.
   *listing* of file paths from those repositories, used so that the store is not
   empty when GitHub's API is rate-limited. It contains no third-party content.
 
+## Agent characters
+
+The pictures in `web/public/agents/` are Skola Labs' student characters from
+Evren (evren.skolalabs.com), used here with Skola Labs' permission. They are not
+covered by this repository's MIT licence; using them elsewhere needs Skola
+Labs' own permission.
+
 ## Code adapted from other projects
 
 - **Hermes Agent** (Nous Research, MIT): the routine scheduler's contract and

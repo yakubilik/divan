@@ -13,6 +13,8 @@ import type { Field } from './FieldSheet';
 import type { AgentMark, Chat, Group, LimitWindow } from '../lib/protocol';
 import type { ChatLog } from '../lib/timeline';
 import { useFleet } from '../lib/fleet';
+import { AgentFigure } from './Roster';
+import type { PresenceState, Resident } from '../lib/protocol';
 
 /** The chat's name, which is also where it is renamed: pressed, it becomes a
  *  field in the same place. Save and Discard appear only once the text says
@@ -139,12 +141,14 @@ function ProjectTitle({ name, onDashboard }: { name: string; onDashboard: () => 
   );
 }
 
-function Header({ chat, agent, groupName, project, onDashboard, count, accountLabel, accountLimits, context, now,
+function Header({ chat, agent, resident, groupName, project, onDashboard, count, accountLabel, accountLimits, context, now,
                  onEdit, onRename, onMenu, onDetails, detailsOpen, onCloseView }: {
   chat: Chat; groupName: string | null; count: number; accountLabel: string | null;
   /** Which agent is answering: the first thing asked of a chat that could be
    *  Hermes or the coach (23 Nov 2026). Null for a plain chat. */
   agent?: AgentMark | null;
+  /** Set when this chat is a resident agent's home. */
+  resident?: Resident | null;
   /** The product the chat is filed under, and the way to its page. */
   project?: ChatProject | null;
   onDashboard?: (key: string) => void;
@@ -162,7 +166,7 @@ function Header({ chat, agent, groupName, project, onDashboard, count, accountLa
    *  page again. Only navigation — the chat, its history and its agent stay. */
   onCloseView?: () => void;
 }) {
-  const sub = [groupName, chat.cwd.split(/[/\\]/).pop(), `${count} messages`].filter(Boolean).join(' · ');
+  const sub = [groupName, chat.cwd.split(/[/\\]/).pop(), `${count} ${count === 1 ? 'message' : 'messages'}`].filter(Boolean).join(' · ');
   const running = chat.status === 'running';
   const awaiting = chat.status === 'awaiting_approval';
   // With a product in the middle the two sides are given the same width, which
@@ -175,8 +179,15 @@ function Header({ chat, agent, groupName, project, onDashboard, count, accountLa
     }}>
       {/* Basis 0 so a long title claims only the room the chips leave over,
           and a floor of 120 so it never collapses away entirely. */}
+      {resident && (
+        // An agent's home: the agent itself, as the roster draws it.
+        <AgentFigure r={resident} height={64} state={(resident.presence?.state ?? 'idle') as PresenceState} />
+      )}
       <div className="dv-chatname" style={{ flex: '1 1 0', minWidth: 120 }}>
-        <TitleField chat={chat} onRename={onRename} />
+        {/* An agent's home is called what the agent is called. */}
+        {resident?.label
+          ? <div style={{ fontSize: 17, fontWeight: 600, color: C.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{resident.label}</div>
+          : <TitleField chat={chat} onRename={onRename} />}
         <div style={{
           fontSize: 12, color: C.mute, display: 'flex', alignItems: 'center', gap: 6, marginTop: 2,
         }}>
@@ -192,7 +203,7 @@ function Header({ chat, agent, groupName, project, onDashboard, count, accountLa
       </div>
       {centred && <ProjectTitle name={project.name} onDashboard={() => onDashboard(project.key)} />}
       <div className="dv-chatchips" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-        {agent && (
+        {agent && !resident && (
           <Chip title="Agent answering this chat" tone="accent">
             <span aria-hidden style={{ fontSize: 12, lineHeight: 1 }}>{agent.glyph}</span>
             <span style={{ whiteSpace: 'nowrap' }}>{agent.label}</span>
@@ -316,6 +327,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
 }) {
   const people = useFleet((f) => (hostKey ? f.hosts[hostKey]?.people?.names : undefined));
   const agent = useFleet((f) => (hostKey && chat?.agent_id ? f.hosts[hostKey]?.agentMarks?.[chat.agent_id] ?? null : null));
+  const resident = useFleet((f) => (hostKey && chat ? (f.hosts[hostKey]?.residents ?? []).find((r) => r.home_chat_id === chat.id) ?? null : null));
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [menu, setMenu] = useState(false);
@@ -371,7 +383,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg }}>
       <div style={{ position: 'relative', flexShrink: 0 }}>
         <Header
-          chat={chat} agent={agent} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount} accountLabel={accountLabel}
+          chat={chat} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount} accountLabel={accountLabel}
           accountLimits={accountLimits} now={now} onRename={(title) => onUpdate({ title })}
           context={contextUse(log.items.filter((i) => i.kind === 'turn') as any[], liveContext)}
           onEdit={onEdit} onMenu={() => { setDetails(false); setMenu(true); }}
@@ -414,6 +426,21 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
               <span className="dv-meta">filed under {filedUnder}</span>
             </div>
           )}
+          {resident && !log.loading && !log.items.length && (
+            // An agent's home on its first day: what it is for, and the first
+            // thing worth asking it.
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '48px 20px', textAlign: 'center' }}>
+              <AgentFigure r={resident} height={128} state="idle" />
+              <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{resident.label}</div>
+              <div style={{ fontSize: 13, color: C.text2, maxWidth: 440 }}>
+                {resident.description ? `${resident.description}. ` : ''}
+                This chat never resets; what {resident.label} finds on its own arrives here.
+              </div>
+              <div style={{ fontSize: 13, color: C.mute, maxWidth: 440 }}>
+                Try: “every morning at 8, tell me what changed in my projects” or “keep an eye on my CI and tell me only if it breaks”.
+              </div>
+            </div>
+          )}
           <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={tickets} busy={busy} />
         </div>
       </div>
@@ -422,6 +449,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
         <ChatComposer
           chat={chat} hostKey={hostKey ?? ''} busy={busy} sending={sending}
           onSend={onSend} onInterrupt={onInterrupt} onUpload={onUpload}
+          placeholder={resident?.label ? `Message ${resident.label}…` : undefined}
         />
       </div>
     </div>

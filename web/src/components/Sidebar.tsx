@@ -16,6 +16,7 @@ import { fleetOrder, moveHost, saveFleetOrder, savedFleetOrder } from '../lib/fl
 import { refusalText } from '../lib/refusal';
 import claudeIcon from '../assets/provider-claude.png';
 import codexIcon from '../assets/provider-codex.png';
+import { Roster } from './Roster';
 
 const W = 260;
 /** Collapsed, the sidebar is a strip with the way back to the list on it and
@@ -520,9 +521,13 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
     if (project) return projectSections(hosts, project.ids, q, now);
     if (fleetWide) return fleetSections(hosts, hostOrder, q);
     if (!slot) return [] as Section[];
-    return hostSections({ chats: slot.chats, groups: slot.groups, hostKey: focus!, query, who, names, saved, now,
+    // An agent's home chat is in the roster above, as the agent: not twice.
+    const homes = new Set((slot.residents ?? []).map((r) => r.home_chat_id).filter(Boolean));
+    // A search looks through them too: the roster does not search.
+    const chats = homes.size && !query.trim() ? slot.chats.filter((c) => !homes.has(c.id)) : slot.chats;
+    return hostSections({ chats, groups: slot.groups, hostKey: focus!, query, who, names, saved, now,
                           agents: slot.agentMarks });
-  }, [fleetWide, hosts, hostOrder, slot?.chats, slot?.groups, slot?.agentMarks, focus, query, now, saved.join('\n'),
+  }, [fleetWide, hosts, hostOrder, slot?.chats, slot?.groups, slot?.agentMarks, slot?.residents, focus, query, now, saved.join('\n'),
       project?.ids, who, names]);
   // Groups belong to one computer, so there is one to make only while the list
   // is one computer's.
@@ -668,6 +673,12 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
           </button>
         )}
       </div>
+
+      {!project && !fleetWide && (
+        // The agents that live on this computer, above its chats: each one is
+        // a character, and its pose is what it is doing (Roster.tsx).
+        <Roster hostKey={focus} selected={selectedHost === focus ? selected : null} onOpen={onSelect} />
+      )}
 
       {shared && !fleetWide && (
         <div style={{ padding: '0 8px 8px' }}>

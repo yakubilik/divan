@@ -1060,6 +1060,8 @@ group('the fades that are left are the ones that were decided');
     // An approval form's submit while it is sending or has nothing to send —
     // the disabled control, the same as the chat's own send.
     'src/components/ApprovalForm.tsx': ['busy || !response ? 0.5 : 1'],
+    // …and making an agent with no name yet, the same disabled control.
+    'src/components/Roster.tsx': ['busy || !name.trim() ? 0.5 : 1'],
   };
   const undecided = [];
   const walk = (dir) => {
