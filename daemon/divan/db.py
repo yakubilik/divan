@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import divan as divanmod
+from . import residents as residentsmod
 from . import lang
 from .providers.base import DROPPED_NOTE, EXPIRED
 from . import filing
@@ -119,6 +120,8 @@ class DB:
         # than by the server so that anything holding a DB — a test, a script —
         # has the board too, and so that there is only ever one of it.
         self.divan = divanmod.Board(self._c, self._lock)
+        # Resident agents, their routines and runs (`residents.py`), the same way.
+        self.residents = residentsmod.Store(self._c, self._lock)
         self._file_unfiled()
         self._expire_orphan_approvals()
         # What the last process was doing when it stopped, and whether this one
