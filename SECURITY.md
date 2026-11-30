@@ -197,9 +197,9 @@ divan revoke <id>      # delete its token
 ```
 
 The token hash is deleted straight away, and nothing can connect with it again.
-A connection that is *already* open is a different matter: the daemon checks the
-token when a socket is accepted and not afterwards, so a device that is online at
-the moment you revoke it keeps that one session until it drops. Restart the
-daemon if you need it gone now — every socket is closed with it.
+The running daemon reads the device list on every sign-in, so it refuses the
+token from that moment, and it closes the device's open sockets within a second
+(a request on one of them is refused at once). A board pass made for the device
+stops working with it.
 
 The chats stay; pair again to get back in.

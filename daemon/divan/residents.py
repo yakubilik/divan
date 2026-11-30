@@ -450,6 +450,9 @@ def run_prompt(routine: dict, proactivity: str, now: float | None = None) -> str
         "message, then say why in a sentence.",
         "Do the whole job in this turn: do not start background agents or background commands, "
         "and do not end before what you started has finished.",
+        "Look, do not change: unless the instructions below say to, do not modify anything — no "
+        "fetch --prune, pull, push or commit, no files written inside a repository or its .git "
+        "folder. Keep any notes you need in your own scratch folder ($TMPDIR).",
         "This run executes an existing routine. Do not create, change or remove routines from "
         "here, whatever the instructions say about recurring times.]",
         "",
@@ -473,6 +476,36 @@ def notes_block(notes: list[dict]) -> str:
     return "\n".join(out) + "\n\n"
 
 
+#: The routine a new agent may start with: its first reason to come to the owner.
+MORNING_BRIEF = (
+    "Morning brief. Look at what changed since yesterday morning in the projects under {cwd} "
+    "(new commits, anything that broke or is waiting), and at what the owner asked you to follow "
+    "up in your home chat. Tell them only what is worth knowing today, a few short lines, the most "
+    "important first."
+)
+
+
+def home_note(label: str, tool: str) -> str:
+    """What an agent is told in its home chat, beside its own definition."""
+    work = ("start it as a background agent (the Agent tool with run_in_background) and keep talking; "
+            "when it reports back, tell the owner what came of it in a few lines"
+            if tool == "claude" else "say in one line that you are on it, then do it")
+    return (
+        "<home>\n"
+        f"This chat is your home as {label}, one of the owner's resident agents. It never resets, the "
+        "owner comes back to it, and what your routines find is delivered into it.\n"
+        "- Talk like a person on a phone call: short, one thing at a time. The owner should never wait "
+        "on you to have a conversation.\n"
+        f"- Anything that takes more than a minute of work: {work}.\n"
+        "- When they want something regularly or later, set a routine instead of promising to remember. "
+        "When they ask to run a routine now, run it as the routine (`divan routine run ID`); never do "
+        "its work yourself in this chat, or there is no record that the routine works.\n"
+        "- A report from your routine is yours: if they answer it, carry it on.\n"
+        "- Ask before anything that sends, publishes, pays or deletes.\n"
+        "</home>"
+    )
+
+
 def skill_line(python: str) -> str:
     """What every chat is told about scheduling its own work."""
     cmd = f"{python} -m divan routine"
@@ -487,6 +520,8 @@ def skill_line(python: str) -> str:
         "each run is told by itself how to stay silent, so the instructions need not say it. "
         f"Also `{cmd} list`, `pause ID`, `resume ID`, `rm ID`, `run ID` (now), and "
         f"`{python} -m divan resident set --proactivity off|low|normal|high --quiet 22:00-08:00`. "
+        "A routine should look, not change things, unless the person asked for a change. To run one now, "
+        f"use `{cmd} run ID` rather than doing its work yourself. "
         "Each routine runs as you, in this chat's folder, in a chat of its own; what it finds "
         f"arrives in your home chat (`{python} -m divan resident show` says which: the chat your "
         "first routine was set from). Say in one line what you set and when it runs."
@@ -634,6 +669,11 @@ class Store:
         """Results that were on their way to the home chat when the last
         process stopped (`delivered` 2: due, not yet in)."""
         return self._all("SELECT * FROM routine_runs WHERE delivered=2 ORDER BY id")
+
+    def work_done(self, agent_id: str) -> int:
+        r = self._c.execute("SELECT COUNT(*) FROM routine_runs WHERE agent_id=? "
+                            "AND status IN ('reported', 'quiet')", (agent_id,)).fetchone()
+        return int(r[0])
 
     def delivered_since(self, agent_id: str, since: float) -> int:
         r = self._c.execute(
@@ -944,6 +984,35 @@ class Scheduler:
 
 # ── presence ─────────────────────────────────────────────────────────────────
 
+_DOING = {
+    "Bash": "Running a command", "Read": "Reading", "Write": "Writing", "Edit": "Editing",
+    "MultiEdit": "Editing", "Grep": "Looking through files", "Glob": "Looking through files",
+    "WebSearch": "Searching the web", "WebFetch": "Reading a page", "Agent": "Working with a helper",
+    "Task": "Working with a helper", "TodoWrite": "Planning", "NotebookEdit": "Editing a notebook",
+}
+
+
+def doing(events: list[dict]) -> str:
+    """The step a chat is on, in words, from its newest tool events (newest
+    first): the call that has not come back yet, or "" between steps."""
+    done = {(e.get("data") or {}).get("id") for e in events if e.get("event") == "tool.result"}
+    for e in events:
+        if e.get("event") != "tool.use":
+            continue
+        d = e.get("data") or {}
+        if d.get("id") in done:
+            return ""
+        tool = str(d.get("tool") or "")
+        what = _DOING.get(tool) or (tool.split("__")[-1].replace("_", " ") if tool else "")
+        inp = d.get("input") or {}
+        target = inp.get("file_path") or inp.get("path") or inp.get("url") or inp.get("query") or ""
+        if target and tool in ("Read", "Write", "Edit", "MultiEdit", "WebFetch", "WebSearch"):
+            target = str(target).rstrip("/").rsplit("/", 1)[-1] if tool != "WebSearch" else str(target)
+            return f"{what} {target}"[:80]
+        return what[:80]
+    return ""
+
+
 STATES = ("paused", "needs_you", "thinking", "working", "failed", "news", "resting", "idle")
 
 
@@ -984,6 +1053,46 @@ def presence(res: dict, home: dict | None, runs: list[dict], run_chats: dict[str
     if in_quiet(now, res.get("quiet_start"), res.get("quiet_end")):
         return out("resting")
     return out("idle")
+
+
+#: Work done (finished runs and turns in the home chat) at which an agent on a
+#: path that grows reaches its next stage, after Skola Labs' Evren, where a
+#: student's character grows with the hours studied that day.
+STAGES = (0, 10, 50, 200)
+
+
+def stage(work: int) -> int:
+    """1 to 4."""
+    return sum(1 for t in STAGES if work >= t)
+
+
+def held(routine: dict, res: dict, now: float | None = None) -> tuple[str | None, float | None]:
+    """Why a routine will not run at its next time, if something holds it, and
+    when it actually will: what a sheet should promise instead of `next_run_at`."""
+    now = time.time() if now is None else now
+    nxt = routine.get("next_run_at")
+    if not routine.get("enabled") or nxt is None:
+        return None, None
+    if res.get("paused"):
+        return "paused", None
+    if routine.get("kind") != "check":
+        return None, nxt
+    if res.get("proactivity") == "off":
+        return "proactivity_off", None
+    if not in_quiet(nxt, res.get("quiet_start"), res.get("quiet_end")):
+        return None, nxt
+    try:
+        sched = parse_schedule(routine["schedule"], now)
+    except ResidentError:
+        return None, nxt
+    t = nxt
+    for _ in range(2000):
+        t = sched.next_after(t)
+        if t is None:
+            return "quiet_hours", None
+        if not in_quiet(t, res.get("quiet_start"), res.get("quiet_end")):
+            return "quiet_hours", t
+    return "quiet_hours", None
 
 
 def public(res: dict) -> dict:

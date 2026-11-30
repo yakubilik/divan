@@ -115,3 +115,11 @@ def test_gateway_answers_forbidden_and_relays_nothing(typ):
     fwd, answer = fleet.filter_request(raw)
     assert fwd is None
     assert answer == {"id": 3, "type": "error", "data": {"code": "forbidden", "message": fleet.BLOCKED[typ]}}
+
+
+@pytest.mark.parametrize("typ", ["account_export", "account_import", "device_revoke_self"])
+def test_gateway_blocks_the_spellings_the_peer_also_dispatches(typ):
+    # The peer looks a handler up as "h_" + type with "." made "_".
+    raw = json.dumps({"id": 4, "type": typ, "data": {"account_id": "acc1"}})
+    fwd, answer = fleet.filter_request(raw)
+    assert fwd is None and answer["data"]["code"] == "forbidden"

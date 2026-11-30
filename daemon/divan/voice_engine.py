@@ -75,6 +75,7 @@ URGENT_STREAK = 6             # ... and goes first at most this many steps in a 
 PROGRESS_EVERY_S = 0.5        # an answer still being computed says so this often
 FINAL_WAIT_S = 0.35           # a waiting turbo transcription runs before any more tokens after this
 CHECKPOINTS = 4               # cache snapshots kept per conversation
+SHARED_PROMPTS = 4            # system prompts kept for the next call, whoever's
 SESSION_IDLE_S = 900          # a conversation's cache is dropped after this much quiet
 CACHE_BUDGET = 3 << 30        # all conversations' snapshots together
 MAX_TOKENS = 160
@@ -173,11 +174,13 @@ class TurnModel:
 
 
 # ── conversations ────────────────────────────────────────────────────────────
-@dataclass
+@dataclass(eq=False)
 class Checkpoint:
     tokens: tuple
     cache: list
     nbytes: int
+    uid: int | None = None
+    used: float = field(default_factory=time.monotonic)
 
 
 @dataclass
@@ -188,6 +191,7 @@ class Session:
     cancelled because the caller kept talking costs nothing to forget, since the
     next prompt simply does not contain it."""
     key: tuple
+    uid: int | None = None                       # whose daemon: snapshots are shared only within one person
     checkpoints: list = field(default_factory=list)
     used: float = field(default_factory=time.monotonic)
 
@@ -282,6 +286,7 @@ class Worker(threading.Thread):
         self.final: deque[SttJob] = deque()
         self.chats: deque[ChatJob] = deque()
         self.sessions: dict[tuple, Session] = {}
+        self.shared: list[Checkpoint] = []      # system prompts of recent calls (see `_nearest`)
         self.model = None
         self.tokenizer = None
         self.whisper: dict[str, Any] = {}
@@ -329,11 +334,11 @@ class Worker(threading.Thread):
         with self.cond:
             self.sessions.pop(key, None)
 
-    def session(self, key: tuple) -> Session:
+    def session(self, key: tuple, uid: int | None = None) -> Session:
         with self.cond:
             s = self.sessions.get(key)
             if s is None:
-                s = self.sessions[key] = Session(key)
+                s = self.sessions[key] = Session(key, uid)
             s.used = time.monotonic()
             return s
 
@@ -436,19 +441,28 @@ class Worker(threading.Thread):
         for _, _ in zip(range(3), generate_step(mx.array(tokens), self.model, max_tokens=3)):
             pass
 
+    def _held(self) -> int:
+        """Bytes of every snapshot kept, each counted once however many
+        conversations share it."""
+        seen: dict[int, int] = {}
+        for cp in [*self.shared, *(c for s in self.sessions.values() for c in s.checkpoints)]:
+            seen[id(cp)] = cp.nbytes
+        return sum(seen.values())
+
     def _expire(self) -> None:
         now = time.monotonic()
         for key, s in list(self.sessions.items()):
             if now - s.used > SESSION_IDLE_S:
                 del self.sessions[key]
-        total = sum(s.nbytes() for s in self.sessions.values())
+        self.shared = [c for c in self.shared if now - c.used <= SESSION_IDLE_S]
         for s in sorted(self.sessions.values(), key=lambda s: s.used):
-            if total <= CACHE_BUDGET:
+            if self._held() <= CACHE_BUDGET:
                 break
             if any(j.session is s for j in self.chats):
                 continue
-            total -= s.nbytes()
             self.sessions.pop(s.key, None)
+        while self.shared and self._held() > CACHE_BUDGET:
+            self.shared.pop(0)
 
     # ── whisper ─────────────────────────────────────────────────────────────
     def _whisper_model(self, repo: str):
@@ -537,7 +551,7 @@ class Worker(threading.Thread):
             later = self._encode(job.messages + [{"role": "assistant", "content": "x"},
                                                  {"role": "user", "content": "y"}], job.tools)
             job.mark = min(self._common(job.tokens, later), len(job.tokens) - 1)
-        cp = job.session.best(job.tokens)
+        cp = self._nearest(job)
         if cp is not None:
             job.cache = copy.deepcopy(cp.cache)
             job.reused = len(cp.tokens)
@@ -615,13 +629,46 @@ class Worker(threading.Thread):
             job.progressed = now
             job.emit({"id": job.id, "ev": "progress", "done": job.done_prefill, "of": len(job.tokens)})
 
+    def _nearest(self, job: ChatJob) -> Checkpoint | None:
+        """The longest snapshot the prompt begins with: the conversation's
+        own first, then any other's. Every call of a daemon opens with the
+        same system prompt, so a new call starts from the last one's instead
+        of computing 1,400 tokens while the caller says hello. Only tokens
+        the prompt already holds are reused, so nothing of another
+        conversation reaches this one; snapshots are copied before use and
+        never changed, so sharing the object is safe."""
+        best = job.session.best(job.tokens)
+        uid = job.session.uid
+        with self.cond:
+            others = [c for s in self.sessions.values() if s is not job.session and s.uid == uid
+                      for c in s.checkpoints]
+        # One person's daemon only: across people, how fast an answer came back
+        # (or `cached_tokens`) would tell one whether their guess matched
+        # another's prompt.
+        for cp in [*(c for c in self.shared if c.uid == uid), *others]:
+            n = len(cp.tokens)
+            if (best is None or n > len(best.tokens)) and n <= len(job.tokens) - 1 \
+                    and tuple(job.tokens[:n]) == cp.tokens:
+                best = cp
+        if best is not None:
+            best.used = time.monotonic()
+            if not any(best is c for c in job.session.checkpoints):
+                job.session.keep(best)
+        return best
+
     def _checkpoint(self, job: ChatJob) -> None:
         """Keep the cache as it stands at `job.mark` for later turns."""
         n = job.done_prefill
         if n <= job.reused or n != job.mark:
             return
         cache = copy.deepcopy(job.cache)
-        job.session.keep(Checkpoint(tuple(job.tokens[:n]), cache, _cache_bytes(cache)))
+        cp = Checkpoint(tuple(job.tokens[:n]), cache, _cache_bytes(cache), job.session.uid)
+        job.session.keep(cp)
+        if job.prefill_only and not job.open_end:
+            # A call's system prompt outlives the call: kept apart from any
+            # conversation, for the next call of the day.
+            self.shared = [c for c in self.shared if not (c.tokens == cp.tokens and c.uid == cp.uid)
+                           ][-(SHARED_PROMPTS - 1):] + [cp]
 
     # What the model writes that is not speech: a tool call, or thinking that
     # leaked through a template that ignored the switch.
@@ -752,7 +799,7 @@ class Engine:
                     emit({"ev": "error", "error": "bad json"})
                     continue
                 try:
-                    await self.dispatch(req, client, emit, mine, sessions)
+                    await self.dispatch(req, client, emit, mine, sessions, uid)
                 except Exception as exc:
                     log.exception("voice engine: request failed")
                     emit({"id": req.get("id"), "ev": "error", "error": f"{type(exc).__name__}: {exc}"[:300]})
@@ -769,7 +816,8 @@ class Engine:
             writer.close()
             log.info("voice engine: client %d gone", client)
 
-    async def dispatch(self, req: dict, client: int, emit: Emit, mine: set, sessions: set) -> None:
+    async def dispatch(self, req: dict, client: int, emit: Emit, mine: set, sessions: set,
+                       uid: int | None = None) -> None:
         op = req.get("op")
         jid = str(req.get("id") or "")
         if op == "hello":
@@ -803,7 +851,7 @@ class Engine:
             mine.add(jid)
             tools = req.get("tools") or None
             self.worker.submit(ChatJob(
-                jid, client, self.worker.session(key), messages, tools,
+                jid, client, self.worker.session(key, uid), messages, tools,
                 max(1, min(int(req.get("max_tokens") or MAX_TOKENS), 512)),
                 float(req.get("temperature") if req.get("temperature") is not None else 0.5),
                 emit, prefill_only=prefill, open_end=bool(req.get("open_end"))))

@@ -57,3 +57,42 @@ def test_daemon_revoke_is_not_undone_by_disk(tmp_path: Path, monkeypatch):
     assert dev.id not in after.devices
     assert other.id in after.devices
     assert after.was_revoked(token)
+
+
+def test_a_daemon_save_racing_a_cli_revoke_does_not_undo_it(tmp_path: Path, monkeypatch):
+    """The CLI's revoke lands while the daemon is between reading the file and
+    writing it back: it must wait for the daemon, not be written over."""
+    import threading
+    import time
+    _isolate(tmp_path, monkeypatch)
+    dev, token = Config.load().add_device("phone")
+    daemon = Config.load()
+    dumps = config.tomli_w.dumps
+    cli = []
+
+    def daemon_mid_save(data):
+        if not cli:
+            t = threading.Thread(target=lambda: Config.load().revoke(dev.id))
+            cli.append(t)
+            t.start()
+            time.sleep(0.3)             # unlocked, the revoke is written by now
+        return dumps(data)
+
+    monkeypatch.setattr(config.tomli_w, "dumps", daemon_mid_save)
+    daemon.save()
+    cli[0].join(5)
+
+    after = Config.load()
+    assert dev.id not in after.devices
+    assert after.was_revoked(token)
+
+
+def test_the_running_daemon_refuses_a_token_revoked_elsewhere_at_once(tmp_path: Path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    dev, token = Config.load().add_device("phone")
+    daemon = Config.load()
+    assert daemon.find_device_by_token(token) is not None
+
+    Config.load().revoke(dev.id)        # `divan revoke`, nothing else in between
+
+    assert daemon.find_device_by_token(token) is None

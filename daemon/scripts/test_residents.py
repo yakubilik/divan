@@ -286,6 +286,63 @@ async def main() -> None:
     check("Two mails." in block and R.notes_block(R.pop_notes(db, "home1")) == "",
           "9. the next turn is told what was delivered, once")
 
+    # the panel's own agents: what is written, and what is refused
+    from divan import agents as A
+    from divan.errors import Err
+    acc = tempfile.mkdtemp(dir=HOME)
+    a = A.write_own(acc, "Defne", "Defne", "mail and the day", "doctor", "#C2522D", "Be brief.")
+    check(A.find(a["id"], acc, None)["character"] == "doctor", "an agent made on the panel is found, with its character")
+    for bad in (dict(name="Defne", character="doctor"), dict(name="Ece", character="wizard"), dict(name="!!", character=None)):
+        try:
+            A.write_own(acc, bad["name"], bad["name"], "", bad["character"], None, "x")
+            ok = False
+        except Err:
+            ok = True
+        check(ok, f"refused: {bad}")
+    inj = A.write_own(acc, "Inj", "Nice\u2028route: .", "d\u0085model: opus\x0cglyph: x", None, None, "x")
+    check(inj.get("route") is None and inj.get("model") is None and A.route("hello there", acc) is None,
+          "no header line can be smuggled in through a label")
+    import os as _os
+    A.PANEL_AGENTS.mkdir(parents=True, exist_ok=True)
+    _os.symlink("/nonexistent/elsewhere.md", A.PANEL_AGENTS / "ghost.md")
+    try:
+        A.write_own(acc, "Ghost", "Ghost", "", None, None, "x")
+        ok = False
+    except Err:
+        ok = True
+    check(ok and not Path("/nonexistent/elsewhere.md").exists(), "a dangling link is not written through")
+    check(A._slug("\u00c7a\u011fr\u0131 Kaya") == "cagri-kaya", "a Turkish name keeps its letters in the file name")
+    other = A.ACCOUNTS_DIR / "claude-other" / "agents"
+    other.mkdir(parents=True, exist_ok=True)
+    (other / "scout.md").write_text("---\nname: scout\ndescription: x\n---\nx\n")
+    try:
+        A.write_own(None, "Scout", "Scout", "", None, None, "x")
+        ok = False
+    except Err:
+        ok = True
+    check(ok, "a name another sign-in's agent has is refused")
+    check(Path(a["path"]).parent == A.PANEL_AGENTS and A.find(a["id"], str(A.ACCOUNTS_DIR / "claude-other"), None),
+          "a panel agent is found from any sign-in")
+    check([R.stage(n) for n in (0, 9, 10, 49, 50, 200)] == [1, 1, 2, 2, 3, 4], "a growing character's stages")
+    check("Defne" in R.home_note("Defne", "claude") and "background agent" in R.home_note("Defne", "claude")
+          and "background agent" not in R.home_note("Defne", "codex"), "the home note fits the tool")
+
+    ev = lambda kind, i, **d: {"event": kind, "data": {"id": i, **d}}  # noqa: E731
+    check(R.doing([ev("tool.use", "2", tool="Read", input={"file_path": "/a/b/server.py"}),
+                   ev("tool.result", "1"), ev("tool.use", "1", tool="Bash", input={})]) == "Reading server.py",
+          "presence says the step in words")
+    check(R.doing([ev("tool.result", "2"), ev("tool.use", "2", tool="Read", input={})]) == "",
+          "and nothing between steps")
+
+    # what a sheet promises: the real next time, past quiet hours
+    rq = {"enabled": 1, "kind": "check", "schedule": "every 1h", "next_run_at": local(2026, 12, 1, 23, 0)}
+    res_q = {"quiet_start": 22 * 60, "quiet_end": 7 * 60}
+    why, nxt = R.held(rq, res_q, now=local(2026, 12, 1, 22, 30))
+    check(why == "quiet_hours" and nxt == local(2026, 12, 2, 7, 0), f"held by quiet hours until 07:00 (got {why}, {nxt})")
+    check(R.held({**rq, "kind": "task"}, res_q)[0] is None, "a task is not held by quiet hours")
+    check(R.held(rq, {"paused": 1})[0] == "paused" and R.held(rq, {"proactivity": "off"})[0] == "proactivity_off",
+          "paused and proactivity off hold a check")
+
     # 10. presence
     res = {"agent_id": "user:hermes", "home_chat_id": "home1"}
     home = {"status": "idle", "done_at": 0, "seen_at": 0, "bg": []}

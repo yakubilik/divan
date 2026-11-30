@@ -5,8 +5,9 @@
  *  reply pills read out of a question's grammar, why a key was refused) asks
  *  the computer for its pack once it is online (`lang.get`, see
  *  docs/PROTOCOL.md) and keeps it in this browser, so the next visit has it
- *  before any socket is open. A computer without a pack answers with none, and
- *  everything here falls back to English.
+ *  before any socket is open. A computer without a pack answers with none: a
+ *  browser that never had one falls back to English, one that has another
+ *  computer's keeps it (`setPacks`).
  */
 import { useSyncExternalStore } from 'react';
 
@@ -34,11 +35,19 @@ export function pack<T = Pack>(lang: string, name: string): T | undefined {
   return packs[lang]?.[name] as T | undefined;
 }
 
-/** What `lang.get` answered: replaces that language's packs and keeps them. */
+/** What `lang.get` answered: replaces that language's packs and keeps them.
+ *
+ *  An empty answer (a computer with no pack of that language) is not a reason to
+ *  forget the packs another computer gave: a phone that talks to two computers, one
+ *  with the pack and one without, would otherwise lose the Turkish voice's lexicon
+ *  and the call's lines each time it connected to the one without. Only another
+ *  pack replaces a pack. */
 export function setPacks(lang: string, got: Record<string, Pack> | null | undefined): void {
   const next = got && typeof got === 'object' ? got : {};
-  if (JSON.stringify(packs[lang] ?? {}) === JSON.stringify(next)) return;
-  packs = { ...packs, [lang]: next };
+  // Pack by pack: a computer that has only some of them does not take away the rest.
+  const merged = { ...(packs[lang] ?? {}), ...next };
+  if (JSON.stringify(packs[lang] ?? {}) === JSON.stringify(merged)) return;
+  packs = { ...packs, [lang]: merged };
   try { localStorage.setItem(KEY, JSON.stringify(packs)); } catch { /* private mode: this tab only */ }
   version++;
   for (const l of listeners) l();

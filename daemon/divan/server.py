@@ -6,6 +6,7 @@ import inspect
 import ipaddress
 import json
 import logging
+import mimetypes
 import platform
 import hashlib
 import re
@@ -45,7 +46,7 @@ from .push import send_push
 from . import voice as voicemod
 from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available
 from .transcribe import known as transcribe_known, disable as transcribe_disable
-from .attachments import KINDS, media_type_of, normalize_image, peaks, sniff
+from .attachments import KINDS, media_type_of, normalize_image, peaks, served_inert, sniff
 from .security import (ACCESS_EMAIL, SOCKET_PEER, ForgedTunnel, PathPolicy, TunnelAccess, TunnelGate,
                        TunnelLock, tunnel_via)
 from . import screen as screenmod
@@ -314,6 +315,9 @@ class Server:
                                        naming_env=self._naming_env,
                                        live_account=self._live_account)
         self.clients: dict[WebSocket, Device] = {}
+        # The browsers relayed to a peer (`peer_ws`), and whose device each is:
+        # a revoke closes these too.
+        self.peer_socks: dict[WebSocket, Device] = {}
         # The local-network addresses this daemon listens on (`bind = ["lan"]`),
         # set by whoever starts it. Told to the phone in `host.status`, which
         # tries them before the tailnet address it was paired with.
@@ -469,6 +473,7 @@ class Server:
         self.residents = residentsmod.Scheduler(self.db.residents, ResidentHost(self))
         self._presence: dict[str, dict] = {}
         self._presence_task: asyncio.Task | None = None
+        self._presence_again = False
         # Shells on a pty (term.py), whose output goes only to the sockets
         # attached to each one rather than to every client.
         self.terms = termmod.Terms(self.send_to)
@@ -643,7 +648,13 @@ class Server:
         if aid == agents.CREATOR_ID:
             return agents.builtin(home)["prompt"]
         a = agents.find(aid, home, chat.get("cwd"))
-        return agents.body(a["path"]) if a else None
+        if not a:
+            return None
+        prompt = agents.body(a["path"])
+        res = self.db.residents.resident_by_home(chat["id"]) if chat.get("id") else None
+        if res and res["agent_id"] == aid:
+            prompt += "\n\n" + residentsmod.home_note(a.get("label") or a["name"], chat["provider"])
+        return prompt
 
     def _agent_installed(self, chat: dict) -> bool:
         """Whether the chat's agent is a store pack's definition as this app
@@ -678,6 +689,10 @@ class Server:
         return r
 
     async def h_agent_remove(self, dev: Device, d: dict) -> dict:
+        # An agent on the roster goes off it whole, routines and all: a
+        # definition removed under a resident left routines running for nobody.
+        if self.db.residents.resident(f"user:{d.get('name')}"):
+            return await self.h_agent_remove_resident(dev, {"agent_id": f"user:{d.get('name')}"})
         home = self._account(d.get("account_id"), d.get("provider", "claude")).home
         ok = await asyncio.to_thread(agents.uninstall, str(d.get("name") or ""), home)
         if not ok:
@@ -1501,7 +1516,7 @@ class Server:
         # After the event itself, so a call never says a turn is done before
         # the phone has been told that it is.
         self.voice.observe(event)
-        if event.get("event") == "chat.updated" and self._presence:
+        if event.get("event") in ("chat.updated", "tool.use", "tool.result") and self._presence:
             self._presence_soon()
 
     def _sweep_later(self, key: str | None) -> None:
@@ -1563,6 +1578,58 @@ class Server:
         t = self.writers.pop(ws, None)
         if t is not None:
             t.cancel()
+
+    def _still_paired(self, device_id: str) -> bool:
+        """Whether this device is still in the registry, as the file says now."""
+        self.cfg.reload_devices()
+        return device_id in self.cfg.devices
+
+    async def close_revoked(self) -> int:
+        """Close every socket whose device is no longer paired. How many it closed.
+
+        A token is checked when a socket opens, and a socket opened before a
+        revoke went on hearing every event and sending requests in the name of
+        a device that was gone. `divan revoke` runs in another process, so the
+        daemon finds out here, by reading the file (one stat when nothing
+        changed), and from `_dispatch`, which asks the same before each request.
+        """
+        self.cfg.reload_devices()
+        gone = 0
+        for ws, dev in list(self.clients.items()):
+            if dev.id not in self.cfg.devices:
+                await self._shut_revoked(ws, dev)
+                gone += 1
+        for ws, dev in list(self.peer_socks.items()):
+            if dev.id not in self.cfg.devices:
+                await self._shut_revoked(ws, dev)
+                gone += 1
+        return gone
+
+    async def _shut_revoked(self, ws: WebSocket, dev: Device) -> None:
+        """Close a revoked device's socket with the refusal a reconnect would
+        get (4401 "revoked"), so the client says so instead of retrying."""
+        log.warning("device %s (%s) was revoked; closing its socket", dev.name, dev.id)
+        self.peer_socks.pop(ws, None)
+        ours = ws in self.clients
+        if ours:
+            self._mark_dropped(ws, "revoked")
+        try:
+            await asyncio.wait_for(ws.close(code=4401, reason="revoked"), timeout=5)
+        except Exception:
+            pass
+        if ours:
+            self._drop(ws)
+
+    REVOKE_CHECK_S = 1.0
+
+    async def revocation_watch(self) -> None:
+        """`close_revoked`, every second, for as long as the daemon runs."""
+        while True:
+            await asyncio.sleep(self.REVOKE_CHECK_S)
+            try:
+                await self.close_revoked()
+            except Exception as exc:
+                log.warning("revocation watch: %s", exc)
 
     async def _writer(self, ws: WebSocket, q: Outbox) -> None:
         """Drain one client's queue onto its socket, for as long as it lives.
@@ -1971,7 +2038,7 @@ class Server:
         """The hook lines, as server-sent events: what is kept first, then each
         one as it lands. Each event is `[epoch_ms, line]`; the page replays the
         kept ones at their own times so the office comes up as it is now."""
-        self._device(authorization, cf_connecting_ip, token)
+        dev = self._device(authorization, cf_connecting_ip, token)
         if not self.cfg.office:
             raise HTTPException(status_code=404, detail="the office is off on this computer (office = true in config.toml)")
         await self._start_office()
@@ -1987,7 +2054,7 @@ class Server:
                 yield "event: backlog\ndata: " + json.dumps([[int(t * 1000), l, r] for t, l, r in backlog],
                                                             ensure_ascii=False) + "\n\n"
                 while True:
-                    if await request.is_disconnected():
+                    if await request.is_disconnected() or not self._still_paired(dev.id):
                         return
                     try:
                         item = await asyncio.wait_for(q.get(), 15)
@@ -2242,14 +2309,21 @@ class Server:
         something the agent wants the person to see — a screenshot it took, a
         PDF it built. The second kind lives wherever the agent put it, so the
         rule is the path policy's: inside an allowed root and not a secret.
-        `download=1` asks the browser to save rather than display.
+        `download=1` asks the browser to save rather than display. Anything
+        that is not a picture, a recording, a PDF or plain text is a download
+        whatever was asked, and nothing is shown with a way to run (see
+        `served_inert`).
         """
         self._device(authorization, cf_connecting_ip, token)
         p = Path(path).expanduser().resolve()
         uploaded = UPLOAD_DIR.resolve() in p.parents and p.is_file()
         if not uploaded and not self.policy.is_servable(p):
             raise HTTPException(status_code=404, detail="not found")
-        return FileResponse(str(p), media_type=media_type_of(p), filename=p.name if download else None)
+        # Starlette's own guess, made here so that the decision is made on it.
+        mt = media_type_of(p) or mimetypes.guess_type(p.name)[0] or "text/plain"
+        inline, headers = served_inert(mt)
+        return FileResponse(str(p), media_type=mt, headers=headers,
+                            filename=p.name if download or not inline else None)
 
     # ── the board (Plane) ──────────────────────────────────────────────────
     def plane_gateway(self, binds: list[str]):
@@ -2268,13 +2342,23 @@ class Server:
             ancestors.append(f"https://*.{parent}")
         from .plane_sync import labels
         return PlaneGateway(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
-                            labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane))
+                            labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane),
+                            holder_of=self.plane_holder)
 
-    async def plane_pass(self, request: Request, response: Response, authorization: str = Header(default=""),
+    def plane_holder(self, device_id: str) -> str | None:
+        """Whose a board pass is, asked again on every request through the
+        gateway: the person of the device it was made for, or None once that
+        device is no longer paired. A pass outlived a revoke by twelve hours."""
+        if not self._still_paired(device_id):
+            return None
+        return self.cfg.person_of(device_id) or ""
+
+    async def plane_pass(self, request: Request, authorization: str = Header(default=""),
                          cf_connecting_ip: str | None = Header(default=None)) -> dict:
-        """Where the board answers for this page, and — on the tunnel — the
-        pass its frame needs: a signed cookie on the domain the panel and the
-        gateway share. Only a device through the whole door gets one."""
+        """Where the board answers for this page, and the ticket its frame
+        carries there to be let in (plane_gateway.py: the gateway trades it
+        for a pass of its own host, bound to this device). Only a device
+        through the whole door gets one."""
         dev = self._device(authorization, cf_connecting_ip)
         person = self.cfg.person_of(dev.id) or ""
         upstream = str(self.cfg.plane.get("url") or "").strip().rstrip("/")
@@ -2282,21 +2366,17 @@ class Server:
             return {"base": "", "upstream": ""}
         host = (request.headers.get("host") or "").split(":")[0]
         if cf_connecting_ip:
+            # The frame must be the same site as the panel, or the browser
+            # keeps no cookie it is given.
             base = str(self.cfg.plane.get("public") or "").strip().rstrip("/")
             dom = plane_gw.shared_domain(host, urlsplit(base).hostname or "") if base else ""
             if not base or not dom:
                 return {"base": "", "upstream": upstream}
-            response.set_cookie(plane_gw.PASS_COOKIE, plane_gw.mint(self.plane_key, person),
-                                max_age=plane_gw.PASS_TTL_S, domain=dom, path="/",
-                                secure=True, httponly=True, samesite="lax")
         else:
-            # The panel's own host: a browser sends it to every port of it,
-            # the gateway's included.
-            response.set_cookie(plane_gw.PASS_COOKIE, plane_gw.mint(self.plane_key, person),
-                                max_age=plane_gw.PASS_TTL_S, path="/", httponly=True, samesite="lax")
             h = f"[{host}]" if ":" in host else host
             base = f"http://{h}:{self.cfg.port + 1}"
-        return {"base": base, "upstream": upstream}
+        return {"base": base, "upstream": upstream,
+                "ticket": plane_gw.ticket(self.plane_key, person, dev.id)}
 
     # ── auth ───────────────────────────────────────────────────────────────
     def _rate_limited(self, ip: str) -> bool:
@@ -2577,6 +2657,7 @@ class Server:
             await ws.close(code=1013)
             return
         await ws.accept()
+        self.peer_socks[ws] = dev
         dev.last_seen = time.time()
         log.info("device %s (%s) connected to peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
         lock = asyncio.Lock()
@@ -2593,6 +2674,9 @@ class Server:
         async def upward() -> None:
             while True:
                 raw = await ws.receive_text()
+                if not self._still_paired(dev.id):
+                    await self._shut_revoked(ws, dev)
+                    return
                 fwd, answer = fleetmod.filter_request(raw)
                 if answer is not None:
                     await say(json.dumps(answer))
@@ -2608,6 +2692,7 @@ class Server:
             # a peer that went — is retrieved rather than logged as unhandled.
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
+            self.peer_socks.pop(ws, None)
             await fleetmod._close(up)
             try:
                 # The peer went away, never this browser's token: not 4401.
@@ -2668,6 +2753,14 @@ class Server:
         status = 502 if r.status_code in (401, 403) else r.status_code
         keep = {k: v for k, v in r.headers.items()
                 if k.lower() in self.PEER_HTTP_HEADERS or k.lower().startswith("x-screen-")}
+        if rest == "files":
+            # The peer's file is shown on this page's origin, so it is held to
+            # this daemon's rule, not to whatever headers the peer sent.
+            inline, inert = served_inert(r.headers.get("content-type"))
+            if not inline and not r.headers.get("content-disposition", "").lower().startswith("attachment"):
+                keep = {k: v for k, v in keep.items() if k.lower() != "content-disposition"}
+                keep["Content-Disposition"] = "attachment"
+            keep.update(inert)
         return StreamingResponse(r.aiter_raw(), status_code=status, headers=keep,
                                  background=BackgroundTask(close))
 
@@ -2751,6 +2844,10 @@ class Server:
                     await self.send_to(ws, {"id": rid, "type": "error", "data": {
                         "message": "a request is an object with a string type", "code": "bad_request"}})
                     continue
+                # Revoked since the socket opened: not one more request.
+                if not self._still_paired(dev.id):
+                    await self._shut_revoked(ws, dev)
+                    break
                 # Held until done: the loop keeps only a weak reference to a
                 # task, so one nobody holds can be collected mid-flight.
                 task = asyncio.create_task(self._dispatch(ws, dev, req))
@@ -4672,7 +4769,7 @@ class Server:
                     key, home_chat_id=chat["id"], provider=chat["provider"],
                     account_id=chat.get("account_id"), model=chat.get("model"),
                     effort=chat.get("effort"), cwd=chat.get("cwd"))
-                self.db.update_chat(chat["id"], pinned=1)
+                self.db.update_chat(chat["id"], pinned=1, title_by="user")
                 log.info("agent %s lives in chat %s from now on", key, chat["id"])
             return res
         key = str(d.get("agent_id") or "")
@@ -4705,7 +4802,8 @@ class Server:
         if not _agentless(key):
             spec["agent_id"] = key
         chat = await self.open_as_agent(spec)
-        self.db.update_chat(chat["id"], pinned=1)
+        # Named after its agent for good: the chat is the agent's, whatever it talks about.
+        self.db.update_chat(chat["id"], pinned=1, title_by="user")
         self.db.residents.put_resident(key, home_chat_id=chat["id"], provider=chat["provider"],
                                        account_id=chat.get("account_id"), model=chat.get("model"),
                                        cwd=chat.get("cwd"))
@@ -4729,8 +4827,139 @@ class Server:
 
     def _resident_row(self, res: dict) -> dict:
         n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"])
-        return {**residentsmod.public(res), "routines": n,
+        home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
+        look: dict = {}
+        if not _agentless(res["agent_id"]):
+            try:
+                found = agents.find(res["agent_id"], self._account(res.get("account_id"),
+                                    res.get("provider") or "claude").home, res.get("cwd")) or {}
+            except Exception:
+                found = {}
+            look = {k: found.get(k) for k in ("label", "description", "character", "color", "glyph")}
+        if not look.get("label"):
+            look["label"] = (home or {}).get("title") or res["agent_id"].split(":", 1)[-1]
+        work = self.db.residents.work_done(res["agent_id"])
+        if home:
+            work += len(self.db.tail_events(home["id"], ("turn.done",), limit=500))
+        return {**residentsmod.public(res), **look, "routines": n, "work": work,
+                "stage": residentsmod.stage(work),
+                "last": (home or {}).get("last_preview") or "",
                 "presence": self._presence.get(res["agent_id"]) or self._presence_of(res)}
+
+    def _resident_agent(self, agent_id: str) -> tuple[dict, str | None]:
+        """The resident, and the agents folder its definition is looked up from:
+        the sign-in's, which also reads this app's own (`agents._dirs`)."""
+        res = self.db.residents.resident(agent_id)
+        if res is None:
+            raise Err("no_resident", "no such agent")
+        return res, self._account(res.get("account_id"), res.get("provider") or "claude").home
+
+    async def h_agent_get(self, dev: Device, d: dict) -> dict:
+        """`{agent_id}` -> `{agent_id, label, description, character, color, persona, editable}`:
+        what an agent's sheet edits."""
+        res, home = self._resident_agent(str(d.get("agent_id") or ""))
+        a = agents.find(res["agent_id"], home, res.get("cwd")) if not _agentless(res["agent_id"]) else None
+        if not a:
+            return {"agent_id": res["agent_id"], "editable": False}
+        own = (not Path(a["path"]).is_symlink()
+               and Path(a["path"]).parent.resolve() == agents.PANEL_AGENTS.resolve())
+        return {"agent_id": res["agent_id"], "label": a.get("label"), "description": a.get("description"),
+                "character": a.get("character"), "color": a.get("color"),
+                "persona": agents.persona_of(a["path"]) if own else "", "editable": own}
+
+    async def h_agent_update(self, dev: Device, d: dict) -> dict:
+        """`{agent_id, label?, description?, character?, color?, persona?}` -> the resident row.
+        Only an agent made here; its home chat takes the new definition on its next turn."""
+        res, home = self._resident_agent(str(d.get("agent_id") or ""))
+        await asyncio.to_thread(agents.update_own, home, res["agent_id"], d.get("label"), d.get("description"),
+                                d.get("character"), d.get("color"), d.get("persona"))
+        if res.get("home_chat_id") and (s := self.sessions.peek(res["home_chat_id"])):
+            await s.reconfigure()
+        self.resident_changed(res["agent_id"])
+        return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"]))}
+
+    async def h_agent_remove_resident(self, dev: Device, d: dict) -> dict:
+        """`{agent_id}` -> `{removed}`: an agent off the roster, with its routines.
+        A panel-made agent's definition goes too; its home chat stays, as a chat,
+        so nothing said there is lost."""
+        res, home = self._resident_agent(str(d.get("agent_id") or ""))
+        for r in self.db.residents.routines(res["agent_id"]):
+            self.db.residents.remove_routine(r["id"])
+        found = agents.find(res["agent_id"], home, None) if not _agentless(res["agent_id"]) else None
+        if (found and found["id"] == res["agent_id"]
+                and Path(found["path"]).parent.resolve() == agents.PANEL_AGENTS.resolve()):
+            Path(found["path"]).unlink(missing_ok=True)
+        if res.get("home_chat_id") and self.db.get_chat(res["home_chat_id"]):
+            chat = self.db.update_chat(res["home_chat_id"], pinned=0)
+            await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated", "data": chat, "ts": time.time()})
+        self.db.residents.drop_resident(res["agent_id"])
+        self._presence.pop(res["agent_id"], None)
+        log.info("agent %s taken off the roster by %s", res["agent_id"], dev.name if dev else "-")
+        self.resident_changed(res["agent_id"])
+        return {"removed": True}
+
+    async def h_agent_create(self, dev: Device, d: dict) -> dict:
+        """`{name, label?, description?, character?, color?, prompt, proactivity?,
+        quiet_hours?, provider?, account_id?, cwd?}` -> `{resident, chat_id}`.
+
+        A new agent, as a person makes one on the panel: its definition is
+        written into the folder of the sign-in its home chat will run on, so
+        the chat finds it, and it becomes a resident with a home at once."""
+        provider = d.get("provider") or "claude"
+        if provider not in PROVIDERS:
+            raise Err("unknown_provider", "unknown tool")
+        # Checked before anything is written: a folder its home chat could not
+        # open would leave an agent on disk with no home.
+        if d.get("cwd") and (err := self.policy.cwd_error(str(d["cwd"]))):
+            raise Err(err, "that folder cannot be opened")
+        account_id = d.get("account_id") or None
+        if not account_id and not self.cfg.demo:
+            account_id = await self._live_account({"provider": provider, "account_id": None}) or None
+        quiet = None
+        if d.get("quiet_hours"):
+            try:
+                quiet = residentsmod.parse_quiet(d["quiet_hours"])
+            except residentsmod.ResidentError as exc:
+                raise self._resident_err(exc)
+        # Into the panel's own agents folder, which every sign-in reads
+        # (agents._dirs): the agent outlives a change of account.
+        home = None
+        name = str(d.get("name") or d.get("label") or "")
+        stem = agents._slug(name)
+        # A resident of that id already lives here (an agent removed from disk
+        # but still on the roster): never this one's home and routines.
+        if stem and self.db.residents.resident(f"user:{stem}"):
+            raise Err("agent_exists", "an agent with that name is already here")
+        persona = str(d.get("prompt") or "").strip()
+        label = str(d.get("label") or name).strip()
+        prompt = (agents.PERSONA_LEAD.format(label=label) + "\n\n"
+                  + (persona or "Help the owner with whatever they bring to you.")).strip()
+        a = await asyncio.to_thread(agents.write_own, home, name, label, str(d.get("description") or ""),
+                                    d.get("character"), d.get("color"), prompt)
+        res = self.db.residents.put_resident(
+            a["id"], provider=provider, account_id=account_id,
+            cwd=d.get("cwd") or self.new_chat_cwd(),
+            proactivity=d.get("proactivity") if d.get("proactivity") in residentsmod.PROACTIVITY else "normal",
+            **({"quiet_start": quiet[0], "quiet_end": quiet[1]} if quiet else {}))
+        try:
+            cid = await self.resident_home(res)
+        except Exception:
+            # No home, no agent: nothing half made stays behind to be refused
+            # as a duplicate on the next try.
+            self.db.residents.drop_resident(a["id"])
+            Path(a["path"]).unlink(missing_ok=True)
+            raise
+        if d.get("brief"):
+            try:
+                self.residents.add(a["id"], "Morning brief",
+                                   residentsmod.MORNING_BRIEF.format(cwd=res.get("cwd") or "~"),
+                                   "daily 08:00", kind="check", created_by="person", cwd=res.get("cwd"))
+            except residentsmod.ResidentError as exc:
+                log.warning("agent %s: no morning brief: %s", a["id"], exc)
+        log.info("agent %s made on %s by %s, home %s", a["id"], account_id or "default",
+                 dev.name if dev else "-", cid)
+        self.resident_changed(a["id"])
+        return {"resident": self._resident_row(self.db.residents.resident(a["id"])), "chat_id": cid}
 
     async def h_resident_list(self, dev: Device, d: dict) -> dict:
         return {"residents": [self._resident_row(r) for r in self.db.residents.residents()]}
@@ -4739,7 +4968,10 @@ class Server:
         """`{agent_id, account_id?, provider?}` -> `{resident, chat_id}`: the
         agent's home chat, made a resident and given one if it had neither."""
         res = await self._resident_for(d, create=d.get("create", True) is not False)
+        had = res.get("home_chat_id")
         cid = await self.resident_home(res)
+        if cid != had:
+            self.resident_changed(res["agent_id"])
         self._presence_soon()
         return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"])), "chat_id": cid}
 
@@ -4771,7 +5003,13 @@ class Server:
             agent = (await self._resident_for(d))["agent_id"]
         routines = self.db.residents.routines(agent)
         runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20)))
-        return {"routines": [residentsmod.routine_public(r) for r in routines], "runs": runs}
+        out = []
+        for r in routines:
+            row = residentsmod.routine_public(r)
+            res = self.db.residents.resident(r["agent_id"]) or {}
+            row["held"], row["next_effective"] = residentsmod.held(r, res)
+            out.append(row)
+        return {"routines": out, "runs": runs}
 
     def _titled(self, runs: list[dict]) -> list[dict]:
         titles = {r["id"]: r["title"] for r in self.db.residents.routines()}
@@ -4829,7 +5067,16 @@ class Server:
         runs = self._titled(self.db.residents.runs(agent_id=res["agent_id"], limit=10))
         chats = {r["chat_id"]: self.db.get_chat(r["chat_id"]) or {}
                  for r in runs if r["status"] == "running" and r.get("chat_id")}
-        return residentsmod.presence(res, home, runs, chats)
+        p = residentsmod.presence(res, home, runs, chats)
+        # What it is on right now, in words: the step its chat is taking.
+        where = (home or {}).get("id") if p["state"] == "thinking" else None
+        if p["state"] == "working":
+            where = next((r["chat_id"] for r in runs if r["status"] == "running" and r.get("chat_id")), None)
+        if where:
+            step = residentsmod.doing(self.db.tail_events(where, ("tool.use", "tool.result"), limit=6))
+            if step:
+                p["step"] = step
+        return p
 
     def resident_changed(self, agent_id: str | None = None) -> None:
         """Routines moved: tell the screens, and look at presence again."""
@@ -4843,11 +5090,16 @@ class Server:
         """Work presence out again in a moment: a turn sends several
         `chat.updated` in a row, and one look after them is enough."""
         if self._presence_task and not self._presence_task.done():
+            self._presence_again = True
             return
 
         async def later() -> None:
-            await asyncio.sleep(0.4)
-            await self.presence_refresh()
+            while True:
+                self._presence_again = False
+                await asyncio.sleep(0.4)
+                await self.presence_refresh()
+                if not self._presence_again:
+                    return
         self._presence_task = asyncio.create_task(later())
 
     async def presence_refresh(self) -> None:
@@ -4865,9 +5117,25 @@ class Server:
             await self.broadcast({"seq": None, "chat_id": p.get("home_chat_id"), "event": "agent.presence",
                                   "data": p, "ts": time.time()})
 
+    def seed_residents(self) -> None:
+        """The agent every computer starts with is on the roster from the first
+        day: a roster that is empty until somebody makes a routine says
+        nothing about what it is for. Hermes, where it is installed, with no
+        home yet (opened when it is first picked)."""
+        if self.cfg.demo or self.db.residents.residents():
+            return
+        try:
+            found = agents.find("hermes", None, None)
+        except Exception:
+            found = None
+        if found:
+            self.db.residents.put_resident(found["id"], provider="claude", cwd=self.new_chat_cwd())
+            log.info("agent %s put on the roster", found["id"])
+
     async def residents_loop(self) -> None:
         """The scheduler, and presence looked at again each minute (quiet
         hours begin and end without any chat moving)."""
+        self.seed_residents()
         async def clock() -> None:
             while True:
                 await self.presence_refresh()

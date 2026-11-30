@@ -15,7 +15,9 @@ import socket
 import subprocess
 import sys
 import time
+import tempfile
 import tomllib
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -93,6 +95,43 @@ def _mtime(path: Path) -> float | None:
         return path.stat().st_mtime_ns
     except OSError:
         return None
+
+
+@contextmanager
+def _writing():
+    """Hold config.toml for one writer at a time, across processes.
+
+    `save()` reads the file, folds in what changed there, and writes its own
+    picture back. Two processes doing that at once lose one of the two: a
+    daemon that had read just before `divan revoke` replaced the file wrote
+    the revoked device back, with the revoked hash gone from the list, and
+    the CLI had already printed "revoked". So every save takes this lock for
+    the whole read-and-write; a reader needs none, as the file is only ever
+    replaced whole.
+    """
+    CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(CONFIG_DIR / "config.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:     # LK_LOCK gives up after ten seconds; keep waiting
+                    continue
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        if sys.platform == "win32":
+            import msvcrt
+            try:
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        os.close(fd)
 
 
 @dataclass
@@ -338,6 +377,10 @@ class Config:
     def save(self) -> None:
         CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
         LOG_DIR.mkdir(exist_ok=True)
+        with _writing():
+            self._save()
+
+    def _save(self) -> None:
         # The tunnel's settings are only ever written by hand, so the file is
         # right and this process's copy may be stale. Written back unread, a
         # push token arriving would undo an edit nobody had asked the tunnel
@@ -403,10 +446,20 @@ class Config:
             "scrub_extra_paths": self.scrub_extra_paths,
             "plane": self.plane,
         }
-        tmp = CONFIG_PATH.with_suffix(".tmp")
-        tmp.write_text(tomli_w.dumps(data))
-        tmp.chmod(0o600)
-        tmp.replace(CONFIG_PATH)
+        # A temporary file of this write's own, made 0600: one fixed name
+        # shared by every process was a file another writer could replace or
+        # remove under this one.
+        fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix="config.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(tomli_w.dumps(data))
+            os.replace(tmp, CONFIG_PATH)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         self._devices_mtime = _mtime(CONFIG_PATH)
         self._disk_ids = set(self.devices)
 
@@ -438,10 +491,17 @@ class Config:
         return dev, token
 
     def find_device_by_token(self, token: str) -> Device | None:
-        dev = self._match_token(token)
-        if dev is None and self.reload_devices():
-            dev = self._match_token(token)
-        return dev
+        """The device this token belongs to, as the file says now.
+
+        Re-read on every lookup (one stat when nothing changed), not only on a
+        miss: a device `divan revoke` removed from another process still
+        matched the row this process held, and was let in until something
+        unrelated made it read the file again. A revoked token is refused even
+        if a row for it is somehow still here."""
+        self.reload_devices()
+        if self.hash_token(token) in self.revoked_tokens:
+            return None
+        return self._match_token(token)
 
     def _match_token(self, token: str) -> Device | None:
         h = self.hash_token(token)

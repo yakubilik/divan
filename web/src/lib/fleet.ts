@@ -3,7 +3,7 @@ import { setPacks } from './lang';
 import { RacClient, dialable, type ConnStatus } from './ws';
 import { localCwdToAdopt, usePrefs } from './prefs';
 import type {
-  AgentMark, Catalog, Chat, CliAccount, DirectoryPeer, Group, HostConfig, HostInfo, LimitWindow, Project, ProjectMark, RacEvent,
+  AgentMark, Catalog, Chat, CliAccount, DirectoryPeer, Group, HostConfig, HostInfo, LimitWindow, Project, ProjectMark, RacEvent, Resident,
 } from './protocol';
 import type { Refusal } from './refusal';
 
@@ -72,6 +72,8 @@ export interface HostSlot {
    *  or none is a computer with nobody to tell apart. */
   people: { names: string[]; me: string | null };
   projects: Project[];
+  /** The computer's resident agents (`resident.list`), with what each is doing. */
+  residents: Resident[];
   accounts: CliAccount[];
   /** account id → the windows that account last reported */
   limits: Record<string, LimitWindow[]>;
@@ -162,7 +164,7 @@ interface FleetState {
 function emptySlot(cfg: HostConfig): HostSlot {
   return {
     cfg, status: 'idle', info: null, catalog: null,
-    chats: [], groups: [], agentMarks: {}, projectMarks: {}, people: { names: [], me: null }, projects: [], accounts: [], limits: {},
+    chats: [], groups: [], agentMarks: {}, projectMarks: {}, people: { names: [], me: null }, projects: [], residents: [], accounts: [], limits: {},
     loading: {}, lastOnline: null,
   };
 }
@@ -352,6 +354,7 @@ export const useFleet = create<FleetState>((set, get) => ({
       info: info.status === 'fulfilled' ? info.value : slot.info,
     }));
     if (info.status === 'fulfilled') await adoptLocalCwd(key, info.value);
+    void loadResidents(key, c, set);
     // Plan usage only reaches the phone as an event during a turn, so a panel
     // that just opened would show nothing. limits.get is the cold-start read.
     try {
@@ -497,6 +500,9 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
     patch(set, key, (slot) => reduce(slot, ev));
     for (const tap of taps) tap(key, ev);
     if (ev.event === 'fleet.changed') void loadDirectory(key, set, get);
+    // A routine added, run or finished, or an agent made: read the roster again.
+    // Presence alone is folded in by `reduce`, without asking.
+    if (ev.event === 'routines.changed') void loadResidents(key, c, set);
     const line = activityText(ev);
     if (line) pushActivity(set, key, name, ev, line);
     // A finished turn is when spend and plan usage actually moved.
@@ -596,6 +602,15 @@ function detach(key: string) {
   clients.delete(key);
 }
 
+/** The roster, asked again. A daemon from before resident agents says no,
+ *  and the roster stays empty. */
+async function loadResidents(key: string, c: RacClient, set: Setter): Promise<void> {
+  try {
+    const r = await c.call('resident.list', {});
+    patch(set, key, (slot) => ({ ...slot, residents: r?.residents ?? [] }));
+  } catch { /* older daemon */ }
+}
+
 /** Fold one event into a computer's slot. Chat timelines are built elsewhere
  *  (timeline.ts); this only keeps the fleet-level lists true. */
 function reduce(slot: HostSlot, ev: RacEvent): HostSlot {
@@ -613,6 +628,8 @@ function reduce(slot: HostSlot, ev: RacEvent): HostSlot {
       return { ...slot, chats: slot.chats.map((c) => (c.id === d.id ? d : c)) };
     case 'chat.deleted':
       return { ...slot, chats: slot.chats.filter((c) => c.id !== d.id) };
+    case 'agent.presence':
+      return { ...slot, residents: (slot.residents ?? []).map((r) => (r.agent_id === d.agent_id ? { ...r, presence: d } : r)) };
     default:
       return slot;
   }

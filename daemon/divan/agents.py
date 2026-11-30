@@ -6,6 +6,7 @@ read: the body is the agent's own prompt and is none of the app's business.
 from __future__ import annotations
 
 import json
+import os
 import logging
 import re
 import time
@@ -26,12 +27,21 @@ def _dirs(account_home: str | None, cwd: str | None) -> list[tuple[Path, str]]:
         out.append((Path(cwd) / ".claude" / "agents", "project"))
     out.append((Path(account_home) / "agents" if account_home else DEFAULT_AGENTS, "user"))
     out.append((machine_home("claude") / "agents", "user"))
+    # Last, for every sign-in: the agents made on the panel. A person switches
+    # sign-ins all the time, and an agent that vanished with each switch was a
+    # chat that quietly stopped being its agent. Only those: an installed
+    # agent (Hermes) needs its skills, which belong to one sign-in.
+    out.append((PANEL_AGENTS, "user"))
     return out
 
 
 # The built-in account has no home of its own, so what the app installs for it
 # lives here rather than in the machine's folder.
 DEFAULT_AGENTS = ACCOUNTS_DIR / DEFAULT_ID / "agents"
+# The agents a person made on the panel (`write_own`): one folder for the
+# computer, read by every sign-in after its own. Plain definitions only —
+# a name, a look, a personality — never a bundle with skills, never a route.
+PANEL_AGENTS = CONFIG_DIR / "panel-agents"
 # An agent's skills for that account, kept as a plugin of this app's own. The
 # tool would otherwise look for them in its settings folder, which for the
 # built-in account is the person's own.
@@ -50,6 +60,8 @@ def _app_installed(path: Path) -> bool:
     if path.is_symlink():
         return False
     try:
+        if path.parent.resolve() == PANEL_AGENTS.resolve():
+            return True
         return path.parent.parent.parent.resolve() == ACCOUNTS_DIR.resolve()
     except OSError:
         return False
@@ -145,6 +157,9 @@ def _one(path: Path, scope: str) -> dict | None:
         "glyph": h.get("glyph") or GLYPHS[seed % len(GLYPHS)],
         "model": h.get("model") or None,
         "route": h.get("route") or None,
+        # Who it looks like on the panel's roster (`web/public/agents`):
+        # `avatar-1`..`avatar-8`, or a path that grows, `doctor` or `engineer`.
+        "character": h.get("character") or None,
         "scope": scope,
         "path": str(path),
     }
@@ -664,14 +679,112 @@ def _own_agents_dir(account_home: str | None) -> Path:
     return root
 
 
+CHARACTERS = tuple(f"avatar-{i}" for i in range(1, 9)) + ("doctor", "engineer")
+
+
+def _one_line(v) -> str:
+    """A header value: one line by every rule `_header`'s `splitlines` knows
+    (U+2028, U+0085, a form feed...), so nothing written into a label can
+    start a header field of its own."""
+    return " ".join(str(v or "").splitlines()).strip()
+
+
+def _slug(name: str) -> str:
+    import unicodedata
+    s = str(name or "").replace("\u0131", "i").replace("\u0130", "I")
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9-]+", "-", s.strip().lower()).strip("-")[:40]
+
+
+def name_taken(stem: str) -> bool:
+    """Whether any agents folder on this computer has `<stem>.md`."""
+    folders = [PANEL_AGENTS, DEFAULT_AGENTS, machine_home("claude") / "agents"]
+    try:
+        folders += [d / "agents" for d in ACCOUNTS_DIR.iterdir() if d.is_dir()]
+    except OSError:
+        pass
+    return any(os.path.lexists(f / f"{stem}.md") for f in folders)
+
+
+def write_own(account_home: str | None, name: str, label: str, description: str,
+              character: str | None, color: str | None, prompt: str) -> dict:
+    """An agent a person made on the panel: a definition file in this
+    account's own folder, the same shape the agent creator writes."""
+    stem = _slug(name)
+    if not stem:
+        raise Err("bad_agent", "the agent needs a name in letters or digits")
+    if character and character not in CHARACTERS:
+        raise Err("bad_agent", "unknown character")
+    PANEL_AGENTS.mkdir(parents=True, exist_ok=True)
+    target = PANEL_AGENTS / f"{stem}.md"
+    # Not a name any folder of any sign-in already has, as a file or as a link
+    # (a dangling one would be written through): a second "user:<stem>" would
+    # take that agent's chats and routines over.
+    if name_taken(stem):
+        raise Err("agent_exists", "an agent with that name is already here")
+    clean = _one_line
+    head = [f"name: {stem}", f"label: {clean(label) or stem}",
+            f"description: {clean(description)[:200] or clean(label) or stem}"]
+    if character:
+        head.append(f"character: {character}")
+    if _hex(color):
+        head.append(f"color: {color}")
+    target.write_text("---\n" + "\n".join(head) + "\n---\n\n" + str(prompt or "").strip() + "\n",
+                      encoding="utf-8")
+    return _one(target, "user") or {}
+
+
+PERSONA_LEAD = "You are {label}, one of the owner's resident agents in Divan."
+
+
+def persona_of(path: str) -> str:
+    """The personality a person wrote, without the line this app puts above it."""
+    text = body(path)
+    first, _, rest = text.partition("\n\n")
+    return rest.strip() if first.startswith("You are ") and "resident agents in Divan" in first else text
+
+
+def update_own(account_home: str | None, agent_id: str, label: str | None = None,
+               description: str | None = None, character: str | None = None,
+               color: str | None = None, persona: str | None = None) -> dict:
+    """Change an agent a person made on the panel. Only a real file in this
+    account's own folder: a shared or installed agent is somebody else's."""
+    a = find(agent_id, account_home, None)
+    if not a or not a.get("path"):
+        raise Err("no_agent", "that agent is not on this computer")
+    path = Path(a["path"])
+    if path.is_symlink() or path.parent.resolve() != PANEL_AGENTS.resolve():
+        raise Err("agent_not_yours", "that agent was not made on the panel, so it is not changed here")
+    if character and character not in CHARACTERS:
+        raise Err("bad_agent", "unknown character")
+    if is_store_bundle(a):
+        raise Err("agent_not_yours", "an installed agent is not changed here")
+    head = _header(path.read_text(encoding="utf-8", errors="replace")[:8000])
+    clean = _one_line
+    new_label = clean(label) if label is not None and clean(label) else head.get("label") or a["name"]
+    lines = [f"name: {head.get('name') or a['name']}", f"label: {new_label}",
+             f"description: {clean(description)[:200] if description is not None else head.get('description', '')}"]
+    for key, val in (("character", character if character is not None else head.get("character")),
+                     ("color", color if color is not None and _hex(color) else head.get("color")),
+                     ("glyph", head.get("glyph")), ("model", head.get("model")), ("route", head.get("route"))):
+        if val:
+            lines.append(f"{key}: {val}")
+    text = persona if persona is not None else persona_of(str(path))
+    prompt = PERSONA_LEAD.format(label=new_label) + "\n\n" + (str(text).strip()
+                                                              or "Help the owner with whatever they bring to you.")
+    path.write_text("---\n" + "\n".join(lines) + "\n---\n\n" + prompt + "\n", encoding="utf-8")
+    return _one(path, a["scope"]) or {}
+
+
 def uninstall(name: str, account_home: str | None) -> bool:
-    root = _own_agents_dir(account_home)
     stem = re.sub(r"[^A-Za-z0-9_-]", "-", name)[:60]
-    f = root / f"{stem}.md"
-    if not f.exists() or f.is_symlink():
-        return False
-    f.unlink()
-    return True
+    # The sign-in's own, else one made on the panel (which every sign-in lists).
+    for root in (_own_agents_dir(account_home), PANEL_AGENTS):
+        f = root / f"{stem}.md"
+        if f.exists() and not f.is_symlink():
+            f.unlink()
+            return True
+    return False
 
 
 # ── the built-in agent that writes other agents ───────────────────────────

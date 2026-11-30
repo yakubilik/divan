@@ -129,10 +129,14 @@ flowchart LR
    over the protocol; `divan routine` for the agent; the resident preamble.
    Testable on the phone app as it is today: reports arrive as messages in a
    chat, with a push.
-2. **The roster and the home screen.** The phone's agent list becomes a roster
-   with presence drawn on each avatar (Grok Bot's states, OpenBot's orb
-   moods); an agent's page with its routines, recent runs and settings.
-   Reference screens are approved before anything is drawn.
+2. **The roster and the home screen.** On the desktop panel first. Agents are
+   drawn as Skola Labs' Evren students rather than abstract avatars: the pose
+   is the state (facing you, writing, back turned at the desk, walking to you
+   with news), and a doctor or engineer grows through four stages with the
+   work done, as an Evren student grows with the hours studied. An agent's
+   sheet holds its routines, recent runs, how forward it is and its quiet
+   hours; an agent is made on the panel with a name, a character, a
+   personality and, if wanted, a morning brief. The phone follows.
 3. **Events and briefs.** Mail (the IMAP sign-in already in the keychain), the
    board, webhooks; a morning brief and an important-mail check as starting
    routines, from Hermes Agent's blueprints.

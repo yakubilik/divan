@@ -21,18 +21,28 @@ What it changes on the way through, and only this:
     check sees the origin it was configured with.
   - The gate's own cookie is not passed on.
 
-The door. Nothing is served without a pass: a short-lived signed cookie that
-only the daemon's own `/plane/pass` hands out, and only to a device that got
-through Divan's whole door (on the tunnel: address or Access; everywhere: the
-device token). On the tunnel it is scoped to the domain the panel and the
-gateway share; on the tailnet it is the panel's host, which a browser sends to
-every port of that host. So the panel sets it and the frame carries it.
+The door. Nothing is served without a pass: a signed cookie that names the
+device it was made for. Only the daemon's own `/plane/pass` starts one, and
+only for a device that got through Divan's whole door (on the tunnel: address
+or Access; everywhere: the device token): it answers with a ticket that lives
+two minutes, the frame's first address carries it here, and this gateway
+trades it for the pass as a cookie of its own host. A cookie the panel set
+would have had to be on the domain the panel and the gateway share, which is
+every other name under it as well. The device is looked up on every request,
+so a revoked device's pass opens nothing (`holder_of`).
+
+Only the gateway's own pages may use it. A browser sends a host's cookies to
+every port of that host, and a Lax cookie to every page of the same site, so a
+request whose Origin is some other page is refused here: Plane would see only
+the Origin this gateway writes for it.
 
 One sign-in. The pass names whose device asked (`Config.person_of`), and a
 person with a Plane session of their own (`divan plane-login`) is signed in
-to Plane as themselves: a request that carries no Plane session gets theirs,
-on the way up and as a cookie on the way back. A person without one sees
-Plane's own sign-in, and nobody is ever signed in as somebody else.
+to Plane as themselves: a request that carries no Plane session gets theirs on
+the way up. It is never handed to the browser: a Plane session lives a year,
+and a browser that held it would keep it past the pass and past a revoke. A
+person without one sees Plane's own sign-in, and nobody is ever signed in as
+somebody else.
 """
 from __future__ import annotations
 
@@ -49,7 +59,7 @@ import time
 from pathlib import Path
 from typing import Callable
 from http.cookiejar import DefaultCookiePolicy
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 import websockets
@@ -61,6 +71,11 @@ log = logging.getLogger("divan.plane")
 
 PASS_COOKIE = "divan_plane"
 PASS_TTL_S = 12 * 3600
+# The ticket `/plane/pass` hands the panel, carried here by the frame's first
+# address and traded for the pass. Short, because an address is written down
+# in more places than a cookie is.
+TICKET_PARAM = "divan_pass"
+TICKET_TTL_S = 120
 
 # Hop-by-hop headers (RFC 9110 §7.6.1) and what the proxy writes itself.
 _HOP = {
@@ -175,28 +190,46 @@ def _sign(key: bytes, body: str) -> str:
     return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
 
 
-def mint(key: bytes, person: str | None = None, now: float | None = None) -> str:
-    """`<expiry>.<person, hex>.<signature>`: hex because a cookie value is
-    no place for a name with a space or a dotless i in it."""
-    exp = int((now if now is not None else time.time()) + PASS_TTL_S)
-    body = f"{exp}.{(person or '').encode().hex()}"
-    return f"{body}.{_sign(key, body)}"
+def _mint(key: bytes, kind: str, person: str | None, device: str, ttl: int, now: float | None) -> str:
+    exp = int((now if now is not None else time.time()) + ttl)
+    body = f"{exp}.{(person or '').encode().hex()}.{device.encode().hex()}"
+    return f"{body}.{_sign(key, kind + ':' + body)}"
+
+
+def mint(key: bytes, person: str | None = None, now: float | None = None, device: str = "") -> str:
+    """`<expiry>.<person, hex>.<device id, hex>.<signature>`: hex because a
+    cookie value is no place for a name with a space or a dotless i in it."""
+    return _mint(key, "pass", person, device, PASS_TTL_S, now)
+
+
+def ticket(key: bytes, person: str | None, device: str, now: float | None = None) -> str:
+    """What the frame's first address carries, to be traded for a pass. Signed
+    as a ticket, so neither is ever taken for the other."""
+    return _mint(key, "ticket", person, device, TICKET_TTL_S, now)
+
+
+def pass_of(key: bytes, value: str | None, now: float | None = None,
+            kind: str = "pass") -> tuple[str, str] | None:
+    """(person, device id) a pass or ticket was made for ("" for nobody in
+    particular), or None when it is not one: forged, expired, or not there."""
+    if not value or value.count(".") != 3:
+        return None
+    exp, who, dev, sig = value.split(".")
+    if not exp.isdigit() or not hmac.compare_digest(_sign(key, f"{kind}:{exp}.{who}.{dev}"), sig):
+        return None
+    if int(exp) <= (now if now is not None else time.time()):
+        return None
+    try:
+        return bytes.fromhex(who).decode(), bytes.fromhex(dev).decode()
+    except ValueError:
+        return None
 
 
 def holder(key: bytes, value: str | None, now: float | None = None) -> str | None:
     """Whose the pass is ("" for nobody in particular), or None when it is not
     a pass: forged, expired, or not there."""
-    if not value or value.count(".") != 2:
-        return None
-    exp, who, sig = value.split(".")
-    if not exp.isdigit() or not hmac.compare_digest(_sign(key, f"{exp}.{who}"), sig):
-        return None
-    if int(exp) <= (now if now is not None else time.time()):
-        return None
-    try:
-        return bytes.fromhex(who).decode()
-    except ValueError:
-        return None
+    got = pass_of(key, value, now)
+    return got[0] if got else None
 
 
 def valid(key: bytes, value: str | None, now: float | None = None) -> bool:
@@ -333,17 +366,23 @@ class PlaneGateway:
     """An ASGI app: everything that reaches it goes to Plane."""
 
     SESSION_COOKIE = "session-id"  # Plane's own (SESSION_COOKIE_NAME)
-    SESSION_AGE_S = 30 * 86400
+    # How often an open socket asks again whether its device is still paired.
+    RECHECK_S = 2.0
 
     def __init__(self, upstream: str, key: bytes, ancestors: list[str],
                  session_for: Callable[[str], str | None] | None = None,
-                 labels: tuple[str, str] = (BOT, HUMAN), via: str = "") -> None:
+                 labels: tuple[str, str] = (BOT, HUMAN), via: str = "",
+                 holder_of: Callable[[str], str | None] | None = None) -> None:
         u = urlsplit(upstream.rstrip("/"))
         # The queue's label and the person label (plane_sync.labels).
         self.labels = labels
         # A person's Plane session, or None: read where it is kept (the
         # keychain), each time, so a new sign-in needs no restart.
         self.session_for = session_for or (lambda person: None)
+        # Whose a device is now ("" for nobody in particular), or None once it
+        # is not paired: asked on every request, so a revoke closes the board
+        # at once. Without it (a test) the pass's own word is taken.
+        self.holder_of = holder_of
         self._sessions: dict[str, tuple[str | None, float]] = {}
         self._label_cache: dict[str, tuple[dict[str, str], float]] = {}
         self.upstream = f"{u.scheme}://{u.netloc}"
@@ -376,7 +415,71 @@ class PlaneGateway:
         return f"{proto}://{host}"
 
     def _holder(self, h: dict[str, str]) -> str | None:
-        return holder(self.key, _cookies(h.get("cookie", "")).get(PASS_COOKIE))
+        return self._admitted(_cookies(h.get("cookie", "")).get(PASS_COOKIE))
+
+    def _admitted(self, value: str | None, kind: str = "pass") -> str | None:
+        """The person a pass (or ticket) lets in, as the device list says now."""
+        got = pass_of(self.key, value, kind=kind)
+        if got is None:
+            return None
+        person, device = got
+        if self.holder_of is None:
+            return person
+        if not device:
+            return None
+        return self.holder_of(device)
+
+    @staticmethod
+    def _foreign(h: dict[str, str]) -> str | None:
+        """The Origin of a request some other page made, or None when it is
+        this gateway's own (or a navigation, which carries none). Compared by
+        host and port with the Host the browser asked for, which a page on
+        another port or another name of the same site cannot write."""
+        origin = h.get("origin")
+        if origin is None:
+            return None
+        # A page whose referrer policy is no-referrer says "null" even to its
+        # own origin; Sec-Fetch-Site is the browser's, and says which it is.
+        if origin == "null" and h.get("sec-fetch-site") == "same-origin":
+            return None
+        try:
+            at = urlsplit(origin).netloc.lower()
+        except ValueError:
+            return origin
+        own = {h.get("host", "").lower(), h.get("x-forwarded-host", "").lower()} - {""}
+        return None if at and at in own else origin
+
+    async def _enter(self, scope, send, h: dict[str, str]) -> bool:
+        """Trade a ticket on the frame's first address for the pass, as a
+        cookie of this host, and send the browser on to the same address
+        without it. True when it answered. A ticket that is no good is only
+        taken off: the pass the browser already has may still be."""
+        query = scope.get("query_string") or b""
+        if TICKET_PARAM.encode() not in query:
+            return False
+        pairs = parse_qsl(query.decode("latin-1"), keep_blank_values=True)
+        tickets = [v for k, v in pairs if k == TICKET_PARAM]
+        rest = urlencode([(k, v) for k, v in pairs if k != TICKET_PARAM])
+        scope["query_string"] = rest.encode("latin-1")
+        if scope["type"] != "http" or scope.get("method") != "GET" or not tickets:
+            return False
+        got = pass_of(self.key, tickets[-1], kind="ticket")
+        if got is None or self._admitted(tickets[-1], kind="ticket") is None:
+            return False
+        person, device = got
+        origin = self._origin(scope, h)
+        secure = "; Secure" if origin.startswith("https://") else ""
+        cookie = (f"{PASS_COOKIE}={mint(self.key, person, device=device)}; Max-Age={PASS_TTL_S}; "
+                  f"Path=/; HttpOnly; SameSite=Lax{secure}")
+        path = scope.get("raw_path") or scope["path"].encode()
+        # One leading slash: "//elsewhere/" would be another host's address.
+        where = "/" + path.decode("latin-1").lstrip("/\\") + (f"?{rest}" if rest else "")
+        await send({"type": "http.response.start", "status": 303,
+                    "headers": [(b"location", where.encode("latin-1")),
+                                (b"set-cookie", cookie.encode("latin-1")),
+                                (b"cache-control", b"no-store")]})
+        await send({"type": "http.response.body", "body": b""})
+        return True
 
     SESSION_KEEP_S = 300.0
 
@@ -397,14 +500,18 @@ class PlaneGateway:
 
     async def _signed_in(self, h: dict[str, str]) -> str | None:
         """The session to sign this request in with: the person's own, when
-        the browser carries none of its own. A browser that has one — signed
-        in by hand, or by an earlier answer from here — keeps it."""
-        if self.SESSION_COOKIE in _cookies(h.get("cookie", "")):
-            return None
+        the browser carries none of its own. A browser signed in by hand
+        keeps its own. One that carries the person's own session was handed
+        it by an earlier version of this gateway: it is signed in the same
+        way, and `_http` takes the cookie back."""
         person = self._holder(h)
         if not person:
             return None
-        return await self._session(person)
+        own = _cookies(h.get("cookie", "")).get(self.SESSION_COOKIE)
+        session = await self._session(person)
+        if own is not None and own != session:
+            return None
+        return session
 
     def _upstream_headers(self, h: dict[str, str], skip: set[str]) -> list[tuple[str, str]]:
         out = []
@@ -452,6 +559,18 @@ class PlaneGateway:
                         "headers": [(b"content-type", b"application/json")]})
             await send({"type": "http.response.body", "body": b'{"detail":"forbidden"}'})
             return
+        foreign = self._foreign(h)
+        if foreign is not None:
+            self._told(f"origin {foreign}", "board request from another page (%s) refused", foreign)
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": b'{"detail":"forbidden"}'})
+            return
+        if await self._enter(scope, send, h):
+            return
         if self._holder(h) is None:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 4401})
@@ -465,14 +584,15 @@ class PlaneGateway:
             await send({"type": "http.response.body", "body": body})
             return
         session = await self._signed_in(h)
-        if session:
+        handed = session is not None and self.SESSION_COOKIE in _cookies(h.get("cookie", ""))
+        if session and not handed:
             h = {**h, "cookie": "; ".join(c for c in (h.get("cookie", ""), f"{self.SESSION_COOKIE}={session}") if c)}
         if scope["type"] == "websocket":
             await self._ws(scope, receive, send, h)
         else:
-            await self._http(scope, receive, send, h, session)
+            await self._http(scope, receive, send, h, session, handed)
 
-    async def _http(self, scope, receive, send, h, session: str | None = None) -> None:
+    async def _http(self, scope, receive, send, h, session: str | None = None, handed: bool = False) -> None:
         path = scope.get("raw_path") or scope["path"].encode()
         url = self.upstream + path.decode("latin-1")
         if scope.get("query_string"):
@@ -518,14 +638,15 @@ class PlaneGateway:
         try:
             origin = self._origin(scope, h)
             headers = self._response_headers(r.headers.multi_items(), origin)
-            # …and the browser keeps it, unless Plane has just said otherwise
-            # (a sign-out answers with its own cookie).
-            if session and not any(k == b"set-cookie" and v.startswith(f"{self.SESSION_COOKIE}=".encode())
-                                   for k, v in headers):
-                secure = "; Secure" if origin.startswith("https://") else ""
-                headers.append((b"set-cookie", (
-                    f"{self.SESSION_COOKIE}={session}; Max-Age={self.SESSION_AGE_S}; Path=/; "
-                    f"HttpOnly; SameSite=Lax{secure}").encode("latin-1")))
+            # The person's session stays on this side. Plane renews the
+            # cookie it was sent, and passed on that renewal would hand the
+            # browser the session itself.
+            if session:
+                mine = f"{self.SESSION_COOKIE}={session}".encode("latin-1")
+                headers = [(k, v) for k, v in headers
+                           if not (k == b"set-cookie" and (v == mine or v.startswith(mine + b";")))]
+                if handed:
+                    headers.append((b"set-cookie", f"{self.SESSION_COOKIE}=; Max-Age=0; Path=/".encode()))
             if r.headers.get("content-type", "").startswith("text/html") and r.status_code == 200:
                 page = with_lock((await r.aread()).decode("utf-8", "replace"), *self.labels).encode()
                 # A page is never kept: it names the build's assets, and a page
@@ -640,7 +761,12 @@ class PlaneGateway:
                 elif m.get("text") is not None:
                     await up.send(m["text"])
 
-        tasks = [asyncio.create_task(down()), asyncio.create_task(upward())]
+        async def paired():
+            # A board socket outlives no revoke: asked again every few seconds.
+            while self._holder(h) is not None:
+                await asyncio.sleep(self.RECHECK_S)
+
+        tasks = [asyncio.create_task(down()), asyncio.create_task(upward()), asyncio.create_task(paired())]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
