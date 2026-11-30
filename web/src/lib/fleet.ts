@@ -629,7 +629,7 @@ function reduce(slot: HostSlot, ev: RacEvent): HostSlot {
     case 'chat.deleted':
       return { ...slot, chats: slot.chats.filter((c) => c.id !== d.id) };
     case 'agent.presence':
-      return { ...slot, residents: slot.residents.map((r) => (r.agent_id === d.agent_id ? { ...r, presence: d } : r)) };
+      return { ...slot, residents: (slot.residents ?? []).map((r) => (r.agent_id === d.agent_id ? { ...r, presence: d } : r)) };
     default:
       return slot;
   }

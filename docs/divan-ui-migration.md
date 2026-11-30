@@ -190,6 +190,14 @@ its own when it opens — `chat.get`, `chat.list`, `host.info`, `host.projects`,
 `host.status`, `limits.get`, `call.hello`, `device.prefs`, `account.list`, `agent.list` — are
 named in the rows of the pages that make them or here.
 
+## Resident agents
+
+Not in the frames: the roster above the chat list, an agent's sheet, the New agent
+dialog and the Agents row on the Dashboard (`components/Roster.tsx`, docs/RESIDENTS.md).
+They send `agent.create`, `agent.get`, `agent.update`, `resident.home`, `resident.set`,
+`resident.list`, `routine.list`, `routine.run`, `routine.update` and `routine.remove`, and
+redraw from `agent.presence` and `routines.changed`.
+
 ## Where a screen departs from its frame, and why
 
 Built screens were held up against the twelve frames (structure, `dv-` classes, wording),

@@ -522,7 +522,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
     if (fleetWide) return fleetSections(hosts, hostOrder, q);
     if (!slot) return [] as Section[];
     // An agent's home chat is in the roster above, as the agent: not twice.
-    const homes = new Set(slot.residents.map((r) => r.home_chat_id).filter(Boolean));
+    const homes = new Set((slot.residents ?? []).map((r) => r.home_chat_id).filter(Boolean));
     const chats = homes.size ? slot.chats.filter((c) => !homes.has(c.id)) : slot.chats;
     return hostSections({ chats, groups: slot.groups, hostKey: focus!, query, who, names, saved, now,
                           agents: slot.agentMarks });

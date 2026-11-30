@@ -58,16 +58,7 @@ const RANK: Record<PresenceState, number> = {
   needs_you: 0, failed: 1, news: 2, thinking: 3, working: 3, idle: 4, resting: 5, paused: 6,
 };
 
-// Once for the page, not once per figure.
-if (typeof document !== 'undefined' && !document.getElementById('dv-agent-motion')) {
-  const el = document.createElement('style');
-  el.id = 'dv-agent-motion';
-  el.textContent = `
-@keyframes dv-agent-hop { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-1px) } }
-@keyframes dv-agent-pop { 0%,100% { transform: scale(1) } 50% { transform: scale(1.2) } }
-@media (prefers-reduced-motion: reduce) { .dv-agent-moves { animation: none !important } }`;
-  document.head.appendChild(el);
-}
+// The motion (dv-agent-hop, dv-agent-pop) is in styles/divan-components.css.
 
 /** The mark beside a figure: the same language as the chat list's lights. */
 function Mark({ state, ring }: { state: PresenceState; ring: string }) {
@@ -102,8 +93,7 @@ export function AgentFigure({ r, height = 64, state, ring = C.surface }: {
         style={{
           display: 'block', imageRendering: 'pixelated',
           animation: state === 'working' ? 'dv-agent-hop 0.8s steps(2) infinite' : undefined,
-          filter: state === 'paused' ? 'grayscale(1)' : undefined,
-          opacity: state === 'paused' ? 0.55 : 1,
+          filter: state === 'paused' ? 'grayscale(1) brightness(0.8)' : undefined,
         }}
       />
       <Mark state={state === 'thinking' && !plain ? 'idle' : state} ring={ring} />
@@ -321,7 +311,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
   hostKey: string; agentId: string; onClose: () => void; onOpenChat: (r: Resident) => void;
   onOpenRun: (chatId: string) => void;
 }) {
-  const r = useFleet((s) => s.hosts[hostKey]?.residents.find((x) => x.agent_id === agentId));
+  const r = useFleet((s) => (s.hosts[hostKey]?.residents ?? []).find((x) => x.agent_id === agentId));
   const call = useFleet((s) => s.call);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
@@ -448,8 +438,8 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
             display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', marginBottom: 6,
             border: `1px solid ${C.border}`, borderRadius: R.card,
           }}>
-            <div style={{ flex: 1, minWidth: 0, opacity: x.enabled ? 1 : 0.6 }}>
-              <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{x.title}</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: x.enabled ? C.text : C.mute }}>{x.title}</div>
               <div style={{ fontSize: 12, color: C.mute }}>
                 {sayAt(x.schedule)} · {!x.enabled ? 'paused'
                   : x.held === 'quiet_hours' ? (x.next_effective ? `next ${when(x.next_effective)}, after quiet hours` : 'held by quiet hours')
@@ -583,7 +573,7 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
             <div style={{ marginTop: 18, width: '100%' }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: C.mute, letterSpacing: 0.4, marginBottom: 6 }}>GROWS AS IT WORKS</div>
               {STAGE_NAMES[character].map((s, i) => (
-                <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '2px 0', opacity: i === 0 ? 1 : 0.75 }}>
+                <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '2px 0' }}>
                   <AgentFigure r={{ character, stage: i + 1 }} height={32} state="idle" ring={C.surface2} />
                   <span style={{ fontSize: 11, color: i === 0 ? C.text : C.mute }}>{s}</span>
                 </div>
@@ -647,7 +637,7 @@ export function AgentsStrip({ onChat }: { onChat?: (host: string, chatId: string
   const hosts = useFleet((s) => s.hosts);
   const order = useFleet((s) => s.order);
   const call = useFleet((s) => s.call);
-  const all = order.flatMap((k) => (hosts[k]?.status === 'online' ? hosts[k].residents : []).map((r) => ({ k, r })))
+  const all = order.flatMap((k) => (hosts[k]?.status === 'online' ? hosts[k].residents ?? [] : []).map((r) => ({ k, r })))
     .sort((a, b) => RANK[stateOf(a.r)] - RANK[stateOf(b.r)]);
   if (!all.length) return null;
   const open = async (k: string, r: Resident) => {

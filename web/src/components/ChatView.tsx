@@ -327,7 +327,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
 }) {
   const people = useFleet((f) => (hostKey ? f.hosts[hostKey]?.people?.names : undefined));
   const agent = useFleet((f) => (hostKey && chat?.agent_id ? f.hosts[hostKey]?.agentMarks?.[chat.agent_id] ?? null : null));
-  const resident = useFleet((f) => (hostKey && chat ? f.hosts[hostKey]?.residents.find((r) => r.home_chat_id === chat.id) ?? null : null));
+  const resident = useFleet((f) => (hostKey && chat ? (f.hosts[hostKey]?.residents ?? []).find((r) => r.home_chat_id === chat.id) ?? null : null));
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [menu, setMenu] = useState(false);

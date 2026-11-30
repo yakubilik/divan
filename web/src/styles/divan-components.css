@@ -139,3 +139,9 @@
 .dv-topline .sys b{font:500 12px var(--font-mono);color:var(--ink-2)}
 .dv-topline .sys .sep{width:1px;height:12px;background:var(--hairline)}
 .dv-chip[aria-pressed="true"] .dv-mono{background:var(--on-ink);color:var(--ink);border-color:transparent}
+
+/* Resident agents (components/Roster.tsx): a hop while one works, a pop when
+   one starts to need you. Off for anybody who asked for less motion. */
+@keyframes dv-agent-hop { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-1px) } }
+@keyframes dv-agent-pop { 0%,100% { transform: scale(1) } 50% { transform: scale(1.2) } }
+@media (prefers-reduced-motion: reduce) { .dv-agent-moves { animation: none !important } }
