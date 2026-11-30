@@ -12,8 +12,8 @@ def test_a_pass_holds_until_it_expires_and_only_with_its_key():
     assert gw.valid(KEY, p, now=1001)
     assert not gw.valid(KEY, p, now=1000 + gw.PASS_TTL_S + 1)
     assert not gw.valid(b"x" * 32, p, now=1001)
-    exp, who, sig = p.split(".")
-    assert not gw.valid(KEY, f"{int(exp) + 999}.{who}.{sig}", now=1001)
+    exp, who, dev, sig = p.split(".")
+    assert not gw.valid(KEY, f"{int(exp) + 999}.{who}.{dev}.{sig}", now=1001)
     assert not gw.valid(KEY, "", now=1)
     assert not gw.valid(KEY, "garbage", now=1)
 
@@ -117,9 +117,9 @@ def test_a_pass_says_whose_it_is():
     assert gw.holder(KEY, gw.mint(KEY, "Bedirhan", now=1000), now=1001) == "Bedirhan"
     assert gw.holder(KEY, gw.mint(KEY, "Zo\u00eb \u00c5sa", now=1000), now=1001) == "Zo\u00eb \u00c5sa"  # carried whole
     assert gw.holder(KEY, gw.mint(KEY, None, now=1000), now=1001) == ""
-    exp, who, sig = gw.mint(KEY, "Bedirhan", now=1000).split(".")
+    exp, who, dev, sig = gw.mint(KEY, "Bedirhan", now=1000).split(".")
     other = "Yakup".encode().hex()
-    assert gw.holder(KEY, f"{exp}.{other}.{sig}", now=1001) is None  # nobody becomes somebody else
+    assert gw.holder(KEY, f"{exp}.{other}.{dev}.{sig}", now=1001) is None  # nobody becomes somebody else
 
 
 def sessions(**by_person):
@@ -283,3 +283,84 @@ def test_a_cookie_plane_sets_for_one_person_is_not_sent_for_the_next():
                             request=httpx.Request("GET", "http://thinkpad:8090/"))
     gate.client.cookies.extract_cookies(answer)
     assert "cookie" not in gate.client.build_request("GET", "http://thinkpad:8090/").headers
+
+
+# ── the pass: bound to a device, kept to this host, used by its own pages ──
+
+def _ask(gate, headers, path="/", query=b"", kind="http"):
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False} if kind == "http" \
+            else {"type": "websocket.connect"}
+
+    async def send(m):
+        sent.append(m)
+
+    scope = {"type": kind, "method": "GET", "path": path, "query_string": query,
+             "headers": headers, "client": ("100.1.2.4", 50000)}
+    asyncio.run(gate(scope, receive, send))
+    return sent
+
+
+def test_a_pass_opens_nothing_once_its_device_is_revoked():
+    paired = {"d-phone": "Yakup"}
+    gate = gw.PlaneGateway("http://thinkpad:8090", KEY, [], holder_of=paired.get)
+    pass_ = gw.mint(KEY, "Yakup", device="d-phone")
+    assert gate._holder({"cookie": f"{gw.PASS_COOKIE}={pass_}"}) == "Yakup"
+    del paired["d-phone"]               # `divan revoke d-phone`
+    sent = _ask(gate, [(b"cookie", f"{gw.PASS_COOKIE}={pass_}".encode())])
+    assert sent[0]["status"] == 401
+    sent = _ask(gate, [(b"cookie", f"{gw.PASS_COOKIE}={pass_}".encode())], kind="websocket")
+    assert sent[0] == {"type": "websocket.close", "code": 4401}
+
+
+def test_a_request_from_another_page_of_the_same_site_is_refused():
+    gate = g()
+    host = (b"host", b"100.1.2.3:8791")
+    # Another port of the same host: same site, so the pass would ride along.
+    for origin in (b"http://100.1.2.3:9999", b"null", b"https://other.example.dev"):
+        assert _ask(gate, [host, (b"origin", origin)])[0]["status"] == 403
+        assert _ask(gate, [host, (b"origin", origin)], kind="websocket")[0] == \
+            {"type": "websocket.close", "code": 1008}
+    # Its own pages, and a navigation (no Origin), go on to the pass check.
+    assert _ask(gate, [host, (b"origin", b"http://100.1.2.3:8791")])[0]["status"] == 401
+    assert _ask(gate, [host])[0]["status"] == 401
+
+
+def test_the_pass_is_a_cookie_of_the_gateways_own_host_and_the_session_stays_here():
+    import httpx
+    gate = gw.PlaneGateway("http://thinkpad:8090", KEY, [], holder_of={"d-phone": "Yakup"}.get,
+                           session_for=lambda person: "s-yakup")
+    host = (b"host", b"plane.example.dev")
+    t = gw.ticket(KEY, "Yakup", "d-phone")
+    sent = _ask(gate, [host], path="/skola/", query=f"divan=k1&{gw.TICKET_PARAM}={t}".encode())
+    hs = dict(sent[0]["headers"])
+    assert sent[0]["status"] == 303 and hs[b"location"] == b"/skola/?divan=k1"
+    cookie = hs[b"set-cookie"].decode()
+    assert cookie.startswith(f"{gw.PASS_COOKIE}=") and "HttpOnly" in cookie
+    assert "domain" not in cookie.lower()   # this host only, not every name beside it
+    pass_ = cookie.split(";")[0].split("=", 1)[1]
+    assert gw.pass_of(KEY, pass_) == ("Yakup", "d-phone")
+    # A ticket is not a pass, nor a pass a ticket, nor an old ticket anything.
+    assert gw.pass_of(KEY, t) is None and gw.pass_of(KEY, pass_, kind="ticket") is None
+    old = gw.ticket(KEY, "Yakup", "d-phone", now=1000)
+    assert _ask(gate, [host], query=f"{gw.TICKET_PARAM}={old}".encode())[0]["status"] == 401
+
+    # Signed in upstream as the person; Plane's renewal of that cookie does not
+    # reach the browser.
+    async def plane(req):
+        assert "session-id=s-yakup" in req.headers["cookie"]
+        return httpx.Response(200, headers=[("set-cookie", "session-id=s-yakup; Path=/; HttpOnly"),
+                                            ("set-cookie", "csrftoken=c; Path=/")],
+                              stream=httpx.ByteStream(b"{}"))
+
+    gate.client = httpx.AsyncClient(transport=httpx.MockTransport(plane))
+    sent = _ask(gate, [host, (b"cookie", f"{gw.PASS_COOKIE}={pass_}".encode())], path="/api/x")
+    cookies = [v for k, v in sent[0]["headers"] if k == b"set-cookie"]
+    assert sent[0]["status"] == 200 and cookies == [b"csrftoken=c; Path=/"]
+    # A browser an earlier gateway handed the session to gives it back.
+    sent = _ask(gate, [host, (b"cookie", f"session-id=s-yakup; {gw.PASS_COOKIE}={pass_}".encode())],
+                path="/api/x")
+    cookies = [v for k, v in sent[0]["headers"] if k == b"set-cookie"]
+    assert cookies == [b"csrftoken=c; Path=/", b"session-id=; Max-Age=0; Path=/"]

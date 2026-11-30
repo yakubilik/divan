@@ -149,6 +149,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
                     carrier = None
         linked = asyncio.create_task(srv.link_peers.run())
         reaper = asyncio.create_task(srv.reaper())
+        # A device revoked from the CLI loses its open sockets within a second.
+        revoked = asyncio.create_task(srv.revocation_watch())
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())
         follower = asyncio.create_task(srv.follow_tickets())
@@ -183,6 +185,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
         finally:
             linked.cancel()
             reaper.cancel()
+            revoked.cancel()
             updater.cancel()
             resumer.cancel()
             follower.cancel()
