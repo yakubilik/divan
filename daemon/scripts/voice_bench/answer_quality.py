@@ -37,6 +37,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import statistics
 import sys
 import tempfile
@@ -296,6 +297,22 @@ def score(answers: Path, judged: Path) -> None:
             print(f"  {c} {label:<18} {n - fails[c]}/{n}")
 
 
+async def _run_all(a, cases: dict, eng, home: str, runs: list[dict]) -> None:
+    for r in range(a.runs):
+        for sc in cases["scenarios"]:
+            if a.only and sc["id"] not in a.only:
+                continue
+            if a.set != "all" and (sc.get("set") or "tune") != a.set:
+                continue
+            res = await run_scenario(sc, cases["states"][sc["state"]], eng, home, a.lang)
+            if a.runs > 1:
+                res["id"] = f"{res['id']}#{r + 1}"
+                for t in res["turns"]:
+                    t["key"] = f"{res['id']}/{t['key'].rsplit('/', 1)[1]}"
+            runs.append(res)
+            print(f"{res['id']}: {len(res['turns'])} turn(s)", flush=True)
+
+
 async def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path)
@@ -319,20 +336,11 @@ async def main() -> None:
     eng = engine_client.EngineClient(a.engine) if a.engine else engine_client.client()
     home = _home(a.manner)
     runs: list[dict] = []
-    for r in range(a.runs):
-        for sc in cases["scenarios"]:
-            if a.only and sc["id"] not in a.only:
-                continue
-            if a.set != "all" and (sc.get("set") or "tune") != a.set:
-                continue
-            res = await run_scenario(sc, cases["states"][sc["state"]], eng, home, a.lang)
-            if a.runs > 1:
-                res["id"] = f"{res['id']}#{r + 1}"
-                for t in res["turns"]:
-                    t["key"] = f"{res['id']}/{t['key'].rsplit('/', 1)[1]}"
-            runs.append(res)
-            print(f"{res['id']}: {len(res['turns'])} turn(s)", flush=True)
-    await eng.close()
+    try:
+        await _run_all(a, cases, eng, home, runs)
+    finally:
+        await eng.close()
+        shutil.rmtree(home, ignore_errors=True)       # the folder _home made, nothing else
     a.out.mkdir(parents=True, exist_ok=True)
     result = {"summary": summary(runs), "settings": {
         "max_tokens": voice.LOCAL_MAX_TOKENS, "temperature": voice.LOCAL_TEMPERATURE, "manner": a.manner},
