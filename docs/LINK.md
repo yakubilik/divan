@@ -241,6 +241,11 @@ they find at the door's own port. Do not point this name at the daemon's port.
   that, six to a source, so a crowd behind one address spends only its own
   places. The header is believed because nothing but loopback can reach the
   carrier, and it is used for nothing else.
+- The door is dialled when the phone's first frame arrives, not when the
+  WebSocket opens. A phone's system opens a second WebSocket if the first is
+  slow to come up and drops the loser; those never say anything, so they
+  never stand at the door as strangers. One that says nothing for ten
+  seconds is closed.
 - At most 128 connections are carried at once; the next is answered `503`
   before the WebSocket is agreed. A connection that carries nothing either
   way for ten minutes is let go.

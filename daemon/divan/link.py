@@ -932,6 +932,14 @@ class Carrier:
         brought = 0
         self._carrying += 1
         try:
+            # Nothing is dialled until the phone has said something. A phone's
+            # system opens a second WebSocket when the first is slow to come
+            # up and drops whichever loses; dialled at once, each of those
+            # would stand at the door as a stranger from this phone's address
+            # and push the phone's own handshakes out of its six places.
+            first = await asyncio.wait_for(ws.recv(), PAIR_WAIT_S)
+            if not isinstance(first, bytes):
+                return
             # The door is told whose caller this is before the connection
             # exists, so the port is taken first and dialled from second.
             way = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -946,6 +954,8 @@ class Carrier:
             except BaseException:
                 way.close()
                 raise
+            d_writer.write(first)
+            await d_writer.drain()
             last = loop.time()
 
             async def up() -> None:

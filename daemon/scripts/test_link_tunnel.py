@@ -220,6 +220,11 @@ async def main() -> None:
     crowd = [await connect(at, ping_interval=None, additional_headers={link.TUNNEL_SOURCE_HEADER: "203.0.113.9"})
              for _ in range(3)]
     await asyncio.sleep(0.3)
+    check(door._strangers == 0, "a WebSocket that has said nothing is not at the door at all",
+          str(dict(door._strangers_at)))
+    for ws in crowd:
+        await ws.send(b"\x16\x03\x01")          # the start of a handshake, and no more
+    await asyncio.sleep(0.3)
     counted = dict(door._strangers_at)
     check(counted == {"relay:203.0.113.9": 3},
           "strangers the tunnel names are counted as that source, not as loopback", str(counted))
