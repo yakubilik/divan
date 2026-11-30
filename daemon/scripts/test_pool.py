@@ -513,7 +513,7 @@ def stub_host(db, accounts, sessions, **settings):
     host.swept = []
     host._sweep_later = host.swept.append
     for name in ("_limit_rows", "_sessions_on", "_pool_next", "_pool_next_for", "_pool_plan",
-                 "_pool_pick", "_pool_sweep", "_remember_limits", "_fresh_usage",
+                 "_pool_on", "_pool_pick", "_pool_sweep", "_remember_limits", "_fresh_usage",
                  "_recheck_blocked"):
         setattr(host, name, getattr(Server, name).__get__(host))
     host._learn_steps = Server._learn_steps          # a staticmethod, not bound
