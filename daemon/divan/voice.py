@@ -303,6 +303,8 @@ class Whisper:
             except engine_client.EngineDown as exc:
                 # For the rest of this call: an engine that failed once is not
                 # waited on again, and the models here start loading now.
+                if not transcribe.known():
+                    raise           # no whisper here: the engine is all this call has
                 log.info("voice: engine transcription failed (%s); transcribing here from now on", exc)
                 self.engine = False
                 transcribe.warm()
@@ -950,8 +952,7 @@ class VoiceSession:
             if streaming:
                 turn.reply.cancel()
                 self._spawn(self.brain.cancel())
-        elif (streaming and isinstance(self.brain, LocalBrain) and not self.brain.timing.get("handed")
-              and not turn.intents):
+        elif streaming and turn.marks.get("local") and not turn.intents:
             # A local answer acts on nothing, so after the commit there is
             # nothing to let run on for: stop it, and free the shared model.
             turn.reply.cancel()
@@ -1201,6 +1202,8 @@ class VoiceSession:
                             break
                         timeout = REPLY_TIMEOUT_S
                         turn.marks.setdefault("first_token_wall", time.time())
+                        if isinstance(self.brain, LocalBrain) and not self.brain.timing.get("handed"):
+                            turn.marks["local"] = True   # this turn's words come from the local model
                         if turn.withdrawn:
                             return
                         if turn.intents or not self.live(turn):

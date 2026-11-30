@@ -300,6 +300,20 @@ def local_layer() -> None:
         check(said == "Sent." and cli.asked[-1] == "how are things" and down.timing.get("handed"),
               "with the engine down the turn is the CLI layer's, as before the engine existed")
     asyncio.run(run())
+    class NoEngine:
+        async def stt(self, *a, **k):
+            raise engine_client.EngineDown("stub down")
+    engine_client.set_client(NoEngine())
+    from divan import transcribe
+    if not transcribe.known():
+        w = voice.Whisper("en", engine=True)
+        try:
+            asyncio.run(w(voice.Clip(b"\0\0" * 3200, 0, 200, False)))
+            raised = False
+        except engine_client.EngineDown:
+            raised = True
+        check(raised and w.engine, "a daemon with no whisper of its own keeps using the engine after a failure")
+    engine_client.set_client(None)
     check(voice.steady("working, 12m 3s into this turn; 45s into this turn")
           == "working, 12 minutes into this turn; under a minute into this turn",
           "running turns are counted in minutes for the local layer")

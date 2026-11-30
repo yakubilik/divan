@@ -359,18 +359,18 @@ class Worker(threading.Thread):
                 if self.stopping:
                     return
                 job: Any = None
-                urgent = self._urgent() if streak < URGENT_STREAK else []
+                urgent = self._urgent()
+                others = [j for j in self.chats if not any(j is u for u in urgent)]
                 due = self.final and (not self.chats or time.monotonic() - self.final[0].at > FINAL_WAIT_S)
                 if self.fast:
                     job = self.fast.popleft()
                 elif due:
                     job = self.final.popleft()
-                elif urgent:
+                elif urgent and (streak < URGENT_STREAK or not others):
                     job = urgent[next(rr) % len(urgent)]
-                elif self.chats:
-                    # Round robin: the next answer in line takes one step and
-                    # goes to the back, unless it finished.
-                    job = self.chats[next(rr) % len(self.chats)]
+                elif others:
+                    # Round robin over the rest: each takes one step in turn.
+                    job = others[next(rr) % len(others)]
                 elif self.final:
                     job = self.final.popleft()
             self.last_work = time.monotonic()

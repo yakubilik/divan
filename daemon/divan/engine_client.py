@@ -164,6 +164,10 @@ class EngineClient:
         except asyncio.TimeoutError as exc:
             await self.cancel(req["id"])
             if req.get("op") == "hello":
+                # Connected but not answering: drop the connection too, so the
+                # next try after the pause starts clean.
+                if self._writer is not None:
+                    self._writer.close()
                 self._down(f"no answer to hello in {timeout:.0f} s")
             raise EngineDown(f"{req.get('op')} timed out") from exc
         finally:
@@ -176,6 +180,8 @@ class EngineClient:
         """What the engine has loaded; cached for a few seconds."""
         if self._hello is not None and time.monotonic() - self._hello_at < HELLO_TTL_S:
             return self._hello
+        if time.monotonic() < self._down_until:
+            raise EngineDown("engine did not answer a moment ago")
         self._hello = await self._one({"op": "hello"}, 2.0)
         self._hello_at = time.monotonic()
         return self._hello
