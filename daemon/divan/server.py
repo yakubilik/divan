@@ -685,6 +685,10 @@ class Server:
         return r
 
     async def h_agent_remove(self, dev: Device, d: dict) -> dict:
+        # An agent on the roster goes off it whole, routines and all: a
+        # definition removed under a resident left routines running for nobody.
+        if self.db.residents.resident(f"user:{d.get('name')}"):
+            return await self.h_agent_remove_resident(dev, {"agent_id": f"user:{d.get('name')}"})
         home = self._account(d.get("account_id"), d.get("provider", "claude")).home
         ok = await asyncio.to_thread(agents.uninstall, str(d.get("name") or ""), home)
         if not ok:
@@ -4796,7 +4800,8 @@ class Server:
         for r in self.db.residents.routines(res["agent_id"]):
             self.db.residents.remove_routine(r["id"])
         found = agents.find(res["agent_id"], home, None) if not _agentless(res["agent_id"]) else None
-        if found and Path(found["path"]).parent.resolve() == agents.PANEL_AGENTS.resolve():
+        if (found and found["id"] == res["agent_id"]
+                and Path(found["path"]).parent.resolve() == agents.PANEL_AGENTS.resolve()):
             Path(found["path"]).unlink(missing_ok=True)
         if res.get("home_chat_id") and self.db.get_chat(res["home_chat_id"]):
             chat = self.db.update_chat(res["home_chat_id"], pinned=0)
