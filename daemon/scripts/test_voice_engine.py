@@ -100,6 +100,23 @@ def sessions() -> None:
     lens = sorted(len(c.tokens) for c in s.checkpoints)
     check(len(lens) == ve.CHECKPOINTS and lens[0] == 3,
           "kept to a few, and the shortest (the system prompt) is never the one dropped", str(lens))
+    w = ve.Worker(llm=None)
+    w.shared = [ve.Checkpoint(tuple(range(6)), [], 1)]
+    other = w.session(("2", "x"))
+    other.keep(ve.Checkpoint(tuple(range(7)), [], 1))
+    other.keep(ve.Checkpoint((0, 1, 9), [], 1))
+    fresh = ve.ChatJob(id="c1", client=1, session=w.session(("1", "new")), messages=[], tools=None,
+                       max_tokens=5, temperature=0.0, emit=lambda m: None)
+    fresh.tokens = list(range(12))
+    got = w._nearest(fresh)
+    check(got is not None and got.tokens == tuple(range(7)),
+          "a new call starts from the longest snapshot of the same prompt, whichever call made it")
+    check(any(c is got for c in fresh.session.checkpoints), "and keeps it for its own next turn")
+    stranger = ve.ChatJob(id="c1", client=3, session=w.session(("3", "s"), uid=999), messages=[], tools=None,
+                          max_tokens=5, temperature=0.0, emit=lambda m: None)
+    stranger.tokens = list(range(12))
+    check(w._nearest(stranger) is None,
+          "never another person's: how fast it answered would tell them their guess was right")
 
 
 # ── the scheduler ────────────────────────────────────────────────────────────
@@ -151,8 +168,8 @@ class StubWorker:
     def active(self, client=None):
         return self._active
 
-    def session(self, key):
-        return ve.Session(key)
+    def session(self, key, uid=None):
+        return ve.Session(key, uid)
 
     def submit(self, job):
         self.submitted.append(job)
