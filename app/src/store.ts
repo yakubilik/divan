@@ -1068,9 +1068,9 @@ export const useStore = create<State>((set, get) => {
     },
 
     switchHost: async (id) => {
-      const h = get().hosts.find((x) => x.id === id);
       // Asked for another while this one's port was opening, or removed: that wins.
       const turn = ++switchTurn;
+      const h = get().hosts.find((x) => x.id === id);
       if (!h || id === get().activeHostId) return;
       await reachable(h);
       if (turn !== switchTurn || !get().hosts.some((x) => x.id === id)) return;
