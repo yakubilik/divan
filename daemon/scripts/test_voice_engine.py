@@ -112,6 +112,11 @@ def sessions() -> None:
     check(got is not None and got.tokens == tuple(range(7)),
           "a new call starts from the longest snapshot of the same prompt, whichever call made it")
     check(any(c is got for c in fresh.session.checkpoints), "and keeps it for its own next turn")
+    stranger = ve.ChatJob(id="c1", client=3, session=w.session(("3", "s"), uid=999), messages=[], tools=None,
+                          max_tokens=5, temperature=0.0, emit=lambda m: None)
+    stranger.tokens = list(range(12))
+    check(w._nearest(stranger) is None,
+          "never another person's: how fast it answered would tell them their guess was right")
 
 
 # ── the scheduler ────────────────────────────────────────────────────────────
@@ -163,8 +168,8 @@ class StubWorker:
     def active(self, client=None):
         return self._active
 
-    def session(self, key):
-        return ve.Session(key)
+    def session(self, key, uid=None):
+        return ve.Session(key, uid)
 
     def submit(self, job):
         self.submitted.append(job)
