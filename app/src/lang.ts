@@ -62,9 +62,10 @@ export function hasLang(lang: string): boolean {
  *  pack replaces a pack. */
 export function setPacks(lang: string, got: Record<string, Pack> | null | undefined): void {
   const next = got && typeof got === 'object' ? got : {};
-  if (Object.keys(next).length === 0 && Object.keys(packs[lang] ?? {}).length > 0) return;
-  if (JSON.stringify(packs[lang] ?? {}) === JSON.stringify(next)) return;
-  packs = { ...packs, [lang]: next };
+  // Pack by pack: a computer that has only some of them does not take away the rest.
+  const merged = { ...(packs[lang] ?? {}), ...next };
+  if (JSON.stringify(packs[lang] ?? {}) === JSON.stringify(merged)) return;
+  packs = { ...packs, [lang]: merged };
   try { void Promise.resolve(storage?.write(JSON.stringify(packs))).catch(() => {}); } catch { /* kept for this launch only */ }
   changed();
 }

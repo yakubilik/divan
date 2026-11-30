@@ -622,7 +622,7 @@ export default function Call() {
       // failing is a microphone error.
       const code = sn.error?.code;
       setNote(sn.ended === 'denied' ? T('callNoMic') : sn.ended === 'dropped' ? T('callDropped')
-        : code && code !== 'mic_failed' ? errText(code, T('callFailed')) : T('callMicError'));
+        : code && code !== 'mic_failed' ? errText(code, sn.error?.message || T('callFailed')) : T('callMicError'));
       errNote.current = null;
     }
     if (sn.state === 'ended') { live.current = false; liveCall.current = null; }

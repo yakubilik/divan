@@ -877,7 +877,7 @@ class VoiceSession:
         self.watch: set[str] = {self.chat_id} if self.chat_id else set()
         self.notes: list[tuple[str, str]] = []      # (kind, text) waiting for a quiet moment
         self.last_progress = 0.0
-        self.progress_said = 0            # progress lines since the watched agent's turn began
+        self.progress_said: dict[str, int] = {}   # chat -> progress lines since its turn began
         self.last_line = ""
         self.acks = itertools.cycle(LINES[self.lang]["ack"])
         self.engine_turn = bool(data.get("_engine_turn"))   # the engine's turn model is there
@@ -972,8 +972,10 @@ class VoiceSession:
             return False
         if turn.pieces == 0:
             turn.marks.setdefault("first_say_wall", time.time())
-            if self.state != "hearing":
-                self.set_state("speaking")
+        # Every piece, not only the first: after an "OK" the screen went back to
+        # thinking, and the result read out after it is speaking again.
+        if self.state not in ("hearing", "speaking"):
+            self.set_state("speaking")
         self.emit("voice.say", {"piece": turn.pieces, "text": text, "last": last, "kind": kind}, turn.id)
         turn.pieces += 1
         if last:
@@ -1231,6 +1233,8 @@ class VoiceSession:
                     log.warning("voice %s: reply failed (%r, try %d)", self.id, exc, attempt + 1)
                     await stream.aclose()
                     await self.brain.cancel()
+                    if turn.intents and not turn.withdrawn:
+                        return       # the action is recorded: the commit runs it and says its result
                     if attempt >= RETRIES or turn.pieces or turn.withdrawn:
                         self.emit("voice.error", {"code": E_REPLY, "message": str(exc)[:200],
                                                   "retry_in_ms": 0}, turn.id)
@@ -1296,7 +1300,10 @@ class VoiceSession:
         while not (turn.commit is not None and turn.commit.done()):
             if not self.live(turn) or turn.pieces or turn.closed or turn.withdrawn:
                 return
-            if turn.intents and time.monotonic() >= due and "executed_wall" not in turn.marks:
+            # Only once the commit's own words are in: an "OK" for an action
+            # whose words then come back empty would be a promise nobody keeps.
+            if (turn.intents and turn.final and time.monotonic() >= due
+                    and "executed_wall" not in turn.marks):
                 turn.marks["ack_piece"] = turn.pieces
                 self.say(turn, next(self.acks), "ack", False)
                 return
@@ -1449,23 +1456,24 @@ class VoiceSession:
             # A long turn is heard about less and less often: 20 s after the
             # first line, 40 s after the second, then once a minute, rather
             # than a line every 20 s for its whole length.
-            gap = min(PROGRESS_GAP_S * 2 ** max(0, self.progress_said - 1), PROGRESS_GAP_MAX_S)
+            said = self.progress_said.get(cid, 0)
+            gap = min(PROGRESS_GAP_S * 2 ** max(0, said - 1), PROGRESS_GAP_MAX_S)
             if now - self.last_progress < gap or line == self.last_line:
                 return
             self.last_progress = now
-            self.progress_said += 1
+            self.progress_said[cid] = said + 1
             self.note("progress", line)
         elif name == "approval.request":
             what = lines["approval_what"].get(data.get("tool"), lines["approval_what"]["*"])
             self.note("question", lines["approval_danger"] if data.get("danger")
                       else lines["approval"].format(what=what))
         elif name == "turn.done":
-            self.progress_said = 0
+            self.progress_said.pop(cid, None)
             said = spoken_reply(last_reply(self.hub.server.db, cid), self.lang)
             if said:
                 self.note("reply", said)
         elif name == "turn.error":
-            self.progress_said = 0
+            self.progress_said.pop(cid, None)
             self.note("progress", lines["turn_error"])
         elif name == "chat.updated" and self.utt is None and self.turn_quiet():
             self.set_state(self._resting())
@@ -1704,7 +1712,7 @@ class Hub:
                 t = s.turn
                 # Words of the caller's that no commit will ever carry: the
                 # utterance still open, or one waiting for its commit.
-                s.lost = t is not None and t.kind == "user" and not t.committed and (
+                s.lost = t is not None and t.kind == "user" and not t.committed and not t.pieces and (
                     bool(t.text) or (s.utt is not None and s.ms(s.last_speech - s.utt) >= LOST_SPEECH_MS))
                 s.cancel(s.turn, "error")
                 s.ws = None

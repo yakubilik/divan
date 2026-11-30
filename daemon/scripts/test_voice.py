@@ -818,7 +818,7 @@ async def progress(srv, port, token) -> None:
     got = [await tool(back) for back in (1e9, 21, 21, 41, 41, 59, 61)]
     check(got == [1, 2, 2, 3, 3, 3, 4], "lines 20 s, then 40 s, then 60 s apart", str(got))
     s.observe({"chat_id": "chat-x", "event": "turn.error", "data": {}})
-    check(s.progress_said == 0, "the agent's turn over: the next one starts at 20 s again")
+    check("chat-x" not in s.progress_said, "the agent's turn over: the next one starts at 20 s again")
     await phone.call("voice.stop", {"session_id": c.sid})
     phone.reader.cancel()
     await phone.ws.close()

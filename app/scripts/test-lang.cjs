@@ -42,8 +42,8 @@ const check = (name, ok) => checks.push([name, !!ok]);
   check('…and nothing is told to re-render for it', changes === 0);
 
   L.setPacks('tr', { 'app/call': { greeting: 'G2' } });
-  check('a newer pack from a computer that has one still replaces the old one',
-    L.pack('tr', 'app/call')?.greeting === 'G2' && L.pack('tr', 'app/tts') === undefined && changes === 1);
+  check('a newer pack replaces the old one, pack by pack: one the answer does not carry is kept',
+    L.pack('tr', 'app/call')?.greeting === 'G2' && L.pack('tr', 'app/tts')?.words === 1 && changes === 1);
   off();
 
   L.resetPacks({});
