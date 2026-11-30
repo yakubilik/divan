@@ -100,6 +100,10 @@ export interface StoredHost extends HostConfig { id: string }
 export type ChatView = 'grouped' | 'flat';
 export interface Prefs {
   faceIdLaunch: boolean; faceIdBypass: boolean; chatView: ChatView;
+  // Set the first time the person moves the launch switch themselves. Until
+  // then the lock is the default's to decide, not a stored `false` from a build
+  // whose default was off (see `init`).
+  faceIdLaunchChosen?: boolean;
   // Which voice reads the concierge's answers, per language. Chosen on the call
   // screen; empty means "whatever the phone has that sounds best".
   /** Keyed by language tag, e.g. 'tr-TR'. */
@@ -295,6 +299,11 @@ interface State {
   /** The picture of the product each listed chat is filed under, by project id. */
   projectMarks: Record<string, ProjectMark>;
   showArchived: boolean;
+  /** The archive comes a page at a time (`chat.archived`): whether the
+   *  computer has older archived chats than the ones in hand, and whether a
+   *  page is on its way. */
+  archiveMore: boolean;
+  archiveLoading: boolean;
   events: Record<string, RacEvent[]>;
   live: Record<string, LiveText | null>;
   progress: Record<string, TurnProgress | null>;
@@ -321,6 +330,8 @@ interface State {
   unlock: () => Promise<boolean>;
   lock: () => void;
   refresh: () => Promise<void>;
+  /** The next page of the archive, when it is scrolled to the end. */
+  loadMoreArchived: () => Promise<void>;
   refreshHost: () => Promise<void>;
   // Where the active computer stands against origin/main.
   updateStatus: UpdateStatus | null;
@@ -419,7 +430,7 @@ export function agentAccountOf(d: Defaults): string | null {
   return d.agentAccountId !== undefined ? d.agentAccountId : (d.byProvider?.claude?.account_id ?? null);
 }
 const NOBODY: { names: string[]; me: string | null } = { names: [], me: null };
-const PREFS: Prefs = { faceIdLaunch: false, faceIdBypass: true, chatView: 'grouped', voiceIds: {} };
+const PREFS: Prefs = { faceIdLaunch: true, faceIdBypass: true, chatView: 'grouped', voiceIds: {} };
 
 async function loadJSON<T>(key: string, fallback: T): Promise<T> {
   try {
@@ -445,6 +456,13 @@ const inFlightOpen = new Map<string, Promise<void>>();
 /** Chats on screen from this phone's own copy that the computer has not yet
  *  been asked about: how far behind the copy is, is not known. */
 const fromCopy = new Set<string>();
+
+/** How many archived chats come at a time: the first page with the list, the
+ *  next ones as the archive is scrolled to its end. */
+export const ARCHIVE_PAGE = 10;
+/** The oldest `updated_at` of the archived chats in hand: the next page is
+ *  older than this. */
+let archiveCursor: number | null = null;
 
 /** chat id -> the last sequence number it held when the socket went. A
  *  reconnect is caught up from here, not from the newest event in hand: the
@@ -932,7 +950,7 @@ export const useStore = create<State>((set, get) => {
     loginBusy: false, loginSubmitting: false, installLog: '',
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
-    chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
+    chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
     agents: [], agentsLoaded: false, storeSources: [], storeLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
     ustabasi: null, ustabasiError: null, ustabasiOld: false, divan: {}, openCard: null,
     chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
@@ -952,6 +970,10 @@ export const useStore = create<State>((set, get) => {
         }
       } catch {}
       const prefs = await loadJSON(PREFS_KEY, PREFS);
+      // The app locks by default. Any change to a preference writes all of them,
+      // so a phone that set its chat view under the old default holds a `false`
+      // nobody chose; only a switch the person moved themselves outlives this.
+      if (!prefs.faceIdLaunchChosen) prefs.faceIdLaunch = true;
       const last = (await SecureStore.getItemAsync(ACTIVE_KEY).catch(() => null)) || null;
       // A cold start always opens on the launch computer, not on whichever one
       // was in use when the app was last killed (src/launch.ts).
@@ -965,7 +987,10 @@ export const useStore = create<State>((set, get) => {
         : (stored as DefaultsByHost));
       const host = hosts.find((h) => h.id === active) ?? null;
       set({ hosts, activeHostId: active, host, defaultsByHost: byHost,
-            defaults: defaultsFor(byHost, active), prefs, locked: prefs.faceIdLaunch, ready: true });
+            defaults: defaultsFor(byHost, active), prefs,
+            // Before a computer is paired there is nothing behind the lock, and a
+            // first launch that opens on a Face ID prompt explains nothing.
+            locked: prefs.faceIdLaunch && hosts.length > 0, ready: true });
       // The chats as this phone last saw them, on screen while the socket is
       // still being dialled (history.ts).
       if (host) void listFromDisk(host.id);
@@ -1049,7 +1074,7 @@ export const useStore = create<State>((set, get) => {
       return ok;
     },
 
-    lock: () => { if (get().prefs.faceIdLaunch) set({ locked: true }); },
+    lock: () => { if (get().prefs.faceIdLaunch && get().hosts.length > 0) set({ locked: true }); },
 
     refreshHost: async () => {
       const info = await client.call('host.info', {});
@@ -1087,9 +1112,15 @@ export const useStore = create<State>((set, get) => {
     },
 
     refresh: async () => {
-      const r = await client.call('chat.list', { include_archived: true });
+      // Every chat in the list, but only the newest page of the archive: sent
+      // whole it was 1.4 MB at 1001 archived chats (29 Nov 2026), and the
+      // phone stopped reading it part way. The rest comes as it is scrolled.
+      const r = await client.call('chat.list', { include_archived: true, archived_limit: ARCHIVE_PAGE });
       const chats: Record<string, Chat> = {};
       for (const c of r.chats as Chat[]) chats[c.id] = c;
+      const archived = (r.chats as Chat[]).filter((c) => c.archived);
+      archiveCursor = archived.length ? Math.min(...archived.map((c) => c.updated_at)) : null;
+      set({ archiveMore: archived.length >= ARCHIVE_PAGE });
       // Swapping the list and dropping the old computer's per-chat state in one
       // set() is what makes the switch a single frame instead of a flicker.
       const people = r.people ?? NOBODY;
@@ -1098,6 +1129,30 @@ export const useStore = create<State>((set, get) => {
       if (get().switching) settleSwitch({ chats, groups: r.groups, people, agentMarks, projectMarks, chatsLoaded: true });
       else set({ chats, groups: r.groups, people, agentMarks, projectMarks, chatsLoaded: true });
       saveListSoon();
+    },
+
+    loadMoreArchived: async () => {
+      const st = get();
+      if (!st.archiveMore || st.archiveLoading || st.conn !== 'online') return;
+      const host = st.activeHostId;
+      set({ archiveLoading: true });
+      try {
+        const r = await client.call('chat.archived', { before: archiveCursor, limit: ARCHIVE_PAGE });
+        if (get().activeHostId !== host) return;
+        const page = (r.chats ?? []) as Chat[];
+        if (page.length) archiveCursor = Math.min(...page.map((c) => c.updated_at));
+        const chats = { ...get().chats };
+        // A chat already in hand is the newer copy of it.
+        for (const c of page) if (!chats[c.id]) chats[c.id] = c;
+        set({ chats, archiveMore: !!r.more && page.length > 0,
+              agentMarks: { ...get().agentMarks, ...(r.agent_marks ?? {}) },
+              projectMarks: { ...get().projectMarks, ...(r.project_marks ?? {}) } });
+      } catch {
+        // A computer from before chat.archived sent its whole archive already.
+        set({ archiveMore: false });
+      } finally {
+        set({ archiveLoading: false });
+      }
     },
 
     setShowArchived: (v) => { set({ showArchived: v }); },
@@ -1265,7 +1320,18 @@ export const useStore = create<State>((set, get) => {
 
     createChat: async (d) => {
       const chat = await client.call<Chat>('chat.create', d);
-      set({ chats: { ...get().chats, [chat.id]: chat } });
+      // A chat just made has no history, so its screen has nothing to wait
+      // for: drawn empty at once rather than on the skeleton until a chat.get
+      // that can only say so (29 Nov 2026: two to three seconds after a
+      // reconnect). The screen still asks, and anything live is kept.
+      const st = get();
+      set({
+        chats: { ...st.chats, [chat.id]: chat },
+        ...(st.loadedChats[chat.id] ? {} : {
+          events: { ...st.events, [chat.id]: st.events[chat.id] ?? [] },
+          loadedChats: { ...st.loadedChats, [chat.id]: true },
+        }),
+      });
       return chat;
     },
 

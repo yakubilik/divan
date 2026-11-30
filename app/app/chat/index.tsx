@@ -10,7 +10,7 @@
 // the web sidebar's computer card (`components/host-card`), between the title
 // and the search; the tab bar under it is the only other thing the place adds.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Pressable, SectionList, View } from 'react-native';
+import { ActivityIndicator, Animated, Pressable, SectionList, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore, useT } from '../../src/store';
@@ -61,6 +61,8 @@ export default function ChatPlace() {
   const host = useStore((s) => s.host);
   const projects = useStore((s) => s.projects);
   const showArchived = useStore((s) => s.showArchived);
+  const archiveLoading = useStore((s) => s.archiveLoading);
+  const loadMoreArchived = useStore((s) => s.loadMoreArchived);
   const chatView = useStore((s) => s.prefs.chatView);
   const people = useStore((s) => s.people) ?? NOBODY;
   const activeHostId = useStore((s) => s.activeHostId);
@@ -452,6 +454,11 @@ export default function ChatPlace() {
         keyboardDismissMode="on-drag"
         ListHeaderComponent={listHeader(true)}
         contentContainerStyle={{ paddingBottom: 24 }}
+        // The archive comes ten at a time: the end of the list asks for the next ten.
+        onEndReached={showArchived ? () => void loadMoreArchived() : undefined}
+        onEndReachedThreshold={0.5}
+        ListFooterComponent={showArchived && archiveLoading
+          ? <ActivityIndicator color={c.muted} style={{ marginVertical: 16 }} /> : null}
         renderSectionHeader={({ section }) => section.id === FLAT ? null : (
           <GroupHeader section={section as Section} first={sections[0]?.id === section.id} dimmed={viewMenu}
             onPress={() => setCollapsed((cl) => ({ ...cl, [section.id]: !(section as Section).shut }))}

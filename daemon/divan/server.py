@@ -63,6 +63,9 @@ from .providers.demo import DemoProvider
 
 log = logging.getLogger("rac.server")
 
+# How many archived chats `chat.list` sends when it is not told (see h_chat_list).
+ARCHIVED_IN_LIST = 100
+
 # How long a provider's model list is trusted before it is read again. The CLIs
 # on this machine update themselves overnight, and a daemon that runs for weeks
 # would otherwise offer the models of the week it started.
@@ -103,7 +106,6 @@ LINK_PUSH_TEXT = {
 
 TUNNEL_PUSH_TEXT = {
     "en": {"new_address": "Tunnel: {name} connected from a new address, {addr}",
-           "new_address_as": "Tunnel: {name} ({email}) connected from a new address, {addr}",
            "locked": "Tunnel: {addr} is locked out for 10 minutes after {n} wrong tokens."
                      " To lift it now, on the computer: divan unlock {addr}"},
 }
@@ -301,6 +303,7 @@ class Server:
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
                                        agent_prompt=self._agent_prompt,
+                                       agent_installed=self._agent_installed,
                                        pool_pick=self._pool_pick,
                                        pool_next=self._pool_next_for,
                                        naming_env=self._naming_env,
@@ -630,6 +633,17 @@ class Server:
             return agents.builtin(home)["prompt"]
         a = agents.find(aid, home, chat.get("cwd"))
         return agents.body(a["path"]) if a else None
+
+    def _agent_installed(self, chat: dict) -> bool:
+        """Whether the chat's agent is a store pack's definition as this app
+        wrote it, which is what lets the daemon change what the chat is
+        started with (`hermes.py`). Not an agent of the person's own that
+        carries the same name, wherever it is kept."""
+        aid = chat.get("agent_id")
+        if not aid or self.cfg.demo or aid == agents.CREATOR_ID:
+            return False
+        home = self._account(chat.get("account_id"), chat["provider"]).home
+        return agents.is_store_bundle(agents.find(aid, home, chat.get("cwd")))
 
     async def h_lang_get(self, dev: Device, d: dict) -> dict:
         """A language pack for the phone app or the web panel (divan/lang.py):
@@ -1651,10 +1665,7 @@ class Server:
         for d in list(self.cfg.devices.values()):
             if not d.push_token:
                 continue
-            text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])
-            # The same event either way, so the same kind; only the sentence
-            # has a name more in it when Access said who signed in.
-            text = text[kind + "_as" if words.get("email") else kind]
+            text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])[kind]
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
             })
@@ -2331,7 +2342,11 @@ class Server:
             email = ACCESS_EMAIL.get()
             log.warning("tunnel device %s (%s) connected from a new address: %s%s",
                         dev.name, dev.id, via, f", signed in as {email}" if email else "")
-            self._alert("new_address", name=dev.name, addr=via, email=email)
+            # Access only lets in the listed mails, so a sign-in it names is the
+            # owner's own: a push for it is one more banner about himself
+            # (30 Nov 2026). Only an arrival nobody vouched for is news.
+            if not email:
+                self._alert("new_address", name=dev.name, addr=via)
         return dev, ""
 
     def refusal(self, token: str, dev: Device | None) -> str:
@@ -2986,7 +3001,14 @@ class Server:
 
     async def h_chat_list(self, dev: Device, d: dict) -> dict:
         self.cfg.refresh_tunnel()
-        chats = self.db.list_chats(bool(d.get("include_archived")))
+        # The archive grows by a couple of dozen chats a day and is sent whole
+        # on every connect: at 1001 archived chats (29 Nov 2026) the answer was
+        # 1.4 MB, the phone stopped reading it part way, the socket was dropped
+        # for a slow send and the app never got its list. Only the newest are
+        # sent unless a client asks for all of them (`archived_limit: null`).
+        limit = d.get("archived_limit", ARCHIVED_IN_LIST)
+        chats = self.db.list_chats(bool(d.get("include_archived")),
+                                   None if limit is None else int(limit))
         return {"chats": chats,
                 "agent_marks": await asyncio.to_thread(self._agent_marks, chats),
                 # The picture of every product a listed chat is filed under (`projectmarks`).
@@ -2995,6 +3017,17 @@ class Server:
                 # Who shares this computer, and which of them is asking. A chat
                 # with no owner written on it is the first person's.
                 "people": {"names": self.cfg.person_names(), "me": self.cfg.person_of(dev.id)}}
+
+    async def h_chat_archived(self, dev: Device, d: dict) -> dict:
+        """One page of the archive, newest first: the archive screen asks for
+        the next page as it is scrolled, from the oldest `updated_at` it holds."""
+        limit = min(max(int(d.get("limit") or 10), 1), 50)
+        before = d.get("before")
+        rows = self.db.archived_page(None if before is None else float(before), limit + 1)
+        chats = rows[:limit]
+        return {"chats": chats, "more": len(rows) > limit,
+                "agent_marks": await asyncio.to_thread(self._agent_marks, chats),
+                "project_marks": await asyncio.to_thread(self._project_marks, chats)}
 
     def _owner(self, dev: Device | None, asked: object = None) -> str | None:
         """Whose a new chat is: the person named, if there is such a person,
@@ -3813,8 +3846,16 @@ class Server:
         already on a card has its status written onto it. Nothing here moves a
         card — that is the whole point of the mirror being a separate field —
         and nothing here writes to the queue.
+
+        Every open ticket goes out, but only the newest `closed_limit` finished
+        ones (done or cancelled). The whole history, each ticket with its goal,
+        criteria, notes and verdict, came to 6.7 MB for 714 tickets on 29 Nov
+        2026; the phone asked for it on every connect and once a minute for its
+        badge, stopped reading its socket while it parsed, and was dropped as a
+        slow client ten times in a day. `closed_total` says how many there are.
         """
-        return await self._mirrored_queue()
+        snap = await self._mirrored_queue()
+        return ustabasimod.trim_closed(snap, d.get("closed_limit"))
 
     async def _mirrored_queue(self, git: bool = True) -> dict:
         """The queue's snapshot, with the board brought up to date from it.
@@ -4038,6 +4079,10 @@ class Server:
         if usage_for:
             await self._fresh_usage(usage_for)
         return {**board, "at": time.time(),
+                # This computer's own board, whatever products it has: the
+                # workspace's page. A computer with a Plane and no product on
+                # it yet has a board all the same, and an empty one.
+                "plane": self.cfg.plane_url(""),
                 "os": platform.system(), "os_version": _os_version(),
                 "daemon_version": __version__,
                 # Per machine, because the sign-ins are: this is the one number

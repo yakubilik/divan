@@ -1193,6 +1193,9 @@ group('the Board and the Office follow the computer that is picked');
     && D.planeOf(snaps, MINE).heard);
   ok('…so one with no Plane has none, whatever its neighbour has',
     D.planeOf(snaps, OTHER).link === '' && D.planeOf(snaps, OTHER).heard);
+  ok('…and one with a Plane and no product yet has its workspace\'s page',
+    D.planeOf({ [OTHER]: D.answered({ projects: [], plane: 'http://plane.example/own/projects/' }, 1) }, OTHER)
+      .link === 'http://plane.example/own/projects/');
   ok('…and one that has not answered is not yet known to have none',
     !D.planeOf({ [MINE]: snaps[MINE] }, OTHER).heard && !D.planeOf(snaps, null).heard);
 
@@ -1206,6 +1209,12 @@ group('the Board and the Office follow the computer that is picked');
   const waiting = renderToStaticMarkup(h(PlaneUI.PlaneFrame, { hostKey: OTHER, fill: true }));
   ok('…and waits for that computer, not for any computer, before saying it',
     waiting.includes('data-plane="loading"') && !waiting.includes('No board'), waiting.slice(0, 300));
+
+  seed(F.useFleet, { hosts: { ...hosts, [OTHER]: { ...hosts[OTHER], status: 'offline' } } });
+  const away = renderToStaticMarkup(h(PlaneUI.PlaneFrame, { hostKey: OTHER, fill: true }));
+  ok('…and one that was tried and does not answer says that, rather than waiting for good',
+    away.includes('No answer from other-mac') && !away.includes('data-plane'), away.slice(0, 300));
+  seed(F.useFleet, { hosts });
 
   const office = renderToStaticMarkup(h(OfficeUI.OfficeFrame, { onOpen() {} }));
   ok('the Office page frames the picked computer\'s office',

@@ -686,6 +686,10 @@ export interface RepoActivity {
  *  it was true, which is what a silent machine is aged against. */
 export interface DivanSnapshot {
   machine: string;
+  /** This computer's own board: its Plane workspace's page, whatever products
+   *  it has. Empty where it has no Plane, absent on a daemon older than the
+   *  field. */
+  plane?: string;
   os?: string;
   os_version?: string;
   daemon_version?: string;

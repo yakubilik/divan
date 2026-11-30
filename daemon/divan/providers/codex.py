@@ -20,7 +20,7 @@ from typing import Any
 
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
-from .. import held, legacy, tools, structured_approval
+from .. import held, hermes, legacy, tools, structured_approval
 from .base import Provider, ProviderConfig, TurnResult
 
 log = logging.getLogger("rac.codex")
@@ -160,12 +160,17 @@ class CodexProvider(Provider):
             env.update(legacy.chat_env(self.cfg.chat_id))
             # its own scratch folder: mktemp, tempfile and the tools land there, not in /tmp
             env["TMPDIR"] = self.scratch_dir()
-        argv = [cli, "app-server"]
+        # An agent's own servers go in as config overrides, which is how the
+        # tool is given a server without writing into the person's config.toml.
+        await self.attach_agent()
+        extra = [a for name, srv in self.cfg.mcp_servers.items()
+                 for a in hermes.codex_overrides(name, srv)]
+        argv = [cli, "app-server", *extra]
         # Held outside the daemon (`held.py`): the relay stands in for
         # `codex app-server`, and the app-server outlives a daemon restart.
         if self.cfg.chat_id and held.enabled():
             env.update(held.relay_env(self.cfg.chat_id, "codex", cli))
-            argv = [sys.executable, "-m", "divan.held", "relay", "app-server"]
+            argv = [sys.executable, "-m", "divan.held", "relay", "app-server", *extra]
         self._proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

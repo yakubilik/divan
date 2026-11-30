@@ -139,7 +139,7 @@ The quoted words are the check's own name.
 | Read a ticket cold | `/ticket/<n>`, `/card/<id>` | Same, one page; old run at `?run=1` | `divan.card.get`, `ustabasi.run` | phone: "a ticket link opened cold draws the ticket" |
 | Open a branch | Branch cards | The card's branch label; a kept branch link lands on its product (ustabasi #146) | — | phone: "a branch has no page of its own; a link kept to one lands on the project it named" |
 | Chat: send, stop, approve, picture, voice note | Conversation | Same | `chat.send`, `chat.interrupt`, `approval.respond` | phone: "Allow sends approval.respond, Stop sends chat.interrupt" |
-| The chat list | Chat tab | Chat tab (`/chat`) | `chat.list` | phone: "the Chat place is the list of chats, a chat opened cold goes back to it" |
+| The chat list | Chat tab | Chat tab (`/chat`); the archive ten at a time as it is scrolled | `chat.list`, `chat.archived` | phone: "the Chat place is the list of chats, a chat opened cold goes back to it" |
 | See which chats finished, failed or are still working in the background | — (new, 4 Nov 2026) | Chat list row: a breathing dot and what is running, a green or red dot by the time; an open chat is marked seen | `chat.seen` | phone: "driven: a row says what is still running in the background" |
 | Archive / delete a chat | Chat list row | Chat list row | `chat.update`, `chat.delete` | phone: "a row archives (updateChat) and deletes (deleteChat, after asking)" |
 | Groups | Chat list | Chat list | `group.create`, `group.rename`, `group.delete` | phone: "a group is made (createGroup), renamed (renameGroup) and deleted (deleteGroup)" |

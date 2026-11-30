@@ -38,8 +38,9 @@ Notes on specific items:
   private address on the user's own network, where there is no public hostname
   and so no certificate to obtain. The demo computer is reached the same way,
   over a public address, only so that you can test.
-- Face ID: optional, for locking the app and for confirming a destructive
-  command.
+- Face ID: on by default once a computer is paired and can be turned off in
+  Settings; it locks the app and confirms a destructive command. A device
+  with no Face ID enrolled is never locked.
 - The app collects no data at all: no analytics SDK, no crash reporting, no
   identifiers, and no server of ours to send them to.
 

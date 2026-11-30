@@ -417,7 +417,8 @@ class Config:
         ws = str(self.plane.get("workspace") or "").strip().strip("/")
         if not base or not ws or not base.startswith(("http://", "https://")):
             return ""
-        pid = str((self.plane.get("projects") or {}).get(slug) or "").strip().strip("/")
+        projects = self.plane.get("projects")
+        pid = str((projects if isinstance(projects, dict) else {}).get(slug) or "").strip().strip("/")
         return f"{base}/{ws}/projects/{pid}/issues/" if pid else f"{base}/{ws}/projects/"
 
     # ── devices / tokens ───────────────────────────────────────────────────

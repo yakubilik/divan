@@ -231,6 +231,28 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
     }
 
 
+CLOSED = ("done", "cancelled")
+CLOSED_LIMIT = 30
+
+
+def trim_closed(snap: dict, limit=None) -> dict:
+    """The snapshot with every open ticket and only the newest `limit`
+    finished ones, by when they finished. The order of what is kept is the
+    snapshot's own. A limit that is not a whole number is the default."""
+    try:
+        keep = max(0, int(limit)) if limit is not None else CLOSED_LIMIT
+    except (TypeError, ValueError):
+        keep = CLOSED_LIMIT
+    tickets = snap.get("tickets") or []
+    closed = [t for t in tickets if t.get("status") in CLOSED]
+    newest = sorted(closed, key=lambda t: t.get("finished_at") or t.get("updated_at") or 0,
+                    reverse=True)[:keep]
+    kept = {id(t) for t in newest}
+    return {**snap,
+            "tickets": [t for t in tickets if t.get("status") not in CLOSED or id(t) in kept],
+            "closed_total": len(closed)}
+
+
 def snapshot(project_for: Callable[[str], str | None] | None = None,
              git: bool = True) -> dict:
     """Everything the wall draws, in one read.

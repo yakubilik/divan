@@ -14,7 +14,7 @@ import { DraftHead } from './components/DraftHead';
 import { Palette, type Command } from './components/Palette';
 import { FieldSheet, accountName, type Field } from './components/FieldSheet';
 import { ApprovalModal, isGone, type Pending } from './components/ApprovalModal';
-import { Machine } from './screens/Machine';
+import { ComputerPicker, Machine } from './screens/Machine';
 import { Panes } from './screens/Panes';
 import { usePanes } from './lib/panes';
 import { Overview, type ProjectTab } from './screens/Overview';
@@ -224,7 +224,7 @@ export function App() {
   useEffect(() => {
     if (!wantMachine || !fleet.ready) return;
     const key = keyOfName(wantMachine);
-    if (key && useFleet.getState().focus !== key) fleet.setFocus(key);
+    if (key) fleet.setFocus(key);
     setWantMachine(null);
   }, [wantMachine, fleet.ready, fleet.order, keyOfName]);
   /** Which computer the page is about, where that is worth saying. */
@@ -362,7 +362,7 @@ export function App() {
   const select = useCallback((hostKey: string, chatId: string) => {
     setSel({ hostKey, chatId });
     setFresh(false);
-    if (useFleet.getState().focus !== hostKey) fleet.setFocus(hostKey);
+    fleet.setFocus(hostKey);
     logs.open(hostKey, chatId);
   }, []);
 
@@ -387,7 +387,7 @@ export function App() {
     setPoolGroup(to.group);
     setPeek(false);
     const key = keyOfName(to.machine);
-    if (key && useFleet.getState().focus !== key) useFleet.getState().setFocus(key);
+    if (key) useFleet.getState().setFocus(key);
     const host = to.host ?? hostOfChat(to.chat);
     if (host && to.chat) select(host, to.chat);
     // The Chat place with `new` in its entry is the empty composer New chat
@@ -769,7 +769,7 @@ export function App() {
       go({ ...HOME, project: found.projectKey, tab: 'board', card: `${found.host}:${found.id}` });
       return;
     }
-    if (useFleet.getState().focus !== host) useFleet.getState().setFocus(host);
+    useFleet.getState().setFocus(host);
     go({ ...HOME, view: 'terminal', sub: 'ustabasi', ticket: id });
     setTicketFrom(where);
   }, [divan.cards, go, where]);
@@ -894,6 +894,15 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  /** Whose board, whose office: said on the page, and changed there. Neither
+   *  has a computer in its address, and a frame says nothing about where it
+   *  came from, so with several computers the page read as the wrong one's.
+   *  While the computer picked last time is still on its way (`pending`) the
+   *  page is empty: the first computer's, shown meanwhile, was that mistake. */
+  const whose = fleet.order.length > 1 && !fleet.pending ? (
+    <div data-whose="" style={{ padding: '8px 16px', flexShrink: 0 }}><ComputerPicker /></div>
+  ) : null;
+
   if (fleet.ready && !fleet.order.length) {
     return (
       <>
@@ -929,12 +938,18 @@ export function App() {
             served through that computer (screens/Plane.tsx). */}
         {view === 'board' && (
           <div data-board-screen="" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            <PlaneFrame key={picked ?? ''} hostKey={picked} fill />
+            {whose}
+            {!fleet.pending && <PlaneFrame key={picked ?? ''} hostKey={picked} fill />}
           </div>
         )}
         {/* The office: every agent on the picked computer as a pixel office,
             the page that computer serves (daemon office.py), under the line. */}
-        {view === 'office' && <OfficeFrame onOpen={open} />}
+        {view === 'office' && (
+          <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            {whose}
+            {!fleet.pending && <OfficeFrame onOpen={open} />}
+          </div>
+        )}
         {place === 'dashboard' && view !== 'board' && view !== 'office' && (
           <Overview
             view={divan} project={projectIn(divan, project)} onProject={chooseProject}

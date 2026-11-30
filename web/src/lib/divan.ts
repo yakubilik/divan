@@ -98,7 +98,9 @@ export const NO_DIVAN: HostDivan = { snapshot: null, at: null, reachable: false,
 export function planeOf(snaps: Record<string, HostDivan | undefined>, key: string | null):
     { link: string; heard: boolean } {
   const snap = key ? snaps[key]?.snapshot : null;
-  return { link: (snap?.projects ?? []).find((p) => !!p.plane)?.plane ?? '', heard: !!snap };
+  // A product's link where there is one (a daemon older than the computer's
+  // own says only those); a computer with no product yet still has its board.
+  return { link: (snap?.projects ?? []).find((p) => !!p.plane)?.plane || snap?.plane || '', heard: !!snap };
 }
 
 /** What a machine's entry becomes when it answers. `at` is this end's clock and
@@ -113,6 +115,7 @@ export function answered(snap: Partial<DivanSnapshot> | null | undefined, at: nu
   return {
     snapshot: {
       machine: snap?.machine ?? '',
+      plane: snap?.plane ?? '',
       os: snap?.os, os_version: snap?.os_version, daemon_version: snap?.daemon_version,
       at: typeof snap?.at === 'number' ? snap.at : at,
       projects: snap?.projects ?? [],
