@@ -396,7 +396,7 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-async def daemon(real: bool, account_home: str | None, agent_home: str | None = None):
+async def daemon(real: bool, account_home: str | None, agent_home: str | None = None, engine: str | None = None):
     """`agent_home`: chats run a real Claude agent on that existing account
     (`E2E_ACCOUNT`) instead of the scripted demo; only the end-to-end run asks."""
     import uvicorn
@@ -415,7 +415,19 @@ async def daemon(real: bool, account_home: str | None, agent_home: str | None = 
     _, token = cfg.add_device("test")
     port = free_port()
     srv = Server(cfg)
-    if real:
+    if engine:
+        from llm_latency import STATE
+        from divan import engine_client
+        engine_client.set_client(engine_client.EngineClient(engine))
+
+        def local(s, d):
+            # The proof's synthetic state, so the timings compare with proof.json.
+            # Requests go to the scripted CLI layer: the CLI is not what this
+            # measures, and it is not run against a real account from a test.
+            return voice.LocalBrain(lambda: (STATE, []), lambda: None, lambda: Scripted("act", s.chat_id),
+                                    chat_id=s.chat_id)
+        srv.voice = voice.Hub(srv, brain_factory=local)
+    elif real:
         from llm_latency import STATE
         home = os.path.expanduser(account_home)
 
@@ -745,7 +757,7 @@ async def keep_warm(srv, port, token, fx: dict, projects: Path) -> None:
         await a.start()
         await a.say(fx["short-greeting"])
         await phone.call("voice.stop", {"session_id": a.sid})
-        first = hub.parked[""][0]
+        first = hub.parked[hub._kind(None, False)][0]
         b = Caller(phone, "warm-b")
         await b.start()
         info = await b.say(fx["short-greeting"])
@@ -762,7 +774,8 @@ async def keep_warm(srv, port, token, fx: dict, projects: Path) -> None:
         other = hub.sessions[c.sid].brain
         for x in (b, c, d):
             await x.phone.call("voice.stop", {"session_id": x.sid})
-        check(hub.parked[""][0] is first and other.closes == 1 and hub.parked[chat["id"]][0].closes == 0,
+        check(hub.parked[hub._kind(None, False)][0] is first and other.closes == 1
+              and hub.parked[hub._kind(chat["id"], False)][0].closes == 0,
               "one is kept per kind of call, a second of the same kind is closed",
               f"{[k for k in hub.parked]} {other.closes}")
         voice.KEEP_WARM_S = 0.2
@@ -787,9 +800,15 @@ def pct(xs, q):
     return xs[min(len(xs) - 1, int(round(q * (len(xs) - 1))))] if xs else None
 
 
-async def measured(phone: Phone, fx: dict, rounds: int, out: Path) -> None:
+async def engine_hello() -> dict:
+    from divan import engine_client
+    return await engine_client.client().hello()
+
+
+async def measured(phone: Phone, fx: dict, rounds: int, out: Path, engine: str | None = None) -> None:
     from divan import transcribe
-    print(f"measured: real whisper ({voice.FAST_STT_MODEL} / {transcribe.MODEL}) and the real fast layer")
+    print(f"measured: real whisper ({voice.FAST_STT_MODEL} / {transcribe.MODEL}) and the real fast layer"
+          + (f" on the shared engine ({engine})" if engine else ""))
     c = Caller(phone, "real")
     await c.start()
     await c.quiet(6.0)                         # the greeting: both models load, the CLI warms
@@ -866,7 +885,8 @@ async def measured(phone: Phone, fx: dict, rounds: int, out: Path) -> None:
                            "first_audio_median_ms": proof["first_audio_after_speech_end_ms"]["median"],
                            "first_audio_p95_ms": proof["first_audio_after_speech_end_ms"]["p95"]} if proof else None,
         "models": {"fast_stt": voice.FAST_STT_MODEL, "final_stt": transcribe.MODEL,
-                   "fast_layer": voice.MODEL_ALIASES.get(voice.FAST_MODEL, voice.FAST_MODEL)},
+                   "fast_layer": (f"engine {(await engine_hello())['llm']}" if engine
+                                  else voice.MODEL_ALIASES.get(voice.FAST_MODEL, voice.FAST_MODEL))},
         "where": "first_say is the arrival of the first voice.say on a loopback socket; no phone, no EMA",
     }
     out.write_text(json.dumps({"generated": time.strftime("%Y-%m-%d %H:%M"), "summary": summary, "rows": rows,
@@ -883,6 +903,7 @@ async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--real", action="store_true")
     ap.add_argument("--account-home")
+    ap.add_argument("--engine", help="with --real: the shared voice engine's socket instead of the CLI layer")
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--fixtures", default="/tmp/divan-voice-bench/fixtures")
     ap.add_argument("--synthetic", action="store_true", help="level-only audio, as CI without `say` gets")
@@ -911,15 +932,16 @@ async def main() -> None:
     check(voice.HANGING == bench.HANGING and (voice.REPLY_MS, voice.UNFINISHED_MS, voice.COMMIT_MS)
           == (bench.Plan().reply_ms, bench.Plan().unfinished_ms, bench.Plan().commit_ms),
           "the daemon's turn rule is the one the bench measured")
-    srv, server, task, port, token, projects = await daemon(a.real, a.account_home)
+    srv, server, task, port, token, projects = await daemon(a.real, a.account_home,
+                                                            engine=a.engine if a.real else None)
     try:
         phone = await connect(port, token)
         if a.real:
-            if not a.account_home:
-                raise SystemExit("--real needs --account-home")
+            if not a.account_home and not a.engine:
+                raise SystemExit("--real needs --account-home or --engine")
             if LANG != "tr":
                 raise SystemExit("--real measures the Turkish calls and needs the language pack")
-            await measured(phone, fx, a.rounds, Path(a.out))
+            await measured(phone, fx, a.rounds, Path(a.out), a.engine)
         else:
             await replay(port, token, fx)
             await barge(phone, fx)
