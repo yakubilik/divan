@@ -26,6 +26,12 @@ def _dirs(account_home: str | None, cwd: str | None) -> list[tuple[Path, str]]:
         out.append((Path(cwd) / ".claude" / "agents", "project"))
     out.append((Path(account_home) / "agents" if account_home else DEFAULT_AGENTS, "user"))
     out.append((machine_home("claude") / "agents", "user"))
+    # Last, for an added sign-in: the agents this app keeps for the computer
+    # (Hermes, the ones made on the panel). A person switches sign-ins all the
+    # time; an agent that vanished with each switch was a chat that quietly
+    # stopped being its agent.
+    if account_home:
+        out.append((DEFAULT_AGENTS, "user"))
     return out
 
 
@@ -670,20 +676,37 @@ def _own_agents_dir(account_home: str | None) -> Path:
 CHARACTERS = tuple(f"avatar-{i}" for i in range(1, 9)) + ("doctor", "engineer")
 
 
+def _one_line(v) -> str:
+    """A header value: one line by every rule `_header`'s `splitlines` knows
+    (U+2028, U+0085, a form feed...), so nothing written into a label can
+    start a header field of its own."""
+    return " ".join(str(v or "").splitlines()).strip()
+
+
+def _slug(name: str) -> str:
+    import unicodedata
+    s = str(name or "").replace("\u0131", "i").replace("\u0130", "I")
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9-]+", "-", s.strip().lower()).strip("-")[:40]
+
+
 def write_own(account_home: str | None, name: str, label: str, description: str,
               character: str | None, color: str | None, prompt: str) -> dict:
     """An agent a person made on the panel: a definition file in this
     account's own folder, the same shape the agent creator writes."""
-    stem = re.sub(r"[^a-z0-9-]+", "-", name.strip().lower()).strip("-")[:40]
+    stem = _slug(name)
     if not stem:
-        raise Err("bad_agent", "the agent needs a name")
+        raise Err("bad_agent", "the agent needs a name in letters or digits")
     if character and character not in CHARACTERS:
         raise Err("bad_agent", "unknown character")
     root = _own_agents_dir(account_home)
     target = root / f"{stem}.md"
-    if target.exists():
+    # Not an existing file, not a link (a dangling one would be written
+    # through), and not a name any folder this account reads already has:
+    # a second "user:<stem>" would take that agent's chats and routines over.
+    if target.exists() or target.is_symlink() or find(f"user:{stem}", account_home, None):
         raise Err("agent_exists", "an agent with that name is already here")
-    clean = lambda v: re.sub(r"[\r\n]+", " ", str(v or "")).strip()  # noqa: E731
+    clean = _one_line
     head = [f"name: {stem}", f"label: {clean(label) or stem}",
             f"description: {clean(description)[:200] or clean(label) or stem}"]
     if character:
@@ -718,8 +741,10 @@ def update_own(account_home: str | None, agent_id: str, label: str | None = None
         raise Err("agent_not_yours", "that agent was not made here, so it is not changed here")
     if character and character not in CHARACTERS:
         raise Err("bad_agent", "unknown character")
+    if is_store_bundle(a):
+        raise Err("agent_not_yours", "an installed agent is not changed here")
     head = _header(path.read_text(encoding="utf-8", errors="replace")[:8000])
-    clean = lambda v: re.sub(r"[\r\n]+", " ", str(v or "")).strip()  # noqa: E731
+    clean = _one_line
     new_label = clean(label) if label is not None and clean(label) else head.get("label") or a["name"]
     lines = [f"name: {head.get('name') or a['name']}", f"label: {new_label}",
              f"description: {clean(description)[:200] if description is not None else head.get('description', '')}"]

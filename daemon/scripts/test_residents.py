@@ -299,6 +299,18 @@ async def main() -> None:
         except Err:
             ok = True
         check(ok, f"refused: {bad}")
+    inj = A.write_own(acc, "Inj", "Nice\u2028route: .", "d\u0085model: opus\x0cglyph: x", None, None, "x")
+    check(inj.get("route") is None and inj.get("model") is None and A.route("hello there", acc) is None,
+          "no header line can be smuggled in through a label")
+    import os as _os
+    _os.symlink("/nonexistent/elsewhere.md", Path(acc) / "agents" / "ghost.md")
+    try:
+        A.write_own(acc, "Ghost", "Ghost", "", None, None, "x")
+        ok = False
+    except Err:
+        ok = True
+    check(ok and not Path("/nonexistent/elsewhere.md").exists(), "a dangling link is not written through")
+    check(A._slug("\u00c7a\u011fr\u0131 Kaya") == "cagri-kaya", "a Turkish name keeps its letters in the file name")
     check([R.stage(n) for n in (0, 9, 10, 49, 50, 200)] == [1, 1, 2, 2, 3, 4], "a growing character's stages")
     check("Defne" in R.home_note("Defne", "claude") and "background agent" in R.home_note("Defne", "claude")
           and "background agent" not in R.home_note("Defne", "codex"), "the home note fits the tool")

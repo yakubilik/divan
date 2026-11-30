@@ -469,6 +469,7 @@ class Server:
         self.residents = residentsmod.Scheduler(self.db.residents, ResidentHost(self))
         self._presence: dict[str, dict] = {}
         self._presence_task: asyncio.Task | None = None
+        self._presence_again = False
         # Shells on a pty (term.py), whose output goes only to the sockets
         # attached to each one rather than to every client.
         self.terms = termmod.Terms(self.send_to)
@@ -4756,6 +4757,8 @@ class Server:
                 "presence": self._presence.get(res["agent_id"]) or self._presence_of(res)}
 
     def _resident_agent(self, agent_id: str) -> tuple[dict, str | None]:
+        """The resident, and the agents folder its definition is looked up from:
+        the sign-in's, which also reads this app's own (`agents._dirs`)."""
         res = self.db.residents.resident(agent_id)
         if res is None:
             raise Err("no_resident", "no such agent")
@@ -4769,7 +4772,8 @@ class Server:
         if not a:
             return {"agent_id": res["agent_id"], "editable": False}
         own = (not Path(a["path"]).is_symlink()
-               and Path(a["path"]).parent.resolve() == agents._own_agents_dir(home).resolve()
+               and Path(a["path"]).parent.resolve() in (agents._own_agents_dir(home).resolve(),
+                                                        agents.DEFAULT_AGENTS.resolve())
                and not agents.is_store_bundle(a))
         return {"agent_id": res["agent_id"], "label": a.get("label"), "description": a.get("description"),
                 "character": a.get("character"), "color": a.get("color"),
@@ -4779,7 +4783,10 @@ class Server:
         """`{agent_id, label?, description?, character?, color?, persona?}` -> the resident row.
         Only an agent made here; its home chat takes the new definition on its next turn."""
         res, home = self._resident_agent(str(d.get("agent_id") or ""))
-        await asyncio.to_thread(agents.update_own, home, res["agent_id"], d.get("label"), d.get("description"),
+        found = agents.find(res["agent_id"], home, None)
+        # Made on the panel means kept in this app's own folder.
+        owner = None if found and Path(found["path"]).parent.resolve() == agents.DEFAULT_AGENTS.resolve() else home
+        await asyncio.to_thread(agents.update_own, owner, res["agent_id"], d.get("label"), d.get("description"),
                                 d.get("character"), d.get("color"), d.get("persona"))
         if res.get("home_chat_id") and (s := self.sessions.peek(res["home_chat_id"])):
             await s.reconfigure()
@@ -4794,10 +4801,24 @@ class Server:
         written into the folder of the sign-in its home chat will run on, so
         the chat finds it, and it becomes a resident with a home at once."""
         provider = d.get("provider") or "claude"
+        if provider not in PROVIDERS:
+            raise Err("unknown_provider", "unknown tool")
+        # Checked before anything is written: a folder its home chat could not
+        # open would leave an agent on disk with no home.
+        if d.get("cwd") and (err := self.policy.cwd_error(str(d["cwd"]))):
+            raise Err(err, "that folder cannot be opened")
         account_id = d.get("account_id") or None
         if not account_id and not self.cfg.demo:
             account_id = await self._live_account({"provider": provider, "account_id": None}) or None
-        home = self._account(account_id, provider).home
+        quiet = None
+        if d.get("quiet_hours"):
+            try:
+                quiet = residentsmod.parse_quiet(d["quiet_hours"])
+            except residentsmod.ResidentError as exc:
+                raise self._resident_err(exc)
+        # Into the agents this app keeps for the computer, which every sign-in
+        # reads (agents._dirs): the agent outlives a change of account.
+        home = None
         name = str(d.get("name") or d.get("label") or "")
         persona = str(d.get("prompt") or "").strip()
         label = str(d.get("label") or name).strip()
@@ -4805,17 +4826,25 @@ class Server:
                   + (persona or "Help the owner with whatever they bring to you.")).strip()
         a = await asyncio.to_thread(agents.write_own, home, name, label, str(d.get("description") or ""),
                                     d.get("character"), d.get("color"), prompt)
+        if self.db.residents.resident(a["id"]):
+            # A row left by an agent of the same name that was removed: not
+            # this one's home, routines or settings.
+            for r in self.db.residents.routines(a["id"]):
+                self.db.residents.remove_routine(r["id"])
+            self.db.residents.drop_resident(a["id"])
         res = self.db.residents.put_resident(
             a["id"], provider=provider, account_id=account_id,
             cwd=d.get("cwd") or self.new_chat_cwd(),
-            proactivity=d.get("proactivity") if d.get("proactivity") in residentsmod.PROACTIVITY else "normal")
-        if d.get("quiet_hours"):
-            try:
-                qs, qe = residentsmod.parse_quiet(d["quiet_hours"])
-            except residentsmod.ResidentError as exc:
-                raise self._resident_err(exc)
-            res = self.db.residents.put_resident(a["id"], quiet_start=qs, quiet_end=qe)
-        cid = await self.resident_home(res)
+            proactivity=d.get("proactivity") if d.get("proactivity") in residentsmod.PROACTIVITY else "normal",
+            **({"quiet_start": quiet[0], "quiet_end": quiet[1]} if quiet else {}))
+        try:
+            cid = await self.resident_home(res)
+        except Exception:
+            # No home, no agent: nothing half made stays behind to be refused
+            # as a duplicate on the next try.
+            self.db.residents.drop_resident(a["id"])
+            Path(a["path"]).unlink(missing_ok=True)
+            raise
         if d.get("brief"):
             try:
                 self.residents.add(a["id"], "Morning brief",
@@ -4835,7 +4864,10 @@ class Server:
         """`{agent_id, account_id?, provider?}` -> `{resident, chat_id}`: the
         agent's home chat, made a resident and given one if it had neither."""
         res = await self._resident_for(d, create=d.get("create", True) is not False)
+        had = res.get("home_chat_id")
         cid = await self.resident_home(res)
+        if cid != had:
+            self.resident_changed(res["agent_id"])
         self._presence_soon()
         return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"])), "chat_id": cid}
 
@@ -4954,11 +4986,16 @@ class Server:
         """Work presence out again in a moment: a turn sends several
         `chat.updated` in a row, and one look after them is enough."""
         if self._presence_task and not self._presence_task.done():
+            self._presence_again = True
             return
 
         async def later() -> None:
-            await asyncio.sleep(0.4)
-            await self.presence_refresh()
+            while True:
+                self._presence_again = False
+                await asyncio.sleep(0.4)
+                await self.presence_refresh()
+                if not self._presence_again:
+                    return
         self._presence_task = asyncio.create_task(later())
 
     async def presence_refresh(self) -> None:

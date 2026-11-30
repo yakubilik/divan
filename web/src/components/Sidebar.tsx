@@ -523,7 +523,8 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
     if (!slot) return [] as Section[];
     // An agent's home chat is in the roster above, as the agent: not twice.
     const homes = new Set((slot.residents ?? []).map((r) => r.home_chat_id).filter(Boolean));
-    const chats = homes.size ? slot.chats.filter((c) => !homes.has(c.id)) : slot.chats;
+    // A search looks through them too: the roster does not search.
+    const chats = homes.size && !query.trim() ? slot.chats.filter((c) => !homes.has(c.id)) : slot.chats;
     return hostSections({ chats, groups: slot.groups, hostKey: focus!, query, who, names, saved, now,
                           agents: slot.agentMarks });
   }, [fleetWide, hosts, hostOrder, slot?.chats, slot?.groups, slot?.agentMarks, slot?.residents, focus, query, now, saved.join('\n'),
