@@ -268,8 +268,7 @@ against the phone's side of both. The tunnel itself is not in the test.
 
 A computer that shows this one in its panel (`docs/PROTOCOL.md`, Peers) can
 come through the door too, so that the two need no network in common. On this
-one, `divan pair --link`; on the other, the code goes where any pairing link
-does: the panel's add-a-computer box, or
+one, `divan pair --link`; on the other:
 
 ```bash
 divan peer add 'divan://link?…'                # a new row
@@ -281,7 +280,8 @@ key of its own, in `~/.divan/link/peers/`, the pin checked before a byte is
 said, the door's addresses first and the relay and the tunnel 0.4 s after. It
 keeps a port on loopback for each such computer, in `peers.json` as its
 address, and gives every connection to it a connection of its own to the door.
-When that port is held by another program nothing is sent to it, and the
+The port answers only a request that carries the token this daemon holds for
+that computer. When another program holds it nothing is sent to it, and the
 computer counts as unreachable until the port is free.
 
 `daemon/scripts/test_link.py` holds a real door to the pairing rules, the

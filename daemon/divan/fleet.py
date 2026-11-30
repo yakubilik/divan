@@ -26,6 +26,7 @@ ever sent in.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import ipaddress
 import json
 import logging
@@ -35,6 +36,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+import websockets
 
 from . import link_peer
 
@@ -169,6 +172,17 @@ def auth_headers(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+#: websockets 15 looks for a proxy by itself; before that there is none to refuse.
+_PROXY_ARG = "proxy" in inspect.signature(websockets.connect).parameters
+
+
 async def dial(host: str, port: int, token: str):
     """An open, authenticated socket to a peer, or PeerError.
 
@@ -177,12 +191,13 @@ async def dial(host: str, port: int, token: str):
     after accepting; that is waited for here, so a socket handed back is one
     that was let in.
     """
-    import websockets
     uri = _base(host, port, "wss", "ws") + "/ws"
+    # A linked peer's port is on this machine, and so is never a proxy's to dial.
+    direct = {"proxy": None} if _loopback(host) and _PROXY_ARG else {}
     try:
         ws = await asyncio.wait_for(
             websockets.connect(uri, additional_headers=auth_headers(token),
-                               max_size=MAX_MESSAGE, open_timeout=CONNECT_TIMEOUT_S),
+                               max_size=MAX_MESSAGE, open_timeout=CONNECT_TIMEOUT_S, **direct),
             CONNECT_TIMEOUT_S + 1)
     except Exception as exc:
         raise PeerError("peer_unreachable", f"{host}:{port} did not answer") from exc
@@ -215,13 +230,41 @@ async def register(text: str, self_fp: str = "") -> dict:
         raise PeerError("peer_is_self", "that link is for this computer")
     try:
         answer, pem = await link_peer.pair(route, code)
-        async with link_peer.reach("", 0, route.as_dict(), pem) as (host, port):
-            info = await probe(host, port, str(answer["token"]))
     except link_peer.LinkPeerError as exc:
         raise PeerError(exc.code, str(exc)) from exc
-    return {"host": "127.0.0.1", "port": 0, "token": str(answer["token"]), "name": name or route.label,
-            "device_id": str(answer.get("device_id") or "")[:40] or None,
-            "link": route.as_dict(), "pem": pem, "info": info}
+    fields = {"host": "127.0.0.1", "port": 0, "token": str(answer["token"]), "name": name or route.label,
+              "device_id": str(answer.get("device_id") or "")[:40] or None,
+              "link": route.as_dict(), "pem": pem}
+    try:
+        async with link_peer.reach("", 0, fields["token"], fields["link"], pem) as (host, port):
+            fields["info"] = await probe(host, port, fields["token"])
+    except BaseException:
+        await give_back(fields)
+        raise
+    return fields
+
+
+def pin_of(text: str) -> str:
+    """The pin in a link-door code, before it is spent. Empty for other links."""
+    linked = link_peer.parse(text)
+    return linked[0].fp if linked else ""
+
+
+async def give_back(fields: dict) -> None:
+    """A code was spent and nothing came of it: the device it made over there
+    goes. Nothing to do for an ordinary link, whose credential was not made here."""
+    if fields.get("pem"):
+        await revoke(Peer(id="", name="", host=fields["host"], port=fields["port"], token=fields["token"],
+                          link=fields["link"]), fields["pem"])
+
+
+async def retire(old: Peer, pem: bytes | None, directory: "Directory") -> None:
+    """A credential that was replaced or removed: revoked, and then the key it
+    was shown with, unless a row still uses that."""
+    await revoke(old, pem)
+    fp = (old.link or {}).get("fp")
+    if fp and not any((p.link or {}).get("fp") == fp for p in directory.all()):
+        link_peer.forget(fp)
 
 
 async def probe(host: str, port: int, token: str) -> dict:
@@ -243,7 +286,7 @@ async def revoke(peer: Peer, pem: bytes | None = None) -> bool:
     """Tell the peer to forget this daemon's credential. Best effort. `pem` is
     the pair it was reached with, when that has been replaced since."""
     try:
-        async with link_peer.reach(peer.host, peer.port, peer.link, pem) as (host, port):
+        async with link_peer.reach(peer.host, peer.port, peer.token, peer.link, pem) as (host, port):
             ws, _ = await dial(host, port, peer.token)
             try:
                 await ws.send(json.dumps({"id": 1, "type": "device.revoke_self", "data": {}}))
@@ -377,7 +420,10 @@ class Directory:
         reached one way and is now reached another. Returns the peer and the
         one it replaced, whose credential the caller should revoke.
         """
-        old = self.get(replace) if replace else self.match(fields)
+        same = self.match(fields)
+        old = self.get(replace) if replace else same
+        if replace and same is not None and same.id != replace:
+            raise link_peer.LinkPeerError("already_peer", f"that computer is already here, as {same.name} ({same.id})")
         port = fields["port"]
         if fields.get("link"):
             port = old.port if old and old.link else link_peer.free_port(

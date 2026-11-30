@@ -399,16 +399,19 @@ def cmd_peer(args: argparse.Namespace) -> None:
         if gone is None:
             print("no such peer")
             sys.exit(1)
-        asyncio.run(fleet.revoke(gone))
         peers.remove(gone.id)
-        if gone.link:
-            link_peer.forget(gone.link["fp"])
+        asyncio.run(fleet.retire(gone, None, peers))
         print(f"removed {gone.name} ({gone.id})")
         return
     asked = getattr(args, "replace", None)
     old = peers.get(asked) if asked else None
     if asked and old is None:
         print("no such peer to replace", file=sys.stderr)
+        sys.exit(2)
+    names = cfg.person_names()
+    owner = args.owner or (names[0] if names else None)
+    if owner and names and owner not in names:
+        print(f"no such person: {owner}", file=sys.stderr)
         sys.exit(2)
     from . import link
     identity = link.link_dir() / "identity.pem"
@@ -417,23 +420,18 @@ def cmd_peer(args: argparse.Namespace) -> None:
     except fleet.PeerError as exc:
         print(f"{exc.code}: {exc}", file=sys.stderr)
         sys.exit(2)
-    names = cfg.person_names()
-    owner = args.owner or (names[0] if names else None)
-    if owner and names and owner not in names:
-        print(f"no such person: {owner}", file=sys.stderr)
-        sys.exit(2)
     old = old or peers.match(fields)
     old_pem = None
     if old is not None and old.link and link_peer.pem_path(old.link["fp"]).exists():
         old_pem = link_peer.pem_path(old.link["fp"]).read_bytes()
     try:
-        peer, replaced = peers.put(fields, str(fields["info"].get("name") or fields["name"])[:80], owner, cfg.port,
-                                   asked)
-    except link_peer.LinkPeerError as exc:
-        print(f"{exc.code}: {exc}", file=sys.stderr)
+        peer, replaced = peers.put(fields, str(fields["info"].get("name") or fields["name"])[:80], owner, cfg.port, asked)
+    except (link_peer.LinkPeerError, OSError) as exc:
+        asyncio.run(fleet.give_back(fields))
+        print(f"not registered: {exc}", file=sys.stderr)
         sys.exit(2)
     if replaced is not None:
-        asyncio.run(fleet.revoke(replaced, old_pem))
+        asyncio.run(fleet.retire(replaced, old_pem, peers))
     print(f"{'re-paired' if replaced else 'registered'} {peer.name} ({peer.id}) at {peer.addr}")
 
 

@@ -20,6 +20,7 @@ import contextlib
 import json
 import logging
 import re
+import secrets
 import socket
 import ssl
 import tempfile
@@ -40,14 +41,22 @@ HEAD_START_S = 0.4
 #: How long reaching the door may take, however it is reached.
 DIAL_S = 10
 #: Dials in flight at once for one peer. The door gives a source six places for
-#: connections that have proved nothing, and shows out the oldest for a seventh.
-DIALS_AT_ONCE = 4
-#: A tunnel's name, as it is dialled. A test points this at a carrier.
-TUNNEL_URL = "wss://{}/"
+#: connections that have proved nothing, and shows out the oldest for a seventh;
+#: one dial can be two of them, by a relay and by a tunnel.
+DIALS_AT_ONCE = 3
+#: Connections to one peer at once; its door has room for 64 of a device's.
+OPEN_MAX = 48
 #: What is read of a connection before there is a door to pass it to.
 EARLY_MAX = 65536
+#: How long a caller has to say what it wants, and how much it may take.
+HEAD_S = 10
+HEAD_MAX = 16384
+#: A door's own addresses: a home network's, a tailnet's, v4 and v6.
+ADDRS_MAX = 8
 #: Where a linked peer's loopback port is looked for, above the daemon's own.
 PORTS = range(30, 60)
+#: A tunnel's name, as it is dialled. A test points this at a carrier.
+TUNNEL_URL = "wss://{}/"
 _ADDR = re.compile(r"(\[[0-9A-Fa-f:]+\]|[^\s:\[\]]+):(\d{1,5})")
 
 
@@ -80,17 +89,16 @@ class Route:
         """Out of peers.json, or anything else that might not be one."""
         if not isinstance(raw, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(raw.get("fp") or "")):
             return None
-        addrs = [a for a in raw.get("addrs") or [] if isinstance(a, str) and _endpoint(a)]
+        addrs = list(dict.fromkeys(a for a in raw.get("addrs") or [] if isinstance(a, str) and _endpoint(a)))[:ADDRS_MAX]
         relay = str(raw.get("relay") or "")
         return cls(raw["fp"], addrs, relay if linkmod.parse_relay(relay) else "",
                    linkmod.parse_tunnel(str(raw.get("tunnel") or "")) or "")
 
     @property
     def label(self) -> str:
-        """`host:port` a person would know it by, and no other computer has."""
-        if self.tunnel:
-            return f"{self.tunnel}:443"
-        return self.addrs[0] if self.addrs else f"{self.fp[:16]}:443"
+        """`host:port` for the panel, which keeps a computer under it: no two may
+        have the same, and a home network's addresses are the next home's too."""
+        return f"{self.tunnel or 'door-' + self.fp[:12]}:443"
 
 
 def parse(text: str) -> tuple[Route, str, str] | None:
@@ -150,12 +158,13 @@ async def _through_tunnel(name: str, ctx: ssl.SSLContext):
     ws = await connect(TUNNEL_URL.format(name), compression=None, max_size=linkmod.TUNNEL_FRAME_MAX, max_queue=8,
                        ping_interval=linkmod.TUNNEL_PING_S, ping_timeout=None,
                        open_timeout=DIAL_S, close_timeout=linkmod.GOODBYE_S)
-    ours, theirs = socket.socketpair()
-    for s in (ours, theirs):
-        s.setblocking(False)
     f_writer = None
     carrying: asyncio.Task | None = None
+    ours = theirs = None
     try:
+        ours, theirs = socket.socketpair()
+        for s in (ours, theirs):
+            s.setblocking(False)
         f_reader, f_writer = await asyncio.open_connection(sock=theirs)
 
         async def up() -> None:
@@ -189,11 +198,13 @@ async def _through_tunnel(name: str, ctx: ssl.SSLContext):
         return await asyncio.open_connection(sock=ours, ssl=ctx, server_hostname="divan-link",
                                              ssl_handshake_timeout=DIAL_S)
     except BaseException:
-        ours.close()
+        if ours is not None:
+            ours.close()
         if carrying is not None:
             carrying.cancel()
         else:
-            theirs.close()
+            if theirs is not None:
+                theirs.close()
             ws.transport.abort()
         if f_writer is not None:
             f_writer.transport.abort()
@@ -202,6 +213,11 @@ async def _through_tunnel(name: str, ctx: ssl.SSLContext):
 
 #: Tunnel carriers in flight, held so that they are not collected.
 _carriers: set[asyncio.Task] = set()
+
+
+def _drop(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is None:
+        task.result()[1].transport.abort()
 
 
 async def open_door(route: Route, pem: Path | None):
@@ -238,13 +254,15 @@ async def open_door(route: Route, pem: Path | None):
             if not done:
                 break
             won = next((t for t in done if not t.cancelled() and t.exception() is None), None)
+    except BaseException:
+        won = None                                # nobody is there to take it
+        raise
     finally:
         for t in tasks:
             if t is not won:
                 t.cancel()
-        for r in await asyncio.gather(*(t for t in tasks if t is not won), return_exceptions=True):
-            if isinstance(r, tuple):              # answered too, and second
-                r[1].transport.abort()
+                # Answered too, and second, or to nobody.
+                t.add_done_callback(_drop)
     if won is None:
         raise LinkPeerError("peer_unreachable", f"{route.label} did not answer, or is not the computer that was paired")
     return won.result()
@@ -289,14 +307,39 @@ def keep(fp: str, pem: bytes) -> None:
 # ── the local port ───────────────────────────────────────────────────────────
 
 class Local:
-    """One door's port on loopback."""
+    """One door's port on loopback.
 
-    def __init__(self, route: Route, pem: Path):
+    Any program on this computer can dial it, another user's too, and behind it
+    the door takes the bytes for this computer's. So the first thing said has to
+    be a request that carries the token this daemon holds for that peer: to
+    anybody else the port is shut, as the peer's own would be. And none may
+    claim to come through a tunnel: over there it would be believed.
+    """
+
+    def __init__(self, route: Route, pem: Path, token: str):
         self.route = route
         self.pem = pem
+        self.token = token
         self._server: asyncio.Server | None = None
         self._gate = asyncio.Semaphore(DIALS_AT_ONCE)
         self._open: set[asyncio.Task] = set()
+
+    def _admitted(self, head: bytes) -> bool:
+        lines = head.split(b"\r\n")
+        target = lines[0].split(b" ")
+        token = self.token.encode()
+        ok = False
+        if len(target) == 3 and b"?" in target[1]:
+            asked = parse_qs(target[1].split(b"?", 1)[1].decode("latin-1")).get("token") or []
+            ok = any(secrets.compare_digest(t.encode(), token) for t in asked)
+        for line in lines[1:]:
+            name, _, value = line.partition(b":")
+            name = name.strip().lower()
+            if name == b"cf-connecting-ip":
+                return False
+            if name == b"authorization" and value.strip()[:7].lower() == b"bearer ":
+                ok = ok or secrets.compare_digest(value.strip()[7:].strip(), token)
+        return ok
 
     async def start(self, port: int = 0) -> None:
         self._server = await asyncio.start_server(self._serve, "127.0.0.1", port)
@@ -314,6 +357,9 @@ class Local:
         await asyncio.gather(*self._open, return_exceptions=True)
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if len(self._open) >= OPEN_MAX:
+            writer.transport.abort()
+            return
         me = asyncio.current_task()
         self._open.add(me)
         try:
@@ -328,6 +374,19 @@ class Local:
 
     async def _join(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         early = bytearray()
+        try:
+            async with asyncio.timeout(HEAD_S):
+                while b"\r\n\r\n" not in early:
+                    data = await reader.read(HEAD_MAX)
+                    if not data or len(early) > HEAD_MAX:
+                        return
+                    early.extend(data)
+        except TimeoutError:
+            return
+        if not self._admitted(bytes(early).split(b"\r\n\r\n", 1)[0]):
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await linkmod.finish(writer)
+            return
 
         async def gave_up() -> None:
             """Ends when the caller has. What it says meanwhile is kept."""
@@ -345,13 +404,22 @@ class Local:
         door, gone = asyncio.create_task(dial()), asyncio.create_task(gave_up())
         try:
             await asyncio.wait({door, gone}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
+        except BaseException:
+            door.cancel()
+            door.add_done_callback(_drop)
             gone.cancel()
-            if not door.done():
-                door.cancel()
-            await asyncio.gather(door, gone, return_exceptions=True)
-        if door.cancelled():
+            raise
+        gone.cancel()
+        if not door.done():
+            door.cancel()
+            door.add_done_callback(_drop)
             return
+        try:
+            await gone                    # what it read last is in `early`
+        except (asyncio.CancelledError, OSError):
+            if asyncio.current_task().cancelling():
+                door.add_done_callback(_drop)
+                raise
         d_reader, d_writer = door.result()
         try:
             d_writer.write(bytes(early))
@@ -377,7 +445,8 @@ class Forwarder:
         """Whether the peer's port is ours. When it is not, it is somebody
         else's, and nothing of this computer's is said to it."""
         have = self.locals.get(peer.id)
-        return have is not None and have.port == peer.port
+        return have is not None and (have.port, have.token, have.route) == (
+            peer.port, peer.token, Route.of(peer.link))
 
     async def sync(self) -> None:
         async with self._lock:
@@ -387,12 +456,12 @@ class Forwarder:
                 if route is not None:
                     want[p.id] = (p, route)
             for pid in [i for i, have in self.locals.items()
-                        if i not in want or have.port != want[i][0].port or have.route != want[i][1]]:
+                        if i not in want or not self.listening(want[i][0])]:
                 await self.locals.pop(pid).close()
             for pid, (p, route) in want.items():
                 if pid in self.locals:
                     continue
-                local = Local(route, pem_path(route.fp))
+                local = Local(route, pem_path(route.fp), p.token)
                 try:
                     await local.start(p.port)
                 except OSError as exc:
@@ -433,7 +502,7 @@ def free_port(base: int, taken: set[int]) -> int:
 
 
 @contextlib.asynccontextmanager
-async def reach(host: str, port: int, link, pem: bytes | None = None):
+async def reach(host: str, port: int, token: str, link, pem: bytes | None = None):
     """(host, port) to dial a peer at, whether or not this process is the daemon
     that keeps its port open: a linked one gets a port for the while. `pem` is a
     pair not kept yet."""
@@ -448,7 +517,7 @@ async def reach(host: str, port: int, link, pem: bytes | None = None):
         if pem is not None:
             path = Path(d) / "pair.pem"
             linkmod._write_private(path, pem)
-        local = Local(route, path)
+        local = Local(route, path, token)
         await local.start()
         try:
             yield "127.0.0.1", local.port

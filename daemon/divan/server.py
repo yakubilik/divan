@@ -2446,30 +2446,42 @@ class Server:
         answer, or does not take the token, is not registered. Pairing the same
         address again replaces its credential and keeps its one row.
         """
+        text = str(d.get("link") or "")
+        # Whose computer it is comes first: a link-door code is spent by asking.
+        pin = fleetmod.pin_of(text)
+        taken = next((p for p in self.peers.all() if pin and (p.link or {}).get("fp") == pin), None)
+        self.cfg.refresh_tunnel()
+        if taken is not None and not self._peer_for(dev, taken.id):
+            raise Err("forbidden", "that computer is registered by somebody else")
         try:
-            fields = await fleetmod.register(str(d.get("link") or ""), self._own_pin())
+            fields = await fleetmod.register(text, self._own_pin())
         except fleetmod.PeerError as exc:
             raise Err(exc.code, str(exc))
         info = fields["info"]
-        if info.get("started_at") == self.started and info.get("name") == self.cfg.host_name:
-            # This very daemon, reached by another address. Its own panel
-            # already talks to it; a gateway to itself would be a second row.
-            raise Err("peer_is_self", "that link is for this computer")
-        self.cfg.refresh_tunnel()
-        owner = self.cfg.person_of(dev.id) if self.cfg.person_names() else None
-        existing = self.peers.match(fields)
-        if existing is not None and not self._peer_for(dev, existing.id):
-            raise Err("forbidden", "that computer is registered by somebody else")
-        old_pem = self._peer_pem(existing)
+        old_pem = None
         try:
-            peer, replaced = self.peers.put(fields, str(info.get("name") or fields["name"])[:80], owner, self.cfg.port)
+            if info.get("started_at") == self.started and info.get("name") == self.cfg.host_name:
+                # This very daemon, reached by another address. Its own panel
+                # already talks to it; a gateway to itself would be a second row.
+                raise Err("peer_is_self", "that link is for this computer")
+            owner = self.cfg.person_of(dev.id) if self.cfg.person_names() else None
+            existing = self.peers.match(fields)
+            if existing is not None and not self._peer_for(dev, existing.id):
+                raise Err("forbidden", "that computer is registered by somebody else")
+            old_pem = self._peer_pem(existing)
+            peer, replaced = self.peers.put(
+                fields, str(info.get("name") or fields["name"])[:80], owner, self.cfg.port)
         except link_peer.LinkPeerError as exc:
+            self._background(fleetmod.give_back(fields))
             raise Err(exc.code, str(exc))
+        except (Err, OSError):
+            self._background(fleetmod.give_back(fields))
+            raise
         log.warning("peer %s (%s) registered at %s by device %s (%s)",
                     peer.name, peer.id, peer.addr, dev.name, dev.id)
         await self.link_peers.sync()
         if replaced is not None:
-            self._background(fleetmod.revoke(replaced, old_pem))
+            self._background(fleetmod.retire(replaced, old_pem, self.peers))
         await self._fleet_changed()
         return peer.public()
 
@@ -2498,11 +2510,9 @@ class Server:
             raise Err("no_peer", "no such computer")
         pem = self._peer_pem(peer)
         self.peers.remove(peer.id)
-        if pem is not None:
-            link_peer.forget(peer.link["fp"])
         await self.link_peers.sync()
         log.warning("peer %s (%s) removed by device %s (%s)", peer.name, peer.id, dev.name, dev.id)
-        self._background(fleetmod.revoke(peer, pem))
+        self._background(fleetmod.retire(peer, pem, self.peers))
         await self._fleet_changed()
         return {"id": peer.id}
 
@@ -2621,7 +2631,9 @@ class Server:
             if request.headers.get(h):
                 headers[h.title()] = request.headers[h]
         body = await request.body()
-        client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=fleetmod.CONNECT_TIMEOUT_S))
+        # A linked peer's port is on this machine, and so is never a proxy's to dial.
+        client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=fleetmod.CONNECT_TIMEOUT_S),
+                                   trust_env=not peer.link)
         try:
             r = await client.send(client.build_request(
                 request.method, f"{fleetmod.http_base(peer)}/{rest}",

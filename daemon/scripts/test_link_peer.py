@@ -108,7 +108,7 @@ async def main() -> None:
     fields = await fleet.register(code())
     peer, replaced = peers.put(fields, fields["info"]["name"], None)
     await forwarder.sync()
-    check(replaced is None and peer.name == "desk" and peer.addr == direct[0] and peer.host == "127.0.0.1",
+    check(replaced is None and peer.name == "desk" and peer.addr == f"door-{identity.fp[:12]}:443" and peer.host == "127.0.0.1",
           "a link-door code registers a peer", peer)
     check((await ask(peer)).get("id") == 7, "and the gateway's own dial reaches it through the local port")
     check(await download(peer) == BIG, "a download arrives whole, the daemon hanging up behind it")
@@ -126,18 +126,52 @@ async def main() -> None:
     check(await download(peer) == BIG, "and a download through the tunnel arrives whole")
     many = await asyncio.gather(*(ask(peer) for _ in range(16)), return_exceptions=True)
     check(all(isinstance(m, dict) for m in many), "16 sockets at once all get their answer", many)
-    check(await fleet.revoke(first, old_pem) and revoked == [first.device_id], "the credential it replaced is given back", revoked)
-    check((await ask(peer)).get("id") == 7, "and the one in use is not")
+    await fleet.retire(first, old_pem, peers)
+    check(revoked == [first.device_id], "the credential it replaced is given back", revoked)
+    check((await ask(peer)).get("id") == 7, "the one in use is not touched")
+
+    # Both ways at once: the direct one wins, and nothing is left of the other.
+    both = link_peer.Route(identity.fp, direct, "", "desk.example.org")
+    won = await asyncio.gather(*(link_peer.open_door(both, pem) for _ in range(6)))
+    for _, w in won:
+        w.transport.abort()
+    slow = link_peer.Route(identity.fp, ["192.0.2.1:9"], "", "desk.example.org")
+    _, w = await asyncio.wait_for(link_peer.open_door(slow, pem), 3)
+    w.transport.abort()
+    for _ in range(40):
+        if not link_peer._carriers and not carrier._places:
+            break
+        await asyncio.sleep(0.1)
+    check(not link_peer._carriers and not carrier._places, "a dead address does not hold a dial up, and no carrier is left behind",
+          (link_peer._carriers, carrier._places))
+
+    # The port itself: this daemon's token, and no word about a tunnel.
+    async def answer(head: bytes) -> bytes:
+        r, w = await asyncio.open_connection(peer.host, peer.port)
+        w.write(head)
+        got = await asyncio.wait_for(r.read(64), 12)
+        w.close()
+        return got[:12]
+    bearer = b"Authorization: Bearer " + peer.token.encode() + b"\r\n"
+    get = b"GET /x HTTP/1.1\r\nHost: x\r\n"
+    heads = {"a stranger's request": get + b"\r\n", "another token": get + b"Authorization: Bearer nope\r\n\r\n",
+             "a claim to come through a tunnel": get + bearer + b"CF-Connecting-IP: 203.0.113.9\r\n\r\n"}
+    for label, head in heads.items():
+        check(await answer(head) == b"HTTP/1.1 403", f"the local port refuses {label}")
+    check(await answer(get + bearer + b"\r\n") == b"HTTP/1.1 200" and
+          await answer(b"GET /x?token=" + peer.token.encode() + b" HTTP/1.1\r\nHost: x\r\n\r\n") == b"HTTP/1.1 401",
+          "and takes this daemon's token, in a header or the query")
 
     # What must not work.
+    text = code()
     try:
-        await fleet.register(code(), identity.fp)
+        await fleet.register(text, identity.fp)
         said = "paired"
     except fleet.PeerError as exc:
         said = exc.code
-    check(said == "peer_is_self", "this computer's own code is not spent", said)
-    text = code()
-    await fleet.register(text)
+    check(said == "peer_is_self", "this computer's own code is refused", said)
+    await fleet.give_back(await fleet.register(text))
+    check(len(revoked) == 2, "unspent, it still pairs; and what a failed registration made over there goes", revoked)
     try:
         await fleet.register(text)
         said = "paired"
@@ -159,8 +193,34 @@ async def main() -> None:
               link.pair_link(identity.fp, "c" * 32, [], "x"), "", "https://example.org/?v=2"]
     check(not any(link_peer.parse(t) for t in broken), "half a code is no code", [bool(link_peer.parse(t)) for t in broken])
 
+    # Another row: one computer is one row, whichever way it was reached.
+    tail = fleet.Peer(id="tail", name="desk", host="100.64.0.9", port=8790, token="old")
+    peers.peers["tail"] = tail
+    peers.save()
+    fields = await fleet.register(code())
+    try:
+        peers.put(fields, "desk", None, replace="tail")
+        said = "put"
+    except link_peer.LinkPeerError as exc:
+        said = exc.code
+    check(said == "already_peer" and pem.exists(), "a second row for a computer already here is refused", said)
+    await fleet.give_back(fields)
+    gone = peers.remove(peer.id)
+    await forwarder.sync()
+    await fleet.retire(gone, None, peers)
+    check(not pem.exists(), "a removed peer's key goes with it")
+    fields = await fleet.register(code())
+    peer, replaced = peers.put(fields, "desk", None, replace="tail")
+    await forwarder.sync()
+    check(peer.id == "tail" and replaced == tail and (await ask(peer)).get("id") == 7,
+          "a computer on the tailnet becomes a linked one in its own row", (peer, replaced))
+
     # The port, and who holds it.
     check(forwarder.listening(peer), "the peer's port is ours")
+    import dataclasses
+    check(not forwarder.listening(dataclasses.replace(peer, token="new"))
+          and not forwarder.listening(dataclasses.replace(peer, link={**peer.link, "fp": "0" * 64})),
+          "but not for a credential or a door it does not serve yet")
     await forwarder.locals.pop(peer.id).close()
     with socket.socket() as squat:
         squat.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -171,23 +231,30 @@ async def main() -> None:
     await forwarder.sync()
     check(forwarder.listening(peer) and (await ask(peer)).get("id") == 7, "it is taken back when it is free")
 
-    # A door that is gone, and callers who do not wait for it.
+    # A door that answers nothing, and callers who do not wait for it.
     await door.close()
     await carrier.close()
-    gone = []
+    hole = await asyncio.start_server(lambda r, w: asyncio.sleep(60), "127.0.0.1", door.ports[0] if door.ports else 0)
+    at = hole.sockets[0].getsockname()[1]
+    forwarder.locals[peer.id].route = link_peer.Route(identity.fp, [f"127.0.0.1:{at}"])
     for _ in range(12):
         r, w = await asyncio.open_connection(peer.host, peer.port)
-        w.write(b"GET / HTTP/1.1\r\n\r\n")
+        w.write(get + b"Authorization: Bearer " + peer.token.encode() + b"\r\n\r\n")
+        await w.drain()
+        await asyncio.sleep(0.02)
         w.close()
-        gone.append(w)
+    await asyncio.sleep(0.5)
+    check(not forwarder.locals[peer.id]._open, "callers who gave up leave nothing behind", forwarder.locals[peer.id]._open)
+    hole.close()
+    forwarder.locals[peer.id].route = link_peer.Route(identity.fp, ["127.0.0.1:1"])
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
     try:
-        await asyncio.wait_for(fleet.dial(peer.host, peer.port, peer.token), 8)
+        await fleet.dial(peer.host, peer.port, peer.token)
         said = "reached"
     except fleet.PeerError as exc:
         said = exc.code
-    check(said == "peer_unreachable", "a peer whose door is gone is unreachable, and says so soon", said)
-    await asyncio.sleep(0.5)
-    check(not forwarder.locals[peer.id]._open, "callers who gave up leave nothing behind", forwarder.locals[peer.id]._open)
+    check(said == "peer_unreachable" and loop.time() - t0 < 2, "a peer whose door is gone is unreachable, and says so at once", (said, loop.time() - t0))
 
     peers.remove(peer.id)
     await forwarder.sync()
