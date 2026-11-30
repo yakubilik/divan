@@ -14,6 +14,8 @@ import Security
 /// talks to the outside: every connection it makes is TLS 1.3 to the door,
 /// accepted only if the certificate is the one named when the phone paired,
 /// and carrying the certificate the door signed for this phone.
+/// Away from home that connection is carried by a relay or a tunnel, neither
+/// of which can read it.
 
 public struct LinkError: Error, CustomStringConvertible {
   public let code: String
@@ -25,16 +27,23 @@ public struct LinkError: Error, CustomStringConvertible {
 }
 
 /// Where a computer can be found: the door's own addresses, tried first, and
-/// the relay for when none of them answers.
+/// for when none of them answers a relay, a tunnel, or both.
 public struct LinkRoute {
   public let fp: String
   public let addrs: [String]
   public let relay: String?
+  /// The host name a tunnel gave the computer (`wss://<name>/`).
+  public let tunnel: String?
 
-  public init(fp: String, addrs: [String], relay: String?) {
+  public init(fp: String, addrs: [String], relay: String?, tunnel: String? = nil) {
     self.fp = fp.lowercased()
     self.addrs = addrs
     self.relay = (relay ?? "").isEmpty ? nil : relay
+    // A name and nothing else: it is put into a URL, and it came out of a QR code.
+    let name = (tunnel ?? "").lowercased()
+    let plain = !name.isEmpty && name.count <= 253 && name.contains(".")
+      && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
+    self.tunnel = plain ? name : nil
   }
 
   /// The name the relay routes on: the pin in two labels, because a label
@@ -164,9 +173,9 @@ public enum LinkKeys {
 
 // MARK: - dialling
 
-/// One TLS connection to the door, direct or through the relay, whichever is
-/// ready first. The door's own addresses get a head start: at home they
-/// answer in milliseconds and the relay is never asked.
+/// One TLS connection to the door, direct, through the relay or through the
+/// tunnel, whichever is ready first. The door's own addresses get a head
+/// start: at home they answer in milliseconds and nothing else is asked.
 final class LinkDial {
   static let relayHeadStart: TimeInterval = 0.4
   static let limit: TimeInterval = 10
@@ -185,6 +194,7 @@ final class LinkDial {
     self.identity = identity
     self.queue = queue
     self.expected = route.addrs.compactMap(endpoint).count + (route.relay.flatMap(endpoint) == nil ? 0 : 1)
+      + (route.tunnel == nil ? 0 : 1)
   }
 
   /// Runs on `queue`, and calls back on it, once.
@@ -199,6 +209,25 @@ final class LinkDial {
       queue.asyncAfter(deadline: .now() + wait) { [weak self] in
         guard let self, !self.finished else { return }
         self.attempt(host, port, serverName: self.route.relayName)
+      }
+    }
+    if let name = route.tunnel {
+      // The same head start, and the same TLS: the bridge is a local port
+      // whose far end is the door, by way of the tunnel.
+      let wait = direct.isEmpty ? 0 : Self.relayHeadStart
+      queue.asyncAfter(deadline: .now() + wait) { [weak self] in
+        guard let self, !self.finished else { return }
+        LinkBridge.shared(name).port { [weak self] port in
+          self?.queue.async {
+            guard let self, !self.finished else { return }
+            guard let port, let local = NWEndpoint.Port(rawValue: port) else {
+              self.failed += 1
+              if self.failed >= self.expected { self.finish(nil) }
+              return
+            }
+            self.attempt(.ipv4(.loopback), local, serverName: nil)
+          }
+        }
       }
     }
     queue.asyncAfter(deadline: .now() + Self.limit) { [weak self] in self?.finish(nil) }
@@ -266,6 +295,223 @@ final class LinkDial {
     tcp.enableKeepalive = true
     tcp.keepaliveIdle = 30
     return NWParameters(tls: tls, tcp: tcp)
+  }
+}
+
+// MARK: - through a tunnel
+
+/// A local port whose far end is the door, by way of a tunnel (docs/LINK.md).
+///
+/// A tunnel carries a WebSocket and not a bare connection, and the system's
+/// TLS cannot be laid over one. So it is not asked to: the dial above makes
+/// its pinned TLS connection to this port, as it would to the door, and each
+/// connection here is joined to a WebSocket to the tunnel, a frame for every
+/// read. The TLS of that WebSocket is to the tunnel's edge and trusts what the
+/// system trusts. The one that matters is inside it and ends at the door.
+final class LinkBridge {
+  private static var all: [String: LinkBridge] = [:]
+  private static let lock = NSLock()
+
+  /// One for each tunnel, for as long as the app runs.
+  static func shared(_ name: String) -> LinkBridge {
+    lock.lock()
+    defer { lock.unlock() }
+    if let have = all[name] { return have }
+    let made = LinkBridge(name: name)
+    all[name] = made
+    return made
+  }
+
+  private let url: URL?
+  private let queue: DispatchQueue
+  private var listener: NWListener?
+  private var port: UInt16 = 0
+  private var asking: [(UInt16?) -> Void] = []
+  private var legs: [ObjectIdentifier: LinkLeg] = [:]
+
+  private init(name: String) {
+    url = URL(string: "wss://\(name)/")
+    queue = DispatchQueue(label: "dev.divan.link.bridge")
+  }
+
+  /// The port, opening the listener if it is not open: iOS may have taken the
+  /// socket while the app was suspended. Calls back on the bridge's own queue.
+  func port(_ done: @escaping (UInt16?) -> Void) {
+    queue.async {
+      guard self.url != nil else { return done(nil) }
+      if let listener = self.listener, listener.state == .ready, self.port != 0 { return done(self.port) }
+      self.asking.append(done)
+      if self.asking.count == 1 { self.listen() }
+    }
+  }
+
+  private func answer(_ port: UInt16?) {
+    let asking = self.asking
+    self.asking = []
+    for done in asking { done(port) }
+  }
+
+  private func listen() {
+    listener?.cancel()
+    listener = nil
+    port = 0
+    let params = NWParameters.tcp
+    params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+    guard let url, let listener = try? NWListener(using: params) else { return answer(nil) }
+    self.listener = listener
+    listener.stateUpdateHandler = { [weak self, weak listener] state in
+      guard let self, let listener, self.listener === listener else { return }
+      switch state {
+      case .ready:
+        self.port = listener.port?.rawValue ?? 0
+        self.answer(self.port == 0 ? nil : self.port)
+      case .failed, .cancelled:
+        self.listener = nil
+        self.port = 0
+        listener.cancel()
+        self.answer(nil)
+      default:
+        break
+      }
+    }
+    listener.newConnectionHandler = { [weak self] inbound in
+      guard let self else { return inbound.cancel() }
+      let leg = LinkLeg(inbound: inbound, url: url, queue: self.queue) { [weak self] leg in
+        self?.legs[ObjectIdentifier(leg)] = nil
+      }
+      self.legs[ObjectIdentifier(leg)] = leg
+      leg.start()
+    }
+    listener.start(queue: queue)
+  }
+}
+
+/// One connection from the dial, joined to one WebSocket to the tunnel.
+final class LinkLeg {
+  /// A tunnel's edge lets go of a WebSocket that has been silent for 100
+  /// seconds. The computer pings too; this is the phone's own word.
+  static let ping: TimeInterval = 25
+  /// A frame from the computer is one read of the door's, 64 KiB at most.
+  static let frameMax = 1 << 20
+
+  private let inbound: NWConnection
+  private let ws: NWConnection
+  private let queue: DispatchQueue
+  private let onClose: (LinkLeg) -> Void
+  private var pings: DispatchSourceTimer?
+  private var joined = false
+  private var closed = false
+
+  init(inbound: NWConnection, url: URL, queue: DispatchQueue, onClose: @escaping (LinkLeg) -> Void) {
+    self.inbound = inbound
+    self.queue = queue
+    self.onClose = onClose
+    let tcp = NWProtocolTCP.Options()
+    tcp.noDelay = true
+    tcp.connectionTimeout = Int(LinkDial.limit)
+    let params = NWParameters(tls: NWProtocolTLS.Options(), tcp: tcp)
+    let options = NWProtocolWebSocket.Options()
+    options.autoReplyPing = true
+    options.maximumMessageSize = Self.frameMax
+    params.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+    ws = NWConnection(to: .url(url), using: params)
+  }
+
+  func start() {
+    inbound.stateUpdateHandler = { [weak self] state in
+      switch state {
+      case .failed, .cancelled: self?.close()
+      default: break
+      }
+    }
+    ws.stateUpdateHandler = { [weak self] state in
+      guard let self else { return }
+      switch state {
+      case .ready:
+        if self.joined { return }
+        self.joined = true
+        // Nothing is read from the dial until there is somewhere to send it:
+        // its first bytes wait in the kernel meanwhile.
+        self.up()
+        self.down()
+        let timer = DispatchSource.makeTimerSource(queue: self.queue)
+        timer.schedule(deadline: .now() + Self.ping, repeating: Self.ping)
+        timer.setEventHandler { [weak self] in
+          guard let self, !self.closed else { return }
+          self.ws.send(content: Data(), contentContext: self.frame(.ping), isComplete: true, completion: .idempotent)
+        }
+        timer.resume()
+        self.pings = timer
+      case .waiting, .failed, .cancelled:
+        // No way to the tunnel from this network, or it went. The dial is
+        // told by its connection ending, and counts that as an answer: no.
+        self.close()
+      default:
+        break
+      }
+    }
+    inbound.start(queue: queue)
+    ws.start(queue: queue)
+  }
+
+  private func frame(_ opcode: NWProtocolWebSocket.Opcode) -> NWConnection.ContentContext {
+    NWConnection.ContentContext(identifier: "link", metadata: [NWProtocolWebSocket.Metadata(opcode: opcode)])
+  }
+
+  /// One read, one frame, and only then the next read, as in `LinkPipe`.
+  private func up() {
+    inbound.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
+      guard let self, !self.closed else { return }
+      if let data, !data.isEmpty {
+        self.ws.send(content: data, contentContext: self.frame(.binary), isComplete: true,
+                     completion: .contentProcessed { [weak self] sendError in
+          guard let self else { return }
+          if sendError != nil || complete || error != nil { return self.close() }
+          self.up()
+        })
+      } else if complete || error != nil {
+        self.close()
+      } else {
+        self.up()
+      }
+    }
+  }
+
+  private func down() {
+    ws.receiveMessage { [weak self] data, context, _, error in
+      guard let self, !self.closed else { return }
+      let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+      if let data, !data.isEmpty, meta?.opcode == .binary {
+        self.inbound.send(content: data, completion: .contentProcessed { [weak self] sendError in
+          guard let self else { return }
+          if sendError != nil { return self.close() }
+          self.down()
+        })
+      } else if error != nil || context == nil || meta?.opcode == .close || meta?.opcode == .text {
+        // The computer has finished. Everything before this was written, in
+        // order; the dial is told there is no more and hangs up itself, which
+        // ends this. If it never does, this ends anyway.
+        self.inbound.send(content: nil, contentContext: .finalMessage, isComplete: true,
+                          completion: .contentProcessed { [weak self] _ in
+          guard let self else { return }
+          self.queue.asyncAfter(deadline: .now() + 5) { [weak self] in self?.close() }
+        })
+      } else {
+        self.down()   // a pong, or an empty frame
+      }
+    }
+  }
+
+  func close() {
+    if closed { return }
+    closed = true
+    pings?.cancel()
+    pings = nil
+    inbound.stateUpdateHandler = nil
+    ws.stateUpdateHandler = nil
+    inbound.cancel()
+    ws.cancel()
+    onClose(self)
   }
 }
 
@@ -338,10 +584,19 @@ public enum LinkPairing {
 /// A listener on loopback for one computer. Every connection the app makes to
 /// it is given a TLS connection of its own to the door, and the two are joined.
 public final class LinkTunnel {
+  /// Dials in flight at once; the rest wait their turn. The door gives one
+  /// source six places for connections that have proved nothing yet and shows
+  /// the oldest out for a seventh. An app opening a screen makes more sockets
+  /// than that in one go, and through a relay or a tunnel, where a handshake
+  /// takes a second, the ones shown out were this phone's own.
+  static let dialsAtOnce = 4
+
   public let route: LinkRoute
   private let queue: DispatchQueue
   private var listener: NWListener?
   private var pipes: [ObjectIdentifier: LinkPipe] = [:]
+  private var waiting: [LinkPipe] = []
+  private var dialling = 0
   public private(set) var port: UInt16 = 0
 
   public init(route: LinkRoute, queue: DispatchQueue) {
@@ -360,9 +615,10 @@ public final class LinkTunnel {
 
   private func listen(on wanted: UInt16, fallback: Bool, _ done: @escaping (Result<UInt16, LinkError>) -> Void) {
     let params = NWParameters.tcp
-    // Loopback only. Another app on this phone can still dial it, and gets
-    // what a tailnet neighbour gets: a daemon that asks for a token.
-    params.acceptLocalOnly = true
+    // Loopback only, by the address it is bound to below. Another app on this
+    // phone can still dial it, and gets what a tailnet neighbour gets: a
+    // daemon that asks for a token. Not `acceptLocalOnly`: with it every
+    // connection from loopback is reset before it is handed over.
     params.allowLocalEndpointReuse = true
     params.requiredLocalEndpoint = .hostPort(
       host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: wanted) ?? .any)
@@ -397,14 +653,29 @@ public final class LinkTunnel {
         self?.pipes[ObjectIdentifier(pipe)] = nil
       }
       self.pipes[ObjectIdentifier(pipe)] = pipe
-      pipe.start()
+      pipe.accept()
+      self.waiting.append(pipe)
+      self.next()
     }
     listener.start(queue: queue)
+  }
+
+  private func next() {
+    while dialling < Self.dialsAtOnce, !waiting.isEmpty {
+      let pipe = waiting.removeFirst()
+      dialling += 1
+      pipe.dial { [weak self] in
+        guard let self else { return }
+        self.dialling -= 1
+        self.next()
+      }
+    }
   }
 
   public func close() {
     listener?.cancel()
     listener = nil
+    waiting = []
     for pipe in pipes.values { pipe.close() }
     pipes = [:]
   }
@@ -427,7 +698,9 @@ final class LinkPipe {
     self.onClose = onClose
   }
 
-  func start() {
+  /// Take the app's connection. Nothing is dialled yet, and nothing is read:
+  /// what the app sends meanwhile waits in the kernel.
+  func accept() {
     inbound.stateUpdateHandler = { [weak self] state in
       switch state {
       case .failed, .cancelled: self?.close()
@@ -435,12 +708,22 @@ final class LinkPipe {
       }
     }
     inbound.start(queue: queue)
-    // Without the certificate there is nothing to dial with: the door would
-    // take this for a phone that wants to pair.
-    guard let identity = LinkKeys.identity(route.fp) else { return close() }
+  }
+
+  /// Dial the door and join the two. `dialled` is called once, on the queue,
+  /// when the dial has its answer either way.
+  func dial(_ dialled: @escaping () -> Void) {
+    // The app gave up while this waited its turn; or there is no certificate,
+    // and without one there is nothing to dial with: the door would take this
+    // for a phone that wants to pair.
+    guard !closed, let identity = LinkKeys.identity(route.fp) else {
+      close()
+      return queue.async(execute: dialled)
+    }
     let dial = LinkDial(route: route, identity: identity, queue: queue)
     self.dial = dial
     dial.start { [weak self] conn in
+      dialled()
       guard let self else { conn?.cancel(); return }
       self.dial = nil
       guard let conn, !self.closed else { conn?.cancel(); return self.close() }

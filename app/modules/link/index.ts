@@ -2,12 +2,13 @@ import { requireNativeModule } from 'expo-modules-core';
 import { Platform } from 'react-native';
 
 /** Where a linked computer can be found, as its pairing code said: the pin of
- *  its certificate, the door's own addresses, and the relay for when none of
- *  them answers (docs/LINK.md). */
+ *  its certificate, the door's own addresses, and for when none of them
+ *  answers a relay (`host:port`) or a tunnel's host name (docs/LINK.md). */
 export interface LinkRoute {
   fp: string;
   addrs: string[];
   relay?: string | null;
+  tunnel?: string | null;
 }
 
 /** What the door answers a pairing with, less the certificate, which stays in
@@ -20,8 +21,8 @@ export interface LinkPaired {
 }
 
 interface LinkModule {
-  pair(fp: string, code: string, addrs: string[], relay: string | null): Promise<LinkPaired>;
-  open(fp: string, addrs: string[], relay: string | null): Promise<number>;
+  pair(fp: string, code: string, addrs: string[], relay: string | null, tunnel: string | null): Promise<LinkPaired>;
+  open(fp: string, addrs: string[], relay: string | null, tunnel: string | null): Promise<number>;
   forget(fp: string): Promise<void>;
 }
 
@@ -44,13 +45,13 @@ const missing = () => Promise.reject(Object.assign(new Error('link is not in thi
  *  (`bad_code`), or `unreachable` when nothing answered with the right
  *  certificate. */
 export function pairLink(route: LinkRoute, code: string): Promise<LinkPaired> {
-  return native ? native.pair(route.fp, code, route.addrs, route.relay ?? null) : missing();
+  return native ? native.pair(route.fp, code, route.addrs, route.relay ?? null, route.tunnel ?? null) : missing();
 }
 
 /** The port on 127.0.0.1 that leads to this computer. Cheap to ask again, and
  *  asked again on every return to the foreground. */
 export function openLink(route: LinkRoute): Promise<number> {
-  return native ? native.open(route.fp, route.addrs, route.relay ?? null) : missing();
+  return native ? native.open(route.fp, route.addrs, route.relay ?? null, route.tunnel ?? null) : missing();
 }
 
 /** Drop the key and certificate for a computer that was removed. */

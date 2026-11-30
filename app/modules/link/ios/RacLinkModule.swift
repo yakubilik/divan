@@ -13,8 +13,8 @@ public class RacLinkModule: Module {
   public func definition() -> ModuleDefinition {
     Name("RacLink")
 
-    AsyncFunction("pair") { (fp: String, code: String, addrs: [String], relay: String?, promise: Promise) in
-      let route = LinkRoute(fp: fp, addrs: addrs, relay: relay)
+    AsyncFunction("pair") { (fp: String, code: String, addrs: [String], relay: String?, tunnel: String?, promise: Promise) in
+      let route = LinkRoute(fp: fp, addrs: addrs, relay: relay, tunnel: tunnel)
       LinkPairing.pair(route: route, code: code, queue: self.queue) { result in
         switch result {
         case .success(let answer): promise.resolve(answer)
@@ -26,11 +26,12 @@ public class RacLinkModule: Module {
     /// The local port for this computer, opening the listener if it is not
     /// open. Asked again on every return to the foreground: iOS may have taken
     /// the socket while the app was suspended.
-    AsyncFunction("open") { (fp: String, addrs: [String], relay: String?, promise: Promise) in
+    AsyncFunction("open") { (fp: String, addrs: [String], relay: String?, tunnelName: String?, promise: Promise) in
       self.queue.async {
-        let route = LinkRoute(fp: fp, addrs: addrs, relay: relay)
+        let route = LinkRoute(fp: fp, addrs: addrs, relay: relay, tunnel: tunnelName)
         var tunnel = self.tunnels[route.fp]
-        if tunnel == nil || tunnel!.route.addrs != route.addrs || tunnel!.route.relay != route.relay {
+        if tunnel == nil || tunnel!.route.addrs != route.addrs || tunnel!.route.relay != route.relay
+            || tunnel!.route.tunnel != route.tunnel {
           tunnel?.close()
           tunnel = LinkTunnel(route: route, queue: self.queue)
           self.tunnels[route.fp] = tunnel
