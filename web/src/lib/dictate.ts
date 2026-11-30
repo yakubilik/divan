@@ -248,14 +248,16 @@ export async function install(lang: string): Promise<boolean> {
 
 /* ── the language this browser dictates in ────────────────────────────────── */
 
-const LANG_KEY = 'rac.dictate.lang';
+/** `.v2` because the key used to be filled with the browser's guess (below),
+ *  and a guess stored once read as a choice forever after. */
+const LANG_KEY = 'rac.dictate.lang.v2';
 
-/** The panel's own copy is English and pinned (`main.tsx`). What somebody
- *  *says* is a different question, and the browser's first language is a much
- *  better guess at it than the language the buttons are written in. */
+/** Turkish unless Preferences says otherwise. It was the browser's first
+ *  language, and a browser set up in the country you live in is not the
+ *  language you talk in: a Turkish speaker's Dutch Chrome sent every phrase to
+ *  whisper as `nl`, and whisper told the language does not detect it. */
 export function defaultLang(): string {
-  const first = (nav()?.languages?.[0] || nav()?.language || 'en-US').trim();
-  return first.includes('-') ? first : `${first}-${first.toUpperCase()}`;
+  return 'tr-TR';
 }
 
 export function dictateLang(): string {
