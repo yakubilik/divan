@@ -4754,6 +4754,37 @@ class Server:
                 "last": (home or {}).get("last_preview") or "",
                 "presence": self._presence.get(res["agent_id"]) or self._presence_of(res)}
 
+    def _resident_agent(self, agent_id: str) -> tuple[dict, str | None]:
+        res = self.db.residents.resident(agent_id)
+        if res is None:
+            raise Err("no_resident", "no such agent")
+        return res, self._account(res.get("account_id"), res.get("provider") or "claude").home
+
+    async def h_agent_get(self, dev: Device, d: dict) -> dict:
+        """`{agent_id}` -> `{agent_id, label, description, character, color, persona, editable}`:
+        what an agent's sheet edits."""
+        res, home = self._resident_agent(str(d.get("agent_id") or ""))
+        a = agents.find(res["agent_id"], home, res.get("cwd")) if not _agentless(res["agent_id"]) else None
+        if not a:
+            return {"agent_id": res["agent_id"], "editable": False}
+        own = (not Path(a["path"]).is_symlink()
+               and Path(a["path"]).parent.resolve() == agents._own_agents_dir(home).resolve()
+               and not agents.is_store_bundle(a))
+        return {"agent_id": res["agent_id"], "label": a.get("label"), "description": a.get("description"),
+                "character": a.get("character"), "color": a.get("color"),
+                "persona": agents.persona_of(a["path"]) if own else "", "editable": own}
+
+    async def h_agent_update(self, dev: Device, d: dict) -> dict:
+        """`{agent_id, label?, description?, character?, color?, persona?}` -> the resident row.
+        Only an agent made here; its home chat takes the new definition on its next turn."""
+        res, home = self._resident_agent(str(d.get("agent_id") or ""))
+        await asyncio.to_thread(agents.update_own, home, res["agent_id"], d.get("label"), d.get("description"),
+                                d.get("character"), d.get("color"), d.get("persona"))
+        if res.get("home_chat_id") and (s := self.sessions.peek(res["home_chat_id"])):
+            await s.reconfigure()
+        self.resident_changed(res["agent_id"])
+        return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"]))}
+
     async def h_agent_create(self, dev: Device, d: dict) -> dict:
         """`{name, label?, description?, character?, color?, prompt, proactivity?,
         quiet_hours?, provider?, account_id?, cwd?}` -> `{resident, chat_id}`.
@@ -4769,7 +4800,7 @@ class Server:
         name = str(d.get("name") or d.get("label") or "")
         persona = str(d.get("prompt") or "").strip()
         label = str(d.get("label") or name).strip()
-        prompt = (f"You are {label}, one of the owner's resident agents in Divan.\n\n"
+        prompt = (agents.PERSONA_LEAD.format(label=label) + "\n\n"
                   + (persona or "Help the owner with whatever they bring to you.")).strip()
         a = await asyncio.to_thread(agents.write_own, home, name, label, str(d.get("description") or ""),
                                     d.get("character"), d.get("color"), prompt)

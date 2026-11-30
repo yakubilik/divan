@@ -695,6 +695,46 @@ def write_own(account_home: str | None, name: str, label: str, description: str,
     return _one(target, "user") or {}
 
 
+PERSONA_LEAD = "You are {label}, one of the owner's resident agents in Divan."
+
+
+def persona_of(path: str) -> str:
+    """The personality a person wrote, without the line this app puts above it."""
+    text = body(path)
+    first, _, rest = text.partition("\n\n")
+    return rest.strip() if first.startswith("You are ") and "resident agents in Divan" in first else text
+
+
+def update_own(account_home: str | None, agent_id: str, label: str | None = None,
+               description: str | None = None, character: str | None = None,
+               color: str | None = None, persona: str | None = None) -> dict:
+    """Change an agent a person made on the panel. Only a real file in this
+    account's own folder: a shared or installed agent is somebody else's."""
+    a = find(agent_id, account_home, None)
+    if not a or not a.get("path"):
+        raise Err("no_agent", "that agent is not on this computer")
+    path = Path(a["path"])
+    if path.is_symlink() or path.parent.resolve() != _own_agents_dir(account_home).resolve():
+        raise Err("agent_not_yours", "that agent was not made here, so it is not changed here")
+    if character and character not in CHARACTERS:
+        raise Err("bad_agent", "unknown character")
+    head = _header(path.read_text(encoding="utf-8", errors="replace")[:8000])
+    clean = lambda v: re.sub(r"[\r\n]+", " ", str(v or "")).strip()  # noqa: E731
+    new_label = clean(label) if label is not None and clean(label) else head.get("label") or a["name"]
+    lines = [f"name: {head.get('name') or a['name']}", f"label: {new_label}",
+             f"description: {clean(description)[:200] if description is not None else head.get('description', '')}"]
+    for key, val in (("character", character if character is not None else head.get("character")),
+                     ("color", color if color is not None and _hex(color) else head.get("color")),
+                     ("glyph", head.get("glyph")), ("model", head.get("model")), ("route", head.get("route"))):
+        if val:
+            lines.append(f"{key}: {val}")
+    text = persona if persona is not None else persona_of(str(path))
+    prompt = PERSONA_LEAD.format(label=new_label) + "\n\n" + (str(text).strip()
+                                                              or "Help the owner with whatever they bring to you.")
+    path.write_text("---\n" + "\n".join(lines) + "\n---\n\n" + prompt + "\n", encoding="utf-8")
+    return _one(path, a["scope"]) or {}
+
+
 def uninstall(name: str, account_home: str | None) -> bool:
     root = _own_agents_dir(account_home)
     stem = re.sub(r"[^A-Za-z0-9_-]", "-", name)[:60]

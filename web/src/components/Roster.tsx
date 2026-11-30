@@ -2,22 +2,24 @@
 // a character whose pose says what it is doing (docs/RESIDENTS.md).
 //
 // The characters are Skola Labs' Evren students (web/public/agents, not under
-// this repository's licence; see NOTICE.md). A path that grows — doctor,
-// engineer — climbs four stages with the work its agent has done, as an Evren
-// student climbs with the hours studied; the eight plain students stay as they
-// are. On a growing path the pose is the state: facing you at rest, writing
-// from the front while it thinks, back turned at the desk while a routine runs,
-// walking towards you with news. A plain student has one pose, and its state is
-// the motion and the mark beside it.
+// this repository's licence; see NOTICE.md), every one on the same 96×128
+// frame and drawn at half or full size so the pixels stay even. A path that
+// grows — doctor, engineer — climbs four stages with the work its agent has
+// done, as an Evren student climbs with the hours studied; the eight plain
+// students stay as they are. On a growing path the pose is the state: facing
+// you at rest, writing from the front while it thinks, back turned at the desk
+// while a routine runs, walking towards you with news. A plain student has one
+// pose; its state is a small hop while it works and the mark beside it.
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { C, R } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 import { Modal } from './Modal';
 import { useFleet } from '../lib/fleet';
 import type { Presence, PresenceState, Resident, Routine, RoutineRun } from '../lib/protocol';
 
-export const CHARACTERS = ['avatar-1', 'avatar-2', 'avatar-3', 'avatar-4', 'avatar-5', 'avatar-6', 'avatar-7',
-  'avatar-8', 'doctor', 'engineer'] as const;
+export const CHARACTERS = ['doctor', 'engineer', 'avatar-1', 'avatar-2', 'avatar-3', 'avatar-4', 'avatar-5',
+  'avatar-6', 'avatar-7', 'avatar-8'] as const;
 
 const GROWING = new Set(['doctor', 'engineer']);
 
@@ -25,6 +27,11 @@ const STAGE_NAMES: Record<string, string[]> = {
   doctor: ['High-school student', 'Medical student', 'Resident doctor', 'Surgeon'],
   engineer: ['High-school student', 'Engineering student', 'Field engineer', 'Chief engineer'],
 };
+
+/** Two bars: the icon set has a stop square but no pause. */
+const PAUSE = 'M9 6v12M15 6v12';
+
+const LOCALE = 'en-GB';
 
 /** The picture for a character in a state. */
 export function spriteFor(character: string | null | undefined, state: PresenceState, stage = 1): string {
@@ -43,54 +50,66 @@ const SAYS: Record<PresenceState, string> = {
   needs_you: 'Needs you',
   thinking: 'Thinking',
   working: 'Working',
-  failed: 'Something failed',
+  failed: 'Something did not run',
   news: 'Has news for you',
   resting: 'Quiet hours',
-  idle: 'Around',
+  idle: 'Free',
 };
 
-function markOf(state: PresenceState): { text: string; color: string } | null {
-  switch (state) {
-    case 'needs_you': return { text: '!', color: C.warn };
-    case 'news': return { text: '•', color: C.danger };
-    case 'failed': return { text: '×', color: C.danger };
-    case 'resting': return { text: 'z', color: C.mute };
-    default: return null;
-  }
+/** Worst news first: the order the roster stands in. */
+const RANK: Record<PresenceState, number> = {
+  needs_you: 0, failed: 1, news: 2, thinking: 3, working: 3, idle: 4, resting: 5, paused: 6,
+};
+
+// Once for the page, not once per figure.
+if (typeof document !== 'undefined' && !document.getElementById('dv-agent-motion')) {
+  const el = document.createElement('style');
+  el.id = 'dv-agent-motion';
+  el.textContent = `
+@keyframes dv-agent-hop { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-1px) } }
+@keyframes dv-agent-pop { 0%,100% { transform: scale(1) } 50% { transform: scale(1.2) } }
+@media (prefers-reduced-motion: reduce) { .dv-agent-moves { animation: none !important } }`;
+  document.head.appendChild(el);
 }
 
-const KEYFRAMES = `
-@keyframes dv-agent-bob { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-2px) } }
-@keyframes dv-agent-sway { 0%,100% { transform: rotate(0deg) } 50% { transform: rotate(-3deg) } }
-@keyframes dv-agent-pop { 0%,100% { transform: scale(1) } 50% { transform: scale(1.15) } }
-`;
-
-/** A character, sized to `size`, moving the way its state does. */
-export function AgentFigure({ r, size = 40, state }: { r: Pick<Resident, 'character' | 'stage'>; size?: number; state: PresenceState }) {
-  const mark = markOf(state);
-  const motion = state === 'working' ? 'dv-agent-bob 1.1s ease-in-out infinite'
-    : state === 'thinking' ? 'dv-agent-sway 2.4s ease-in-out infinite'
-    : undefined;
+/** The mark beside a figure: the same language as the chat list's lights. */
+function Mark({ state, ring }: { state: PresenceState; ring: string }) {
+  const base = { position: 'absolute' as const, top: 0, right: -2, border: `2px solid ${ring}` };
+  if (state === 'news' || state === 'failed') {
+    return <span style={{ ...base, width: 8, height: 8, borderRadius: 6, background: state === 'news' ? C.ok : C.danger }} />;
+  }
+  const glyph = state === 'needs_you' ? '?' : state === 'resting' ? 'z' : state === 'thinking' ? '…' : null;
+  if (!glyph) return null;
+  const warn = state === 'needs_you';
   return (
-    <div style={{ position: 'relative', width: size, height: size, flexShrink: 0 }}>
-      <style>{KEYFRAMES}</style>
+    <span className="dv-agent-moves" style={{
+      ...base, minWidth: 15, height: 15, borderRadius: 8, padding: '0 3px', boxSizing: 'border-box',
+      background: warn ? C.warn : C.surface2, color: warn ? C.onWarn : C.mute,
+      fontSize: 10, fontWeight: 600, lineHeight: '11px', textAlign: 'center',
+      animation: warn ? 'dv-agent-pop 0.9s ease-in-out 2' : undefined,
+    }}>{glyph}</span>
+  );
+}
+
+/** A character at half (64) or full (128) height, moving the way its state does. */
+export function AgentFigure({ r, height = 64, state, ring = C.surface }: {
+  r: Pick<Resident, 'character' | 'stage'>; height?: 64 | 128 | 32; state: PresenceState; ring?: string;
+}) {
+  const width = (height * 3) / 4;
+  const plain = !GROWING.has(r.character ?? '');
+  return (
+    <div style={{ position: 'relative', width, height, flexShrink: 0 }}>
       <img
-        src={spriteFor(r.character, state, r.stage)} alt="" aria-hidden="true"
+        src={spriteFor(r.character, state, r.stage)} alt="" aria-hidden="true" width={width} height={height}
+        className="dv-agent-moves"
         style={{
-          width: size, height: size, objectFit: 'contain', imageRendering: 'pixelated',
-          animation: motion, transformOrigin: '50% 90%',
-          filter: state === 'paused' ? 'grayscale(1)' : state === 'resting' ? 'saturate(0.5)' : undefined,
-          opacity: state === 'paused' || state === 'resting' ? 0.6 : 1,
+          display: 'block', imageRendering: 'pixelated',
+          animation: state === 'working' ? 'dv-agent-hop 0.8s steps(2) infinite' : undefined,
+          filter: state === 'paused' ? 'grayscale(1)' : undefined,
+          opacity: state === 'paused' ? 0.55 : 1,
         }}
       />
-      {mark && (
-        <span style={{
-          position: 'absolute', top: -2, right: -4, minWidth: 15, height: 15, borderRadius: 8,
-          background: mark.color, color: '#fff', fontSize: 11, fontWeight: 700, lineHeight: '15px',
-          textAlign: 'center', padding: '0 3px', border: `2px solid ${C.surface}`,
-          animation: state === 'needs_you' ? 'dv-agent-pop 1.4s ease-in-out infinite' : undefined,
-        }}>{mark.text}</span>
-      )}
+      <Mark state={state === 'thinking' && !plain ? 'idle' : state} ring={ring} />
     </div>
   );
 }
@@ -102,15 +121,20 @@ function stateOf(r: Resident): PresenceState {
 function lineOf(r: Resident): string {
   const p: Presence | undefined = r.presence;
   const st = stateOf(r);
-  if (st === 'thinking' && p?.step) return p.step;
-  if (st === 'working' && p?.detail) return p.step ? `${p.detail} · ${p.step}` : `${SAYS[st]}: ${p.detail}`;
-  if (st === 'needs_you' && p?.detail) return `${SAYS[st]}: ${p.detail}`;
+  if (st === 'thinking') return p?.step || SAYS.thinking;
+  if (st === 'working' && p?.detail) return p.step ? `${p.detail} · ${p.step}` : `${SAYS.working}: ${p.detail}`;
+  if ((st === 'needs_you' || st === 'failed') && p?.detail) return `${SAYS[st]}: ${p.detail}`;
   if (st === 'idle' && r.last) return r.last;
   return SAYS[st];
 }
 
-/** The roster, for one computer. Nothing at all where it has no agents and
- *  cannot make one (an older daemon): a heading over nothing is noise. */
+function lineColour(st: PresenceState): string {
+  return st === 'needs_you' ? C.warn : st === 'failed' ? C.danger : C.mute;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The roster, for one computer. Nothing at all where it is offline. */
 export function Roster({ hostKey, selected, onOpen }: {
   hostKey: string | null;
   selected: string | null;
@@ -121,8 +145,10 @@ export function Roster({ hostKey, selected, onOpen }: {
   const [sheet, setSheet] = useState<string | null>(null);
   const [making, setMaking] = useState(false);
   const [shut, setShut] = useState(false);
-  const residents = slot?.residents ?? [];
+  const residents = useMemo(() => [...(slot?.residents ?? [])].sort((a, b) =>
+    RANK[stateOf(a)] - RANK[stateOf(b)] || (a.label || '').localeCompare(b.label || '')), [slot?.residents]);
   if (!hostKey || !slot || slot.status !== 'online') return null;
+  const waiting = residents.filter((r) => stateOf(r) === 'needs_you').length;
 
   const open = async (r: Resident) => {
     let cid = r.home_chat_id;
@@ -135,7 +161,7 @@ export function Roster({ hostKey, selected, onOpen }: {
 
   return (
     <div style={{ padding: '0 8px 6px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 4px 6px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 4px 4px' }}>
         <button type="button" onClick={() => setShut(!shut)} style={{
           display: 'flex', alignItems: 'center', gap: 4, background: 'none', border: 'none', padding: 0,
           cursor: 'pointer', color: C.mute, fontSize: 11, fontWeight: 600, letterSpacing: 0.6,
@@ -144,9 +170,14 @@ export function Roster({ hostKey, selected, onOpen }: {
           AGENTS
         </button>
         <span style={{ color: C.faint, fontSize: 11 }}>{residents.length || ''}</span>
+        {waiting > 0 && (
+          <span title={`${plural(waiting, 'agent needs', 'agents need')} you`} style={{
+            fontSize: 10, fontWeight: 600, color: C.onWarn, background: C.warn, borderRadius: 8, padding: '0 6px', lineHeight: '15px',
+          }}>? {waiting}</span>
+        )}
         <div style={{ flex: 1 }} />
         <button type="button" title="New agent" aria-label="New agent" onClick={() => setMaking(true)} style={{
-          width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          width: 22, height: 22, display: 'flex', alignItems: 'center', justifyContent: 'center',
           background: 'none', border: 'none', cursor: 'pointer', padding: 0,
         }}>
           <Icon path={P.plus} size={13} color={C.mute} width={2.2} />
@@ -154,90 +185,152 @@ export function Roster({ hostKey, selected, onOpen }: {
       </div>
       {!shut && residents.length === 0 && (
         <button type="button" onClick={() => setMaking(true)} style={{
-          width: '100%', padding: '10px 8px', borderRadius: R.card, cursor: 'pointer', textAlign: 'left',
-          background: 'transparent', border: `1px dashed ${C.borderStrong}`, color: C.mute, fontSize: 12,
+          width: '100%', padding: '8px', borderRadius: R.card, cursor: 'pointer', textAlign: 'left',
+          background: 'transparent', border: `1px dashed ${C.borderStrong}`, color: C.mute, fontSize: 12, lineHeight: '17px',
           display: 'flex', alignItems: 'center', gap: 10,
         }}>
-          <AgentFigure r={{ character: 'avatar-6', stage: 1 }} size={34} state="idle" />
-          An agent lives here, works on its own and tells you when something needs you. Make one.
+          <AgentFigure r={{ character: 'doctor', stage: 1 }} state="idle" />
+          An agent lives here, works on its own and comes to you when something needs you. Make one.
         </button>
       )}
       {!shut && residents.map((r) => {
         const st = stateOf(r);
         const on = !!r.home_chat_id && r.home_chat_id === selected;
         return (
-          <div key={r.agent_id} style={{
-            display: 'flex', alignItems: 'center', gap: 10, padding: '6px 8px', borderRadius: R.card,
-            background: on ? C.surface3 : 'transparent', cursor: 'pointer',
-          }}
+          <div key={r.agent_id} role="button" tabIndex={0} aria-label={`${r.label || r.agent_id}: ${lineOf(r)}`}
+            className="dv-agent-row"
+            style={{
+              display: 'flex', alignItems: 'center', gap: 10, padding: '2px 6px', borderRadius: R.card,
+              background: on ? C.accentTint : 'transparent', cursor: 'pointer', minHeight: 68,
+            }}
             onClick={() => void open(r)}
+            onKeyDown={(e) => { if (e.key === 'Enter') void open(r); }}
             onMouseEnter={(e) => { if (!on) e.currentTarget.style.background = C.surface2; }}
             onMouseLeave={(e) => { if (!on) e.currentTarget.style.background = 'transparent'; }}
           >
-            <AgentFigure r={r} size={40} state={st} />
+            <AgentFigure r={r} state={st} ring={on ? C.accentTint : C.surface} />
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                <span style={{ fontSize: 13, fontWeight: 600, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {r.label || r.agent_id}
-                </span>
-                {r.character && GROWING.has(r.character) && (
-                  <span style={{ fontSize: 10, color: C.faint, whiteSpace: 'nowrap' }}>
-                    {STAGE_NAMES[r.character][(r.stage ?? 1) - 1]}
-                  </span>
-                )}
+              <div style={{ fontSize: 14, fontWeight: 500, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {r.label || r.agent_id}
               </div>
               <div style={{
-                fontSize: 12, color: st === 'needs_you' ? C.warn : st === 'failed' ? C.danger : C.mute,
-                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                fontSize: 12, lineHeight: '16px', color: lineColour(st), marginTop: 1,
+                display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
               }}>{lineOf(r)}</div>
             </div>
-            <button type="button" title="About this agent" aria-label="About this agent"
+            <button type="button" title={`About ${r.label || 'this agent'}`} aria-label="About this agent"
               onClick={(e) => { e.stopPropagation(); setSheet(r.agent_id); }} style={{
-                width: 22, height: 22, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                background: 'none', border: 'none', cursor: 'pointer', padding: 0, opacity: 0.7,
+                width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                background: 'none', border: 'none', cursor: 'pointer', padding: 0, borderRadius: R.btn,
               }}>
               <Icon path={P.more} size={15} color={C.mute} width={2.4} />
             </button>
           </div>
         );
       })}
-      {sheet && <AgentSheet hostKey={hostKey} agentId={sheet} onClose={() => setSheet(null)} />}
+      {sheet && <AgentSheet hostKey={hostKey} agentId={sheet} onClose={() => setSheet(null)}
+        onOpenChat={(r) => { setSheet(null); void open(r); }} />}
       {making && <NewAgent hostKey={hostKey} onClose={() => setMaking(false)}
         onMade={(cid) => { setMaking(false); onOpen(hostKey, cid); }} />}
     </div>
   );
 }
 
+// ── shared bits ─────────────────────────────────────────────────────────────
+
 const field = {
-  width: '100%', boxSizing: 'border-box' as const, background: C.bg, color: C.text,
+  width: '100%', boxSizing: 'border-box' as const, background: C.surface2, color: C.text,
   border: `1px solid ${C.border}`, borderRadius: R.input, padding: '8px 10px', fontSize: 13,
   outline: 'none', fontFamily: 'inherit',
 };
 
-function Label({ children }: { children: React.ReactNode }) {
-  return <div style={{ fontSize: 11, fontWeight: 600, color: C.mute, letterSpacing: 0.4, margin: '14px 0 6px' }}>{children}</div>;
+function Label({ children, first }: { children: ReactNode; first?: boolean }) {
+  return <div style={{ fontSize: 11, fontWeight: 600, color: C.mute, letterSpacing: 0.4, margin: `${first ? 0 : 16}px 0 6px` }}>{children}</div>;
 }
 
-const PROACTIVITY: { id: Resident['proactivity']; label: string; note: string }[] = [
-  { id: 'off', label: 'Only when asked', note: 'Its checks do not run; what you scheduled still does.' },
-  { id: 'low', label: 'Rarely', note: 'Speaks up only for what needs you today.' },
-  { id: 'normal', label: 'Normal', note: 'Speaks up for what is new and matters.' },
+const btn = (filled = false) => ({
+  height: 32, padding: '0 14px', borderRadius: R.btn, cursor: 'pointer', fontSize: 13, fontWeight: 600,
+  background: filled ? C.accent : C.surface2, color: filled ? C.onAccent : C.text,
+  border: `1px solid ${filled ? C.accent : C.border}`, whiteSpace: 'nowrap' as const,
+});
+
+const iconBtn = {
+  width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center',
+  background: C.surface2, border: `1px solid ${C.border}`, borderRadius: R.btn, cursor: 'pointer', padding: 0,
+} as const;
+
+const SPEAKS: { id: Resident['proactivity']; label: string; note: string }[] = [
+  { id: 'off', label: 'Only when asked', note: 'Its own checks do not run. What you scheduled still does.' },
+  { id: 'low', label: 'Rarely', note: 'Comes to you only for what needs you today.' },
+  { id: 'normal', label: 'Sometimes', note: 'Comes to you with what is new and matters.' },
   { id: 'high', label: 'Often', note: 'Also tells you what is worth knowing.' },
 ];
 
-function when(t: number | null): string {
-  if (!t) return '–';
-  return new Date(t * 1000).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+function SpeaksUp({ value, onPick }: { value: Resident['proactivity']; onPick: (v: Resident['proactivity']) => void }) {
+  return (
+    <>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
+        {SPEAKS.map((p) => (
+          <button key={p.id} type="button" onClick={() => onPick(p.id)} style={{
+            ...btn(value === p.id), height: 34, padding: '0 6px', fontSize: 12,
+          }}>{p.label}</button>
+        ))}
+      </div>
+      <div style={{ fontSize: 12, color: C.mute, marginTop: 6 }}>{SPEAKS.find((p) => p.id === value)?.note}</div>
+    </>
+  );
 }
 
-/** One agent: who it is, how forward it is, and what it does on its own. */
-function AgentSheet({ hostKey, agentId, onClose }: { hostKey: string; agentId: string; onClose: () => void }) {
+function when(t: number | null): string {
+  if (!t) return '–';
+  const d = new Date(t * 1000);
+  const today = new Date();
+  const time = d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === today.toDateString()) return `today ${time}`;
+  return `${d.toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
+}
+
+/** A schedule as a person says it. */
+function sayAt(schedule: string): string {
+  const s = schedule.trim();
+  let m = /^every\s+(\d+(?:\.\d+)?)\s*(m|min|h|d)$/i.exec(s);
+  if (m) {
+    const n = Number(m[1]); const u = m[2].toLowerCase();
+    const unit = u === 'h' ? 'hour' : u === 'd' ? 'day' : 'minute';
+    return n === 1 ? `Every ${unit}` : `Every ${n} ${unit}s`;
+  }
+  m = /^(daily|weekdays|weekends)\s+(\d{1,2}:\d{2})$/i.exec(s);
+  if (m) return `${{ daily: 'Every day', weekdays: 'Weekdays', weekends: 'Weekends' }[m[1].toLowerCase() as 'daily']} at ${m[2]}`;
+  m = /^at\s+(\d{4}-\d{2}-\d{2})[ t](\d{1,2}:\d{2})$/i.exec(s);
+  if (m) return `Once, ${new Date(`${m[1]}T${m[2].padStart(5, '0')}`).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })} at ${m[2]}`;
+  m = /^([a-z]{3}(?:,[a-z]{3})*)\s+(\d{1,2}:\d{2})$/i.exec(s);
+  if (m) return `${m[1].split(',').map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} at ${m[2]}`;
+  return s;
+}
+
+function parseQuiet(q: string | null): [string, string] | null {
+  const m = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(q ?? '');
+  return m ? [m[1], m[2]] : null;
+}
+
+// ── the sheet ───────────────────────────────────────────────────────────────
+
+interface Editable { label?: string; description?: string; character?: string | null; persona?: string; editable: boolean }
+
+/** One agent: who it is, how often it speaks up, and what it does on its own. */
+function AgentSheet({ hostKey, agentId, onClose, onOpenChat }: {
+  hostKey: string; agentId: string; onClose: () => void; onOpenChat: (r: Resident) => void;
+}) {
   const r = useFleet((s) => s.hosts[hostKey]?.residents.find((x) => x.agent_id === agentId));
   const call = useFleet((s) => s.call);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
-  const [quiet, setQuiet] = useState(r?.quiet_hours ?? '');
   const [err, setErr] = useState('');
+  const [editing, setEditing] = useState<Editable | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const quiet = parseQuiet(r?.quiet_hours ?? null);
+  const [from, setFrom] = useState(quiet?.[0] ?? '22:00');
+  const [to, setTo] = useState(quiet?.[1] ?? '08:00');
   const load = async () => {
     try {
       const out = await call<{ routines: Routine[]; runs: RoutineRun[] }>(hostKey, 'routine.list', { agent_id: agentId, limit: 12 });
@@ -246,123 +339,202 @@ function AgentSheet({ hostKey, agentId, onClose }: { hostKey: string; agentId: s
   };
   useEffect(() => { void load(); }, [agentId, r?.routines, r?.presence?.state]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!r) return null;
-  const set = (data: Record<string, unknown>) =>
-    call(hostKey, 'resident.set', { agent_id: agentId, ...data }).catch((e) => setErr(e?.message ?? String(e)));
-  const routine = (type: string, data: Record<string, unknown>) =>
-    call(hostKey, type, data).then(load).catch((e) => setErr(e?.message ?? String(e)));
+  const fail = (e: any) => setErr(e?.message ?? String(e));
+  const set = (data: Record<string, unknown>) => call(hostKey, 'resident.set', { agent_id: agentId, ...data }).catch(fail);
+  const routine = (type: string, data: Record<string, unknown>) => call(hostKey, type, data).then(load).catch(fail);
+  const startEdit = async () => {
+    try { setEditing(await call<Editable>(hostKey, 'agent.get', { agent_id: agentId })); } catch (e) { fail(e); }
+  };
+  const saveEdit = async () => {
+    if (!editing) return;
+    try {
+      await call(hostKey, 'agent.update', { agent_id: agentId, label: editing.label, description: editing.description,
+                                             character: editing.character, persona: editing.persona });
+      setEditing(null);
+    } catch (e) { fail(e); }
+  };
   const st = stateOf(r);
+  const name = r.label || r.agent_id;
+  const lastReport = runs.find((x) => x.status === 'reported');
 
   return (
-    <Modal onClose={onClose} width={560}>
+    <Modal onClose={onClose} width={580}>
       <div style={{ padding: 20, overflowY: 'auto' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <AgentFigure r={r} size={84} state={st} />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 20, fontWeight: 700, color: C.text }}>{r.label || r.agent_id}</div>
-            <div style={{ fontSize: 13, color: C.mute }}>{lineOf(r)}</div>
-            {r.description && <div style={{ fontSize: 12, color: C.faint, marginTop: 4 }}>{r.description}</div>}
+        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16 }}>
+          <AgentFigure r={r} height={128} state={st} ring={C.surface} />
+          <div style={{ flex: 1, minWidth: 0, paddingBottom: 4 }}>
+            <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{name}</div>
+            {r.description && <div style={{ fontSize: 13, color: C.text2, marginTop: 2 }}>{r.description}</div>}
+            <div style={{ fontSize: 12, color: lineColour(st), marginTop: 6 }}>
+              {lineOf(r)}{lastReport && st === 'idle' ? ` · reported ${when(lastReport.ended_at)}` : ''}
+            </div>
             {r.character && GROWING.has(r.character) && (
-              <div style={{ fontSize: 11, color: C.faint, marginTop: 4 }}>
-                {STAGE_NAMES[r.character][(r.stage ?? 1) - 1]} · {r.work ?? 0} things done
+              <div style={{ fontSize: 12, color: C.mute, marginTop: 2 }}>
+                {STAGE_NAMES[r.character][(r.stage ?? 1) - 1]} · {plural(r.work ?? 0, 'thing', 'things')} done
               </div>
             )}
+            <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+              <button type="button" onClick={() => onOpenChat(r)} style={btn(true)}>Open chat</button>
+              {!editing && <button type="button" onClick={() => void startEdit()} style={btn()}>Edit</button>}
+            </div>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
+          <button type="button" onClick={onClose} aria-label="Close" style={{ background: 'none', border: 'none', cursor: 'pointer', alignSelf: 'flex-start' }}>
             <Icon path={P.x} size={16} color={C.mute} />
           </button>
         </div>
 
-        <Label>HOW FORWARD</Label>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
-          {PROACTIVITY.map((p) => (
-            <button key={p.id} type="button" title={p.note} onClick={() => void set({ proactivity: p.id })} style={{
-              padding: '8px 6px', borderRadius: R.btn, cursor: 'pointer', fontSize: 12, fontWeight: 600,
-              background: r.proactivity === p.id ? C.accent : C.surface2,
-              color: r.proactivity === p.id ? C.onAccent : C.text, border: `1px solid ${C.border}`,
-            }}>{p.label}</button>
-          ))}
-        </div>
-        <div style={{ fontSize: 12, color: C.mute, marginTop: 6 }}>
-          {PROACTIVITY.find((p) => p.id === r.proactivity)?.note}
-        </div>
-
-        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
-          <div style={{ flex: 1 }}>
-            <Label>QUIET HOURS</Label>
-            <input value={quiet} placeholder="22:00-08:00" onChange={(e) => setQuiet(e.target.value)}
-              onBlur={() => { if ((quiet || null) !== r.quiet_hours) void set({ quiet_hours: quiet || null }); }}
-              style={field} />
+        {editing && (
+          <div style={{ marginTop: 16, padding: 14, border: `1px solid ${C.border}`, borderRadius: R.card }}>
+            {!editing.editable ? (
+              <div style={{ fontSize: 12, color: C.mute }}>
+                {name} was not made on this panel, so its definition is not changed here.
+                <div style={{ marginTop: 10 }}><button type="button" onClick={() => setEditing(null)} style={btn()}>Close</button></div>
+              </div>
+            ) : (
+              <>
+                <Label first>LOOK</Label>
+                <CharacterGrid value={editing.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} size={32} />
+                <Label>NAME</Label>
+                <input value={editing.label ?? ''} onChange={(e) => setEditing({ ...editing, label: e.target.value })} style={field} />
+                <Label>WHAT IT IS FOR</Label>
+                <input value={editing.description ?? ''} onChange={(e) => setEditing({ ...editing, description: e.target.value })} style={field} />
+                <Label>PERSONALITY</Label>
+                <textarea rows={4} value={editing.persona ?? ''} onChange={(e) => setEditing({ ...editing, persona: e.target.value })}
+                  style={{ ...field, resize: 'vertical' }} />
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+                  <button type="button" onClick={() => setEditing(null)} style={btn()}>Cancel</button>
+                  <button type="button" onClick={() => void saveEdit()} style={btn(true)}>Save</button>
+                </div>
+              </>
+            )}
           </div>
-          <button type="button" onClick={() => void set({ paused: !r.paused })} style={{
-            height: 36, padding: '0 14px', borderRadius: R.btn, cursor: 'pointer', fontSize: 12, fontWeight: 600,
-            background: r.paused ? C.accent : C.surface2, color: r.paused ? C.onAccent : C.text,
-            border: `1px solid ${C.border}`,
-          }}>{r.paused ? 'Resume everything' : 'Pause everything'}</button>
+        )}
+
+        <Label>SPEAKS UP</Label>
+        <SpeaksUp value={r.proactivity} onPick={(v) => void set({ proactivity: v })} />
+
+        <Label>QUIET HOURS</Label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: C.text }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+            <input type="checkbox" checked={!!quiet}
+              onChange={(e) => void set({ quiet_hours: e.target.checked ? `${from}-${to}` : null })} />
+            Keep quiet from
+          </label>
+          <input type="time" value={from} disabled={!quiet} onChange={(e) => setFrom(e.target.value)}
+            onBlur={() => quiet && void set({ quiet_hours: `${from}-${to}` })} style={{ ...field, width: 110 }} />
+          to
+          <input type="time" value={to} disabled={!quiet} onChange={(e) => setTo(e.target.value)}
+            onBlur={() => quiet && void set({ quiet_hours: `${from}-${to}` })} style={{ ...field, width: 110 }} />
         </div>
+        <div style={{ fontSize: 12, color: C.mute, marginTop: 6 }}>No check-ins during these hours. What you scheduled still runs.</div>
 
         <Label>ROUTINES</Label>
         {routines.length === 0 && (
           <div style={{ fontSize: 12, color: C.mute }}>
-            None yet. Ask it in its chat: “every morning at 8, tell me what is new”.
+            None yet. Ask {name} in its chat, for example: “every morning at 8, tell me what changed in my projects”.
           </div>
         )}
         {routines.map((x) => (
           <div key={x.id} style={{
-            display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', marginBottom: 6,
-            border: `1px solid ${C.border}`, borderRadius: R.card, opacity: x.enabled ? 1 : 0.55,
+            display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', marginBottom: 6,
+            border: `1px solid ${C.border}`, borderRadius: R.card, opacity: x.enabled ? 1 : 0.6,
           }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{x.title}</div>
-              <div style={{ fontSize: 11, color: C.mute }}>
-                {x.schedule} · {x.kind === 'check' ? 'speaks only if needed' : 'always reports'}
-                {x.enabled ? ` · next ${when(x.next_run_at)}` : ' · paused'}
-                {x.last_status ? ` · last ${x.last_status}` : ''}
+              <div style={{ fontSize: 12, color: C.mute }}>
+                {sayAt(x.schedule)} · {x.enabled ? `next ${when(x.next_run_at)}` : 'paused'}
+                {' · '}{x.kind === 'check' ? 'speaks only if it matters' : 'reports every time'}
+                {x.fail_streak > 0 ? ` · ${plural(x.fail_streak, 'failure', 'failures')} in a row` : ''}
               </div>
             </div>
-            <button type="button" title="Run now" onClick={() => void routine('routine.run', { id: x.id })} style={iconBtn}>
-              <Icon path={P.play} size={13} color={C.text} />
-            </button>
-            <button type="button" title={x.enabled ? 'Pause' : 'Resume'}
-              onClick={() => void routine('routine.update', { id: x.id, enabled: !x.enabled })} style={iconBtn}>
-              <Icon path={x.enabled ? P.stop : P.undo} size={13} color={C.text} />
-            </button>
-            <button type="button" title="Remove" onClick={() => void routine('routine.remove', { id: x.id })} style={iconBtn}>
-              <Icon path={P.trash} size={13} color={C.danger} />
-            </button>
+            {removing === x.id ? (
+              <>
+                <button type="button" onClick={() => setRemoving(null)} style={btn()}>Keep</button>
+                <button type="button" onClick={() => { setRemoving(null); void routine('routine.remove', { id: x.id }); }}
+                  style={{ ...btn(), color: C.danger }}>Remove</button>
+              </>
+            ) : (
+              <>
+                <button type="button" title="Run now" aria-label="Run now" onClick={() => void routine('routine.run', { id: x.id })} style={iconBtn}>
+                  <Icon path={P.bolt} size={13} color={C.text} />
+                </button>
+                <button type="button" title={x.enabled ? 'Pause' : 'Resume'} aria-label={x.enabled ? 'Pause' : 'Resume'}
+                  onClick={() => void routine('routine.update', { id: x.id, enabled: !x.enabled })} style={iconBtn}>
+                  <Icon path={x.enabled ? PAUSE : P.play} size={13} color={C.text} width={2.2} />
+                </button>
+                <button type="button" title="Remove" aria-label="Remove" onClick={() => setRemoving(x.id)} style={iconBtn}>
+                  <Icon path={P.trash} size={13} color={C.danger} />
+                </button>
+              </>
+            )}
           </div>
         ))}
 
-        {runs.length > 0 && <Label>LATELY</Label>}
+        {runs.length > 0 && <Label>RECENT RUNS</Label>}
         {runs.slice(0, 8).map((x) => (
-          <div key={x.id} style={{ display: 'flex', gap: 8, fontSize: 12, color: C.mute, padding: '2px 0' }}>
-            <span style={{ width: 92, flexShrink: 0 }}>{when(x.started_at)}</span>
+          <div key={x.id} title={x.note ?? ''} style={{ display: 'flex', gap: 8, fontSize: 12, color: C.mute, padding: '2px 0' }}>
+            <span style={{ width: 128, flexShrink: 0 }}>{when(x.started_at)}</span>
             <span style={{ color: C.text, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.title}</span>
             <span style={{ color: x.status === 'failed' ? C.danger : x.status === 'reported' ? C.ok : C.mute }}>
-              {x.status === 'quiet' ? 'nothing to say' : x.status}
+              {{ quiet: 'nothing to say', reported: 'reported', failed: 'did not run', running: 'running', skipped: 'skipped' }[x.status]}
             </span>
           </div>
         ))}
+
+        <div style={{ borderTop: `1px solid ${C.border}`, marginTop: 18, paddingTop: 14, display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ flex: 1, fontSize: 12, color: C.mute }}>
+            {r.paused ? `${name} is paused: none of its routines run.` : 'Stops all its routines until you resume.'}
+          </div>
+          <button type="button" onClick={() => void set({ paused: !r.paused })} style={btn(r.paused)}>
+            {r.paused ? `Resume ${name}` : `Pause ${name}`}
+          </button>
+        </div>
         {err && <div style={{ color: C.danger, fontSize: 12, marginTop: 10 }}>{err}</div>}
       </div>
     </Modal>
   );
 }
 
-const iconBtn = {
-  width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center',
-  background: C.surface2, border: `1px solid ${C.border}`, borderRadius: R.btn, cursor: 'pointer', padding: 0,
-} as const;
+// ── making one ──────────────────────────────────────────────────────────────
 
-/** A new agent: a name, a face, a character, and how forward it is. */
+function CharacterGrid({ value, onPick, used = {}, size = 64 }: {
+  value: string; onPick: (c: string) => void; used?: Record<string, string>; size?: 32 | 64;
+}) {
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+      {CHARACTERS.map((c) => (
+        <button key={c} type="button" onClick={() => onPick(c)}
+          title={GROWING.has(c) ? `Grows into a ${STAGE_NAMES[c][3].toLowerCase()} as it works` : used[c] ? `${used[c]} looks like this` : ''}
+          style={{
+            padding: 4, borderRadius: R.card, cursor: 'pointer', position: 'relative',
+            background: value === c ? C.accentTint : C.surface2,
+            border: `2px solid ${value === c ? C.accentRing : 'transparent'}`,
+            display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, width: (size * 3) / 4 + 12,
+          }}>
+          <AgentFigure r={{ character: c, stage: 1 }} height={size} state="idle" />
+          {size === 64 && (
+            <span style={{ fontSize: 10, color: used[c] ? C.mute : C.faint, maxWidth: (size * 3) / 4 + 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {GROWING.has(c) ? 'grows' : used[c] ?? ' '}
+            </span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A new agent: a face, a name, what it is for, and how often it speaks up. */
 function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () => void; onMade: (chatId: string) => void }) {
   const call = useFleet((s) => s.call);
-  const taken = useFleet((s) => new Set((s.hosts[hostKey]?.residents ?? []).map((r) => r.character).filter(Boolean)));
-  const firstFree = useMemo(() => CHARACTERS.find((c) => !taken.has(c)) ?? 'avatar-1', []); // eslint-disable-line react-hooks/exhaustive-deps
+  const residents = useFleet((s) => s.hosts[hostKey]?.residents ?? []);
+  const used = useMemo(() => Object.fromEntries(residents.filter((r) => r.character && !GROWING.has(r.character))
+    .map((r) => [r.character as string, r.label || ''])), [residents]);
+  const [character, setCharacter] = useState<string>('doctor');
   const [name, setName] = useState('');
-  const [character, setCharacter] = useState<string>(firstFree);
   const [about, setAbout] = useState('');
   const [persona, setPersona] = useState('');
-  const [proactivity, setProactivity] = useState<Resident['proactivity']>('normal');
+  const [personaOpen, setPersonaOpen] = useState(false);
+  const [speaks, setSpeaks] = useState<Resident['proactivity']>('normal');
   const [brief, setBrief] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -370,71 +542,72 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
     setBusy(true); setErr('');
     try {
       const out = await call<{ chat_id: string }>(hostKey, 'agent.create', {
-        name, label: name, description: about, character, prompt: persona, proactivity,
-        brief: brief && proactivity !== 'off',
+        name, label: name, description: about, character, prompt: persona, proactivity: speaks,
+        brief: brief && speaks !== 'off',
       });
       onMade(out.chat_id);
     } catch (e: any) { setErr(e?.message ?? String(e)); setBusy(false); }
   };
+  const growing = GROWING.has(character);
   return (
-    <Modal onClose={onClose} width={600}>
-      <div style={{ padding: 20, overflowY: 'auto' }}>
-        <div style={{ fontSize: 18, fontWeight: 700, color: C.text }}>New agent</div>
-        <div style={{ fontSize: 12, color: C.mute, marginTop: 4 }}>
-          It gets a chat of its own that never resets, and can work on a schedule and come to you when something needs you.
+    <Modal onClose={onClose} width={720}>
+      <div style={{ display: 'flex', minHeight: 0, overflow: 'hidden' }}>
+        <div style={{ width: 190, flexShrink: 0, background: C.surface2, padding: 20, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+          <div style={{ marginTop: 12 }}><AgentFigure r={{ character, stage: 1 }} height={128} state="idle" ring={C.surface2} /></div>
+          <div style={{ fontSize: 17, fontWeight: 600, color: name ? C.text : C.faint, marginTop: 10, textAlign: 'center', wordBreak: 'break-word' }}>
+            {name || 'Your agent'}
+          </div>
+          {about && <div style={{ fontSize: 12, color: C.text2, textAlign: 'center', marginTop: 4 }}>{about}</div>}
+          {growing && (
+            <div style={{ marginTop: 18, width: '100%' }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: C.mute, letterSpacing: 0.4, marginBottom: 6 }}>GROWS AS IT WORKS</div>
+              {STAGE_NAMES[character].map((s, i) => (
+                <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '2px 0', opacity: i === 0 ? 1 : 0.75 }}>
+                  <AgentFigure r={{ character, stage: i + 1 }} height={32} state="idle" ring={C.surface2} />
+                  <span style={{ fontSize: 11, color: i === 0 ? C.text : C.mute }}>{s}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-
-        <Label>WHO</Label>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
-          {CHARACTERS.map((c) => (
-            <button key={c} type="button" onClick={() => setCharacter(c)} title={GROWING.has(c) ? `${STAGE_NAMES[c][0]} who grows into a ${STAGE_NAMES[c][3].toLowerCase()} as it works` : ''}
-              style={{
-                padding: 6, borderRadius: R.card, cursor: 'pointer', position: 'relative',
-                background: character === c ? C.surface3 : C.surface2,
-                border: `2px solid ${character === c ? C.accentRing : 'transparent'}`,
-                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2,
-              }}>
-              <AgentFigure r={{ character: c, stage: 1 }} size={56} state="idle" />
-              {GROWING.has(c) && <span style={{ fontSize: 10, color: C.mute }}>grows</span>}
-            </button>
-          ))}
-        </div>
-
-        <Label>NAME</Label>
-        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Defne" style={field} />
-        <Label>WHAT IT IS FOR</Label>
-        <input value={about} onChange={(e) => setAbout(e.target.value)} placeholder="Keeps an eye on my mail and my day" style={field} />
-        <Label>CHARACTER</Label>
-        <textarea value={persona} onChange={(e) => setPersona(e.target.value)} rows={4}
-          placeholder="How it talks, what it cares about, what it must never do. Plain words are fine."
-          style={{ ...field, resize: 'vertical' }} />
-
-        <Label>HOW FORWARD</Label>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
-          {PROACTIVITY.map((p) => (
-            <button key={p.id} type="button" title={p.note} onClick={() => setProactivity(p.id)} style={{
-              padding: '8px 6px', borderRadius: R.btn, cursor: 'pointer', fontSize: 12, fontWeight: 600,
-              background: proactivity === p.id ? C.accent : C.surface2,
-              color: proactivity === p.id ? C.onAccent : C.text, border: `1px solid ${C.border}`,
-            }}>{p.label}</button>
-          ))}
-        </div>
-
-        {proactivity !== 'off' && (
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 14, fontSize: 13, color: C.text, cursor: 'pointer' }}>
-            <input type="checkbox" checked={brief} onChange={(e) => setBrief(e.target.checked)} />
-            Every morning at 8, tell me what is worth knowing today
-          </label>
-        )}
-
-        {err && <div style={{ color: C.danger, fontSize: 12, marginTop: 10 }}>{err}</div>}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-          <button type="button" onClick={onClose} style={{ ...iconBtn, width: 'auto', padding: '0 14px', height: 34, fontSize: 13, color: C.text }}>Cancel</button>
-          <button type="button" disabled={busy || !name.trim()} onClick={() => void make()} style={{
-            height: 34, padding: '0 16px', borderRadius: R.btn, cursor: busy || !name.trim() ? 'default' : 'pointer',
-            background: C.accent, color: C.onAccent, border: 'none', fontSize: 13, fontWeight: 600,
-            opacity: busy || !name.trim() ? 0.5 : 1,
-          }}>{busy ? 'Making…' : 'Make the agent'}</button>
+        <div style={{ flex: 1, minWidth: 0, padding: 20, overflowY: 'auto', maxHeight: 'calc(100vh - 140px)' }}>
+          <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>New agent</div>
+          <div style={{ fontSize: 12, color: C.mute, marginTop: 4, marginBottom: 16 }}>
+            It gets a chat of its own that never resets, works on its own schedule, and comes to you when something needs you.
+          </div>
+          <Label first>LOOK</Label>
+          <CharacterGrid value={character} onPick={setCharacter} used={used} />
+          <Label>NAME</Label>
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Give it a name" style={field} />
+          <Label>WHAT IT IS FOR</Label>
+          <input value={about} onChange={(e) => setAbout(e.target.value)} placeholder="Keeps an eye on my projects and my day" style={field} />
+          {personaOpen ? (
+            <>
+              <Label>PERSONALITY</Label>
+              <textarea autoFocus value={persona} onChange={(e) => setPersona(e.target.value)} rows={4}
+                placeholder="How it talks, what it cares about, what it must never do. Plain words are fine."
+                style={{ ...field, resize: 'vertical' }} />
+            </>
+          ) : (
+            <button type="button" onClick={() => setPersonaOpen(true)} style={{
+              background: 'none', border: 'none', padding: 0, marginTop: 10, cursor: 'pointer', color: C.text2, fontSize: 12, textDecoration: 'underline',
+            }}>Add a personality</button>
+          )}
+          <Label>SPEAKS UP</Label>
+          <SpeaksUp value={speaks} onPick={setSpeaks} />
+          {speaks !== 'off' && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, fontSize: 13, color: C.text, cursor: 'pointer' }}>
+              <input type="checkbox" checked={brief} onChange={(e) => setBrief(e.target.checked)} />
+              Every morning at 8, tell me what is worth knowing today
+            </label>
+          )}
+          {err && <div style={{ color: C.danger, fontSize: 12, marginTop: 10 }}>{err}</div>}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
+            <button type="button" onClick={onClose} style={btn()}>Cancel</button>
+            <button type="button" disabled={busy || !name.trim()} onClick={() => void make()} style={{
+              ...btn(true), cursor: busy || !name.trim() ? 'default' : 'pointer', opacity: busy || !name.trim() ? 0.5 : 1,
+            }}>{busy ? 'Creating…' : 'Create agent'}</button>
+          </div>
         </div>
       </div>
     </Modal>

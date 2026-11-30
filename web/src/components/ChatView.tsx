@@ -166,7 +166,7 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
    *  page again. Only navigation — the chat, its history and its agent stay. */
   onCloseView?: () => void;
 }) {
-  const sub = [groupName, chat.cwd.split(/[/\\]/).pop(), `${count} messages`].filter(Boolean).join(' · ');
+  const sub = [groupName, chat.cwd.split(/[/\\]/).pop(), `${count} ${count === 1 ? 'message' : 'messages'}`].filter(Boolean).join(' · ');
   const running = chat.status === 'running';
   const awaiting = chat.status === 'awaiting_approval';
   // With a product in the middle the two sides are given the same width, which
@@ -181,7 +181,7 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
           and a floor of 120 so it never collapses away entirely. */}
       {resident && (
         // An agent's home: the agent itself, as the roster draws it.
-        <AgentFigure r={resident} size={42} state={(resident.presence?.state ?? 'idle') as PresenceState} />
+        <AgentFigure r={resident} height={64} state={(resident.presence?.state ?? 'idle') as PresenceState} />
       )}
       <div className="dv-chatname" style={{ flex: '1 1 0', minWidth: 120 }}>
         <TitleField chat={chat} onRename={onRename} />
@@ -200,7 +200,7 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
       </div>
       {centred && <ProjectTitle name={project.name} onDashboard={() => onDashboard(project.key)} />}
       <div className="dv-chatchips" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-        {agent && (
+        {agent && !resident && (
           <Chip title="Agent answering this chat" tone="accent">
             <span aria-hidden style={{ fontSize: 12, lineHeight: 1 }}>{agent.glyph}</span>
             <span style={{ whiteSpace: 'nowrap' }}>{agent.label}</span>
