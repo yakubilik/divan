@@ -51,22 +51,54 @@ def _trusted(uid: int) -> bool:
     return user.pw_name in admin.gr_mem or user.pw_gid == admin.gr_gid
 
 
+# ACL rights that let somebody change what is in a folder or file (macOS).
+_ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete|delete_child|"
+                        r"writeattr|writeextattr|writesecurity|chown)\b")
+
+
+def _acl_writable(path: Path) -> bool:
+    """Whether an ACL entry on anything under `path` (itself included) lets
+    anybody change it. Read with `ls -le`, the one tool that shows them."""
+    import shutil
+    import subprocess
+    ls = shutil.which("ls")
+    if ls is None:
+        return False
+    try:
+        out = subprocess.run([ls, "-leRa", str(path)], capture_output=True, text=True, timeout=5).stdout
+        out += subprocess.run([ls, "-led", str(path), str(path.parent)], capture_output=True, text=True,
+                              timeout=5).stdout
+    except Exception:
+        return True                  # cannot tell: not trusted
+    return any(_ACL_WRITE.search(line) for line in out.splitlines() if re.match(r"\s*\d+: ", line))
+
+
 def shared_ok(path: Path) -> bool:
     """A shared pack holds patterns the daemon runs and lines it speaks, so it
-    is read only from a folder that it, root or an administrator owns and
-    nobody else can write to, all the way up from the pack to its parent."""
+    is read only when nobody but its owner (this user, root or an
+    administrator) can change it: the folder, its parent and everything in it
+    owned by such a user, with no write bits for group or others and no ACL
+    entry granting a change."""
     import stat
     if not hasattr(os, "getuid"):
         return False
-    for p in (path, path.parent):
+    paths = [path.parent, path]
+    try:
+        for root, dirs, files in os.walk(path):
+            paths += [Path(root) / n for n in dirs + files]
+    except OSError:
+        return False
+    for p in paths:
         try:
             st = p.lstat()
         except OSError:
             return False
-        if (not stat.S_ISDIR(st.st_mode) or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        if (stat.S_ISLNK(st.st_mode) or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
                 or not _trusted(st.st_uid)):
             return False
-    return True
+        if p in (path.parent, path) and not stat.S_ISDIR(st.st_mode):
+            return False
+    return not _acl_writable(path)
 
 
 def lang_dir() -> Path:

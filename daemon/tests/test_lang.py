@@ -30,9 +30,14 @@ def packs(tmp_path, monkeypatch):
     lang.reset()
 
 
+@pytest.mark.skipif(not hasattr(__import__("os"), "getuid"), reason="a shared pack is a POSIX thing")
 def test_a_home_without_a_pack_reads_the_machines_shared_one(monkeypatch, tmp_path):
     shared = tmp_path / "shared" / "lang"
-    shared.mkdir(parents=True)
+    (shared / "nl").mkdir(parents=True)
+    (shared / "nl" / "x.json").write_text("{}")
+    for p in (shared.parent, shared, shared / "nl"):
+        p.chmod(0o755)
+    (shared / "nl" / "x.json").chmod(0o644)
     monkeypatch.delenv("DIVAN_LANG_DIR", raising=False)
     monkeypatch.setenv("DIVAN_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(lang, "SHARED_DIR", shared)
@@ -40,6 +45,15 @@ def test_a_home_without_a_pack_reads_the_machines_shared_one(monkeypatch, tmp_pa
     shared.parent.chmod(0o777)
     assert lang.lang_dir() == tmp_path / "home" / "lang", "a folder anybody can write to is not read"
     shared.parent.chmod(0o755)
+    (shared / "nl" / "x.json").chmod(0o666)
+    assert lang.lang_dir() == tmp_path / "home" / "lang", "nor one with a file anybody can change"
+    (shared / "nl" / "x.json").chmod(0o644)
+    if __import__("sys").platform == "darwin":
+        import subprocess
+        subprocess.run(["/bin/chmod", "+a", "everyone allow write", str(shared / "nl")], check=True)
+        assert lang.lang_dir() == tmp_path / "home" / "lang", "nor one an ACL opens to changes"
+        subprocess.run(["/bin/chmod", "-N", str(shared / "nl")], check=True)
+    assert lang.lang_dir() == shared
     (tmp_path / "home" / "lang").mkdir(parents=True)
     assert lang.lang_dir() == tmp_path / "home" / "lang", "a pack of its own comes first"
 
