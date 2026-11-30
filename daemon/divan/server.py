@@ -4836,6 +4836,10 @@ class Server:
             except Exception:
                 found = {}
             look = {k: found.get(k) for k in ("label", "description", "character", "color", "glyph")}
+        # The roster's own choice, for an agent whose file is not ours.
+        for k in ("label", "character"):
+            if res.get(k):
+                look[k] = res[k]
         if not look.get("label"):
             look["label"] = (home or {}).get("title") or res["agent_id"].split(":", 1)[-1]
         work = self.db.residents.work_done(res["agent_id"])
@@ -4863,14 +4867,29 @@ class Server:
             return {"agent_id": res["agent_id"], "editable": False}
         own = (not Path(a["path"]).is_symlink()
                and Path(a["path"]).parent.resolve() == agents.PANEL_AGENTS.resolve())
-        return {"agent_id": res["agent_id"], "label": a.get("label"), "description": a.get("description"),
-                "character": a.get("character"), "color": a.get("color"),
+        return {"agent_id": res["agent_id"], "label": res.get("label") or a.get("label"),
+                "description": a.get("description"),
+                "character": res.get("character") or a.get("character"), "color": a.get("color"),
                 "persona": agents.persona_of(a["path"]) if own else "", "editable": own}
 
     async def h_agent_update(self, dev: Device, d: dict) -> dict:
         """`{agent_id, label?, description?, character?, color?, persona?}` -> the resident row.
         Only an agent made here; its home chat takes the new definition on its next turn."""
         res, home = self._resident_agent(str(d.get("agent_id") or ""))
+        found = agents.find(res["agent_id"], home, None) if not _agentless(res["agent_id"]) else None
+        if not found and not _agentless(res["agent_id"]):
+            raise Err("no_agent", "that agent is not on this computer")
+        if not found or Path(found["path"]).parent.resolve() != agents.PANEL_AGENTS.resolve():
+            # Not made here (or a chat with no agent): its definition stays as
+            # it is; its name and look on the roster are the roster's.
+            if any(d.get(k) is not None for k in ("description", "persona", "color")):
+                raise Err("agent_not_yours", "only the name and look of an agent not made here are changed")
+            if d.get("character") and d["character"] not in agents.CHARACTERS:
+                raise Err("bad_agent", "unknown character")
+            fields = {k: agents._one_line(d[k])[:40] for k in ("label", "character") if d.get(k)}
+            res = self.db.residents.put_resident(res["agent_id"], **fields)
+            self.resident_changed(res["agent_id"])
+            return {"resident": self._resident_row(res)}
         await asyncio.to_thread(agents.update_own, home, res["agent_id"], d.get("label"), d.get("description"),
                                 d.get("character"), d.get("color"), d.get("persona"))
         if res.get("home_chat_id") and (s := self.sessions.peek(res["home_chat_id"])):
@@ -5129,7 +5148,12 @@ class Server:
         except Exception:
             found = None
         if found:
-            self.db.residents.put_resident(found["id"], provider="claude", cwd=self.new_chat_cwd())
+            # Hermes on the path that grows: the agent that is always there
+            # becomes the one with the most to show for it.
+            self.db.residents.put_resident(found["id"], provider="claude", cwd=self.new_chat_cwd(),
+                                           label=found.get("label") if found.get("label") != found["name"]
+                                           else found["name"].capitalize(),
+                                           character=found.get("character") or "engineer")
             log.info("agent %s put on the roster", found["id"])
 
     async def residents_loop(self) -> None:
