@@ -7,7 +7,6 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { useFonts } from 'expo-font';
 import * as Notifications from 'expo-notifications';
 import { saveHistoryNow, useStore, useT } from '../src/store';
-import { client } from '../src/ws';
 import { em, FONTS, useColors } from '../src/theme';
 import { Button, Icon, Text } from '../src/components/ui';
 import { DialogHost, MenuHost } from '../src/components/overlay';
@@ -119,7 +118,7 @@ export default function RootLayout() {
     void prepareForCalls();
     const sub = AppState.addEventListener('change', (st) => {
       if (st === 'active') {
-        client.poke();
+        useStore.getState().foreground();
         // re-lock after 60s in background
         if (bg.current && Date.now() - bg.current > 60_000) lock();
         bg.current = null;
@@ -177,6 +176,8 @@ export default function RootLayout() {
         <Stack.Screen name="index" />
         <Stack.Screen name="welcome" />
         <Stack.Screen name="pair" />
+        {/* A link-door pairing code opened as a link: handed on to `pair`. */}
+        <Stack.Screen name="link" options={{ animation: 'none' }} />
         {/* The share extension's way in: it hands a link over and is gone. */}
         <Stack.Screen name="share" options={{ animation: 'none' }} />
         {/* Divan's three places. They replace each other at the root of the

@@ -75,6 +75,7 @@ process.on('message', async (m) => {
   try {
     const st = useStore.getState();
     if (m.cmd === 'pair') {
+      useStore.setState({ ready: true });   // a new phone: its (empty) list has been read
       await st.addHost({ host: '127.0.0.1', port: m.port, token: m.token, name: 'Mac', device_id: 'mac' });
       say({ re });
     } else if (m.cmd === 'init') {

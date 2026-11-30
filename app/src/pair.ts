@@ -56,3 +56,62 @@ export function parsePairCode(data: string): HostConfig | null {
     return null;
   }
 }
+
+/** What `divan pair --link` prints: no token and no address to trust, but
+ *  the pin of the computer's certificate, a code that works once, and where
+ *  its door is found (docs/LINK.md). */
+export interface LinkCode {
+  fp: string; code: string; name: string;
+  addrs: string[]; relay: string | null; tunnel: string | null;
+}
+
+/** Accepts `divan://link?v=2&fp=…&code=…&a=…`, and nothing else: a pin that is
+ *  not a pin, a code that is not one or a link that names no way to the
+ *  computer is null, for the same reason half a pairing code is. */
+export function parseLinkCode(data: string): LinkCode | null {
+  const text = (data || '').trim();
+  if (!text.startsWith(SCHEME + '://link?')) return null;
+  const p: Record<string, string[]> = {};
+  for (const pair of text.slice(text.indexOf('?') + 1).split('&')) {
+    const i = pair.indexOf('=');
+    if (i <= 0) continue;
+    try {
+      // Python writes a space as `+`.
+      const key = decodeURIComponent(pair.slice(0, i));
+      (p[key] ||= []).push(decodeURIComponent(pair.slice(i + 1).replace(/\+/g, ' ')));
+    } catch { return null; }
+  }
+  const one = (k: string) => p[k]?.[0] ?? '';
+  const fp = one('fp').toLowerCase();
+  const code = one('code');
+  if (one('v') !== '2' || !/^[0-9a-f]{64}$/.test(fp) || !/^[A-Za-z0-9_-]{16,128}$/.test(code)) return null;
+  const addrs = (p.a ?? []).filter((a) => /^[^\s:]+(:[^\s]*)?:\d{1,5}$/.test(a) || /^\[[0-9a-fA-F:]+\]:\d{1,5}$/.test(a));
+  const relay = one('r') || null;
+  const tunnel = one('w').toLowerCase() || null;
+  if (!addrs.length && !relay && !tunnel) return null;
+  return { fp, code, name: one('name') || tunnel || addrs[0] || 'computer', addrs, relay, tunnel };
+}
+
+/** What the list shows as a linked computer's address: the name a person
+ *  would recognise it by, since none of these is dialled as written. */
+export function linkLabel(c: Pick<LinkCode, 'addrs' | 'relay' | 'tunnel'>): string {
+  return c.tunnel || c.relay || c.addrs[0] || '';
+}
+
+/** A link-door code, carried whole through a route parameter. The router
+ *  decodes a parameter more often than it was encoded, and a `%` or an `&` in
+ *  a computer's name does not survive that; hex does. */
+export function packLink(text: string): string {
+  return unescapeBytes(encodeURIComponent(text)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+export function unpackLink(hex: string): string {
+  if (!/^([0-9a-f]{2})*$/.test(hex)) return '';
+  try { return decodeURIComponent(hex.replace(/../g, '%$&')); } catch { return ''; }
+}
+function unescapeBytes(s: string): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '%') { out.push(parseInt(s.slice(i + 1, i + 3), 16)); i += 2; } else out.push(s.charCodeAt(i));
+  }
+  return out;
+}

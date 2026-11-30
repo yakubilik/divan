@@ -117,6 +117,10 @@ class Device:
     # tunnel, and every other one only off it. A row from before the field is
     # a device that was never the tunnel's.
     tunnel: bool = False
+    # The sha256 of the certificate this device was given when it paired
+    # through the link door (link.py). The door lets a connection through only
+    # for a certificate found here, so removing the device closes that too.
+    link_fp: str | None = None
     # Where a tunnel device last connected from, and every address it has
     # connected from before — a new one is worth telling the phone about, and
     # only once. The second is a list of `tunnel_key`s: a v6 address is its /64.
@@ -165,6 +169,23 @@ class Config:
     # only if that address is listed here. Addresses or CIDR blocks, IPv4 or
     # IPv6. Empty means nobody, which is the point — starting a tunnel opens
     # nothing by itself, and a tailnet client never meets this list at all.
+    # The link door (link.py): TLS on its own port, on every interface, for a
+    # phone that is not on the tailnet. Both ends are pinned at pairing, and a
+    # connection that passes is handed to the port above. Off until somebody
+    # turns it on by hand: it is a listener the tailnet does not guard.
+    # `link_port` 0 means two above `port` (one above is the board's).
+    link: bool = False
+    link_port: int = 0
+    # A relay for the link door, `host:port` (relay/divan_relay.py, on a server
+    # of your own): where a phone finds this computer when it cannot dial it.
+    # The relay joins two connections and reads neither. Empty is no relay.
+    link_relay: str = ""
+    # A tunnel for the link door: the public name a tunnel on this machine
+    # (`cloudflared`) answers to, for when there is no server to put a relay
+    # on. The phone dials `wss://<name>/`, the tunnel hands that to a carrier
+    # on loopback, one port above the door, and the carrier to the door: the
+    # phone's own TLS is inside, and the tunnel reads none of it. Empty is none.
+    link_tunnel: str = ""
     tunnel_allow_ips: list[str] = field(default_factory=list)
     # Cloudflare Access in front of the tunnel's hostname: a sign-in at the
     # edge, which then puts a signed token on every request it lets through.
@@ -289,6 +310,15 @@ class Config:
         pool = raw.pop("pool", {})
         cfg = cls(**{k: v for k, v in raw.items() if k in cls.__dataclass_fields__})
         cfg.terminal = _terminal_setting(raw)
+        # A listener the tailnet does not guard: only `link = true` opens it. A
+        # quoted "false", or any other typo, is a closed door.
+        cfg.link = raw.get("link") is True
+        if not isinstance(cfg.link_port, int) or isinstance(cfg.link_port, bool):
+            cfg.link_port = 0
+        if not isinstance(cfg.link_relay, str):
+            cfg.link_relay = ""
+        if not isinstance(cfg.link_tunnel, str):
+            cfg.link_tunnel = ""
         cfg.voice = raw.get("voice") is not False
         cfg.voice_call = raw.get("voice_call") is not False
         cfg._hand_seen = {"voice": cfg.voice, "voice_call": cfg.voice_call}
@@ -313,6 +343,7 @@ class Config:
         # about yet — and an undone `tunnel_access_*` is a sign-in turned off.
         self.refresh_tunnel()
         self._keep_hand_switches()
+        self._keep_link()
         # A `pair` or `revoke` from the CLI since this process last read the
         # file is folded in before writing over it. 27 Nov 2026: the daemon
         # saves every few seconds, and each save wrote its old device list back,
@@ -322,6 +353,10 @@ class Config:
             "host_name": self.host_name,
             "port": self.port,
             "bind": self.bind,
+            "link": self.link,
+            "link_port": self.link_port,
+            "link_relay": self.link_relay,
+            "link_tunnel": self.link_tunnel,
             "tunnel_allow_ips": self.tunnel_allow_ips,
             "tunnel_access_team": self.tunnel_access_team,
             "tunnel_access_aud": self.tunnel_access_aud,
@@ -465,6 +500,23 @@ class Config:
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
         self._hand_seen = {"voice": self.voice, "voice_call": self.voice_call}
+
+    def _keep_link(self) -> None:
+        """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and
+        the file is what counts: a door closed in config.toml, or a line taken
+        out of it, must not be written back by a daemon that started while it
+        was on. The running process still needs a restart to act on it."""
+        try:
+            raw = tomllib.loads(CONFIG_PATH.read_text())
+        except Exception:
+            return
+        self.link = raw.get("link") is True
+        port = raw.get("link_port")
+        self.link_port = port if isinstance(port, int) and not isinstance(port, bool) else 0
+        relay = raw.get("link_relay")
+        self.link_relay = relay if isinstance(relay, str) else ""
+        tunnel = raw.get("link_tunnel")
+        self.link_tunnel = tunnel if isinstance(tunnel, str) else ""
 
     def refresh_tunnel(self) -> bool:
         """Re-read the tunnel's settings if config.toml changed under us.
@@ -633,6 +685,14 @@ class Config:
         if addr.version == 6:
             return str(ipaddress.ip_network(f"{addr}/64", strict=False))
         return str(addr)
+
+    def resolve_link_port(self) -> int:
+        return self.link_port or self.port + 2
+
+    def resolve_link_carrier_port(self) -> int:
+        """Where a tunnel on this machine finds the door's carrier: loopback,
+        one above the door."""
+        return self.resolve_link_port() + 1
 
     def resolve_bind(self) -> list[str]:
         out: list[str] = []

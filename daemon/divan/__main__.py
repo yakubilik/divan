@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import time
 
-from .config import CONFIG_DIR, Config, LOG_DIR, DEFAULT_PORT, lan_ip
+from .config import CONFIG_DIR, CONFIG_PATH, Config, LOG_DIR, DEFAULT_PORT, lan_ip
 
 
 def _sanitize_env() -> None:
@@ -102,6 +102,51 @@ def cmd_serve(args: argparse.Namespace) -> None:
                     proxy_headers=False,
                     ws_ping_interval=None, ws_ping_timeout=None, timeout_graceful_shutdown=5)))
         print(f"divan {cfg.host_name} listening on: " + ", ".join(f"ws://{h}:{cfg.port}/ws" for h in binds))
+        # The link door (link.py), if it was turned on: TLS on every interface,
+        # handing what passes to this daemon's own port. Loopback when the
+        # daemon is bound there, which it is unless `--bind` said otherwise.
+        door = None
+        relayer = None
+        carrier = None
+        if cfg.link:
+            from .link import Door, Identity
+            inner = next((b for b in binds if b.startswith("127.")), binds[0])
+            try:
+                door = Door(cfg, Identity.load(), (inner, cfg.port), on_paired=srv.link_paired)
+                await door.start(None, cfg.resolve_link_port())
+                print(f"link door on port {cfg.resolve_link_port()}, every interface")
+            except (OSError, ValueError) as exc:
+                # A port somebody else holds, or an identity file that cannot
+                # be read, costs the door and not the daemon: the phones that
+                # come over the tailnet are not this door's.
+                print(f"link door not opened (port {cfg.resolve_link_port()}): {exc}", file=sys.stderr)
+                logging.getLogger("rac.link").error("link door not opened: %s", exc)
+                door = None
+            from .link import RelayClient, parse_relay
+            relay_at = parse_relay(cfg.link_relay)
+            if cfg.link_relay and relay_at is None:
+                print(f"link_relay is not host:port, ignored: {cfg.link_relay!r}", file=sys.stderr)
+            # No door, no relay: there would be nothing to bring a caller to.
+            if relay_at is not None and door is not None:
+                relayer = asyncio.create_task(
+                    RelayClient(door.identity, relay_at, cfg.resolve_link_port(), cfg.link_relay,
+                                door=door).run())
+            # A tunnel on this machine, for a phone that is away and a house with
+            # no server for a relay: its end here is a carrier on loopback.
+            from .link import Carrier, parse_tunnel
+            if cfg.link_tunnel and parse_tunnel(cfg.link_tunnel) is None:
+                print(f"link_tunnel is not a host name, ignored: {cfg.link_tunnel!r}", file=sys.stderr)
+            elif cfg.link_tunnel and door is not None:
+                try:
+                    carrier = Carrier(cfg, door, cfg.resolve_link_port())
+                    await carrier.start(cfg.resolve_link_carrier_port())
+                    print(f"link door's tunnel carrier on 127.0.0.1:{cfg.resolve_link_carrier_port()}, "
+                          f"for {parse_tunnel(cfg.link_tunnel)}")
+                except (OSError, ValueError, OverflowError, ImportError) as exc:
+                    print(f"tunnel carrier not opened (port {cfg.resolve_link_carrier_port()}): {exc}",
+                          file=sys.stderr)
+                    logging.getLogger("rac.link").error("tunnel carrier not opened: %s", exc)
+                    carrier = None
         reaper = asyncio.create_task(srv.reaper())
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())
@@ -143,6 +188,12 @@ def cmd_serve(args: argparse.Namespace) -> None:
             watch.cancel()
             learner.cancel()
             stop.cancel()
+            if relayer is not None:
+                relayer.cancel()
+            if carrier is not None:
+                await carrier.close()
+            if door is not None:
+                await door.close()
             # Held CLIs are let go of, not stopped: the next daemon takes them
             # back with their turns still running (`held.py`).
             await srv.sessions.detach_all()
@@ -213,8 +264,42 @@ def cmd_captcha(args: argparse.Namespace) -> None:
     sys.exit(0 if state == "solved" else 1)
 
 
+def _pair_link(cfg: Config, name: str) -> None:
+    """`divan pair --link`: a code for the link door instead of a token.
+
+    What is printed is good once and for ten minutes, and names the daemon's
+    certificate, so the QR code is neither a lasting secret nor something a
+    phone could be talked into trusting another computer with. The token is
+    made when the phone spends the code, and never appears here.
+    """
+    if not cfg.link:
+        raise SystemExit("The link door is off. Set `link = true` in "
+                         f"{CONFIG_PATH} and restart the daemon, then pair again.")
+    from . import link
+    from .config import tailscale_ip
+    port = cfg.resolve_link_port()
+    addrs = [f"{ip}:{port}" for ip in dict.fromkeys([lan_ip(), tailscale_ip()]) if ip]
+    if not addrs:
+        raise SystemExit("No address a phone could reach this computer on (no network?).")
+    relay = cfg.link_relay if link.parse_relay(cfg.link_relay) else ""
+    tunnel = link.parse_tunnel(cfg.link_tunnel) or ""
+    text = link.pair_link(link.Identity.load().fp, link.mint_code(name), addrs, cfg.host_name, relay, tunnel)
+    try:
+        import qrcode
+        qr = qrcode.QRCode(border=1)
+        qr.add_data(text)
+        qr.print_ascii(invert=True)
+    except Exception:
+        pass
+    print(f"\nDevice: {name}  Host: {', '.join(addrs)}")
+    print(f"Good once, for {link.PAIR_TTL_S // 60} minutes. Or open this link on the phone:")
+    print(text)
+
+
 def cmd_pair(args: argparse.Namespace) -> None:
     cfg = Config.load()
+    if getattr(args, "link", False):
+        return _pair_link(cfg, args.name)
     dev, token = cfg.add_device(args.name)
     # The phone must reach the Tailscale address even when the daemon only binds
     # 127.0.0.1 (Windows without admin: `tailscale serve` forwards to loopback).
@@ -878,7 +963,10 @@ def main() -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve"); s.add_argument("--bind", nargs="*"); s.add_argument("--port", type=int)
     s.set_defaults(fn=cmd_serve)
-    s = sub.add_parser("pair"); s.add_argument("--name", default="iPhone"); s.set_defaults(fn=cmd_pair)
+    s = sub.add_parser("pair"); s.add_argument("--name", default="iPhone")
+    s.add_argument("--link", action="store_true",
+                   help="pair through the link door: a one-time code, no tailnet needed")
+    s.set_defaults(fn=cmd_pair)
     s = sub.add_parser("web", help="open the desktop panel in a browser")
     s.add_argument("--name", default="Panel"); s.add_argument("--no-open", action="store_true")
     s.add_argument("--at", metavar="HOSTNAME",

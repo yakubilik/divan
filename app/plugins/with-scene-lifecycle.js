@@ -48,10 +48,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     self.window = window
     app.window = window
 
-    // A cold start from a link: React Native reads Linking.getInitialURL from these.
+    // A cold start from a link. React Native reads Linking.getInitialURL from the
+    // launch options; expo-linking, which is what the router asks, keeps the URL the
+    // app delegate was last opened with, and under scenes nobody opens it but us.
+    // Before React Native starts, so that the router's first question has its answer.
     var launchOptions: [AnyHashable: Any] = [:]
     if let url = connectionOptions.urlContexts.first?.url {
       launchOptions[UIApplication.LaunchOptionsKey.url] = url
+      _ = app.application(UIApplication.shared, open: url, options: [:])
     }
     if let activity = connectionOptions.userActivities.first {
       launchOptions[UIApplication.LaunchOptionsKey.userActivityDictionary] = [

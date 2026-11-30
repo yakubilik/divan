@@ -133,6 +133,11 @@ export interface HostConfig {
   /** The computer's local-network address, learned from `host.status` once
    *  paired. Dialled before `host` when there is one (see ws.ts `openLan`). */
   lan?: string | null;
+  /** Set for a computer paired through the link door (docs/LINK.md): the pin
+   *  of its certificate and where the door is found. Such a computer is never
+   *  dialled at `host`, which is only what the list shows; the link module
+   *  opens a port on this phone that leads to it (src/reach.ts). */
+  link?: { fp: string; addrs: string[]; relay?: string | null; tunnel?: string | null } | null;
 }
 
 export interface ProviderDefaults { model: string; effort: string | null; perm_mode: string; account_id?: string | null }

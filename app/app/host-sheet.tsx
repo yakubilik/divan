@@ -83,7 +83,7 @@ function Body() {
               onLongPress={() => confirmRemove(h.id, h.name)}
               lead={<StatusDot state={state} hollow={!active} />}
               title={(active && hostInfo?.name?.replace('.local', '')) || h.name}
-              note={`${h.host}:${h.port}`} noteMono
+              note={h.link ? h.host : `${h.host}:${h.port}`} noteMono
               meta={meta} tone={live ? 'run' : meta === T('connecting') ? 'amber' : 'ink3'}
               right={active && !switching ? <Icon name="check" size={18} color={t.ink} /> : undefined} />
           );

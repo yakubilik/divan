@@ -1,0 +1,7 @@
+{
+  "name": "link",
+  "version": "1.0.0",
+  "description": "The link door: pinned TLS to a computer, behind a local port (iOS).",
+  "main": "index.ts",
+  "private": true
+}

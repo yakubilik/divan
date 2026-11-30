@@ -56,6 +56,12 @@ for (const needle of [
   assert.ok(sd.includes(needle), `SceneDelegate is missing: ${needle}`);
 }
 
+// …and a link that started the app reaches expo-linking, which the router reads, before
+// React Native asks. Without it every cold start from a link opened on the first screen.
+const opened = sd.indexOf('app.application(UIApplication.shared, open: url');
+assert.ok(opened > 0 && opened < sd.indexOf('factory.startReactNative('),
+  'a cold-start link is not handed to the app delegate before React Native starts');
+
 // 4. Optionally, the built app's Info.plist carries the manifest.
 const at = process.argv.indexOf('--app');
 if (at > 0) {
