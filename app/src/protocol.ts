@@ -326,6 +326,14 @@ export interface LoginPrompt {
   code: string | null;
   needs_code: boolean;
   expires_at: number;
+  /** The computer runs the sign-in page itself and wants only what the
+   *  e-mail holds: its code, or its link. */
+  mail?: boolean;
+  email?: string | null;
+  /** Why the last code or link did not work. */
+  mail_error?: string | null;
+  /** The computer has the authorization code and is finishing. */
+  finishing?: boolean;
 }
 
 export interface LoginDone {

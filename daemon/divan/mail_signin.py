@@ -1,0 +1,532 @@
+"""A Claude sign-in finished by the computer, with only the e-mail left to the phone.
+
+The phone used to be handed the sign-in page: it typed the address, went to
+the mail app for the code, came back, typed it, approved, and the app read the
+authorization code off the address bar. Every step happened in a throwaway
+WebView, so the next sign-in asked for all of it again.
+
+Here the computer does that part in a browser of its own, out of sight. It
+opens the link the CLI printed, fills in the address and asks for the e-mail.
+The phone shows one box: paste the code from the e-mail, or the link in it.
+A link opened in the same browser signs it straight in; a code is typed into
+the page. The browser then approves the sign-in and hands the authorization
+code to the CLI itself.
+
+The profile is kept per address, so the next sign-in for the same address finds
+the browser still signed in to claude.ai and needs no e-mail at all.
+
+Anything this does not recognise ends it, and the sign-in falls back to the
+page on the phone; it never guesses at a page it does not know.
+
+As in captcha.py, Runtime.enable is never sent: a page watching for automation
+looks for it, and Runtime.evaluate works without it.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Awaitable, Callable
+
+log = logging.getLogger("rac.mail_signin")
+
+# Where the authorization code comes back (the CLI asks for `code=true`).
+CALLBACK_HOST = "platform.claude.com"
+CALLBACK_PATH = "/oauth/code/callback"
+# Hosts the browser may be sent to by a link the person pastes.
+LINK_HOSTS = {"claude.ai", "claude.com", "www.claude.com"}
+
+#: Longest the whole thing may take; the CLI gives up after 15 minutes anyway.
+DEADLINE_S = 15 * 60
+#: Longest a page may stay unrecognised (a Cloudflare check, a slow load)
+#: before this gives up and the phone gets the page instead.
+STUCK_S = 45
+#: How long a code is given to be accepted before it is called wrong.
+VERIFY_S = 20
+
+# One look at the page. Selectors are claude.ai's own test ids; the browser
+# runs in English so the one text match (the approve button) is stable.
+LOOK_JS = r"""(() => {
+  const vis = (e) => !!e && !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const q = (s) => document.querySelector(s);
+  const email = q('input#email, input[data-testid="email"]');
+  const code = q('input#code, input[data-testid="code"]');
+  const buttons = [...document.querySelectorAll('button')].filter(vis)
+    .map(b => (b.innerText || '').trim()).filter(Boolean).slice(0, 30);
+  const err = [...document.querySelectorAll('[role="alert"], .text-danger-000, [data-testid*="error"]')]
+    .filter(vis).map(e => (e.innerText || '').trim()).filter(Boolean).join(' ').slice(0, 200);
+  return JSON.stringify({
+    href: location.href, title: document.title,
+    challenge: !!q('input[name="cf-turnstile-response"]') && !email && !code,
+    email: vis(email), emailValue: email ? email.value : '',
+    code: vis(code), buttons, err,
+  });
+})()"""
+
+FILL_JS = r"""((sel, value) => {
+  const e = document.querySelector(sel);
+  if (!e) return false;
+  e.focus();
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  set.call(e, value);
+  e.dispatchEvent(new Event('input', {bubbles: true}));
+  e.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})"""
+
+CLICK_CONTINUE_JS = r"""(() => {
+  const b = document.querySelector('button[data-testid="continue"]');
+  if (!b || b.disabled) return false;
+  b.click(); return true;
+})()"""
+
+# The consent page's approve button, by its words. Only these, so a page that
+# merely has buttons is never clicked through.
+APPROVE_WORDS = ("authorize", "allow", "approve")
+CLICK_APPROVE_JS = r"""((words) => {
+  const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const b = [...document.querySelectorAll('button')].filter(vis).find(b => {
+    const t = (b.innerText || '').trim().toLowerCase();
+    return words.some(w => t.startsWith(w));
+  });
+  if (!b || b.disabled) return false;
+  b.click(); return true;
+})"""
+
+
+CLICK_ACCOUNT_JS = r"""((email) => {
+  const b = [...document.querySelectorAll('button')].find(b => (b.innerText || '').toLowerCase().includes(email));
+  if (!b || b.disabled) return false;
+  b.click(); return true;
+})"""
+
+
+class Unsupported(Exception):
+    """A page or a state this does not know; the phone takes over."""
+
+
+# ── pure helpers ─────────────────────────────────────────────────────────────
+
+def code_from_callback(url: str) -> str | None:
+    """`code#state` from the callback address, as the CLI wants it pasted.
+    Matched on host and path, never as text: the authorize URL carries this very
+    callback as its redirect_uri."""
+    try:
+        u = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+    if u.scheme != "https" or u.hostname != CALLBACK_HOST or not u.path.startswith(CALLBACK_PATH):
+        return None
+    p = urllib.parse.parse_qs(u.query + "&" + u.fragment.replace("#", "&"))
+    code = (p.get("code") or [""])[0]
+    if not code or code == "true" or len(code) < 10:
+        return None
+    state = (p.get("state") or [""])[0]
+    return f"{code}#{state}" if state else code
+
+
+def classify_reply(text: str) -> tuple[str, str]:
+    """What the person pasted: ("link", url), ("code", code) or ("bad", "").
+
+    A link must be an https address on claude.ai; anything else that looks like
+    an address is refused rather than opened, since this browser holds a
+    signed-in session."""
+    t = (text or "").strip()
+    m = re.search(r"https?://\S+", t)
+    if m:
+        url = m.group(0).rstrip(").,>\"'")
+        try:
+            u = urllib.parse.urlsplit(url)
+        except ValueError:
+            return "bad", ""
+        if (u.scheme == "https" and (u.hostname or "") in LINK_HOSTS
+                and not u.username and not u.password and u.port is None
+                and "\\" not in url):
+            return "link", url
+        return "bad", ""
+    code = re.sub(r"[\s-]", "", t)
+    if 4 <= len(code) <= 64 and re.fullmatch(r"[A-Za-z0-9]+", code):
+        return "code", code
+    return "bad", ""
+
+
+def find_browser() -> str | None:
+    """A Chromium-family browser to drive, or None."""
+    env = os.environ.get("DIVAN_BROWSER")
+    cands = [env] if env else []
+    cands += ["/opt/browsers/chrome-bin"]
+    if sys.platform == "darwin":
+        for app in ("Google Chrome", "Google Chrome for Testing", "Chromium", "Microsoft Edge", "Brave Browser"):
+            cands.append(f"/Applications/{app}.app/Contents/MacOS/{app}")
+            cands.append(str(Path.home() / "Applications" / f"{app}.app" / "Contents" / "MacOS" / app))
+    elif sys.platform == "win32":
+        for base in (os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"),
+                     os.environ.get("LOCALAPPDATA")):
+            if base:
+                cands.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+                cands.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        w = shutil.which(name)
+        if w:
+            cands.append(w)
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def has_screen() -> bool:
+    """Whether a browser started here can open a window someone could see:
+    on a Mac, this user owns the console. DIVAN_MAIL_SIGNIN_WINDOW=1/0 forces it."""
+    forced = os.environ.get("DIVAN_MAIL_SIGNIN_WINDOW")
+    if forced in ("0", "1"):
+        return forced == "1"
+    if sys.platform == "darwin":
+        try:
+            return os.stat("/dev/console").st_uid == os.getuid()
+        except OSError:
+            return False
+    if sys.platform == "win32":
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def profile_dir(home: Path, email: str) -> Path:
+    """One profile per address, so a second account never borrows the first
+    one's claude.ai session, and the same address finds its own again."""
+    h = hashlib.sha256(email.strip().lower().encode()).hexdigest()[:16]
+    return home / "browser" / f"claude-signin-{h}"
+
+
+def _user_agent(browser: str) -> str | None:
+    """A plain desktop Chrome UA for this browser's version. Headless Chrome
+    names itself HeadlessChrome, and claude.ai's Cloudflare check never lets
+    that through."""
+    try:
+        out = subprocess.run([browser, "--version"], capture_output=True, text=True, timeout=15).stdout
+    except Exception:
+        return None
+    m = re.search(r"(\d+)\.\d+\.\d+\.\d+", out)
+    if not m:
+        return None
+    plat = {"darwin": "Macintosh; Intel Mac OS X 10_15_7",
+            "win32": "Windows NT 10.0; Win64; x64"}.get(sys.platform, "X11; Linux x86_64")
+    return (f"Mozilla/5.0 ({plat}) AppleWebKit/537.36 (KHTML, like Gecko) "
+            f"Chrome/{m.group(1)}.0.0.0 Safari/537.36")
+
+
+# ── the browser ──────────────────────────────────────────────────────────────
+
+class _Tab:
+    """The one page, over the DevTools websocket."""
+
+    def __init__(self, ws):
+        self.ws = ws
+        self._n = 0
+        self._waiting: dict[int, asyncio.Future] = {}
+        self._reader = asyncio.create_task(self._pump())
+
+    async def _pump(self) -> None:
+        try:
+            async for raw in self.ws:
+                msg = json.loads(raw)
+                f = self._waiting.pop(msg.get("id"), None)
+                if f and not f.done():
+                    f.set_result(msg)
+        except Exception:
+            pass
+        finally:
+            for f in self._waiting.values():
+                if not f.done():
+                    f.set_exception(ConnectionError("the browser went away"))
+
+    async def call(self, method: str, timeout: float = 15, **params) -> dict:
+        self._n += 1
+        i = self._n
+        f = asyncio.get_running_loop().create_future()
+        self._waiting[i] = f
+        await self.ws.send(json.dumps({"id": i, "method": method, "params": params}))
+        msg = await asyncio.wait_for(f, timeout)
+        if "error" in msg:
+            raise RuntimeError(msg["error"].get("message", "devtools error"))
+        return msg.get("result", {})
+
+    async def eval(self, expr: str):
+        r = await self.call("Runtime.evaluate", expression=expr, returnByValue=True)
+        return (r.get("result") or {}).get("value")
+
+    async def close(self) -> None:
+        self._reader.cancel()
+        try:
+            await self.ws.close()
+        except Exception:
+            pass
+
+
+class MailSignIn:
+    """Drives one sign-in. The owner (accounts.LoginSession) gives it the
+    authorize link and three callbacks:
+
+    * on_waiting(error)  — the e-mail is sent; ask the phone for the code or link
+                           (error says why the last one did not work)
+    * on_code(code)      — the authorization code, for the CLI
+    * on_give_up(reason) — hand the page to the phone instead
+    """
+
+    def __init__(self, url: str, email: str, home: Path,
+                 on_waiting: Callable[[str | None], Awaitable[None]],
+                 on_code: Callable[[str], Awaitable[None]],
+                 on_give_up: Callable[[str], Awaitable[None]],
+                 browser: str | None = None):
+        self.url = url
+        self.email = email
+        self.home = home
+        self.on_waiting = on_waiting
+        self.on_code = on_code
+        self.on_give_up = on_give_up
+        self.browser = browser or find_browser()
+        self.proc: subprocess.Popen | None = None
+        self.tab: _Tab | None = None
+        self.task: asyncio.Task | None = None
+        self.waiting = False             # the phone has been asked for the e-mail
+        self._reply: asyncio.Queue[str] = asyncio.Queue()
+        self.finished = False
+
+    def start(self) -> None:
+        self.task = asyncio.create_task(self._run())
+
+    async def reply(self, text: str) -> None:
+        """The code or link the person pasted."""
+        kind, _ = classify_reply(text)
+        if kind == "bad":
+            from .errors import Err
+            raise Err("bad_mail_reply", "paste the code or the link from the e-mail")
+        await self._reply.put(text)
+
+    async def stop(self) -> None:
+        self.finished = True
+        if self.task and not self.task.done() and self.task is not asyncio.current_task():
+            self.task.cancel()
+        await self._close()
+
+    # ── the run ──────────────────────────────────────────────────────────────
+    async def _run(self) -> None:
+        try:
+            if not self.browser:
+                raise Unsupported("no browser on this computer")
+            await self._launch()
+            code = await self._drive()
+            self.finished = True
+            await self.on_code(code)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            reason = str(exc)[:200] or type(exc).__name__
+            log.warning("mail sign-in gave up: %s", reason)
+            if not self.finished:
+                self.finished = True
+                try:
+                    await self.on_give_up(reason)
+                except Exception:
+                    log.exception("mail sign-in fallback failed")
+        finally:
+            await self._close()
+
+    async def _launch(self) -> None:
+        import websockets
+        prof = profile_dir(self.home, self.email)
+        prof.mkdir(parents=True, exist_ok=True)
+        if sys.platform != "win32":
+            # A browser left over from a daemon that died mid sign-in holds the
+            # profile; a second one would hand its arguments over and quit.
+            subprocess.run(["pkill", "-f", f"--user-data-dir={prof} "], capture_output=True)
+        args = [self.browser, "--remote-debugging-port=0",
+                f"--user-data-dir={prof}", "--no-first-run", "--no-default-browser-check",
+                "--lang=en-US", "--accept-lang=en-US,en", "--window-size=1280,900",
+                "--disable-blink-features=AutomationControlled"]
+        if await asyncio.to_thread(has_screen):
+            # A real window, parked off the screen. claude.ai's bot check
+            # refuses a headless browser even after its captcha is solved
+            # ("Couldn't verify your browser"), so a window is used wherever
+            # there is a screen to own one.
+            args.append("--window-position=-3000,-3000")
+        else:
+            args.append("--headless=new")
+            ua = await asyncio.to_thread(_user_agent, self.browser)
+            if ua:
+                args.append(f"--user-agent={ua}")
+        if sys.platform == "darwin":
+            # Chrome asks the keychain for its cookie key on every start; for a
+            # daemon nobody is there to answer, and Chrome hangs behind it.
+            args.append("--use-mock-keychain")
+        args.append("about:blank")
+        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True)
+        port = await asyncio.to_thread(self._read_port)
+        if not port:
+            raise Unsupported("the browser did not start")
+        ws_url = None
+        for _ in range(20):
+            try:
+                tabs = await asyncio.to_thread(
+                    lambda: json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=3)))
+                pages = [t for t in tabs if t.get("type") == "page"]
+                if pages:
+                    ws_url = pages[0]["webSocketDebuggerUrl"]
+                    break
+            except Exception:
+                pass
+            await asyncio.sleep(0.3)
+        if not ws_url:
+            raise Unsupported("the browser has no page")
+        ws = await websockets.connect(ws_url, max_size=16 * 1024 * 1024, open_timeout=5)
+        self.tab = _Tab(ws)
+        await self.tab.call("Page.navigate", url=self.url)
+
+    def _read_port(self) -> int | None:
+        assert self.proc and self.proc.stderr
+        t = time.time()
+        while time.time() - t < 30:
+            line = self.proc.stderr.readline()
+            if not line:
+                if self.proc.poll() is not None:
+                    return None
+                continue
+            m = re.search(r"ws://127\.0\.0\.1:(\d+)/", line)
+            if m:
+                # Keep draining stderr so a chatty browser never blocks on it.
+                threading_drain(self.proc.stderr)
+                return int(m.group(1))
+        return None
+
+    async def _look(self) -> dict:
+        assert self.tab
+        raw = await self.tab.eval(LOOK_JS)
+        return json.loads(raw) if raw else {}
+
+    async def _drive(self) -> str:
+        assert self.tab
+        deadline = time.time() + DEADLINE_S
+        last_known = time.time()
+        sent_email = 0.0
+        approved = 0.0
+        verifying = 0.0
+        while time.time() < deadline:
+            if self.proc and self.proc.poll() is not None:
+                raise Unsupported("the browser closed")
+            try:
+                page = await self._look()
+            except (RuntimeError, asyncio.TimeoutError):
+                page = {}                    # mid-navigation
+            href = page.get("href") or ""
+            code = code_from_callback(href)
+            if code:
+                log.info("mail sign-in: authorization code caught")
+                return code
+            host = urllib.parse.urlsplit(href).hostname or ""
+            path = urllib.parse.urlsplit(href).path
+
+            if page.get("email") and not page.get("code"):
+                last_known = time.time()
+                if time.time() - sent_email > 15:
+                    if (page.get("emailValue") or "").strip().lower() != self.email.lower():
+                        await self.tab.eval(f"({FILL_JS})('input#email', {json.dumps(self.email)})")
+                        await asyncio.sleep(0.4)
+                    if await self.tab.eval(CLICK_CONTINUE_JS):
+                        log.info("mail sign-in: e-mail requested")
+                        sent_email = time.time()
+            elif page.get("code"):
+                last_known = time.time()
+                if verifying and time.time() - verifying < VERIFY_S and not page.get("err"):
+                    pass                     # still checking the last one
+                else:
+                    if verifying or not self.waiting:
+                        err = None
+                        if verifying:
+                            err = page.get("err") or "that code was not accepted"
+                            log.info("mail sign-in: code refused")
+                        self.waiting = True
+                        verifying = 0.0
+                        await self.on_waiting(err)
+                    reply = await self._next_reply(deadline)
+                    if await self._use(reply):
+                        verifying = time.time()
+                    continue
+            elif host in ("claude.ai", "claude.com") and path.startswith("/oauth/authorize"):
+                if any(b.lower().startswith(APPROVE_WORDS) for b in page.get("buttons") or []):
+                    last_known = time.time()
+                    if time.time() - approved > 8 and await self.tab.eval(
+                            f"({CLICK_APPROVE_JS})({json.dumps(list(APPROVE_WORDS))})"):
+                        log.info("mail sign-in: approved")
+                        approved = time.time()
+            elif page.get("challenge") or not href or href == "about:blank":
+                pass                         # a Cloudflare check or a load in progress
+            elif host == CALLBACK_HOST:
+                last_known = time.time()     # the callback page, before its code shows
+            elif any(self.email.lower() in b.lower() for b in page.get("buttons") or []):
+                # an account chooser in a browser that is already signed in
+                last_known = time.time()
+                if time.time() - approved > 8 and await self.tab.eval(
+                        f"({CLICK_ACCOUNT_JS})({json.dumps(self.email.lower())})"):
+                    log.info("mail sign-in: picked the signed-in account")
+                    approved = time.time()
+            if time.time() - last_known > STUCK_S:
+                raise Unsupported(f"stuck on {host}{path} ({page.get('title', '')[:60]})")
+            await asyncio.sleep(1)
+        raise Unsupported("timed out")
+
+    async def _next_reply(self, deadline: float) -> str:
+        left = max(1.0, deadline - time.time())
+        return await asyncio.wait_for(self._reply.get(), left)
+
+    async def _use(self, reply: str) -> bool:
+        """Put what the person pasted to work. True when a code was submitted
+        and is now being checked; a link is followed instead."""
+        assert self.tab
+        kind, value = classify_reply(reply)
+        if kind == "link":
+            log.info("mail sign-in: following the e-mailed link")
+            await self.tab.call("Page.navigate", url=value)
+            self.waiting = False
+            await asyncio.sleep(2)
+            return False
+        log.info("mail sign-in: code entered")
+        await self.tab.eval(f"({FILL_JS})('input#code', {json.dumps(value)})")
+        await asyncio.sleep(0.4)
+        await self.tab.eval(CLICK_CONTINUE_JS)
+        await asyncio.sleep(2)
+        return True
+
+    async def _close(self) -> None:
+        if self.tab:
+            tab, self.tab = self.tab, None
+            await tab.close()
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                await asyncio.to_thread(self.proc.wait, 5)
+            except Exception:
+                self.proc.kill()
+        self.proc = None
+
+
+def threading_drain(stream) -> None:
+    import threading
+
+    def drain():
+        try:
+            for _ in stream:
+                pass
+        except Exception:
+            pass
+    threading.Thread(target=drain, daemon=True).start()

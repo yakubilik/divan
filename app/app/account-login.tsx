@@ -195,16 +195,38 @@ export default function AccountLogin() {
         {foot({ primary: T('loginContinue'), onPrimary: () => void begin(), disabled: !email.trim() })}
       </>
     );
-  } else if (!prompt || submitting) {
+  } else if (prompt?.mail && !prompt.finishing && !submitting) {
+    // The computer is on the sign-in page; all it needs is the e-mail.
+    body = (
+      <>
+        {title(T('loginMailTitle'))}
+        <Text style={{ paddingTop: 10, paddingHorizontal: 20, fontSize: 14, color: c.muted, lineHeight: 21 }}>
+          {T('loginMailBody', { email: prompt.email || email.trim() })}
+        </Text>
+        <View style={{ paddingTop: 16, paddingHorizontal: 16, gap: 6 }}>
+          <Label>{T('loginMailLabel')}</Label>
+          <TextInput value={code} onChangeText={setCode} placeholder={T('loginMailPlaceholder')} autoCapitalize="none" autoCorrect={false}
+            textContentType="oneTimeCode" autoFocus
+            style={{ backgroundColor: c.card, borderWidth: 1.5, borderColor: c.ink, borderRadius: 12, paddingVertical: 11, paddingHorizontal: 12, fontSize: 17 }} />
+        </View>
+        {!!prompt.mail_error && (
+          <Note icon="warning" style={{ marginTop: 10, marginHorizontal: 16 }}>{T('loginMailWrong')}</Note>
+        )}
+        {foot({ primary: T('loginSubmit'), disabled: busy || !code.trim(), onPrimary: () => { void submit().then(() => setCode('')); } })}
+      </>
+    );
+  } else if (!prompt || submitting || prompt.finishing) {
     body = (
       <>
         {/* A key opens no page: it was "Finish in the browser" over a key that
             was only being checked. */}
-        {title(submitting ? T('loginFinishingTitle') : needsKey ? T('keyCheckingTitle') : T('loginBrowserTitle'))}
+        {title(submitting || prompt?.finishing ? T('loginFinishingTitle') : needsKey ? T('keyCheckingTitle')
+               : needsEmail ? T('loginEmailTitle') : T('loginBrowserTitle'))}
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14, paddingBottom: 80 }}>
           <WaitBars large />
           <Text style={{ fontSize: 15, color: c.text2 }}>
-            {submitting ? T('loginFinishing') : needsKey ? T('keyChecking') : T('wStarting')}
+            {submitting || prompt?.finishing ? T('loginFinishing') : needsKey ? T('keyChecking')
+             : needsEmail ? T('loginMailStarting') : T('wStarting')}
           </Text>
         </View>
         {foot({ other: !submitting })}
