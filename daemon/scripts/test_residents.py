@@ -303,7 +303,8 @@ async def main() -> None:
     check(inj.get("route") is None and inj.get("model") is None and A.route("hello there", acc) is None,
           "no header line can be smuggled in through a label")
     import os as _os
-    _os.symlink("/nonexistent/elsewhere.md", Path(acc) / "agents" / "ghost.md")
+    A.PANEL_AGENTS.mkdir(parents=True, exist_ok=True)
+    _os.symlink("/nonexistent/elsewhere.md", A.PANEL_AGENTS / "ghost.md")
     try:
         A.write_own(acc, "Ghost", "Ghost", "", None, None, "x")
         ok = False
@@ -311,6 +312,17 @@ async def main() -> None:
         ok = True
     check(ok and not Path("/nonexistent/elsewhere.md").exists(), "a dangling link is not written through")
     check(A._slug("\u00c7a\u011fr\u0131 Kaya") == "cagri-kaya", "a Turkish name keeps its letters in the file name")
+    other = A.ACCOUNTS_DIR / "claude-other" / "agents"
+    other.mkdir(parents=True, exist_ok=True)
+    (other / "scout.md").write_text("---\nname: scout\ndescription: x\n---\nx\n")
+    try:
+        A.write_own(None, "Scout", "Scout", "", None, None, "x")
+        ok = False
+    except Err:
+        ok = True
+    check(ok, "a name another sign-in's agent has is refused")
+    check(Path(a["path"]).parent == A.PANEL_AGENTS and A.find(a["id"], str(A.ACCOUNTS_DIR / "claude-other"), None),
+          "a panel agent is found from any sign-in")
     check([R.stage(n) for n in (0, 9, 10, 49, 50, 200)] == [1, 1, 2, 2, 3, 4], "a growing character's stages")
     check("Defne" in R.home_note("Defne", "claude") and "background agent" in R.home_note("Defne", "claude")
           and "background agent" not in R.home_note("Defne", "codex"), "the home note fits the tool")

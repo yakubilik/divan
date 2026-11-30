@@ -4772,9 +4772,7 @@ class Server:
         if not a:
             return {"agent_id": res["agent_id"], "editable": False}
         own = (not Path(a["path"]).is_symlink()
-               and Path(a["path"]).parent.resolve() in (agents._own_agents_dir(home).resolve(),
-                                                        agents.DEFAULT_AGENTS.resolve())
-               and not agents.is_store_bundle(a))
+               and Path(a["path"]).parent.resolve() == agents.PANEL_AGENTS.resolve())
         return {"agent_id": res["agent_id"], "label": a.get("label"), "description": a.get("description"),
                 "character": a.get("character"), "color": a.get("color"),
                 "persona": agents.persona_of(a["path"]) if own else "", "editable": own}
@@ -4783,10 +4781,7 @@ class Server:
         """`{agent_id, label?, description?, character?, color?, persona?}` -> the resident row.
         Only an agent made here; its home chat takes the new definition on its next turn."""
         res, home = self._resident_agent(str(d.get("agent_id") or ""))
-        found = agents.find(res["agent_id"], home, None)
-        # Made on the panel means kept in this app's own folder.
-        owner = None if found and Path(found["path"]).parent.resolve() == agents.DEFAULT_AGENTS.resolve() else home
-        await asyncio.to_thread(agents.update_own, owner, res["agent_id"], d.get("label"), d.get("description"),
+        await asyncio.to_thread(agents.update_own, home, res["agent_id"], d.get("label"), d.get("description"),
                                 d.get("character"), d.get("color"), d.get("persona"))
         if res.get("home_chat_id") and (s := self.sessions.peek(res["home_chat_id"])):
             await s.reconfigure()
@@ -4816,22 +4811,21 @@ class Server:
                 quiet = residentsmod.parse_quiet(d["quiet_hours"])
             except residentsmod.ResidentError as exc:
                 raise self._resident_err(exc)
-        # Into the agents this app keeps for the computer, which every sign-in
-        # reads (agents._dirs): the agent outlives a change of account.
+        # Into the panel's own agents folder, which every sign-in reads
+        # (agents._dirs): the agent outlives a change of account.
         home = None
         name = str(d.get("name") or d.get("label") or "")
+        stem = agents._slug(name)
+        # A resident of that id already lives here (an agent removed from disk
+        # but still on the roster): never this one's home and routines.
+        if stem and self.db.residents.resident(f"user:{stem}"):
+            raise Err("agent_exists", "an agent with that name is already here")
         persona = str(d.get("prompt") or "").strip()
         label = str(d.get("label") or name).strip()
         prompt = (agents.PERSONA_LEAD.format(label=label) + "\n\n"
                   + (persona or "Help the owner with whatever they bring to you.")).strip()
         a = await asyncio.to_thread(agents.write_own, home, name, label, str(d.get("description") or ""),
                                     d.get("character"), d.get("color"), prompt)
-        if self.db.residents.resident(a["id"]):
-            # A row left by an agent of the same name that was removed: not
-            # this one's home, routines or settings.
-            for r in self.db.residents.routines(a["id"]):
-                self.db.residents.remove_routine(r["id"])
-            self.db.residents.drop_resident(a["id"])
         res = self.db.residents.put_resident(
             a["id"], provider=provider, account_id=account_id,
             cwd=d.get("cwd") or self.new_chat_cwd(),
