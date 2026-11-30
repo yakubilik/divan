@@ -485,9 +485,11 @@ class ChatSession:
 
     async def _rebuild(self) -> None:
         self.dirty = False
-        if self.provider:
-            await self.provider.close()
-            self.provider = None
+        # Let go before awaiting the close: a turn prepared meanwhile must
+        # build its own provider, not open on the one being closed.
+        old, self.provider = self.provider, None
+        if old:
+            await old.close()
 
     # ── the pool ───────────────────────────────────────────────────────────
     async def _pool_before_turn(self, chat: dict) -> dict:
