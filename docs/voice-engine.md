@@ -92,7 +92,7 @@ under launchd with `KeepAlive` so the new code starts:
 Through the daemon's own voice session on a loopback socket (`test_voice.py --real
 --engine`, 22 turns, requests answered by a stand-in CLI layer):
 
-- End of speech to the first `voice.say` on questions: **0.71 s median** (before:
+- End of speech to the first `voice.say` on questions: **0.71-0.78 s median** (before:
   3.55 s to audible, CLI path). Every turn committed once and whole, silence made
   no turn, nothing of a cancelled turn was said. Turbo's words: 2.7 % WER.
 - Two callers talking at the same moment, end of speech to the answer's first

@@ -129,6 +129,15 @@ def scheduler() -> None:
     newer = job(b, prefill_only=True)
     w.submit(newer)
     check(ahead_b.cancelled and not newer.cancelled, "a newer look ahead of a conversation replaces the older one")
+    mine, theirs = job(a), job(b)
+    mine.client, theirs.client, mine.id, theirs.id = 1, 2, "c1", "c1"
+    w.chats.extend([mine, theirs])
+    w.cancel(2, "c1")
+    check(theirs.cancelled and not mine.cancelled,
+          "a daemon cancels only its own jobs: every daemon numbers its requests from 1")
+    before = w.active(1)
+    mine.cancelled = True
+    check(w.active(1) == before - 1, "a cancelled answer no longer counts against the busy limit")
 
 
 class StubWorker:
@@ -218,6 +227,12 @@ class FakeEngine:
         pass
 
 
+class ClaimEngine(FakeEngine):
+    async def chat(self, session, messages, tools, **kw):
+        yield {"ev": "delta", "text": "I've sent it."}
+        yield {"ev": "done"}
+
+
 class FakeCLI:
     def __init__(self):
         self.asked: list[str] = []
@@ -269,6 +284,17 @@ def local_layer() -> None:
               "a state that only ticked within the minute is not sent again", last[:80])
         check(eng.prefills and eng.prefills[-1][-1]["content"].startswith(voice.UNCHANGED),
               "and the look ahead computed while the caller spoke is the same prompt the turn uses")
+        cut = voice.LocalBrain(lambda: ("x", []), lambda: None, lambda: cli, engine=eng)
+        gen = cut.reply("how are things", "en", lambda v, a: None)
+        await gen.__anext__()
+        await gen.aclose()                            # the session's spoken word limit
+        check(len(cut.history) == 2, "an answer cut at the word limit was heard, and is remembered")
+        claim = voice.LocalBrain(lambda: ("x", []), lambda: None, lambda: cli, engine=ClaimEngine())
+        await ask(claim, "can the login one run its tests again")
+        await ask(claim, "yes")
+        check(cli.asked[-1] == "can the login one run its tests again yes",
+              "a yes to the offer made after a local claim reaches the CLI with the question it answers",
+              cli.asked[-1])
         down = voice.LocalBrain(lambda: ("x", []), lambda: None, lambda: cli, engine=FakeEngine(fail=True))
         said, _ = await ask(down, "how are things")
         check(said == "Sent." and cli.asked[-1] == "how are things" and down.timing.get("handed"),

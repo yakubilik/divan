@@ -102,6 +102,7 @@ MAX_TURN_MS = 60_000    # an utterance longer than this is committed where it st
 # unfinished one gets the longer wait. Without the engine the fixed rule above
 # stands unchanged.
 TURN_CHECK_MS = 200
+TURN_AUDIO_S = 8                 # all the turn model looks at
 COMPLETE_P = 0.5
 COMMIT_COMPLETE_MS = 1500
 INCOMPLETE_REPLY_MS = 1200
@@ -111,6 +112,7 @@ RESUME_S = 30.0         # a dropped session can be picked up again for this long
 PROGRESS_GAP_S = 20.0   # at most one progress line this often
 ACK_AFTER_S = 1.2       # an action that has not answered by now gets an "OK" first
 STT_TIMEOUT_S = 15.0
+ENGINE_STT_TIMEOUT_S = 5.0
 FIRST_TOKEN_TIMEOUT_S = 12.0
 REPLY_TIMEOUT_S = 30.0
 RETRIES = 1             # one more try for a recogniser or a reply that failed
@@ -296,10 +298,14 @@ class Whisper:
         from . import transcribe
         if self.engine:
             try:
-                text = await engine_client.client().stt(clip.pcm, clip.final, self.lang, VOCAB, STT_TIMEOUT_S)
+                text = await engine_client.client().stt(clip.pcm, clip.final, self.lang, VOCAB, ENGINE_STT_TIMEOUT_S)
                 return text.strip() if text and transcribe.said(text) else ""
             except engine_client.EngineDown as exc:
-                log.info("voice: engine transcription failed (%s); transcribing here", exc)
+                # For the rest of this call: an engine that failed once is not
+                # waited on again, and the models here start loading now.
+                log.info("voice: engine transcription failed (%s); transcribing here from now on", exc)
+                self.engine = False
+                transcribe.warm()
         model = None if clip.final else FAST_STT_MODEL
         r = await asyncio.wait_for(
             asyncio.to_thread(transcribe.pcm, clip.pcm, VOCAB, self.lang, model), STT_TIMEOUT_S)
@@ -658,6 +664,7 @@ class LocalBrain:
         self._prepared: tuple[float, str] | None = None
         self._sent: str | None = None          # the state the last answered question carried
         self._cli_last = False                 # the last turn was the CLI layer's
+        self._offered: str | None = None       # the question a local claim was about (see `reply`)
         self.timing: dict = {}
 
     @property
@@ -741,12 +748,16 @@ class LocalBrain:
         user = f"{self._head(snap, lang)} {text}"
         follow_up = self._cli_last and len(text.split()) <= FOLLOW_UP_WORDS
         if is_action(text) or follow_up:
-            self._cli_last = True
-            async for delta in self._handed(text, lang, intend, "follow-up" if follow_up else "pattern", user):
+            # A yes to the offer made after a local answer: the CLI layer never
+            # heard what it is a yes to, so it is given the question as well.
+            asked = f"{self._offered} {text}" if follow_up and self._offered else text
+            self._cli_last, self._offered = True, None
+            async for delta in self._handed(asked, lang, intend, "follow-up" if follow_up else "pattern", user):
                 yield delta
             self._sent = snap
             return
         said: list[str] = []
+        failed = False
         stream = self.engine.chat(self.session, self._messages(user), None, max_tokens=LOCAL_MAX_TOKENS,
                                   temperature=LOCAL_TEMPERATURE)
         try:
@@ -761,11 +772,15 @@ class LocalBrain:
                     elif kind == "done":
                         self.timing.update({k: ev.get(k) for k in ("prefill_tokens", "cached_tokens", "generated")})
                         self.timing["engine_first_token_ms"] = ev.get("first_token_ms")
+            except asyncio.CancelledError:
+                failed = True            # withdrawn or barged: not an answer anybody got
+                raise
             except engine_client.EngineDown as exc:
+                failed = True
                 if said:
                     raise RuntimeError(f"engine: {exc}") from exc
                 log.info("voice: engine could not answer (%s); asking the CLI layer", exc)
-                self._cli_last = True
+                self._cli_last, self._offered = True, None
                 async for delta in self._handed(text, lang, intend, f"engine: {exc}"[:80], None):
                     yield delta
                 return
@@ -776,13 +791,18 @@ class LocalBrain:
                 await stream.aclose()
             except Exception:
                 pass
-        answer = "".join(said).strip()
-        self._sent = snap
-        self.timing["local"] = True
-        # An answer that only claimed to act is dropped by the session and
-        # replaced with an offer; the caller's yes to it is for the CLI layer.
-        self._cli_last = claims_action(answer)
-        self._remember(user, answer)
+            # Kept here, not after the loop: an answer cut at the spoken word
+            # limit leaves through this `finally` and was still heard.
+            if said and not failed:
+                answer = "".join(said).strip()
+                self._sent = snap
+                self.timing["local"] = True
+                # An answer that only claimed to act is dropped by the session
+                # and replaced with an offer; the caller's yes to it is for the
+                # CLI layer, with this question.
+                claimed = claims_action(answer)
+                self._cli_last, self._offered = claimed, (text if claimed else None)
+                self._remember(user, answer)
 
     async def cancel(self) -> None:
         # The engine's half of a cancel is the stream's own `finally` (the
@@ -930,6 +950,11 @@ class VoiceSession:
             if streaming:
                 turn.reply.cancel()
                 self._spawn(self.brain.cancel())
+        elif (streaming and isinstance(self.brain, LocalBrain) and not self.brain.timing.get("handed")
+              and not turn.intents):
+            # A local answer acts on nothing, so after the commit there is
+            # nothing to let run on for: stop it, and free the shared model.
+            turn.reply.cancel()
         # A reply still waiting for its words, or for the longer quiet after a
         # joining word, was never visible to the phone: nothing to cancel there.
         if turn.asked or turn.pieces or reason == "barge":
@@ -1022,7 +1047,7 @@ class VoiceSession:
         p = None
         if self.engine_turn and quiet >= TURN_CHECK_MS:
             p = self._turn_check(self.last_speech)
-        if quiet >= (TURN_CHECK_MS if self.engine_turn else PRE_STT_MS):
+        if quiet >= PRE_STT_MS:
             self._partial(self.last_speech)
         # When to answer: at once when the turn model hears a finished sentence,
         # later when it hears an unfinished one, and by the fixed rule when it
@@ -1091,7 +1116,7 @@ class VoiceSession:
             return self.turn_p[end]
         self.turn_p = {k: v for k, v in self.turn_p.items() if self.utt is not None and k >= self.utt}
         self.turn_p[end] = None
-        clip = self.clip(self.utt, end, False)
+        clip = self.clip(max(self.utt, end - RATE * TURN_AUDIO_S), end, False)
 
         async def ask() -> None:
             try:
@@ -1590,14 +1615,13 @@ class Hub:
             raise Err("no_chat", "no such chat")
         if int(d.get("sample_rate") or RATE) != RATE:
             raise Err(E_BAD_AUDIO, f"audio must be {RATE} Hz mono 16-bit PCM")
-        eng = engine_client.client()
+        st = await engine_client.client().status()
         d = dict(d)
         if self._whisper:
-            d["_engine_stt"] = await eng.ready("fast_stt") and await eng.ready("final_stt")
-            d["_engine_turn"] = d["_engine_stt"] and await eng.has_turn()
+            d["_engine_stt"], d["_engine_turn"] = st["stt"], st["turn"]
         else:
             d["_engine_turn"] = bool(self.engine_turn)
-        d["_engine_llm"] = self.keep_warm and await eng.ready("llm")
+        d["_engine_llm"] = self.keep_warm and st["llm"]
         if self._whisper and not d["_engine_stt"] and not transcribe.available():
             raise Err(E_NO_STT, "no speech recogniser on this computer")
         s = VoiceSession(self, dev.id, ws, d)

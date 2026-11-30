@@ -71,6 +71,8 @@ MAX_ACTIVE = 3                # answers generated at once, all callers together
 PER_CLIENT = 2                # ... and from one daemon
 PREFILL_CHUNK = 96            # tokens of a prompt computed per scheduler step (~0.2 s)
 URGENT_TOKENS = 12            # an answer is urgent until it has this many tokens (its first clause)
+URGENT_STREAK = 6             # ... and goes first at most this many steps in a row (about a second)
+PROGRESS_EVERY_S = 0.5        # an answer still being computed says so this often
 FINAL_WAIT_S = 0.35           # a waiting turbo transcription runs before any more tokens after this
 CHECKPOINTS = 4               # cache snapshots kept per conversation
 SESSION_IDLE_S = 900          # a conversation's cache is dropped after this much quiet
@@ -226,9 +228,10 @@ def _cache_bytes(cache: list) -> int:
 Emit = Callable[[dict], None]
 
 
-@dataclass
+@dataclass(eq=False)             # jobs are told apart by identity, never by their fields
 class SttJob:
     id: str
+    client: int
     pcm: bytes
     final: bool
     language: str | None
@@ -237,7 +240,7 @@ class SttJob:
     at: float = field(default_factory=time.monotonic)
 
 
-@dataclass
+@dataclass(eq=False)
 class ChatJob:
     id: str
     client: int
@@ -263,6 +266,7 @@ class ChatJob:
     text: str = ""                               # everything decoded
     said: int = 0                                # how much of `text` went out as speech
     generated: int = 0
+    progressed: float = 0.0
     first_token: float | None = None
     finished: bool = False
 
@@ -305,16 +309,19 @@ class Worker(threading.Thread):
 
     def active(self, client: int | None = None) -> int:
         with self.cond:
-            return sum(1 for j in self.chats if not j.prefill_only and (client is None or j.client == client))
+            return sum(1 for j in self.chats if not j.prefill_only and not j.cancelled
+                       and (client is None or j.client == client))
 
-    def cancel(self, job_id: str) -> None:
+    def cancel(self, client: int, job_id: str) -> None:
+        """Ids are a daemon's own numbering (every daemon counts from 1), so
+        a job is only ever cancelled by the connection that asked for it."""
         with self.cond:
             for j in self.chats:
-                if j.id == job_id:
+                if j.client == client and j.id == job_id:
                     j.cancelled = True
             for q in (self.fast, self.final):
                 for j in list(q):
-                    if j.id == job_id:
+                    if j.client == client and j.id == job_id:
                         q.remove(j)
             self.cond.notify()
 
@@ -343,6 +350,7 @@ class Worker(threading.Thread):
             log.exception("voice engine: loading failed")
             self.error = f"{type(exc).__name__}: {exc}"
         rr = itertools.count()
+        streak = 0
         while True:
             with self.cond:
                 while not (self.fast or self.final or self.chats or self.stopping):
@@ -351,13 +359,14 @@ class Worker(threading.Thread):
                 if self.stopping:
                     return
                 job: Any = None
-                urgent = self._urgent()
+                urgent = self._urgent() if streak < URGENT_STREAK else []
+                due = self.final and (not self.chats or time.monotonic() - self.final[0].at > FINAL_WAIT_S)
                 if self.fast:
                     job = self.fast.popleft()
+                elif due:
+                    job = self.final.popleft()
                 elif urgent:
                     job = urgent[next(rr) % len(urgent)]
-                elif self.final and (not self.chats or time.monotonic() - self.final[0].at > FINAL_WAIT_S):
-                    job = self.final.popleft()
                 elif self.chats:
                     # Round robin: the next answer in line takes one step and
                     # goes to the back, unless it finished.
@@ -365,6 +374,9 @@ class Worker(threading.Thread):
                 elif self.final:
                     job = self.final.popleft()
             self.last_work = time.monotonic()
+            # A caller's first words go first, but not for ever: a cold prompt
+            # of thousands of tokens would freeze every other answer meanwhile.
+            streak = streak + 1 if any(job is u for u in urgent) else 0
             try:
                 if isinstance(job, SttJob):
                     self._stt(job)
@@ -548,6 +560,7 @@ class Worker(threading.Thread):
         if job.gen is None and not job.todo and job.cache is None:
             if not job.prefill_only and any(o.session is job.session and o.prefill_only and not o.cancelled
                                             and not o.finished for o in list(self.chats)):
+                self._progress(job)
                 return               # the look ahead for this turn is still computing; start from it
             self._begin(job)
         from mlx_lm.generate import generation_stream
@@ -562,6 +575,7 @@ class Worker(threading.Thread):
             job.done_prefill += len(chunk)
             if job.done_prefill == job.mark:
                 self._checkpoint(job)
+            self._progress(job)
             return
         if job.gen is None:
             if job.prefill_only:
@@ -591,6 +605,15 @@ class Worker(threading.Thread):
         self._speak(job, final=False)
         if job.generated >= job.max_tokens:
             self._finish(job, "length")
+
+    @staticmethod
+    def _progress(job: ChatJob) -> None:
+        """Tell the daemon a long prompt is moving, so it waits for progress
+        stopping rather than for an answer taking long."""
+        now = time.monotonic()
+        if not job.prefill_only and now - job.progressed >= PROGRESS_EVERY_S:
+            job.progressed = now
+            job.emit({"id": job.id, "ev": "progress", "done": job.done_prefill, "of": len(job.tokens)})
 
     def _checkpoint(self, job: ChatJob) -> None:
         """Keep the cache as it stands at `job.mark` for later turns."""
@@ -735,7 +758,7 @@ class Engine:
                     emit({"id": req.get("id"), "ev": "error", "error": f"{type(exc).__name__}: {exc}"[:300]})
         finally:
             for jid in mine:
-                self.worker.cancel(jid)
+                self.worker.cancel(client, jid)
             for key in sessions:
                 self.worker.drop(key)
             out.put_nowait(None)
@@ -756,7 +779,7 @@ class Engine:
         elif op == "stt":
             pcm = base64.b64decode(req.get("pcm") or "")
             mine.add(jid)
-            self.worker.submit(SttJob(jid, pcm, bool(req.get("final")), req.get("language") or None,
+            self.worker.submit(SttJob(jid, client, pcm, bool(req.get("final")), req.get("language") or None,
                                       req.get("prompt") or None, emit))
         elif op == "turn":
             if self.turn is None:
@@ -785,7 +808,8 @@ class Engine:
                 float(req.get("temperature") if req.get("temperature") is not None else 0.5),
                 emit, prefill_only=prefill, open_end=bool(req.get("open_end"))))
         elif op == "cancel":
-            self.worker.cancel(jid)
+            self.worker.cancel(client, jid)
+            mine.discard(jid)
         elif op == "drop":
             key = (client, str(req.get("session") or ""))
             sessions.discard(key)

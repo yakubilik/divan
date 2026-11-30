@@ -163,6 +163,8 @@ class EngineClient:
             msg = await asyncio.wait_for(q.get(), timeout)
         except asyncio.TimeoutError as exc:
             await self.cancel(req["id"])
+            if req.get("op") == "hello":
+                self._down(f"no answer to hello in {timeout:.0f} s")
             raise EngineDown(f"{req.get('op')} timed out") from exc
         finally:
             self._done(req["id"])
@@ -178,17 +180,15 @@ class EngineClient:
         self._hello_at = time.monotonic()
         return self._hello
 
-    async def ready(self, what: str) -> bool:
+    async def status(self) -> dict:
+        """What a call can use: {"stt", "turn", "llm"}, all false without an engine."""
         try:
-            return bool((await self.hello()).get("ready", {}).get(what))
+            h = await self.hello()
         except EngineDown:
-            return False
-
-    async def has_turn(self) -> bool:
-        try:
-            return bool((await self.hello()).get("turn"))
-        except EngineDown:
-            return False
+            return {"stt": False, "turn": False, "llm": False}
+        ready = h.get("ready") or {}
+        stt = bool(ready.get("fast_stt") and ready.get("final_stt"))
+        return {"stt": stt, "turn": stt and bool(h.get("turn")), "llm": bool(ready.get("llm"))}
 
     async def stt(self, pcm: bytes, final: bool, language: str | None, prompt: str | None,
                   timeout: float) -> str:
@@ -226,6 +226,8 @@ class EngineClient:
                 ev = msg.get("ev")
                 if ev == "error":
                     raise EngineDown(str(msg.get("error")))
+                if ev == "progress":
+                    continue         # a long prompt is moving: the clock starts again
                 first = False
                 yield msg
                 if ev == "done":
