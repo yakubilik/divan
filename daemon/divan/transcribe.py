@@ -4,8 +4,9 @@ Two backends behind one interface (``available()`` / ``transcribe()``):
 
 * macOS / Apple silicon: ``mlx-whisper``. Audio is decoded with the built-in
   ``afconvert`` (or ffmpeg) into 16 kHz mono PCM and handed over as numpy.
-* Windows / Linux: ``faster-whisper`` (CTranslate2 on the CPU). It decodes the
-  audio itself through PyAV, so no ffmpeg binary is needed.
+* Windows / Linux: ``faster-whisper`` (CTranslate2), on an NVIDIA card where
+  there is one and on the CPU otherwise. It decodes the audio itself through
+  PyAV, so no ffmpeg binary is needed.
 
 Both load their model on first use and keep it for the life of the process; the
 first voice note therefore takes a while (~500 MB model download). ``warm()``
@@ -13,15 +14,17 @@ is how the panel pays that cost before anybody is waiting on it: pressing the
 microphone warms the model while the person is still drawing breath.
 
 ``DIVAN_WHISPER_MODEL`` overrides which model that is — an ``mlx-community`` repo
-on Apple silicon, a faster-whisper size or path everywhere else. On Apple
+on Apple silicon, a faster-whisper size or path everywhere else;
+``DIVAN_WHISPER_DEVICE=cpu`` keeps the GPU out of it. On Apple
 silicon the default is ``whisper-large-v3-turbo``: the difference from the small
 model it replaced is not subtle — a Turkish sentence with "branch" and "commit
 at" in it came back from the small one as "brand charge" and "John Mitat". It
 was the 4-bit quantised turbo for a while, to save a gigabyte of disk; on an M1
 the full one transcribes a twelve-second Turkish phrase in the same two seconds,
 and the quantisation is where the near-misses on names came from. Dictation is
-read by the person who said it, so the words being right is the whole feature. faster-whisper stays on
-``small``, because there the model runs on a CPU and turbo is not fast on one."""
+read by the person who said it, so the words being right is the whole feature. faster-whisper picks its model by where it
+runs: ``large-v3-turbo`` on a graphics card, ``small`` on a CPU, where turbo is
+not fast."""
 from __future__ import annotations
 
 import asyncio
@@ -30,13 +33,16 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 import wave
 from pathlib import Path
 
 log = logging.getLogger("rac.transcribe")
 _OVERRIDE = os.environ.get("DIVAN_WHISPER_MODEL", "").strip()
 MODEL = _OVERRIDE or "mlx-community/whisper-large-v3-turbo"   # mlx backend
-FW_MODEL = _OVERRIDE or "small"                 # faster-whisper backend (Systran/faster-whisper-small)
+# faster-whisper, one model per device — see the section below for why.
+FW_GPU_MODEL = _OVERRIDE or "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+FW_CPU_MODEL = _OVERRIDE or "small"             # Systran/faster-whisper-small
 
 _fw_model = None
 _fw_lock = threading.Lock()
@@ -138,25 +144,170 @@ def _transcribe_mlx(path: Path, prompt: str | None = None) -> dict | None:
 
 
 # ── faster-whisper (Windows / Linux) ───────────────────────────────────────
+#
+# The card or the processor, and a different model for each.
+#
+# On a CPU whisper runs at about real time: on this laptop the `small` model
+# took 2.9-4.0 s to write down 3.0 s of Turkish. Dictation sends a phrase every
+# time the speaker pauses and `_run_lock` runs them one at a time, so each
+# phrase arrives a phrase late and the lag grows for as long as somebody keeps
+# talking — which is the whole of why dictation on Windows felt like sending a
+# file rather than typing. The same three seconds on the same machine's GPU
+# take 0.32-0.36 s, and that tenth of the budget is also what pays for the
+# better model: large-v3-turbo instead of small, so the near-misses on the
+# work's own words ("branch" as "brand", "commit at" as "John Mitat") stop.
+#
+# CUDA is tried, not trusted. ctranslate2 reports a device whether or not the
+# libraries it needs are installed, and the card is shared with whatever else
+# this computer renders, so a load or an encode can fail for reasons that have
+# nothing to do with dictation. Either way the phrase is still transcribed, on
+# the processor. A missing library rules the GPU out for the life of the
+# process; anything else only until the model is let go of again.
+
+_fw_device: str | None = None     # where the model in hand actually loaded
+_fw_used = 0.0                    # monotonic clock of the last transcription
+_gpu_off: str | None = None       # None → use it · "now" → until released · "ever" → no
+
+
+def _cuda_dlls() -> None:
+    """Windows: put this venv's own CUDA libraries where ctranslate2 looks.
+
+    It asks for cublas64_12.dll by name, and a bare name is searched for on
+    PATH — not in the directories `os.add_dll_directory` adds. The wheel that
+    carries it (`nvidia-cublas-cu12`) unpacks under site-packages/nvidia, which
+    is on neither, so without this the GPU reports itself present and then
+    fails on the first encode.
+    """
+    if os.name != "nt":
+        return
+    import glob
+    import sysconfig
+    for d in glob.glob(os.path.join(sysconfig.get_paths()["purelib"], "nvidia", "*", "bin")):
+        try:
+            os.add_dll_directory(d)
+        except OSError:
+            continue
+        if d not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+
+
+def _fw_plan() -> tuple[str, str, str]:
+    """Device, compute type and model for the next load."""
+    if _gpu_off or os.environ.get("DIVAN_WHISPER_DEVICE", "").strip().lower() == "cpu":
+        return ("cpu", "int8", FW_CPU_MODEL)
+    try:
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() > 0:
+            return ("cuda", "float16", FW_GPU_MODEL)
+    except Exception:
+        pass
+    return ("cpu", "int8", FW_CPU_MODEL)
+
+
+def _no_gpu(exc: Exception) -> None:
+    """Give up on the card and drop the model, so the next load is a CPU one.
+
+    For good only when the reason will be the same next time — a library that
+    is not there, a driver that is not there. A card that was out of memory
+    because something else on this computer had it gets another chance once the
+    model is released (`_release_when_idle`) or the daemon restarts."""
+    global _fw_model, _gpu_off
+    forever = ("cannot be loaded" in str(exc) or "is not found" in str(exc)
+               or "no CUDA" in str(exc) or "CUDA driver" in str(exc))
+    _gpu_off = "ever" if forever else "now"
+    log.warning("whisper on the GPU failed (%s); the processor instead%s",
+                exc, "" if forever else ", until the card is free again")
+    _fw_model = None
+
+
 def _fw():
-    global _fw_model
+    global _fw_model, _fw_device, _fw_used
     with _fw_lock:
         if _fw_model is None:
             from faster_whisper import WhisperModel
-            log.info("loading faster-whisper %s (first use downloads the model)", FW_MODEL)
-            _fw_model = WhisperModel(FW_MODEL, device="cpu", compute_type="int8")
+            device, compute, model = _fw_plan()
+            if device == "cuda":
+                _cuda_dlls()
+            log.info("loading faster-whisper %s on the %s (first use downloads the model)",
+                     model, "GPU" if device == "cuda" else "processor")
+            try:
+                _fw_model = WhisperModel(model, device=device, compute_type=compute)
+            except Exception as exc:
+                if device != "cuda":
+                    raise
+                _no_gpu(exc)
+                device, compute, model = _fw_plan()
+                _fw_model = WhisperModel(model, device=device, compute_type=compute)
+            _fw_device = device
+            _release_when_idle()
+    _fw_used = time.monotonic()
     return _fw_model
 
 
+def _fw_words(run) -> dict | None:
+    """One faster-whisper call, and the processor if the card could not do it.
+
+    The segments are consumed in here on purpose: faster-whisper transcribes
+    lazily, so a GPU that cannot encode raises on the first segment rather than
+    on the call, and returning the generator would carry the failure out past
+    the one place that knows what to do with it."""
+    def once() -> dict | None:
+        segments, info = run(_fw())
+        text = " ".join(s.text.strip() for s in segments).strip()
+        return {"text": text, "language": getattr(info, "language", None)} if text else None
+
+    try:
+        return once()
+    except Exception as exc:
+        if _fw_device != "cuda":
+            raise
+        _no_gpu(exc)
+        return once()
+
+
+# A gigabyte and a half of an eight-gigabyte laptop card, held by a daemon that
+# lives for weeks, is not the right thing to be holding between two sentences
+# ten hours apart — this computer renders video on that card too. Pressing the
+# microphone warms the model again (`warm`), so the reload is paid for before
+# anybody is waiting on it.
+IDLE_RELEASE_S = 600
+_releaser: threading.Thread | None = None
+
+
+def _release_when_idle() -> None:
+    """Watch for the model going unused, and let go of it when it does."""
+    global _releaser
+    if _releaser is not None and _releaser.is_alive():
+        return
+
+    def run() -> None:
+        global _fw_model, _fw_device, _gpu_off
+        while True:
+            time.sleep(30)
+            if _fw_model is None:
+                return
+            if time.monotonic() - _fw_used < IDLE_RELEASE_S:
+                continue
+            with _run_lock, _fw_lock:
+                if _fw_model is None or time.monotonic() - _fw_used < IDLE_RELEASE_S:
+                    continue
+                log.info("whisper idle for %d s; releasing the model", IDLE_RELEASE_S)
+                _fw_model = None
+                _fw_device = None
+                if _gpu_off == "now":
+                    _gpu_off = None
+            return
+
+    _releaser = threading.Thread(target=run, name="rac-whisper-idle", daemon=True)
+    _releaser.start()
+
+
 def _transcribe_faster(path: Path, prompt: str | None = None) -> dict | None:
-    model = _fw()
     # Same reasoning as the mlx path: detection on real speech is reliable
     # (see smoke.py), and forcing a language turns transcription into
     # translation.
-    segments, info = model.transcribe(str(path), language=None, beam_size=5,
-                                      initial_prompt=prompt or None)
-    text = " ".join(s.text.strip() for s in segments).strip()
-    return {"text": text, "language": getattr(info, "language", None)} if text else None
+    return _fw_words(lambda m: m.transcribe(str(path), language=None, beam_size=5,
+                                            initial_prompt=prompt or None))
 
 
 def _transcribe_sync(path: Path, prompt: str | None = None) -> dict | None:
@@ -256,10 +407,8 @@ def pcm(data: bytes, prompt: str | None = None, language: str | None = None,
 
 def _transcribe_faster_array(audio, prompt: str | None, language: str | None = None) -> dict | None:
     """faster-whisper takes a numpy array as happily as a path."""
-    segments, info = _fw().transcribe(audio, language=language or None, beam_size=5,
-                                      initial_prompt=prompt or None)
-    text = " ".join(s.text.strip() for s in segments).strip()
-    return {"text": text, "language": getattr(info, "language", None)} if text else None
+    return _fw_words(lambda m: m.transcribe(audio, language=language or None, beam_size=5,
+                                            initial_prompt=prompt or None))
 
 
 async def dictate(data: bytes, prompt: str | None = None, language: str | None = None) -> dict | None:
