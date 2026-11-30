@@ -1751,7 +1751,7 @@ class Server:
 
     async def dictate(self, request: Request, authorization: str = Header(default=""),
                       prompt: str = Query(default=""), lang: str = Query(default=""),
-                      context: str = Query(default=""),
+                      context: str = Query(default=""), peek: str = Query(default=""),
                       cf_connecting_ip: str | None = Header(default=None)) -> dict:
         self._device(authorization, cf_connecting_ip)
         if not await self.learn_transcription():
@@ -1785,7 +1785,8 @@ class Server:
         # tag that is not a language at all is dropped rather than refused:
         # detection is a worse answer than being told, not a wrong one.
         lang = lang.strip().lower().split("-")[0]
-        t = await dictate(data, lead, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None)
+        t = await dictate(data, lead, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None,
+                          peek=peek == "1")
         text = (t or {}).get("text", "").strip()
         if prompt and text and text.rstrip(".") in prompt:
             text = ""

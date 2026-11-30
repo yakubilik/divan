@@ -47,7 +47,7 @@ export function useMic({ hostKey, folder, onCommit }: {
     whisper: ear
       ? {
         warm: () => warmDictation(ear),
-        send: (pcm, prompt, lang, context) => dictate(ear, pcm, prompt, lang, context),
+        send: (pcm, prompt, lang, context, peek) => dictate(ear, pcm, prompt, lang, context, peek),
       }
       : undefined,
   });

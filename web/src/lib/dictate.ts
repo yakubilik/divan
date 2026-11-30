@@ -570,7 +570,7 @@ export interface DictationOptions {
     warm: () => void;
     /** `context` is what this dictation has said so far, so a phrase is
      *  heard as the next part of a sentence rather than on its own. */
-    send: (pcm: Int16Array, prompt: string, lang: string, context: string) => Promise<string>;
+    send: (pcm: Int16Array, prompt: string, lang: string, context: string, peek?: boolean) => Promise<string>;
   };
 }
 
@@ -710,12 +710,13 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
       last = { phrase: look.phrase, length: look.pcm.length };
       const mine = run.current;
       peeking.current = true;
-      w.send(look.pcm, promptFor(latest.current.phrases), lang, heard.current.slice(-300))
+      w.send(look.pcm, promptFor(latest.current.phrases), lang, heard.current.slice(-300), true)
         .then((text) => {
           if (mine !== run.current) return;
           // The phrase ended while this was out: its own answer is coming.
           if (waiting.current || c.phrase() !== look.phrase) return;
-          setInterim(text.trim());
+          // Empty is also a computer too busy to look: keep the last preview.
+          if (text.trim()) setInterim(text.trim());
         })
         .catch(() => { /* a preview that failed is only a late one */ })
         .finally(() => { if (mine === run.current) peeking.current = false; });
