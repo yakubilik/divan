@@ -264,8 +264,29 @@ and the size and timing of what went by. Not the pin: that is inside.
 `daemon/scripts/test_link_tunnel.py` runs a real door and a real carrier
 against the phone's side of both. The tunnel itself is not in the test.
 
+## Another computer, instead of a phone
+
+A computer that shows this one in its panel (`docs/PROTOCOL.md`, Peers) can
+come through the door too, so that the two need no network in common. On this
+one, `divan pair --link`; on the other, the code goes where any pairing link
+does: the panel's add-a-computer box, or
+
+```bash
+divan peer add 'divan://link?…'                # a new row
+divan peer add --replace <id> 'divan://link?…' # the row it had on the tailnet
+```
+
+The other daemon then does what a phone does (`daemon/divan/link_peer.py`): a
+key of its own, in `~/.divan/link/peers/`, the pin checked before a byte is
+said, the door's addresses first and the relay and the tunnel 0.4 s after. It
+keeps a port on loopback for each such computer, in `peers.json` as its
+address, and gives every connection to it a connection of its own to the door.
+When that port is held by another program nothing is sent to it, and the
+computer counts as unreachable until the port is free.
+
 `daemon/scripts/test_link.py` holds a real door to the pairing rules, the
 three kinds of connection and the limits on strangers. It does not check the
 TLS version floor, the 4096-byte line or the 64 connections per device.
 
-This is the daemon's half. No released app pairs through the door yet.
+`daemon/scripts/test_link_peer.py` pairs a daemon with a real door, directly
+and through a carrier, and dials it the way the panel does.

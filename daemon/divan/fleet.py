@@ -36,6 +36,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import link_peer
+
 log = logging.getLogger("rac.fleet")
 
 #: How long dialling a peer may take before it counts as unreachable. A peer
@@ -84,10 +86,15 @@ class Peer:
     # listed in `people`, where everybody is the one person.
     owner: str | None = None
     created_at: float = field(default_factory=time.time)
+    # Set for a computer reached through its link door (link_peer.py): the pin
+    # of its certificate and where the door is. `host` and `port` are then a
+    # port on loopback, which this daemon keeps open and the door is behind.
+    link: dict | None = None
 
     @property
     def addr(self) -> str:
-        return f"{self.host}:{self.port}"
+        route = link_peer.Route.of(self.link)
+        return route.label if route else f"{self.host}:{self.port}"
 
     def public(self) -> dict:
         """What a client is told about this peer. Never the token."""
@@ -191,6 +198,32 @@ async def dial(host: str, port: int, token: str):
     return ws, first
 
 
+async def register(text: str, self_fp: str = "") -> dict:
+    """What a pairing link leads to: the fields `Directory.put` takes, with
+    `info`, the computer's own word about itself. Nothing is written yet.
+
+    For a link-door code (`divan pair --link`) the code is spent here, and
+    `pem` is the key and certificate to keep once the peer is registered.
+    `self_fp` is this computer's own pin, so that its own code is not spent.
+    """
+    linked = link_peer.parse(text)
+    if linked is None:
+        fields = parse_link(text)
+        return {**fields, "info": await probe(fields["host"], fields["port"], fields["token"])}
+    route, code, name = linked
+    if self_fp and route.fp == self_fp:
+        raise PeerError("peer_is_self", "that link is for this computer")
+    try:
+        answer, pem = await link_peer.pair(route, code)
+        async with link_peer.reach("", 0, route.as_dict(), pem) as (host, port):
+            info = await probe(host, port, str(answer["token"]))
+    except link_peer.LinkPeerError as exc:
+        raise PeerError(exc.code, str(exc)) from exc
+    return {"host": "127.0.0.1", "port": 0, "token": str(answer["token"]), "name": name or route.label,
+            "device_id": str(answer.get("device_id") or "")[:40] or None,
+            "link": route.as_dict(), "pem": pem, "info": info}
+
+
 async def probe(host: str, port: int, token: str) -> dict:
     """Prove a credential works, and learn the computer's own name."""
     ws, first = await dial(host, port, token)
@@ -206,22 +239,22 @@ async def probe(host: str, port: int, token: str) -> dict:
         await _close(ws)
 
 
-async def revoke(peer: Peer) -> bool:
-    """Tell the peer to forget this daemon's credential. Best effort."""
+async def revoke(peer: Peer, pem: bytes | None = None) -> bool:
+    """Tell the peer to forget this daemon's credential. Best effort. `pem` is
+    the pair it was reached with, when that has been replaced since."""
     try:
-        ws, _ = await dial(peer.host, peer.port, peer.token)
-    except PeerError:
-        return False
-    try:
-        await ws.send(json.dumps({"id": 1, "type": "device.revoke_self", "data": {}}))
-        while True:
-            msg = json.loads(await asyncio.wait_for(ws.recv(), ANSWER_TIMEOUT_S))
-            if msg.get("id") == 1:
-                return msg.get("type") == "ok"
+        async with link_peer.reach(peer.host, peer.port, peer.link, pem) as (host, port):
+            ws, _ = await dial(host, port, peer.token)
+            try:
+                await ws.send(json.dumps({"id": 1, "type": "device.revoke_self", "data": {}}))
+                while True:
+                    msg = json.loads(await asyncio.wait_for(ws.recv(), ANSWER_TIMEOUT_S))
+                    if msg.get("id") == 1:
+                        return msg.get("type") == "ok"
+            finally:
+                await _close(ws)
     except Exception:
         return False
-    finally:
-        await _close(ws)
 
 
 async def _close(ws) -> None:
@@ -322,25 +355,39 @@ class Directory:
         self.reload()
         return self.peers.get(pid)
 
-    def find(self, host: str, port: int) -> Peer | None:
+    def match(self, fields: dict) -> Peer | None:
+        """The row these fields are for: by the pin for a linked computer, whose
+        address says nothing, and by the address for any other."""
+        route = link_peer.Route.of(fields.get("link"))
         for p in self.all():
-            if p.host == host and p.port == port:
+            if route is not None:
+                if (p.link or {}).get("fp") == route.fp:
+                    return p
+            elif not p.link and (p.host, p.port) == (fields["host"], fields["port"]):
                 return p
         return None
 
-    def put(self, fields: dict, name: str, owner: str | None) -> tuple[Peer, Peer | None]:
-        """Register a peer, or replace the credential of the one at that address.
+    def put(self, fields: dict, name: str, owner: str | None, base: int = 8790,
+            replace: str | None = None) -> tuple[Peer, Peer | None]:
+        """Register a peer, or replace the credential of the one that is it.
 
         One computer is one row: pairing it again swaps the credential and
         keeps the id, so a browser already showing it keeps showing one row.
-        Returns the peer and the one it replaced, whose credential the caller
-        should revoke.
+        `replace` names the row when nothing else would: a computer that was
+        reached one way and is now reached another. Returns the peer and the
+        one it replaced, whose credential the caller should revoke.
         """
-        old = self.find(fields["host"], fields["port"])
+        old = self.get(replace) if replace else self.match(fields)
+        port = fields["port"]
+        if fields.get("link"):
+            port = old.port if old and old.link else link_peer.free_port(
+                base, {p.port for p in self.peers.values() if p.link})
         peer = Peer(id=old.id if old else secrets.token_hex(6), name=name,
-                    host=fields["host"], port=fields["port"], token=fields["token"],
+                    host=fields["host"], port=port, token=fields["token"],
                     device_id=fields.get("device_id"), owner=owner if not old else old.owner,
-                    created_at=old.created_at if old else time.time())
+                    created_at=old.created_at if old else time.time(), link=fields.get("link"))
+        if fields.get("pem"):
+            link_peer.keep(fields["link"]["fp"], fields["pem"])
         self.peers[peer.id] = peer
         self.save()
         return peer, (old if old and old.token != peer.token else None)

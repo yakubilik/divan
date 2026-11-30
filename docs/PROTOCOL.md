@@ -374,7 +374,10 @@ computers and relays to them (`daemon/divan/fleet.py`).
   written, and keeps the credential in `~/.divan/peers.json` (mode 600). Pairing
   the same address again replaces the credential and keeps the row's id. `divan
   peer add <link>`, `divan peer list` and `divan peer remove <id>` do the same
-  from a shell. Being on the tailnet makes nothing a peer.
+  from a shell. Being on the tailnet makes nothing a peer. A link-door code
+  (`divan pair --link`) is taken as well: the peer is then reached through its
+  door (`docs/LINK.md`), and its `host` and `port` are a loopback port of this
+  daemon's; `addr` is the door's. `--replace <id>` keeps an existing row.
 * **`fleet.list`** answers `{peers: [{id, name, host, port, addr, owner}], self}`
   — never a credential. `fleet.remove {id}` forgets a peer and asks it to revoke
   this computer's credential. Both changes are announced as `fleet.changed`

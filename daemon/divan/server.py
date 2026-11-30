@@ -38,6 +38,7 @@ from . import usage as usagemod
 from .errors import Err
 from . import agents, projectmarks, secrets, tools
 from . import fleet as fleetmod
+from . import link_peer
 from .call import (Concierge, NoRoom, hermes_installed, headline as call_headline, last_reply,
                    snapshot as call_snapshot, spoken_reply)
 from .push import send_push
@@ -372,6 +373,8 @@ class Server:
         # The other computers this one speaks for, and their credentials:
         # see fleet.py. Read from disk, never sent to a client.
         self.peers = fleetmod.Directory(CONFIG_DIR / "peers.json")
+        # A port on loopback for every peer reached through its link door.
+        self.link_peers = link_peer.Forwarder(self.peers)
         self.failed_auth: dict[str, list[float]] = {}
         self.tunnel_lock = TunnelLock()
         self.tunnel_access = TunnelAccess()
@@ -2444,35 +2447,62 @@ class Server:
         address again replaces its credential and keeps its one row.
         """
         try:
-            fields = fleetmod.parse_link(str(d.get("link") or ""))
-            info = await fleetmod.probe(fields["host"], fields["port"], fields["token"])
+            fields = await fleetmod.register(str(d.get("link") or ""), self._own_pin())
         except fleetmod.PeerError as exc:
             raise Err(exc.code, str(exc))
+        info = fields["info"]
         if info.get("started_at") == self.started and info.get("name") == self.cfg.host_name:
             # This very daemon, reached by another address. Its own panel
             # already talks to it; a gateway to itself would be a second row.
             raise Err("peer_is_self", "that link is for this computer")
         self.cfg.refresh_tunnel()
         owner = self.cfg.person_of(dev.id) if self.cfg.person_names() else None
-        existing = self.peers.find(fields["host"], fields["port"])
+        existing = self.peers.match(fields)
         if existing is not None and not self._peer_for(dev, existing.id):
             raise Err("forbidden", "that computer is registered by somebody else")
-        peer, replaced = self.peers.put(fields, str(info.get("name") or fields["name"])[:80], owner)
+        old_pem = self._peer_pem(existing)
+        try:
+            peer, replaced = self.peers.put(fields, str(info.get("name") or fields["name"])[:80], owner, self.cfg.port)
+        except link_peer.LinkPeerError as exc:
+            raise Err(exc.code, str(exc))
         log.warning("peer %s (%s) registered at %s by device %s (%s)",
                     peer.name, peer.id, peer.addr, dev.name, dev.id)
+        await self.link_peers.sync()
         if replaced is not None:
-            self._background(fleetmod.revoke(replaced))
+            self._background(fleetmod.revoke(replaced, old_pem))
         await self._fleet_changed()
         return peer.public()
+
+    @staticmethod
+    def _own_pin() -> str:
+        """This computer's own door, if it has ever had one."""
+        from . import link
+        try:
+            return link.Identity.load().fp if (link.link_dir() / "identity.pem").exists() else ""
+        except (OSError, ValueError):
+            return ""
+
+    @staticmethod
+    def _peer_pem(peer) -> bytes | None:
+        """What a linked peer is shown, read before it is replaced or forgotten."""
+        fp = (peer.link or {}).get("fp") if peer is not None else None
+        try:
+            return link_peer.pem_path(fp).read_bytes() if fp else None
+        except OSError:
+            return None
 
     async def h_fleet_remove(self, dev: Device, d: dict) -> dict:
         """Forget a computer, and tell it to forget this daemon's credential."""
         peer = self._peer_for(dev, str(d.get("id") or ""))
         if peer is None:
             raise Err("no_peer", "no such computer")
+        pem = self._peer_pem(peer)
         self.peers.remove(peer.id)
+        if pem is not None:
+            link_peer.forget(peer.link["fp"])
+        await self.link_peers.sync()
         log.warning("peer %s (%s) removed by device %s (%s)", peer.name, peer.id, dev.name, dev.id)
-        self._background(fleetmod.revoke(peer))
+        self._background(fleetmod.revoke(peer, pem))
         await self._fleet_changed()
         return {"id": peer.id}
 
@@ -2510,6 +2540,8 @@ class Server:
             await ws.close(code=1008)
             return
         try:
+            if peer.link and not self.link_peers.listening(peer):
+                raise fleetmod.PeerError("peer_unreachable", "its local port is not open")
             up, first = await fleetmod.dial(peer.host, peer.port, peer.token)
         except fleetmod.PeerError as exc:
             log.info("peer %s (%s) not reached for device %s: %s", peer.name, peer.id, dev.name, exc.code)
@@ -2574,6 +2606,8 @@ class Server:
             raise HTTPException(status_code=404, detail="no such computer")
         import httpx
         params = [(k, v) for k, v in request.query_params.multi_items() if k != "token"]
+        if peer.link and not self.link_peers.listening(peer):
+            raise HTTPException(502, "that computer did not answer")
         headers = fleetmod.auth_headers(peer.token)
         if request.headers.get("content-type"):
             headers["Content-Type"] = request.headers["content-type"]
