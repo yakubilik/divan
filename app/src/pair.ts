@@ -97,3 +97,21 @@ export function parseLinkCode(data: string): LinkCode | null {
 export function linkLabel(c: Pick<LinkCode, 'addrs' | 'relay' | 'tunnel'>): string {
   return c.tunnel || c.relay || c.addrs[0] || '';
 }
+
+/** A link-door code, carried whole through a route parameter. The router
+ *  decodes a parameter more often than it was encoded, and a `%` or an `&` in
+ *  a computer's name does not survive that; hex does. */
+export function packLink(text: string): string {
+  return unescapeBytes(encodeURIComponent(text)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+export function unpackLink(hex: string): string {
+  if (!/^([0-9a-f]{2})*$/.test(hex)) return '';
+  try { return decodeURIComponent(hex.replace(/../g, '%$&')); } catch { return ''; }
+}
+function unescapeBytes(s: string): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '%') { out.push(parseInt(s.slice(i + 1, i + 3), 16)); i += 2; } else out.push(s.charCodeAt(i));
+  }
+  return out;
+}

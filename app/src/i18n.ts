@@ -20,6 +20,8 @@ const en = {
   pairSubtitle: 'Run this on your computer:',
   pairConnect: 'Connect', pairManualBtn: 'Enter IP and token',
   pairBadCode: 'Unrecognized code', pairBadCodeBody: 'This is not a divan pairing code.',
+  pairLinkAsk: 'Pair with {name}?',
+  pairLinkAskBody: 'Only if you asked for this link on your own computer just now.',
   pairLinkUnreachable: "Can't reach the computer",
   pairLinkUnreachableBody: 'It did not answer, or it is not the computer this code is for. Check that it is on, then run the command again for a new code.',
   pairLinkRefused: 'Code not accepted',

@@ -4,7 +4,7 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
-import { addressOf, reach, unreach } from './reach';
+import { addressOf, reach, ready as reachable, sameComputer, unreach } from './reach';
 import { t as tt, type Key } from './i18n';
 import { dismissChatNotifications } from './push';
 import type { Agent, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, StoreSource, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
@@ -94,6 +94,8 @@ export type ProjectMark = { image: string; label: string };
 
 export interface LiveText { segment: number; text: string; final?: boolean }
 export interface TurnProgress { output_tokens: number; open_tools: number }
+/** How long until a linked computer's local port is asked for again. */
+const REDIAL_MS = 5000;
 export interface StoredHost extends HostConfig { id: string }
 /** How the chat list is laid out. `grouped` keeps the project/group sections;
  *  `flat` is one list, newest first. A preference, not a computed thing — the
@@ -318,9 +320,10 @@ interface State {
 
   init: () => Promise<void>;
   addHost: (cfg: HostConfig) => Promise<void>;
-  /** Back in the foreground: a linked computer's local port is asked for
-   *  again, and dialled again if it is no longer the one the socket knows. */
-  relink: () => void;
+  /** Back in the foreground: the socket is asked whether it is alive. A linked
+   *  computer's local port is asked for first, and dialled again if it is no
+   *  longer the one the socket knows. */
+  foreground: () => void;
   switchHost: (id: string) => Promise<void>;
   removeHost: (id: string) => Promise<void>;
   setDefaults: (d: Partial<Defaults>) => Promise<void>;
@@ -875,14 +878,26 @@ export const useStore = create<State>((set, get) => {
     return h.lan && h.device_id ? { host: h.lan, deviceId: h.device_id } : null;
   }
 
+  /** A linked computer whose local port could not be opened, tried again. */
+  let redial: ReturnType<typeof setTimeout> | null = null;
+
   /** Dial a stored computer. A linked one (src/reach.ts) at the local port
    *  that leads to it, which is opened first; it has no LAN door of its own,
    *  the link module tries the computer's addresses itself. */
   function dial(h: StoredHost) {
+    if (redial) clearTimeout(redial);
+    redial = null;
     if (!h.link) { client.connect(h.host, h.port, h.token, lanOf(h)); return; }
+    const mine = () => get().host?.id === h.id;
     void reach(h).then((at) => {
-      if (get().host?.id === h.id) client.connect(at.host, at.port, h.token, null);
-    }).catch(() => {});   // no local port to be had; the next foreground asks again
+      if (mine()) client.connect(at.host, at.port, h.token, null);
+    }).catch(() => {
+      // No local port to be had, so there is no socket to say so: this does.
+      if (!mine()) return;
+      set({ conn: 'offline' });
+      if (get().switching) settleSwitch({ chats: {}, groups: [], people: NOBODY });
+      redial = setTimeout(() => { redial = null; if (mine()) dial(h); }, REDIAL_MS);
+    });
   }
 
   /** The computer said which local-network address it listens on, if any:
@@ -1001,6 +1016,7 @@ export const useStore = create<State>((set, get) => {
         ? (active ? { [active]: stored as Defaults } : {})
         : (stored as DefaultsByHost));
       const host = hosts.find((h) => h.id === active) ?? null;
+      await reachable(host);
       set({ hosts, activeHostId: active, host, defaultsByHost: byHost,
             defaults: defaultsFor(byHost, active), prefs,
             // Before a computer is paired there is nothing behind the lock, and a
@@ -1014,19 +1030,23 @@ export const useStore = create<State>((set, get) => {
       if (host) dial(host);
     },
 
-    relink: () => {
+    foreground: () => {
       const h = get().host;
-      if (!h?.link) return;
-      const was = addressOf(h)?.port ?? null;
+      if (!h?.link) { client.poke(); return; }
+      // `connect` leaves a live socket to the same port alone, and moves one
+      // that knows a port iOS has since taken away.
       void reach(h).then((at) => {
-        if (at.port !== was && get().host?.id === h.id) client.connect(at.host, at.port, h.token, null);
-      }).catch(() => {});
+        if (get().host?.id !== h.id) return;
+        client.connect(at.host, at.port, h.token, null);
+        client.poke();
+      }).catch(() => { if (get().host?.id === h.id) dial(h); });
     },
 
     addHost: async (cfg) => {
       const id = cfg.device_id || `${cfg.host}:${cfg.port}`;
-      // one entry per host:port — re-pairing the same computer replaces its token
-      const hosts = [...get().hosts.filter((h) => h.id !== id && !(h.host === cfg.host && h.port === cfg.port)), { ...cfg, id }];
+      // one entry per computer — re-pairing the same one replaces its token
+      const hosts = [...get().hosts.filter((h) => h.id !== id && !sameComputer(h, cfg)), { ...cfg, id }];
+      await reachable(cfg);
       await persistHosts(hosts, id);
       connectTo(hosts.find((h) => h.id === id)!);
     },
@@ -1034,6 +1054,7 @@ export const useStore = create<State>((set, get) => {
     switchHost: async (id) => {
       const h = get().hosts.find((x) => x.id === id);
       if (!h || id === get().activeHostId) return;
+      await reachable(h);
       await persistHosts(get().hosts, id);
       connectTo(h, true);
     },
@@ -1044,8 +1065,8 @@ export const useStore = create<State>((set, get) => {
         try { await client.call('device.revoke_self', {}); } catch {}
       }
       const gone = get().hosts.find((h) => h.id === id);
-      if (gone) unreach(gone);            // a linked computer's key and certificate
       const hosts = get().hosts.filter((h) => h.id !== id);
+      if (gone) unreach(gone, hosts);     // a linked computer's key and certificate
       const active = wasActive ? (hosts[0]?.id ?? null) : get().activeHostId;
       const byHost = { ...get().defaultsByHost };
       delete byHost[id];                  // its folders and accounts go with it

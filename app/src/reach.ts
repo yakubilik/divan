@@ -43,9 +43,27 @@ export async function reach(h: Reachable): Promise<Address> {
   return { host: '127.0.0.1', port };
 }
 
-/** A linked computer was removed: its key and certificate go with it. */
-export function unreach(h: Reachable): void {
-  if (!h.link) return;
+/** `reach` for what is about to draw this computer's pictures: their URLs are
+ *  built while rendering, from a port that has to be there by then. Opening it
+ *  is local and takes milliseconds; a screen is not held for longer than
+ *  `limitMs` when it does not come. */
+export async function ready(h: Reachable | null | undefined, limitMs = 1500): Promise<void> {
+  if (!h?.link) return;
+  await Promise.race([reach(h).catch(() => {}), new Promise((r) => setTimeout(r, limitMs))]);
+}
+
+/** Whether two entries are one computer: for linked ones the pin says so, and
+ *  what the list shows as an address says nothing (two computers behind one
+ *  relay show the same). */
+export function sameComputer(a: Reachable, b: Reachable): boolean {
+  if (a.link || b.link) return !!a.link && !!b.link && a.link.fp === b.link.fp;
+  return a.host === b.host && a.port === b.port;
+}
+
+/** A linked computer was removed: its key and certificate go with it, unless
+ *  another entry is the same computer and still uses them. */
+export function unreach(h: Reachable, left: Reachable[]): void {
+  if (!h.link || left.some((x) => sameComputer(x, h))) return;
   ports.delete(h.link.fp);
   void forgetLink(h.link.fp).catch(() => {});
 }

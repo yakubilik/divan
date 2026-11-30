@@ -74,15 +74,18 @@ func endpoint(_ text: String) -> (NWEndpoint.Host, NWEndpoint.Port)? {
 public enum LinkKeys {
   static func tag(_ fp: String) -> Data { Data("dev.divan.link.\(fp)".utf8) }
   static func label(_ fp: String) -> String { "dev.divan.link.\(fp)" }
+  static func pending(_ fp: String) -> Data { Data("dev.divan.link.pending.\(fp)".utf8) }
 
-  /// A new key for this computer, replacing any there was. Returns the public
-  /// half as the door wants it: the uncompressed point, 65 bytes.
+  /// A new key for this computer, beside any there was: a code that turns out
+  /// to be spent must not cost the pairing that works. `keep` puts it in
+  /// place, `drop` throws it away. Returns the public half as the door wants
+  /// it: the uncompressed point, 65 bytes.
   public static func make(_ fp: String) throws -> Data {
-    forget(fp)
+    drop(fp)
     func create(enclave: Bool) -> SecKey? {
       var priv: [String: Any] = [
         kSecAttrIsPermanent as String: true,
-        kSecAttrApplicationTag as String: tag(fp),
+        kSecAttrApplicationTag as String: pending(fp),
       ]
       var attrs: [String: Any] = [
         kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -108,11 +111,14 @@ public enum LinkKeys {
     return point
   }
 
-  /// Keep the certificate the door signed, beside the key it is for.
+  /// Keep the certificate the door signed, beside the key it is for, and let
+  /// go of the pair it replaces.
   public static func keep(_ fp: String, cert der: Data) throws {
     guard let cert = SecCertificateCreateWithData(nil, der as CFData) else {
       throw LinkError("cert", "the computer answered with something that is not a certificate")
     }
+    let oldCerts = certificates(fp)
+    let oldKeys = keys(fp)
     let status = SecItemAdd([
       kSecClass as String: kSecClassCertificate,
       kSecValueRef as String: cert,
@@ -122,26 +128,61 @@ public enum LinkKeys {
     guard status == errSecSuccess || status == errSecDuplicateItem else {
       throw LinkError("cert", "could not keep the certificate (\(status))")
     }
+    let moved = SecItemUpdate([
+      kSecClass as String: kSecClassKey,
+      kSecAttrApplicationTag as String: pending(fp),
+    ] as CFDictionary, [kSecAttrApplicationTag as String: tag(fp)] as CFDictionary)
+    guard moved == errSecSuccess else {
+      SecItemDelete([kSecClass as String: kSecClassCertificate, kSecValueRef as String: cert] as CFDictionary)
+      throw LinkError("key", "could not keep the key (\(moved))")
+    }
+    // Only now: until here the old pair would still have worked.
+    for key in oldKeys {
+      SecItemDelete([kSecClass as String: kSecClassKey, kSecValueRef as String: key] as CFDictionary)
+    }
+    for one in oldCerts where (SecCertificateCopyData(one) as Data) != der {
+      SecItemDelete([kSecClass as String: kSecClassCertificate, kSecValueRef as String: one] as CFDictionary)
+    }
   }
 
-  static func certificate(_ fp: String) -> SecCertificate? {
+  static func keys(_ fp: String) -> [SecKey] {
+    var out: CFTypeRef?
+    let status = SecItemCopyMatching([
+      kSecClass as String: kSecClassKey,
+      kSecAttrApplicationTag as String: tag(fp),
+      kSecReturnRef as String: true,
+      kSecMatchLimit as String: kSecMatchLimitAll,
+    ] as CFDictionary, &out)
+    guard status == errSecSuccess else { return [] }
+    return out as? [SecKey] ?? []
+  }
+
+  /// A pairing that came to nothing: its key, and nothing else.
+  public static func drop(_ fp: String) {
+    SecItemDelete([
+      kSecClass as String: kSecClassKey,
+      kSecAttrApplicationTag as String: pending(fp),
+    ] as CFDictionary)
+  }
+
+  static func certificates(_ fp: String) -> [SecCertificate] {
     var out: CFTypeRef?
     let status = SecItemCopyMatching([
       kSecClass as String: kSecClassCertificate,
       kSecAttrLabel as String: label(fp),
       kSecReturnRef as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
+      kSecMatchLimit as String: kSecMatchLimitAll,
     ] as CFDictionary, &out)
-    guard status == errSecSuccess, let ref = out else { return nil }
-    return (ref as! SecCertificate)
+    guard status == errSecSuccess else { return [] }
+    return out as? [SecCertificate] ?? []
   }
 
   /// The key and certificate together, as TLS wants them. Found by looking
   /// for the identity whose certificate is ours: the keychain pairs a
   /// certificate with its key by itself, and has no query that names both.
   public static func identity(_ fp: String) -> SecIdentity? {
-    guard let mine = certificate(fp) else { return nil }
-    let want = SecCertificateCopyData(mine) as Data
+    let mine = Set(certificates(fp).map { SecCertificateCopyData($0) as Data })
+    if mine.isEmpty { return nil }
     var out: CFTypeRef?
     let status = SecItemCopyMatching([
       kSecClass as String: kSecClassIdentity,
@@ -152,7 +193,7 @@ public enum LinkKeys {
     for identity in all {
       var cert: SecCertificate?
       if SecIdentityCopyCertificate(identity, &cert) == errSecSuccess, let cert,
-         (SecCertificateCopyData(cert) as Data) == want {
+         mine.contains(SecCertificateCopyData(cert) as Data) {
         return identity
       }
     }
@@ -160,6 +201,7 @@ public enum LinkKeys {
   }
 
   public static func forget(_ fp: String) {
+    drop(fp)
     SecItemDelete([
       kSecClass as String: kSecClassKey,
       kSecAttrApplicationTag as String: tag(fp),
@@ -255,6 +297,9 @@ final class LinkDial {
     conn.start(queue: queue)
   }
 
+  /// Nobody is waiting any more. The answer, that there is none, is still given.
+  func cancel() { finish(nil) }
+
   private func finish(_ winner: NWConnection?) {
     if finished { return }
     finished = true
@@ -295,6 +340,65 @@ final class LinkDial {
     tcp.enableKeepalive = true
     tcp.keepaliveIdle = 30
     return NWParameters(tls: tls, tcp: tcp)
+  }
+}
+
+/// Reads a connection for as long as it lasts, from before there is anywhere
+/// to send what it says. Reading early is how an app that gave up is noticed:
+/// a connection nobody reads does not report that its far end has closed.
+final class LinkFeed {
+  /// What is kept for a far side that is not there yet; the rest waits in the kernel.
+  static let early = 65536
+
+  private let src: NWConnection
+  private let ended: () -> Void
+  private var kept = Data()
+  private var reading = false
+  private var stopped = false
+  private var send: ((Data, @escaping (Bool) -> Void) -> Void)?
+
+  /// `ended` is called when the connection has, after what it said was sent.
+  init(_ src: NWConnection, ended: @escaping () -> Void) {
+    self.src = src
+    self.ended = ended
+  }
+
+  func start() { read() }
+  func stop() { stopped = true; send = nil; kept = Data() }
+
+  /// Somewhere to send it. One write, and only then the next read: what the
+  /// far side cannot take yet stays in the kernel rather than piling up here.
+  func join(_ send: @escaping (Data, @escaping (Bool) -> Void) -> Void) {
+    if stopped { return }
+    self.send = send
+    let first = kept
+    kept = Data()
+    if first.isEmpty { read() } else { pass(first, last: false) }
+  }
+
+  private func pass(_ data: Data, last: Bool) {
+    send?(data) { [weak self] ok in
+      guard let self, !self.stopped else { return }
+      if !ok || last { self.ended() } else { self.read() }
+    }
+  }
+
+  private func read() {
+    if reading || stopped { return }
+    reading = true
+    src.receive(minimumIncompleteLength: 1, maximumLength: Self.early) { [weak self] data, _, complete, error in
+      guard let self, !self.stopped else { return }
+      self.reading = false
+      let over = complete || error != nil
+      guard let data, !data.isEmpty else {
+        if over { self.ended() } else { self.read() }
+        return
+      }
+      if self.send != nil { return self.pass(data, last: over) }
+      if over { return self.ended() }
+      self.kept.append(data)
+      if self.kept.count < Self.early { self.read() }
+    }
   }
 }
 
@@ -398,6 +502,7 @@ final class LinkLeg {
   private let ws: NWConnection
   private let queue: DispatchQueue
   private let onClose: (LinkLeg) -> Void
+  private var feed: LinkFeed?
   private var pings: DispatchSourceTimer?
   private var joined = false
   private var closed = false
@@ -430,9 +535,11 @@ final class LinkLeg {
       case .ready:
         if self.joined { return }
         self.joined = true
-        // Nothing is read from the dial until there is somewhere to send it:
-        // its first bytes wait in the kernel meanwhile.
-        self.up()
+        self.feed?.join { [weak self] data, done in
+          guard let self else { return done(false) }
+          self.ws.send(content: data, contentContext: self.frame(.binary), isComplete: true,
+                       completion: .contentProcessed { done($0 == nil) })
+        }
         self.down()
         let timer = DispatchSource.makeTimerSource(queue: self.queue)
         timer.schedule(deadline: .now() + Self.ping, repeating: Self.ping)
@@ -450,31 +557,15 @@ final class LinkLeg {
         break
       }
     }
+    let feed = LinkFeed(inbound) { [weak self] in self?.close() }
+    self.feed = feed
     inbound.start(queue: queue)
+    feed.start()
     ws.start(queue: queue)
   }
 
   private func frame(_ opcode: NWProtocolWebSocket.Opcode) -> NWConnection.ContentContext {
     NWConnection.ContentContext(identifier: "link", metadata: [NWProtocolWebSocket.Metadata(opcode: opcode)])
-  }
-
-  /// One read, one frame, and only then the next read, as in `LinkPipe`.
-  private func up() {
-    inbound.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
-      guard let self, !self.closed else { return }
-      if let data, !data.isEmpty {
-        self.ws.send(content: data, contentContext: self.frame(.binary), isComplete: true,
-                     completion: .contentProcessed { [weak self] sendError in
-          guard let self else { return }
-          if sendError != nil || complete || error != nil { return self.close() }
-          self.up()
-        })
-      } else if complete || error != nil {
-        self.close()
-      } else {
-        self.up()
-      }
-    }
   }
 
   private func down() {
@@ -505,6 +596,7 @@ final class LinkLeg {
   func close() {
     if closed { return }
     closed = true
+    feed?.stop()
     pings?.cancel()
     pings = nil
     inbound.stateUpdateHandler = nil
@@ -532,7 +624,7 @@ public enum LinkPairing {
       dial.start { conn in
         _ = dial   // held until it has answered
         guard let conn else {
-          LinkKeys.forget(route.fp)
+          LinkKeys.drop(route.fp)
           return done(.failure(LinkError(
             "unreachable", "the computer did not answer, or is not the one this code is for")))
         }
@@ -542,7 +634,7 @@ public enum LinkPairing {
         var got = Data()
         func fail(_ e: LinkError) {
           conn.cancel()
-          LinkKeys.forget(route.fp)
+          LinkKeys.drop(route.fp)
           done(.failure(e))
         }
         func read() {
@@ -689,6 +781,8 @@ final class LinkPipe {
   private let onClose: (LinkPipe) -> Void
   private var outbound: NWConnection?
   private var dial: LinkDial?
+  private var feed: LinkFeed?
+  private var back: LinkFeed?
   private var closed = false
 
   init(inbound: NWConnection, route: LinkRoute, queue: DispatchQueue, onClose: @escaping (LinkPipe) -> Void) {
@@ -698,8 +792,8 @@ final class LinkPipe {
     self.onClose = onClose
   }
 
-  /// Take the app's connection. Nothing is dialled yet, and nothing is read:
-  /// what the app sends meanwhile waits in the kernel.
+  /// Take the app's connection. Nothing is dialled yet; what the app says
+  /// meanwhile is kept, and if it goes away that is noticed.
   func accept() {
     inbound.stateUpdateHandler = { [weak self] state in
       switch state {
@@ -707,7 +801,10 @@ final class LinkPipe {
       default: break
       }
     }
+    let feed = LinkFeed(inbound) { [weak self] in self?.close() }
+    self.feed = feed
     inbound.start(queue: queue)
+    feed.start()
   }
 
   /// Dial the door and join the two. `dialled` is called once, on the queue,
@@ -734,26 +831,14 @@ final class LinkPipe {
         default: break
         }
       }
-      self.pump(from: self.inbound, to: conn)
-      self.pump(from: conn, to: self.inbound)
-    }
-  }
-
-  /// One read, one write, and only then the next read: what the far side
-  /// cannot take yet stays in the kernel rather than piling up here.
-  private func pump(from src: NWConnection, to dst: NWConnection) {
-    src.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
-      guard let self, !self.closed else { return }
-      if let data, !data.isEmpty {
-        dst.send(content: data, completion: .contentProcessed { [weak self] sendError in
-          guard let self else { return }
-          if sendError != nil || complete || error != nil { return self.close() }
-          self.pump(from: src, to: dst)
-        })
-      } else if complete || error != nil {
-        self.close()
-      } else {
-        self.pump(from: src, to: dst)
+      let back = LinkFeed(conn) { [weak self] in self?.close() }
+      self.back = back
+      self.feed?.join { data, done in
+        conn.send(content: data, completion: .contentProcessed { done($0 == nil) })
+      }
+      back.join { [weak self] data, done in
+        guard let self else { return done(false) }
+        self.inbound.send(content: data, completion: .contentProcessed { done($0 == nil) })
       }
     }
   }
@@ -761,8 +846,13 @@ final class LinkPipe {
   func close() {
     if closed { return }
     closed = true
+    feed?.stop()
+    back?.stop()
     inbound.stateUpdateHandler = nil
     outbound?.stateUpdateHandler = nil
+    // Called off, not dropped: whoever counts dials in flight is told.
+    dial?.cancel()
+    dial = nil
     inbound.cancel()
     outbound?.cancel()
     onClose(self)

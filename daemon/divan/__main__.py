@@ -142,7 +142,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
                     await carrier.start(cfg.resolve_link_carrier_port())
                     print(f"link door's tunnel carrier on 127.0.0.1:{cfg.resolve_link_carrier_port()}, "
                           f"for {parse_tunnel(cfg.link_tunnel)}")
-                except (OSError, ValueError) as exc:
+                except (OSError, ValueError, OverflowError, ImportError) as exc:
                     print(f"tunnel carrier not opened (port {cfg.resolve_link_carrier_port()}): {exc}",
                           file=sys.stderr)
                     logging.getLogger("rac.link").error("tunnel carrier not opened: %s", exc)

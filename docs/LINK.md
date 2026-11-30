@@ -234,21 +234,26 @@ which a phone's socket could not sign in to. Its name leads to the carrier and
 the carrier leads only to the door, so what a stranger finds there is what
 they find at the door's own port. Do not point this name at the daemon's port.
 
-- The carrier pings every 25 seconds. A tunnel's edge drops a WebSocket that
-  has been silent for 100, and a phone that does not answer is let go.
+- The carrier pings every 25 seconds, because a tunnel's edge drops a
+  WebSocket that has been silent for 100. It does not wait for the answer: on
+  a slow line a ping queues behind the download it is keeping alive.
 - Callers arrive from loopback, as a relay's do. The carrier reads who the
   tunnel says they are (`CF-Connecting-IP`) and the door counts strangers by
   that, six to a source, so a crowd behind one address spends only its own
   places. The header is believed because nothing but loopback can reach the
-  carrier, and it is used for nothing else.
+  carrier, and it is used for nothing else: a program on this computer, or a
+  tunnel that lets callers set it, can lie about who to count.
 - The door is dialled when the phone's first frame arrives, not when the
   WebSocket opens. A phone's system opens a second WebSocket if the first is
   slow to come up and drops the loser; those never say anything, so they
   never stand at the door as strangers. One that says nothing for ten
   seconds is closed.
-- At most 128 connections are carried at once; the next is answered `503`
-  before the WebSocket is agreed. A connection that carries nothing either
-  way for ten minutes is let go.
+- At most 128 connections are carried at once, 48 of them one source's; the
+  next is answered `503` before the WebSocket is agreed. Of those, 64 may have
+  said nothing yet, 16 of them one source's: past that, or when the carrier is
+  full, the one silent longest is cut to make room. A connection that carries
+  nothing either way for ten minutes is let go.
+- A request with an `Origin` is refused: that is a page in a browser.
 - When the daemon has finished a download and hung up, a connection that has
   carried more than a stranger's could is given two minutes for the phone to
   take the rest and say goodbye, as at the door, before the socket is cut.

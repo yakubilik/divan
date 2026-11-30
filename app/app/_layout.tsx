@@ -7,7 +7,6 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { useFonts } from 'expo-font';
 import * as Notifications from 'expo-notifications';
 import { saveHistoryNow, useStore, useT } from '../src/store';
-import { client } from '../src/ws';
 import { em, FONTS, useColors } from '../src/theme';
 import { Button, Icon, Text } from '../src/components/ui';
 import { DialogHost, MenuHost } from '../src/components/overlay';
@@ -119,8 +118,7 @@ export default function RootLayout() {
     void prepareForCalls();
     const sub = AppState.addEventListener('change', (st) => {
       if (st === 'active') {
-        useStore.getState().relink();
-        client.poke();
+        useStore.getState().foreground();
         // re-lock after 60s in background
         if (bg.current && Date.now() - bg.current > 60_000) lock();
         bg.current = null;

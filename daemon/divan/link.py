@@ -839,10 +839,19 @@ class RelayClient:
 
 #: How often the carrier pings a phone. A tunnel's edge lets go of a WebSocket
 #: that has been silent for 100 seconds, and a chat left open is silent for
-#: longer than that; a phone that does not answer one is gone and is let go.
+#: longer than that. Nothing hangs on the answer: a ping waits behind whatever
+#: is already on its way, and a download on a slow line keeps it waiting long
+#: past any limit worth setting. A phone that is gone is the edge's to notice.
 TUNNEL_PING_S = 25
-#: Phones being carried at once, as through a relay.
+#: Phones being carried at once, as through a relay, and how many of those
+#: one source may hold: a household's phones, and not every place there is.
 TUNNEL_CARRY_MAX = 128
+TUNNEL_PER_SOURCE = 48
+#: Those among them that have opened a WebSocket and said nothing yet: in all,
+#: and from one source. They are not at the door, so its limits do not see
+#: them. Past either, the one silent longest makes way.
+TUNNEL_SILENT_MAX = 64
+TUNNEL_SILENT_PER_SOURCE = 16
 #: One frame. A TLS record is 16 KiB and a phone sends what it read in one go,
 #: 64 KiB at most; anything near this is not a phone.
 TUNNEL_FRAME_MAX = 1 << 20
@@ -876,7 +885,10 @@ class Carrier:
         self.door = door
         self.door_port = door_port
         self._server = None
-        self._carrying = 0
+        #: Who is being carried -> the source it came from.
+        self._places: dict[int, str] = {}
+        #: WebSockets that have said nothing yet, oldest first.
+        self._silent: dict[int, tuple[str, asyncio.BaseTransport]] = {}
         # What a stranger sends must not become a traceback per connection:
         # the library logs every handshake that was not one.
         self._quiet = logging.getLogger("rac.link.tunnel")
@@ -888,8 +900,10 @@ class Carrier:
         # address this would be the door's bytes without the door's port.
         self._server = await serve(
             self._carry, "127.0.0.1", port, process_request=self._admit,
+            # A page in a browser names itself in Origin; a phone has none.
+            origins=[None],
             max_size=TUNNEL_FRAME_MAX, max_queue=8, compression=None,
-            ping_interval=TUNNEL_PING_S, ping_timeout=TUNNEL_PING_S,
+            ping_interval=TUNNEL_PING_S, ping_timeout=None,
             open_timeout=PAIR_WAIT_S, close_timeout=GOODBYE_S,
             server_header=None, logger=self._quiet)
 
@@ -905,15 +919,30 @@ class Carrier:
     def _admit(self, connection, request):
         """Before the handshake is answered: full is said in HTTP, where a
         tunnel's edge and a person reading a log both understand it."""
-        if self._carrying >= TUNNEL_CARRY_MAX:
+        if not self._room(self._source_of(request)):
             return connection.respond(503, "busy\n")
         return None
 
-    def _source(self, ws) -> str:
+    def _room(self, source: str) -> bool:
+        """Whether one more from this source can be carried. A caller the
+        tunnel did not name shares nobody's limit but everybody's."""
+        if source and sum(1 for s in self._places.values() if s == source) >= TUNNEL_PER_SOURCE:
+            return False
+        # Full: somebody who opened a socket and said nothing makes way.
+        return len(self._places) < TUNNEL_CARRY_MAX or bool(self._silent)
+
+    def _show_out(self, which) -> None:
+        oldest = next((w for w, (k, _) in self._silent.items() if which(k)), None)
+        if oldest is not None:
+            # Its place is free now, not when its task has noticed.
+            self._places.pop(oldest, None)
+            self._silent.pop(oldest)[1].abort()
+
+    def _source_of(self, request) -> str:
         """Who the tunnel says is calling, as the door counts sources. Empty
         when it does not say: then the caller is one of loopback's."""
         try:
-            said = (ws.request.headers.get(TUNNEL_SOURCE_HEADER) or "").strip()
+            said = (request.headers.get(TUNNEL_SOURCE_HEADER) or "").strip()
         except Exception:
             return ""
         key = self.cfg.tunnel_key(said) if said else ""
@@ -930,7 +959,18 @@ class Carrier:
         loop = asyncio.get_running_loop()
         d_writer: asyncio.StreamWriter | None = None
         brought = 0
-        self._carrying += 1
+        source = self._source_of(ws.request)
+        # Again, now that it counts: a burst is admitted before any of it is
+        # carried.
+        if not self._room(source):
+            ws.transport.abort()
+            return
+        if source and sum(1 for k, _ in self._silent.values() if k == source) >= TUNNEL_SILENT_PER_SOURCE:
+            self._show_out(lambda k: k == source)
+        elif len(self._silent) >= TUNNEL_SILENT_MAX or len(self._places) >= TUNNEL_CARRY_MAX:
+            self._show_out(lambda k: True)
+        self._places[id(ws)] = source
+        self._silent[id(ws)] = (source, ws.transport)
         try:
             # Nothing is dialled until the phone has said something. A phone's
             # system opens a second WebSocket when the first is slow to come
@@ -938,6 +978,7 @@ class Carrier:
             # would stand at the door as a stranger from this phone's address
             # and push the phone's own handshakes out of its six places.
             first = await asyncio.wait_for(ws.recv(), PAIR_WAIT_S)
+            self._silent.pop(id(ws), None)
             if not isinstance(first, bytes):
                 return
             # The door is told whose caller this is before the connection
@@ -946,7 +987,6 @@ class Carrier:
             way.setblocking(False)
             try:
                 way.bind(("127.0.0.1", 0))
-                source = self._source(ws)
                 if source:
                     self.door.claim(way.getsockname()[1], source)
                 await loop.sock_connect(way, ("127.0.0.1", self.door_port))
@@ -1012,7 +1052,8 @@ class Carrier:
             except Exception:
                 pass
             finally:
-                self._carrying -= 1
+                self._silent.pop(id(ws), None)
+                self._places.pop(id(ws), None)
                 ws.transport.abort()
                 if d_writer is not None:
                     d_writer.transport.abort()

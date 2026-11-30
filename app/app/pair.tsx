@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -6,7 +6,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
 import { useStore, useT } from '../src/store';
 import { HOME } from '../src/shell';
-import { DEFAULT_PORT, linkLabel, parseLinkCode, parsePairCode, type LinkCode } from '../src/pair';
+import { DEFAULT_PORT, linkLabel, parseLinkCode, parsePairCode, unpackLink, type LinkCode } from '../src/pair';
 import { pairLink } from '../modules/link';
 import { ON_COLOUR, RADIUS, useTokens } from '../src/theme';
 import { Button, Card, FieldRow, Group, ListRow, Tap } from '../src/components/divan';
@@ -57,11 +57,21 @@ export default function Pair() {
     }
   }, [params.host, params.token]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Deep link: divan://link?v=2&fp=..&code=..  (app/link.tsx hands it over whole)
+  // Deep link: divan://link?v=2&fp=..&code=..  (app/link.tsx hands it over whole).
+  // Any page can hold such a link, so a person is asked; behind the lock, and
+  // before the stored computers are loaded, nobody is.
+  const open = useStore((s) => s.ready && !s.locked);
+  const asked = useRef('');
   useEffect(() => {
-    const code = params.link ? parseLinkCode(String(params.link)) : null;
-    if (code && !busy) void finishLink(code);
-  }, [params.link]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!params.link || !open || asked.current === params.link) return;
+    asked.current = String(params.link);
+    const code = parseLinkCode(unpackLink(String(params.link)));
+    if (!code) { alert(T('pairBadCode'), T('pairBadCodeBody')); return; }
+    alert(T('pairLinkAsk', { name: code.name }), T('pairLinkAskBody'), [
+      { text: T('cancel'), style: 'cancel' },
+      { text: T('pairConnect'), onPress: () => { void finishLink(code); } },
+    ]);
+  }, [params.link, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The camera is what this screen is for; ask for it straight away rather
   // than behind a tap. A refusal lands on the typed-in form.

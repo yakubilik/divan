@@ -231,19 +231,83 @@ async def main() -> None:
     for ws in crowd:
         await ws.close()
 
-    # Full is said before the handshake, in HTTP.
+    async def settled() -> bool:
+        for _ in range(60):
+            if not carrier._places and not carrier._silent:
+                return True
+            await asyncio.sleep(0.1)
+        return False
+
+    async def opened(source: str | None = None, **kw):
+        return await connect(at, ping_interval=None,
+                             additional_headers={link.TUNNEL_SOURCE_HEADER: source} if source else None, **kw)
+
+    async def status(source: str | None = None, **kw):
+        try:
+            extra = await opened(source, **kw)
+            await extra.close()
+            return "let in"
+        except InvalidStatus as exc:
+            return exc.response.status_code
+
+    async def gone(ws) -> bool:
+        try:
+            await asyncio.wait_for(ws.wait_closed(), 2)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
+    check(await settled(), "every connection so far has given its place back",
+          f"{len(carrier._places)} {len(carrier._silent)}")
+
+    # Full is said before the handshake, in HTTP; but a socket that has said
+    # nothing is not worth a phone's place.
     was, link.TUNNEL_CARRY_MAX = link.TUNNEL_CARRY_MAX, 2
-    held = [await connect(at, ping_interval=None) for _ in range(2)]
-    try:
-        extra = await connect(at, ping_interval=None)
-        await extra.close()
-        refused = "let in"
-    except InvalidStatus as exc:
-        refused = exc.response.status_code
-    check(refused == 503, "a carrier with no place left says so instead of taking another", str(refused))
-    for ws in held:
+    held = [await opened("203.0.113.1"), await opened("203.0.113.1")]
+    await asyncio.sleep(0.1)
+    newcomer = await opened("198.51.100.1")
+    check(await gone(held[0]) and not await gone(held[1]),
+          "full of sockets that said nothing, the oldest makes way")
+    for ws in (held[1], newcomer):
+        await ws.send(b"\x16\x03\x01")
+    await asyncio.sleep(0.2)
+    refused = await status("198.51.100.1")
+    check(refused == 503, "full of ones that did, the next is told so", str(refused))
+    for ws in (held[1], newcomer):
         await ws.close()
     link.TUNNEL_CARRY_MAX = was
+    await settled()
+
+    # One source spends its own places and nobody else's.
+    was, link.TUNNEL_PER_SOURCE = link.TUNNEL_PER_SOURCE, 2
+    held = [await opened("203.0.113.1"), await opened("203.0.113.1")]
+    await asyncio.sleep(0.1)
+    got = (await status("203.0.113.1"), await status("198.51.100.1"))
+    check(got == (503, "let in"), "a source with its share is refused and another is not", str(got))
+    for ws in held:
+        await ws.close()
+    link.TUNNEL_PER_SOURCE = was
+    await settled()
+    was, link.TUNNEL_SILENT_PER_SOURCE = link.TUNNEL_SILENT_PER_SOURCE, 2
+    other = await opened("198.51.100.1")
+    held = [await opened("203.0.113.1") for _ in range(3)]
+    check(await gone(held[0]) and not await gone(other),
+          "a source's silent sockets make way for its own, not for others'")
+    for ws in (*held, other):
+        await ws.close()
+    link.TUNNEL_SILENT_PER_SOURCE = was
+
+    ws = await opened()
+    await ws.send("text")
+    check(await gone(ws), "a text frame ends the connection")
+    was, link.PAIR_WAIT_S = link.PAIR_WAIT_S, 0.5
+    ws = await opened()
+    check(await gone(ws), "a WebSocket that never says anything is closed")
+    link.PAIR_WAIT_S = was
+    refused = await status(origin="https://example.org")
+    check(refused == 403, "a page in a browser is not a phone", str(refused))
+    check(await settled(), "and all of them gave their places back",
+          f"{len(carrier._places)} {len(carrier._silent)}")
 
     # The name goes to the phone as it will dial it, so only a name is one.
     names = {t: link.parse_tunnel(t) for t in (
