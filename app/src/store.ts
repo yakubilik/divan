@@ -1038,7 +1038,8 @@ export const useStore = create<State>((set, get) => {
       if (host) void listFromDisk(host.id);
       // What the last run left unsent, before the socket that will send it.
       await outbox.load();
-      if (host) dial(host);
+      // A pairing link may have put another computer in its place meanwhile.
+      if (host && get().host?.id === host.id) dial(host);
     },
 
     foreground: () => {
@@ -1057,6 +1058,7 @@ export const useStore = create<State>((set, get) => {
       // A link can arrive before the stored computers have: added to a list
       // not read yet, it would be written over all of them.
       await loaded();
+      switchTurn++;
       await reachable(cfg);
       const id = cfg.device_id || `${cfg.host}:${cfg.port}`;
       // one entry per computer — re-pairing the same one replaces its token
@@ -1067,9 +1069,9 @@ export const useStore = create<State>((set, get) => {
 
     switchHost: async (id) => {
       const h = get().hosts.find((x) => x.id === id);
-      if (!h || id === get().activeHostId) return;
       // Asked for another while this one's port was opening, or removed: that wins.
       const turn = ++switchTurn;
+      if (!h || id === get().activeHostId) return;
       await reachable(h);
       if (turn !== switchTurn || !get().hosts.some((x) => x.id === id)) return;
       await persistHosts(get().hosts, id);
