@@ -1075,6 +1075,12 @@ def setup_logging(log_dir: Path, stderr=None) -> list[logging.Handler]:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["voice-engine"]:
+        # A process of its own, logging to its own stderr: never into the
+        # daemon's rotating log, which another process owns.
+        from .voice_engine import main as engine_main
+        engine_main(sys.argv[2:])
+        return
     p = argparse.ArgumentParser(prog="divan")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve"); s.add_argument("--bind", nargs="*"); s.add_argument("--port", type=int)
@@ -1146,6 +1152,9 @@ def main() -> None:
     s.add_argument("--whole", action="store_true", help="show the whole tab instead of a box")
     s.add_argument("--timeout", type=float, default=600, help="seconds to wait (default 600)")
     s.set_defaults(fn=cmd_captcha)
+    # Parsed by voice_engine.main itself (see below); listed here for --help.
+    sub.add_parser("voice-engine", help="the shared voice engine: one per computer, every daemon's calls use it "
+                                        "(docs/voice-engine.md)")
     s = sub.add_parser("install", help="start automatically at login"); s.set_defaults(fn=cmd_install)
     s = sub.add_parser("uninstall"); s.set_defaults(fn=cmd_uninstall)
     args = p.parse_args()

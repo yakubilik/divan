@@ -63,6 +63,7 @@ from claude_agent_sdk import (
 )
 
 from . import call as callmod
+from . import engine_client
 from . import lang
 from .call import Concierge, NoRoom, _is_limit, _Limited, no_room, spoken_reply, last_reply
 from .errors import Err
@@ -95,11 +96,23 @@ PREROLL_MS = 300        # audio kept before the first loud frame: a soft onset i
 PAD_MS = 200            # audio kept after the last loud frame, for the same reason at the end
 MAX_TURN_MS = 60_000    # an utterance longer than this is committed where it stands
 
+# With the shared engine's turn model (voice_engine.py, Smart Turn v3): the
+# audio itself says whether a sentence is finished. Checked after this much
+# quiet; a finished one is answered at once and committed sooner, an
+# unfinished one gets the longer wait. Without the engine the fixed rule above
+# stands unchanged.
+TURN_CHECK_MS = 200
+TURN_AUDIO_S = 8                 # all the turn model looks at
+COMPLETE_P = 0.5
+COMMIT_COMPLETE_MS = 1500
+INCOMPLETE_REPLY_MS = 1200
+
 READY_CAP_S = 3.0       # the daemon says nothing on its own until the phone's player is live, or this long
 RESUME_S = 30.0         # a dropped session can be picked up again for this long
 PROGRESS_GAP_S = 20.0   # at most one progress line this often
 ACK_AFTER_S = 1.2       # an action that has not answered by now gets an "OK" first
 STT_TIMEOUT_S = 15.0
+ENGINE_STT_TIMEOUT_S = 5.0
 FIRST_TOKEN_TIMEOUT_S = 12.0
 REPLY_TIMEOUT_S = 30.0
 RETRIES = 1             # one more try for a recogniser or a reply that failed
@@ -277,11 +290,24 @@ class Whisper:
     """The daemon's own whisper (transcribe.py), on the small model for the
     reply and the default one for the commit."""
 
-    def __init__(self, lang: str):
+    def __init__(self, lang: str, engine: bool = False):
         self.lang = lang
+        self.engine = engine       # the shared engine has whisper loaded
 
     async def __call__(self, clip: Clip) -> str:
         from . import transcribe
+        if self.engine:
+            try:
+                text = await engine_client.client().stt(clip.pcm, clip.final, self.lang, VOCAB, ENGINE_STT_TIMEOUT_S)
+                return text.strip() if text and transcribe.said(text) else ""
+            except engine_client.EngineDown as exc:
+                # For the rest of this call: an engine that failed once is not
+                # waited on again, and the models here start loading now.
+                if not transcribe.known():
+                    raise           # no whisper here: the engine is all this call has
+                log.info("voice: engine transcription failed (%s); transcribing here from now on", exc)
+                self.engine = False
+                transcribe.warm()
         model = None if clip.final else FAST_STT_MODEL
         r = await asyncio.wait_for(
             asyncio.to_thread(transcribe.pcm, clip.pcm, VOCAB, self.lang, model), STT_TIMEOUT_S)
@@ -522,6 +548,277 @@ class FastLayer(Concierge):
             yield no_room(None, lang)
 
 
+# ── the local fast layer ─────────────────────────────────────────────────────
+# Conversation on the shared engine's local model; action on the CLI layer.
+#
+# The local model answers questions about the state: no CLI start-up, no
+# network, and the state is computed while the caller is still talking
+# (`prepare`), so the turn only adds their words. It is given no tools at all,
+# so it cannot act, and nothing it says is taken for an action.
+#
+# Anything to be done goes to FastLayer, the CLI path the call has always used,
+# with its tools and the same commit gate. A 9B local model with thinking off
+# was measured choosing actions (bench of 2026-11-30, Qwen3.5 9B, 20 requests):
+# told in prose it said "I allowed it" with no call behind it; made to decide
+# first it acted on questions ("is anything left on Plane?" became a message to
+# a session) and approved an approval nobody had mentioned. Actions wait for
+# the commit anyway (1.5-2.5 s), so the CLI's slower first token is not what
+# the caller waits on there, while every question is answered locally.
+#
+# Which way a turn goes is decided by the pack's patterns (`is_action`), not by
+# the model: asked to open its answer with Answer or Task, it scored the two
+# alike for questions and requests (Task ahead by 0.4-2.9 nats for both). A
+# short reply right after a turn the CLI layer handled ("yes", "the second
+# one") goes back to it, since that is where the question it answers was asked.
+# A wrong guess costs time, never a wrong action: a question passed on is
+# answered by the CLI, a request kept is only talked about (and a claim of
+# having acted is dropped, as before).
+FOLLOW_UP_WORDS = 4
+HISTORY_MAX = 20                  # messages
+HISTORY_KEEP = 8
+PREPARED_FOR_S = 20.0             # a state computed at the onset is used for this long
+LOCAL_MAX_TOKENS = 160            # speech is cut at SPOKEN_WORDS anyway
+LOCAL_TEMPERATURE = 0.3
+
+# The general call's own action pattern, wider than the chat call's `request`
+# (telling, stopping, allowing). From the pack; without it only the chat call's
+# `request` sends a turn on.
+_ACT = re.compile(_TR["act"], re.I) if _TR.get("act") else None
+
+
+def is_action(text: str) -> bool:
+    return is_request(text) or bool(_ACT is not None and _ACT.search(fold_tr(text)))
+
+
+UNCHANGED = "<state>unchanged since the last question</state>"
+
+
+def local_head(snap: str | None, lang: str, chat_call: bool) -> str:
+    """The question's message without the caller's words, which are appended
+    after it: everything before them can be computed while they are spoken.
+    `snap` None: the state is the one the previous question carried."""
+    want = {"tr": "Answer in Turkish.", "en": "Answer in English."}.get(lang, "")
+    state = UNCHANGED if snap is None else f"<state>\n{snap}\n</state>"
+    return f"{state}\n\n({want})\n\nThe caller says:"
+
+
+# The snapshot counts a running turn in seconds and the clock in minutes, so it
+# is never the same twice. Rounded to the minute, most questions of a call find
+# it unchanged and do not send it again: a turn then costs a few dozen tokens
+# instead of five hundred, which is what lets two callers share one model.
+_SECONDS = re.compile(r"\b(\d+)m \d+s\b")
+_ONLY_SECONDS = re.compile(r"\b\d+s into this turn\b")
+
+
+def steady(snap: str) -> str:
+    return _ONLY_SECONDS.sub("under a minute into this turn", _SECONDS.sub(r"\1 minutes", snap))
+
+
+LOCAL_SYSTEM = """\
+You are the voice of this computer on a live phone call. What you write is \
+spoken aloud by a speech synthesizer clause by clause while you are still \
+writing it, so the first few words have to be the answer.
+
+Every question is preceded by a <state> block: a live snapshot of the coding \
+sessions on this computer. Answer from it and nothing else; if it does not say, \
+say you do not know. Never say a session is doing something the state does not \
+show, and never mention the state block itself.
+
+You cannot act: requests to do something are passed on by the system, never by \
+you. Never say that you sent, started, stopped, allowed or denied anything, and \
+never promise to.
+
+How to speak:
+- One or two short sentences. One is usually better.
+- No file paths, URLs, commands, code, markdown, lists or emoji. Round numbers.
+- A session's title is a fragment of what somebody typed: say what it is about \
+in a few words of your own, never read it out.
+- Reply in the language you are told to, as it is spoken, not as it is written."""
+
+
+def local_system(home: str | None, chat_call: bool) -> tuple[str, bool]:
+    hermes = callmod.hermes_installed(home)
+    extra = ("\n\nThis call was made from inside one chat, whose state is in the <state> block."
+             if chat_call else "")
+    system = f"{LOCAL_SYSTEM}{extra}\n\n{callmod.manner(hermes)}"
+    prof = callmod.profile(home)
+    if prof:
+        system += "\n\n" + prof
+    return system, hermes
+
+
+class LocalBrain:
+    """A Brain that talks on the shared engine and hands requests to the CLI
+    layer (`cli_factory`), and the whole turn to it whenever the engine fails."""
+
+    def __init__(self, snapshot_fn, home_fn, cli_factory: Callable[[], Brain], chat_id: str | None = None,
+                 engine: "engine_client.EngineClient | None" = None):
+        self._engine = engine
+        self._snapshot = snapshot_fn
+        self._home = home_fn
+        self._cli_factory = cli_factory
+        self._cli: Brain | None = None
+        self.chat_id = chat_id
+        self.session = uuid.uuid4().hex[:12]
+        self.history: list[dict] = []
+        self._system: str | None = None
+        self._hermes = False
+        self._prepared: tuple[float, str] | None = None
+        self._sent: str | None = None          # the state the last answered question carried
+        self._cli_last = False                 # the last turn was the CLI layer's
+        self._offered: str | None = None       # the question a local claim was about (see `reply`)
+        self.timing: dict = {}
+
+    @property
+    def engine(self) -> "engine_client.EngineClient":
+        return self._engine or engine_client.client()
+
+    def _sys(self) -> str:
+        if self._system is None:
+            try:
+                home = self._home()
+            except Exception:
+                home = None
+            self._system, self._hermes = local_system(home, bool(self.chat_id))
+        return self._system
+
+    def _head(self, snap: str, lang: str) -> str:
+        return local_head(None if snap == self._sent else snap, lang, bool(self.chat_id))
+
+    def _messages(self, content: str) -> list[dict]:
+        return [{"role": "system", "content": self._sys()}, *self.history, {"role": "user", "content": content}]
+
+    def cli(self) -> Brain:
+        if self._cli is None:
+            self._cli = self._cli_factory()
+        return self._cli
+
+    async def warm(self) -> None:
+        """The system prompt into the engine, and the CLI layer started too:
+        a request on the first turn should not wait for the CLI's start."""
+        try:
+            await self.engine.prefill(self.session, [{"role": "system", "content": self._sys()}, *self.history],
+                                      None)
+        except engine_client.EngineDown as exc:
+            log.info("voice: engine warm-up failed (%s)", exc)
+        try:
+            await self.cli().warm()
+        except Exception as exc:
+            log.info("voice: CLI layer warm-up failed (%s)", exc)
+
+    async def prepare(self, lang: str) -> None:
+        """The caller has started to speak: compute the state they will ask
+        about now, so their words are all that is left when they stop."""
+        try:
+            snap = steady(self._snapshot()[0])
+            self._prepared = (time.monotonic(), snap)
+            await self.engine.prefill(self.session, self._messages(self._head(snap, lang)), None, open_end=True)
+        except engine_client.EngineDown as exc:
+            log.info("voice: engine prefill failed (%s)", exc)
+        except Exception as exc:
+            log.warning("voice: preparing the state failed: %s", exc)
+
+    def _state(self) -> str:
+        p = self._prepared
+        if p is not None and time.monotonic() - p[0] < PREPARED_FOR_S:
+            return p[1]
+        return steady(self._snapshot()[0])
+
+    def _remember(self, user: str, said: str) -> None:
+        self.history += [{"role": "user", "content": user}, {"role": "assistant", "content": said}]
+        if len(self.history) > HISTORY_MAX:
+            self.history = self.history[-HISTORY_KEEP:]
+            self._sent = None      # the state it carried may be gone with the cut
+
+    async def _handed(self, text: str, lang: str, intend: Callable[[str, dict], None], why: str,
+                      user: str | None) -> AsyncIterator[str]:
+        """The turn on the CLI layer; remembered here so the next question
+        knows it happened."""
+        self.timing["handed"] = why
+        said: list[str] = []
+        async for delta in self.cli().reply(text, lang, intend):
+            said.append(delta)
+            yield delta
+        if user is not None:
+            self._remember(user, "".join(said).strip() or "(passed on)")
+
+    async def reply(self, text: str, lang: str, intend: Callable[[str, dict], None]) -> AsyncIterator[str]:
+        t0 = time.monotonic()
+        self.timing = {}
+        snap = self._state()
+        self._prepared = None
+        user = f"{self._head(snap, lang)} {text}"
+        follow_up = self._cli_last and len(text.split()) <= FOLLOW_UP_WORDS
+        if is_action(text) or follow_up:
+            # A yes to the offer made after a local answer: the CLI layer never
+            # heard what it is a yes to, so it is given the question as well.
+            asked = f"{self._offered} {text}" if follow_up and self._offered else text
+            self._cli_last, self._offered = True, None
+            async for delta in self._handed(asked, lang, intend, "follow-up" if follow_up else "pattern", user):
+                yield delta
+            self._sent = snap
+            return
+        said: list[str] = []
+        failed = False
+        stream = self.engine.chat(self.session, self._messages(user), None, max_tokens=LOCAL_MAX_TOKENS,
+                                  temperature=LOCAL_TEMPERATURE)
+        try:
+            try:
+                async for ev in stream:
+                    kind = ev.get("ev")
+                    if kind == "delta":
+                        if not said:
+                            self.timing["first_token_ms"] = int((time.monotonic() - t0) * 1000)
+                        said.append(ev.get("text") or "")
+                        yield ev.get("text") or ""
+                    elif kind == "done":
+                        self.timing.update({k: ev.get(k) for k in ("prefill_tokens", "cached_tokens", "generated")})
+                        self.timing["engine_first_token_ms"] = ev.get("first_token_ms")
+            except asyncio.CancelledError:
+                failed = True            # withdrawn or barged: not an answer anybody got
+                raise
+            except engine_client.EngineDown as exc:
+                failed = True
+                if said:
+                    raise RuntimeError(f"engine: {exc}") from exc
+                log.info("voice: engine could not answer (%s); asking the CLI layer", exc)
+                self._cli_last, self._offered = True, None
+                async for delta in self._handed(text, lang, intend, f"engine: {exc}"[:80], None):
+                    yield delta
+                return
+        finally:
+            # Closing the engine's stream is what tells it to stop: on a
+            # cancelled turn, a hang-up, or an answer cut at its word limit.
+            try:
+                await stream.aclose()
+            except Exception:
+                pass
+            # Kept here, not after the loop: an answer cut at the spoken word
+            # limit leaves through this `finally` and was still heard.
+            if said and not failed:
+                answer = "".join(said).strip()
+                self._sent = snap
+                self.timing["local"] = True
+                # An answer that only claimed to act is dropped by the session
+                # and replaced with an offer; the caller's yes to it is for the
+                # CLI layer, with this question.
+                claimed = claims_action(answer)
+                self._cli_last, self._offered = claimed, (text if claimed else None)
+                self._remember(user, answer)
+
+    async def cancel(self) -> None:
+        # The engine's half of a cancel is the stream's own `finally` (the
+        # reply task is cancelled or closed first); the CLI layer, if this turn
+        # went to it, needs its usual interrupt.
+        if self._cli is not None:
+            await self._cli.cancel()
+
+    async def close(self) -> None:
+        await self.engine.drop(self.session)
+        if self._cli is not None:
+            await self._cli.close()
+
+
 # ── the session ──────────────────────────────────────────────────────────────
 @dataclass
 class Turn:
@@ -580,6 +877,8 @@ class VoiceSession:
         self.last_progress = 0.0
         self.last_line = ""
         self.acks = itertools.cycle(LINES[self.lang]["ack"])
+        self.engine_turn = bool(data.get("_engine_turn"))   # the engine's turn model is there
+        self.turn_p: dict[int, float | None] = {}          # end sample -> P(sentence finished)
         self.partials: dict[int, asyncio.Task] = {}  # end sample -> fast transcription
         self.finals: dict[int, asyncio.Task] = {}    # end sample -> commit transcription
         self.deadlines: list[tuple[int, asyncio.Future]] = []
@@ -653,6 +952,10 @@ class VoiceSession:
             if streaming:
                 turn.reply.cancel()
                 self._spawn(self.brain.cancel())
+        elif streaming and turn.marks.get("local") and not turn.intents:
+            # A local answer acts on nothing, so after the commit there is
+            # nothing to let run on for: stop it, and free the shared model.
+            turn.reply.cancel()
         # A reply still waiting for its words, or for the longer quiet after a
         # joining word, was never visible to the phone: nothing to cancel there.
         if turn.asked or turn.pieces or reason == "barge":
@@ -742,19 +1045,30 @@ class VoiceSession:
             return
         quiet = self.ms(t - self.last_speech)
         turn = self.turn
+        p = None
+        if self.engine_turn and quiet >= TURN_CHECK_MS:
+            p = self._turn_check(self.last_speech)
         if quiet >= PRE_STT_MS:
             self._partial(self.last_speech)
-        if turn.reply is None and quiet >= REPLY_MS:
+        # When to answer: at once when the turn model hears a finished sentence,
+        # later when it hears an unfinished one, and by the fixed rule when it
+        # has not answered (no engine, or still thinking).
+        finished = p is not None and p >= COMPLETE_P
+        reply_at = TURN_CHECK_MS if finished else INCOMPLETE_REPLY_MS if p is not None else REPLY_MS
+        if turn.reply is None and quiet >= reply_at:
             turn.end = self.last_speech
             turn.marks["speech_end_wall"] = self.speech_wall
             turn.marks["soft_end_wall"] = time.time()
+            if p is not None:
+                turn.marks["turn_p"] = round(p, 3)
             turn.reply = self._spawn(self._reply(turn))
         # The commit's transcription waits until the reply has its first words
         # out: whisper's decoding loop is Python, and run next to the reply it
         # slowed the event loop that reads the model's stream by about a second.
         if quiet >= FINAL_STT_MS and (turn.reply is None or turn.reply.done() or turn.pieces):
             self._final(self.last_speech)
-        if quiet >= max(turn.wait_ms, COMMIT_MS) or self.ms(t - self.utt) > MAX_TURN_MS:
+        commit_at = max(turn.wait_ms, COMMIT_COMPLETE_MS if finished and turn.wait_ms <= REPLY_MS else COMMIT_MS)
+        if quiet >= commit_at or self.ms(t - self.utt) > MAX_TURN_MS:
             self._commit(turn)
 
     def _speech(self, t: int) -> None:
@@ -769,6 +1083,9 @@ class VoiceSession:
             self.utt = max(self.base, onset)
             self.new_turn(self.utt)
             self.set_state("hearing")
+            prepare = getattr(self.brain, "prepare", None)
+            if prepare is not None:
+                self._spawn(prepare(self.lang))
         elif turn.reply is not None:
             # Speech resumed after a reply had started but before the commit:
             # the reply in flight is stale and the turn grows under a new id.
@@ -791,6 +1108,23 @@ class VoiceSession:
             except Exception as exc:
                 log.warning("voice %s: recognition failed (%r, try %d)", self.id, exc, attempt + 1)
         self.emit("voice.error", {"code": E_STT, "message": "speech recognition failed"})
+        return None
+
+    def _turn_check(self, end: int) -> float | None:
+        """The turn model's verdict on the pause ending at `end`: None until
+        it is in (or when it failed), and asked once per pause."""
+        if end in self.turn_p:
+            return self.turn_p[end]
+        self.turn_p = {k: v for k, v in self.turn_p.items() if self.utt is not None and k >= self.utt}
+        self.turn_p[end] = None
+        clip = self.clip(max(self.utt, end - RATE * TURN_AUDIO_S), end, False)
+
+        async def ask() -> None:
+            try:
+                self.turn_p[end] = await engine_client.client().turn(clip.pcm)
+            except engine_client.EngineDown as exc:
+                log.info("voice %s: turn model unavailable (%s)", self.id, exc)
+        self._spawn(ask())
         return None
 
     def _partial(self, end: int) -> None:
@@ -868,6 +1202,8 @@ class VoiceSession:
                             break
                         timeout = REPLY_TIMEOUT_S
                         turn.marks.setdefault("first_token_wall", time.time())
+                        if isinstance(self.brain, LocalBrain) and not self.brain.timing.get("handed"):
+                            turn.marks["local"] = True   # this turn's words come from the local model
                         if turn.withdrawn:
                             return
                         if turn.intents or not self.live(turn):
@@ -1172,7 +1508,7 @@ class Hub:
         self.server = server
         self.sessions: dict[str, VoiceSession] = {}
         self._whisper = recognizer_factory is None
-        self.recognizer_factory = recognizer_factory or (lambda s, d: Whisper(s.lang))
+        self.recognizer_factory = recognizer_factory or (lambda s, d: Whisper(s.lang, bool(d.get("_engine_stt"))))
         self.brain_factory = brain_factory or self._fast_layer
         # The first answer of a call waits for the CLI to start (6.9 s in #151's
         # run). So a call's fast layer is not closed at hang-up: it is kept
@@ -1182,10 +1518,16 @@ class Hub:
         # after its own idle limit and turn count (call.Concierge._ensure).
         self.keep_warm = brain_factory is None
         self.parked: dict[str, tuple[Brain, float]] = {}
+        self.engine_turn = False         # tests: stand-in recogniser, real turn model
+
+    @staticmethod
+    def _kind(chat_id: str | None, local: bool) -> str:
+        return f"{'local' if local else 'cli'}:{chat_id or ''}"
 
     def brain_for(self, s: "VoiceSession", d: dict) -> Brain:
         self._expire()
-        parked = self.parked.pop(s.chat_id or "", None) if self.keep_warm else None
+        key = self._kind(s.chat_id, bool(d.get("_engine_llm")))
+        parked = self.parked.pop(key, None) if self.keep_warm else None
         if parked is not None:
             log.info("voice %s: reusing a warm fast layer", s.id)
             return parked[0]
@@ -1194,7 +1536,7 @@ class Hub:
     async def park(self, s: "VoiceSession") -> None:
         """A session is over: keep its fast layer for the next call of its
         kind, or close it when one is already kept or keeping is off."""
-        key = s.chat_id or ""
+        key = self._kind(s.chat_id, isinstance(s.brain, LocalBrain))
         if self.keep_warm and key not in self.parked:
             # A reply cut off by the hang-up still has its tail on the CLI's
             # stream; it is drained before the next call's first question
@@ -1225,9 +1567,19 @@ class Hub:
 
     def _fast_layer(self, s: VoiceSession, d: dict) -> Brain:
         srv = self.server
-        snap = (lambda: chat_state(srv.db, srv.sessions, s.chat_id)) if s.chat_id else srv.call_snapshot
-        return FastLayer(snap, srv._concierge_account, chat_id=s.chat_id,
-                         on_limits=srv._concierge_limits, on_limited=srv._concierge_limited)
+        chat_id = s.chat_id
+        snap = (lambda: chat_state(srv.db, srv.sessions, chat_id)) if chat_id else srv.call_snapshot
+
+        def cli() -> Brain:
+            return FastLayer(snap, srv._concierge_account, chat_id=chat_id,
+                             on_limits=srv._concierge_limits, on_limited=srv._concierge_limited)
+        if d.get("_engine_llm"):
+            def home() -> str | None:
+                # Only for who is speaking (Hermes) and the profile note: the
+                # machine's own sign-in, without asking the CLI anything.
+                return getattr(srv._account(None, "claude"), "home", None)
+            return LocalBrain(snap, home, cli, chat_id=chat_id)
+        return cli()
 
     def actions(self) -> callmod.Actions:
         return self.server._concierge_actions()
@@ -1266,13 +1618,20 @@ class Hub:
             raise Err("no_chat", "no such chat")
         if int(d.get("sample_rate") or RATE) != RATE:
             raise Err(E_BAD_AUDIO, f"audio must be {RATE} Hz mono 16-bit PCM")
-        if self._whisper and not transcribe.available():
+        st = await engine_client.client().status()
+        d = dict(d)
+        if self._whisper:
+            d["_engine_stt"], d["_engine_turn"] = st["stt"], st["turn"]
+        else:
+            d["_engine_turn"] = bool(self.engine_turn)
+        d["_engine_llm"] = self.keep_warm and st["llm"]
+        if self._whisper and not d["_engine_stt"] and not transcribe.available():
             raise Err(E_NO_STT, "no speech recogniser on this computer")
         s = VoiceSession(self, dev.id, ws, d)
         self.sessions[s.id] = s
         s.set_state("listening")
         s._spawn(s.brain.warm())
-        if isinstance(s.recognize, Whisper):
+        if isinstance(s.recognize, Whisper) and not s.recognize.engine:
             # Both models, loaded while the caller is still being greeted.
             s._spawn(asyncio.to_thread(transcribe.pcm, bytes(RATE // 5 * 2), None, s.lang, FAST_STT_MODEL))
             transcribe.warm()
