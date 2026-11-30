@@ -246,6 +246,37 @@ export async function install(lang: string): Promise<boolean> {
   }
 }
 
+/* ── which computer listens ───────────────────────────────────────────────── */
+
+/** What `listener` needs to know about a computer. */
+export interface Listener {
+  status: string; info: { os: string; transcription?: boolean } | null;
+  /** Set on a computer reached through another one. */
+  cfg?: { via?: string };
+}
+
+/** The computer whose whisper writes this box's words: the box's own, unless
+ *  that one is not a Mac and a connected Mac can listen instead.
+ *
+ *  A Mac runs whisper large-v3-turbo on its GPU (`transcribe.py`); Windows and
+ *  Linux run the small model on the CPU. On the Windows peer a Turkish phrase
+ *  took ten seconds and came back as a mix of five languages, while the Mac
+ *  beside it writes the same phrase right in two. The words are only text and
+ *  both are the same person's computers, so nothing is lost by asking the
+ *  better one. Null when no computer can listen. */
+export function listener(hosts: Record<string, Listener>, own: string | null | undefined): string | null {
+  const can = (k: string | null | undefined): k is string =>
+    !!k && hosts[k]?.status === 'online' && hosts[k]?.info?.transcription === true;
+  const mac = (k: string) => hosts[k]?.info?.os === 'Darwin';
+  if (can(own) && mac(own)) return own;
+  // One this browser talks to directly before one relayed through it: the
+  // audio then makes one trip, not two.
+  const macs = Object.keys(hosts).filter((k) => can(k) && mac(k));
+  const other = macs.find((k) => !hosts[k].cfg?.via) ?? macs[0];
+  if (other) return other;
+  return can(own) ? own : null;
+}
+
 /* ── the language this browser dictates in ────────────────────────────────── */
 
 /** `.v2` because the key used to be filled with the browser's guess (below),
@@ -539,7 +570,7 @@ export interface DictationOptions {
     warm: () => void;
     /** `context` is what this dictation has said so far, so a phrase is
      *  heard as the next part of a sentence rather than on its own. */
-    send: (pcm: Int16Array, prompt: string, lang: string, context: string) => Promise<string>;
+    send: (pcm: Int16Array, prompt: string, lang: string, context: string, peek?: boolean) => Promise<string>;
   };
 }
 
@@ -679,12 +710,13 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
       last = { phrase: look.phrase, length: look.pcm.length };
       const mine = run.current;
       peeking.current = true;
-      w.send(look.pcm, promptFor(latest.current.phrases), lang, heard.current.slice(-300))
+      w.send(look.pcm, promptFor(latest.current.phrases), lang, heard.current.slice(-300), true)
         .then((text) => {
           if (mine !== run.current) return;
           // The phrase ended while this was out: its own answer is coming.
           if (waiting.current || c.phrase() !== look.phrase) return;
-          setInterim(text.trim());
+          // Empty is also a computer too busy to look: keep the last preview.
+          if (text.trim()) setInterim(text.trim());
         })
         .catch(() => { /* a preview that failed is only a late one */ })
         .finally(() => { if (mine === run.current) peeking.current = false; });

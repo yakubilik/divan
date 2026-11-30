@@ -221,7 +221,7 @@ def said(text: str) -> bool:
 
 
 def pcm(data: bytes, prompt: str | None = None, language: str | None = None,
-        model: str | None = None) -> dict | None:
+        model: str | None = None, wait: bool = True) -> dict | None:
     """One stretch of 16 kHz mono s16le PCM, as words. Runs on a thread.
 
     `language` is the one the panel was set to dictate in. A voice note is left
@@ -232,7 +232,10 @@ def pcm(data: bytes, prompt: str | None = None, language: str | None = None,
 
     `model` picks another mlx model for this one call (the live voice session
     answers on a small one and hands agents the default's words); the
-    faster-whisper backend has one model and ignores it."""
+    faster-whisper backend has one model and ignores it.
+
+    `wait=False` is for a look that is only worth having now: when whisper is
+    busy it answers None at once instead of queueing behind the work."""
     import numpy as np
     if len(data) < SAMPLE_RATE // 5:                 # under a tenth of a second
         return None
@@ -244,7 +247,9 @@ def pcm(data: bytes, prompt: str | None = None, language: str | None = None,
         run = _transcribe_faster_array
     else:
         return None
-    with _run_lock:
+    if not _run_lock.acquire(blocking=wait):
+        return None
+    try:
         try:
             out = run(audio, prompt, language)
         except ValueError:
@@ -252,6 +257,8 @@ def pcm(data: bytes, prompt: str | None = None, language: str | None = None,
             if not language:
                 raise
             out = run(audio, prompt, None)
+    finally:
+        _run_lock.release()
     return out if out and said(out["text"]) else None
 
 
@@ -263,11 +270,24 @@ def _transcribe_faster_array(audio, prompt: str | None, language: str | None = N
     return {"text": text, "language": getattr(info, "language", None)} if text else None
 
 
-async def dictate(data: bytes, prompt: str | None = None, language: str | None = None) -> dict | None:
+# What a look at the phrase still being spoken is written with (`peek` below):
+# the small model, the one the voice session already keeps loaded. On an M1 it
+# writes six seconds of Turkish in under half a second where turbo takes 1.6,
+# and the words are only a grey preview that turbo's own answer replaces at the
+# pause. Turbo on every look kept whisper busy for the whole of a dictation,
+# and a finished phrase waited behind whichever look was running.
+PEEK_MODEL = os.environ.get("DIVAN_VOICE_STT_MODEL", "").strip() or "mlx-community/whisper-small-mlx"
+
+
+async def dictate(data: bytes, prompt: str | None = None, language: str | None = None,
+                  peek: bool = False) -> dict | None:
+    """`peek` is a look at a phrase still being spoken: the small model, and
+    nothing at all rather than a wait when whisper is busy."""
     if not available():
         return None
     try:
-        return await asyncio.wait_for(asyncio.to_thread(pcm, data, prompt, language), timeout=300)
+        return await asyncio.wait_for(asyncio.to_thread(
+            pcm, data, prompt, language, PEEK_MODEL if peek else None, not peek), timeout=300)
     except Exception as exc:
         log.warning("dictation failed: %s", exc)
         return None
@@ -295,6 +315,7 @@ def warm() -> None:
             # backend fetch and build its model. The words it comes back with,
             # if any, are nobody's business.
             pcm(b"\x00" * (SAMPLE_RATE // 5 * 2))
+            pcm(b"\x00" * (SAMPLE_RATE // 5 * 2), model=PEEK_MODEL)   # the looks' model
         except Exception as exc:
             log.warning("warming the transcriber failed: %s", exc)
         finally:

@@ -286,10 +286,13 @@ export async function upload(key: string, chatId: string, file: File): Promise<a
  *  the two headers below.
  */
 export async function dictate(key: string, pcm: Int16Array, prompt: string, lang: string,
-                              context = ''): Promise<string> {
+                              context = '', peek = false): Promise<string> {
   const { cfg } = slot(key);
   stillWelcome(cfg);
-  const q = new URLSearchParams({ lang, ...(prompt ? { prompt } : {}), ...(context ? { context } : {}) });
+  // `peek`: a look at the phrase still being spoken, written fast and skipped
+  // when the computer is busy (`transcribe.dictate`).
+  const q = new URLSearchParams({ lang, ...(prompt ? { prompt } : {}), ...(context ? { context } : {}),
+    ...(peek ? { peek: '1' } : {}) });
   const r = await fetch(`${base(cfg)}/dictate?${q}`, {
     method: 'POST',
     headers: {
