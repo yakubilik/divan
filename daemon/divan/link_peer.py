@@ -46,6 +46,9 @@ DIAL_S = 10
 DIALS_AT_ONCE = 3
 #: Connections to one peer at once; its door has room for 64 of a device's.
 OPEN_MAX = 48
+#: Callers of the local port that have not shown its token yet. Past this the
+#: oldest makes way: the daemon's own say what they want at once.
+FRESH_MAX = 24
 #: What is read of a connection before there is a door to pass it to.
 EARLY_MAX = 65536
 #: How long a caller has to say what it wants, and how much it may take.
@@ -323,6 +326,8 @@ class Local:
         self._server: asyncio.Server | None = None
         self._gate = asyncio.Semaphore(DIALS_AT_ONCE)
         self._open: set[asyncio.Task] = set()
+        self._fresh: dict[int, asyncio.BaseTransport] = {}
+        self._proved = 0
 
     def _admitted(self, head: bytes) -> bool:
         lines = head.split(b"\r\n")
@@ -357,9 +362,9 @@ class Local:
         await asyncio.gather(*self._open, return_exceptions=True)
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if len(self._open) >= OPEN_MAX:
-            writer.transport.abort()
-            return
+        while len(self._fresh) >= FRESH_MAX:
+            self._fresh.pop(next(iter(self._fresh))).abort()
+        self._fresh[id(writer)] = writer.transport
         me = asyncio.current_task()
         self._open.add(me)
         try:
@@ -369,6 +374,7 @@ class Local:
         except Exception:
             log.warning("link peer %s: a connection failed", self.route.label, exc_info=True)
         finally:
+            self._fresh.pop(id(writer), None)
             self._open.discard(me)
             writer.transport.abort()
 
@@ -387,7 +393,16 @@ class Local:
             writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             await linkmod.finish(writer)
             return
+        self._fresh.pop(id(writer), None)
+        if self._proved >= OPEN_MAX:
+            return
+        self._proved += 1
+        try:
+            await self._carry(reader, writer, early)
+        finally:
+            self._proved -= 1
 
+    async def _carry(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, early: bytearray) -> None:
         async def gave_up() -> None:
             """Ends when the caller has. What it says meanwhile is kept."""
             while len(early) < EARLY_MAX:

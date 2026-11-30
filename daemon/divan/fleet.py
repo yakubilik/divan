@@ -432,10 +432,24 @@ class Directory:
                     host=fields["host"], port=port, token=fields["token"],
                     device_id=fields.get("device_id"), owner=owner if not old else old.owner,
                     created_at=old.created_at if old else time.time(), link=fields.get("link"))
+        was = None
         if fields.get("pem"):
+            path = link_peer.pem_path(fields["link"]["fp"])
+            was = path.read_bytes() if path.exists() else None
             link_peer.keep(fields["link"]["fp"], fields["pem"])
         self.peers[peer.id] = peer
-        self.save()
+        try:
+            self.save()
+        except OSError:
+            # Not written down, so not so: the row and the key there were.
+            self.peers.pop(peer.id)
+            if old is not None:
+                self.peers[old.id] = old
+            if was is not None:
+                link_peer.keep(fields["link"]["fp"], was)
+            elif fields.get("pem"):
+                link_peer.forget(fields["link"]["fp"])
+            raise
         return peer, (old if old and old.token != peer.token else None)
 
     def remove(self, pid: str) -> Peer | None:

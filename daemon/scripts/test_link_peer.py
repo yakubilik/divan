@@ -193,6 +193,25 @@ async def main() -> None:
               link.pair_link(identity.fp, "c" * 32, [], "x"), "", "https://example.org/?v=2"]
     check(not any(link_peer.parse(t) for t in broken), "half a code is no code", [bool(link_peer.parse(t)) for t in broken])
 
+    # A crowd that says nothing spends its own places.
+    crowd = [await asyncio.open_connection(peer.host, peer.port) for _ in range(60)]
+    check((await ask(peer)).get("id") == 7 and len(forwarder.locals[peer.id]._fresh) <= link_peer.FRESH_MAX,
+          "60 silent callers do not keep this daemon out")
+    for _, w in crowd:
+        w.close()
+
+    # A disk that is full: what there was still works.
+    fields = await fleet.register(code())
+    save, peers.save = peers.save, lambda: (_ for _ in ()).throw(OSError("disk full"))
+    try:
+        peers.put(fields, "desk", None)
+        said = "put"
+    except OSError:
+        said = "refused"
+    peers.save = save
+    await fleet.give_back(fields)
+    check(said == "refused" and (await ask(peers.get(peer.id))).get("id") == 7, "a registration that could not be written costs nothing", said)
+
     # Another row: one computer is one row, whichever way it was reached.
     tail = fleet.Peer(id="tail", name="desk", host="100.64.0.9", port=8790, token="old")
     peers.peers["tail"] = tail
