@@ -490,8 +490,8 @@ class ChatSession:
     async def _swap_provider(self, chat: dict) -> None:
         """Put a provider built from `chat` in place, then close the old one:
         `provider` is never None while a turn is under way."""
-        self.dirty = False
         old, self.provider = self.provider, self._build_provider(chat)
+        self.dirty = False
         if old:
             await old.close()
 
@@ -1143,6 +1143,8 @@ class ChatSession:
         await asyncio.sleep(LIMIT_BLIP_DELAY_S)
         if self._handover is not None:
             return res, owner
+        # Read again: a settings change made during the wait must not be lost.
+        chat = self.db.get_chat(self.chat_id) or chat
         await self._swap_provider(chat)
         owner = self._provider_owner
         self._recap = None
