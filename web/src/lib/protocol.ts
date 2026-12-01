@@ -739,9 +739,6 @@ export interface Resident {
   /** `avatar-1`..`avatar-8`, `doctor` or `engineer`; absent draws the first avatar. */
   character?: string | null;
   color?: string | null;
-  /** Work done, and the stage (1-4) a growing character has reached with it. */
-  work?: number;
-  stage?: number;
   /** The home chat's last line. */
   last?: string;
   presence?: Presence;

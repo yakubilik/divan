@@ -329,7 +329,6 @@ async def main() -> None:
     check(ok, "a name another sign-in's agent has is refused")
     check(Path(a["path"]).parent == A.PANEL_AGENTS and A.find(a["id"], str(A.ACCOUNTS_DIR / "claude-other"), None),
           "a panel agent is found from any sign-in")
-    check([R.stage(n) for n in (0, 9, 10, 49, 50, 200)] == [1, 1, 2, 2, 3, 4], "a growing character's stages")
     check("Defne" in R.home_note("Defne", "claude") and "background agent" in R.home_note("Defne", "claude")
           and "background agent" not in R.home_note("Defne", "codex"), "the home note fits the tool")
 

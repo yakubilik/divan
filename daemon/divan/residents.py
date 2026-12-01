@@ -676,11 +676,6 @@ class Store:
         process stopped (`delivered` 2: due, not yet in)."""
         return self._all("SELECT * FROM routine_runs WHERE delivered=2 ORDER BY id")
 
-    def work_done(self, agent_id: str) -> int:
-        r = self._c.execute("SELECT COUNT(*) FROM routine_runs WHERE agent_id=? "
-                            "AND status IN ('reported', 'quiet')", (agent_id,)).fetchone()
-        return int(r[0])
-
     def delivered_since(self, agent_id: str, since: float) -> int:
         r = self._c.execute(
             "SELECT COUNT(*) FROM routine_runs r JOIN routines t ON t.id=r.routine_id "
@@ -1059,17 +1054,6 @@ def presence(res: dict, home: dict | None, runs: list[dict], run_chats: dict[str
     if in_quiet(now, res.get("quiet_start"), res.get("quiet_end")):
         return out("resting")
     return out("idle")
-
-
-#: Work done (finished runs and turns in the home chat) at which an agent on a
-#: path that grows reaches its next stage, after Skola Labs' Evren, where a
-#: student's character grows with the hours studied that day.
-STAGES = (0, 10, 50, 200)
-
-
-def stage(work: int) -> int:
-    """1 to 4."""
-    return sum(1 for t in STAGES if work >= t)
 
 
 def held(routine: dict, res: dict, now: float | None = None) -> tuple[str | None, float | None]:

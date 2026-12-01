@@ -3,13 +3,11 @@
 //
 // The characters are Skola Labs' Evren students (web/public/agents, not under
 // this repository's licence; see NOTICE.md), every one on the same 96×128
-// frame and drawn at half or full size so the pixels stay even. A path that
-// grows — doctor, engineer — climbs four stages with the work its agent has
-// done, as an Evren student climbs with the hours studied; the eight plain
-// students stay as they are. On a growing path the pose is the state: facing
-// you at rest, writing from the front while it thinks, back turned at the desk
-// while a routine runs, walking towards you with news. A plain student has one
-// pose; its state is a small hop while it works and the mark beside it.
+// frame and drawn at half or full size so the pixels stay even. The doctor
+// and the engineer have five poses, and the pose is the state: facing you at
+// rest, writing from the front while it thinks, back turned at the desk while
+// a routine runs, walking towards you with news. The eight students have one
+// pose; their state is a small hop while they work and the mark beside them.
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { C, R } from '../lib/theme';
@@ -21,25 +19,20 @@ import type { Presence, PresenceState, Resident, Routine, RoutineRun } from '../
 export const CHARACTERS = ['doctor', 'engineer', 'avatar-1', 'avatar-2', 'avatar-3', 'avatar-4', 'avatar-5',
   'avatar-6', 'avatar-7', 'avatar-8'] as const;
 
-const GROWING = new Set(['doctor', 'engineer']);
-
-const STAGE_NAMES: Record<string, string[]> = {
-  doctor: ['High-school student', 'Medical student', 'Resident doctor', 'Surgeon'],
-  engineer: ['High-school student', 'Engineering student', 'Field engineer', 'Chief engineer'],
-};
+/** The characters drawn in more than one pose. */
+const POSED = new Set(['doctor', 'engineer']);
 
 const LOCALE = 'en-GB';
 
 /** The picture for a character in a state. */
-export function spriteFor(character: string | null | undefined, state: PresenceState, stage = 1): string {
+export function spriteFor(character: string | null | undefined, state: PresenceState): string {
   const c = character && (CHARACTERS as readonly string[]).includes(character) ? character : 'avatar-1';
-  if (!GROWING.has(c)) return `/agents/${c}.png`;
-  const s = Math.min(4, Math.max(1, stage || 1));
+  if (!POSED.has(c)) return `/agents/${c}.png`;
   const pose = state === 'thinking' ? 'front'
     : state === 'working' ? 'back'
     : state === 'news' ? 'walk-front'
     : 'face';
-  return `/agents/${c}-${pose}-${s}.png`;
+  return `/agents/${c}-${pose}.png`;
 }
 
 const SAYS: Record<PresenceState, string> = {
@@ -81,14 +74,14 @@ function Mark({ state, ring }: { state: PresenceState; ring: string }) {
 
 /** A character at half (64) or full (128) height, moving the way its state does. */
 export function AgentFigure({ r, height = 64, state, ring = C.surface }: {
-  r: Pick<Resident, 'character' | 'stage'>; height?: 64 | 128 | 32; state: PresenceState; ring?: string;
+  r: Pick<Resident, 'character'>; height?: 64 | 128 | 32; state: PresenceState; ring?: string;
 }) {
   const width = (height * 3) / 4;
-  const plain = !GROWING.has(r.character ?? '');
+  const plain = !POSED.has(r.character ?? '');
   return (
     <div style={{ position: 'relative', width, height, flexShrink: 0 }}>
       <img
-        src={spriteFor(r.character, state, r.stage)} alt="" aria-hidden="true" width={width} height={height}
+        src={spriteFor(r.character, state)} alt="" aria-hidden="true" width={width} height={height}
         className="dv-agent-moves"
         style={{
           display: 'block', imageRendering: 'pixelated',
@@ -177,7 +170,7 @@ export function Roster({ hostKey, selected, onOpen }: {
           background: 'transparent', border: `1px dashed ${C.borderStrong}`, color: C.mute, fontSize: 12, lineHeight: '17px',
           display: 'flex', alignItems: 'center', gap: 10,
         }}>
-          <AgentFigure r={{ character: 'doctor', stage: 1 }} state="idle" />
+          <AgentFigure r={{ character: 'doctor' }} state="idle" />
           An agent lives here, works on its own and comes to you when something needs you. Make one.
         </button>
       )}
@@ -368,11 +361,6 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
                 WebkitBoxOrient: 'vertical', overflow: 'hidden',
               }}>Last said: {r.last}</div>
             )}
-            {r.character && GROWING.has(r.character) && (
-              <div style={{ fontSize: 12, color: C.mute, marginTop: 2 }}>
-                {STAGE_NAMES[r.character][(r.stage ?? 1) - 1]} · {plural(r.work ?? 0, 'thing', 'things')} done
-              </div>
-            )}
             <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
               <button type="button" onClick={() => onOpenChat(r)} style={btn(true)}>Open chat</button>
               {!editing && <button type="button" onClick={() => void startEdit()} style={btn()}>Edit</button>}
@@ -542,17 +530,17 @@ function CharacterGrid({ value, onPick, used = {}, size = 64 }: {
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
       {CHARACTERS.map((c) => (
         <button key={c} type="button" onClick={() => onPick(c)}
-          title={GROWING.has(c) ? `Grows into a ${STAGE_NAMES[c][3].toLowerCase()} as it works` : used[c] ? `${used[c]} looks like this` : ''}
+          title={used[c] ? `${used[c]} looks like this` : ''}
           style={{
             padding: 4, borderRadius: R.card, cursor: 'pointer', position: 'relative',
             background: value === c ? C.accentTint : C.surface2,
             border: `2px solid ${value === c ? C.accentRing : 'transparent'}`,
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, width: (size * 3) / 4 + 12,
           }}>
-          <AgentFigure r={{ character: c, stage: 1 }} height={size} state="idle" />
+          <AgentFigure r={{ character: c }} height={size} state="idle" />
           {size === 64 && (
             <span style={{ fontSize: 10, color: used[c] ? C.mute : C.faint, maxWidth: (size * 3) / 4 + 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {GROWING.has(c) ? 'grows' : used[c] ?? ' '}
+              {used[c] ?? ' '}
             </span>
           )}
         </button>
@@ -568,7 +556,7 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
   const projects = useFleet((s) => s.hosts[hostKey]?.projects ?? []);
   const home = useFleet((s) => s.hosts[hostKey]?.info?.default_cwd ?? '');
   const [cwd, setCwd] = useState<string>('');
-  const used = useMemo(() => Object.fromEntries(residents.filter((r) => r.character && !GROWING.has(r.character))
+  const used = useMemo(() => Object.fromEntries(residents.filter((r) => r.character)
     .map((r) => [r.character as string, r.label || ''])), [residents]);
   const [character, setCharacter] = useState<string>('doctor');
   const [name, setName] = useState('');
@@ -589,27 +577,15 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
       onMade(out.chat_id);
     } catch (e: any) { setErr(e?.message ?? String(e)); setBusy(false); }
   };
-  const growing = GROWING.has(character);
   return (
     <Modal onClose={onClose} width={720}>
       <div style={{ display: 'flex', minHeight: 0, overflow: 'hidden' }}>
         <div style={{ width: 190, flexShrink: 0, background: C.surface2, padding: 20, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-          <div style={{ marginTop: 12 }}><AgentFigure r={{ character, stage: 1 }} height={128} state="idle" ring={C.surface2} /></div>
+          <div style={{ marginTop: 12 }}><AgentFigure r={{ character }} height={128} state="idle" ring={C.surface2} /></div>
           <div style={{ fontSize: 17, fontWeight: 600, color: name ? C.text : C.faint, marginTop: 10, textAlign: 'center', wordBreak: 'break-word' }}>
             {name || 'Your agent'}
           </div>
           {about && <div style={{ fontSize: 12, color: C.text2, textAlign: 'center', marginTop: 4 }}>{about}</div>}
-          {growing && (
-            <div style={{ marginTop: 18, width: '100%' }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: C.mute, letterSpacing: 0.4, marginBottom: 6 }}>GROWS AS IT WORKS</div>
-              {STAGE_NAMES[character].map((s, i) => (
-                <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '2px 0' }}>
-                  <AgentFigure r={{ character, stage: i + 1 }} height={32} state="idle" ring={C.surface2} />
-                  <span style={{ fontSize: 11, color: i === 0 ? C.text : C.mute }}>{s}</span>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
         <div style={{ flex: 1, minWidth: 0, padding: 20, overflowY: 'auto', maxHeight: 'calc(100vh - 140px)' }}>
           <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>New agent</div>
