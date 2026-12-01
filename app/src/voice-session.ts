@@ -283,34 +283,8 @@ export class BargeDetector {
 
 // ── the session ─────────────────────────────────────────────────────────────
 
-type Chunk = { pcm: Int16Array; rate: number };
-
-/** Start making `make`'s chunks now and keep them, for a reader that comes later: the greeting is made
- *  while the microphone starts and `voice.start` is on the network, so it plays as soon as the call is up. */
-function early(make: AsyncIterable<Chunk>): AsyncIterable<Chunk> {
-  const got: Chunk[] = [];
-  let done = false;
-  let failed: unknown = null;
-  const reader: { wake: (() => void) | null } = { wake: null };
-  const nudge = () => { const w = reader.wake; reader.wake = null; w?.(); };
-  void (async () => {
-    try { for await (const c of make) { got.push(c); nudge(); } } catch (e) { failed = e; } finally { done = true; nudge(); }
-  })();
-  return {
-    async *[Symbol.asyncIterator]() {
-      for (let i = 0; ; ) {
-        if (i < got.length) { yield got[i++]; continue; }
-        if (done) { if (failed) throw failed; return; }
-        await new Promise<void>((r) => { reader.wake = r; });
-      }
-    },
-  };
-}
-
 type Piece = {
   turn: number; piece: number; text: string; last: boolean; kind: string;
-  /** Audio made before the piece was queued (the greeting). */
-  made?: AsyncIterable<Chunk>;
   items: number; doneItems: number; synthDone: boolean;
   started: number | null; done: boolean; playedMs: number;
   /** The item playing now, and when it started. */
@@ -360,8 +334,6 @@ export class VoiceSession {
   private readySent = false;
   private offset: { rtt: number; ms: number } | null = null;
   private paused = false;
-  /** The screen says "speaking" because the phone's own greeting is playing, not because the daemon said so. */
-  private greetingShown = false;
 
   // what happened, for the timing report
   readonly timings = new Map<number, TurnTiming>();
@@ -404,12 +376,6 @@ export class VoiceSession {
     this.opts = opts;
     this.set({ state: 'starting', ended: null, error: null, said: [], heard: null });
     this.offs.push(this.engine.on((e) => this.onEngine(e)));
-    // The greeting is made while the microphone starts and the session opens, not after: on a slow
-    // line that is the difference between a voice right after the pickup click and a gap after it.
-    const held: { piece: Piece | null } = { piece: null };
-    const greeting = opts.greeting
-      ? early(this.voice.synth(opts.greeting, () => !!held.piece?.done || this.snap.state === 'ended'))
-      : undefined;
     try {
       await this.engine.start();
     } catch (e: any) {
@@ -432,7 +398,7 @@ export class VoiceSession {
     this.pingTimer = this.clock.setInterval(() => void this.ping(), PING_MS);
     void this.ping();
     this.readyTimer = this.clock.setTimeout(() => this.ready(), READY_CAP_MS);
-    if (opts.greeting) held.piece = this.enqueueSay({ turn: 0, piece: 0, text: opts.greeting, last: true, kind: 'greeting' }, greeting);
+    if (opts.greeting) this.enqueueSay({ turn: 0, piece: 0, text: opts.greeting, last: true, kind: 'greeting' });
   }
 
   /** `voice.start`, fresh or resuming `sid`. */
@@ -451,10 +417,7 @@ export class VoiceSession {
       this.filled = 0;
     }
     this.newest = Math.max(resumed ? this.newest : 0, r.turn_id || 0);
-    // A resumed session has already told us its state (the daemon sends it before answering): a chat
-    // still working is "working", not "listening". A fresh one, or one still marked down, is listening.
-    const told = resumed && this.snap.state !== 'reconnecting' && this.snap.state !== 'starting';
-    this.set(told ? { sessionId: r.session_id, turn: this.newest } : { sessionId: r.session_id, turn: this.newest, state: 'listening' });
+    this.set({ sessionId: r.session_id, turn: this.newest, state: 'listening' });
   }
 
   private release() {
@@ -581,12 +544,10 @@ export class VoiceSession {
       // A newer turn: anything of an older one still queued or playing is stale.
       this.newest = turn;
       this.dropOlder(turn);
-      // An error belongs to the turn it happened in; a newer turn that works should not keep showing it.
-      this.set(this.snap.error ? { turn, error: null } : { turn });
+      this.set({ turn });
     }
     switch (ev.event) {
       case 'voice.state':
-        this.greetingShown = false;            // the daemon's state from here on
         if (this.snap.state !== 'reconnecting' || d.state !== 'reconnecting') this.set({ state: d.state });
         break;
       case 'voice.transcript':
@@ -641,9 +602,8 @@ export class VoiceSession {
   }
 
   // ── playback ──────────────────────────────────────────────────────────────
-  private enqueueSay(s: { turn: number; piece: number; text: string; last: boolean; kind: string },
-                     made?: AsyncIterable<Chunk>): Piece {
-    const p: Piece = { ...s, made, items: 0, doneItems: 0, synthDone: false, started: null, done: false, playedMs: 0, current: null };
+  private enqueueSay(s: { turn: number; piece: number; text: string; last: boolean; kind: string }) {
+    const p: Piece = { ...s, items: 0, doneItems: 0, synthDone: false, started: null, done: false, playedMs: 0, current: null };
     this.pieces.push(p);
     this.pieces.sort((a, b) => a.turn - b.turn || a.piece - b.piece);
     if (s.text.trim()) {
@@ -655,7 +615,6 @@ export class VoiceSession {
       p.synthDone = true;
       this.settle();
     }
-    return p;
   }
 
   private stale(p: Piece): boolean {
@@ -673,8 +632,7 @@ export class VoiceSession {
         if (this.stale(p) || p.done) continue;
         let k = 0;
         try {
-          const chunks = p.made ?? this.voice.synth(p.text, () => this.stale(p) || p.done || !this.live());
-          for await (const chunk of chunks) {
+          for await (const chunk of this.voice.synth(p.text, () => this.stale(p) || p.done || !this.live())) {
             if (this.stale(p) || p.done || !this.live()) break;
             if (!chunk.pcm.length) continue;
             const id = `${p.turn}:${p.piece}:${k++}`;
@@ -706,11 +664,6 @@ export class VoiceSession {
         if (p.turn > 0) {
           const tm = this.timing(p.turn);
           if (tm.firstAudible == null) { tm.firstAudible = t; this.finishTiming(tm); }
-        } else if (this.snap.state === 'listening') {
-          // The daemon is listening through the phone's own greeting (it said nothing itself), but the
-          // caller hears a voice: the screen says so too, until the greeting is over.
-          this.greetingShown = true;
-          this.set({ state: 'speaking' });
         }
         this.ready();
       }
@@ -724,13 +677,6 @@ export class VoiceSession {
     }
   }
 
-  /** The greeting has played or was cut: back to what the daemon last said, which was "listening". */
-  private greetingOver() {
-    if (!this.greetingShown) return;
-    this.greetingShown = false;
-    if (this.snap.state === 'speaking') this.set({ state: 'listening' });
-  }
-
   /** Report pieces that have finished, in order. A piece with nothing to play (an empty closing piece)
    *  is done once everything before it is. */
   private settle() {
@@ -738,7 +684,6 @@ export class VoiceSession {
       if (p.done) continue;
       if (!p.synthDone || p.doneItems < p.items) return;
       p.done = true;
-      if (p.turn === 0) this.greetingOver();
       if (p.started == null) this.report(p, 'started', this.clock.now());
       const at = this.clock.now();
       this.clock.setTimeout(() => this.report(p, 'done', at), DONE_TAIL_MS);
@@ -814,7 +759,6 @@ export class VoiceSession {
       p.current = null;
     }
     for (const [id, it] of this.items) if (hit.includes(it.p)) this.items.delete(id);
-    if (hit.some((p) => p.turn === 0)) this.greetingOver();
     this.pieces = this.pieces.filter((p) => !p.done);
     this.synthQueue = this.synthQueue.filter((p) => !hit.includes(p));
   }

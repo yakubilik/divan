@@ -201,8 +201,6 @@ export default function Call() {
   // below that is about recognisers, silence timers and echo is the older half-duplex call, kept for a
   // build without the native engine or a computer without `voice.start`.
   const liveCall = useRef<VoiceSession | null>(attached);
-  /** The note that is showing a session's error, so it can be taken down when the error is over. */
-  const errNote = useRef<string | null>(null);
   const [latency, setLatency] = useState<number | null>(attached ? lastLatency(attached) : null);
 
   // The stored choice has to reach the voice module before anything is spoken.
@@ -607,23 +605,9 @@ export default function Call() {
     setHeard(view.partial);
     const ms = lastLatency(s);
     if (ms != null) setLatency(ms);
-    // An error is shown while its turn is the newest; the session clears it when a newer turn starts, and
-    // then the note goes too (unless something else has been put there since).
-    if (sn.error) {
-      errNote.current = errText(sn.error.code, sn.error.message);
-      setNote(errNote.current);
-    } else if (errNote.current) {
-      const was = errNote.current;
-      errNote.current = null;
-      setNote((n) => (n === was ? null : n));
-    }
+    if (sn.error) setNote(errText(sn.error.code, sn.error.message));
     if (sn.ended && sn.ended !== 'hangup' && sn.ended !== 'unsupported') {
-      // A call the computer refused says why (no recogniser there, say); only the phone's own microphone
-      // failing is a microphone error.
-      const code = sn.error?.code;
-      setNote(sn.ended === 'denied' ? T('callNoMic') : sn.ended === 'dropped' ? T('callDropped')
-        : code && code !== 'mic_failed' ? errText(code, sn.error?.message || T('callFailed')) : T('callMicError'));
-      errNote.current = null;
+      setNote(T(sn.ended === 'denied' ? 'callNoMic' : sn.ended === 'dropped' ? 'callDropped' : 'callMicError'));
     }
     if (sn.state === 'ended') { live.current = false; liveCall.current = null; }
   }, [lang, setPhaseBoth, T]);
@@ -636,14 +620,12 @@ export default function Call() {
     setLatency(null);
     live.current = true;
     setPhaseBoth('dialling');
-    // One voice for the whole call, chosen before the first word — while it rings, not before: EMA
-    // still loading would otherwise be silence between the tap and the ringback.
-    const chosen = liveApi.voice(lang, !prefs.emaOff);
-    await ring();
-    const { voice: v, ema: onEma } = await chosen;
-    if (!live.current) return true;
+    // One voice for the whole call, chosen before the first word.
+    const { voice: v, ema: onEma } = await liveApi.voice(lang, !prefs.emaOff);
     setVoice(onEma ? voiceName(lang) : v.name);
     if (isTurkish(lang) && !onEma && !prefs.emaOff && emaAvailable()) setNote(T('callSystemVoiceWhole'));
+    await ring();
+    if (!live.current) return true;
     await pickup();
     if (!live.current) return true;
     const s = liveApi.create(v);
@@ -671,13 +653,7 @@ export default function Call() {
    *  so the first question lands in about a second like every other one. The
    *  greeting itself is spoken by the phone and never waits on the network. */
   const start = useCallback(async () => {
-    // A computer without the streaming call is found out after the ring and the pickup; the older call
-    // then goes on from there rather than ringing a second time.
-    let rang = false;
-    if (liveApi.available()) {
-      if (await startLive()) return;
-      rang = true;
-    }
+    if (liveApi.available() && (await startLive())) return;
     if (!(await ensureMic())) { setNote(T('callNoMic')); return; }
     setNote(null);
     live.current = true;
@@ -700,12 +676,10 @@ export default function Call() {
     // Ringing, then the click of the other end picking up, then the voice. The
     // microphone opens on the click and not before: a ringtone is not a
     // question, and the recogniser should never have to decide that.
-    if (!rang) {
-      await ring();
-      if (!live.current) return;
-      await pickup();
-      if (!live.current) return;
-    }
+    await ring();
+    if (!live.current) return;
+    await pickup();
+    if (!live.current) return;
 
     const { greeting, greetingSpoken } = callLines(lang);
     setPhaseBoth('speaking');
