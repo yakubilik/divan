@@ -106,7 +106,7 @@ long as the call lasted, dropping the player and the microphone each time. A sto
 started again. `CallRecovery.swift` is the rule for that and for everything else that can stop the audio: look
 whether it is moving (an engine just started is given 1.6 s, but that is not being heard), start the engine
 there is, every third time make another, a little later each time, and after five in a row say so and end the
-call (about 12 s on an engine that runs and hears nothing). Nothing is given up on without a look first, and the
+call (16 to 18 s on an engine that runs and hears nothing). Nothing is given up on without a look first, and the
 call does not start over by itself: the engine has tried. A buffer is only done if the engine was running: an
 engine that stops calls everything queued on it done.
 

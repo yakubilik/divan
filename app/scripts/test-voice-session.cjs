@@ -628,6 +628,18 @@ async function starting(peer) {
   check('a computer without the streaming call: the audio session is let go of before the older call is begun',
     oldMac.s.snapshot().ended === 'unsupported' && gone);
 
+  // Hung up while that release is still going on: the call is over, and no older call is placed after it.
+  const slowGo = new FakeEngine();
+  const slowStop = slowGo.stop.bind(slowGo);
+  slowGo.stop = () => { slowStop(); return wait(150); };
+  const left = loose({ engine: slowGo, answer: async () => { throw Object.assign(new Error('unknown type'), { code: 'unknown_type' }); } });
+  const leftUp = left.s.start(OPTS);
+  await wait(60);
+  await left.s.stop();
+  await leftUp;
+  check(`hung up while the engine is being let go of: it stays hung up (${left.s.snapshot().ended})`,
+    left.s.state === 'ended' && left.s.snapshot().ended === 'hangup');
+
   // Hang-up: silence before anything is asked of the engine for the report.
   const order = [];
   const asked2 = new FakeEngine();

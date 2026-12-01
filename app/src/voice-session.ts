@@ -447,10 +447,12 @@ export class VoiceSession {
       await this.open(null, gone);
     } catch (e: any) {
       if (gone()) return;
-      this.epoch++;
+      const over = ++this.epoch;
       // Waited for: the older call that may go on from here brings its own players, and the session being
       // switched off must not land under them.
       await this.release();
+      // Hung up (or called again) meanwhile: what it ended as is already said.
+      if (over !== this.epoch) return;
       const unsupported = e?.code === 'unknown_type' || e?.code === 'unknown_method' || /unknown/i.test(String(e?.message));
       this.set({ state: 'ended', ended: unsupported ? 'unsupported' : 'failed',
                  error: { code: e?.code || 'voice_start_failed', message: String(e?.message ?? e) } });
