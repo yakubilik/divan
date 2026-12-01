@@ -652,12 +652,11 @@ class Store:
             "AND agent_id!='default' AND agent_id NOT LIKE 'chat:%' "
             "AND COALESCE(paused, 0)=0 AND COALESCE(proactivity, 'normal')!='off' ORDER BY created_at")
 
-    def settling(self, agent_id: str, chat_id: str | None = None) -> bool:
-        """Whether that agent's settling-in run is going (in that chat)."""
-        return self._one(
-            "SELECT 1 FROM routine_runs u JOIN routines t ON t.id=u.routine_id WHERE u.agent_id=? "
-            "AND u.status='running' AND t.created_by='settle' AND (? IS NULL OR u.chat_id=?)",
-            (agent_id, chat_id, chat_id)) is not None
+    def settling(self) -> dict[str, str | None]:
+        """The agents whose settling-in run is going, and the chat it runs in."""
+        return {r["agent_id"]: r["chat_id"] for r in self._all(
+            "SELECT u.agent_id, u.chat_id FROM routine_runs u JOIN routines t ON t.id=u.routine_id "
+            "WHERE u.status='running' AND t.created_by='settle'")}
 
     def resident_by_home(self, chat_id: str) -> dict | None:
         return self._one("SELECT * FROM residents WHERE home_chat_id=?", (chat_id,))
@@ -803,7 +802,9 @@ def start_of_day(t: float) -> float:
 class Scheduler:
     TICK_S = 20.0
 
-    def __init__(self, store: Store, host: Host, clock: Callable[[], float] = time.time):
+    def __init__(self, store: Store, host: Host, clock: Callable[[], float] = time.time,
+                 settles: bool = True):
+        self.settles = settles
         self.store = store
         self.host = host
         self.clock = clock
@@ -922,6 +923,9 @@ class Scheduler:
         self._settle_in(now)
         started: list[int] = []
         busy = {x["routine_id"] for x in self.store.running()}
+        # One agent settles in at a time: the next is told what this one took,
+        # and the owner's own routines keep the other places.
+        settle_rows = {r["id"] for r in self.store.routines() if r["created_by"] == "settle"}
         for r in self.store.due(now):
             res = self.store.resident(r["agent_id"]) or {}
             slot = float(r["next_run_at"])
@@ -935,7 +939,8 @@ class Scheduler:
             advance = {"next_run_at": nxt, **({"enabled": 0} if nxt is None else {})}
             if r["created_by"] == "settle":
                 # Waits for as long as it has to: there is only the one.
-                if res.get("paused") or res.get("proactivity") == "off":
+                if (res.get("paused") or res.get("proactivity") == "off" or self._night(res, now)
+                        or any(x["routine_id"] in settle_rows for x in self.store.running())):
                     continue
             elif now - slot > grace_s(sched, now):
                 # Missed while the computer was off or asleep: one row says so,
@@ -971,15 +976,21 @@ class Scheduler:
     # settling in
     def _settle_in(self, now: float) -> None:
         """Put every agent that has not been settled in up for it, once."""
-        for res in self.store.unsettled():
-            hours = (res["quiet_start"], res["quiet_end"]) if res.get("quiet_start") is not None else SETTLE_NIGHT
-            if now - float(res.get("created_at") or 0) > SETTLE_NEW_S and in_quiet(now, *hours):
-                continue
+        for res in self.store.unsettled() if self.settles else ():
             self.store.put_resident(res["agent_id"], settle_at=now)
             self.store.add_routine(
                 agent_id=res["agent_id"], title="Settling in", prompt="Decide what to keep an eye on.",
                 schedule=time.strftime("at %Y-%m-%d %H:%M", time.localtime(now)), kind="task",
                 cwd=res.get("cwd"), next_run_at=now, created_by="settle")
+
+    def _night(self, res: dict, now: float) -> bool:
+        """Whether an agent's settling in should wait for the morning."""
+        hours = (res["quiet_start"], res["quiet_end"]) if res.get("quiet_start") is not None else SETTLE_NIGHT
+        return now - float(res.get("created_at") or 0) > SETTLE_NEW_S and in_quiet(now, *hours)
+
+    def _arm_again(self, routine: dict, after: float = 10.0) -> None:
+        """One more run, at a slot of its own: the last one is claimed."""
+        self.store.set_routine(routine["id"], enabled=1, next_run_at=self.clock() + after)
 
     def _settle_prompt(self, res: dict, routine: dict) -> str:
         every = [r for r in self.store.routines() if r["enabled"] and r["created_by"] != "settle"]
@@ -1014,6 +1025,8 @@ class Scheduler:
                 self.store.set_run(run["id"], status="failed", ended_at=self.clock(),
                                    note="its routine was removed")
                 continue
+            if not run.get("chat_id") and r["created_by"] == "settle":
+                self._arm_again(r)
             if not run.get("chat_id"):
                 self.store.set_run(run["id"], status="failed", ended_at=self.clock(),
                                    note="the daemon stopped before it started")
@@ -1043,8 +1056,14 @@ class Scheduler:
     async def _finish(self, run_id: int, routine: dict, outcome: Outcome) -> None:
         now = self.clock()
         agent_id = routine["agent_id"]
-        res = self.store.resident(agent_id) or {"agent_id": agent_id}
-        fresh = self.store.routine(routine["id"]) or routine
+        res = self.store.resident(agent_id)
+        fresh = self.store.routine(routine["id"])
+        if res is None or (fresh is None and routine["created_by"] == "settle"):
+            # Taken off the roster meanwhile: nobody to report as, and one made
+            # since under the same name is another agent.
+            self.store.set_run(run_id, status="failed", ended_at=now, note="its agent was removed")
+            return
+        fresh = fresh or routine
         failed = outcome.error or failure_of(outcome.text)
         empty = not (outcome.text or "").strip()
         if failed is None and empty and fresh["kind"] != "check":
@@ -1061,8 +1080,7 @@ class Scheduler:
                         f"Last error: {str(failed)[:300]}")
             elif settling:
                 # It comes back by itself, so one failure is not worth a word.
-                again = SETTLE_RETRY_S[min(streak, len(SETTLE_RETRY_S)) - 1]
-                fields.update(enabled=1, next_run_at=now + again)
+                self._arm_again(fresh, SETTLE_RETRY_S[min(streak, len(SETTLE_RETRY_S)) - 1])
                 if streak == 2:
                     text = f"I could not work out my routines yet, and will try again: {str(failed)[:300]}"
             elif streak == 1:

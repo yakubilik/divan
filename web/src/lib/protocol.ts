@@ -733,7 +733,7 @@ export interface Resident {
   proactivity: 'off' | 'low' | 'normal' | 'high';
   quiet_hours: string | null;
   paused: boolean;
-  /** Deciding on its own routines, in its first turn at home. */
+  /** Deciding on its own routines, in the first run of its life. */
   settling?: boolean;
   routines: number;
   label?: string;

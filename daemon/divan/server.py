@@ -470,7 +470,8 @@ class Server:
         # own warm fast layer, all following the chats they handed work to.
         self.voice = voicemod.Hub(self)
         # Resident agents: their routines, the runs, and what each is doing now.
-        self.residents = residentsmod.Scheduler(self.db.residents, ResidentHost(self))
+        self.residents = residentsmod.Scheduler(self.db.residents, ResidentHost(self),
+                                                settles=not self.cfg.demo)
         self._presence: dict[str, dict] = {}
         self._presence_task: asyncio.Task | None = None
         self._presence_again = False
@@ -4750,11 +4751,10 @@ class Server:
     def _settling_in(self, d: dict) -> dict | None:
         """The agent whose settling-in run this request comes from. None for
         any other chat, and for a run that names another agent."""
-        chat = self.db.get_chat(str(d["chat_id"])) if d.get("chat_id") else None
-        key = (chat or {}).get("agent_id")
-        if not key or d.get("agent_id") or not self.db.residents.settling(key, chat["id"]):
+        if not d.get("chat_id") or d.get("agent_id"):
             return None
-        return self.db.residents.resident(key)
+        key = next((a for a, c in self.db.residents.settling().items() if c == d["chat_id"]), None)
+        return self.db.residents.resident(key) if key else None
 
     async def _resident_for(self, d: dict, create: bool = False) -> dict:
         """The resident a request is about: by `agent_id`, or by `chat_id` —
@@ -4854,7 +4854,7 @@ class Server:
             look["label"] = (home or {}).get("title") or res["agent_id"].split(":", 1)[-1]
         return {**residentsmod.public(res), **look, "routines": n,
                 # Deciding on its own routines right now.
-                "settling": self.db.residents.settling(res["agent_id"]),
+                "settling": res["agent_id"] in self.db.residents.settling(),
                 "last": (home or {}).get("last_preview") or "",
                 "presence": self._presence.get(res["agent_id"]) or self._presence_of(res)}
 
@@ -4989,7 +4989,10 @@ class Server:
             raise
         log.info("agent %s made on %s by %s, home %s", a["id"], account_id or "default",
                  dev.name if dev else "-", cid)
-        self.residents.tick()               # settles in at once, while its owner is there
+        try:
+            self.residents.tick()           # settles in at once, while its owner is there
+        except Exception:
+            log.exception("agent %s: the first tick failed", a["id"])
         self.resident_changed(a["id"])
         return {"resident": self._resident_row(self.db.residents.resident(a["id"])), "chat_id": cid}
 

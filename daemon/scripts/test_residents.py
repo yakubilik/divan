@@ -300,7 +300,7 @@ async def main() -> None:
     said = R.Outcome(text="I will watch the mail.")
 
     def sets_routines() -> None:
-        check(db.residents.settling("user:ada", "run1") and not db.residents.settling("user:hermes"),
+        check(db.residents.settling() == {"user:ada": "run1"},
               "13. its run, and only its run, may set routines")
         for n, (sch, kind) in enumerate([("every 30m", "check"), ("daily 08:00", "task"),
                                          ("at 2026-12-03 09:00", "check"), *[("daily 09:00", "check")] * 5]):
@@ -318,7 +318,7 @@ async def main() -> None:
           "13. it is told what it was made for")
     check(refused == ["too_often", "settling", "settling", "too_many_routines"] and len(own) == 4,
           f"13. it may set four recurring checks, an hour apart or more (refused {refused})")
-    check(not db.residents.settling("user:ada", "run1"), "13. and no more once it is over")
+    check(not db.residents.settling(), "13. and no more once it is over")
     sched.clock.t += 30
     await turn(sched)
     check(len(host.started) == 1, "13. once")
@@ -361,6 +361,7 @@ async def main() -> None:
 
     db, host, sched = newcomer()
     host.script = [R.Outcome(error="plan limit")] * 99
+    sched.clock.t += 43200
     for _ in range(30):
         await turn(sched)
         sched.clock.t += 86400
@@ -376,6 +377,41 @@ async def main() -> None:
     db.residents.put_resident("user:ada", paused=0)
     await turn(sched)
     check(len(host.started) == 2, "13. and does not lose it")
+
+    db, host, sched = newcomer()
+    host.during = lambda: db.residents.drop_resident("user:ada")
+    host.script = [said]
+    await turn(sched)
+    check(host.delivered == [] and db.residents.resident("user:ada") is None,
+          "13. an agent removed meanwhile stays removed, and says nothing")
+
+    db, host, sched = newcomer()
+    sched._settle_in(t0)
+    row = next(r for r in db.residents.routines("user:ada") if r["created_by"] == "settle")
+    db.residents.claim(row, t0)
+    db.residents.set_routine(row["id"], enabled=0, next_run_at=None)
+    await sched.recover()
+    sched.clock.t += 30
+    await turn(sched)
+    check(len(host.started) == 1, "13. a restart before its run had a chat starts it again")
+
+    db, host, sched = newcomer()
+    db.residents.put_resident("user:can", home_chat_id="home3", created_at=t0)
+    sched.tick()
+    check(len(sched.tasks) == 1, "13. one agent settles in at a time")
+    await settle(sched)
+    await turn(sched)
+    check(len(host.started) == 2, "13. and then the next")
+
+    db, host, sched = newcomer(local(2026, 12, 1, 22, 50))
+    host.script = [R.Outcome(error="x"), said]
+    await turn(sched)
+    sched.clock.t += 7200
+    await turn(sched)
+    check(len(host.started) == 1, "13. a retry does not come at night")
+    sched.clock.t += 8 * 3600
+    await turn(sched)
+    check(len(host.started) == 2, "13. but in the morning")
 
     # 9. notes reach the next turn once
     db, host, sched = fresh(t0)
