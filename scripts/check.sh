@@ -18,6 +18,10 @@
 # removed again at the end). Otherwise it installs with `npm ci`. Set PYTHON
 # to choose the interpreter. The web part builds the panel into this tree's
 # daemon/divan/webui, as `npm run build` always does.
+#
+# It trusts what is installed. A node_modules already here is used as it is,
+# and a new dependency in pyproject.toml is not installed for you; CI installs
+# from nothing every time, on Node 22, and is where that difference shows.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MAIN="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
@@ -35,10 +39,12 @@ PYTHON="${PYTHON:-python3}"
 # then get yes for their own scratch files.
 LOGS="$(mktemp -d /tmp/divan-check.XXXXXX)"
 LINKED=""
-# The links go whatever ends the run, a Ctrl-C included.
+# The links go whatever ends the run. A Ctrl-C also stops the parts: they run
+# in the background, where the shell has them ignore the interrupt itself, so
+# the whole process group is told to end.
 unlink_modules() { for d in $LINKED; do rm -f "$ROOT/$d/node_modules"; done; LINKED=""; }
 trap unlink_modules EXIT
-trap 'unlink_modules; exit 130' INT TERM
+trap 'unlink_modules; rm -rf "$LOGS"; trap - TERM; kill -TERM 0; exit 130' INT TERM
 
 modules() {                       # modules <dir> <npm ci flags>
   [ -d "$ROOT/$1/node_modules" ] && return 0
@@ -65,6 +71,9 @@ part_daemon() {
   # names the running daemon's.
   DIVAN_HOME="$LOGS/home"; TMPDIR="$LOGS/tmp"; export DIVAN_HOME TMPDIR
   mkdir -p "$DIVAN_HOME" "$TMPDIR"
+  # This tree's code, also for what a test starts as `python -m divan...` from
+  # another folder: a borrowed venv's own `divan` is the main checkout's.
+  PYTHONPATH="$ROOT/daemon"; export PYTHONPATH
   cd "$ROOT/daemon" && "$PYTHON" -c "import divan, divan.server" \
     && PYTHON="$PYTHON" sh scripts/ci.sh && "$PYTHON" -m pytest -q tests
 }
@@ -107,7 +116,8 @@ unlink_modules
 
 failed=""
 for part in $PARTS; do
-  read -r rc secs < "$LOGS/$part.rc"
+  rc="killed"; secs="?"
+  [ -f "$LOGS/$part.rc" ] && read -r rc secs < "$LOGS/$part.rc"
   if [ "$rc" = "0" ]; then
     echo "ok      $part (${secs}s)"
   else

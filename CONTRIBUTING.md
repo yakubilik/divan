@@ -39,6 +39,10 @@ when the ruleset and `.github/workflows/ci.yml` disagree, and runs on CI. If you
 rename or add a job, change the ruleset file in the same pull request; the
 maintainer then applies it with the command in that script's docstring.
 
+The maintainer's own changes do not wait for the hosted run: they go in on a
+green `sh scripts/check.sh` (below) and a review, through the administrator's
+bypass the ruleset grants, and the CI run on `main` is read afterwards.
+
 ## Getting set up
 
 ```bash
