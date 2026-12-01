@@ -231,6 +231,9 @@ class Holder:
         self.attaches = 0
         self.last_client = time.time()
         self.exit_code: int | None = None
+        # The exit has reached a relay: this holder's CLI is spent, and a relay
+        # that comes after it wants a new one, not the same exit again.
+        self.exit_told = False
         self.proc: asyncio.subprocess.Process | None = None
         self.done = asyncio.Event()
         self._stopping = False
@@ -371,7 +374,7 @@ class Holder:
         # A client still attaching is told by `serve_client`, after its replay.
         if self.writer is not None and not self.gated:
             await self._pump_out()
-            await self._send({"x": self.exit_code})
+            self.exit_told = await self._send({"x": self.exit_code})
         self.done.set()
 
     async def read_err(self) -> None:
@@ -451,6 +454,13 @@ class Holder:
             w.write(b'{"x":0}\n')
             w.close()
             return
+        if self.exit_told:
+            # Picking a killed turn up again reached this holder while it was
+            # still going away, and read the old exit back each time (1 Dec 2026).
+            w.write(b'{"gone":1}\n')
+            await w.drain()
+            w.close()
+            return
         if hello.get("fp") != self.fp:
             w.write(b'{"mismatch":1}\n')
             await w.drain()
@@ -500,7 +510,7 @@ class Holder:
             self.delivered = start
             await self._pump_locked()
         if self.exit_code is not None:
-            await self._send({"x": self.exit_code})
+            self.exit_told = await self._send({"x": self.exit_code})
         try:
             while True:
                 raw = await r.readline()
@@ -576,7 +586,8 @@ class Holder:
         # The tail of a CLI that exited is kept for a daemon that is not here
         # to collect it, for a while.
         end = time.time() + EXITED_KEEP_S
-        while self.writer is None and time.time() < end and not self._stopping:
+        while (self.writer is None and time.time() < end and not self._stopping
+               and not self.exit_told):
             await asyncio.sleep(1)
         while self.writer is not None and time.time() < end:
             await asyncio.sleep(0.2)
@@ -637,6 +648,13 @@ async def _connect(key: str, fp: str):
     return r, w, first
 
 
+async def _gone(key: str, timeout: float = 10) -> None:
+    pid = (read_state(key) or {}).get("pid")
+    end = time.time() + timeout
+    while time.time() < end and _alive(pid) and sock_path(key).exists():
+        await asyncio.sleep(0.05)
+
+
 def _spawn_holder(key: str, dialect: str, fp: str, argv: list[str]) -> None:
     errlog = open(held_dir() / f"{key}.log", "ab")
     subprocess.Popen([sys.executable, "-m", "divan.held", "hold", key, dialect, fp, "--", *argv],
@@ -654,7 +672,12 @@ async def _attach(key: str, dialect: str, fp: str, argv: list[str]):
             first, r, w = None, None, None
         if first and first.get("ok"):
             return r, w
-        if first and first.get("mismatch"):
+        if first and first.get("gone"):
+            # A holder whose CLI has exited and said so: it is about to clear
+            # its socket and state away, so the new one starts after it.
+            w.close()
+            await _gone(key)
+        elif first and first.get("mismatch"):
             # A different CLI under this chat's name (the model changed while we
             # were away): it is not ours to talk to, so it is stopped.
             w.close()
