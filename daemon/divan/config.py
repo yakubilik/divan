@@ -570,8 +570,15 @@ class Config:
         self._hand_seen = {"voice": self.voice, "voice_call": self.voice_call, "voice_record": self.voice_record}
 
     def recording_calls(self) -> bool:
-        """`voice_record` as the file has it now: switched on and off without a restart."""
-        self._keep_hand_switches()
+        """`voice_record` as the file has it now: switched on and off without a
+        restart. A file that cannot be read is a no, and one in memory too, so
+        that a later save does not write the switch back on over a mistyped off."""
+        try:
+            self.voice_record = tomllib.loads(CONFIG_PATH.read_text()).get("voice_record") is True
+        except Exception:
+            self.voice_record = False
+        if hasattr(self, "_hand_seen"):
+            self._hand_seen["voice_record"] = self.voice_record
         return self.voice_record
 
     def _keep_link(self) -> None:

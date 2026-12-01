@@ -7,7 +7,7 @@ daemon's home, readable by this user only and sent nowhere:
 - `audio.wav`: every sample the phone's microphone sent, on the session's own
   timeline, with lost messages as silence, the same bytes the recogniser got;
 - `events.jsonl`: what the daemon told the phone (transcripts, spoken pieces,
-  states), what the phone reported, and per turn the two transcripts and what was
+  states), what the phone reported of its playback and barge-ins, and per turn the two transcripts and what was
   done with them. `at_ms` is the position in `audio.wav`.
 
 The phone's own playback is not in it: replies are synthesised on the phone, and
@@ -54,7 +54,7 @@ class CallRecorder:
         self.wav.setnchannels(1)
         self.wav.setsampwidth(2)
         self.wav.setframerate(rate)
-        self.lines = open(where / "events.jsonl", "w", encoding="utf-8", opener=opener)
+        self.lines = open(where / "events.jsonl", "w", encoding="utf-8", errors="backslashreplace", opener=opener)
         self._note("call", about, 0)
 
     def audio(self, pcm: bytes) -> None:

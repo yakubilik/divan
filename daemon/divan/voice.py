@@ -1637,6 +1637,8 @@ class VoiceSession:
 
     # ── phone reports ────────────────────────────────────────────────────────
     def playback(self, d: dict) -> None:
+        if self.rec is not None:
+            self.rec.note("phone.playback", {"data": d}, self.ms(self.total))
         if d.get("state") in ("started", "done", "stopped"):
             self.plays[d["state"]] = self.plays.get(d["state"], 0) + 1
         tid = d.get("turn_id")

@@ -973,6 +973,12 @@ async def recording(srv, port, token, fx: dict) -> None:
     CONFIG_PATH.write_text(CONFIG_PATH.read_text().replace("voice_record = true", "voice_record = false"))
     await call("rec-off-again")
     check(not root.exists(), "switched off in the file, the next call is not kept")
+    srv.cfg.voice_record = True
+    good = CONFIG_PATH.read_text()
+    CONFIG_PATH.write_text(good.replace("voice_record = false", "voice_record = False"))
+    await call("rec-typo")
+    check(not root.exists() and not srv.cfg.voice_record, "a file that cannot be read is an off, and stays one when it is saved over")
+    CONFIG_PATH.write_text(good)
     phone.reader.cancel()
 
 
