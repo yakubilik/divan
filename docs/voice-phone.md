@@ -32,12 +32,20 @@ session of [voice-session.md](voice-session.md) and the protocol in
   three resume attempts within the daemon's 30 s window, then the call ends and the chat goes on as text;
   local VAD barge-in; per-turn timing. medkit's LiveKit/WebRTC transport is not copied: the control and
   audio stay on the one authenticated WebSocket (see plan §8.2 for why).
-- **Resources.** Permission is asked before anything opens; a refusal starts no session. An audio
-  interruption (a phone call, Siri) or a dead engine releases the microphone and player and takes them
-  back afterwards in the same session; a route change rebuilds the engine in place, and the answer that was on the old player is reported stopped (the rebuilt engine says `flushed`), so the daemon never waits on a piece that can no longer finish. In the background
-  the call keeps its microphone (the app has the `audio` background mode, as a phone call does); if iOS
-  stopped the engine, it is restarted when the app comes back. Hang-up silences and releases at once,
-  then sends `voice.stop`. A call screen opened while a call is up joins it rather than placing a second.
+- **One owner for the audio session.** The ringback, the pickup click, the greeting and the reply are all
+  items on the one engine, and nothing else in the app plays or touches the session while a call is up.
+  expo-audio switches the session off 0.1 s after a clip of its ends, which was just after the pickup, with
+  the engine running; since iOS 26 that stops the running audio without an error (`AVAudioSession.h`).
+- **Started again, not replaced.** See "The fault of 2026-12-01" below.
+- **Resources.** Permission is asked before anything opens; a refusal starts no session. Everything the engine
+  does runs on its own queue, never on the main thread. An audio interruption (a phone call, Siri) is the
+  engine's own: it lets go of the microphone and player, keeps listening for the end of it, and takes them
+  back in the same session without the app having to come to the front. In the background the call keeps its
+  microphone (the app has the `audio` background mode, as a phone call does); if iOS stopped the engine, it
+  is started again when the app comes back. Hang-up silences and releases at once, then sends `voice.stop`,
+  and whatever was still on its way (the microphone, the answer to `voice.start`) is let go of when it
+  arrives instead of bringing the call back. A call screen opened while a call is up joins it rather than
+  placing a second. A call belongs to the computer it was placed to: choosing another one ends it.
 - **The screen** (`app/app/call.tsx`) shows the daemon's own states — listening, hearing you, asking,
   speaking, working on it, reconnecting — provisional words dimmed in place, and after each answer how
   long the caller waited. A build without the engine, or a computer without `voice.start`, keeps the older
@@ -52,10 +60,56 @@ gives the offset to the daemon's clock. `VoiceSession.timingReport()` holds per-
 barge-in's detection → stop, and the resumes; it is logged (`voice: report …`) at hang-up, and the
 screen shows the last turn's wait.
 
+## The line in the daemon's log
+
+A phone has no log anybody can read afterwards, and two dead calls look alike from the daemon. So a call
+leaves two `client.note` lines in `daemon.log`: `call.up` 4 s after it was opened, `call.end` at its end
+(also for a call that never got its microphone). Numbers and flags, no words:
+
+| key | what it says |
+|---|---|
+| `v`, `st`, `ended` | the call's voice, its state, why it ended |
+| `eng`, `ring`, `open`, `heard` | ms from the tap until the microphone was up, the ring was over, `voice.start` was answered, the first voice (the greeting) was on the speaker; null is never |
+| `fr`, `loud` | 50 ms microphone frames that reached JS, and the loudest in dBFS |
+| `turns`, `e2a`, `barges`, `res` | turns, median speech end to first audible (ms), barge-ins, sessions opened or resumed |
+| `lag` | the JS thread's worst lateness in ms, and how often it was more than 150 ms late |
+| `nat` | the engine's: `starts` (engines made), `restarts` and `why`, `config` (configuration changes), `interruptions`, `taken` (audio found stopped by nobody's account), `frames` and `gap_ms` (longest without one), `plays`/`done` (items queued and played to the end), `build_ms`, `vp` (voice processing on), `rate`, `in`, `out`, `mode`, `volume` |
+
+The daemon adds its own two lines per call: when it started and on which build, and at the end how many audio
+messages arrived, the loudest, the turns committed and the playback reports. `0 audio message(s)` with
+`fr` high is the socket; both 0 is the microphone; `plays` without `done` is the player.
+
+## The fault of 2026-12-01
+
+Reported: the call's button stutters on "Listening", nobody speaks, nobody is heard, the sound keeps opening
+and closing. Reproduced in an iOS 27.2 simulator on Apple's own voice processing, with the app as it was:
+
+| one call, 19 s, release build | before | after |
+|---|---|---|
+| engines made | 120 | 1 |
+| configuration changes | 118 | 1 |
+| greeting | started, then stopped; nothing audible | played to the end |
+| microphone audio reaching the daemon | 0.0 s | all of it |
+| a spoken question | no turn | one turn, answered |
+| main thread held up more than 40 ms | 116-119 times, 8.0 s in all, worst 252 ms | never |
+
+Switching voice processing on changes the hardware's format, and iOS answers that by stopping the engine and
+posting `AVAudioEngineConfigurationChange`. The engine answered the notification by building another engine
+with voice processing switched on, on the main thread: the same thing again, about seven times a second for as
+long as the call lasted, dropping the player and the microphone each time. A stopped engine is whole; it is
+started again, once. `CallRecovery.swift` is the rule for that and for everything else that can stop the
+audio: look whether it is moving, start the engine there is, only then make another, a little later each
+time, and after six in a row say so and end the call.
+
+The simulator cannot show what expo-audio's `setActive(false)` does to a running engine (it does not enforce
+it) or the silent switch, and it is not a phone's speaker, microphone or processor.
+
 ## Tests
 
 ```
 cd app
+node scripts/test-call-native.cjs                        # when the audio is restarted and when given up
+node scripts/sim-voice-engine.cjs                        # the engine itself, in a booted iOS simulator (by hand)
 node scripts/test-voice-session.cjs [--json out.json]   # the session against an isolated daemon
 node scripts/test-call-live.cjs [--shot <dir>]           # the call screen on it, buttons pressed
 node scripts/test-ustabasi.cjs                           # everything, both of the above included
