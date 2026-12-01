@@ -99,7 +99,9 @@ to itself, root or a macOS administrator and the folder is writable by nobody
 else, so no other account can put a fake engine in its place.
 
 It exits on its own when its code changes on disk and nobody is talking; run it
-under launchd with `KeepAlive` so the new code starts:
+under launchd with `KeepAlive` so the new code starts, and as an `Interactive`
+job, since launchd otherwise clamps it to Utility QoS and a busy computer
+answers late:
 
 ```xml
 <key>ProgramArguments</key>
@@ -108,6 +110,7 @@ under launchd with `KeepAlive` so the new code starts:
 <dict><key>DIVAN_VOICE_ENGINE_GROUP</key><string>divanpeople</string></dict>
 <key>KeepAlive</key><true/>
 <key>RunAtLoad</key><true/>
+<key>ProcessType</key><string>Interactive</string>
 ```
 
 ## Measured (2026-11-30, M2 Max 32 GB, Qwen3.5-9B-4bit, synthetic Turkish voice)
