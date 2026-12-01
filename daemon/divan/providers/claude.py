@@ -335,7 +335,7 @@ class ClaudeProvider(Provider):
         }
 
     # ── lifecycle ──────────────────────────────────────────────────────────
-    def _options(self) -> ClaudeAgentOptions:
+    def _options(self, fresh: bool = True) -> ClaudeAgentOptions:
         c = self.cfg
         model = claude_models.resolved(c.model) or MODEL_ALIASES.get(c.model, c.model)
         # The account decides the environment: its config dir, and its key when
@@ -399,7 +399,7 @@ class ClaudeProvider(Provider):
         # its place; the relay finds — or starts — the holder for this chat.
         if c.chat_id and held.enabled():
             kw["cli_path"] = held.relay_script()
-            env.update(held.relay_env(c.chat_id, "claude", _real_cli()))
+            env.update(held.relay_env(c.chat_id, "claude", _real_cli(), fresh))
         if c.perm_mode == "bypass":
             kw["extra_args"] = {"dangerously-skip-permissions": None}
         else:
@@ -413,7 +413,9 @@ class ClaudeProvider(Provider):
             await self.close()
         if self._client is None:
             try:
-                client = await self._connect()
+                # Taking back a CLI the restart left (no retry) collects its tail
+                # even if it has exited; anything else wants a CLI that runs.
+                client = await self._connect(fresh=retry)
             except Exception:
                 if not (retry and self.survives_restart):
                     raise
@@ -438,7 +440,7 @@ class ClaudeProvider(Provider):
         for server, tool in await self.attach_agent():
             self._session_allow.add(f"mcp__{server}__{tool}")
 
-    async def _connect(self) -> ClaudeSDKClient:
+    async def _connect(self, fresh: bool = True) -> ClaudeSDKClient:
         """A connected client, or nothing left behind.
 
         A connect that fails half-way leaves the SDK's reader and the relay
@@ -448,7 +450,7 @@ class ClaudeProvider(Provider):
         without a detach marker stops the held CLI with it.
         """
         await self._prepare()
-        client = ClaudeSDKClient(options=self._options())
+        client = ClaudeSDKClient(options=self._options(fresh))
         try:
             await client.connect()
         except Exception:

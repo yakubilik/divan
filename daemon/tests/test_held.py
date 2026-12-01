@@ -276,3 +276,26 @@ def test_a_codex_approval_open_at_the_restart_is_asked_again(fake_codex):
         assert "decision accept" in text_of(ev2)
         await p2.close()
     asyncio.run(go())
+
+
+def test_a_turn_after_the_held_cli_was_killed_gets_a_fresh_cli(fake):
+    """1 Dec 2026: both CLIs were killed mid-turn and the session picked each
+    turn up again twice, at once. Every new relay reached the old holder, which
+    was still handing over its tail, and read the same exit 143 back: four
+    revives failed inside 60 ms and the turn ended as an error."""
+    async def go():
+        import signal
+        ev: list = []
+        p = provider("held-killed", ev)
+        p._turn_active = True
+        await p._ensure_client()
+        await p._client.query("SLOW please")
+        assert await wait_for(lambda: (held.read_state("held-killed") or {}).get("in_turn"))
+        os.kill(held.read_state("held-killed")["cli_pid"], signal.SIGTERM)
+        p._turn_active = False
+        assert await wait_for(lambda: p._reader is not None and p._reader.done())
+        res = await asyncio.wait_for(p.run("hello"), 30)
+        assert not res.is_error, res.error
+        assert text_of(ev).strip().endswith("w0 w1 w2 w3")
+        await p.close()
+    asyncio.run(go())
