@@ -112,6 +112,19 @@ def _alive(pid: int | None) -> bool:
         return True
 
 
+def note(key: str, what: str) -> None:
+    """One line in `events.log`, which outlives the holder: a CLI was stopped
+    in a restart on 1 Dec 2026 and nothing left said who asked for it."""
+    try:
+        p = held_dir() / "events.log"
+        if p.exists() and p.stat().st_size > 1_000_000:
+            p.replace(p.with_suffix(".log.1"))
+        with p.open("a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {key} pid={os.getpid()} {what}\n")
+    except Exception:
+        pass
+
+
 def read_state(key: str) -> dict | None:
     try:
         return json.loads(state_path(key).read_text())
@@ -372,6 +385,7 @@ class Holder:
             self.lines.append(line if keep else None)
             await self._pump_out()
         self.exit_code = await self.proc.wait()
+        note(self.key, f"cli exited {self.exit_code}" + (" (stopped)" if self._stopping else ""))
         self._save()
         # A client still attaching is told by `serve_client`, after its replay.
         if self.writer is not None and not self.gated:
@@ -452,7 +466,7 @@ class Holder:
             return
         hello = _obj(first.decode(errors="replace")) or {}
         if hello.get("stop"):
-            await self.stop()
+            await self.stop("asked by a stop hello")
             w.write(b'{"x":0}\n')
             w.close()
             return
@@ -461,6 +475,7 @@ class Holder:
             # holder while it was still going away, and read the old exit back
             # each time (1 Dec 2026). It wants a CLI, and this one is gone.
             self.spent = True
+            note(self.key, "spent: a relay wanted a running CLI")
             w.write(b'{"gone":1}\n')
             await w.drain()
             w.close()
@@ -533,16 +548,17 @@ class Holder:
         if "w" in f:
             await self._from_client(f["w"])
         elif f.get("stop"):
-            await self.stop()
+            await self.stop("asked by its relay")
             await self._send({"x": self.exit_code if self.exit_code is not None else 0})
             return False
         elif f.get("detach"):
             return False
         return True
 
-    async def stop(self) -> None:
+    async def stop(self, why: str = "") -> None:
         if self._stopping or self.proc is None:
             return
+        note(self.key, f"stopping: {why}")
         self._stopping = True
         p = self.proc
         if p.returncode is None:
@@ -569,7 +585,7 @@ class Holder:
                 continue
             quiet = time.time() - self.last_client
             if quiet > ORPHAN_HARD_S or (quiet > ORPHAN_S and not self.in_turn):
-                await self.stop()
+                await self.stop("orphaned")
 
     async def run(self) -> int:
         env = {k: v for k, v in os.environ.items() if k not in _OURS}
@@ -613,7 +629,7 @@ def hold_main(key: str, dialect: str, fp: str, argv: list[str]) -> int:
 
     async def go() -> int:
         loop = asyncio.get_running_loop()
-        loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.ensure_future(h.stop()))
+        loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.ensure_future(h.stop("SIGTERM")))
         return await h.run()
     return asyncio.run(go())
 
@@ -724,6 +740,7 @@ async def relay(argv_in: list[str]) -> int:
             if _detaching(parent):
                 w.write(b'{"detach":1}\n')
             else:
+                note(key, f"relay asks to stop (daemon {parent}, parent now {os.getppid()})")
                 w.write(b'{"stop":1}\n')
             await w.drain()
         except Exception:

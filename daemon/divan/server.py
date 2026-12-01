@@ -1349,7 +1349,12 @@ class Server:
             await held.stop(cid)
             return cid if state and state.get("in_turn") else None
 
-        lost = [c for c in await asyncio.gather(*(one(c) for c in held.live_keys())) if c]
+        live = held.live_keys()
+        lost = [c for c in await asyncio.gather(*(one(c) for c in live)) if c]
+        # Running when the last daemon stopped, held when this one opened the
+        # database, and gone by now: its CLI died in the restart, and only a
+        # resume will finish its turn.
+        lost += [c for c in getattr(self.db, "held_at_start", []) if c not in live and c not in lost]
         return self.db._plan_resumes(lost) if lost else []
 
     async def _resume_plans(self, plans: list[dict]) -> None:
