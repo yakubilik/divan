@@ -93,41 +93,47 @@ export function plan(dur: ArrayLike<number>, cw: number[], speed = 1.0) {
 }
 
 // splitmix64 in 32-bit halves: Hermes has BigInt, but 2 x 4 x T x 64 BigInt mixes per piece are slow.
-function mul64(ah: number, al: number, bh: number, bl: number): [number, number] {
-  const a0 = al & 0xffff, a1 = al >>> 16, b0 = bl & 0xffff, b1 = bl >>> 16;
-  const p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+// And in plain numbers: a pair returned per step was some 600 000 small arrays for a five-second piece,
+// which held the JS thread for 115 ms (Hermes, release) with the caller's microphone waiting behind it.
+const GOLDEN_H = 0x9e3779b9, GOLDEN_L = 0x7f4a7c15;
+const M1_H = 0xbf58476d, M1_L = 0x1ce4e5b9, M2_H = 0x94d049bb, M2_L = 0x133111eb;
+/** The 64-bit value in hand, as two unsigned halves. */
+let hi = 0, lo = 0;
+
+/** (hi, lo) *= (bh, bl), mod 2**64. */
+function mul64(bh: number, bl: number): void {
+  const a0 = lo & 0xffff, a1 = lo >>> 16, b0 = bl & 0xffff, b1 = bl >>> 16;
+  const p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0;
   const mid = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff);
-  const lo = ((mid & 0xffff) << 16 | (p00 & 0xffff)) >>> 0;
-  const carry = (mid >>> 16) + (p01 >>> 16) + (p10 >>> 16) + p11;
-  const hi = (carry + Math.imul(ah, bl) + Math.imul(al, bh)) >>> 0;
-  return [hi, lo];
+  const carry = (mid >>> 16) + (p01 >>> 16) + (p10 >>> 16) + a1 * b1;
+  hi = (carry + Math.imul(hi, bl) + Math.imul(lo, bh)) >>> 0;
+  lo = ((mid & 0xffff) << 16 | (p00 & 0xffff)) >>> 0;
 }
 
-function add64(ah: number, al: number, bh: number, bl: number): [number, number] {
-  const lo = al + bl;
-  return [(ah + bh + (lo > 0xffffffff ? 1 : 0)) >>> 0, lo >>> 0];
-}
-
-const GOLDEN = [0x9e3779b9, 0x7f4a7c15], M1 = [0xbf58476d, 0x1ce4e5b9], M2 = [0x94d049bb, 0x133111eb];
-
-function xorShift(h: number, l: number, s: number): [number, number] {
-  // z ^ (z >> s) for 0 < s < 32
-  return [(h ^ (h >>> s)) >>> 0, (l ^ ((l >>> s) | (h << (32 - s)))) >>> 0];
+/** (hi, lo) ^= (hi, lo) >> s, for 0 < s < 32. */
+function xorShift(s: number): void {
+  const l = (lo ^ ((lo >>> s) | (hi << (32 - s)))) >>> 0;
+  hi = (hi ^ (hi >>> s)) >>> 0;
+  lo = l;
 }
 
 /** splitmix64 of counter `index` under `seed`, as a uniform in (0, 1]: ((draw >> 11) + 1) / 2**53. */
 function uniform(seedH: number, seedL: number, index: number): number {
   // (index + 1) * GOLDEN + seed, mod 2**64
   const i = index + 1;
-  let [h, l] = mul64(Math.floor(i / 0x100000000) >>> 0, i >>> 0, GOLDEN[0], GOLDEN[1]);
-  [h, l] = add64(h, l, seedH, seedL);
-  [h, l] = xorShift(h, l, 30);
-  [h, l] = mul64(h, l, M1[0], M1[1]);
-  [h, l] = xorShift(h, l, 27);
-  [h, l] = mul64(h, l, M2[0], M2[1]);
-  [h, l] = xorShift(h, l, 31);
+  hi = Math.floor(i / 0x100000000) >>> 0;
+  lo = i >>> 0;
+  mul64(GOLDEN_H, GOLDEN_L);
+  const sum = lo + seedL;
+  hi = (hi + seedH + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+  lo = sum >>> 0;
+  xorShift(30);
+  mul64(M1_H, M1_L);
+  xorShift(27);
+  mul64(M2_H, M2_L);
+  xorShift(31);
   // z >> 11 is 53 bits: h * 2**21 + (l >>> 11)
-  return (h * 2097152 + (l >>> 11) + 1) / 9007199254740992;
+  return (hi * 2097152 + (lo >>> 11) + 1) / 9007199254740992;
 }
 
 /** float32 [STEPS, frames, LATENT] Gaussian noise (common.noise): element k is Box-Muller of draws 2k, 2k+1. */

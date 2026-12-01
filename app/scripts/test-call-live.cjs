@@ -63,13 +63,16 @@ const ready = (async () => {
   };
   let engine = new H.FakeEngine();
   let mic = true;
+  /** Sounds made by any player but the call's own. */
+  const others = [];
   Object.assign(V, {
     locale: () => 'tr-TR', ensureMic: async () => mic, pickVoice: async () => null, voiceName: () => 'EMA',
-    ring: async () => {}, pickup: async () => {},
+    ring: async () => { others.push('ring'); }, pickup: async () => { others.push('pickup'); }, speak: () => { others.push('speak'); },
   });
   Object.assign(live, {
     available: () => true,
     voice: async () => ({ voice: H.fakeVoice, ema: true }),
+    tones: async () => [{ id: 'ring', pcm: new Int16Array(1600), rate: 16000 }, { id: 'pickup', pcm: new Int16Array(800), rate: 16000 }],
     create: (v) => live.track(new VS.VoiceSession({ wire, engine, voice: v })),
     client: () => ({ build: 'test', device: 'screen' }),
   });
@@ -90,6 +93,9 @@ const ready = (async () => {
     checks.push([`call screen (live): pressing Call places one streaming session and shows "Listening" with the greeting written — ${button()}`,
       !!s && calls.filter((c) => c === 'voice.start').length === 1 && button() === 'Listening'
       && first.includes(L.callLines('tr-TR').greeting) && first.includes('Just talk')]);
+
+    checks.push([`call screen (live): the ring, the pickup and the greeting are all the call's own player's, and no other player is used (${engine.plays.map((p) => p.id).join(', ')}; others: ${others.join(', ') || 'none'})`,
+      engine.plays.slice(0, 2).map((p) => p.id).join() === 'tone:ring,tone:pickup' && engine.plays.some((p) => p.id.startsWith('0:')) && !others.length]);
 
     // Speak; sample the screen as it goes. Each picture's button must name the state the session is in.
     const said = fx['short-status'];

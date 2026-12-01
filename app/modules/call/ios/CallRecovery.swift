@@ -11,10 +11,10 @@ import Foundation
 /// than being switched on and off for as long as it lasts.
 struct CallRecovery {
   /// Restarts in a row before giving up.
-  static let limit = 4
+  static let limit = 6
   /// Wait before the nth restart in a row, in seconds. The first is short: a route change comes as
   /// several notifications within a few tens of milliseconds.
-  static let waits: [Double] = [0.08, 0.25, 0.5, 1]
+  static let waits: [Double] = [0.08, 0.25, 0.5, 1, 1.5, 1.5]
   /// Audio that has worked this long is healthy again: the next trouble starts from the beginning.
   static let settled: Double = 6
   /// No microphone for this long, on an engine that is meant to be running, is an engine that is not.
@@ -28,6 +28,10 @@ struct CallRecovery {
   }
 
   enum Verdict: Equatable { case healthy, restart }
+
+  /// A restart starts the engine there is, and only the one after it makes a new one. Turn about, because
+  /// a new engine is itself stopped once by its own making and has to be started again.
+  var sameEngine: Bool { inRow % 2 == 1 }
 
   private(set) var pending = false
   private(set) var inRow = 0

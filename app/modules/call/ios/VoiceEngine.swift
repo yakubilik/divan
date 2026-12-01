@@ -277,7 +277,7 @@ final class VoiceEngine {
     }
     do {
       // The same engine first; another one only when that did not bring the audio back.
-      if engine != nil, recovery.inRow == 1 {
+      if engine != nil, recovery.sameEngine {
         markHeard()
         try takeSession()
         try run()

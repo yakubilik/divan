@@ -573,9 +573,10 @@ export class VoiceSession {
       // The engine reconnected itself on the new route; the echo there is a different echo.
       this.log(`voice: route ${e.reason} → ${e.output}`);
       this.barge.reset();
-      // A rebuilt engine has an empty player: the piece that was playing will never report done, so it is
-      // reported stopped now with what was heard of it, and the turn's queued pieces go with it.
-      if (e.flushed || e.reason === 'rebuilt') this.dropPlayback(null);
+      // An engine that came back empty will never report the piece that was playing done, so it is reported
+      // stopped now with what was heard of it, and the turn's queued pieces go with it. The engine of today
+      // goes on with what it had (`flushed` false).
+      if (e.flushed) this.dropPlayback(null);
     } else if (e.kind === 'interruption') {
       // The engine itself lets go and takes back; what was queued on it is gone.
       this.paused = e.began;

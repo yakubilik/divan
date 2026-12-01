@@ -83,7 +83,9 @@ class FakeEngine {
   async start() {
     this.startCount++;
     if (this.denied) { const e = new Error('microphone permission denied'); e.code = 'mic_denied'; throw e; }
+    if (this.slow) await wait(this.slow);
     this.isRunning = true;
+    this.stopsAtStart = this.stopCount;
     this.t0 = Date.now();
     this.emitted = 0;
     this.timer = setInterval(() => this.tick(), 10);
@@ -112,6 +114,16 @@ class FakeEngine {
     this.rebuilds = (this.rebuilds || 0) + 1;
     this.emit({ kind: 'route', reason: 'rebuilt', flushed: true, output });
   }
+  /** What VoiceEngine.swift does about a phone call or Siri: it lets go of the audio by itself, keeps
+   *  listening for the end of it, and takes the audio back by itself. */
+  interrupt(began) {
+    if (began) { if (this.timer) clearInterval(this.timer); this.timer = null; this.isRunning = false; this.queue = []; this.current = null; }
+    this.emit({ kind: 'interruption', began });
+    if (!began && this.observing()) { this.isRunning = true; this.t0 = Date.now(); this.emitted = 0; this.timer = setInterval(() => this.tick(), 10); }
+  }
+  /** A stopped engine observes nothing any more. */
+  observing() { return this.stopCount === this.stopsAtStart; }
+  report() { return { starts: this.startCount }; }
   flush() {
     this.flushes.push(Date.now());
     this.queue = [];
@@ -402,10 +414,13 @@ async function resources(peer, fx) {
     check('greeting: its echo is not heard as a turn', !p.of('voice.turn').length && !p.of('voice.state').some((e) => e.data.state === 'hearing'));
 
     // A phone call takes the audio session; it comes back.
-    p.engine.emit({ kind: 'interruption', began: true });
-    const releasedOnInterrupt = !p.engine.running();
-    p.engine.emit({ kind: 'interruption', began: false });
+    const stopsBefore = p.engine.stopCount;
+    p.engine.interrupt(true);
+    const releasedOnInterrupt = !p.engine.running() && p.engine.stopCount === stopsBefore;
+    p.engine.interrupt(false);
     await p.until(() => p.engine.running(), 2000);
+    const tookBack = p.engine.running();
+    check('interruption: the engine is left to take the audio back by itself when the phone call ends, without the app coming to the front', tookBack);
     // In the background iOS stopped the engine; the app comes to the front.
     p.engine.stop();
     await p.s.foreground();
@@ -446,12 +461,137 @@ async function resources(peer, fx) {
     q.s.snapshot().ended === 'denied' && !q.calls.some((c) => c.type === 'voice.start') && !denied.running());
   q.client.disconnect();
 
+  await starting(peer);
+
   // Starting twice is one session.
   const r = await phone(peer, 'twice');
   await r.s.start({ lang: 'tr-TR', client: { build: 'test', device: 'twice' } });
   check('a second start on a call that is up does not open a second session',
     r.calls.filter((c) => c.type === 'voice.start').length === 1);
   await r.close();
+}
+
+/** A session on a wire that is only looked at: what it asks, and when it is answered. */
+function loose({ engine = new FakeEngine(), answer = async () => ({ session_id: 's1', turn_id: 0 }), peer = { id: 'mac' } } = {}) {
+  const calls = [];
+  const status = new Set();
+  const wire = {
+    call: async (type, data) => {
+      calls.push({ type, data });
+      if (type === 'voice.start') return answer(data);
+      if (type === 'voice.ping') return { t_client_ms: data.t_client_ms, t_server_ms: Date.now() };
+      return {};
+    },
+    tell: (type, data) => { calls.push({ type, data }); }, on: () => () => {},
+    onStatus: (l) => { status.add(l); return () => status.delete(l); }, online: () => true, peer: () => peer.id,
+  };
+  const s = new VS.VoiceSession({ wire, engine, voice: fakeVoice, log: () => {} });
+  return { s, engine, calls, status, of: (t) => calls.filter((c) => c.type === t) };
+}
+const OPTS = { lang: 'tr-TR', client: { build: 'test', device: 'loose' } };
+
+/** Placing a call, and giving up on it half way; being switched to another computer; audio that cannot be had. */
+async function starting(peer) {
+  // The ring and the pickup are the engine's own, in order, and the session is opened after them.
+  const ringing = loose();
+  const tones = [{ id: 'ring', pcm: tone(200), rate: RATE }, { id: 'pickup', pcm: tone(60), rate: RATE }];
+  const up = ringing.s.start({ ...OPTS, tones, greeting: 'Hello.' });
+  await wait(120);
+  const early = ringing.of('voice.start').length;
+  await up;
+  await wait(400);
+  check(`placing: the ring and the pickup are played by the call's own engine, then the session is opened, then the greeting (${ringing.engine.plays.map((p) => p.id).join(', ')})`,
+    early === 0 && ringing.of('voice.start').length === 1
+    && JSON.stringify(ringing.engine.plays.map((p) => p.id)) === JSON.stringify(['tone:ring', 'tone:pickup', '0:0:0']));
+  check('placing: a tone is not the caller being answered (nothing is reported as played but the greeting)',
+    ringing.of('voice.playback').every((c) => c.data.turn_id === 0 && c.data.piece === 0));
+  await ringing.s.stop();
+
+  const cut = loose();
+  const cutUp = cut.s.start({ ...OPTS, tones: [{ id: 'ring', pcm: tone(2000), rate: RATE }] });
+  await wait(100);
+  await cut.s.stop();
+  await cutUp;
+  check('placing: hung up while it rings, no session is opened and nothing is held',
+    cut.s.state === 'ended' && !cut.of('voice.start').length && !cut.engine.running());
+
+  // Hung up while the microphone is still coming up.
+  const slow = new FakeEngine();
+  slow.slow = 150;
+  const mic = loose({ engine: slow });
+  const micUp = mic.s.start(OPTS);
+  await wait(30);
+  await mic.s.stop();
+  await micUp;
+  check('placing: hung up while the microphone is coming up, it is let go of when it has come up, and no session is opened',
+    mic.s.state === 'ended' && !slow.running() && !mic.of('voice.start').length);
+
+  // Hung up while voice.start is on its way: the answer does not bring the call back.
+  let reply;
+  const late = loose({ answer: () => new Promise((r) => { reply = () => r({ session_id: 'late', turn_id: 0 }); }) });
+  const lateUp = late.s.start({ ...OPTS, greeting: 'Hello.' });
+  await wait(50);
+  await late.s.stop();
+  reply();
+  await lateUp;
+  await wait(150);
+  check(`placing: hung up while voice.start was on its way, the late answer does not bring the call back (${late.s.state}), and the session it opened is closed`,
+    late.s.state === 'ended' && !late.engine.running() && !late.engine.plays.length
+    && late.of('voice.stop').some((c) => c.data.session_id === 'late') && late.status.size === 0);
+
+  // Another computer is chosen while a call is up.
+  const where = { id: 'air' };
+  const moved = loose({ peer: where });
+  await moved.s.start({ ...OPTS, chatId: 'a-chat-of-air' });
+  const asked = moved.calls.length;
+  where.id = 'navi';
+  for (const l of [...moved.status]) l('online');
+  await wait(50);
+  check(`another computer: the call ends (${moved.s.state}, ${moved.s.snapshot().ended}) and that computer is asked nothing about it`,
+    moved.s.state === 'ended' && moved.s.snapshot().ended === 'dropped' && !moved.engine.running()
+    && !moved.calls.slice(asked).some((c) => c.type.startsWith('voice.') || c.type === 'client.note'));
+
+  // A resume the computer refuses is not asked for again.
+  let n = 0;
+  const refused = loose({ answer: async () => { if (n++) throw Object.assign(new Error('no such chat'), { code: 'no_chat' }); return { session_id: 's1', turn_id: 0 }; } });
+  await refused.s.start(OPTS);
+  for (const l of [...refused.status]) l('offline');
+  for (const l of [...refused.status]) l('online');
+  await wait(1800);
+  check(`reconnect: a resume the computer refuses is asked once (${n - 1}), and the call ends`, n === 2 && refused.s.state === 'ended');
+
+  // The engine was started again under the greeting and goes on with it: nothing is dropped here either.
+  const kept = loose();
+  await kept.s.start({ ...OPTS, greeting: 'One two three.' });
+  await wait(150);
+  const playing = kept.s.playingNow();
+  kept.engine.emit({ kind: 'route', reason: 'rebuilt', flushed: false, output: 'Speaker' });
+  const still = kept.s.playingNow();
+  await wait(1500);
+  check('an engine started again with its queue kept: the piece goes on and is reported done, not stopped',
+    playing && still && !kept.engine.flushes.length && kept.of('voice.playback').map((c) => c.data.state).join() === 'started,done');
+  await kept.s.stop();
+
+  // Audio that cannot be had: one more try, then the call says so instead of going on for ever.
+  const dead = loose();
+  await dead.s.start(OPTS);
+  dead.engine.emit({ kind: 'failed', reason: 'no microphone' });
+  await wait(50);
+  const again = dead.engine.running() && dead.s.state === 'listening';
+  dead.engine.emit({ kind: 'failed', reason: 'no microphone' });
+  await wait(50);
+  check(`audio that keeps failing: started again once, then the call ends and says why (${dead.s.snapshot().ended}, ${dead.s.snapshot().error?.code})`,
+    again && dead.s.state === 'ended' && dead.s.snapshot().ended === 'audio' && dead.s.snapshot().error?.code === 'audio_failed' && dead.engine.startCount === 2);
+
+  // The line in the daemon's log.
+  const note = loose();
+  await note.s.start({ ...OPTS, greeting: 'Hello.' });
+  await wait(300);
+  await note.s.stop();
+  const end = note.of('client.note').find((c) => c.data.kind === 'call.end')?.data.data;
+  check(`the call leaves its numbers in the daemon's log at hang-up, inside its 600 characters, and none of its words (${JSON.stringify(end ?? null).length})`,
+    end && end.fr > 0 && end.open != null && end.nat.starts === 1 && Array.isArray(end.lag)
+    && JSON.stringify(end).length <= 600 && !JSON.stringify(end).includes('Hello'));
 }
 
 // ── pure parts ──────────────────────────────────────────────────────────────
