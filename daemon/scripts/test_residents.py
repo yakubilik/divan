@@ -312,8 +312,8 @@ async def main() -> None:
     await turn(sched)
     host.during = None
     own = [r for r in db.residents.routines("user:ada") if r["created_by"] == "self"]
-    check(host.delivered == [("Settling in", "reported", "I will watch the mail.")],
-          "13. an agent with a home settles in without being asked, and says what it will watch")
+    check(len(host.started) == 1 and host.delivered == [],
+          "13. an agent with a home settles in without being asked, and without a word")
     check("watches the mail" in host.started[0] and "Do not create, change or remove routines" not in host.started[0],
           "13. it is told what it was made for")
     check(refused == ["too_often", "settling", "settling", "too_many_routines"] and len(own) == 4,
@@ -356,8 +356,8 @@ async def main() -> None:
     await turn(sched)
     sched.clock.t += R.SETTLE_RETRY_S[1] + 86400
     await turn(sched)
-    check([s for _, s, _ in host.delivered] == ["failed", "reported"],
-          f"13. it comes back, late too, and says it failed once (got {host.delivered})")
+    check(len(host.started) == 3 and host.delivered == [],
+          f"13. it comes back, late too, and is quiet about it (got {host.delivered})")
 
     db, host, sched = newcomer()
     host.script = [R.Outcome(error="plan limit")] * 99
@@ -365,7 +365,8 @@ async def main() -> None:
     for _ in range(30):
         await turn(sched)
         sched.clock.t += 86400
-    check(len(host.started) == R.FAIL_LIMIT, "13. not for ever")
+    check(len(host.started) == R.FAIL_LIMIT and len(host.delivered) == 1,
+          "13. not for ever, and giving up is said")
 
     db, host, sched = newcomer()
     host.script = [R.Outcome(error="x"), said]
@@ -497,6 +498,7 @@ async def main() -> None:
     check(R.presence({**res, "paused": 1}, home, [], {}, now=t0)["state"] == "paused", "10. paused")
     failed = [{"status": "failed", "ended_at": t0, "title": "x"}]
     check(p(home, failed) == "failed", "10. a failure not yet seen shows")
+    check(p(home, [{**failed[0], "created_by": "settle"}]) == "idle", "13. but not one of settling in nobody was told of")
 
     print()
     if failures:

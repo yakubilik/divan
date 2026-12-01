@@ -5119,8 +5119,8 @@ class Server:
         return {"routines": out, "runs": runs}
 
     def _titled(self, runs: list[dict]) -> list[dict]:
-        titles = {r["id"]: r["title"] for r in self.db.residents.routines()}
-        return [{**r, "title": titles.get(r["routine_id"])} for r in runs]
+        of = {r["id"]: r for r in self.db.residents.routines()}
+        return [{**r, **{k: (of.get(r["routine_id"]) or {}).get(k) for k in ("title", "created_by")}} for r in runs]
 
     async def h_routine_add(self, dev: Device, d: dict) -> dict:
         """`{chat_id | agent_id, title, prompt, schedule, kind?, model?}` -> the routine."""
