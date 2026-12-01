@@ -968,6 +968,14 @@ def cmd_install(args: argparse.Namespace) -> None:
         "ProgramArguments": [str(exe), "serve"],
         "RunAtLoad": True,
         "KeepAlive": True,
+        # Without this launchd runs the job as "Standard": every thread of the
+        # daemon, and of whatever it starts, is clamped to Utility QoS and its
+        # disk I/O to a lower tier. On a busy computer that is an event loop
+        # that wakes half a minute late and every client frozen meanwhile.
+        "ProcessType": "Interactive",
+        # launchd's default is 256 open files, and each client, relay and
+        # held CLI takes a few: a daemon at the limit refuses connections.
+        "SoftResourceLimits": {"NumberOfFiles": 8192},
         "WorkingDirectory": str(Path.home()),
         "StandardOutPath": str(LOG_DIR / "launchd.out.log"),
         "StandardErrorPath": str(LOG_DIR / "launchd.err.log"),
