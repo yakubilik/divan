@@ -37,6 +37,12 @@ push that names the chat and says nothing of what is in it (`push.py`). The
 agent's next turn there is told what was delivered since its last one, so a
 "yes, do it" answers the report it is about.
 
+**Settling in.** An agent does not wait to be given routines. Its first turn at
+home, which nobody has to ask for, is spent deciding what somebody in its place
+would keep an eye on: it sets those routines itself and tells the owner what
+they are. Once per agent, on record before it starts, finished by the next
+daemon when this one stops, and tried three times before it is let go.
+
 **Presence** is derived, never stored: from the home chat's status, the runs in
 flight and the chats they run in, quiet hours and the paused flag.
 """
@@ -115,6 +121,21 @@ MAX_ENABLED = 20
 DAILY_CAP = 24
 #: Failures in a row after which a routine is switched off.
 FAIL_LIMIT = 10
+#: Settling in: routines an agent may set itself there, and the shortest gap
+#: between two runs of one. Tighter than what an owner may ask for, because
+#: nobody asked for these.
+SETTLE_ROUTINES = 4
+SETTLE_FLOOR_S = 3600
+#: Turns an agent gets to settle in, how long after a failed one the next
+#: comes, and how long it waits for a home chat that is in use.
+SETTLE_TRIES = 3
+SETTLE_RETRY_S = 1800.0
+SETTLE_BUSY_S = 120.0
+#: Quiet hours an agent starts with when it has none and no routines either.
+#: Past this age an agent is not settled in at night: its owner is not there
+#: having just made it.
+SETTLE_QUIET = (23 * 60, 7 * 60)
+SETTLE_NEW_S = 3600.0
 #: Runs in flight on this computer at once, every agent together.
 MAX_PARALLEL = 3
 #: How long one run may take before it is stopped and counted as failed.
@@ -476,13 +497,47 @@ def notes_block(notes: list[dict]) -> str:
     return "\n".join(out) + "\n\n"
 
 
-#: The routine a new agent may start with: its first reason to come to the owner.
-MORNING_BRIEF = (
-    "Morning brief. Look at what changed since yesterday morning in the projects under {cwd} "
-    "(new commits, anything that broke or is waiting), and at what the owner asked you to follow "
-    "up in your home chat. Tell them only what is worth knowing today, a few short lines, the most "
-    "important first."
-)
+def settle_prompt(label: str, about: str, cwd: str, quiet: str | None, mine: list[dict],
+                  others: list[str]) -> str:
+    """The message an agent's first turn at home starts with. The owner did not
+    write it and does not see it; what they see is the agent's answer."""
+    lines = [
+        "[You have just been put to work as a resident agent, and this is your first turn at home. The "
+        "owner did not write this message and does not see it. Nobody is going to hand you a list: decide "
+        "what you will keep an eye on, and set it up now.",
+        f"You are {label}." + (f" What the owner made you for: {about}." if about else "")
+        + f" You work in {cwd}.",
+        "",
+        "1. Look around first, a few minutes at most: your definition above, what you know about the owner, "
+        "the folder you work in, and what you can really reach from here. Look, do not change anything, and "
+        "start nothing long and nothing in the background.",
+        "2. Choose what somebody good in your place would check without being told. Each thing must move "
+        "over time, be readable from here (try its source once now; what you could not read is not a "
+        "routine), and matter to the owner on the day it moves. Never the same thing under two names. One "
+        f"or two good ones are better than {SETTLE_ROUTINES}; at most {SETTLE_ROUTINES}. Zero is a good "
+        "answer when you were made to be asked things.",
+        "3. Set each one from this chat with `divan routine add`, the command your session context "
+        "gives, as a check. The schedule follows how fast the thing really moves: most are daily or on "
+        "weekdays, none more often than every hour"
+        + (f", and none inside your quiet hours ({quiet}), when checks do not run" if quiet else "") + ". "
+        "Each run is a fresh session that remembers nothing: write down what to look at, where exactly, "
+        "over what stretch of time (\"since yesterday 08:00\", never \"since last time\"), and what "
+        "would be worth the owner's attention.",
+    ]
+    if mine:
+        lines.append("You already have these routines. Leave them as they are and do not set one that "
+                     "does their job again: "
+                     + "; ".join(f"\"{r['title']}\" ({r['schedule']})" for r in mine) + ".")
+    if others:
+        lines.append("The owner's other agents already watch: " + "; ".join(f"\"{t}\"" for t in others[:30])
+                     + ". Do not watch the same things.")
+    lines += [
+        "4. Then tell the owner, in your last message, in the language they write in: what you will watch "
+        "and when, a short line each, and that they can have any of it dropped or changed. If one thing "
+        "you cannot reach would make you much more useful, ask for that one thing. No introduction, "
+        "nothing about this message, nothing about how you decided.]",
+    ]
+    return "\n".join(lines)
 
 
 def home_note(label: str, tool: str) -> str:
@@ -538,9 +593,13 @@ def migrate(conn: sqlite3.Connection) -> None:
     have = {r[1] for r in conn.execute("PRAGMA table_info(residents)")}
     # How an agent this app did not write looks on the roster (Hermes from the
     # store): its own file is not this app's to change, its look is.
-    for col in ("label", "character"):
+    for col, kind in (("label", "TEXT"), ("character", "TEXT"),
+                      # Settling in: when it was done, when the turn doing it
+                      # began, how many it has had, and when the next may come.
+                      ("settled_at", "REAL"), ("settle_from", "REAL"),
+                      ("settle_tries", "INTEGER DEFAULT 0"), ("settle_next", "REAL")):
         if col not in have:
-            conn.execute(f"ALTER TABLE residents ADD COLUMN {col} TEXT")
+            conn.execute(f"ALTER TABLE residents ADD COLUMN {col} {kind}")
     have = {r[1] for r in conn.execute("PRAGMA table_info(routine_runs)")}
     if "result" not in have:
         conn.execute("ALTER TABLE routine_runs ADD COLUMN result TEXT")
@@ -582,6 +641,17 @@ class Store:
 
     def drop_resident(self, agent_id: str) -> None:
         self._write("DELETE FROM residents WHERE agent_id=?", (agent_id,))
+
+    def unsettled(self) -> list[dict]:
+        """Agents that have a home and have not settled in. Not a chat with no
+        agent (nobody is there to have a job), and not one told to keep still."""
+        return self._all(
+            "SELECT * FROM residents WHERE settled_at IS NULL AND home_chat_id IS NOT NULL "
+            "AND agent_id!='default' AND agent_id NOT LIKE 'chat:%' "
+            "AND COALESCE(paused, 0)=0 AND COALESCE(proactivity, 'normal')!='off' ORDER BY created_at")
+
+    def settling(self) -> list[dict]:
+        return self._all("SELECT * FROM residents WHERE settled_at IS NULL AND settle_from IS NOT NULL")
 
     def resident_by_home(self, chat_id: str) -> dict | None:
         return self._one("SELECT * FROM residents WHERE home_chat_id=?", (chat_id,))
@@ -711,6 +781,15 @@ class Host:
         """Put a result in the agent's home chat and notify the owner."""
         raise NotImplementedError
 
+    async def settle(self, resident: dict, mine: list[dict], others: list[str]) -> bool:
+        """Start the agent's first turn in its home chat. False when the chat
+        cannot take one just now."""
+        raise NotImplementedError
+
+    async def settled(self, chat_id: str, since: float) -> Outcome:
+        """Wait for the turn that began at `since` in that chat to end."""
+        raise NotImplementedError
+
     def changed(self, agent_id: str) -> None:
         """Something about this agent's routines or presence moved."""
 
@@ -728,6 +807,7 @@ class Scheduler:
         self.host = host
         self.clock = clock
         self.tasks: dict[int, asyncio.Task] = {}
+        self.settle_tasks: dict[str, asyncio.Task] = {}
 
     # routines, as the protocol and the CLI write them
     def add(self, agent_id: str, title: str, prompt: str, schedule: str,
@@ -740,6 +820,8 @@ class Scheduler:
             raise ResidentError("bad_routine", f"kind is one of {', '.join(KINDS)}")
         now = self.clock()
         sched = self._checked(schedule, now)
+        if created_by == "self":
+            self._checked_own(agent_id, kind, sched, now)
         if self.store.enabled_count(agent_id) >= MAX_ENABLED:
             raise ResidentError("too_many_routines",
                                 f"an agent can hold {MAX_ENABLED} enabled routines; pause or remove one")
@@ -787,6 +869,20 @@ class Scheduler:
             raise ResidentError("no_routine", "no such routine")
         self.store.remove_routine(rid)
         self.host.changed(r["agent_id"])
+
+    def _checked_own(self, agent_id: str, kind: str, sched: Schedule, now: float) -> None:
+        """What an agent may give itself while settling in, where nobody asked."""
+        if kind != "check":
+            raise ResidentError("settling", "while settling in, set checks only")
+        if sched.period(now) is None:
+            raise ResidentError("settling", "while settling in, set what recurs, not a one-off")
+        gap = sched.shortest_gap(now)
+        if gap is not None and gap < SETTLE_FLOOR_S:
+            raise ResidentError("too_often", "while settling in, a routine runs at most every hour")
+        own = [r for r in self.store.routines(agent_id) if r["created_by"] == "self"]
+        if len(own) >= SETTLE_ROUTINES:
+            raise ResidentError("too_many_routines",
+                                f"while settling in, at most {SETTLE_ROUTINES} routines of your own")
 
     def _checked(self, schedule: str, now: float) -> Schedule:
         sched = parse_schedule(schedule, now)
@@ -865,7 +961,66 @@ class Scheduler:
                 continue
             self._spawn(run_id, r)
             started.append(run_id)
+        self.settle_next()
         return started
+
+    # settling in
+    def settle_next(self) -> None:
+        """Give the next agent that has not settled in its first turn, one
+        agent at a time."""
+        now = self.clock()
+        if self.settle_tasks:
+            return
+        for res in self.store.unsettled():
+            if res.get("settle_from") or float(res.get("settle_next") or 0) > now:
+                continue
+            hours = (res["quiet_start"], res["quiet_end"]) if res.get("quiet_start") is not None else SETTLE_QUIET
+            if now - float(res.get("created_at") or 0) > SETTLE_NEW_S and in_quiet(now, *hours):
+                continue
+            self._spawn_settle(res)
+            return
+
+    def _spawn_settle(self, res: dict, resumed: bool = False) -> None:
+        key = res["agent_id"]
+        task = asyncio.create_task(self._settle(res, resumed))
+        self.settle_tasks[key] = task
+        task.add_done_callback(lambda _t: self.settle_tasks.pop(key, None))
+
+    async def _settle(self, res: dict, resumed: bool) -> None:
+        agent_id, store = res["agent_id"], self.store
+        tries = int(res.get("settle_tries") or 0)
+        since = float(res.get("settle_from") or 0)
+        try:
+            if not resumed:
+                mine = store.routines(agent_id)
+                fields: dict[str, Any] = {}
+                if not mine and res.get("quiet_start") is None:
+                    fields = {"quiet_start": SETTLE_QUIET[0], "quiet_end": SETTLE_QUIET[1]}
+                since, tries = self.clock(), tries + 1
+                # Written down before it starts: the routines the turn sets are
+                # held to the settling rules, and a daemon that stops in the
+                # middle finds it.
+                res = store.put_resident(agent_id, settle_from=since, settle_tries=tries, **fields)
+                others = [r["title"] for r in store.routines() if r["agent_id"] != agent_id and r["enabled"]]
+                if not await self.host.settle(res, mine, others):
+                    store.put_resident(agent_id, settle_from=None, settle_tries=tries - 1,
+                                       settle_next=self.clock() + SETTLE_BUSY_S)
+                    return
+                self.host.changed(agent_id)
+            outcome = await self.host.settled(str(res["home_chat_id"]), since)
+        except Exception as exc:
+            log.exception("agent %s could not settle in", agent_id)
+            outcome = Outcome(error=str(exc) or exc.__class__.__name__)
+        if store.resident(agent_id) is None:
+            return                          # taken off the roster meanwhile
+        if outcome.error and tries < SETTLE_TRIES:
+            log.warning("agent %s did not settle in (%s); again later", agent_id, outcome.error)
+            store.put_resident(agent_id, settle_from=None, settle_next=self.clock() + SETTLE_RETRY_S)
+        else:
+            store.put_resident(agent_id, settle_from=None, settled_at=self.clock())
+            log.info("agent %s settled in with %d routine(s)%s", agent_id, len(store.routines(agent_id)),
+                     f"; gave up: {outcome.error}" if outcome.error else "")
+        self.host.changed(agent_id)
 
     def _spawn(self, run_id: int, routine: dict, chat_id: str | None = None) -> None:
         task = asyncio.create_task(self._execute(run_id, routine, chat_id))
@@ -885,6 +1040,8 @@ class Scheduler:
             task = asyncio.create_task(self._deliver(res, r, run["id"], run["result"], status))
             self.tasks[-run["id"]] = task
             task.add_done_callback(lambda _t, i=-run["id"]: self.tasks.pop(i, None))
+        for res in self.store.settling():
+            self._spawn_settle(res, resumed=True)
         for run in self.store.running():
             r = self.store.routine(run["routine_id"])
             if r is None:
@@ -974,9 +1131,10 @@ class Scheduler:
     async def close(self) -> None:
         """Stop waiting. The runs themselves carry on in their chats and the
         next daemon picks the waiting up again (`recover`)."""
-        for t in list(self.tasks.values()):
+        tasks = [*self.tasks.values(), *self.settle_tasks.values()]
+        for t in tasks:
             t.cancel()
-        for t in list(self.tasks.values()):
+        for t in tasks:
             try:
                 await t
             except BaseException:
@@ -1093,6 +1251,8 @@ def public(res: dict) -> dict:
         "proactivity": res.get("proactivity") or "normal",
         "quiet_hours": quiet_text(res.get("quiet_start"), res.get("quiet_end")),
         "paused": bool(res.get("paused")),
+        # Deciding on its routines right now (`Scheduler._settle`).
+        "settling": bool(res.get("settle_from")) and not res.get("settled_at"),
     }
 
 

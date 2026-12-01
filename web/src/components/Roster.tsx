@@ -476,7 +476,8 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
         <Label>ROUTINES</Label>
         {routines.length === 0 && (
           <div style={{ fontSize: 12, color: C.mute }}>
-            None yet. Ask {name} in its chat, for example: “every morning at 8, tell me what changed in my projects”.
+            {r.settling ? `${name} is deciding what to keep an eye on.`
+              : <>None yet. Ask {name} in its chat, for example: “every morning at 8, tell me what changed in my projects”.</>}
           </div>
         )}
         {routines.map((x) => (
@@ -493,6 +494,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
                   : x.held === 'paused' ? `held: ${name} is paused`
                   : `next ${when(x.next_run_at)}`}
                 {' · '}{x.kind === 'check' ? 'speaks only if it matters' : 'reports every time'}
+                {x.created_by === 'self' ? ' · its own idea' : ''}
                 {x.fail_streak > 0 ? ` · ${plural(x.fail_streak, 'failure', 'failures')} in a row` : ''}
               </div>
             </div>
@@ -608,7 +610,6 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
   const [persona, setPersona] = useState('');
   const [personaOpen, setPersonaOpen] = useState(false);
   const [speaks, setSpeaks] = useState<Resident['proactivity']>('normal');
-  const [brief, setBrief] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const make = async () => {
@@ -616,7 +617,7 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
     try {
       const out = await call<{ chat_id: string }>(hostKey, 'agent.create', {
         name, label: name, description: about, character, prompt: persona, proactivity: speaks,
-        brief: brief && speaks !== 'off', cwd: cwd || undefined,
+        cwd: cwd || undefined,
       });
       onMade(out.chat_id);
     } catch (e: any) { setErr(e?.message ?? String(e)); setBusy(false); }
@@ -661,12 +662,10 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
           </select>
           <Label>SPEAKS UP</Label>
           <SpeaksUp value={speaks} onPick={setSpeaks} />
-          {speaks !== 'off' && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, fontSize: 13, color: C.text, cursor: 'pointer' }}>
-              <input type="checkbox" checked={brief} onChange={(e) => setBrief(e.target.checked)} />
-              Every morning at 8, tell me what is worth knowing today
-            </label>
-          )}
+          <div style={{ fontSize: 12, color: C.mute, marginTop: 12 }}>
+            {speaks === 'off' ? 'It sets no routines of its own.'
+              : 'Once made, it decides what to keep an eye on, sets its own routines and tells you what they are.'}
+          </div>
           {err && <div style={{ color: C.danger, fontSize: 12, marginTop: 10 }}>{err}</div>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
             <button type="button" onClick={onClose} style={btn()}>Cancel</button>

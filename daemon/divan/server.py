@@ -4976,15 +4976,9 @@ class Server:
             self.db.residents.drop_resident(a["id"])
             Path(a["path"]).unlink(missing_ok=True)
             raise
-        if d.get("brief"):
-            try:
-                self.residents.add(a["id"], "Morning brief",
-                                   residentsmod.MORNING_BRIEF.format(cwd=res.get("cwd") or "~"),
-                                   "daily 08:00", kind="check", created_by="person", cwd=res.get("cwd"))
-            except residentsmod.ResidentError as exc:
-                log.warning("agent %s: no morning brief: %s", a["id"], exc)
         log.info("agent %s made on %s by %s, home %s", a["id"], account_id or "default",
                  dev.name if dev else "-", cid)
+        self.residents.settle_next()        # at once, while its owner is there
         self.resident_changed(a["id"])
         return {"resident": self._resident_row(self.db.residents.resident(a["id"])), "chat_id": cid}
 
@@ -5111,11 +5105,16 @@ class Server:
         self._not_from_a_run(d)
         res = await self._resident_for(d, create=True)
         asking = self.db.get_chat(str(d["chat_id"])) if d.get("chat_id") else None
+        who = "agent" if dev is not None and dev.name == "cli" else "person"
+        here = str(d.get("chat_id") or d.get("from_chat") or "")
+        if who == "agent" and res.get("settle_from") and not res.get("settled_at") \
+                and here == res.get("home_chat_id"):
+            who = "self"
         try:
             r = self.residents.add(res["agent_id"], d.get("title"), d.get("prompt"), d.get("schedule"),
                                    kind=d.get("kind") or "check", model=d.get("model"),
                                    cwd=(asking or {}).get("cwd") or d.get("cwd"),
-                                   created_by="agent" if dev is not None and dev.name == "cli" else "person")
+                                   created_by=who)
         except residentsmod.ResidentError as exc:
             raise self._resident_err(exc)
         log.info("routine %s (%s, %s) added for %s", r["id"], r["title"], r["schedule"], res["agent_id"])
@@ -5363,6 +5362,58 @@ class ResidentHost(residentsmod.Host):
                     await s.interrupt()
                 return residentsmod.Outcome(error=f"it took longer than {int(timeout // 60)} minutes")
             await asyncio.sleep(1.0)
+
+    async def settle(self, resident: dict, mine: list[dict], others: list[str]) -> bool:
+        srv = self.s
+        if srv.cfg.demo or srv.draining:
+            return False
+        home = str(resident["home_chat_id"])
+        chat = srv.db.get_chat(home)
+        if chat is None or chat.get("background"):
+            return False
+        s = srv.sessions.get(home)
+        # Never into a turn, or past something the owner is being asked.
+        if s.is_busy() or chat.get("status") != "idle" or chat.get("bg"):
+            return False
+        row = srv._resident_row(resident)
+        await s.send(residentsmod.settle_prompt(
+            row.get("label") or resident["agent_id"], (row.get("description") or "").strip().rstrip("."),
+            chat.get("cwd") or resident.get("cwd") or "~",
+            residentsmod.quiet_text(resident.get("quiet_start"), resident.get("quiet_end")),
+            mine, others), None, silent=True)
+        # The list shows what was last said here, and nobody said this.
+        chat = srv.db.update_chat(home, last_preview=chat.get("last_preview") or "")
+        await srv.broadcast({"seq": None, "chat_id": home, "event": "chat.updated", "data": chat,
+                             "ts": time.time()})
+        log.info("agent %s is settling in, in %s", resident["agent_id"], home)
+        return True
+
+    async def settled(self, chat_id: str, since: float) -> residentsmod.Outcome:
+        """The end of that one turn. Not `wait`: this chat is the owner's as
+        well, so it is never archived or interrupted, and what they go on to
+        say in it is not waited for."""
+        srv = self.s
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + residentsmod.RUN_TIMEOUT_S
+        idle_since: float | None = None
+        while loop.time() < deadline:
+            chat = srv.db.get_chat(chat_id)
+            if chat is None:
+                return residentsmod.Outcome(error="its chat was deleted")
+            ends = srv.db.tail_events(chat_id, ("turn.done", "turn.error"), limit=1)
+            if ends and ends[0]["ts"] >= since:
+                if ends[0]["event"] == "turn.error":
+                    return residentsmod.Outcome(error=str((ends[0]["data"] or {}).get("message") or "error"))
+                return residentsmod.Outcome()
+            s = srv.sessions.peek(chat_id)
+            if bool(s and s.is_busy()) or chat.get("status") != "idle":
+                idle_since = None
+            else:
+                idle_since = idle_since or loop.time()
+                if loop.time() - idle_since > self.LOST_S:
+                    return residentsmod.Outcome(error="the turn stopped without finishing")
+            await asyncio.sleep(1.0)
+        return residentsmod.Outcome(error="it took too long")
 
     def _file_away(self, chat_id: str) -> None:
         chat = self.s.db.get_chat(chat_id)
