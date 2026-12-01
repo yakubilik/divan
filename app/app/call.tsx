@@ -201,6 +201,9 @@ export default function Call() {
   // below that is about recognisers, silence timers and echo is the older half-duplex call, kept for a
   // build without the native engine or a computer without `voice.start`.
   const liveCall = useRef<VoiceSession | null>(attached);
+  /** The newest call this screen placed: what an older one still has to say is not this screen's any more. */
+  const newest = useRef<VoiceSession | null>(attached);
+  const placed = useRef(0);
   const [latency, setLatency] = useState<number | null>(attached ? lastLatency(attached) : null);
 
   // The stored choice has to reach the voice module before anything is spoken.
@@ -230,7 +233,7 @@ export default function Call() {
     await setPrefs({ emaOff: !on });
     setEmaEnabled(on);
     setVoice(voiceName(lang));
-    if (on) { setVoices(null); const sample = emaSample(); if (sample) speak(sample, lang, () => {}); }
+    if (on) { setVoices(null); const sample = emaSample(); if (sample && !live.current) speak(sample, lang, () => {}); }
   }, [lang, setPrefs]);
 
   const chooseVoice = useCallback(async (v: Speech.Voice) => {
@@ -242,8 +245,9 @@ export default function Call() {
     await pickVoice(lang);
     setVoice(voiceName(lang));
     setVoices(null);
-    // Say something in it, so the choice is made by ear and not by name.
-    speak(T('callVoiceTry'), lang, () => {});
+    // Say something in it, so the choice is made by ear and not by name. Not over a call that is up: the
+    // sample is another player, and the call's audio session is the call's.
+    if (!live.current) speak(T('callVoiceTry'), lang, () => {});
   }, [lang, prefs.voiceIds, prefs.emaOff, setPrefs, T]);
 
   const setPhaseBoth = useCallback((p: Phase) => { phaseRef.current = p; setPhase(p); }, []);
@@ -619,20 +623,24 @@ export default function Call() {
     setNote(null);
     setLatency(null);
     live.current = true;
+    newest.current = null;
+    const mine = ++placed.current;
     setPhaseBoth('dialling');
-    // One voice for the whole call, chosen before the first word.
-    const { voice: v, ema: onEma } = await liveApi.voice(lang, !prefs.emaOff);
+    stopSpeaking();                      // a voice's sample still playing is another player too
+    // One voice for the whole call, chosen before the first word. The ring and the pickup are the call's
+    // own too, played on its engine: another player would switch the audio session off under it when its
+    // clip ends (expo-audio does, 0.1 s after).
+    const [{ voice: v, ema: onEma }, tones] = await Promise.all([liveApi.voice(lang, !prefs.emaOff), liveApi.tones()]);
+    // Hung up meanwhile, and perhaps called again: this is not the call any more.
+    if (!live.current || mine !== placed.current) return true;
     setVoice(onEma ? voiceName(lang) : v.name);
     if (isTurkish(lang) && !onEma && !prefs.emaOff && emaAvailable()) setNote(T('callSystemVoiceWhole'));
-    await ring();
-    if (!live.current) return true;
-    await pickup();
-    if (!live.current) return true;
     const s = liveApi.create(v);
     liveCall.current = s;
-    s.subscribe((sn) => { if (liveCall.current === s || sn.state === 'ended') onLive(sn, s); });
-    await s.start({ chatId: chatId || null, lang, client: liveApi.client(), greeting: callLines(lang).greetingSpoken });
-    if (s.snapshot().ended === 'unsupported') {
+    newest.current = s;
+    s.subscribe((sn) => { if (newest.current === s) onLive(sn, s); });
+    await s.start({ chatId: chatId || null, lang, client: liveApi.client(), greeting: callLines(lang).greetingSpoken, tones });
+    if (s.snapshot().ended === 'unsupported' && newest.current === s) {
       liveCall.current = null;
       live.current = false;
       return false;
@@ -731,7 +739,7 @@ export default function Call() {
   useEffect(() => {
     const s = attached;
     if (!s) return;
-    return s.subscribe((sn) => { if (liveCall.current === s || sn.state === 'ended') onLive(sn, s); });
+    return s.subscribe((sn) => { if (newest.current === s) onLive(sn, s); });
   }, [attached, onLive]);
 
   useEffect(() => {

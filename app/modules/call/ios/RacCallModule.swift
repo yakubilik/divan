@@ -69,14 +69,22 @@ public class RacCallModule: Module {
     // The streaming call's audio (VoiceEngine.swift): echo-cancelled microphone in, one player out.
 
     /// `callKit` when the session belongs to a call CallKit answered.
-    AsyncFunction("voiceStart") { (callKit: Bool) in
-      guard let voice = self.voice else { throw VoiceError.notLoaded }
-      try voice.start(callKit: callKit || self.center?.callId != nil)
-    }.runOnQueue(.main)
+    AsyncFunction("voiceStart") { (callKit: Bool, promise: Promise) in
+      guard let voice = self.voice else { promise.reject(VoiceError.notLoaded); return }
+      voice.start(callKit: callKit || self.center?.callId != nil) { error in
+        if let error { promise.reject("voice", error.localizedDescription) } else { promise.resolve() }
+      }
+    }
 
-    AsyncFunction("voiceStop") {
-      self.voice?.stop()
-    }.runOnQueue(.main)
+    AsyncFunction("voiceStop") { (promise: Promise) in
+      guard let voice = self.voice else { promise.resolve(); return }
+      voice.stop { promise.resolve() }
+    }
+
+    /// The call's counters (VoiceEngine.report), for the line it leaves in the daemon's log.
+    Function("voiceReport") { () -> [String: Any] in
+      self.voice?.report() ?? [:]
+    }
 
     Function("voiceRunning") { () -> Bool in
       self.voice?.isRunning ?? false
