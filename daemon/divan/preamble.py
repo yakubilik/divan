@@ -38,9 +38,9 @@ STYLE_PATH = Path(__file__).with_name("house_style.md")
 # four facts above it. Kept out of the prompt itself: most turns never ask.
 DEEP_DOC = "docs/session-context.md"
 
-# The three kinds of work that go wrong the same way every time, each with the
+# The four kinds of work that go wrong the same way every time, each with the
 # method written down once. Named, not inlined, for the same reason as the doc
-# above: a chat that says "hey" should not pay for all three, and a session
+# above: a chat that says "hey" should not pay for all four, and a session
 # that is about to debug something can afford one file read.
 METHOD_DIR = "daemon/divan/method"
 
