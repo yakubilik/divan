@@ -470,7 +470,8 @@ class Server:
         # own warm fast layer, all following the chats they handed work to.
         self.voice = voicemod.Hub(self)
         # Resident agents: their routines, the runs, and what each is doing now.
-        self.residents = residentsmod.Scheduler(self.db.residents, ResidentHost(self))
+        self.residents = residentsmod.Scheduler(self.db.residents, ResidentHost(self),
+                                                settles=not self.cfg.demo)
         self._presence: dict[str, dict] = {}
         self._presence_task: asyncio.Task | None = None
         self._presence_again = False
@@ -1809,9 +1810,17 @@ class Server:
         target_dir = UPLOAD_DIR / safe_chat
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / f"{int(time.time())}-{stem}{ext}"
+        n = 1
+        while target.exists():
+            # Two of one name in one second: the first may still be being
+            # re-encoded, and must not have its file written over under it.
+            n += 1
+            target = target_dir / f"{int(time.time())}-{stem}-{n}{ext}"
         target.write_bytes(data)
         if kind == "image":
-            target = normalize_image(target)
+            # Off the loop: re-encoding is a subprocess, seconds long on a busy
+            # computer, and every socket waited for it.
+            target = await asyncio.to_thread(normalize_image, target)
         out = {"path": str(target), "name": target.name, "size": target.stat().st_size, "kind": kind,
                "url": f"/files?path={target}"}
         if kind == "audio":
@@ -4747,6 +4756,14 @@ class Server:
             if chat and chat.get("background"):
                 raise Err("background_chat", "a routine's run does not make or change routines")
 
+    def _settling_in(self, d: dict) -> dict | None:
+        """The agent whose settling-in run this request comes from. None for
+        any other chat, and for a run that names another agent."""
+        if not d.get("chat_id") or d.get("agent_id"):
+            return None
+        key = next((a for a, c in self.db.residents.settling().items() if c == d["chat_id"]), None)
+        return self.db.residents.resident(key) if key else None
+
     async def _resident_for(self, d: dict, create: bool = False) -> dict:
         """The resident a request is about: by `agent_id`, or by `chat_id` —
         the chat an agent is talking in, which becomes its home when it has
@@ -4827,7 +4844,7 @@ class Server:
             return await self.h_chat_create(None, {k: v for k, v in spec.items() if k != "agent_id"})
 
     def _resident_row(self, res: dict) -> dict:
-        n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"])
+        n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"] and r["created_by"] != "settle")
         home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
         look: dict = {}
         if not _agentless(res["agent_id"]):
@@ -4844,6 +4861,8 @@ class Server:
         if not look.get("label"):
             look["label"] = (home or {}).get("title") or res["agent_id"].split(":", 1)[-1]
         return {**residentsmod.public(res), **look, "routines": n,
+                # Deciding on its own routines right now.
+                "settling": res["agent_id"] in self.db.residents.settling(),
                 "last": (home or {}).get("last_preview") or "",
                 "presence": self._presence.get(res["agent_id"]) or self._presence_of(res)}
 
@@ -4976,15 +4995,12 @@ class Server:
             self.db.residents.drop_resident(a["id"])
             Path(a["path"]).unlink(missing_ok=True)
             raise
-        if d.get("brief"):
-            try:
-                self.residents.add(a["id"], "Morning brief",
-                                   residentsmod.MORNING_BRIEF.format(cwd=res.get("cwd") or "~"),
-                                   "daily 08:00", kind="check", created_by="person", cwd=res.get("cwd"))
-            except residentsmod.ResidentError as exc:
-                log.warning("agent %s: no morning brief: %s", a["id"], exc)
         log.info("agent %s made on %s by %s, home %s", a["id"], account_id or "default",
                  dev.name if dev else "-", cid)
+        try:
+            self.residents.tick()           # settles in at once, while its owner is there
+        except Exception:
+            log.exception("agent %s: the first tick failed", a["id"])
         self.resident_changed(a["id"])
         return {"resident": self._resident_row(self.db.residents.resident(a["id"])), "chat_id": cid}
 
@@ -5092,7 +5108,7 @@ class Server:
         agent = None
         if d.get("agent_id") or d.get("chat_id"):
             agent = (await self._resident_for(d))["agent_id"]
-        routines = self.db.residents.routines(agent)
+        routines = [r for r in self.db.residents.routines(agent) if r["created_by"] != "settle"]
         runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20)))
         out = []
         for r in routines:
@@ -5108,14 +5124,18 @@ class Server:
 
     async def h_routine_add(self, dev: Device, d: dict) -> dict:
         """`{chat_id | agent_id, title, prompt, schedule, kind?, model?}` -> the routine."""
-        self._not_from_a_run(d)
-        res = await self._resident_for(d, create=True)
+        # The one run that may: the agent settling in, for itself.
+        own = self._settling_in(d)
+        if own is None:
+            self._not_from_a_run(d)
+        res = own or await self._resident_for(d, create=True)
         asking = self.db.get_chat(str(d["chat_id"])) if d.get("chat_id") else None
+        who = "self" if own else "agent" if dev is not None and dev.name == "cli" else "person"
         try:
             r = self.residents.add(res["agent_id"], d.get("title"), d.get("prompt"), d.get("schedule"),
                                    kind=d.get("kind") or "check", model=d.get("model"),
                                    cwd=(asking or {}).get("cwd") or d.get("cwd"),
-                                   created_by="agent" if dev is not None and dev.name == "cli" else "person")
+                                   created_by=who)
         except residentsmod.ResidentError as exc:
             raise self._resident_err(exc)
         log.info("routine %s (%s, %s) added for %s", r["id"], r["title"], r["schedule"], res["agent_id"])
@@ -5363,6 +5383,11 @@ class ResidentHost(residentsmod.Host):
                     await s.interrupt()
                 return residentsmod.Outcome(error=f"it took longer than {int(timeout // 60)} minutes")
             await asyncio.sleep(1.0)
+
+    def describe(self, resident: dict) -> tuple[str, str, str]:
+        row = self.s._resident_row(resident)
+        return (row.get("label") or resident["agent_id"], (row.get("description") or "").strip().rstrip("."),
+                resident.get("cwd") or "~")
 
     def _file_away(self, chat_id: str) -> None:
         chat = self.s.db.get_chat(chat_id)

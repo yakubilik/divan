@@ -220,6 +220,9 @@ class ChatSession:
         # the interrupt has come back, rather than tearing the provider down
         # underneath a coroutine that is still draining it.
         self._handover: tuple[str | None, str] | None = None
+        #: What a silent turn was asked: on no timeline, so a move to another
+        #: sign-in has to carry it along itself.
+        self._unsaid: str | None = None
         # limit refusals handed to the pool in this run of turns (LIMIT_MOVES_MAX)
         self._limit_moves = 0
         # A wait the pool asked for before the turn opened, done by `_run`
@@ -743,6 +746,7 @@ class ChatSession:
                                 {"text": text, "attachments": attachments or [], "queued": True, **said}, True)
                 return True
             await self._prepare(text, attachments, announce=not silent, said=said)
+            self._unsaid = text if silent else None
             self.running = asyncio.create_task(self._run(text, attachments))
         return False
 
@@ -938,6 +942,13 @@ class ChatSession:
     async def _run(self, text: str | None, attachments: list[dict] | None,
                    continuation: bool = False) -> None:
         """Run the turn, then keep running whatever was queued behind it."""
+        try:
+            await self._run_all(text, attachments, continuation)
+        finally:
+            self._unsaid = None
+
+    async def _run_all(self, text: str | None, attachments: list[dict] | None,
+                       continuation: bool = False) -> None:
         self._limit_moves = 0
         if self._pending_wait is not None:
             # The account was spent before the turn opened. Wait here, in the
@@ -970,6 +981,9 @@ class ChatSession:
                     return
                 if text is None:
                     return
+                if self._unsaid and text != RESUME_NOTE:
+                    text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
+                             + self._unsaid)
                 attachments = None
                 continue
             async with self.lock:
@@ -980,9 +994,11 @@ class ChatSession:
                     # now, not to whatever gets typed next.
                     if self.provider is not None and self.provider.has_pending():
                         text, attachments, continuation = None, None, True
+                        self._unsaid = None
                         continue
                     return
                 text, attachments = self.queued.pop(0)
+                self._unsaid = None
             # A queued message was already announced when it arrived; it only
             # needs the provider and the status that a fresh send would set up.
             try:

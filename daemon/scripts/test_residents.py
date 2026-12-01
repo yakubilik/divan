@@ -51,6 +51,10 @@ class FakeHost(R.Host):
         self.delivered: list[tuple[str, str, str]] = []
         self.started: list[str] = []
         self.n = 0
+        self.during = None
+
+    def describe(self, resident):
+        return "Ada", "watches the mail", "/w"
 
     async def start(self, resident, routine, prompt, opened):
         self.n += 1
@@ -60,6 +64,8 @@ class FakeHost(R.Host):
         return cid
 
     async def wait(self, chat_id, timeout):
+        if self.during:
+            self.during()
         return self.script.pop(0) if self.script else R.Outcome(text="[SILENT]")
 
     async def deliver(self, resident, routine, run, text, status):
@@ -74,7 +80,7 @@ def fresh(clock_t: float):
     db = DB(Path(tempfile.mkdtemp(dir=HOME)) / "db.sqlite")
     host = FakeHost()
     sched = R.Scheduler(db.residents, host, clock=Clock(clock_t))
-    db.residents.put_resident("user:hermes", home_chat_id="home1", proactivity="normal")
+    db.residents.put_resident("user:hermes", home_chat_id="home1", proactivity="normal", settle_at=clock_t)
     return db, host, sched
 
 
@@ -278,6 +284,134 @@ async def main() -> None:
     await settle(sched3)
     check(host3.delivered == [("cut", "reported", "the report")] and db.residents.run(run_id)["delivered"] == 1,
           "2. a delivery cut off by a restart arrives once afterwards")
+
+    # 13. an agent settles in: once, by itself, with routines of its own
+    def newcomer(t: float = t0, **fields):
+        db, host, sched = fresh(t)
+        db.residents.put_resident("user:ada", **{"home_chat_id": "home2", "created_at": t, **fields})
+        return db, host, sched
+
+    async def turn(sched) -> None:
+        sched.tick()
+        await settle(sched)
+
+    db, host, sched = newcomer()
+    refused: list[str] = []
+    said = R.Outcome(text="I will watch the mail.")
+
+    def sets_routines() -> None:
+        check(db.residents.settling() == {"user:ada": "run1"},
+              "13. its run, and only its run, may set routines")
+        for n, (sch, kind) in enumerate([("every 30m", "check"), ("daily 08:00", "task"),
+                                         ("at 2026-12-03 09:00", "check"), *[("daily 09:00", "check")] * 5]):
+            try:
+                sched.add("user:ada", f"r{n}", "x", sch, kind=kind, created_by="self")
+            except R.ResidentError as exc:
+                refused.append(exc.code)
+    host.during, host.script = sets_routines, [said]
+    await turn(sched)
+    host.during = None
+    own = [r for r in db.residents.routines("user:ada") if r["created_by"] == "self"]
+    check(host.delivered == [("Settling in", "reported", "I will watch the mail.")],
+          "13. an agent with a home settles in without being asked, and says what it will watch")
+    check("watches the mail" in host.started[0] and "Do not create, change or remove routines" not in host.started[0],
+          "13. it is told what it was made for")
+    check(refused == ["too_often", "settling", "settling", "too_many_routines"] and len(own) == 4,
+          f"13. it may set four recurring checks, an hour apart or more (refused {refused})")
+    check(not db.residents.settling(), "13. and no more once it is over")
+    sched.clock.t += 30
+    await turn(sched)
+    check(len(host.started) == 1, "13. once")
+    r = sched.add("user:ada", "asked", "x", "every 30m", created_by="agent")
+    check(bool(r), "13. what the owner asks for later is not held to that")
+
+    for why, fields in (("paused", {"paused": 1}), ("told not to speak up", {"proactivity": "off"}),
+                        ("with no home yet", {"home_chat_id": None})):
+        db, host, sched = newcomer(**fields)
+        await turn(sched)
+        check(host.started == [], f"13. not an agent {why}")
+        db.residents.put_resident("user:ada", paused=0, proactivity="normal", home_chat_id="home2")
+        await turn(sched)
+        check(len(host.started) == 1, f"13. until it is no longer {why}")
+    db, host, sched = fresh(t0)
+    db.residents.put_resident("chat:c9", home_chat_id="c9")
+    await turn(sched)
+    check(host.started == [], "13. not a chat with no agent")
+
+    night = local(2026, 12, 1, 3, 0)
+    db, host, sched = newcomer(night, created_at=night - 86400)
+    await turn(sched)
+    check(host.started == [], "13. an agent that was here before is not settled in at night")
+    db, host, sched = newcomer(night)
+    await turn(sched)
+    check(len(host.started) == 1, "13. one made just now is")
+
+    db, host, sched = newcomer()
+    host.script = [R.Outcome(error="plan limit"), R.Outcome(error="plan limit"), said]
+    await turn(sched)
+    sched.clock.t += 60
+    await turn(sched)
+    check(len(host.started) == 1 and host.delivered == [], "13. a failed one is not tried again at once")
+    sched.clock.t += R.SETTLE_RETRY_S[0]
+    await turn(sched)
+    sched.clock.t += R.SETTLE_RETRY_S[1] + 86400
+    await turn(sched)
+    check([s for _, s, _ in host.delivered] == ["failed", "reported"],
+          f"13. it comes back, late too, and says it failed once (got {host.delivered})")
+
+    db, host, sched = newcomer()
+    host.script = [R.Outcome(error="plan limit")] * 99
+    sched.clock.t += 43200
+    for _ in range(30):
+        await turn(sched)
+        sched.clock.t += 86400
+    check(len(host.started) == R.FAIL_LIMIT, "13. not for ever")
+
+    db, host, sched = newcomer()
+    host.script = [R.Outcome(error="x"), said]
+    await turn(sched)
+    db.residents.put_resident("user:ada", paused=1)
+    sched.clock.t += 86400
+    await turn(sched)
+    check(len(host.started) == 1, "13. a pause holds the retry")
+    db.residents.put_resident("user:ada", paused=0)
+    await turn(sched)
+    check(len(host.started) == 2, "13. and does not lose it")
+
+    db, host, sched = newcomer()
+    host.during = lambda: db.residents.drop_resident("user:ada")
+    host.script = [said]
+    await turn(sched)
+    check(host.delivered == [] and db.residents.resident("user:ada") is None,
+          "13. an agent removed meanwhile stays removed, and says nothing")
+
+    db, host, sched = newcomer()
+    sched._settle_in(t0)
+    row = next(r for r in db.residents.routines("user:ada") if r["created_by"] == "settle")
+    db.residents.claim(row, t0)
+    db.residents.set_routine(row["id"], enabled=0, next_run_at=None)
+    await sched.recover()
+    sched.clock.t += 30
+    await turn(sched)
+    check(len(host.started) == 1, "13. a restart before its run had a chat starts it again")
+
+    db, host, sched = newcomer()
+    db.residents.put_resident("user:can", home_chat_id="home3", created_at=t0)
+    sched.tick()
+    check(len(sched.tasks) == 1, "13. one agent settles in at a time")
+    await settle(sched)
+    await turn(sched)
+    check(len(host.started) == 2, "13. and then the next")
+
+    db, host, sched = newcomer(local(2026, 12, 1, 22, 50))
+    host.script = [R.Outcome(error="x"), said]
+    await turn(sched)
+    sched.clock.t += 7200
+    await turn(sched)
+    check(len(host.started) == 1, "13. a retry does not come at night")
+    sched.clock.t += 8 * 3600
+    await turn(sched)
+    check(len(host.started) == 2, "13. but in the morning")
 
     # 9. notes reach the next turn once
     db, host, sched = fresh(t0)

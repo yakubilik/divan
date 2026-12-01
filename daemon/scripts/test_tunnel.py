@@ -10,6 +10,7 @@ keys come from a fetcher that hands back ones made here.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import atexit
 import contextlib
 import io
@@ -228,6 +229,19 @@ def main() -> None:
         got = [ws_code(client, local), http(client, "GET", "/files", local, **files),
                http(client, "POST", "/upload", local, files={"file": ("a.txt", b"x")})]
         check(got == [0, 200, 200], "the same token off the tunnel works as before", repr(got))
+        on_loop: list[bool] = []
+
+        def shrink(path):
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(True)
+            except RuntimeError:
+                on_loop.append(False)
+            return path
+        kept, server_mod.normalize_image = server_mod.normalize_image, shrink
+        http(client, "POST", "/upload", local, files={"file": ("a.png", b"\x89PNG\r\n\x1a\n" + b"x" * 64)})
+        server_mod.normalize_image = kept
+        check(on_loop == [False], "a picture is re-encoded off the event loop, which every socket shares", repr(on_loop))
         got = [ws_code(client, panel), http(client, "GET", "/files", panel, **files)]
         check(got == [4401, 401], "a tunnel token off the tunnel is refused", repr(got))
         sent.clear()
