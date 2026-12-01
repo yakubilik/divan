@@ -132,8 +132,9 @@ flowchart LR
 2. **The roster and the home screen.** On the desktop panel first. Agents are
    drawn as Skola Labs' Evren students rather than abstract avatars: the pose
    is the state (facing you, writing, back turned at the desk, walking to you
-   with news), and a doctor or engineer grows through four stages with the
-   work done, as an Evren student grows with the hours studied. An agent's
+   with news). (A doctor and an engineer that grew through four stages with
+   the work done were tried on 2026-12-01 and taken out: a counter that
+   looked like progress and meant nothing.) An agent's
    sheet holds its routines, recent runs, how forward it is and its quiet
    hours; an agent is made on the panel with a name, a character, a
    personality and, if wanted, a morning brief. The phone follows.

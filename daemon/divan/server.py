@@ -4842,11 +4842,7 @@ class Server:
                 look[k] = res[k]
         if not look.get("label"):
             look["label"] = (home or {}).get("title") or res["agent_id"].split(":", 1)[-1]
-        work = self.db.residents.work_done(res["agent_id"])
-        if home:
-            work += len(self.db.tail_events(home["id"], ("turn.done",), limit=500))
-        return {**residentsmod.public(res), **look, "routines": n, "work": work,
-                "stage": residentsmod.stage(work),
+        return {**residentsmod.public(res), **look, "routines": n,
                 "last": (home or {}).get("last_preview") or "",
                 "presence": self._presence.get(res["agent_id"]) or self._presence_of(res)}
 
@@ -5148,8 +5144,8 @@ class Server:
         except Exception:
             found = None
         if found:
-            # Hermes on the path that grows: the agent that is always there
-            # becomes the one with the most to show for it.
+            # Hermes as the engineer: the agent that is always there, drawn in
+            # the character whose pose shows what it is doing.
             self.db.residents.put_resident(found["id"], provider="claude", cwd=self.new_chat_cwd(),
                                            label=found.get("label") if found.get("label") != found["name"]
                                            else found["name"].capitalize(),
