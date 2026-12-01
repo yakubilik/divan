@@ -173,6 +173,17 @@ second one while both sides were only looking for the first.
 `scripts/e2e.py` is the one that spends real model turns. Run it when you have
 touched the session or the provider adapters.
 
+All of it at once, the way CI runs it, on your own computer:
+
+```bash
+sh scripts/check.sh                # audit, docs, daemon, app and web, side by side
+sh scripts/check.sh daemon web     # only those parts
+```
+
+It ends `all parts passed` or names the part that failed and shows the end of
+its log. It runs on the one Python you have, so the two ends of the range are
+still CI's to check.
+
 Everything above except `smoke.py` and `e2e.py` also runs on CI
 (`.github/workflows/ci.yml`) against the two ends of the supported Python range,
 because the middle is what everybody develops on and the ends are where it

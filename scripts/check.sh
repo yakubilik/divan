@@ -1,0 +1,125 @@
+#!/bin/sh
+# Every check CI runs, on this computer, side by side.
+#
+#     sh scripts/check.sh                 # all five parts
+#     sh scripts/check.sh daemon web      # only those
+#
+# The parts are the jobs of .github/workflows/ci.yml, command for command:
+# audit, docs, daemon, app, web. Each writes to a log of its own; the last
+# lines printed say which passed, and a failed part's log tail is shown. The
+# exit status is non-zero if any part failed.
+#
+# This is the check to wait for before a merge. GitHub runs the same jobs on
+# Linux and on the two ends of the Python range, which this cannot; that run
+# is a second opinion to read afterwards, not something to wait on.
+#
+# From a git worktree it borrows what the main checkout has installed: its
+# daemon venv, and its node_modules when the lockfile is the same (a link,
+# removed again at the end). Otherwise it installs with `npm ci`. Set PYTHON
+# to choose the interpreter. The web part builds the panel into this tree's
+# daemon/divan/webui, as `npm run build` always does.
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MAIN="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
+[ -d "$MAIN" ] || MAIN="$ROOT"
+
+if [ -z "$PYTHON" ]; then
+  for p in "$ROOT"/daemon/.venv*/bin/python "$MAIN"/daemon/.venv*/bin/python; do
+    [ -x "$p" ] && { PYTHON="$p"; break; }
+  done
+fi
+PYTHON="${PYTHON:-python3}"
+
+# In /tmp, not $TMPDIR: inside a Divan chat $TMPDIR is a folder of the running
+# daemon's home, and tests that ask "is this path inside the daemon's home?"
+# then get yes for their own scratch files.
+LOGS="$(mktemp -d /tmp/divan-check.XXXXXX)"
+LINKED=""
+# The links go whatever ends the run, a Ctrl-C included.
+unlink_modules() { for d in $LINKED; do rm -f "$ROOT/$d/node_modules"; done; LINKED=""; }
+trap unlink_modules EXIT
+trap 'unlink_modules; exit 130' INT TERM
+
+modules() {                       # modules <dir> <npm ci flags>
+  [ -d "$ROOT/$1/node_modules" ] && return 0
+  if [ "$MAIN" != "$ROOT" ] && [ -d "$MAIN/$1/node_modules" ] \
+     && cmp -s "$ROOT/$1/package-lock.json" "$MAIN/$1/package-lock.json"; then
+    ln -s "$MAIN/$1/node_modules" "$ROOT/$1/node_modules" && LINKED="$LINKED $1"
+  else
+    (cd "$ROOT/$1" && npm ci $2)
+  fi
+}
+
+part_audit() {
+  cd "$ROOT" && "$PYTHON" scripts/test_audit.py && "$PYTHON" scripts/audit.py \
+    && "$PYTHON" scripts/test_i18n_keys.py && "$PYTHON" scripts/test_required_checks.py \
+    && "$PYTHON" scripts/test_no_old_name.py
+}
+
+part_docs() {
+  cd "$ROOT" && "$PYTHON" scripts/test_check_links.py && "$PYTHON" scripts/check-links.py
+}
+
+part_daemon() {
+  # A home of its own, whatever this shell was given: a chat's environment
+  # names the running daemon's.
+  DIVAN_HOME="$LOGS/home"; TMPDIR="$LOGS/tmp"; export DIVAN_HOME TMPDIR
+  mkdir -p "$DIVAN_HOME" "$TMPDIR"
+  cd "$ROOT/daemon" && "$PYTHON" -c "import divan, divan.server" \
+    && PYTHON="$PYTHON" sh scripts/ci.sh && "$PYTHON" -m pytest -q tests
+}
+
+part_app() {
+  cd "$ROOT/app" && npx tsc --noEmit \
+    && node scripts/test-login-web.cjs && node scripts/test-ustabasi.cjs
+}
+
+part_web() {
+  cd "$ROOT/web" && npm run build && npm test || return 1
+  if [ -e ../daemon/divan/webui/dev-host.json ]; then
+    echo "dev-host.json shipped in the panel build" >&2; return 1
+  fi
+  test -s ../daemon/divan/webui/build.json
+}
+
+PARTS="${*:-audit docs daemon app web}"
+for part in $PARTS; do
+  case "$part" in audit|docs|daemon|app|web) ;; *) echo "no such part: $part" >&2; exit 2 ;; esac
+done
+# Installed before anything runs, and not side by side: two `npm ci` at once
+# fight over the cache.
+for part in $PARTS; do
+  case "$part" in
+    app) modules app --legacy-peer-deps > "$LOGS/app.install.log" 2>&1 || { echo "app: npm ci failed, see $LOGS/app.install.log"; exit 1; } ;;
+    web) modules web "" > "$LOGS/web.install.log" 2>&1 || { echo "web: npm ci failed, see $LOGS/web.install.log"; exit 1; } ;;
+  esac
+done
+
+for part in $PARTS; do
+  (
+    began=$(date +%s)
+    ( "part_$part" ) > "$LOGS/$part.log" 2>&1
+    echo "$? $(( $(date +%s) - began ))" > "$LOGS/$part.rc"
+  ) &
+done
+wait
+unlink_modules
+
+failed=""
+for part in $PARTS; do
+  read -r rc secs < "$LOGS/$part.rc"
+  if [ "$rc" = "0" ]; then
+    echo "ok      $part (${secs}s)"
+  else
+    echo "FAILED  $part (${secs}s), the end of $LOGS/$part.log:"
+    tail -n 25 "$LOGS/$part.log" | sed 's/^/    /'
+    failed="$failed $part"
+  fi
+done
+echo "daemon tests ran on $("$PYTHON" -c 'import platform; print("Python", platform.python_version(), "on", platform.system())')"
+if [ -n "$failed" ]; then
+  echo "failed:$failed (logs kept in $LOGS)"
+  exit 1
+fi
+rm -rf "$LOGS"
+echo "all parts passed"
