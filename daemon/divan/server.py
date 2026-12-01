@@ -1811,7 +1811,9 @@ class Server:
         target = target_dir / f"{int(time.time())}-{stem}{ext}"
         target.write_bytes(data)
         if kind == "image":
-            target = normalize_image(target)
+            # Off the loop: re-encoding is a subprocess, seconds long on a busy
+            # computer, and every socket waited for it.
+            target = await asyncio.to_thread(normalize_image, target)
         out = {"path": str(target), "name": target.name, "size": target.stat().st_size, "kind": kind,
                "url": f"/files?path={target}"}
         if kind == "audio":
