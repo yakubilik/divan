@@ -31,6 +31,7 @@ from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
 from . import secret_share
+from .talk.service import TalkService
 from . import lang as langmod
 from . import plane_gateway as plane_gw
 from . import accounts as acct
@@ -401,6 +402,9 @@ class Server:
         # allowed in gets its 403 before anything here looks at the request.
         self.app.add_middleware(TunnelGate, cfg=self.cfg, access=self.tunnel_access)
         self.app.websocket("/ws")(self.ws_endpoint)
+        # The realtime call: its own socket, behind the same doors (talk/service.py).
+        self.talk = TalkService(self, CONFIG_DIR)
+        self.app.websocket("/talk")(self.talk.endpoint)
         self.app.get("/health")(lambda: {"ok": True, "version": __version__})
         self.app.get("/lan/proof")(self.lan_proof)
         self.app.post("/upload")(self.upload)
@@ -4676,6 +4680,8 @@ class Server:
             "transcription": bool(transcribe_known()),
             # False hides the call button in the apps (`voice_call = false`).
             "call": self.cfg.voice_call,
+            # The realtime call (`/talk`); false hides its button (`talk = false`).
+            "talk": self.cfg.talk,
             "npm": tools.npm_available(),
             # Every device is told, every time it asks and every time it
             # changes. A computer that can be driven from a pocket does not get

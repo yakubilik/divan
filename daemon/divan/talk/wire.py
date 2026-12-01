@@ -60,3 +60,13 @@ def frame(kind: int, payload: bytes) -> bytes:
 
 def jframe(obj: dict) -> bytes:
     return frame(J, json.dumps(obj, ensure_ascii=False).encode())
+
+
+def build() -> str:
+    """What this code is, so a daemon never talks to an engine from before an update."""
+    import hashlib
+    from pathlib import Path
+    h = hashlib.sha1()
+    for f in sorted(Path(__file__).parent.glob("*.py")):
+        h.update(f.read_bytes())
+    return h.hexdigest()[:12]

@@ -115,7 +115,7 @@ class Stt:
         self._tok = get_tokenizer(self.model.is_multilingual, num_languages=self.model.num_languages,
                                   task="transcribe")
 
-    def hear(self, pcm: np.ndarray, langs: tuple[str, ...], prefer: str, prompt: str | None) -> Heard:
+    def hear(self, pcm: np.ndarray, langs: tuple[str, ...], prefer: str, hints: dict | None) -> Heard:
         mx, t0 = self._mx, time.perf_counter()
         mel = self._audio.log_mel_spectrogram(pcm, n_mels=self.model.dims.n_mels, padding=self._audio.N_SAMPLES)
         mel = self._audio.pad_or_trim(mel, self._audio.N_FRAMES, axis=-2).astype(mx.float16)
@@ -131,7 +131,7 @@ class Stt:
         res = None
         for temp in (0.0, 0.2, 0.4):
             opt = self._dec.DecodingOptions(language=lang, task="transcribe", temperature=temp,
-                                            without_timestamps=True, prompt=prompt or None, fp16=True,
+                                            without_timestamps=True, prompt=(hints or {}).get(lang) or None, fp16=True,
                                             sample_len=120)
             res = self._dec.decode(self.model, feats, opt)[0]
             if res.compression_ratio <= 2.4 and res.avg_logprob >= -1.0:
@@ -237,7 +237,7 @@ class Brain:
                 break
             made.append(token)
             detok.add_token(token)
-            out = detok.text + detok.last_segment if hasattr(detok, "text") else out
+            out = detok.text
             if "\n" in out.strip() or stop():
                 break
             on_text(out)
@@ -255,7 +255,7 @@ class Brain:
 
 
 # ── speech ─────────────────────────────────────────────────────────────────
-_CLAUSE = re.compile(r"(?<=[.!?…])\s+|(?<=[,;:])\s+(?=\S)")
+_CLAUSE = re.compile(r"(?<=[.!?…])(?:\s+|$)|(?<=[,;:])\s+(?=\S)")
 
 
 def first_clause(text: str, min_words: int = 3) -> int:
@@ -268,12 +268,15 @@ def first_clause(text: str, min_words: int = 3) -> int:
 
 
 class TurkishVoice:
-    """Yazgi, streamed in 160 ms steps: first audio after two codec frames and
-    two of lookahead instead of the library's six and four, measured at 134 ms
-    against 388 with no audible seam (24 dB against the unstreamed audio, the
-    same as the library's own setting)."""
+    """Yazgi, streamed in our own steps. The library yields its first audio
+    after six codec frames and four of lookahead, then a second at a time;
+    here the first chunk is two frames with two of lookahead (first audio at
+    134 ms against 388, measured, and 24 dB against the unstreamed audio, the
+    same as the library's own setting), and the chunks grow only as fast as
+    the audio already sent buys time for, so the phone never runs dry."""
 
-    FIRST, RIGHT, WINDOW, EVERY = 2, 2, 12, 2
+    RIGHT, EVERY = 2, 2
+    STEPS = (2, 4, 6, 10, 12)       # frames per chunk; the last repeats
     RATE = 24000
 
     def __init__(self, pronunciations: dict | None = None):
@@ -284,28 +287,48 @@ class TurkishVoice:
         self._torch, self._synth = torch, synth
         self.tts = YazgiTTS(device="cpu", pronunciations=pronunciations)
         self.lock = threading.Lock()
-        inner = self.tts.fast.stream
-
-        def stream(text, ref, spk=None, max_frames=400, temperature=0.8, pred_temperature=0.3,
-                   use_ref=True, check_every=self.EVERY):
-            return inner(text, ref, spk, max_frames, temperature, pred_temperature, use_ref, self.EVERY)
-        self._fast_stream = stream
 
     def speak(self, text: str, voice: str, pronunciations: dict | None = None):
         """Yield float32 chunks at 24 kHz. Hold `lock` for the whole stream."""
-        synth = self._synth
-        inputs = self.tts._inputs(voice if voice in self.tts.voices else "female-01", None, 0.7, 0.3)
-        if pronunciations is not None:
-            inputs["pronunciations"] = pronunciations
-        fast = inputs["fast"]
-        old_stream, old_right = fast.stream, synth.RIGHT
-        fast.stream, synth.RIGHT = self._fast_stream, self.RIGHT
-        try:
-            with self._torch.no_grad():
-                yield from synth.stream(self.tts.model, self.tts.codec, text, first=self.FIRST,
-                                        window=self.WINDOW, **inputs)
-        finally:
-            fast.stream, synth.RIGHT = old_stream, old_right
+        torch, synth, tts = self._torch, self._synth, self.tts
+        inp = tts._inputs(voice if voice in tts.voices else "female-01", None, 0.7, 0.3)
+        fast, ref, spk, use_ref = inp["fast"], inp["ref"], inp["spk"], inp["use_ref"]
+        sampling = {"temperature": inp["temperature"], "pred_temperature": inp["pred_temperature"]}
+        pron = inp["pronunciations"] if pronunciations is None else pronunciations
+        frame, left, right = synth.FRAME, synth.LEFT, self.RIGHT
+        with torch.no_grad():
+            for chunk in synth.chunks(synth.normalize(text, pron)):
+                ids = synth.encode(chunk)
+                if not ids:
+                    continue
+                seq, sent, step = None, 0, 0
+
+                def decode(upto: int, final: bool):
+                    nonlocal sent
+                    lo, hi = max(0, sent - left), (upto if final else upto + right)
+                    audio = tts.codec.decode(seq[lo:hi].T[None])[0].float().cpu().numpy()
+                    audio = audio[(sent - lo) * frame:(upto - lo) * frame]
+                    if sent == 0:
+                        audio = synth.fade(audio, fade_out=0)
+                    if final:
+                        audio = synth.fade(audio, fade_in=0)
+                    sent = upto
+                    return audio
+                for block in fast.stream(ids, ref, spk, 40 + 2 * len(ids), sampling["temperature"],
+                                         sampling["pred_temperature"], use_ref, self.EVERY):
+                    if not len(block):
+                        continue
+                    seq = block if seq is None else torch.cat([seq, block])
+                    while True:
+                        want = self.STEPS[min(step, len(self.STEPS) - 1)]
+                        if len(seq) - sent < want + right:
+                            break
+                        step += 1
+                        yield decode(sent + want, False)
+                if seq is not None and sent < len(seq):
+                    yield decode(len(seq), True)
+                if seq is not None:
+                    yield np.zeros(int(self.RATE * synth.pause_after(chunk)), np.float32)
 
 
 class EnglishVoice:

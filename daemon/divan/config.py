@@ -292,6 +292,13 @@ class Config:
     # (call_record.py), to find out what a call got wrong. Off unless set by
     # hand: it is somebody's voice.
     voice_record: bool = False
+    # The realtime call (divan/talk, docs/TALK.md). `talk = false` refuses it
+    # and hides the button. `talk_engine` is the socket of an engine somebody
+    # else runs for the whole computer; empty, the daemon starts its own.
+    talk: bool = True
+    talk_engine: str = ""
+    talk_voice_tr: str = "female-01"
+    talk_voice_en: str = "af_heart"
     # The office (office.py): this computer's agents as a pixel office, from
     # the hook lines of pixtuoid's shim. Off unless set by hand: the socket is
     # per macOS user, so a second daemon under the same user (another person's
@@ -366,6 +373,11 @@ class Config:
         cfg.voice = raw.get("voice") is not False
         cfg.voice_call = raw.get("voice_call") is not False
         cfg.voice_record = raw.get("voice_record") is True
+        cfg.talk = raw.get("talk") is not False
+        cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
+        for key in ("talk_voice_tr", "talk_voice_en"):
+            if isinstance(raw.get(key), str) and raw[key]:
+                setattr(cfg, key, raw[key])
         cfg._hand_seen = {"voice": cfg.voice, "voice_call": cfg.voice_call, "voice_record": cfg.voice_record}
         cfg.devices = devices
         cfg.accounts = accounts
@@ -426,6 +438,10 @@ class Config:
             "voice": self.voice,
             "voice_call": self.voice_call,
             "voice_record": self.voice_record,
+            "talk": self.talk,
+            "talk_engine": self.talk_engine,
+            "talk_voice_tr": self.talk_voice_tr,
+            "talk_voice_en": self.talk_voice_en,
             "office": self.office,
             # Left out once, and `bypass_asks = false` set by hand was gone
             # after the next pairing — the exact trap the comment above names.

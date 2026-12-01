@@ -10,7 +10,7 @@ the models are loaded once and the GPU is queued rather than fought over.
 What happens after the caller stops speaking, in audio time (docs/TALK.md):
 
      0 ms  last speech window
-    96 ms  three silent windows: recognition starts on what was said so far,
+    64 ms  two silent windows: recognition starts on what was said so far,
            and the end-of-turn model reads the audio
    ~430 ms  the words are known; the answering model starts on them (its prompt
            up to the caller's words was evaluated while they spoke)
@@ -50,7 +50,7 @@ log = logging.getLogger("divan.talk.engine")
 WIN_MS = 32
 START_WINDOWS = 3          # ~100 ms of speech starts an utterance
 BARGE_WINDOWS = 8          # ~250 ms while the engine itself is speaking
-KICK_WINDOWS = 3           # silence before recognition starts
+KICK_WINDOWS = 2           # silence before recognition starts
 RESUME_WINDOWS = 2         # speech that cancels a pause
 SHORT_WINDOWS = 9          # ~288 ms: commit after a finished sentence
 LONG_WINDOWS = 31          # ~1 s: commit after an unfinished one
@@ -145,6 +145,9 @@ class Engine:
             except Exception as exc:
                 log.warning("no Turkish voice: %s", exc)
         try:
+            # Two threads importing `transformers` at once meet a half-built
+            # module (its imports are lazy): do it here, before either starts.
+            from transformers import AutoTokenizer, WhisperFeatureExtractor  # noqa: F401
             await asyncio.gather(self.gpu.submit(0, gpu_models), loop.run_in_executor(self.cpu, cpu_models))
             log.info("models ready in %.1f s", time.perf_counter() - t0)
         except Exception as exc:
@@ -173,7 +176,7 @@ class Line:
         self.system = cfg.get("system") or ""
         self.shots = cfg.get("shots") or []
         self.state = cfg.get("state") or ""
-        self.hint = cfg.get("hint") or ""
+        self.hints = cfg.get("hints") or {}
         self.voices = cfg.get("voices") or {}
         self.pron = cfg.get("pronunciations") or {}
         self.noise = {_norm(x) for x in cfg.get("noise") or []}
@@ -332,9 +335,8 @@ class Line:
 
     async def _speculation(self, sid: int, audio: np.ndarray, force: bool) -> None:
         e = self.e
-        prompt = self.hint or None
         turn = None if force else self.loop.run_in_executor(e.cpu, e.turn.complete, audio)
-        heard = await e.gpu.submit(0, e.stt.hear, audio, self.langs, self.lang, prompt)
+        heard = await e.gpu.submit(0, e.stt.hear, audio, self.langs, self.lang, self.hints)
         if turn is not None:
             p = await turn
             if sid == self.spec:
@@ -602,8 +604,8 @@ class Line:
         op = m.get("op")
         if op == "state":
             self.state = m.get("text") or ""
-            if "hint" in m:
-                self.hint = m.get("hint") or ""
+            if "hints" in m:
+                self.hints = m.get("hints") or {}
             if self.phase == "idle":
                 self._warm()
         elif op == "mode":
@@ -642,9 +644,11 @@ class Line:
         await self._reply(sid, heard, {"eos_t": eos_t, "respond": True})
 
 
-async def serve(path: str) -> None:
+async def serve(path: str, idle_exit: float = 0.0) -> None:
     engine = Engine(int(os.environ.get("DIVAN_TALK_VOICES", "2")))
     loader = asyncio.ensure_future(engine.load())
+    stop = asyncio.Event()
+    build, last_call = wire.build(), [time.monotonic()]
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         line: Line | None = None
@@ -664,6 +668,12 @@ async def serve(path: str) -> None:
                 if op == "stats":
                     send(wire.jframe({"ev": "stats", **engine.stats()}))
                 elif op == "open" and line is None:
+                    if m.get("build") not in (None, build):
+                        # The code changed under this process: leave, once nobody is talking.
+                        send(wire.jframe({"ev": "error", "message": "build"}))
+                        if not engine.calls:
+                            stop.set()
+                        break
                     await engine.ready.wait()
                     if engine.error or not engine.stt:
                         send(wire.jframe({"ev": "error", "message": engine.error or "models did not load"}))
@@ -684,6 +694,7 @@ async def serve(path: str) -> None:
             if line:
                 line.close()
                 engine.calls.discard(line)
+                last_call[0] = time.monotonic()
             writer.close()
 
     if os.path.exists(path):
@@ -691,10 +702,18 @@ async def serve(path: str) -> None:
     server = await asyncio.start_unix_server(handle, path=path)
     os.chmod(path, int(os.environ.get("DIVAN_TALK_SOCKET_MODE", "600"), 8))
     log.info("talk engine listening on %s", path)
-    stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+
+    async def idle() -> None:
+        while idle_exit > 0:
+            await asyncio.sleep(15)
+            if not engine.calls and time.monotonic() - last_call[0] > idle_exit:
+                log.info("nobody has called for %d s: leaving", idle_exit)
+                stop.set()
+    watcher = asyncio.ensure_future(idle())
     await stop.wait()
+    watcher.cancel()
     server.close()
     loader.cancel()
     try:
@@ -706,9 +725,11 @@ async def serve(path: str) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Divan talk engine")
     ap.add_argument("--socket", required=True)
+    ap.add_argument("--idle-exit", type=float, default=0.0,
+                    help="leave after this many seconds without a call (0: stay)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    asyncio.run(serve(args.socket))
+    asyncio.run(serve(args.socket, args.idle_exit))
 
 
 if __name__ == "__main__":
