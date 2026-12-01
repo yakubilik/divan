@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { pack } from './lang';
 import * as Speech from 'expo-speech';
-import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
+import { createAudioPlayer, setIsAudioActiveAsync, type AudioPlayer } from 'expo-audio';
 import { ExpoSpeechRecognitionModule } from '@jamsch/expo-speech-recognition';
 import { getLocales } from 'expo-localization';
 import * as ema from './ema';
@@ -268,6 +268,19 @@ export function stopSpeaking() {
   speaker.stop();
 }
 
+/** How long after a player of expo-audio is paused its module switches the audio session off (0.1 s), and
+ *  some room. */
+export const EXPO_LETS_GO_MS = 250;
+
+/** Every other player in the app silent, and through with the audio session, before a call takes it: a voice's
+ *  sample or a voice message left playing would switch the session off under the call when it ends. */
+export async function quietForCall(): Promise<void> {
+  const speaking = speaker.busy();
+  stopSpeaking();
+  try { await setIsAudioActiveAsync(false); } catch {}
+  if (speaking) await new Promise((r) => setTimeout(r, EXPO_LETS_GO_MS));
+}
+
 // ── the sound of a call ───────────────────────────────────────────────────────
 /** A call that begins with a synthesised voice saying hello begins nowhere: you
  *  have no idea whether it is connecting, whether it heard you, whether there is
@@ -280,6 +293,8 @@ export function stopSpeaking() {
  *  answers in about a second instead of four. */
 const RING_MS = 2000;      // ring.wav, synthesised at 425 Hz — European ringback
 const PICKUP_MS = 90;      // pickup.wav
+export const RING_VOLUME = 0.5;
+export const PICKUP_VOLUME = 0.6;
 
 function playOnce(mod: number, ms: number, volume: number): Promise<void> {
   return new Promise((resolve) => {
@@ -305,9 +320,9 @@ function playOnce(mod: number, ms: number, volume: number): Promise<void> {
 }
 
 export function ring(): Promise<void> {
-  return playOnce(require('../assets/sound/ring.wav'), RING_MS, 0.5);
+  return playOnce(require('../assets/sound/ring.wav'), RING_MS, RING_VOLUME);
 }
 
 export function pickup(): Promise<void> {
-  return playOnce(require('../assets/sound/pickup.wav'), PICKUP_MS, 0.6);
+  return playOnce(require('../assets/sound/pickup.wav'), PICKUP_MS, PICKUP_VOLUME);
 }

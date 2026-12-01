@@ -4,7 +4,7 @@ import { onCallEvent, voiceEngine } from '../modules/call';
 import * as ema from './ema';
 import { client } from './ws';
 import { isTurkish } from './tts/speaker';
-import { locale, pickVoice } from './voice';
+import { locale, pickVoice, PICKUP_VOLUME, RING_VOLUME } from './voice';
 import { emaVoice, fromBase64, pcmBase64, VoiceSession, type Engine, type EngineEvent, type Tone, type Voice, type Wire } from './voice-session';
 
 /** The streaming call, wired to the phone: the app's socket, the native engine (VoiceEngine.swift) and
@@ -63,7 +63,7 @@ function engine(): Engine {
       offs = [];
       if (holder !== me) return;
       holder = null;
-      void n.stop();
+      return n.stop().catch(() => {});
     },
     running: () => n.running(),
     play: (id, pcm, rate) => n.play(id, pcmBase64(pcm), rate),
@@ -73,8 +73,9 @@ function engine(): Engine {
   };
 }
 
-/** The sounds of the line, as samples for the call's own player. */
-const TONES: [string, number][] = [['ring', require('../assets/sound/ring.wav')], ['pickup', require('../assets/sound/pickup.wav')]];
+/** The sounds of the line, as samples for the call's own player, as loud as `voice.ts` plays them. */
+const TONES: [string, number, number][] = [['ring', require('../assets/sound/ring.wav'), RING_VOLUME],
+  ['pickup', require('../assets/sound/pickup.wav'), PICKUP_VOLUME]];
 let made: Promise<Tone[]> | null = null;
 
 /** A 16-bit mono WAV's samples. */
@@ -98,10 +99,10 @@ export function readWav(buf: ArrayBuffer): { pcm: Int16Array; rate: number } | n
 
 /** Read once. A phone that cannot read its own clips places the call without them. */
 function tones(): Promise<Tone[]> {
-  made ??= Promise.all(TONES.map(async ([id, mod]) => {
+  made ??= Promise.all(TONES.map(async ([id, mod, volume]) => {
     const r = await fetch(Image.resolveAssetSource(mod).uri);
     const w = readWav(await r.arrayBuffer());
-    return w ? [{ id, ...w }] : [];
+    return w ? [{ id, rate: w.rate, pcm: w.pcm.map((x) => Math.round(x * volume)) }] : [];
   })).then((all) => all.flat(), () => { made = null; return []; });
   return made;
 }
@@ -157,6 +158,9 @@ export const live = {
   active: (): VoiceSession | null => current,
   track,
   voice: callVoice,
+  /** A voice to hear a sample of, during a call: EMA, or the system voice of this name. */
+  sampler: (lang: string, system: { identifier: string; name: string } | null): Voice | null =>
+    (system ? systemVoice(lang, system.identifier, system.name) : emaCallVoice()),
   /** The ring and the pickup, for `start`. */
   tones,
   client: () => ({ build: String(Constants.expoConfig?.ios?.buildNumber ?? Constants.expoConfig?.version ?? 'dev'),

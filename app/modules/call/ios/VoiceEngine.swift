@@ -36,7 +36,9 @@ final class VoiceEngine {
     let id: String
     let buffer: AVAudioPCMBuffer
     var from: AVAudioFramePosition = 0
-    var startedAt: Double?
+    var announced = false
+    /// When it last began to play on an engine that was running; nil while it does not.
+    var since: Double?
     init(id: String, buffer: AVAudioPCMBuffer) { self.id = id; self.buffer = buffer }
     var left: AVAudioFrameCount { AVAudioFrameCount(max(0, AVAudioFramePosition(buffer.frameLength) - from)) }
   }
@@ -68,8 +70,17 @@ final class VoiceEngine {
   private struct Counts {
     var starts = 0, restarts = 0, config = 0, interruptions = 0, taken = 0, frames = 0, plays = 0, done = 0
     var buildMs = 0, gapMs = 0
-    var lastFrame = 0.0, voiceProcessing = false
-    var why: [String] = []
+    /// The last time the microphone was heard, and when the engine was last started: not the same thing.
+    var lastFrame = 0.0, started = 0.0, voiceProcessing = false
+    /// The causes of the restarts and how often each, by short names that are ours.
+    var why: [(String, Int)] = []
+    // The session as it was when the engine was last started. Read there and kept: asking the session
+    // takes its time, and the report is asked for where the caller is waiting for silence.
+    var rate = 0.0, volume: Float = 0, inputs = 0, out = "", mode = ""
+
+    mutating func because(_ cause: String) {
+      if let i = why.firstIndex(where: { $0.0 == cause }) { why[i].1 += 1 } else if why.count < 5 { why.append((cause, 1)) }
+    }
   }
 
   init(emit: @escaping Emit) {
@@ -103,9 +114,17 @@ final class VoiceEngine {
     queue.async {
       if self.locked({ self.wanted }) {
         if self.working() { return done(nil) }
-        // The app is in front again, or the caller asked: an interruption iOS never ended is over.
-        self.recovery.interruption(began: false)
-        do { try self.build(); done(nil) } catch { done(error) }
+        do {
+          try self.build()
+          // It could be had, so an interruption iOS never ended is over. Not before: in the middle of a
+          // phone call it cannot be had, and its end is still to be waited for.
+          if self.recovery.interrupted { self.interruptionOver() }
+          done(nil)
+        } catch {
+          if self.recovery.interrupted { return done(Self.plain(error)) }
+          self.trouble(Self.code(error))
+          done(nil)
+        }
         return
       }
       do {
@@ -122,9 +141,19 @@ final class VoiceEngine {
         done(nil)
       } catch {
         self.end()
-        done(error)
+        done(Self.plain(error))
       }
     }
+  }
+
+  /// An error as a domain and a number. Its text is the system's, in the phone's language, and goes nowhere.
+  private static func code(_ error: Error) -> String {
+    let e = error as NSError
+    return e.domain == "RacVoice" ? e.localizedDescription : "\(e.domain.suffix(16)) \(e.code)"
+  }
+
+  private static func plain(_ error: Error) -> Error {
+    NSError(domain: "RacVoice", code: (error as NSError).code, userInfo: [NSLocalizedDescriptionKey: code(error)])
   }
 
   /// Let go of the microphone and the player. The session is switched off only if this engine switched
@@ -155,6 +184,7 @@ final class VoiceEngine {
   /// The engine goes; what was queued on it stays in `items`.
   private func drop() {
     locked { running = false }
+    generation += 1
     if let engineObserver { NotificationCenter.default.removeObserver(engineObserver) }
     engineObserver = nil
     guard let engine else { return }
@@ -225,6 +255,7 @@ final class VoiceEngine {
   private func run() throws {
     guard let engine, let player else { return }
     generation += 1
+    locked { running = false }
     player.stop()
     engine.inputNode.removeTap(onBus: 0)
     let format = engine.inputNode.outputFormat(forBus: 0)
@@ -238,10 +269,13 @@ final class VoiceEngine {
     engine.prepare()
     try engine.start()
     player.play()
+    let session = AVAudioSession.sharedInstance()
+    let seen = (session.sampleRate, session.outputVolume, session.inputNumberOfChannels, Self.output(), session.mode.rawValue)
     locked {
       running = true
       mic = MicFrames()
-      counts.lastFrame = Self.now()
+      counts.started = Self.now()
+      (counts.rate, counts.volume, counts.inputs, counts.out, counts.mode) = seen
     }
     for item in items { schedule(item) }
     announce()
@@ -252,28 +286,30 @@ final class VoiceEngine {
   /// Audio is moving: the engine runs and the microphone is being heard. Nothing else is asked of it: a new
   /// hardware format stops the engine by itself, and one that did not is followed by `MicFrames`.
   private func working() -> Bool {
-    guard let engine, engine.isRunning else { return false }
-    return Self.now() - locked({ counts.lastFrame }) < CallRecovery.silent
+    let (last, started) = locked { (counts.lastFrame, counts.started) }
+    return CallRecovery.working(running: engine?.isRunning == true, lastFrame: last, started: started, now: Self.now())
   }
 
+  /// `why` is a short name of ours: it ends up in a log.
   private func trouble(_ why: String) {
     guard locked({ wanted }) else { return }
-    switch recovery.trouble(now: Self.now()) {
-    case .nothing:
-      return
-    case .giveUp:
-      fail(why)
-    case .check(let after):
-      queue.asyncAfter(deadline: .now() + after) { [weak self] in self?.check(why) }
-    }
+    guard case .check(let after) = recovery.trouble() else { return }
+    queue.asyncAfter(deadline: .now() + after) { [weak self] in self?.check(why) }
   }
 
   private func check(_ why: String) {
     guard locked({ wanted }), recovery.pending else { return }
-    guard recovery.due(working: working(), now: Self.now()) == .restart else { return }
+    switch recovery.due(working: working()) {
+    case .healthy:
+      return
+    case .giveUp:
+      return fail(why)
+    case .restart:
+      break
+    }
     locked {
       counts.restarts += 1
-      if counts.why.count < 8 { counts.why.append(why) }
+      counts.because(why)
     }
     do {
       // The same engine first; another one only when that did not bring the audio back.
@@ -286,7 +322,7 @@ final class VoiceEngine {
       }
       emit("onAudioRoute", ["reason": "rebuilt", "flushed": false, "output": Self.output()])
     } catch {
-      trouble("\(why): \(error.localizedDescription)")
+      trouble(Self.code(error))
     }
   }
 
@@ -299,18 +335,23 @@ final class VoiceEngine {
   /// a frame every 50 ms, or something has stopped it.
   private func startWatch() {
     let t = DispatchSource.makeTimerSource(queue: queue)
-    t.schedule(deadline: .now() + 1, repeating: 0.5)
+    t.schedule(deadline: .now() + 1, repeating: 0.4)
     t.setEventHandler { [weak self] in
-      guard let self, !self.recovery.interrupted, !self.working() else { return }
+      guard let self, !self.recovery.interrupted else { return }
+      let working = self.working()
+      let heard = self.locked { self.counts.lastFrame > self.counts.started }
+      self.recovery.look(heard: working && heard, now: Self.now())
+      if working { return }
       self.locked { self.counts.taken += 1 }
-      self.trouble(self.engine?.isRunning == true ? "no microphone" : "stopped")
+      self.trouble(self.engine?.isRunning == true ? "nomic" : "stopped")
     }
     t.resume()
     watch = t
   }
 
+  /// The kind of output, never its name: a headset is often called after the person it belongs to.
   private static func output() -> String {
-    AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
+    AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType.rawValue ?? ""
   }
 
   private func observe() {
@@ -329,7 +370,7 @@ final class VoiceEngine {
       self?.queue.async {
         guard let self, self.locked({ self.wanted }) else { return }
         self.emit("onAudioRoute", ["reason": name, "output": Self.output()])
-        self.trouble("route \(name)")
+        self.trouble("route")
       }
     })
     observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { [weak self] note in
@@ -341,9 +382,9 @@ final class VoiceEngine {
       self?.queue.async {
         guard let self else { return }
         // Every audio object is dead, whatever it says of itself.
-        self.generation += 1
+        self.markHeard()
         self.drop()
-        self.trouble("media services reset")
+        self.trouble("reset")
       }
     })
   }
@@ -352,15 +393,21 @@ final class VoiceEngine {
   /// is heard.
   private func interruption(began: Bool) {
     guard locked({ wanted }) else { return }
-    recovery.interruption(began: began)
     if began {
+      recovery.interruption(began: true)
       locked { counts.interruptions += 1 }
-      generation += 1
       items = []
       drop()
+      emit("onAudioInterruption", ["began": true])
+    } else if recovery.interrupted {
+      interruptionOver()
+      trouble("interrupt")
     }
-    emit("onAudioInterruption", ["began": began])
-    if !began { trouble("interruption over") }
+  }
+
+  private func interruptionOver() {
+    recovery.interruption(began: false)
+    emit("onAudioInterruption", ["began": false])
   }
 
   // MARK: - microphone
@@ -370,8 +417,7 @@ final class VoiceEngine {
     let up = Self.now()
     let frames: [Data] = locked {
       if !wanted { return [] }
-      let gap = Int((up - counts.lastFrame) * 1000)
-      if counts.frames > 0, gap > counts.gapMs { counts.gapMs = gap }
+      if counts.lastFrame > counts.started { counts.gapMs = max(counts.gapMs, Int((up - counts.lastFrame) * 1000)) }
       counts.lastFrame = up
       let out = mic.take(buffer)
       counts.frames += out.count
@@ -424,6 +470,7 @@ final class VoiceEngine {
     guard let player else { return }
     let gen = generation
     guard let buffer = item.from == 0 ? item.buffer : Self.tail(item) else {
+      // Heard to its end before the engine was started again.
       queue.async { self.finished(item, gen) }
       return
     }
@@ -442,25 +489,28 @@ final class VoiceEngine {
 
   /// The head of the queue is the one that is playing: say so, once.
   private func announce() {
-    guard player != nil, let head = items.first else { return }
-    let again = head.startedAt != nil
-    head.startedAt = head.startedAt ?? Self.now()
-    if again { return }
+    guard let head = items.first, engine?.isRunning == true else { return }
+    if head.since == nil { head.since = Self.now() }
+    if head.announced { return }
+    head.announced = true
     let latency = AVAudioSession.sharedInstance().outputLatency * 1000
     emit("onPlayback", ["id": head.id, "state": "started", "t_ms": Self.nowMs() + latency])
   }
 
-  /// Before an engine is replaced: how far into the item that was playing the caller got. Measured up to the
-  /// last the microphone was heard, which is the last time this audio is known to have been moving.
+  /// Before an engine is started again or replaced: how far into the item that was playing the caller got.
+  /// Measured up to the last time the microphone was heard, which is the last time this audio is known to
+  /// have been moving: an engine that was started and never heard from has played nothing.
   private func markHeard() {
-    guard let head = items.first, let at = head.startedAt else { return }
-    let heard = max(0, min(Self.now(), locked { counts.lastFrame }) - at)
+    guard let head = items.first, let since = head.since else { return }
+    head.since = nil
+    let heard = max(0, min(Self.now(), locked { counts.lastFrame }) - since)
     head.from = min(AVAudioFramePosition(head.buffer.frameLength), head.from + AVAudioFramePosition(heard * playFormat.sampleRate))
-    head.startedAt = Self.now()       // what is left of it is timed from when it goes on
   }
 
+  /// The player is done with a buffer. An engine that stops says this of everything queued on it, played or
+  /// not, so it is only believed of one that is running; what is left is put back when it starts again.
   private func finished(_ item: Item, _ gen: Int) {
-    guard gen == generation, items.first === item else { return }
+    guard gen == generation, engine?.isRunning == true, items.first === item else { return }
     items.removeFirst()
     locked { counts.done += 1 }
     emit("onPlayback", ["id": item.id, "state": "done", "t_ms": Self.nowMs()])
@@ -518,13 +568,12 @@ final class VoiceEngine {
   /// Counters of this call, for the line the phone leaves in the daemon's log (docs/voice-phone.md).
   func report() -> [String: Any] {
     let c = locked { counts }
-    let session = AVAudioSession.sharedInstance()
     return [
-      "starts": c.starts, "restarts": c.restarts, "why": c.why, "config": c.config,
-      "interruptions": c.interruptions, "taken": c.taken, "build_ms": c.buildMs,
+      "starts": c.starts, "restarts": c.restarts, "why": c.why.map { "\($0.0)*\($0.1)" }.joined(separator: ","),
+      "config": c.config, "intr": c.interruptions, "taken": c.taken, "build_ms": c.buildMs,
       "frames": c.frames, "gap_ms": c.gapMs, "plays": c.plays, "done": c.done,
-      "vp": c.voiceProcessing, "rate": session.sampleRate, "in": session.inputNumberOfChannels,
-      "out": Self.output(), "mode": session.mode.rawValue, "volume": session.outputVolume,
+      "vp": c.voiceProcessing, "rate": Int(c.rate), "in": c.inputs, "out": c.out, "mode": c.mode.replacingOccurrences(of: "AVAudioSessionMode", with: ""),
+      "vol": Int((c.volume * 100).rounded()),
     ]
   }
 }

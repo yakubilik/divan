@@ -11,7 +11,7 @@ import type { Snapshot, VoiceSession } from '../src/voice-session';
 import { client } from '../src/ws';
 import { useColors, type Palette } from '../src/theme';
 import { Text } from '../src/components/ui';
-import { abortListening, emaSample, emaAvailable, emaStats, ensureMic, label as voiceLabel, listVoices, locale as voiceLocale, pickVoice, pickup, ring, setEmaEnabled, setVoicePrefs, speak, startListening, stopListening, stopSpeaking, voiceName, warmEma } from '../src/voice';
+import { abortListening, emaSample, emaAvailable, emaStats, ensureMic, label as voiceLabel, listVoices, locale as voiceLocale, pickVoice, pickup, ring, quietForCall, setEmaEnabled, setVoicePrefs, speak, startListening, stopListening, stopSpeaking, voiceName, warmEma } from '../src/voice';
 import { isTurkish } from '../src/tts/speaker';
 import { callLines, chatCallLines, yesNo } from '../src/call-lines';
 import { Switch } from '../src/components/divan';
@@ -204,6 +204,8 @@ export default function Call() {
   /** The newest call this screen placed: what an older one still has to say is not this screen's any more. */
   const newest = useRef<VoiceSession | null>(attached);
   const placed = useRef(0);
+  /** A streaming call is being placed and has no session yet: no other player may start now. */
+  const placing = useRef(false);
   const [latency, setLatency] = useState<number | null>(attached ? lastLatency(attached) : null);
 
   // The stored choice has to reach the voice module before anything is spoken.
@@ -229,12 +231,20 @@ export default function Call() {
     return () => { gone = true; };
   }, [lang]);
 
+  /** A sample of EMA or of a system voice. During a call it is the call's own player that plays it: the audio
+   *  session is the call's, and another player would switch it off when the sample ends. */
+  const tryVoice = useCallback((text: string, system: Speech.Voice | null) => {
+    const s = liveCall.current;
+    if (s) { const v = liveApi.sampler(lang, system); if (v) s.sample(v, text); return; }
+    if (!placing.current) speak(text, lang, () => {});
+  }, [lang]);
+
   const pickEma = useCallback(async (on: boolean) => {
     await setPrefs({ emaOff: !on });
     setEmaEnabled(on);
     setVoice(voiceName(lang));
-    if (on) { setVoices(null); const sample = emaSample(); if (sample && !live.current) speak(sample, lang, () => {}); }
-  }, [lang, setPrefs]);
+    if (on) { setVoices(null); const sample = emaSample(); if (sample) tryVoice(sample, null); }
+  }, [lang, setPrefs, tryVoice]);
 
   const chooseVoice = useCallback(async (v: Speech.Voice) => {
     // Picking a system voice for Turkish is choosing it over EMA.
@@ -245,10 +255,9 @@ export default function Call() {
     await pickVoice(lang);
     setVoice(voiceName(lang));
     setVoices(null);
-    // Say something in it, so the choice is made by ear and not by name. Not over a call that is up: the
-    // sample is another player, and the call's audio session is the call's.
-    if (!live.current) speak(T('callVoiceTry'), lang, () => {});
-  }, [lang, prefs.voiceIds, prefs.emaOff, setPrefs, T]);
+    // Say something in it, so the choice is made by ear and not by name.
+    tryVoice(T('callVoiceTry'), v);
+  }, [lang, prefs.voiceIds, prefs.emaOff, setPrefs, T, tryVoice]);
 
   const setPhaseBoth = useCallback((p: Phase) => { phaseRef.current = p; setPhase(p); }, []);
 
@@ -625,14 +634,16 @@ export default function Call() {
     live.current = true;
     newest.current = null;
     const mine = ++placed.current;
+    placing.current = true;
     setPhaseBoth('dialling');
-    stopSpeaking();                      // a voice's sample still playing is another player too
     // One voice for the whole call, chosen before the first word. The ring and the pickup are the call's
     // own too, played on its engine: another player would switch the audio session off under it when its
-    // clip ends (expo-audio does, 0.1 s after).
-    const [{ voice: v, ema: onEma }, tones] = await Promise.all([liveApi.voice(lang, !prefs.emaOff), liveApi.tones()]);
+    // clip ends (expo-audio does, 0.1 s after). So is a voice's sample still playing, or a voice message.
+    const [{ voice: v, ema: onEma }, tones] = await Promise.all([liveApi.voice(lang, !prefs.emaOff), liveApi.tones(), quietForCall()]);
     // Hung up meanwhile, and perhaps called again: this is not the call any more.
-    if (!live.current || mine !== placed.current) return true;
+    if (mine !== placed.current) return true;
+    placing.current = false;
+    if (!live.current) return true;
     setVoice(onEma ? voiceName(lang) : v.name);
     if (isTurkish(lang) && !onEma && !prefs.emaOff && emaAvailable()) setNote(T('callSystemVoiceWhole'));
     const s = liveApi.create(v);

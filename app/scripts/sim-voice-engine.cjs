@@ -39,20 +39,25 @@ try {
   run('codesign', ['-s', '-', '-f', app]);
   run('xcrun', ['simctl', 'install', device, app]);
   run('xcrun', ['simctl', 'privacy', device, 'grant', 'microphone', ID]);
-  const out = run('xcrun', ['simctl', 'launch', '--console-pty', '--terminate-running-process', device, ID]);
-  const line = /RESULT (\{.*\})/.exec(out);
-  if (!line) throw new Error(`the bench said nothing: ${out.slice(-600)}`);
-  const r = JSON.parse(line[1]);
-  console.log(JSON.stringify(r));
-  const checks = [
-    [`the two queued items are played to the end (${r.done}/2)`, r.done === 2],
-    [`the microphone arrives: ${r.mic_frames} frames of 50 ms in 7 s`, r.mic_frames >= 100],
-    [`the engine is not given up on (${r.failed}) and starts (${r.error || 'ok'})`, !r.failed && !r.error],
-    [`the configuration changes settle (${r.config_changes})`, r.config_changes <= 4],
-    [`the main thread is not held up (worst ${r.worst_gap_ms} ms)`, r.worst_gap_ms <= 100],
-  ];
   let bad = 0;
-  for (const [name, ok] of checks) { console.log((ok ? '  ok    ' : '  FAIL  ') + name); if (!ok) bad++; }
+  const bench = (what, args, checks) => {
+    const out = run('xcrun', ['simctl', 'launch', '--console-pty', '--terminate-running-process', device, ID, ...args]);
+    const line = /RESULT (\{.*\})/.exec(out);
+    if (!line) throw new Error(`the bench said nothing: ${out.slice(-600)}`);
+    const r = JSON.parse(line[1]);
+    console.log(`${what}: ${JSON.stringify(r)}`);
+    for (const [name, ok] of checks(r)) { console.log((ok ? '  ok    ' : '  FAIL  ') + name); if (!ok) bad++; }
+  };
+  // Two seconds of sound, in two items. An item that is done before its time was dropped, not played.
+  const played = (r) => [`the two queued seconds are played to the end and not called done before (${r.done}/2, ${r.a_ms} and ${r.b_ms} ms)`,
+    r.done === 2 && r.a_ms >= 950 && r.b_ms >= 950 && r.a_ms + r.b_ms < 4500];
+  const heard = (r) => [`the microphone arrives: ${r.mic_frames} frames of 50 ms in 7 s`, r.mic_frames >= 100];
+  const up = (r) => [`the engine is not given up on (${r.failed}) and starts (${r.error || 'ok'})`, !r.failed && !r.error];
+  const free = (r) => [`the main thread is not held up (worst ${r.worst_gap_ms} ms)`, r.worst_gap_ms <= 100];
+  bench('a call', [], (r) => [played(r), heard(r), up(r), free(r), [`the configuration changes settle (${r.config_changes})`, r.config_changes <= 4]]);
+  bench('stopped in the middle of the first second', ['--stop'], (r) => [played(r), heard(r), up(r), free(r)]);
+  if (!old) bench('running, but deaf', ['--deaf'], (r) => [free(r),
+    [`it is given up on, once, and in good time (${r.failed}, ${r.failed_after_ms} ms)`, r.failed === 1 && r.failed_after_ms > 0 && r.failed_after_ms < 22000]]);
   process.exitCode = bad ? 1 : 0;
 } finally {
   try { run('xcrun', ['simctl', 'uninstall', device, ID]); } catch {}

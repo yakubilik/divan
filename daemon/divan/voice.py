@@ -960,7 +960,7 @@ class VoiceSession:
         self.lang = (str(data.get("lang") or "tr-TR").split("-")[0].lower() or "tr")
         if self.lang not in LINES:
             self.lang = "en"
-        self.client = data.get("client") or {}
+        self.client = data.get("client") if isinstance(data.get("client"), dict) else {}
         self.recognize: Recognizer = hub.recognizer_factory(self, data)
         self.brain: Brain = hub.brain_for(self, data)
         # The audio timeline: every sample since voice.start, in order.

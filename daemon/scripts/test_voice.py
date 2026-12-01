@@ -448,11 +448,11 @@ async def daemon(real: bool, account_home: str | None, agent_home: str | None = 
         srv.voice = voice.Hub(srv, brain_factory=brain)
     else:
         def rec(s, d):
-            c = d.get("client") or {}
+            c = s.client
             return Replay(c.get("device", ""), c.get("mode", ""))
 
         def brain(s, d):
-            return Scripted((d.get("client") or {}).get("mode", "talk"), s.chat_id)
+            return Scripted(s.client.get("mode", "talk"), s.chat_id)
         srv.voice = SlowHub(srv, recognizer_factory=rec, brain_factory=brain)
     uc = uvicorn.Config(srv.app, host="127.0.0.1", port=port, log_level="warning",
                         ws_ping_interval=None, ws_ping_timeout=None)
@@ -905,6 +905,16 @@ async def log_line(port, token, fx: dict) -> None:
         await phone.call("voice.stop", {"session_id": c.sid})
         dead = Caller(phone, "log-dead")
         await dead.start()
+        odd = Caller(phone, "log-odd")
+        try:
+            r = await phone.call("voice.start", {"lang": LOCALE, "sample_rate": RATE, "client": "a string"})
+            odd.sid = r["session_id"]
+        except RuntimeError as exc:
+            check(False, "a client that is not an object does not break the call", str(exc))
+        else:
+            check(bool(odd.sid), "a client that is not an object does not break the call")
+            await phone.call("voice.stop", {"session_id": odd.sid})
+            await dead.start()
         await phone.call("voice.stop", {"session_id": dead.sid})
         phone.reader.cancel()
     finally:

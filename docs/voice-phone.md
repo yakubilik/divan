@@ -68,12 +68,16 @@ leaves two `client.note` lines in `daemon.log`: `voice-call.up` 4 s after it was
 
 | key | what it says |
 |---|---|
-| `v`, `st`, `ended` | the call's voice, its state, why it ended |
+| `v`, `ended`, `was` | `EMA` or `system`, why the call ended (`audio`: the engine gave up), its state before |
 | `eng`, `ring`, `open`, `heard` | ms from the tap until the microphone was up, the ring was over, `voice.start` was answered, the first voice (the greeting) was on the speaker; null is never |
 | `fr`, `loud` | 50 ms microphone frames that reached JS, and the loudest in dBFS |
 | `turns`, `e2a`, `barges`, `res` | turns, median speech end to first audible (ms), barge-ins, sessions opened or resumed |
 | `lag` | the JS thread's worst lateness in ms, and how often it was more than 150 ms late |
-| `nat` | the engine's: `starts` (engines made), `restarts` and `why`, `config` (configuration changes), `interruptions`, `taken` (audio found stopped by nobody's account), `frames` and `gap_ms` (longest without one), `plays`/`done` (items queued and played to the end), `build_ms`, `vp` (voice processing on), `rate`, `in`, `out`, `mode`, `volume` |
+| `nat` | the engine's: `starts` (engines made), `restarts` and `why` (cause and how often), `config` (configuration changes), `intr` (interruptions), `taken` (looks that found no audio moving), `frames` and `gap_ms` (longest without one), `plays`/`done` (items queued and played to the end), `build_ms`, `vp` (voice processing on), `rate`, `in`, `out` (kind of output), `mode`, `vol` |
+
+Names stay on the phone: no voice's name, no headset's name, no text of the system's (an error is its domain
+and number). A report that would not fit the daemon's 600 characters loses numbers that only matter in a call
+that worked, never its reasons (`fitNote`).
 
 The daemon adds its own two lines per call: when it started and on which build, and at the end how many audio
 messages arrived, the loudest, the turns committed and the playback reports. `0 audio message(s)` with
@@ -97,9 +101,12 @@ Switching voice processing on changes the hardware's format, and iOS answers tha
 posting `AVAudioEngineConfigurationChange`. The engine answered the notification by building another engine
 with voice processing switched on, on the main thread: the same thing again, about seven times a second for as
 long as the call lasted, dropping the player and the microphone each time. A stopped engine is whole; it is
-started again, once. `CallRecovery.swift` is the rule for that and for everything else that can stop the
-audio: look whether it is moving, start the engine there is, only then make another, a little later each
-time, and after six in a row say so and end the call.
+started again. `CallRecovery.swift` is the rule for that and for everything else that can stop the audio: look
+whether it is moving (an engine just started is given 1.6 s, but that is not being heard), start the engine
+there is, every third time make another, a little later each time, and after five in a row say so and end the
+call (about 12 s on an engine that runs and hears nothing). Nothing is given up on without a look first, and the
+call does not start over by itself: the engine has tried. A buffer is only done if the engine was running: an
+engine that stops calls everything queued on it done.
 
 The simulator cannot show what expo-audio's `setActive(false)` does to a running engine (it does not enforce
 it) or the silent switch, and it is not a phone's speaker, microphone or processor.

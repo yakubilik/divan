@@ -390,11 +390,12 @@ async function barge(peer, fx) {
       playing && quietNow && stoppedTold && settled === 'listening' && p.s.starts.length === starts
       && p.engine.stopCount === stops && p.engine.running()
       && norm(last?.data.committed_text) === norm(fx['short-greeting'].spans[0].text));
-    // The engine dying outright (media services reset) is taken back by the phone itself.
-    p.engine.emit({ kind: 'failed', reason: 'media services were reset' });
-    await p.until(() => p.engine.running() && p.engine.stopCount > stops, 2000);
-    check('engine failure: released and started again in the same session, no second voice.start',
-      p.engine.running() && p.engine.stopCount > stops && p.s.starts.length === starts);
+    // Restarting is the engine's own (media services reset included): when it says it has failed it has tried.
+    p.engine.emit({ kind: 'failed', reason: 'nomic' });
+    await p.until(() => p.s.state === 'ended', 2000);
+    check('engine failure: the call ends, the microphone is let go of and the daemon is told, no second voice.start',
+      p.s.state === 'ended' && p.s.snapshot().ended === 'audio' && !p.engine.running() && p.engine.stopCount > stops
+      && p.s.starts.length === starts && p.calls.some((c) => c.type === 'voice.stop'));
   } finally { await p.close(); }
 }
 
@@ -572,16 +573,83 @@ async function starting(peer) {
     playing && still && !kept.engine.flushes.length && kept.of('voice.playback').map((c) => c.data.state).join() === 'started,done');
   await kept.s.stop();
 
-  // Audio that cannot be had: one more try, then the call says so instead of going on for ever.
+  // Audio that cannot be had: however the engine says so, the call does not go on listening to nothing.
   const dead = loose();
   await dead.s.start(OPTS);
-  dead.engine.emit({ kind: 'failed', reason: 'no microphone' });
+  dead.engine.denied = true;                             // and starting it again would be refused
+  dead.engine.emit({ kind: 'failed', reason: 'nomic' });
   await wait(50);
-  const again = dead.engine.running() && dead.s.state === 'listening';
-  dead.engine.emit({ kind: 'failed', reason: 'no microphone' });
+  check(`audio given up on by the engine: the call ends and says why (${dead.s.state}, ${dead.s.snapshot().ended}, ${dead.s.snapshot().error?.code})`,
+    dead.s.state === 'ended' && dead.s.snapshot().ended === 'audio' && dead.s.snapshot().error?.code === 'audio_failed' && !dead.engine.running());
+
+  // The app comes to the front and the engine cannot be started.
+  const front = loose();
+  await front.s.start(OPTS);
+  front.engine.stop();
+  front.engine.denied = true;
+  await front.s.foreground();
+  check(`in front again and the microphone cannot be had: the call ends (${front.s.state}, ${front.s.snapshot().ended}) instead of staying on "listening"`,
+    front.s.state === 'ended' && front.s.snapshot().ended === 'audio');
+
+  // …in the middle of a phone call: it cannot be had now, and is taken back when that ends.
+  const phoned = loose();
+  await phoned.s.start(OPTS);
+  phoned.engine.interrupt(true);
+  phoned.engine.denied = true;
+  await phoned.s.foreground();
+  const kept2 = phoned.s.state === 'listening' && phoned.engine.observing();
+  phoned.engine.denied = false;
+  phoned.engine.interrupt(false);
   await wait(50);
-  check(`audio that keeps failing: started again once, then the call ends and says why (${dead.s.snapshot().ended}, ${dead.s.snapshot().error?.code})`,
-    again && dead.s.state === 'ended' && dead.s.snapshot().ended === 'audio' && dead.s.snapshot().error?.code === 'audio_failed' && dead.engine.startCount === 2);
+  check('in front again during a phone call: the call goes on, still waiting for the end of it, and has its microphone back then',
+    kept2 && phoned.s.state === 'listening' && phoned.engine.running());
+  await phoned.s.stop();
+
+  // Another computer is chosen while it rings: with the line saying so, and without.
+  for (const told of [true, false]) {
+    const at = { id: 'air' };
+    const ring = loose({ peer: at });
+    const ringUp = ring.s.start({ ...OPTS, tones: [{ id: 'ring', pcm: tone(300), rate: RATE }] });
+    await wait(80);
+    at.id = 'navi';
+    if (told) for (const l of [...ring.status]) l('online');
+    await ringUp;
+    check(`another computer, chosen while it rings (${told ? 'the line says so' : 'nothing says so'}): no session is opened there (${ring.of('voice.start').length}) and the call ends (${ring.s.state})`,
+      ring.s.state === 'ended' && !ring.of('voice.start').length && !ring.engine.running());
+  }
+
+  // A computer without voice.start: the older call comes next, with players of its own.
+  const letGo = new FakeEngine();
+  let gone = false;
+  const wasStop = letGo.stop.bind(letGo);
+  letGo.stop = () => { wasStop(); return wait(80).then(() => { gone = true; }); };
+  const oldMac = loose({ engine: letGo, answer: async () => { throw Object.assign(new Error('unknown type'), { code: 'unknown_type' }); } });
+  await oldMac.s.start(OPTS);
+  check('a computer without the streaming call: the audio session is let go of before the older call is begun',
+    oldMac.s.snapshot().ended === 'unsupported' && gone);
+
+  // Hang-up: silence before anything is asked of the engine for the report.
+  const order = [];
+  const asked2 = new FakeEngine();
+  const s2 = asked2.stop.bind(asked2);
+  asked2.stop = () => { order.push('stop'); s2(); };
+  asked2.report = () => { order.push('report'); return {}; };
+  const quick = loose({ engine: asked2 });
+  await quick.s.start(OPTS);
+  void quick.s.stop();
+  check(`hang-up: the engine is stopped before it is asked for its numbers (${order.join(', ')})`, order[0] === 'stop' && order.includes('report'));
+
+  // A voice's sample during a call.
+  const trying = loose();
+  await trying.s.start({ ...OPTS, greeting: 'Hello.' });
+  await wait(900);
+  trying.s.sample?.({ name: 'other', async *synth() { yield { pcm: tone(200), rate: RATE }; } }, 'This is me.');
+  await wait(700);
+  const sampled = trying.engine.plays.filter((p) => /sample/.test(p.id)).length;
+  const told2 = trying.of('voice.playback').map((c) => c.data.state).slice(-2).join();
+  check(`a voice's sample during a call is played by the call's own player (${sampled}), and the daemon told while it plays (${told2}); it is nobody's words`,
+    sampled === 1 && told2 === 'started,stopped' && trying.s.conversation().length === 1 && trying.s.state === 'listening');
+  await trying.s.stop();
 
   // The line in the daemon's log.
   const note = loose();
@@ -592,6 +660,29 @@ async function starting(peer) {
   check(`the call leaves its numbers in the daemon's log at hang-up, inside its 600 characters, and none of its words (${JSON.stringify(end ?? null).length})`,
     end && end.fr > 0 && end.open != null && end.nat.starts === 1 && Array.isArray(end.lag)
     && JSON.stringify(end).length <= 600 && !JSON.stringify(end).includes('Hello'));
+
+  // …of a call that failed every way there is, on a phone with a long-named voice and a long-named headset.
+  const bad = new FakeEngine();
+  const why = 'config*5,nomic*6,stopped*3,AVFAudioErrorDomain -10868,NSOSStatusErrorDomain 561017449,route*12';
+  bad.report = () => ({ starts: 3, restarts: 5, why, config: 14, intr: 2, taken: 31, build_ms: 1287, frames: 12874, gap_ms: 18250, plays: 47,
+    done: 39, vp: true, rate: 48000, in: 1, out: 'BluetoothHFP', mode: 'VoiceChat', vol: 63 });
+  const failing = loose({ engine: bad });
+  failing.s.voice.name = 'A Person (Personal Voice) \u011f';
+  failing.s.voice = { ...failing.s.voice, name: 'A Person (Personal Voice) \u011f' };
+  await failing.s.start({ ...OPTS, greeting: 'Hello.' });
+  Object.assign(failing.s, { frames: 128740, loud: -13.4, lag: { max: 1834.2, late: 127 } });
+  failing.s.barges.push({}, {}, {});
+  bad.emit({ kind: 'failed', reason: 'nomic' });
+  await wait(50);
+  const badEnd = failing.of('client.note').find((c) => c.data.kind === 'voice-call.end')?.data.data;
+  const wire = JSON.stringify(badEnd ?? null).replace(/[^\x20-\x7e]/g, '\\u0000');       // as the daemon writes it: ASCII
+  check(`the line of a call that failed fits too, whole and with the reasons in it (${wire.length})`,
+    badEnd && wire.length <= 600 && badEnd.ended === 'audio' && badEnd.nat.why === why && badEnd.nat.restarts === 5 && badEnd.nat.plays === 47 && badEnd.nat.done === 39);
+  check('and names nobody: a voice can be one a person made of their own', badEnd && !wire.includes('Person'));
+  if (VS.fitNote) {
+    const huge = VS.fitNote({ ended: 'audio', fr: 1, nat: { why: 'x'.repeat(900) } });
+    check('a line that cannot be made to fit says so instead of being cut in half', JSON.stringify(huge).length <= 600 && huge.ended === 'audio' && huge.long === true);
+  }
 }
 
 // ── pure parts ──────────────────────────────────────────────────────────────

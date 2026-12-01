@@ -34,6 +34,13 @@ check('a restart starts the engine there is; a new one is only built when that d
   /if engine != nil, recovery\.sameEngine[\s\S]*?try run\(\)[\s\S]*?else[\s\S]*?try build\(\)/.test(body('private func check(_ why')));
 check('starting the engine again never switches voice processing on again', !/setVoiceProcessingEnabled/.test(body('private func run() throws'))
   && (src.match(/setVoiceProcessingEnabled/g) || []).length === 1);
+check('an interruption is only over when it ends or the audio could be had: `start` builds before it says so',
+  (() => { const b = body('func start(callKit'); const at = b.indexOf('try self.build()'); return at > 0 && b.indexOf('interruption') > at && !/interruption\(began: false\)/.test(b); })());
+check('a buffer the player says is done is only believed of an engine that runs, and dropping an engine forgets its completions',
+  /guard gen == generation, engine\?\.isRunning == true/.test(body('private func finished')) && /generation \+= 1/.test(body('private func drop()')));
+check('nothing named by a person or written by the system reaches JS: no port names, no localized error text',
+  !/portName/.test(src) && (src.match(/localizedDescription/g) || []).length === 1);
+check('the report asks nothing of the audio session: it is read while the caller waits for silence', !/AVAudioSession\.sharedInstance/.test(body('func report()')));
 check('the engine is not started or stopped on the main thread',
   !/AsyncFunction\("voice(Start|Stop)"\)[\s\S]{0,400}?\.runOnQueue\(\.main\)\s*\n\s*(?:AsyncFunction|\/\/\/|Function)/.test(
     fs.readFileSync(path.join(ios, 'RacCallModule.swift'), 'utf8').split('Function("voicePlay")')[0]));
