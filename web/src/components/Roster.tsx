@@ -127,6 +127,7 @@ export function Roster({ hostKey, selected, onOpen }: {
   const [making, setMaking] = useState(false);
   const [shut, setShut] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
+  const [focused, setFocused] = useState<string | null>(null);
   const residents = useMemo(() => [...(slot?.residents ?? [])].sort((a, b) =>
     RANK[stateOf(a)] - RANK[stateOf(b)] || (a.label || '').localeCompare(b.label || '')), [slot?.residents]);
   if (!hostKey || !slot || slot.status !== 'online') return null;
@@ -185,16 +186,23 @@ export function Roster({ hostKey, selected, onOpen }: {
               const st = stateOf(r);
               const on = !!r.home_chat_id && r.home_chat_id === selected;
               return (
-                <div key={r.agent_id} role="button" tabIndex={0} aria-label={`${r.label || r.agent_id}: ${lineOf(r)}`}
+                <div key={r.agent_id} role="button" tabIndex={0} aria-keyshortcuts="Shift+Enter"
+                  aria-label={`${r.label || r.agent_id}: ${lineOf(r)}. Shift+Enter for its settings.`}
                   title={r.label || r.agent_id}
                   style={{
                     padding: '2px 4px', borderRadius: R.card, cursor: 'pointer',
                     background: on ? C.accentTint : hover === r.agent_id ? C.surface2 : 'transparent',
                   }}
                   onClick={() => void open(r)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') void open(r); }}
+                  onKeyDown={(e) => {
+                    // Shift+Enter (or i) is the sheet: the strip's own button is
+                    // under the last face only, out of a tab's way.
+                    if ((e.key === 'Enter' && e.shiftKey) || e.key === 'i') { e.preventDefault(); setSheet(r.agent_id); return; }
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void open(r); }
+                  }}
                   onMouseEnter={() => setHover(r.agent_id)}
-                  onFocus={() => setHover(r.agent_id)}
+                  onFocus={() => setFocused(r.agent_id)}
+                  onBlur={() => setFocused(null)}
                 >
                   <AgentFigure r={r} state={st} ring={on ? C.accentTint : hover === r.agent_id ? C.surface2 : C.surface} />
                 </div>
@@ -202,7 +210,7 @@ export function Roster({ hostKey, selected, onOpen }: {
             })}
           </div>
           {(() => {
-            const r = residents.find((x) => x.agent_id === hover);
+            const r = residents.find((x) => x.agent_id === (hover ?? focused));
             if (!r) return null;
             const st = stateOf(r);
             return (
