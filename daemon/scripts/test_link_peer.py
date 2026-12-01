@@ -136,8 +136,18 @@ async def main() -> None:
     for _, w in won:
         w.transport.abort()
     slow = link_peer.Route(identity.fp, ["192.0.2.1:9"], "", "desk.example.org")
-    _, w = await asyncio.wait_for(link_peer.open_door(slow, pem), 3)
-    w.transport.abort()
+
+    async def dial_s(route) -> float:
+        began = asyncio.get_running_loop().time()
+        _, w = await asyncio.wait_for(link_peer.open_door(route, pem), 3)
+        w.transport.abort()
+        return asyncio.get_running_loop().time() - began
+    first_s, again_s = await dial_s(slow), await dial_s(slow)
+    await dial_s(both)
+    home_s = await dial_s(slow)
+    check(first_s >= link_peer.HEAD_START_S > again_s and home_s >= link_peer.HEAD_START_S,
+          "a door last reached the long way is not waited for at its own address, until it answers there again",
+          (first_s, again_s, home_s))
     for _ in range(40):
         if not link_peer._carriers and not carrier._places:
             break
