@@ -288,6 +288,10 @@ class Config:
     # apps to hide the button, while voice notes and dictation go on working.
     # A file without the key is on.
     voice_call: bool = True
+    # Keep every voice call's audio and transcripts on this computer
+    # (call_record.py), to find out what a call got wrong. Off unless set by
+    # hand: it is somebody's voice.
+    voice_record: bool = False
     # The office (office.py): this computer's agents as a pixel office, from
     # the hook lines of pixtuoid's shim. Off unless set by hand: the socket is
     # per macOS user, so a second daemon under the same user (another person's
@@ -361,7 +365,8 @@ class Config:
             cfg.link_tunnel = ""
         cfg.voice = raw.get("voice") is not False
         cfg.voice_call = raw.get("voice_call") is not False
-        cfg._hand_seen = {"voice": cfg.voice, "voice_call": cfg.voice_call}
+        cfg.voice_record = raw.get("voice_record") is True
+        cfg._hand_seen = {"voice": cfg.voice, "voice_call": cfg.voice_call, "voice_record": cfg.voice_record}
         cfg.devices = devices
         cfg.accounts = accounts
         cfg.pool = pool if isinstance(pool, dict) else {}
@@ -420,6 +425,7 @@ class Config:
             "terminal": self.terminal,
             "voice": self.voice,
             "voice_call": self.voice_call,
+            "voice_record": self.voice_record,
             "office": self.office,
             # Left out once, and `bypass_asks = false` set by hand was gone
             # after the next pairing — the exact trap the comment above names.
@@ -541,7 +547,7 @@ class Config:
         return True
 
     def _keep_hand_switches(self) -> None:
-        """`voice` and `voice_call` are only ever set by hand, so an edit in the file wins
+        """`voice`, `voice_call` and `voice_record` are only ever set by hand, so an edit in the file wins
         over this process's copy. 23 Nov 2026: dictation was switched back on
         in config.toml, the running daemon wrote its startup `voice = false`
         over it on the next save, and the restart the next morning came up
@@ -555,12 +561,18 @@ class Config:
         # or wrote it is a hand edit; one changed in memory (a test, a future
         # setting in the app) still wins.
         seen = getattr(self, "_hand_seen", {})
-        for key in ("voice", "voice_call"):
-            if key in raw:
-                on = raw[key] is not False
+        for key in ("voice", "voice_call", "voice_record"):
+            # Recording is off unless the file says so, taken out of it included.
+            if key in raw or key == "voice_record":
+                on = raw.get(key) is True if key == "voice_record" else raw[key] is not False
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
-        self._hand_seen = {"voice": self.voice, "voice_call": self.voice_call}
+        self._hand_seen = {"voice": self.voice, "voice_call": self.voice_call, "voice_record": self.voice_record}
+
+    def recording_calls(self) -> bool:
+        """`voice_record` as the file has it now: switched on and off without a restart."""
+        self._keep_hand_switches()
+        return self.voice_record
 
     def _keep_link(self) -> None:
         """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and

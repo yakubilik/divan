@@ -66,6 +66,8 @@ from . import call as callmod
 from . import engine_client
 from . import lang
 from .call import Concierge, NoRoom, _is_limit, _Limited, no_room, spoken_reply, last_reply
+from .call_record import CallRecorder
+from .config import CONFIG_DIR
 from .errors import Err
 from .providers.claude import ACCOUNT_ENV, MODEL_ALIASES
 
@@ -1000,6 +1002,13 @@ class VoiceSession:
         self.metrics: list[dict] = []
         self.tasks: set[asyncio.Task] = set()
         self.closed = False
+        # Only with `voice_record` set by hand (call_record.py).
+        cfg = getattr(hub.server, "cfg", None)
+        self.rec: CallRecorder | None = None
+        if cfg is not None and cfg.recording_calls():
+            self.rec = CallRecorder(CONFIG_DIR / "call-recordings", self.id, RATE, {
+                "chat_id": self.chat_id, "lang": self.lang, "client": self.client,
+                "engine_stt": bool(data.get("_engine_stt")), "engine_llm": bool(data.get("_engine_llm"))})
         # medkit's `client_ready`: a line produced before the phone's player is
         # running is heard late or squeezed. Announcements wait for `voice.ready`.
         self.ready_at = time.time() + READY_CAP_S
@@ -1010,6 +1019,9 @@ class VoiceSession:
 
     # ── wire ─────────────────────────────────────────────────────────────────
     def emit(self, event: str, data: dict, turn_id: int | None = None) -> None:
+        if self.rec is not None:
+            self.rec.note(event, {"turn_id": self.turn_id if turn_id is None else turn_id, "data": data,
+                                  "sent": self.ws is not None}, self.ms(self.total))
         if self.ws is None:
             return                       # reconnecting: nothing of a turn is replayed
         payload = {"session_id": self.id, "turn_id": self.turn_id if turn_id is None else turn_id,
@@ -1119,6 +1131,8 @@ class VoiceSession:
     def _frames(self, pcm: bytes) -> None:
         start = self.total
         self.audio += pcm[:len(pcm) // 2 * 2]
+        if self.rec is not None:
+            self.rec.audio(pcm[:len(pcm) // 2 * 2])
         self.total = self.base + len(self.audio) // 2
         # Frames are cut on the session timeline, not per message, so a phone
         # that sends 64 ms or 100 ms at a time is judged the same way.
@@ -1553,6 +1567,10 @@ class VoiceSession:
             "after_speech_end_ms": {k[:-5]: rel(k) for k in ("soft_end_wall", "fast_stt_wall",
                                     "first_token_wall", "first_say_wall", "commit_wall",
                                     "final_stt_start_wall", "final_stt_wall", "executed_wall")}})
+        if self.rec is not None:
+            self.rec.note("turn", {**self.metrics[-1], "turn_start_ms": self.ms(turn.start), "fast": turn.text,
+                                   "intents": turn.intents, "by_rule": bool(m.get("routed_by_rule"))},
+                          self.ms(self.total))
 
     # ── what the agents are doing ────────────────────────────────────────────
     def observe(self, event: dict) -> None:
@@ -1644,6 +1662,8 @@ class VoiceSession:
     def barge(self, d: dict) -> None:
         """The phone heard the caller over playback and has stopped its player."""
         turn = self.turn
+        if self.rec is not None:
+            self.rec.note("phone.barge", {"data": d}, self.ms(self.total))
         if turn is None or int(d.get("turn_id") or -1) != turn.id:
             return
         self.cancel(turn, "barge")
@@ -1664,6 +1684,8 @@ class VoiceSession:
         self.closed = True
         for t in list(self.tasks):
             t.cancel()
+        if self.rec is not None:
+            self.rec.close()
         await self.hub.park(self)
 
 

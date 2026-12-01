@@ -180,3 +180,11 @@ nothing outside the Mac. The private recording attached to the ticket was not us
   session on answer without a tap, on CallKit's session, is a small follow-up.
 - Binary WebSocket frames instead of base64 (about a third less on the wire).
 - The fast layer's first token (plan §8.3) still needs the owner's decision on an API key.
+
+## Recording calls
+
+To find out what a call misheard, set `voice_record = true` in the daemon's `config.toml`. It is read at the start of
+each call, so no restart is needed. Every call then leaves a folder in `call-recordings/` under the daemon's home: the
+microphone's audio as it reached the recogniser, and each turn's two transcripts with what was done with them
+(`daemon/divan/call_record.py`). It stays on that computer, readable by that user only, and nothing deletes it: switch
+it off and remove the folder when done. The default is off.
