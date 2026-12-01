@@ -5,7 +5,7 @@ import * as ema from './ema';
 import { client } from './ws';
 import { isTurkish } from './tts/speaker';
 import { locale, pickVoice, PICKUP_VOLUME, RING_VOLUME } from './voice';
-import { emaVoice, fromBase64, pcmBase64, VoiceSession, type Engine, type EngineEvent, type Tone, type Voice, type Wire } from './voice-session';
+import { emaVoice, fromBase64, VoiceSession, type Engine, type EngineEvent, type Tone, type Voice, type Wire } from './voice-session';
 
 /** The streaming call, wired to the phone: the app's socket, the native engine (VoiceEngine.swift) and
  *  the call's one voice. The rules live in src/voice-session.ts; this is only the plumbing, and `live` is
@@ -66,7 +66,7 @@ function engine(): Engine {
       return n.stop().catch(() => {});
     },
     running: () => n.running(),
-    play: (id, pcm, rate) => n.play(id, pcmBase64(pcm), rate),
+    play: (id, pcm, rate) => n.play(id, new Uint8Array(pcm.byteOffset ? pcm.slice().buffer : pcm.buffer, 0, pcm.byteLength), rate),
     flush: () => n.flush(),
     on(l) { ls.add(l); return () => { ls.delete(l); }; },
     report: () => n.report?.() ?? {},

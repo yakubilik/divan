@@ -90,9 +90,10 @@ public class RacCallModule: Module {
       self.voice?.isRunning ?? false
     }
 
-    Function("voicePlay") { (id: String, pcm: String, rate: Double) in
-      guard let data = Data(base64Encoded: pcm) else { return }
-      self.voice?.play(id: id, pcm: data, rate: rate)
+    /// The samples as bytes, not as base64: a sentence is a megabyte of text, and putting that together in
+    /// JavaScript a character at a time kept its collector busy for up to a second.
+    Function("voicePlay") { (id: String, pcm: Data, rate: Double) in
+      self.voice?.play(id: id, pcm: pcm, rate: rate)
     }
 
     Function("voiceFlush") {

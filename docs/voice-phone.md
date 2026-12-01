@@ -35,7 +35,9 @@ session of [voice-session.md](voice-session.md) and the protocol in
 - **One owner for the audio session.** The ringback, the pickup click, the greeting and the reply are all
   items on the one engine, and nothing else in the app plays or touches the session while a call is up.
   expo-audio switches the session off 0.1 s after a clip of its ends, which was just after the pickup, with
-  the engine running; since iOS 26 that stops the running audio without an error (`AVAudioSession.h`).
+  the engine running; since iOS 26 that stops the running audio without an error (`AVAudioSession.h`). A
+  voice's sample or a voice message still playing is silenced, and expo-audio through with the session, before
+  the engine takes it; a voice tried during a call says its sample through the call's own player.
 - **Started again, not replaced.** See "The fault of 2026-12-01" below.
 - **Resources.** Permission is asked before anything opens; a refusal starts no session. Everything the engine
   does runs on its own queue, never on the main thread. An audio interruption (a phone call, Siri) is the
