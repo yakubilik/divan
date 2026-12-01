@@ -1,0 +1,322 @@
+"""The five models of a call, each behind the smallest interface the engine needs.
+
+Chosen by measurement on this class of machine (docs/TALK.md): Silero VAD and
+Smart Turn on the CPU, Whisper large-v3-turbo and Gemma 4 E4B on the GPU through
+MLX, Yazgi (Turkish) on the CPU and Kokoro (English) on the GPU for speech.
+Everything heavy is imported when a model is first built, so the daemon can
+import this package without paying for it.
+
+Every MLX call must come from one thread: the engine owns that thread and
+nothing here starts another.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+log = logging.getLogger("divan.talk.models")
+
+STT_REPO = os.environ.get("DIVAN_TALK_STT", "mlx-community/whisper-large-v3-turbo")
+LLM_REPO = os.environ.get("DIVAN_TALK_LLM", "mlx-community/gemma-4-e4b-it-4bit")
+TURN_REPO, TURN_FILE = "pipecat-ai/smart-turn-v3", "smart-turn-v3.2-cpu.onnx"
+KOKORO_REPO = "mlx-community/Kokoro-82M-bf16"
+RATE = 16000
+
+
+# ── voice activity ─────────────────────────────────────────────────────────
+class Vad:
+    """Silero VAD v5, one 32 ms window at a time. One per call: it has state."""
+
+    WINDOW = 512
+    _session = None
+    _lock = threading.Lock()
+
+    def __init__(self):
+        import onnxruntime as ort
+        with Vad._lock:
+            if Vad._session is None:
+                from importlib.resources import files
+                so = ort.SessionOptions()
+                so.intra_op_num_threads = so.inter_op_num_threads = 1
+                path = str(files("silero_vad").joinpath("data", "silero_vad.onnx"))
+                Vad._session = ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])
+        self.reset()
+
+    def reset(self) -> None:
+        self._state = np.zeros((2, 1, 128), np.float32)
+        self._ctx = np.zeros(64, np.float32)
+
+    def prob(self, window: np.ndarray) -> float:
+        """`window`: 512 float32 samples at 16 kHz."""
+        x = np.concatenate([self._ctx, window])[None]
+        out, self._state = Vad._session.run(None, {"input": x, "state": self._state,
+                                                   "sr": np.array(RATE, np.int64)})
+        self._ctx = window[-64:]
+        return float(out[0][0])
+
+
+# ── end of turn ────────────────────────────────────────────────────────────
+class TurnModel:
+    """Smart Turn v3: from the last 8 s of audio, whether the speaker is done."""
+
+    def __init__(self):
+        import onnxruntime as ort
+        from huggingface_hub import hf_hub_download
+        from transformers import WhisperFeatureExtractor
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = 2
+        self._fe = WhisperFeatureExtractor(chunk_length=8)
+        self._s = ort.InferenceSession(hf_hub_download(TURN_REPO, TURN_FILE), so,
+                                       providers=["CPUExecutionProvider"])
+        self._lock = threading.Lock()
+
+    def complete(self, audio: np.ndarray) -> float:
+        a = audio[-8 * RATE:]
+        if len(a) < 8 * RATE:
+            a = np.concatenate([np.zeros(8 * RATE - len(a), np.float32), a])
+        x = self._fe(a, sampling_rate=RATE, return_tensors="np", padding="max_length",
+                     max_length=8 * RATE, truncation=True, do_normalize=True).input_features
+        with self._lock:
+            return float(self._s.run(None, {"input_features": x.astype(np.float32)})[0].item())
+
+
+# ── speech recognition ─────────────────────────────────────────────────────
+@dataclass
+class Heard:
+    text: str
+    lang: str
+    avg_logprob: float
+    no_speech: float
+    compression: float
+    ms: int = 0
+
+
+class Stt:
+    """Whisper with one encoder pass: the language is picked among the call's
+    languages from the same features the text is decoded from.
+
+    The audio context stays the full 30 s. Sizing it to the utterance halves
+    the time and was measured to take the word error rate from 6 % to 15-43 %.
+    """
+
+    def __init__(self, repo: str = STT_REPO):
+        import mlx.core as mx
+        from mlx_whisper import audio, decoding
+        from mlx_whisper.load_models import load_model
+        from mlx_whisper.tokenizer import get_tokenizer
+        self._mx, self._audio, self._dec = mx, audio, decoding
+        self.model = load_model(repo, dtype=mx.float16)
+        self._tok = get_tokenizer(self.model.is_multilingual, num_languages=self.model.num_languages,
+                                  task="transcribe")
+
+    def hear(self, pcm: np.ndarray, langs: tuple[str, ...], prefer: str, prompt: str | None) -> Heard:
+        mx, t0 = self._mx, time.perf_counter()
+        mel = self._audio.log_mel_spectrogram(pcm, n_mels=self.model.dims.n_mels, padding=self._audio.N_SAMPLES)
+        mel = self._audio.pad_or_trim(mel, self._audio.N_FRAMES, axis=-2).astype(mx.float16)
+        feats = self.model.embed_audio(mel[None])
+        lang = prefer
+        if len(langs) > 1:
+            _, probs = self._dec.detect_language(self.model, feats, self._tok)
+            p = {k: float(probs[0].get(k, 0.0)) for k in langs}
+            # The call's own language wins unless another is clearly ahead: a
+            # two-word answer is too little to change language on.
+            best = max(p, key=p.get)
+            lang = best if best == prefer or p[best] > 2.0 * p.get(prefer, 0.0) + 0.1 else prefer
+        res = None
+        for temp in (0.0, 0.2, 0.4):
+            opt = self._dec.DecodingOptions(language=lang, task="transcribe", temperature=temp,
+                                            without_timestamps=True, prompt=prompt or None, fp16=True,
+                                            sample_len=120)
+            res = self._dec.decode(self.model, feats, opt)[0]
+            if res.compression_ratio <= 2.4 and res.avg_logprob >= -1.0:
+                break
+        return Heard(res.text.strip(), lang, float(res.avg_logprob), float(res.no_speech_prob),
+                     float(res.compression_ratio), int((time.perf_counter() - t0) * 1000))
+
+
+# ── the answering model ────────────────────────────────────────────────────
+@dataclass
+class Mind:
+    """One call's place in the answering model: its cache and what is in it."""
+    cache: object
+    ids: list[int] = field(default_factory=list)
+
+
+class Brain:
+    """A small local model that answers in one line. The prompt up to the
+    caller's words is evaluated while the caller is still speaking, so after
+    the words arrive only they and the answer are left to compute."""
+
+    def __init__(self, repo: str = LLM_REPO):
+        import mlx.core as mx
+        from mlx_lm import load
+        from mlx_lm.generate import generate_step
+        from mlx_lm.models.cache import make_prompt_cache, trim_prompt_cache
+        from mlx_lm.sample_utils import make_sampler
+        self.model, self.tok = load(repo)
+        self._mx, self._step, self._make, self._trim = mx, generate_step, make_prompt_cache, trim_prompt_cache
+        self._sampler = make_sampler(temp=0.0)
+        vocab = self.tok.get_vocab()
+        self._ban = [i for t, i in vocab.items() if t in ("<|channel>", "<think>", "<|think|>")]
+
+    def mind(self) -> Mind:
+        return Mind(self._make(self.model))
+
+    def render(self, messages: list[dict]) -> list[int]:
+        try:
+            return self.tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True,
+                                                enable_thinking=False)
+        except TypeError:
+            return self.tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True)
+
+    def _no_thinking(self, tokens, logits):
+        if self._ban:
+            logits[:, self._ban] = -1e9
+        return logits
+
+    def _align(self, mind: Mind, ids: list[int]) -> list[int]:
+        """Roll the cache back to what it shares with `ids`; return what is left to feed."""
+        k = 0
+        n = min(len(mind.ids), len(ids))
+        while k < n and mind.ids[k] == ids[k]:
+            k += 1
+        if k >= len(ids):
+            k = len(ids) - 1
+        if k < len(mind.ids):
+            self._trim(mind.cache, len(mind.ids) - k)
+            mind.ids = mind.ids[:k]
+        return ids[k:]
+
+    def _size(self, mind: Mind, fallback: int) -> int:
+        """How many tokens the cache really holds."""
+        for c in mind.cache:
+            n = getattr(c, "offset", None)
+            if isinstance(n, int):
+                return n
+        return fallback
+
+    def _steps(self, mind: Mind, rest: list[int], max_tokens: int):
+        # `generate_step`, not `stream_generate`: the latter re-pins memory on
+        # every call, measured at 45 to 200 ms before the first token when
+        # Whisper ran just before (37 ms this way).
+        return self._step(self._mx.array(rest), self.model, max_tokens=max_tokens, sampler=self._sampler,
+                          logits_processors=[self._no_thinking], prompt_cache=mind.cache)
+
+    def warm(self, mind: Mind, ids: list[int]) -> None:
+        rest = self._align(mind, ids)
+        if len(rest) <= 1:
+            return
+        made = [int(t) for t, _ in self._steps(mind, rest, 1)]
+        full = list(ids) + made
+        have = self._size(mind, len(full))
+        if have > len(ids):
+            self._trim(mind.cache, have - len(ids))
+            have = len(ids)
+        mind.ids = full[:have]
+
+    def answer(self, mind: Mind, ids: list[int], on_text, stop, max_tokens: int = 90) -> tuple[str, int, int]:
+        """Generate one line. `on_text(so_far)` is called as it grows; `stop()`
+        true ends it early. Returns the line, the ms to its first token, and how
+        many prompt tokens were left to evaluate when the words arrived."""
+        rest = self._align(mind, ids)
+        t0, first, out, made = time.perf_counter(), 0, "", []
+        detok = self.tok.detokenizer
+        detok.reset()
+        eos = set(getattr(self.tok, "eos_token_ids", None) or [self.tok.eos_token_id])
+        for token, _ in self._steps(mind, rest, max_tokens):
+            token = int(token)
+            if not first:
+                first = max(1, int((time.perf_counter() - t0) * 1000))
+            if token in eos:
+                break
+            made.append(token)
+            detok.add_token(token)
+            out = detok.text + detok.last_segment if hasattr(detok, "text") else out
+            if "\n" in out.strip() or stop():
+                break
+            on_text(out)
+        detok.finalize()
+        out = detok.text
+        # The cache also holds what was computed and not kept (the end token,
+        # one step of lookahead): cut it back to what is on record.
+        full = list(ids) + made
+        have = self._size(mind, len(full))
+        if have > len(full):
+            self._trim(mind.cache, have - len(full))
+            have = len(full)
+        mind.ids = full[:have]
+        return out.strip().split("\n")[0].strip(), first, len(rest)
+
+
+# ── speech ─────────────────────────────────────────────────────────────────
+_CLAUSE = re.compile(r"(?<=[.!?…])\s+|(?<=[,;:])\s+(?=\S)")
+
+
+def first_clause(text: str, min_words: int = 3) -> int:
+    """Where the first speakable clause of a growing answer ends, or 0: speech
+    starts on it while the rest is still being written."""
+    for m in _CLAUSE.finditer(text):
+        if len(text[: m.start()].split()) >= min_words:
+            return m.end()
+    return 0
+
+
+class TurkishVoice:
+    """Yazgi, streamed in 160 ms steps: first audio after two codec frames and
+    two of lookahead instead of the library's six and four, measured at 134 ms
+    against 388 with no audible seam (24 dB against the unstreamed audio, the
+    same as the library's own setting)."""
+
+    FIRST, RIGHT, WINDOW, EVERY = 2, 2, 12, 2
+    RATE = 24000
+
+    def __init__(self, pronunciations: dict | None = None):
+        import torch
+        import yazgi_tts.synth as synth
+        from yazgi_tts import YazgiTTS
+        torch.set_num_threads(2)
+        self._torch, self._synth = torch, synth
+        self.tts = YazgiTTS(device="cpu", pronunciations=pronunciations)
+        self.lock = threading.Lock()
+        inner = self.tts.fast.stream
+
+        def stream(text, ref, spk=None, max_frames=400, temperature=0.8, pred_temperature=0.3,
+                   use_ref=True, check_every=self.EVERY):
+            return inner(text, ref, spk, max_frames, temperature, pred_temperature, use_ref, self.EVERY)
+        self._fast_stream = stream
+
+    def speak(self, text: str, voice: str, pronunciations: dict | None = None):
+        """Yield float32 chunks at 24 kHz. Hold `lock` for the whole stream."""
+        synth = self._synth
+        inputs = self.tts._inputs(voice if voice in self.tts.voices else "female-01", None, 0.7, 0.3)
+        if pronunciations is not None:
+            inputs["pronunciations"] = pronunciations
+        fast = inputs["fast"]
+        old_stream, old_right = fast.stream, synth.RIGHT
+        fast.stream, synth.RIGHT = self._fast_stream, self.RIGHT
+        try:
+            with self._torch.no_grad():
+                yield from synth.stream(self.tts.model, self.tts.codec, text, first=self.FIRST,
+                                        window=self.WINDOW, **inputs)
+        finally:
+            fast.stream, synth.RIGHT = old_stream, old_right
+
+
+class EnglishVoice:
+    """Kokoro on MLX. Runs on the engine's GPU thread."""
+
+    RATE = 24000
+
+    def __init__(self):
+        from mlx_audio.tts.utils import load_model
+        self.model = load_model(KOKORO_REPO)
+
+    def speak(self, text: str, voice: str):
+        for r in self.model.generate(text=text, voice=voice or "af_heart", speed=1.0, lang_code="a"):
+            yield np.asarray(r.audio, dtype=np.float32).reshape(-1)

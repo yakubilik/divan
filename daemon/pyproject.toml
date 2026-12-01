@@ -34,6 +34,13 @@ dependencies = [
   "mlx-lm>=0.32; sys_platform == 'darwin' and platform_machine == 'arm64'",       # the voice engine's local model
   "onnxruntime>=1.20; sys_platform == 'darwin' and platform_machine == 'arm64'",  # ... and its turn model
   "faster-whisper>=1.0; platform_system != 'Darwin'",    # ... and on Windows / Linux (CPU, CTranslate2)
+  # The talk engine (docs/TALK.md): Apple silicon only, like the models it runs.
+  "av>=12; sys_platform == 'darwin' and platform_machine == 'arm64'",                    # Opus, 20 ms at a time
+  "silero-vad>=5.1; sys_platform == 'darwin' and platform_machine == 'arm64'",            # voice activity
+  "mlx-audio>=0.2; sys_platform == 'darwin' and platform_machine == 'arm64'",             # the English voice (Kokoro)
+  "misaki[en]>=0.9; sys_platform == 'darwin' and platform_machine == 'arm64'",            # ... and its text front end
+  "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "yazgi-tts[hub] @ https://huggingface.co/erkamk/yazgi-tts-1/resolve/main/dist/yazgi_tts-0.1.0-py3-none-any.whl ; sys_platform == 'darwin' and platform_machine == 'arm64'",  # the Turkish voice
   "pywinpty>=2.0; platform_system == 'Windows'",         # ConPTY for driving `claude auth login` from the phone
 ]
 
@@ -56,6 +63,9 @@ divan = "divan.__main__:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["divan"]
