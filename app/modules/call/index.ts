@@ -38,7 +38,8 @@ interface CallModule {
   voiceStart(callKit: boolean): Promise<void>;
   voiceStop(): Promise<void>;
   voiceRunning(): boolean;
-  voicePlay(id: string, pcm: string, rate: number): void;
+  voiceReport?(): Record<string, unknown>;
+  voicePlay(id: string, pcm: Uint8Array, rate: number): void;
   voiceFlush(): void;
   voiceSynthesize(text: string, language: string, voice: string | null, rate: number): Promise<{ pcm: string; rate: number }>;
   addListener<N extends Name>(event: N, listener: (payload: Omit<Payload<N>, 'event'>) => void): { remove(): void };
@@ -81,7 +82,8 @@ export const voiceEngine = native && typeof (native as any).voiceStart === 'func
   start: (callKit = false) => native.voiceStart(callKit),
   stop: () => native.voiceStop(),
   running: () => native.voiceRunning(),
-  play: (id: string, pcm: string, rate: number) => native.voicePlay(id, pcm, rate),
+  report: () => native.voiceReport?.() ?? {},
+  play: (id: string, pcm: Uint8Array, rate: number) => native.voicePlay(id, pcm, rate),
   flush: () => native.voiceFlush(),
   synthesize: (text: string, language: string, voice: string | null, rate: number) =>
     native.voiceSynthesize(text, language, voice, rate),

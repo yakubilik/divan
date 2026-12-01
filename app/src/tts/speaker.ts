@@ -180,5 +180,5 @@ export function createSpeaker(deps: SpeakerDeps) {
     if (wasEma) timers.setTimeout(u.done, 0);
   }
 
-  return { speak, stop, wouldUseEma, stats: () => stats };
+  return { speak, stop, wouldUseEma, stats: () => stats, busy: () => current != null };
 }

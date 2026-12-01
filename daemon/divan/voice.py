@@ -960,7 +960,7 @@ class VoiceSession:
         self.lang = (str(data.get("lang") or "tr-TR").split("-")[0].lower() or "tr")
         if self.lang not in LINES:
             self.lang = "en"
-        self.client = data.get("client") or {}
+        self.client = data.get("client") if isinstance(data.get("client"), dict) else {}
         self.recognize: Recognizer = hub.recognizer_factory(self, data)
         self.brain: Brain = hub.brain_for(self, data)
         # The audio timeline: every sample since voice.start, in order.
@@ -969,6 +969,12 @@ class VoiceSession:
         self.total = 0                   # samples received
         self.seq: int | None = None      # next expected voice.audio seq
         self.gaps = 0
+        # What reached this computer and what the phone says it played, for the
+        # one line the call leaves in the log (`summary`): a call nobody hears
+        # looks the same from here whichever side of it is dead, without it.
+        self.messages = 0
+        self.loudest = -120.0
+        self.plays: dict[str, int] = {}
         self.run = 0                     # consecutive loud frames
         self.utt: int | None = None      # first sample of the open utterance
         self.last_speech = 0             # end sample of the last loud frame
@@ -1097,6 +1103,7 @@ class VoiceSession:
 
     # ── audio in ─────────────────────────────────────────────────────────────
     def feed(self, seq: int | None, pcm: bytes) -> None:
+        self.messages += 1
         if seq is not None:
             if self.seq is not None and seq < self.seq:
                 return                   # a duplicate, or late after a gap was filled
@@ -1139,6 +1146,7 @@ class VoiceSession:
         return t is not None and t.kind == "user" and not t.committed
 
     def _frame(self, t: int, db: float) -> None:
+        self.loudest = max(self.loudest, db)
         threshold, need = (BARGE_DB, BARGE_MIN_MS) if self.playing else (SPEECH_DB, MIN_SPEECH_MS)
         loud = db >= threshold
         for at, fut in [d for d in self.deadlines if d[0] <= t]:
@@ -1611,6 +1619,8 @@ class VoiceSession:
 
     # ── phone reports ────────────────────────────────────────────────────────
     def playback(self, d: dict) -> None:
+        if d.get("state") in ("started", "done", "stopped"):
+            self.plays[d["state"]] = self.plays.get(d["state"], 0) + 1
         tid = d.get("turn_id")
         if int(-1 if tid is None else tid) != self.turn_id:
             return
@@ -1641,7 +1651,16 @@ class VoiceSession:
         self.playing = False
         self.set_state("hearing")
 
+    def summary(self) -> str:
+        """Numbers only: nothing of what was said."""
+        committed = sum(not m["empty"] for m in self.metrics)
+        plays = " ".join(f"{k}={self.plays[k]}" for k in ("started", "done", "stopped") if k in self.plays)
+        return (f"{self.messages} audio message(s), {self.gaps} missing, loudest {self.loudest:.0f} dB, "
+                f"{committed} turn(s), playback {plays or 'none'}")
+
     async def close(self) -> None:
+        if not self.closed:
+            log.info("voice %s: over: %s", self.id, self.summary())
         self.closed = True
         for t in list(self.tasks):
             t.cancel()
@@ -1784,6 +1803,8 @@ class Hub:
             raise Err(E_NO_STT, "no speech recogniser on this computer")
         s = VoiceSession(self, dev.id, ws, d)
         self.sessions[s.id] = s
+        build = re.sub(r"[^\w.+-]", "", str(s.client.get("build") or "?"))[:20]
+        log.info("voice %s: started for %s, build %s, %s", s.id, dev.name, build, "chat call" if s.chat_id else "general call")
         s.set_state("listening")
         s._spawn(s.brain.warm())
         if isinstance(s.recognize, Whisper) and not s.recognize.engine:

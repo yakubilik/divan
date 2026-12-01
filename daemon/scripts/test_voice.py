@@ -36,6 +36,7 @@ import array
 import asyncio
 import base64
 import json
+import logging
 import math
 import os
 import random
@@ -447,11 +448,11 @@ async def daemon(real: bool, account_home: str | None, agent_home: str | None = 
         srv.voice = voice.Hub(srv, brain_factory=brain)
     else:
         def rec(s, d):
-            c = d.get("client") or {}
+            c = s.client
             return Replay(c.get("device", ""), c.get("mode", ""))
 
         def brain(s, d):
-            return Scripted((d.get("client") or {}).get("mode", "talk"), s.chat_id)
+            return Scripted(s.client.get("mode", "talk"), s.chat_id)
         srv.voice = SlowHub(srv, recognizer_factory=rec, brain_factory=brain)
     uc = uvicorn.Config(srv.app, host="127.0.0.1", port=port, log_level="warning",
                         ws_ping_interval=None, ws_ping_timeout=None)
@@ -883,6 +884,52 @@ def pct(xs, q):
     return xs[min(len(xs) - 1, int(round(q * (len(xs) - 1))))] if xs else None
 
 
+async def log_line(port, token, fx: dict) -> None:
+    """What a call leaves in the log: enough to tell a phone that sends nothing
+    from one that plays nothing, and none of the words."""
+    print("the log: one line at the start of a call and one at its end")
+    lines: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda r: lines.append(r.getMessage())          # type: ignore[method-assign]
+    logger = logging.getLogger("rac.voice")
+    level = logger.level
+    logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+    try:
+        phone = await connect(port, token)
+        c = Caller(phone, "log-line")
+        await c.start(client={"build": "9; rm", "device": "log-line"})
+        await phone.tell("voice.playback", {"session_id": c.sid, "turn_id": 0, "piece": 0, "state": "started"})
+        await c.say(fx["short-status"])
+        await phone.until(lambda e: e["event"] == "voice.turn" and e["data"]["session_id"] == c.sid, what="turn")
+        await phone.call("voice.stop", {"session_id": c.sid})
+        dead = Caller(phone, "log-dead")
+        await dead.start()
+        odd = Caller(phone, "log-odd")
+        try:
+            r = await phone.call("voice.start", {"lang": LOCALE, "sample_rate": RATE, "client": "a string"})
+            odd.sid = r["session_id"]
+        except RuntimeError as exc:
+            check(False, "a client that is not an object does not break the call", str(exc))
+        else:
+            check(bool(odd.sid), "a client that is not an object does not break the call")
+            await phone.call("voice.stop", {"session_id": odd.sid})
+            await dead.start()
+        await phone.call("voice.stop", {"session_id": dead.sid})
+        phone.reader.cancel()
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+    mine = [x for x in lines if c.sid in x]
+    check(any("started for test, build 9rm, general call" in x for x in mine), "the start is logged, with the build", str(mine))
+    over = next((x for x in mine if ": over: " in x), "")
+    check("1 turn(s)" in over and "playback started=1" in over and " 0 audio" not in over and "0 missing" in over,
+          "the end is logged, with what arrived and what was played", over)
+    check(not any(norm(fx["short-status"]["reference"]) in norm(x) for x in mine), "none of the words are", str(mine))
+    quiet = next((x for x in lines if dead.sid in x and ": over: " in x), "")
+    check("0 audio message(s)" in quiet and "playback none" in quiet, "a call that sent nothing and played nothing says so", quiet)
+
+
 async def engine_hello() -> dict:
     from divan import engine_client
     return await engine_client.client().hello()
@@ -1026,6 +1073,7 @@ async def main() -> None:
                 raise SystemExit("--real measures the Turkish calls and needs the language pack")
             await measured(phone, fx, a.rounds, Path(a.out), a.engine)
         else:
+            await log_line(port, token, fx)
             await replay(port, token, fx)
             await barge(phone, fx)
             await chat_bridge(phone, fx, projects)

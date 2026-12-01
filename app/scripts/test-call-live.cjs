@@ -39,6 +39,20 @@ const ready = (async () => {
   }
   const { fx } = H.fixtures(peer.fixtures);
   const realV = { ...V };
+  // The ring and the pickup as loud as the older call plays them: half, and 0.6, of what is in the files.
+  {
+    const RN = require('react-native');
+    const was = { fetch: global.fetch, of: RN.Image?.resolveAssetSource };
+    const files = ['ring.wav', 'pickup.wav'];
+    if (RN.Image) RN.Image.resolveAssetSource = () => ({ uri: 'asset' });
+    global.fetch = async () => { const b = fs.readFileSync(path.join(root, 'assets/sound', files.shift())); return { arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }; };
+    const raw = ['ring.wav', 'pickup.wav'].map((f) => { const b = fs.readFileSync(path.join(root, 'assets/sound', f)); return require(path.join(root, 'src/live-call.ts')).readWav(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)).pcm; });
+    const peak = (a) => a.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+    const got = (await live.tones()).map((x, i) => [x.id, (peak(x.pcm) / peak(raw[i])).toFixed(2)].join(' '));
+    global.fetch = was.fetch;
+    if (RN.Image) RN.Image.resolveAssetSource = was.of;
+    checks.push([`call screen (live): the ring and the pickup are as loud as they were (${got.join(', ')})`, got.join() === 'ring 0.50,pickup 0.60']);
+  }
   const realLive = { ...live };
   const client = new RacClient();
   client.connect('127.0.0.1', peer.port, peer.token);
@@ -63,13 +77,19 @@ const ready = (async () => {
   };
   let engine = new H.FakeEngine();
   let mic = true;
+  /** Sounds made by any player but the call's own. */
+  const others = [];
+  /** Every other player was made quiet when the engine had been started this often. */
+  const hushed = [];
   Object.assign(V, {
     locale: () => 'tr-TR', ensureMic: async () => mic, pickVoice: async () => null, voiceName: () => 'EMA',
-    ring: async () => {}, pickup: async () => {},
+    ring: async () => { others.push('ring'); }, pickup: async () => { others.push('pickup'); }, speak: () => { others.push('speak'); },
+    quietForCall: async () => { hushed.push(engine.startCount); },
   });
   Object.assign(live, {
     available: () => true,
     voice: async () => ({ voice: H.fakeVoice, ema: true }),
+    tones: async () => [{ id: 'ring', pcm: new Int16Array(1600), rate: 16000 }, { id: 'pickup', pcm: new Int16Array(800), rate: 16000 }],
     create: (v) => live.track(new VS.VoiceSession({ wire, engine, voice: v })),
     client: () => ({ build: 'test', device: 'screen' }),
   });
@@ -90,6 +110,11 @@ const ready = (async () => {
     checks.push([`call screen (live): pressing Call places one streaming session and shows "Listening" with the greeting written — ${button()}`,
       !!s && calls.filter((c) => c === 'voice.start').length === 1 && button() === 'Listening'
       && first.includes(L.callLines('tr-TR').greeting) && first.includes('Just talk')]);
+
+    checks.push([`call screen (live): the ring, the pickup and the greeting are all the call's own player's, and no other player is used (${engine.plays.map((p) => p.id).join(', ')}; others: ${others.join(', ') || 'none'})`,
+      engine.plays.slice(0, 2).map((p) => p.id).join() === 'tone:ring,tone:pickup' && engine.plays.some((p) => p.id.startsWith('0:')) && !others.length]);
+
+    checks.push([`call screen (live): every other player is quiet before the engine takes the audio session (${hushed})`, hushed.join() === '0']);
 
     // Speak; sample the screen as it goes. Each picture's button must name the state the session is in.
     const said = fx['short-status'];

@@ -32,10 +32,18 @@ export const READY_CAP_MS = 3000;
 /** A piece's `done` goes out this long after the player finished it: the last of its echo is still in the
  *  microphone audio not yet sent, and the daemon must hear that with its over-playback threshold. */
 export const DONE_TAIL_MS = 250;
+/** A tone that never reports done (the engine was replaced under it) is over this long after its length. */
+export const TONE_GRACE_MS = 800;
+/** What the daemon keeps of a note (`h_client_note`); past it the line is cut and is JSON no more. */
+export const NOTE_MAX = 600;
+/** When the call leaves its first line in the daemon's log (`client.note`), after it is up. */
+export const NOTE_UP_MS = 4000;
+/** How often the JS thread is asked whether it is keeping up, while a call is up. */
+export const LAG_MS = 100;
 
 export type LiveState = 'idle' | 'starting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'working'
   | 'reconnecting' | 'ended';
-export type EndReason = 'hangup' | 'denied' | 'failed' | 'dropped' | 'unsupported';
+export type EndReason = 'hangup' | 'denied' | 'failed' | 'dropped' | 'unsupported' | 'audio';
 
 export type WireEvent = { event: string; chat_id?: string | null; data: any };
 
@@ -46,6 +54,8 @@ export interface Wire {
   on(l: (ev: WireEvent) => void): () => void;
   onStatus(l: (s: string) => void): () => void;
   online(): boolean;
+  /** Which computer this is a line to. A session belongs to the one it was opened on. */
+  peer?(): string | null;
 }
 
 export type EngineEvent =
@@ -55,9 +65,10 @@ export type EngineEvent =
    *  `flushed` (reason `rebuilt`): the engine was rebuilt for the new hardware format and everything that
    *  was on its player is gone without a `done`. */
   | { kind: 'route'; reason: string; output: string; flushed?: boolean }
-  /** Another app or a phone call took the audio session, or gave it back. */
+  /** Another app or a phone call took the audio session, or gave it back. The engine lets go of the
+   *  microphone and takes it back by itself; stopping it here would take away what hears the end of it. */
   | { kind: 'interruption'; began: boolean }
-  /** The engine died under us (media services reset, a restart that failed). */
+  /** The engine could not be kept running and has let go of everything. */
   | { kind: 'failed'; reason: string };
 
 /** The phone's audio: voice-processed microphone in (16 kHz mono PCM16), one player out, both on one
@@ -65,14 +76,20 @@ export type EngineEvent =
 export interface Engine {
   /** Rejects with `{ code: 'mic_denied' }` when the microphone is not allowed. */
   start(): Promise<void>;
-  stop(): void;
+  /** Resolves, where it says so, once the phone's audio session has been let go of as well. */
+  stop(): void | Promise<void>;
   running(): boolean;
   /** Queue mono PCM16 at `rate` after whatever is queued, as item `id`. */
   play(id: string, pcm: Int16Array, rate: number): void;
   /** Silence now, and drop everything queued. Returns when the player has stopped. */
   flush(): void;
   on(l: (e: EngineEvent) => void): () => void;
+  /** What the native side counted during this call (VoiceEngine.report). */
+  report?(): Record<string, any>;
 }
+
+/** A sound of the line itself (ringback, pickup), played on the call's own player. */
+export type Tone = { id: string; pcm: Int16Array; rate: number };
 
 /** One voice for the whole call: text in, PCM chunks out as they are made. */
 export interface Voice {
@@ -143,6 +160,10 @@ export type StartOptions = {
   client: { build: string; device: string };
   /** Said by the phone when the call is up, before anyone has spoken. */
   greeting?: string;
+  /** Played one after another before the session is opened: the ring and the click of the other end
+   *  picking up. On the engine and not through another player, so that nothing but the engine ever
+   *  touches the phone's audio session while a call is up. */
+  tones?: Tone[];
 };
 
 /** What the screen shows: the daemon's state, the words it heard, and the pieces it said. */
@@ -333,7 +354,21 @@ export class VoiceSession {
   private readyTimer: any = null;
   private readySent = false;
   private offset: { rtt: number; ms: number } | null = null;
-  private paused = false;
+  /** Bumped by every start and stop. Whatever was being waited for when it changes is no longer wanted:
+   *  a call hung up while `voice.start` was still on its way is not brought back by the answer. */
+  private epoch = 0;
+  private peer: string | null = null;
+  /** A phone call or Siri has the audio: the end of it is the engine's to hear. */
+  private interrupted = false;
+  private samples: { voice: Voice; text: string }[] = [];
+  private sampled = 0;
+  private tones = new Map<string, { done: () => void; ms: number }>();
+  private noteTimer: any = null;
+  private lagTimer: any = null;
+  private t: { began: number; engine: number; tones: number; open: number; heard: number } = { began: 0, engine: 0, tones: 0, open: 0, heard: 0 };
+  private frames = 0;
+  private loud = -120;
+  private lag = { max: 0, late: 0 };
 
   // what happened, for the timing report
   readonly timings = new Map<number, TurnTiming>();
@@ -369,45 +404,82 @@ export class VoiceSession {
 
   private live(): boolean { return this.snap.state !== 'idle' && this.snap.state !== 'ended'; }
 
-  /** Up the call: microphone first (so a denial sends nothing), then the session, then the greeting.
-   *  A second start while one is up returns the same session. */
+  /** Up the call: microphone and player first (so a denial sends nothing), then the ring on them, then the
+   *  session, then the greeting. A second start while one is up returns the same session. */
   async start(opts: StartOptions): Promise<void> {
     if (this.live()) return;
+    const mine = ++this.epoch;
+    const gone = () => mine !== this.epoch;
     this.opts = opts;
+    this.peer = this.wire.peer?.() ?? null;
+    this.t = { began: this.clock.now(), engine: 0, tones: 0, open: 0, heard: 0 };
+    this.frames = 0;
+    this.loud = -120;
+    this.lag = { max: 0, late: 0 };
     this.set({ state: 'starting', ended: null, error: null, said: [], heard: null });
     this.offs.push(this.engine.on((e) => this.onEngine(e)));
+    // From here on, not from when the session is up: another computer can be chosen while it rings.
+    this.offs.push(this.wire.onStatus((s) => this.onStatus(s)));
+    this.watchLag();
     try {
       await this.engine.start();
     } catch (e: any) {
-      this.release();
+      if (gone()) return;
+      this.epoch++;
+      void this.release();
       this.set({ state: 'ended', ended: e?.code === 'mic_denied' ? 'denied' : 'failed',
                  error: { code: e?.code || 'mic_failed', message: String(e?.message ?? e) } });
+      // The engine's own words for it: a domain and a number (VoiceEngine.code).
+      this.note('voice-call.end', { ended: 'mic', why: String(e?.message ?? e).slice(0, 40) });
       return;
     }
+    // Hung up while the microphone was coming up: the stop that did it may have run before there was one.
+    if (gone()) { void this.engine.stop(); return; }
+    this.t.engine = this.clock.now();
+    for (const tone of opts.tones ?? []) {
+      await this.playTone(tone);
+      if (gone()) return;
+    }
+    this.t.tones = this.clock.now();
+    // Another computer was chosen without the line having said so yet.
+    if (!this.atHome()) { void this.stop('dropped'); return; }
     try {
-      await this.open(null);
+      await this.open(null, gone);
     } catch (e: any) {
-      this.release();
+      if (gone()) return;
+      const over = ++this.epoch;
+      // Waited for: the older call that may go on from here brings its own players, and the session being
+      // switched off must not land under them.
+      await this.release();
+      // Hung up (or called again) meanwhile: what it ended as is already said.
+      if (over !== this.epoch) return;
       const unsupported = e?.code === 'unknown_type' || e?.code === 'unknown_method' || /unknown/i.test(String(e?.message));
       this.set({ state: 'ended', ended: unsupported ? 'unsupported' : 'failed',
                  error: { code: e?.code || 'voice_start_failed', message: String(e?.message ?? e) } });
       return;
     }
+    if (gone()) return;
+    this.t.open = this.clock.now();
     this.offs.push(this.wire.on((ev) => this.onEvent(ev)));
-    this.offs.push(this.wire.onStatus((s) => this.onStatus(s)));
     this.pingTimer = this.clock.setInterval(() => void this.ping(), PING_MS);
     void this.ping();
     this.readyTimer = this.clock.setTimeout(() => this.ready(), READY_CAP_MS);
+    this.noteTimer = this.clock.setTimeout(() => this.note('voice-call.up', {}), NOTE_UP_MS);
     if (opts.greeting) this.enqueueSay({ turn: 0, piece: 0, text: opts.greeting, last: true, kind: 'greeting' });
   }
 
-  /** `voice.start`, fresh or resuming `sid`. */
-  private async open(sid: string | null): Promise<void> {
+  /** `voice.start`, fresh or resuming `sid`. An answer that comes once the call is over ends the session
+   *  it opened, and changes nothing here. */
+  private async open(sid: string | null, gone: () => boolean): Promise<void> {
     const o = this.opts!;
     const r = await this.wire.call<{ session_id: string; turn_id: number; resumed?: boolean }>('voice.start', {
       ...(o.chatId ? { chat_id: o.chatId } : {}), lang: o.lang, sample_rate: RATE, client: o.client,
       ...(sid ? { session_id: sid } : {}),
     });
+    if (gone()) {
+      void this.wire.call('voice.stop', { session_id: r.session_id }, 5000).catch(() => {});
+      return;
+    }
     const resumed = !!r.resumed && r.session_id === sid;
     this.starts.push({ resumed, at: this.clock.now() });
     if (!resumed) {
@@ -420,13 +492,31 @@ export class VoiceSession {
     this.set({ sessionId: r.session_id, turn: this.newest, state: 'listening' });
   }
 
-  private release() {
+  /** One tone to its end, or to the time it should have ended by. */
+  private playTone(tone: Tone, afterMs = 0): Promise<void> {
+    return new Promise((resolve) => {
+      let timer: any = null;
+      const id = `tone:${tone.id}`;
+      const done = () => {
+        if (timer) this.clock.clearTimeout(timer);
+        this.tones.delete(id);
+        resolve();
+      };
+      this.tones.set(id, { done, ms: (tone.pcm.length * 1000) / tone.rate });
+      timer = this.clock.setTimeout(done, afterMs + (tone.pcm.length * 1000) / tone.rate + TONE_GRACE_MS);
+      this.engine.play(id, tone.pcm, tone.rate);
+    });
+  }
+
+  private release(): void | Promise<void> {
     for (const off of this.offs.splice(0)) { try { off(); } catch {} }
-    for (const t of [this.dropTimer, this.readyTimer, this.stopReply]) if (t) this.clock.clearTimeout(t);
-    if (this.pingTimer) this.clock.clearInterval(this.pingTimer);
-    this.dropTimer = this.readyTimer = this.pingTimer = this.stopReply = null;
+    for (const t of [this.dropTimer, this.readyTimer, this.stopReply, this.noteTimer]) if (t) this.clock.clearTimeout(t);
+    for (const t of [this.pingTimer, this.lagTimer]) if (t) this.clock.clearInterval(t);
+    this.dropTimer = this.readyTimer = this.pingTimer = this.stopReply = this.noteTimer = this.lagTimer = null;
+    for (const t of [...this.tones.values()]) t.done();
+    this.samples = [];
     this.dropPlayback(null);
-    try { this.engine.stop(); } catch {}
+    try { return this.engine.stop(); } catch {}
   }
 
   /** The call's timing as the phone measured it: per turn, speech end → first audible piece on the
@@ -440,12 +530,54 @@ export class VoiceSession {
   /** Hang up: silence and the microphone released at once, then the daemon told. Safe to call twice. */
   async stop(reason: EndReason = 'hangup'): Promise<any> {
     if (!this.live()) return null;
+    this.epoch++;
     const sid = this.snap.sessionId;
     this.log(`voice: report ${JSON.stringify(this.timingReport())}`);
-    this.release();
+    const mine = this.atHome();
+    const was = this.snap.state;
+    // Silence first; what there is to say about the call can wait for it.
+    void this.release();
     this.set({ state: 'ended', ended: reason });
-    if (!sid || !this.wire.online()) return null;
+    if (mine) this.note('voice-call.end', { ended: reason, was });
+    // Another computer's line by now: it knows nothing of this session.
+    if (!sid || !mine || !this.wire.online()) return null;
     try { return await this.wire.call('voice.stop', { session_id: sid }, 5000); } catch { return null; }
+  }
+
+  /** Still a line to the computer the call was placed to. */
+  private atHome(): boolean {
+    return (this.wire.peer?.() ?? null) === this.peer;
+  }
+
+  // ── what the phone saw, for the daemon's log ──────────────────────────────
+  /** How late the JS thread runs: a timer that comes 150 ms after it was due is a screen that stutters. */
+  private watchLag() {
+    let due = this.clock.now() + LAG_MS;
+    this.lagTimer = this.clock.setInterval(() => {
+      const late = this.clock.now() - due;
+      if (late > this.lag.max) this.lag.max = late;
+      if (late > 150) this.lag.late += 1;
+      due = this.clock.now() + LAG_MS;
+    }, LAG_MS);
+  }
+
+  /** Numbers and flags of this call, never its words, and nobody's names (docs/voice-phone.md, "The line
+   *  in the daemon's log"): the phone has no log anybody can read afterwards. */
+  callReport(): Record<string, any> {
+    const since = (at: number) => (at ? Math.round(at - this.t.began) : null);
+    let nat: Record<string, any> = {};
+    try { nat = this.engine.report?.() ?? {}; } catch {}
+    const med = latencySummary(this.timings.values());
+    // A system voice can be one a person made of their own, under their own name.
+    return { v: this.voice.name === 'EMA' ? 'EMA' : 'system', eng: since(this.t.engine), ring: since(this.t.tones),
+             open: since(this.t.open), heard: since(this.t.heard), fr: this.frames, loud: Math.round(this.loud),
+             turns: this.timings.size, e2a: med.median, barges: this.barges.length, res: this.starts.length,
+             lag: [Math.round(this.lag.max), this.lag.late], nat };
+  }
+
+  private note(kind: string, extra: Record<string, any>) {
+    if (!this.wire.online()) return;
+    void this.wire.call('client.note', { kind, data: fitNote({ ...extra, ...this.callReport() }) }, 5000).catch(() => {});
   }
 
   // ── microphone ────────────────────────────────────────────────────────────
@@ -456,50 +588,58 @@ export class VoiceSession {
       // The engine reconnected itself on the new route; the echo there is a different echo.
       this.log(`voice: route ${e.reason} → ${e.output}`);
       this.barge.reset();
-      // A rebuilt engine has an empty player: the piece that was playing will never report done, so it is
-      // reported stopped now with what was heard of it, and the turn's queued pieces go with it.
-      if (e.flushed || e.reason === 'rebuilt') this.dropPlayback(null);
+      // An engine that came back empty will never report the piece that was playing done, so it is reported
+      // stopped now with what was heard of it, and the turn's queued pieces go with it. The engine of today
+      // goes on with what it had (`flushed` false).
+      if (e.flushed) this.dropPlayback(null);
     } else if (e.kind === 'interruption') {
-      if (e.began) this.pause();
-      else void this.resume();
+      // The engine itself lets go and takes back; what was queued on it is gone.
+      this.interrupted = e.began;
+      if (e.began) this.dropPlayback(null);
+      else this.barge.reset();
     } else if (e.kind === 'failed') {
-      this.log(`voice: engine failed (${e.reason}), restarting`);
-      this.pause();
-      void this.resume();
+      // It has tried, several times and with a new engine each other time, and has let go of everything.
+      this.lost(e.reason);
     }
   }
 
-  /** The audio session was taken (a phone call, Siri) or the engine died: let go of it, keep the call. */
-  pause() {
-    if (!this.live() || this.paused) return;
-    this.paused = true;
-    this.dropPlayback(null);
-    try { this.engine.stop(); } catch {}
-  }
-
-  /** Take the microphone and player back (interruption over, app in front again). Same session. */
-  async resume(): Promise<void> {
-    if (!this.live()) return;
-    if (!this.paused && this.engine.running()) return;
-    try {
-      await this.engine.start();
-      this.paused = false;
-      this.barge.reset();
-    } catch (e: any) {
-      this.log(`voice: could not take the microphone back: ${e?.message ?? e}`);
-    }
+  /** The call has no audio and will not get it back: it says so and ends, rather than listen to nothing. */
+  private lost(why: string) {
+    this.log(`voice: no audio (${why})`);
+    this.set({ error: { code: 'audio_failed', message: why } });
+    void this.stop('audio');
   }
 
   /** The app came to the front: a microphone iOS stopped in the background is started again. */
   async foreground(): Promise<void> {
-    if (!this.live()) return;
-    if (!this.engine.running()) { this.paused = true; await this.resume(); }
+    if (!this.live() || this.snap.state === 'starting' || this.engine.running()) return;
+    const mine = this.epoch;
+    try {
+      await this.engine.start();
+      if (mine !== this.epoch) { void this.engine.stop(); return; }
+      this.barge.reset();
+    } catch (e: any) {
+      if (mine !== this.epoch) return;
+      // In the middle of a phone call it cannot be had, and its end brings it back.
+      if (this.interrupted) { this.log('voice: still interrupted'); return; }
+      this.lost(String(e?.message ?? e));
+    }
+  }
+
+  /** A voice's sample, on the call's own player: another player would take the audio session with it. Not
+   *  over an answer, and not while the call is still being placed. */
+  sample(voice: Voice, text: string): void {
+    if (!this.live() || this.snap.state === 'starting' || this.interrupted || !text.trim()) return;
+    this.samples = [{ voice, text }];
+    void this.pump();
   }
 
   private onFrame(pcm: Int16Array, t: number) {
     if (!this.live()) return;
+    this.frames += 1;
     // Level, 20 ms at a time, for the barge-in detector.
     const playing = this.playingNow();
+    if (this.frames % 4 === 0) this.loud = Math.max(this.loud, frameDb(pcm));
     for (let i = 0; i < pcm.length; i++) {
       this.sub[this.subFilled++] = pcm[i];
       if (this.subFilled === FRAME_SAMPLES) {
@@ -627,7 +767,8 @@ export class VoiceSession {
     if (this.synthing) return;
     this.synthing = true;
     try {
-      while (this.synthQueue.length && this.live()) {
+      while ((this.synthQueue.length || this.samples.length) && this.live()) {
+        if (!this.synthQueue.length) { await this.makeSample(this.samples.shift()!); continue; }
         const p = this.synthQueue.shift()!;
         if (this.stale(p) || p.done) continue;
         let k = 0;
@@ -652,7 +793,36 @@ export class VoiceSession {
     }
   }
 
+  /** Made in the queue with everything else (EMA makes one thing at a time), played after what is playing.
+   *  The daemon is told that something is, so that what is left of its echo is not taken for the caller. */
+  private async makeSample(x: { voice: Voice; text: string }): Promise<void> {
+    const gone = () => !this.live() || this.synthQueue.length > 0;
+    const turn = this.newest;
+    const parts: Promise<void>[] = [];
+    try {
+      for await (const chunk of x.voice.synth(x.text, gone)) {
+        if (gone()) break;
+        if (!chunk.pcm.length) continue;
+        if (!parts.length) this.tellPlayback(turn, 'started');
+        const id = `sample-${++this.sampled}`;
+        parts.push(this.playTone({ id, pcm: chunk.pcm, rate: chunk.rate }, this.leftToPlay()));
+      }
+    } catch (e: any) {
+      this.log(`voice: could not make a sample: ${e?.message ?? e}`);
+    }
+    // Not waited for: an answer that comes now is made while the sample plays, and plays after it.
+    if (parts.length) void Promise.all(parts).then(() => { if (this.live() && !this.playingNow()) this.tellPlayback(turn, 'stopped'); });
+  }
+
+  private tellPlayback(turn: number, state: 'started' | 'stopped') {
+    const sid = this.snap.sessionId;
+    if (!sid || !this.wire.online()) return;
+    this.wire.tell('voice.playback', { session_id: sid, turn_id: turn, piece: 0, state, played_ms: 0, t_client_ms: Math.round(this.clock.now()) });
+  }
+
   private onPlayback(id: string, state: 'started' | 'done', t: number) {
+    const tone = this.tones.get(id);
+    if (tone) { if (state === 'done') tone.done(); return; }
     const it = this.items.get(id);
     if (!it) return;                          // flushed: its piece was already reported stopped
     const p = it.p;
@@ -660,6 +830,7 @@ export class VoiceSession {
       p.current = { id, at: t, ms: it.ms };
       if (p.started == null) {
         p.started = t;
+        if (!this.t.heard) this.t.heard = t;
         this.report(p, 'started', t);
         if (p.turn > 0) {
           const tm = this.timing(p.turn);
@@ -701,6 +872,14 @@ export class VoiceSession {
   /** A reply piece is audible right now. */
   playingNow(): boolean {
     return this.pieces.some((p) => p.current != null && p.started != null && !p.done);
+  }
+
+  /** How long what is on the player still takes, at most. */
+  private leftToPlay(): number {
+    let ms = 0;
+    for (const it of this.items.values()) ms += it.ms;
+    for (const t of this.tones.values()) ms += t.ms;
+    return ms;
   }
 
   private playedOf(turn: number, now: number): number {
@@ -805,6 +984,11 @@ export class VoiceSession {
 
   private onStatus(s: string) {
     if (!this.live()) return;
+    // Another computer was chosen: the call was with the one before, and asking this one to go on with it
+    // only gets refusals ("no such chat").
+    if (!this.atHome()) { void this.stop('dropped'); return; }
+    // Still being placed: `voice.start` waits for the line by itself.
+    if (this.snap.state === 'starting') return;
     if (s === 'online') { void this.reconnect(); return; }
     if (this.snap.state === 'reconnecting') return;
     // Nothing of an interrupted turn is played after the socket comes back.
@@ -820,15 +1004,21 @@ export class VoiceSession {
   private async reconnect() {
     if (this.resuming || this.snap.state !== 'reconnecting') return;
     this.resuming = true;
+    const mine = this.epoch;
+    const gone = () => mine !== this.epoch;
     try {
       for (let i = 0; i < RESUME_TRIES; i++) {
         try {
-          await this.open(this.snap.sessionId);
+          await this.open(this.snap.sessionId, gone);
+          if (gone()) return;
           if (this.dropTimer) { this.clock.clearTimeout(this.dropTimer); this.dropTimer = null; }
           this.droppedAt = null;
           return;
         } catch (e: any) {
+          if (gone()) return;
           this.log(`voice: resume ${i + 1} failed: ${e?.message ?? e}`);
+          // Refused, not unreachable: the same question gets the same answer.
+          if (e?.code && e.code !== 'offline') break;
           await new Promise((r) => this.clock.setTimeout(() => r(null), 500));
           if (!this.live()) return;
         }
@@ -839,6 +1029,16 @@ export class VoiceSession {
       this.resuming = false;
     }
   }
+}
+
+/** A report that fits the daemon's line. What a failing call has to say comes first: if something has to go,
+ *  it is the numbers that are only interesting in a call that worked. */
+export function fitNote(data: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = JSON.parse(JSON.stringify(data).replace(/[^\x20-\x7e]/g, '?'));
+  const long = () => JSON.stringify(out).length > NOTE_MAX;
+  for (const k of ['barges', 'res', 'e2a', 'ring', 'turns', 'lag']) { if (!long()) return out; delete out[k]; }
+  for (const k of ['mode', 'in', 'rate', 'vol', 'build_ms', 'out', 'gap_ms', 'vp']) { if (!long()) return out; if (out.nat) delete out.nat[k]; }
+  return long() ? { ended: out.ended, long: true } : out;
 }
 
 /** Speech end → first audible piece over the turns that have both, for the screen and the report. */
