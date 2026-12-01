@@ -588,7 +588,7 @@ async function starting(peer) {
   await note.s.start({ ...OPTS, greeting: 'Hello.' });
   await wait(300);
   await note.s.stop();
-  const end = note.of('client.note').find((c) => c.data.kind === 'call.end')?.data.data;
+  const end = note.of('client.note').find((c) => c.data.kind === 'voice-call.end')?.data.data;
   check(`the call leaves its numbers in the daemon's log at hang-up, inside its 600 characters, and none of its words (${JSON.stringify(end ?? null).length})`,
     end && end.fr > 0 && end.open != null && end.nat.starts === 1 && Array.isArray(end.lag)
     && JSON.stringify(end).length <= 600 && !JSON.stringify(end).includes('Hello'));

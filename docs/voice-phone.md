@@ -63,7 +63,7 @@ screen shows the last turn's wait.
 ## The line in the daemon's log
 
 A phone has no log anybody can read afterwards, and two dead calls look alike from the daemon. So a call
-leaves two `client.note` lines in `daemon.log`: `call.up` 4 s after it was opened, `call.end` at its end
+leaves two `client.note` lines in `daemon.log`: `voice-call.up` 4 s after it was opened, `voice-call.end` at its end
 (also for a call that never got its microphone). Numbers and flags, no words:
 
 | key | what it says |

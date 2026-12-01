@@ -424,7 +424,7 @@ export class VoiceSession {
       this.release();
       this.set({ state: 'ended', ended: e?.code === 'mic_denied' ? 'denied' : 'failed',
                  error: { code: e?.code || 'mic_failed', message: String(e?.message ?? e) } });
-      this.note('call.end', { ended: 'mic', code: e?.code ?? null, why: String(e?.message ?? e).slice(0, 120) });
+      this.note('voice-call.end', { ended: 'mic', code: e?.code ?? null, why: String(e?.message ?? e).slice(0, 120) });
       return;
     }
     // Hung up while the microphone was coming up: the stop that did it may have run before there was one.
@@ -453,7 +453,7 @@ export class VoiceSession {
     this.pingTimer = this.clock.setInterval(() => void this.ping(), PING_MS);
     void this.ping();
     this.readyTimer = this.clock.setTimeout(() => this.ready(), READY_CAP_MS);
-    this.noteTimer = this.clock.setTimeout(() => this.note('call.up', {}), NOTE_UP_MS);
+    this.noteTimer = this.clock.setTimeout(() => this.note('voice-call.up', {}), NOTE_UP_MS);
     if (opts.greeting) this.enqueueSay({ turn: 0, piece: 0, text: opts.greeting, last: true, kind: 'greeting' });
   }
 
@@ -522,7 +522,7 @@ export class VoiceSession {
     const sid = this.snap.sessionId;
     this.log(`voice: report ${JSON.stringify(this.timingReport())}`);
     const mine = this.atHome();
-    if (mine) this.note('call.end', { ended: reason });
+    if (mine) this.note('voice-call.end', { ended: reason });
     this.release();
     this.set({ state: 'ended', ended: reason });
     // Another computer's line by now: it knows nothing of this session.
