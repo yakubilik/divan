@@ -4747,6 +4747,15 @@ class Server:
             if chat and chat.get("background"):
                 raise Err("background_chat", "a routine's run does not make or change routines")
 
+    def _settling_in(self, d: dict) -> dict | None:
+        """The agent whose settling-in run this request comes from. None for
+        any other chat, and for a run that names another agent."""
+        chat = self.db.get_chat(str(d["chat_id"])) if d.get("chat_id") else None
+        key = (chat or {}).get("agent_id")
+        if not key or d.get("agent_id") or not self.db.residents.settling(key, chat["id"]):
+            return None
+        return self.db.residents.resident(key)
+
     async def _resident_for(self, d: dict, create: bool = False) -> dict:
         """The resident a request is about: by `agent_id`, or by `chat_id` —
         the chat an agent is talking in, which becomes its home when it has
@@ -4827,7 +4836,7 @@ class Server:
             return await self.h_chat_create(None, {k: v for k, v in spec.items() if k != "agent_id"})
 
     def _resident_row(self, res: dict) -> dict:
-        n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"])
+        n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"] and r["created_by"] != "settle")
         home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
         look: dict = {}
         if not _agentless(res["agent_id"]):
@@ -4844,6 +4853,8 @@ class Server:
         if not look.get("label"):
             look["label"] = (home or {}).get("title") or res["agent_id"].split(":", 1)[-1]
         return {**residentsmod.public(res), **look, "routines": n,
+                # Deciding on its own routines right now.
+                "settling": self.db.residents.settling(res["agent_id"]),
                 "last": (home or {}).get("last_preview") or "",
                 "presence": self._presence.get(res["agent_id"]) or self._presence_of(res)}
 
@@ -4978,7 +4989,7 @@ class Server:
             raise
         log.info("agent %s made on %s by %s, home %s", a["id"], account_id or "default",
                  dev.name if dev else "-", cid)
-        self.residents.settle_next()        # at once, while its owner is there
+        self.residents.tick()               # settles in at once, while its owner is there
         self.resident_changed(a["id"])
         return {"resident": self._resident_row(self.db.residents.resident(a["id"])), "chat_id": cid}
 
@@ -5086,7 +5097,7 @@ class Server:
         agent = None
         if d.get("agent_id") or d.get("chat_id"):
             agent = (await self._resident_for(d))["agent_id"]
-        routines = self.db.residents.routines(agent)
+        routines = [r for r in self.db.residents.routines(agent) if r["created_by"] != "settle"]
         runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20)))
         out = []
         for r in routines:
@@ -5102,14 +5113,13 @@ class Server:
 
     async def h_routine_add(self, dev: Device, d: dict) -> dict:
         """`{chat_id | agent_id, title, prompt, schedule, kind?, model?}` -> the routine."""
-        self._not_from_a_run(d)
-        res = await self._resident_for(d, create=True)
+        # The one run that may: the agent settling in, for itself.
+        own = self._settling_in(d)
+        if own is None:
+            self._not_from_a_run(d)
+        res = own or await self._resident_for(d, create=True)
         asking = self.db.get_chat(str(d["chat_id"])) if d.get("chat_id") else None
-        who = "agent" if dev is not None and dev.name == "cli" else "person"
-        here = str(d.get("chat_id") or d.get("from_chat") or "")
-        if who == "agent" and res.get("settle_from") and not res.get("settled_at") \
-                and here == res.get("home_chat_id"):
-            who = "self"
+        who = "self" if own else "agent" if dev is not None and dev.name == "cli" else "person"
         try:
             r = self.residents.add(res["agent_id"], d.get("title"), d.get("prompt"), d.get("schedule"),
                                    kind=d.get("kind") or "check", model=d.get("model"),
@@ -5363,57 +5373,10 @@ class ResidentHost(residentsmod.Host):
                 return residentsmod.Outcome(error=f"it took longer than {int(timeout // 60)} minutes")
             await asyncio.sleep(1.0)
 
-    async def settle(self, resident: dict, mine: list[dict], others: list[str]) -> bool:
-        srv = self.s
-        if srv.cfg.demo or srv.draining:
-            return False
-        home = str(resident["home_chat_id"])
-        chat = srv.db.get_chat(home)
-        if chat is None or chat.get("background"):
-            return False
-        s = srv.sessions.get(home)
-        # Never into a turn, or past something the owner is being asked.
-        if s.is_busy() or chat.get("status") != "idle" or chat.get("bg"):
-            return False
-        row = srv._resident_row(resident)
-        await s.send(residentsmod.settle_prompt(
-            row.get("label") or resident["agent_id"], (row.get("description") or "").strip().rstrip("."),
-            chat.get("cwd") or resident.get("cwd") or "~",
-            residentsmod.quiet_text(resident.get("quiet_start"), resident.get("quiet_end")),
-            mine, others), None, silent=True)
-        # The list shows what was last said here, and nobody said this.
-        chat = srv.db.update_chat(home, last_preview=chat.get("last_preview") or "")
-        await srv.broadcast({"seq": None, "chat_id": home, "event": "chat.updated", "data": chat,
-                             "ts": time.time()})
-        log.info("agent %s is settling in, in %s", resident["agent_id"], home)
-        return True
-
-    async def settled(self, chat_id: str, since: float) -> residentsmod.Outcome:
-        """The end of that one turn. Not `wait`: this chat is the owner's as
-        well, so it is never archived or interrupted, and what they go on to
-        say in it is not waited for."""
-        srv = self.s
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + residentsmod.RUN_TIMEOUT_S
-        idle_since: float | None = None
-        while loop.time() < deadline:
-            chat = srv.db.get_chat(chat_id)
-            if chat is None:
-                return residentsmod.Outcome(error="its chat was deleted")
-            ends = srv.db.tail_events(chat_id, ("turn.done", "turn.error"), limit=1)
-            if ends and ends[0]["ts"] >= since:
-                if ends[0]["event"] == "turn.error":
-                    return residentsmod.Outcome(error=str((ends[0]["data"] or {}).get("message") or "error"))
-                return residentsmod.Outcome()
-            s = srv.sessions.peek(chat_id)
-            if bool(s and s.is_busy()) or chat.get("status") != "idle":
-                idle_since = None
-            else:
-                idle_since = idle_since or loop.time()
-                if loop.time() - idle_since > self.LOST_S:
-                    return residentsmod.Outcome(error="the turn stopped without finishing")
-            await asyncio.sleep(1.0)
-        return residentsmod.Outcome(error="it took too long")
+    def describe(self, resident: dict) -> tuple[str, str, str]:
+        row = self.s._resident_row(resident)
+        return (row.get("label") or resident["agent_id"], (row.get("description") or "").strip().rstrip("."),
+                resident.get("cwd") or "~")
 
     def _file_away(self, chat_id: str) -> None:
         chat = self.s.db.get_chat(chat_id)

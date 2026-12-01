@@ -67,7 +67,7 @@ These are the points every product above agrees on, taken as the standard:
    the periodic check is just a scheduled job, not a second loop (OpenClaw
    retired theirs).
 4. **An agent sets its own routines, and more are made by asking.** Its first
-   turn at home is spent deciding what somebody in its place would check, and
+   run is spent deciding what somebody in its place would check, and
    setting it (`divan routine add`). Until 2026-12-01 routines were only made
    by asking, and an agent nobody had asked anything of never woke up. Duet
    ships its brief and its check of connected apps switched on; here the agent
@@ -186,7 +186,6 @@ the code:
 12. Nothing here sends message text in a push: the banner names the agent, not
     what it said.
 13. An agent with a home settles in once: what it sets then is at most four
-    recurring checks an hour or more apart; a busy home chat puts it off, a
-    failed turn is tried three times, a restart picks the turn up and does not
-    start another, and an agent that is paused or told not to speak up is left
-    alone.
+    recurring checks an hour or more apart, from that run only; a failed run
+    comes back by itself, and an agent that is paused or told not to speak up
+    is left alone.
