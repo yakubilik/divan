@@ -664,7 +664,7 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
           <SpeaksUp value={speaks} onPick={setSpeaks} />
           <div style={{ fontSize: 12, color: C.mute, marginTop: 12 }}>
             {speaks === 'off' ? 'It sets no routines of its own.'
-              : 'Once made, it decides what to keep an eye on, sets its own routines and tells you what they are.'}
+              : 'Once made, it decides what to keep an eye on and sets its own routines.'}
           </div>
           {err && <div style={{ color: C.danger, fontSize: 12, marginTop: 10 }}>{err}</div>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
