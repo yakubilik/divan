@@ -26,7 +26,7 @@ const { RacClient } = require(path.join(root, 'src/ws.ts'));
 const L = require(path.join(root, 'src/call-lines.ts'));
 
 /** What the big button says for each of the daemon's states (the screen's own words). */
-const LABEL = { listening: 'Listening', hearing: 'Hearing you', thinking: 'Thinking…', speaking: 'Speaking',
+const LABEL = { listening: 'Listening', hearing: 'Hearing you', thinking: 'Asking…', speaking: 'Speaking',
                 working: 'Working on it', reconnecting: 'Reconnecting…' };
 
 const checks = [];
@@ -113,7 +113,7 @@ const ready = (async () => {
     }
     const daemonStates = events.filter((e) => e.event === 'voice.state').map((e) => e.data.state);
     checks.push([`call screen (live): the button follows the session — ${seen.join(' → ')} (daemon: ${daemonStates.join(' → ')})`,
-      !wrong.length && ['Hearing you', 'Thinking…', 'Speaking', 'Listening'].every((l) => seen.includes(l))
+      !wrong.length && ['Hearing you', 'Asking…', 'Speaking', 'Listening'].every((l) => seen.includes(l))
       && seen.indexOf('Hearing you') < seen.indexOf('Speaking')]);
     const after = markup();
     // The isolated daemon calls in Turkish when the language pack is installed, in English when not.

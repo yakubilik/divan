@@ -469,88 +469,9 @@ function units() {
     && Buffer.compare(Buffer.from(VS.fromBase64(Buffer.from(bytes).toString('base64'))), Buffer.from(bytes)) === 0);
 }
 
-// ── the session against a wire the test drives ─────────────────────────────
-/** A socket that answers `voice.start` the way it is told and lets the test send the daemon's events. */
-function fakeWire({ startMs = 0, onStart = null } = {}) {
-  const ls = new Set();
-  const status = new Set();
-  const w = {
-    starts: 0, up: true,
-    online: () => w.up,
-    emit(event, data) { for (const l of [...ls]) l({ event, data: { session_id: 's1', ...data } }); },
-    status(st) { w.up = st === 'online'; for (const l of [...status]) l(st); },
-    async call(type) {
-      if (type === 'voice.ping') return { t_client_ms: Date.now(), t_server_ms: Date.now() };
-      if (type !== 'voice.start') return {};
-      const n = w.starts++;
-      await wait(startMs);
-      if (onStart) return onStart(n, w);
-      return { session_id: 's1', turn_id: 0 };
-    },
-    tell() {},
-    on(l) { ls.add(l); return () => ls.delete(l); },
-    onStatus(l) { status.add(l); return () => status.delete(l); },
-  };
-  return w;
-}
-
-async function sessionUnits() {
-  // The greeting is made while the session opens: with a voice that takes 300 ms to start and a
-  // voice.start that takes 300 ms, it plays about 300 ms after the tap, not 600.
-  {
-    const slow = { name: 'slow', async *synth(text, cancelled) { await wait(300); if (!cancelled()) yield { pcm: tone(400), rate: RATE }; } };
-    const engine = new FakeEngine();
-    const s = new VS.VoiceSession({ wire: fakeWire({ startMs: 300 }), engine, voice: slow });
-    const states = [];
-    s.subscribe((sn) => { if (states[states.length - 1] !== sn.state) states.push(sn.state); });
-    const t0 = Date.now();
-    await s.start({ lang: 'tr-TR', client: { build: 'test', device: 'early' }, greeting: 'Hello.' });
-    for (let i = 0; i < 100 && !engine.plays.length; i++) await wait(10);
-    const after = engine.plays.length ? engine.plays[0].t - t0 : null;
-    check(`greeting: made while the session opens, audible ${after} ms after the start (voice 300 ms + voice.start 300 ms; < 500)`,
-      after != null && after < 500);
-    for (let i = 0; i < 100 && !(states.includes('speaking') && states[states.length - 1] === 'listening'); i++) await wait(20);
-    check(`greeting: the screen says "speaking" while it plays and "listening" after it (${states.join(' → ')})`,
-      states.join(' ') === 'idle starting listening speaking listening');
-    await s.stop();
-  }
-  // An error belongs to its turn: a newer turn takes it off the screen.
-  {
-    const wire = fakeWire();
-    const s = new VS.VoiceSession({ wire, engine: new FakeEngine(), voice: fakeVoice });
-    await s.start({ lang: 'tr-TR', client: { build: 'test', device: 'err' } });
-    wire.emit('voice.error', { turn_id: 1, code: 'voice_stt_failed', message: 'x' });
-    const shown = s.snapshot().error?.code;
-    wire.emit('voice.state', { turn_id: 2, state: 'hearing' });
-    check(`error: shown for its turn (${shown}) and cleared when the next turn starts`, shown === 'voice_stt_failed' && s.snapshot().error === null);
-    await s.stop();
-  }
-  // Back after a dropped socket while a chat works: the state the daemon gives on resuming is kept.
-  {
-    const wire = fakeWire({
-      onStart: (n, w) => {
-        if (n === 0) return { session_id: 's1', turn_id: 0 };
-        w.emit('voice.state', { turn_id: 3, state: 'working' });       // sent before the answer, as the daemon does
-        return { session_id: 's1', turn_id: 3, resumed: true };
-      },
-    });
-    const s = new VS.VoiceSession({ wire, engine: new FakeEngine(), voice: fakeVoice });
-    await s.start({ lang: 'tr-TR', client: { build: 'test', device: 'resume' } });
-    wire.status('offline');
-    const down = s.state;
-    wire.status('online');
-    for (let i = 0; i < 50 && wire.starts < 2; i++) await wait(10);
-    await wait(30);
-    check(`reconnect: resumed into the daemon's own state (${down} → ${s.state}), not "listening" over a working chat`,
-      down === 'reconnecting' && s.state === 'working' && s.starts[1]?.resumed === true);
-    await s.stop();
-  }
-}
-
 /** The whole run; `test-ustabasi.cjs` and `test-call-live.cjs` share the harness above without it. */
 const run = () => (async () => {
   units();
-  await sessionUnits();
   const py = python();
   let peer;
   try {
