@@ -930,6 +930,58 @@ async def log_line(port, token, fx: dict) -> None:
     check("0 audio message(s)" in quiet and "playback none" in quiet, "a call that sent nothing and played nothing says so", quiet)
 
 
+async def recording(srv, port, token, fx: dict) -> None:
+    """`voice_record`: nothing is kept without it, and with it a call is kept whole."""
+    import stat
+    import wave
+    from divan.config import CONFIG_DIR, CONFIG_PATH
+    print("recording a call")
+    root = CONFIG_DIR / "call-recordings"
+    phone = await connect(port, token)
+
+    async def call(device: str) -> str:
+        c = Caller(phone, device)
+        await c.start()
+        await c.say(fx["short-status"])
+        await phone.until(lambda e: e["event"] == "voice.turn" and e["data"]["session_id"] == c.sid, what="turn")
+        await phone.call("voice.stop", {"session_id": c.sid})
+        return c.sid
+
+    await call("rec-off")
+    check(not root.exists(), "with the switch off nothing is kept")
+    srv.cfg.save()
+    text = CONFIG_PATH.read_text()
+    CONFIG_PATH.write_text(text.replace("voice_record = false", "voice_record = true"))
+    sid = await call("rec-on")
+    kept = list(root.iterdir()) if root.exists() else []
+    check([d.name.endswith(sid) for d in kept] == [True], "switched on in the file, the next call is kept", str(kept))
+    if len(kept) == 1:
+        with wave.open(str(kept[0] / "audio.wav")) as w:
+            secs, rate = w.getnframes() / w.getframerate(), w.getframerate()
+        lines = [json.loads(x) for x in (kept[0] / "events.jsonl").read_text().splitlines()]
+        turn = next((x for x in lines if x["kind"] == "turn"), {})
+        check(rate == RATE and secs > 1, "its audio plays, at the call's rate", f"{secs:.1f} s at {rate}")
+        check(norm(turn.get("text", "")) == norm(fx["short-status"]["reference"]) and "fast" in turn and "intents" in turn
+              and any(x["kind"] == "voice.say" for x in lines), "its turn has both transcripts, and what was said", str(turn))
+        check(all(stat.S_IMODE(p.stat().st_mode) == m for p, m in ((root, 0o700), (kept[0], 0o700),
+                  (kept[0] / "audio.wav", 0o600), (kept[0] / "events.jsonl", 0o600))), "only this user can read it")
+    root.rename(root.with_name("call-recordings-kept"))
+    root.write_text("in the way")
+    await call("rec-broken")
+    check(True, "a folder that cannot be made does not break the call")
+    root.unlink()
+    CONFIG_PATH.write_text(CONFIG_PATH.read_text().replace("voice_record = true", "voice_record = false"))
+    await call("rec-off-again")
+    check(not root.exists(), "switched off in the file, the next call is not kept")
+    srv.cfg.voice_record = True
+    good = CONFIG_PATH.read_text()
+    CONFIG_PATH.write_text(good.replace("voice_record = false", "voice_record = False"))
+    await call("rec-typo")
+    check(not root.exists() and not srv.cfg.voice_record, "a file that cannot be read is an off, and stays one when it is saved over")
+    CONFIG_PATH.write_text(good)
+    phone.reader.cancel()
+
+
 async def engine_hello() -> dict:
     from divan import engine_client
     return await engine_client.client().hello()
@@ -1074,6 +1126,7 @@ async def main() -> None:
             await measured(phone, fx, a.rounds, Path(a.out), a.engine)
         else:
             await log_line(port, token, fx)
+            await recording(srv, port, token, fx)
             await replay(port, token, fx)
             await barge(phone, fx)
             await chat_bridge(phone, fx, projects)
