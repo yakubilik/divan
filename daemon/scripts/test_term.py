@@ -531,7 +531,11 @@ def test_switch(client: TestClient, srv: Server, a: Sock) -> None:
         term.os.openpty = real_openpty
     check(made == [], "no pty and no Term was made", str(made))
     check(not srv.terms.terms, "Terms holds nothing")
-    new = {p: c for p, c in children().items() if p not in kids}
+    # A provider's CLI is not counted: where one is installed the server asks
+    # it for its version and its models by itself, terminal or no terminal,
+    # and whether that child is still there at this moment is a matter of timing.
+    new = {p: c for p, c in children().items()
+           if p not in kids and not any(cli in c for cli in ("codex", "claude"))}
     check(not new, "no child process was started", str(new))
 
     print("turned on and off in config.toml, without a restart")
