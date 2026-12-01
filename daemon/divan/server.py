@@ -1809,6 +1809,12 @@ class Server:
         target_dir = UPLOAD_DIR / safe_chat
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / f"{int(time.time())}-{stem}{ext}"
+        n = 1
+        while target.exists():
+            # Two of one name in one second: the first may still be being
+            # re-encoded, and must not have its file written over under it.
+            n += 1
+            target = target_dir / f"{int(time.time())}-{stem}-{n}{ext}"
         target.write_bytes(data)
         if kind == "image":
             # Off the loop: re-encoding is a subprocess, seconds long on a busy
