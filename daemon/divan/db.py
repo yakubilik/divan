@@ -99,6 +99,7 @@ class DB:
         # Nothing can be running right after start; clear stale states from a
         # crash/restart. Which chats they were is worth keeping for a moment —
         # they are the ones whose turn died mid-sentence.
+        self.held_at_start: list[str] = []
         interrupted = [r["id"] for r in
                        self._c.execute("SELECT id FROM chats WHERE status!='idle'").fetchall()]
         # A chat whose CLI a holder kept through the restart was not
@@ -107,6 +108,9 @@ class DB:
             from . import held
             if held.enabled():
                 live = set(held.live_keys())
+                # …unless the holder is gone by the time the server looks:
+                # `attach_held` plans a resume for each of these it could not reach.
+                self.held_at_start = [c for c in interrupted if c in live]
                 interrupted = [c for c in interrupted if c not in live]
         except Exception:
             pass
