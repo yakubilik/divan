@@ -110,7 +110,10 @@ class DB:
                 live = set(held.live_keys())
                 # …unless the holder is gone by the time the server looks:
                 # `attach_held` plans a resume for each of these it could not reach.
-                self.held_at_start = [c for c in interrupted if c in live]
+                # Only one still in its turn: a turn the CLI finished meanwhile
+                # must not run twice.
+                self.held_at_start = [c for c in interrupted if c in live
+                                      and (held.read_state(c) or {}).get("in_turn")]
                 interrupted = [c for c in interrupted if c not in live]
         except Exception:
             pass
