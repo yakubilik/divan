@@ -277,7 +277,9 @@ divan peer add --replace <id> 'divan://link?…' # the row it had on the tailnet
 
 The other daemon then does what a phone does (`daemon/divan/link_peer.py`): a
 key of its own, in `~/.divan/link/peers/`, the pin checked before a byte is
-said, the door's addresses first and the relay and the tunnel 0.4 s after. It
+said, the door's addresses first and the relay and the tunnel 0.4 s after
+(at once, for a door whose own addresses lost the last dial: away from it the
+wait would be paid on every connection, for an address that is not there). It
 keeps a port on loopback for each such computer, in `peers.json` as its
 address, and gives every connection to it a connection of its own to the door.
 The port answers only a request that carries the token this daemon holds for
