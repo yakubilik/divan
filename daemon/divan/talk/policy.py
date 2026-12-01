@@ -20,9 +20,11 @@ from dataclasses import dataclass, field
 
 from .. import security
 
-# How sure the recogniser must be of a "yes". Measured on the yes/no words of
-# the test set: clean ones score above -0.3; half words and noise below -0.7.
-YES_MIN_LOGPROB = -0.55
+# How sure the recogniser must be of a "yes". Measured on 200 short clips
+# (four voices, clean and with noise at 12 and 5 dB, through Opus): of 66 yes
+# phrases heard as one, 65 pass; of 48 no phrases and 12 bursts of noise, none
+# was heard as a yes at all (docs/TALK.md, "Nothing by accident").
+YES_MIN_LOGPROB = -0.8
 YES_MAX_NO_SPEECH = 0.4
 YES_MIN_SPEECH_MS = 220
 YES_MAX_WORDS = 4

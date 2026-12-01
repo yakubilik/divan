@@ -15,7 +15,6 @@ import { follow, Taps } from '../src/tap';
 import { CONNECT_GRACE_MS, deliver, shares } from '../src/share';
 import { alert } from '../src/components/overlay';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import { prepareForCalls, startIncomingCalls } from '../src/incoming-call';
 import { skipLaunch } from '../src/launch';
 
 /** Presented over the page by the app's own sheet (see components/sheet). */
@@ -112,10 +111,6 @@ export default function RootLayout() {
     void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
     void init();
     void registerForPush().then((t) => t && setPushToken(t));
-    // Nothing registers for VoIP pushes until something loads the module, so
-    // this belongs at the root: a phone nobody imported cannot be rung.
-    startIncomingCalls();
-    void prepareForCalls();
     const sub = AppState.addEventListener('change', (st) => {
       if (st === 'active') {
         useStore.getState().foreground();
@@ -218,7 +213,6 @@ export default function RootLayout() {
         <Stack.Screen name="terminal" />
         {/* A call is a mode, not a place: it comes up over whatever you were
             reading and leaves it exactly where it was. */}
-        <Stack.Screen name="call" options={{ presentation: 'modal' }} />
         <Stack.Screen name="talk" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="settings" />
         {/* The computer's own screen. Full bleed and no animation: it is a

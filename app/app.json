@@ -26,9 +26,7 @@
         "NSFaceIDUsageDescription": "To lock the app, and to confirm before a chat enters bypass mode.",
         "NSPhotoLibraryUsageDescription": "To attach a photo to a chat.",
         "NSMicrophoneUsageDescription": "To record a voice message, and to hear you on a call.",
-        "NSSpeechRecognitionUsageDescription": "To turn what you say on a call into text, on this phone.",
         "UIBackgroundModes": [
-          "voip",
           "audio",
           "remote-notification"
         ],
@@ -59,7 +57,7 @@
     },
     "scheme": "divan",
     "plugins": [
-      "./plugins/with-call-background-modes.js",
+      "./plugins/with-talk-background-audio.js",
       "expo-router",
       [
         "expo-camera",
@@ -104,9 +102,7 @@
           "speechRecognitionPermission": "To turn what you ask the concierge into text, on the phone."
         }
       ],
-      "./plugins/with-tts-models.js",
       "./plugins/with-share-extension.js",
-      "./plugins/with-onnxruntime-pod.js",
       "./plugins/with-pod-deployment-floor.js",
       "./plugins/with-scene-lifecycle.js"
     ],

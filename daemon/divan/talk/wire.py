@@ -62,11 +62,18 @@ def jframe(obj: dict) -> bytes:
     return frame(J, json.dumps(obj, ensure_ascii=False).encode())
 
 
+_build: str | None = None
+
+
 def build() -> str:
-    """What this code is, so a daemon never talks to an engine from before an update."""
-    import hashlib
-    from pathlib import Path
-    h = hashlib.sha1()
-    for f in sorted(Path(__file__).parent.glob("*.py")):
-        h.update(f.read_bytes())
-    return h.hexdigest()[:12]
+    """What this code is, so a daemon never talks to an engine from before an
+    update. Worked out once: a process is the code it started with."""
+    global _build
+    if _build is None:
+        import hashlib
+        from pathlib import Path
+        h = hashlib.sha1()
+        for f in sorted(Path(__file__).parent.glob("*.py")):
+            h.update(f.read_bytes())
+        _build = h.hexdigest()[:12]
+    return _build

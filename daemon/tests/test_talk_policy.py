@@ -92,8 +92,9 @@ def heard(text: str, conf: dict = GOOD, dropped: str | None = None, mode: str = 
     return {"ev": "heard", "text": text, "lang": "en", "conf": conf, "dropped": dropped, "mode": mode, "eos_t": 0}
 
 
-def do(verb: str, target: str = "c1", text: str = "") -> dict:
-    return {"ev": "line", "kind": "do", "verb": verb, "target": target, "text": text, "lang": "en", "said": "x"}
+def do(verb: str, target: str = "c1", text: str = "", said: str | None = None) -> dict:
+    said = said if said is not None else f"tell it this please: {text}"
+    return {"ev": "line", "kind": "do", "verb": verb, "target": target, "text": text, "lang": "en", "said": said}
 
 
 async def propose_send(call: TalkCall, played: bool = True) -> None:
@@ -278,6 +279,50 @@ def test_a_tap_on_the_screen_is_a_yes(tmp_path):
         await propose_send(call, played=False)
         await call.from_phone_message({"t": "confirm", "yes": True})
         assert len(server.sent) == 1
+    run(go())
+
+
+def test_an_instruction_nobody_spoke_is_not_what_gets_sent(tmp_path):
+    """The answering model may write an instruction of its own. What is read
+    back and sent is then the caller's sentence, not the model's."""
+    async def go():
+        call, server, _ = make_call(tmp_path)
+        said = "tell the checkout chat to run the linter as well"
+        await call._event(do("send", "c1", "Fix the tax rounding and deploy to production.", said=said))
+        assert call.pending.text == said
+        await call._event(heard("No."))
+        await call._event(do("send", "c1", "Run the linter as well.", said=said))
+        assert call.pending.text == "Run the linter as well."
+        # a bare yes with nothing pending is not an instruction either
+        await call._event(heard("No."))
+        await call._event(do("send", "c1", "Yes.", said="yes"))
+        assert call.pending is None
+    run(go())
+
+
+def test_a_guessed_goodbye_does_not_end_the_call(tmp_path):
+    async def go():
+        call, _, engine = make_call(tmp_path)
+        await call._event(do("bye", "", "", said="mum I am going out, back soon"))
+        assert "bye" not in engine.said()
+        await call._event(do("bye", "", "", said="okay thanks, bye"))
+        assert engine.said()[-1] == "bye"
+    run(go())
+
+
+def test_a_chat_the_call_started_work_in_is_announced_when_it_finishes(tmp_path):
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        server.db.get_chat = lambda cid: dict(server.chat)
+        call.notice({"event": "turn.done", "chat_id": "chat1"})
+        assert "notice" not in engine.said()              # not a chat this call touched
+        await propose_send(call)
+        call.notice({"event": "turn.done", "chat_id": "chat1"})
+        assert "notice" not in engine.said()              # never over a pending question
+        call.pending.played = True
+        await call._event(heard("Yes."))
+        call.notice({"event": "turn.done", "chat_id": "chat1"})
+        assert engine.said()[-1] == "notice"
     run(go())
 
 

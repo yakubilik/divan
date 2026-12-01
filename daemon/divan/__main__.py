@@ -206,7 +206,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             # back with their turns still running (`held.py`).
             await srv.sessions.detach_all()
             await srv.terms.close_all()
-            await srv.concierge.close()
+            await srv.talk.stop()
 
     asyncio.run(main())
 
@@ -1086,11 +1086,12 @@ def setup_logging(log_dir: Path, stderr=None) -> list[logging.Handler]:
 
 
 def main() -> None:
-    if sys.argv[1:2] == ["voice-engine"]:
+    if sys.argv[1:2] == ["talk-engine"]:
         # A process of its own, logging to its own stderr: never into the
         # daemon's rotating log, which another process owns.
-        from .voice_engine import main as engine_main
-        engine_main(sys.argv[2:])
+        from .talk.engine import main as engine_main
+        sys.argv = [sys.argv[0] + " talk-engine", *sys.argv[2:]]
+        engine_main()
         return
     p = argparse.ArgumentParser(prog="divan")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1163,9 +1164,9 @@ def main() -> None:
     s.add_argument("--whole", action="store_true", help="show the whole tab instead of a box")
     s.add_argument("--timeout", type=float, default=600, help="seconds to wait (default 600)")
     s.set_defaults(fn=cmd_captcha)
-    # Parsed by voice_engine.main itself (see below); listed here for --help.
-    sub.add_parser("voice-engine", help="the shared voice engine: one per computer, every daemon's calls use it "
-                                        "(docs/voice-engine.md)")
+    # Parsed by talk.engine.main itself (see above); listed here for --help.
+    sub.add_parser("talk-engine", help="the call's models as one process for the whole computer: every daemon "
+                                       "whose config names its socket uses it (docs/TALK.md)")
     s = sub.add_parser("install", help="start automatically at login"); s.set_defaults(fn=cmd_install)
     s = sub.add_parser("uninstall"); s.set_defaults(fn=cmd_uninstall)
     args = p.parse_args()

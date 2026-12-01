@@ -18,8 +18,8 @@ TESTS="test_pool test_preamble test_replay test_session test_stream test_fanout
 test_attachments test_agents test_titles test_push test_link test_link_relay test_link_tunnel test_link_peer test_ustabasi
 test_ustabasi_run test_ustabasi_usage test_divan test_model_catalog
 test_dictation test_filing test_tunnel test_security test_secrets test_scrub
-test_call test_demo test_peaks test_panel_paths test_uninstall
-test_voice_bench test_voice test_voice_engine test_rename test_migrate_to_divan test_term test_residents"
+test_demo test_peaks test_panel_paths test_uninstall
+test_rename test_migrate_to_divan test_term test_residents"
 
 failed=""
 for t in $TESTS; do

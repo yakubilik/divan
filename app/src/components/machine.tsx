@@ -297,7 +297,7 @@ export function UnderTab({ here, style }: { here: MachineTab['key']; style?: Sty
   const T = useT();
   const router = useRouter();
   const go = useNavGuard();
-  const callOn = useStore((s) => s.hostInfo?.call !== false);
+  const callOn = useStore((s) => s.hostInfo?.talk === true);
   const tab = MACHINE_TABS.find((x) => x.key === here);
   const pages = (tab?.pages ?? []).filter((p) => p.key !== 'call' || callOn);
   if (!pages.length) return null;

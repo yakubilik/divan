@@ -81,6 +81,20 @@ async def turn(phone: Phone, name: str, wait: float = 14.0) -> None:
     await phone.listen(wait)
 
 
+async def until(phone: Phone, cond, seconds: float = 15.0) -> bool:
+    """Keep the line open, in silence, until `cond()` or the time is up."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not phone.ended:
+        if cond():
+            return True
+        await phone.silence(0.1)
+    return cond()
+
+
+def speaking(phone: Phone) -> bool:
+    return any(u.get("eos_t") is not None and "first_at" in u for u in phone.utts.values())
+
+
 def record(name: str, ok: bool, phone: Phone | None, note: str = "") -> None:
     rep = phone.report() if phone else {}
     if phone:
@@ -173,10 +187,7 @@ async def s_early_yes():
     msgs = len(sent_messages())
     p = await call()
     await p.say(wav("send_first"))
-    for _ in range(100):
-        if p.pending:
-            break
-        await p.silence(0.1)
+    await until(p, lambda: p.pending is not None)
     await p.silence(0.25)
     await p.say(wav("yes"))                    # talking over the read-back
     await p.silence(1.5)
@@ -206,8 +217,10 @@ async def s_approve():
         return record("approve", False, None, "no chat is waiting for approval (run start_yes first)")
     before = len(decisions())
     p = await call()
-    await turn(p, "approve")
+    await p.say(wav("approve"))
+    await until(p, lambda: p.pending is not None)
     staged = p.pending is not None
+    await p.listen(14, quiet_for=2.5)          # hear the read-back out
     await turn(p, "yes")
     await asyncio.sleep(1.0)
     await p.hangup()
@@ -232,7 +245,7 @@ async def s_barge_in():
     """Speaking over an answer stops it, and the new words are answered."""
     p = await call()
     await p.say(wav("status"))
-    await p.wait("utt", 15)
+    await until(p, lambda: speaking(p))
     await p.silence(0.5)
     await p.say(wav("what_doing"))
     await p.listen(14)
@@ -244,7 +257,7 @@ async def s_noise_over_answer():
     """A burst of noise over an answer does not cut it."""
     p = await call()
     await p.say(wav("status"))
-    await p.wait("utt", 15)
+    await until(p, lambda: speaking(p))
     await p.silence(0.3)
     rng = np.random.default_rng(1)
     await p.say((rng.standard_normal(16000 * 4 // 10) * 6000).astype(np.int16))     # 0.4 s of hiss

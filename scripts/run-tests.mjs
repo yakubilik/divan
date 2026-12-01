@@ -34,9 +34,6 @@ const SUITES = {
     // leaves this list and is run on its own.
     skip: [
       'test-board.cjs',
-      'test-call-chat.cjs',
-      'test-call-live.cjs',
-      'test-call-pickup.cjs',
       'test-card.cjs',
       'test-composer.cjs',
       'test-dashboard.cjs',
@@ -57,7 +54,6 @@ const SUITES = {
       'test-project.cjs',
       'test-shell.cjs',
       'test-tts.cjs',
-      'test-voice-session.cjs',
       'test-voicenote.cjs',
       'test-waiting.cjs',
       'test-ws.cjs',

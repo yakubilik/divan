@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import statistics
 import time
 import uuid
@@ -18,7 +19,6 @@ from pathlib import Path
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from .. import security
 from . import policy, wire
 from .enginelink import EngineCall, EngineLink
 from .phrases import RULES, Phrases, faithful
@@ -33,6 +33,33 @@ BUSY = ("running", "awaiting_approval", "queued", "starting")
 def _clip(text: str, n: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def _spoken(tool: str, tool_input: dict, preview: str) -> str:
+    """An approval, the way it is said aloud: the command itself, or the tool
+    and the file's name. Nobody wants a path read out to them."""
+    cmd = tool_input.get("command")
+    if isinstance(cmd, str) and cmd.strip():
+        return _clip(cmd, 90)
+    path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
+    if isinstance(path, str) and path:
+        return f"{tool} {Path(path).name}"
+    return _clip(preview or tool, 90)
+
+
+_FENCE = re.compile(r"```.*?```", re.S)
+_NOISE = re.compile(r"`[^`]*`|https?://\S+|^\s*\|.*\|\s*$|^#+\s*|[*_>]+", re.M)
+
+
+def spoken_reply(text: str, limit: int = 260) -> str:
+    """What a call says of a chat's answer: its first sentences, as prose.
+    Code, tables, links and markup are left for the screen."""
+    prose = _NOISE.sub(" ", _FENCE.sub(" ", text or ""))
+    prose = " ".join(prose.split())
+    if len(prose) <= limit:
+        return prose
+    cut = max(prose.rfind(". ", 0, limit), prose.rfind("? ", 0, limit), prose.rfind("! ", 0, limit))
+    return prose[: cut + 1] if cut > 60 else prose[:limit].rsplit(" ", 1)[0] + "…"
 
 
 class Snapshot:
@@ -58,7 +85,7 @@ class Snapshot:
                 refusal = policy.voice_refusal(d.get("tool") or "", d.get("input") or {}, bool(d.get("danger")),
                                                d.get("reason"), chat.get("cwd"))
                 return {"request_id": d["request_id"], "tool": d.get("tool") or "", "refusal": refusal,
-                        "what": _clip(d.get("preview") or d.get("tool") or "", 120)}
+                        "what": _spoken(d.get("tool") or "", d.get("input") or {}, d.get("preview") or "")}
         return None
 
     def build(self) -> tuple[str, str]:
@@ -144,6 +171,8 @@ class TalkCall:
         self.bye_utt: int | None = None
         self.last_state = ""
         self.unclear_run = 0
+        self.touched: set[str] = set()       # chats this call sent to or started
+        self.notices: list[tuple] = []       # what to say once nothing is pending
 
     # ── to the phone ──────────────────────────────────────────────────────
     async def tell(self, t: str, **data) -> None:
@@ -496,6 +525,7 @@ class TalkCall:
         self.engine.op("note", said="(the caller did not confirm; nothing was done)", reply="SAY ?")
         self.say(key)
         await self._show_pending()
+        self._tell_notices()
 
     async def _run(self) -> None:
         p, self.pending = self.pending, None
@@ -505,9 +535,11 @@ class TalkCall:
         try:
             if p.verb == "send":
                 await srv.h_chat_send(dev, {"chat_id": p.chat_id, "text": p.text})
+                self.touched.add(p.chat_id)
             elif p.verb == "start":
                 chat = await srv.h_chat_create(dev, {"cwd": p.project["path"]})
                 await srv.h_chat_send(dev, {"chat_id": chat["id"], "text": p.text})
+                self.touched.add(chat["id"])
             elif p.verb == "stop":
                 await srv.h_chat_interrupt(dev, {"chat_id": p.chat_id})
             elif p.verb in ("approve", "deny"):
@@ -531,14 +563,68 @@ class TalkCall:
         self.engine.op("note", said=f"(the caller confirmed; the {p.verb} was done)", reply="SAY ?")
         self.say(f"done_{p.verb}")
         self.refresh()
+        self._tell_notices()
+
+    # ── what happens in the chats while the call is up ────────────────────
+    def notice(self, event: dict) -> None:
+        """A chat this call cares about finished a turn or wants an approval:
+        say so, briefly. In a chat's own call, that is the chat's answer."""
+        chat_id, kind = event.get("chat_id"), event.get("event")
+        mine = chat_id == self.chat_id if self.kind == "chat" else chat_id in self.touched
+        if not mine or self.closing or self.engine is None:
+            return
+        chat = self.server.db.get_chat(chat_id) or {}
+        title = _clip(chat.get("title"), 50)
+        if kind == "turn.done":
+            said = ""
+            if self.kind == "chat":
+                for ev in self.server.db.tail_events(chat_id, ("message.user", "message.assistant"), limit=6):
+                    if ev.get("event") == "message.user":
+                        break
+                    said = spoken_reply((ev.get("data") or {}).get("text") or "")
+                    if said:
+                        break
+            self.notices.append(("note_reply", {"title": title, "text": said}) if said
+                                else ("note_done", {"title": title}))
+        elif kind == "approval.request":
+            d = event.get("data") or {}
+            self.notices.append(("note_approval", {"title": title, "what": _spoken(
+                d.get("tool") or "", d.get("input") or {}, d.get("preview") or "")}))
+        else:
+            return
+        self._tell_notices()
+
+    def _tell_notices(self) -> None:
+        if self.pending is not None or not self.notices:
+            return                      # never over a question that is waiting for its yes
+        self.refresh()
+        for key, kw in self.notices[-2:]:
+            self.say(key, tag="notice", **kw)
+        self.notices.clear()
 
 
 class TalkService:
     def __init__(self, server, home: Path):
-        self.server = server
-        self.link = EngineLink(home, getattr(server.cfg, "talk_engine", "") or "")
+        self.server, self.home = server, home
+        self._link: EngineLink | None = None
         self.calls: dict[str, TalkCall] = {}
         self.log_path = home / "logs" / "talk.jsonl"
+
+    @property
+    def link(self) -> EngineLink:
+        if self._link is None:
+            self._link = EngineLink(self.home, getattr(self.server.cfg, "talk_engine", "") or "")
+        return self._link
+
+    def observe(self, event: dict) -> None:
+        """Every event the daemon broadcasts passes here; a call is told of the
+        two that matter to somebody on the phone."""
+        if self.calls and event.get("event") in ("turn.done", "approval.request"):
+            for call in list(self.calls.values()):
+                try:
+                    call.notice(event)
+                except Exception:
+                    log.exception("call %s: notice failed", call.id)
 
     async def endpoint(self, ws: WebSocket) -> None:
         srv = self.server
@@ -591,4 +677,5 @@ class TalkService:
     async def stop(self) -> None:
         for call in list(self.calls.values()):
             await call.end("shutdown")
-        await self.link.stop()
+        if self._link is not None:
+            await self._link.stop()

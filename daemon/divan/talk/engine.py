@@ -147,7 +147,8 @@ class Engine:
         try:
             # Two threads importing `transformers` at once meet a half-built
             # module (its imports are lazy): do it here, before either starts.
-            from transformers import AutoTokenizer, WhisperFeatureExtractor  # noqa: F401
+            import transformers
+            _ = transformers.AutoTokenizer, transformers.WhisperFeatureExtractor
             await asyncio.gather(self.gpu.submit(0, gpu_models), loop.run_in_executor(self.cpu, cpu_models))
             log.info("models ready in %.1f s", time.perf_counter() - t0)
         except Exception as exc:
@@ -336,13 +337,22 @@ class Line:
     async def _speculation(self, sid: int, audio: np.ndarray, force: bool) -> None:
         e = self.e
         turn = None if force else self.loop.run_in_executor(e.cpu, e.turn.complete, audio)
-        heard = await e.gpu.submit(0, e.stt.hear, audio, self.langs, self.lang, self.hints)
+        # A word or two is too little to change language on: "tamam" was
+        # heard as "come on" whenever the other language was allowed to win.
+        langs = self.langs if self.speech_windows * WIN_MS >= 1500 else (self.lang,)
+        heard = await e.gpu.submit(0, e.stt.hear, audio, langs, self.lang, self.hints)
         if turn is not None:
             p = await turn
             if sid == self.spec:
                 self.turn_p = p
         if sid != self.spec:
             return
+        letters = [c for c in heard.text if c.isalpha()]
+        if len(letters) > 3 and all(c.isupper() for c in letters):
+            # Whisper sometimes shouts. What is handed on should not.
+            t = heard.text.replace("I", "\u0131").replace("\u0130", "i") if heard.lang == "tr" else heard.text
+            t = t.lower()
+            heard.text = t[:1].replace("i", "\u0130").upper() + t[1:] if heard.lang == "tr" else t.capitalize()
         self.heard = heard
         if self.mode == "talk" and self.mind and self._screen(heard) is None:
             ids_for = (heard.text, heard.lang)
