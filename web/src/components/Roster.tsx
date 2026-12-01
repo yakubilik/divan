@@ -126,6 +126,8 @@ export function Roster({ hostKey, selected, onOpen }: {
   const [sheet, setSheet] = useState<string | null>(null);
   const [making, setMaking] = useState(false);
   const [shut, setShut] = useState(false);
+  const [hover, setHover] = useState<string | null>(null);
+  const [focused, setFocused] = useState<string | null>(null);
   const residents = useMemo(() => [...(slot?.residents ?? [])].sort((a, b) =>
     RANK[stateOf(a)] - RANK[stateOf(b)] || (a.label || '').localeCompare(b.label || '')), [slot?.residents]);
   if (!hostKey || !slot || slot.status !== 'online') return null;
@@ -174,41 +176,69 @@ export function Roster({ hostKey, selected, onOpen }: {
           An agent lives here, works on its own and comes to you when something needs you. Make one.
         </button>
       )}
-      {!shut && residents.map((r) => {
-        const st = stateOf(r);
-        const on = !!r.home_chat_id && r.home_chat_id === selected;
-        return (
-          <div key={r.agent_id} role="button" tabIndex={0} aria-label={`${r.label || r.agent_id}: ${lineOf(r)}`}
-            className="dv-agent-row"
-            style={{
-              display: 'flex', alignItems: 'center', gap: 10, padding: '2px 6px', borderRadius: R.card,
-              background: on ? C.accentTint : 'transparent', cursor: 'pointer', minHeight: 68,
-            }}
-            onClick={() => void open(r)}
-            onKeyDown={(e) => { if (e.key === 'Enter') void open(r); }}
-            onMouseEnter={(e) => { if (!on) e.currentTarget.style.background = C.surface2; }}
-            onMouseLeave={(e) => { if (!on) e.currentTarget.style.background = 'transparent'; }}
-          >
-            <AgentFigure r={r} state={st} ring={on ? C.accentTint : C.surface} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 500, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {r.label || r.agent_id}
-              </div>
-              <div style={{
-                fontSize: 12, lineHeight: '16px', color: lineColour(st), marginTop: 1,
-                display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
-              }}>{lineOf(r)}</div>
-            </div>
-            <button type="button" title={`About ${r.label || 'this agent'}`} aria-label="About this agent"
-              onClick={(e) => { e.stopPropagation(); setSheet(r.agent_id); }} style={{
-                width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                background: 'none', border: 'none', cursor: 'pointer', padding: 0, borderRadius: R.btn,
-              }}>
-              <Icon path={P.more} size={15} color={C.mute} width={2.4} />
-            </button>
+      {!shut && residents.length > 0 && (
+        // Side by side, faces only: a roster is read by who is there and what
+        // they are doing, and the pose and the mark say the second. The name
+        // and the line under it come up for the one under the pointer.
+        <div onMouseLeave={() => setHover(null)}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: '0 2px' }}>
+            {residents.map((r) => {
+              const st = stateOf(r);
+              const on = !!r.home_chat_id && r.home_chat_id === selected;
+              return (
+                <div key={r.agent_id} role="button" tabIndex={0} aria-keyshortcuts="Shift+Enter"
+                  aria-label={`${r.label || r.agent_id}: ${lineOf(r)}. Shift+Enter for its settings.`}
+                  title={r.label || r.agent_id}
+                  style={{
+                    padding: '2px 4px', borderRadius: R.card, cursor: 'pointer',
+                    background: on ? C.accentTint : hover === r.agent_id ? C.surface2 : 'transparent',
+                  }}
+                  onClick={() => void open(r)}
+                  onKeyDown={(e) => {
+                    // Shift+Enter (or i) is the sheet: the strip's own button is
+                    // under the last face only, out of a tab's way.
+                    if ((e.key === 'Enter' && e.shiftKey) || e.key === 'i') { e.preventDefault(); setSheet(r.agent_id); return; }
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void open(r); }
+                  }}
+                  onMouseEnter={() => setHover(r.agent_id)}
+                  onFocus={() => setFocused(r.agent_id)}
+                  onBlur={() => setFocused(null)}
+                >
+                  <AgentFigure r={r} state={st} ring={on ? C.accentTint : hover === r.agent_id ? C.surface2 : C.surface} />
+                </div>
+              );
+            })}
           </div>
-        );
-      })}
+          {(() => {
+            const r = residents.find((x) => x.agent_id === (hover ?? focused));
+            if (!r) return null;
+            const st = stateOf(r);
+            return (
+              <div style={{
+                display: 'flex', alignItems: 'center', gap: 8, margin: '4px 2px 0', padding: '6px 8px',
+                background: C.surface2, borderRadius: R.card,
+              }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {r.label || r.agent_id}
+                  </div>
+                  <div style={{
+                    fontSize: 12, lineHeight: '16px', color: lineColour(st),
+                    display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+                  }}>{lineOf(r)}</div>
+                </div>
+                <button type="button" title={`About ${r.label || 'this agent'}`} aria-label="About this agent"
+                  onClick={() => setSheet(r.agent_id)} style={{
+                    width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    background: 'none', border: 'none', cursor: 'pointer', padding: 0, borderRadius: R.btn, flexShrink: 0,
+                  }}>
+                  <Icon path={P.more} size={15} color={C.mute} width={2.4} />
+                </button>
+              </div>
+            );
+          })()}
+        </div>
+      )}
       {sheet && <AgentSheet hostKey={hostKey} agentId={sheet} onClose={() => setSheet(null)}
         onOpenChat={(r) => { setSheet(null); void open(r); }}
         onOpenRun={(cid) => { setSheet(null); onOpen(hostKey, cid); }} />}
@@ -305,6 +335,9 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
   onOpenRun: (chatId: string) => void;
 }) {
   const r = useFleet((s) => (s.hosts[hostKey]?.residents ?? []).find((x) => x.agent_id === agentId));
+  const everyone = useFleet((s) => s.hosts[hostKey]?.residents);
+  const usedByOthers = useMemo(() => Object.fromEntries((everyone ?? [])
+    .filter((x) => x.agent_id !== agentId && x.character).map((x) => [x.character as string, x.label || ''])), [everyone, agentId]);
   const call = useFleet((s) => s.call);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
@@ -376,7 +409,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
             {!editing.editable ? (
               <>
                 <Label first>LOOK</Label>
-                <CharacterGrid value={editing.character ?? r.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} size={32} />
+                <CharacterGrid value={editing.character ?? r.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} used={usedByOthers} size={32} />
                 <Label>NAME</Label>
                 <input value={editing.label ?? name} onChange={(e) => setEditing({ ...editing, label: e.target.value })} style={field} />
                 <div style={{ fontSize: 12, color: C.mute, marginTop: 8 }}>
@@ -397,7 +430,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
             ) : (
               <>
                 <Label first>LOOK</Label>
-                <CharacterGrid value={editing.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} size={32} />
+                <CharacterGrid value={editing.character ?? r.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} used={usedByOthers} size={32} />
                 <Label>NAME</Label>
                 <input value={editing.label ?? ''} onChange={(e) => setEditing({ ...editing, label: e.target.value })} style={field} />
                 <Label>WHAT IT IS FOR</Label>
@@ -529,10 +562,12 @@ function CharacterGrid({ value, onPick, used = {}, size = 64 }: {
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
       {CHARACTERS.map((c) => (
-        <button key={c} type="button" onClick={() => onPick(c)}
-          title={used[c] ? `${used[c]} looks like this` : ''}
+        <button key={c} type="button" onClick={() => { if (!used[c] || c === value) onPick(c); }}
+          disabled={!!used[c] && c !== value}
+          title={used[c] && c !== value ? `${used[c]} already looks like this` : ''}
           style={{
-            padding: 4, borderRadius: R.card, cursor: 'pointer', position: 'relative',
+            padding: 4, borderRadius: R.card, cursor: used[c] && c !== value ? 'not-allowed' : 'pointer', position: 'relative',
+            filter: used[c] && c !== value ? 'grayscale(1) brightness(0.6)' : undefined,
             background: value === c ? C.accentTint : C.surface2,
             border: `2px solid ${value === c ? C.accentRing : 'transparent'}`,
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, width: (size * 3) / 4 + 12,
@@ -558,7 +593,8 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
   const [cwd, setCwd] = useState<string>('');
   const used = useMemo(() => Object.fromEntries(residents.filter((r) => r.character)
     .map((r) => [r.character as string, r.label || ''])), [residents]);
-  const [character, setCharacter] = useState<string>('doctor');
+  // Every agent looks different: start on the first look nobody has.
+  const [character, setCharacter] = useState<string>(() => CHARACTERS.find((c) => !used[c]) ?? 'avatar-1');
   const [name, setName] = useState('');
   const [about, setAbout] = useState('');
   const [persona, setPersona] = useState('');

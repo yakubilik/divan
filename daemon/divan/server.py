@@ -474,6 +474,7 @@ class Server:
         self._presence: dict[str, dict] = {}
         self._presence_task: asyncio.Task | None = None
         self._presence_again = False
+        self._creating = asyncio.Lock()
         # Shells on a pty (term.py), whose output goes only to the sockets
         # attached to each one rather than to every client.
         self.terms = termmod.Terms(self.send_to)
@@ -4882,12 +4883,20 @@ class Server:
                 raise Err("agent_not_yours", "only the name and look of an agent not made here are changed")
             if d.get("character") and d["character"] not in agents.CHARACTERS:
                 raise Err("bad_agent", "unknown character")
+            if d.get("character"):
+                self._free_character(d["character"], besides=res["agent_id"])
             fields = {k: agents._one_line(d[k])[:40] for k in ("label", "character") if d.get(k)}
             res = self.db.residents.put_resident(res["agent_id"], **fields)
             self.resident_changed(res["agent_id"])
             return {"resident": self._resident_row(res)}
+        if d.get("character"):
+            self._free_character(d["character"], besides=res["agent_id"])
         await asyncio.to_thread(agents.update_own, home, res["agent_id"], d.get("label"), d.get("description"),
                                 d.get("character"), d.get("color"), d.get("persona"))
+        if d.get("character"):
+            # The look is the definition's now: the roster's own earlier choice
+            # would otherwise go on hiding it.
+            self.db.residents.put_resident(res["agent_id"], character=None)
         if res.get("home_chat_id") and (s := self.sessions.peek(res["home_chat_id"])):
             await s.reconfigure()
         self.resident_changed(res["agent_id"])
@@ -4949,8 +4958,11 @@ class Server:
         label = str(d.get("label") or name).strip()
         prompt = (agents.PERSONA_LEAD.format(label=label) + "\n\n"
                   + (persona or "Help the owner with whatever they bring to you.")).strip()
-        a = await asyncio.to_thread(agents.write_own, home, name, label, str(d.get("description") or ""),
-                                    d.get("character"), d.get("color"), prompt)
+        # One at a time: two made at once must not both take the last free look.
+        async with self._creating:
+            character = self._free_character(d.get("character"))
+            a = await asyncio.to_thread(agents.write_own, home, name, label, str(d.get("description") or ""),
+                                        character, d.get("color"), prompt)
         res = self.db.residents.put_resident(
             a["id"], provider=provider, account_id=account_id,
             cwd=d.get("cwd") or self.new_chat_cwd(),
@@ -4976,8 +4988,72 @@ class Server:
         self.resident_changed(a["id"])
         return {"resident": self._resident_row(self.db.residents.resident(a["id"])), "chat_id": cid}
 
+    def _drawn_as(self, res: dict) -> str | None:
+        """The character a resident is drawn as: the roster's own choice, else
+        its definition's."""
+        if res.get("character"):
+            return res["character"]
+        if _agentless(res["agent_id"]):
+            return None
+        try:
+            found = agents.find(res["agent_id"], self._account(res.get("account_id"),
+                                res.get("provider") or "claude").home, res.get("cwd")) or {}
+        except Exception:
+            found = {}
+        return found.get("character")
+
+    def _defined(self, res: dict) -> bool:
+        try:
+            return bool(agents.find(res["agent_id"], self._account(res.get("account_id"),
+                                    res.get("provider") or "claude").home, res.get("cwd")))
+        except Exception:
+            return False
+
+    def _characters_taken(self, besides: str | None = None) -> dict[str, str]:
+        """character -> the resident drawn as it, every resident but `besides`."""
+        out: dict[str, str] = {}
+        for r in self.db.residents.residents():
+            if r["agent_id"] != besides and (c := self._drawn_as(r)):
+                out.setdefault(c, r["agent_id"])
+        return out
+
+    def _distinct_characters(self) -> None:
+        """No two agents look alike: one with no character, or with one an
+        earlier agent already has, is given the first free one. Oldest first,
+        so the agent that had a look keeps it."""
+        seen: set[str] = set()
+        for r in self.db.residents.residents():
+            c = self._drawn_as(r)
+            if c and c not in seen:
+                seen.add(c)
+                continue
+            if not c and not r.get("character") and not _agentless(r["agent_id"]) and not self._defined(r):
+                # Its definition could not be read just now (a sign-in away):
+                # not a reason to give it a look for good.
+                continue
+            free = next((x for x in FIRST_LOOKS if x not in seen), None)
+            if free is None:
+                return                      # more agents than characters
+            self.db.residents.put_resident(r["agent_id"], character=free)
+            seen.add(free)
+
+    def _free_character(self, wanted: str | None, besides: str | None = None) -> str:
+        taken = self._characters_taken(besides)
+        if wanted:
+            if wanted in taken:
+                raise Err("character_taken", "another agent already looks like that")
+            return wanted
+        free = next((x for x in FIRST_LOOKS if x not in taken), None)
+        if free is None:
+            raise Err("character_taken", "every character is taken")
+        return free
+
     async def h_resident_list(self, dev: Device, d: dict) -> dict:
-        return {"residents": [self._resident_row(r) for r in self.db.residents.residents()]}
+        # Agent files are read for every row: off the loop.
+        def rows() -> list[dict]:
+            self._distinct_characters()
+            return [self._resident_row(r) for r in self.db.residents.residents()]
+        return {"residents": await asyncio.to_thread(rows)}
 
     async def h_resident_home(self, dev: Device, d: dict) -> dict:
         """`{agent_id, account_id?, provider?}` -> `{resident, chat_id}`: the
@@ -5205,6 +5281,10 @@ def _ver(cmd: list[str]) -> str | None:
         return (r.stdout or r.stderr).strip().splitlines()[0][:40]
     except Exception:
         return None
+
+
+#: The order looks are handed out in: the two drawn in a pose per state first.
+FIRST_LOOKS = ("doctor", "engineer") + tuple(f"avatar-{i}" for i in range(1, 9))
 
 
 def _agentless(agent_id: str) -> bool:
