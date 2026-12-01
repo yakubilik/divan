@@ -219,6 +219,7 @@ export default function RootLayout() {
         {/* A call is a mode, not a place: it comes up over whatever you were
             reading and leaves it exactly where it was. */}
         <Stack.Screen name="call" options={{ presentation: 'modal' }} />
+        <Stack.Screen name="talk" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="settings" />
         {/* The computer's own screen. Full bleed and no animation: it is a
             window onto something already happening, not a page. */}

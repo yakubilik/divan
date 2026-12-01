@@ -21,7 +21,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from .. import security
 from . import policy, wire
 from .enginelink import EngineCall, EngineLink
-from .phrases import RULES, Phrases
+from .phrases import RULES, Phrases, faithful
 
 log = logging.getLogger("divan.talk")
 
@@ -271,31 +271,37 @@ class TalkCall:
                 m = json.loads(msg.get("text") or "{}")
             except ValueError:
                 continue
-            t = m.get("t")
-            if t == "ping":
-                await self.tell("pong", n=m.get("n"))
-            elif t == "first":
-                row = self.by_utt.get(m.get("utt"))
-                if row is not None and isinstance(m.get("ms"), (int, float)) and 0 < m["ms"] < 60000:
-                    row["phone_ms"] = int(m["ms"])
-            elif t == "played":
-                self.engine.op("played", utt=m.get("utt"))
-                if self.pending and self.pending.readback_utt == m.get("utt"):
-                    self.pending.played = True
-                if self.bye_utt is not None and m.get("utt") == self.bye_utt:
-                    await self.end("bye")
-                    return
-            elif t == "confirm" and self.pending:
-                # A tap on the screen: as explicit as an answer gets.
-                if m.get("yes") is True:
-                    await self._run()
-                else:
-                    await self._cancel("cancelled")
-            elif t == "stats":
-                self.phone_stats = {k: v for k, v in m.items() if k != "t"}
-            elif t == "bye":
-                await self.end("hangup")
+            if await self.from_phone_message(m):
                 return
+
+    async def from_phone_message(self, m: dict) -> bool:
+        """One control message. True when it ended the call."""
+        t = m.get("t")
+        if t == "ping":
+            await self.tell("pong", n=m.get("n"))
+        elif t == "first":
+            row = self.by_utt.get(m.get("utt"))
+            if row is not None and isinstance(m.get("ms"), (int, float)) and 0 < m["ms"] < 60000:
+                row["phone_ms"] = int(m["ms"])
+        elif t == "played":
+            self.engine.op("played", utt=m.get("utt"))
+            if self.pending and self.pending.readback_utt == m.get("utt"):
+                self.pending.played = True
+            if self.bye_utt is not None and m.get("utt") == self.bye_utt:
+                await self.end("bye")
+                return True
+        elif t == "confirm" and self.pending:
+            # A tap on the screen: as explicit as an answer gets.
+            if m.get("yes") is True:
+                await self._run()
+            else:
+                await self._cancel("cancelled")
+        elif t == "stats":
+            self.phone_stats = {k: v for k, v in m.items() if k != "t"}
+        elif t == "bye":
+            await self.end("hangup")
+            return True
+        return False
 
     # ── from the engine ───────────────────────────────────────────────────
     async def _from_engine(self) -> None:
@@ -369,6 +375,8 @@ class TalkCall:
             await self._cancel("lapsed")
             return
         what = policy.decide(p, self.phrases.answer(ev.get("text") or ""), ev.get("conf") or {}, drop)
+        log.info("call %s: %s pending, heard an answer -> %s (played=%s conf=%s dropped=%s)", self.id, p.verb, what,
+                 p.played, ev.get("conf"), drop)
         if what == "run":
             await self._run()
         elif what == "cancel":
@@ -400,7 +408,20 @@ class TalkCall:
                 await self.state("listening")
             return
         self.unclear_run = 0
-        await self._propose(ev.get("verb") or "", ev.get("target") or "", ev.get("text") or "")
+        said = ev.get("said") or ""
+        if ev.get("verb") == "bye" and not self.phrases.farewell(said):
+            # A model's guess that the caller is leaving does not end a call.
+            log.info("call %s: no farewell was heard; staying", self.id)
+            await self.state("listening")
+            return
+        text = ev.get("text") or ""
+        if ev.get("verb") != "bye" and self.phrases.answer(said) != "other":
+            # A bare yes or no with nothing to answer is not an instruction.
+            await self.state("listening")
+            return
+        if ev.get("verb") in ("send", "start") and text:
+            text = faithful(text, said)
+        await self._propose(ev.get("verb") or "", ev.get("target") or "", text)
 
     # ── proposing, confirming, doing ──────────────────────────────────────
     async def _propose(self, verb: str, target: str, text: str) -> None:
@@ -451,6 +472,14 @@ class TalkCall:
         self.say(readback, tag="readback", **kw)
         if ask:
             self.say(ask, tag="ask")
+
+        async def lapse() -> None:
+            # A proposal does not wait for ever: a "yes" a minute later would
+            # be a yes to something the caller has stopped thinking about.
+            await asyncio.sleep(policy.PENDING_S)
+            if self.pending is p and not self.closing:
+                await self._cancel("lapsed")
+        asyncio.ensure_future(lapse())
 
     async def _show_pending(self) -> None:
         p = self.pending

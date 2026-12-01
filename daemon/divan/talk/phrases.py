@@ -85,6 +85,9 @@ ENGLISH = {
             "yes start it", "correct", "that's right"],
     "no": ["no", "no thanks", "cancel", "cancel it", "don't", "do not", "don't send", "don't send it", "stop",
            "never mind", "nope", "no don't", "wrong", "that's wrong", "forget it"],
+    # A call is ended by voice only when one of these was heard in the sentence.
+    "farewell": ["bye", "goodbye", "good bye", "see you", "hang up", "talk to you later", "that's all",
+                 "that is all", "good night"],
     # What Whisper writes over silence, music and room noise.
     "noise": ["thank you", "thanks for watching", "thank you for watching", "thanks for watching!", "you", "bye",
               "thank you very much", "subtitles by the amara.org community", "please subscribe", "so", "okay",
@@ -93,6 +96,26 @@ ENGLISH = {
     "trailing": ["and", "but", "or", "so", "because", "to", "the", "a", "then", "with", "that", "also", "um", "uh"],
     "pronunciations": {},
 }
+
+
+def faithful(text: str, said: str) -> str:
+    """The instruction to hand on: the model's wording if it is made of what
+    the caller said, the caller's own words if it is not.
+
+    The answering model turns "tell it to run the tests too" into "Run the
+    tests too", which is what a chat should be sent. It is a small model and
+    sometimes writes an instruction nobody spoke. So its words are checked
+    against the caller's, by their first letters (a suffix may change, a stem
+    may not): when fewer than two in three were said, what was actually said
+    goes instead, and that is what is read back.
+    """
+    def stems(t: str) -> list[str]:
+        return [w[:4] for w in _norm(t).split() if len(w) > 2]
+    want, have = stems(text), set(stems(said))
+    if not want:
+        return said.strip()
+    hit = sum(1 for w in want if w in have)
+    return text.strip() if hit / len(want) >= 0.66 else said.strip()
 
 
 def _norm(text: str) -> str:
@@ -130,6 +153,10 @@ class Phrases:
         if said in {_norm(x) for x in self._all("no")}:
             return "no"
         return "other"
+
+    def farewell(self, text: str) -> bool:
+        said = f" {_norm(text)} "
+        return any(f" {_norm(x)} " in said for x in self._all("farewell"))
 
     def noise(self) -> list[str]:
         return self._all("noise")
