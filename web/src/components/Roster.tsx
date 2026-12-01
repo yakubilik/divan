@@ -72,6 +72,35 @@ function Mark({ state, ring }: { state: PresenceState; ring: string }) {
   );
 }
 
+/** The face alone, for a line in a list: the head cut out of the character
+ *  (`web/public/agents/head-*.png`), with the same mark beside it. */
+export function AgentFace({ r, state, size = 22 }: { r: Pick<Resident, 'character'>; state: PresenceState; size?: number }) {
+  const c = r.character && (CHARACTERS as readonly string[]).includes(r.character) ? r.character : 'avatar-1';
+  return (
+    <div style={{ position: 'relative', width: size, height: size, flexShrink: 0 }}>
+      <img src={`/agents/head-${c}.png`} alt="" aria-hidden="true" width={size} height={size}
+        className="dv-agent-moves"
+        style={{
+          display: 'block', borderRadius: 6, background: C.surface2, imageRendering: 'pixelated',
+          animation: state === 'working' || state === 'thinking' ? 'dv-agent-hop 0.8s steps(2) infinite' : undefined,
+          filter: state === 'paused' ? 'grayscale(1) brightness(0.8)' : undefined,
+        }} />
+    </div>
+  );
+}
+
+/** What a line says on its right: a word while it works or waits, a light for news. */
+function StateTag({ state }: { state: PresenceState }) {
+  if (state === 'news' || state === 'failed') {
+    return <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, flexShrink: 0, marginRight: 6,
+                                              background: state === 'news' ? C.ok : C.danger }} />;
+  }
+  const word = { needs_you: 'needs you', working: 'working', thinking: 'thinking', resting: 'quiet', paused: 'paused' }[state as string];
+  if (!word) return null;
+  return <span style={{ fontSize: 11.5, flexShrink: 0, marginRight: 4, color: state === 'needs_you' ? C.warn : C.mute,
+                        fontWeight: state === 'needs_you' ? 600 : 400 }}>{word}</span>;
+}
+
 /** A character at half (64) or full (128) height, moving the way its state does. */
 export function AgentFigure({ r, height = 64, state, ring = C.surface }: {
   r: Pick<Resident, 'character'>; height?: 64 | 128 | 32; state: PresenceState; ring?: string;
@@ -176,69 +205,48 @@ export function Roster({ hostKey, selected, onOpen }: {
           An agent lives here, works on its own and comes to you when something needs you. Make one.
         </button>
       )}
-      {!shut && residents.length > 0 && (
-        // Side by side, faces only: a roster is read by who is there and what
-        // they are doing, and the pose and the mark say the second. The name
-        // and the line under it come up for the one under the pointer.
-        <div onMouseLeave={() => setHover(null)}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: '0 2px' }}>
-            {residents.map((r) => {
-              const st = stateOf(r);
-              const on = !!r.home_chat_id && r.home_chat_id === selected;
-              return (
-                <div key={r.agent_id} role="button" tabIndex={0} aria-keyshortcuts="Shift+Enter"
-                  aria-label={`${r.label || r.agent_id}: ${lineOf(r)}. Shift+Enter for its settings.`}
-                  title={r.label || r.agent_id}
-                  style={{
-                    padding: '2px 4px', borderRadius: R.card, cursor: 'pointer',
-                    background: on ? C.accentTint : hover === r.agent_id ? C.surface2 : 'transparent',
-                  }}
-                  onClick={() => void open(r)}
-                  onKeyDown={(e) => {
-                    // Shift+Enter (or i) is the sheet: the strip's own button is
-                    // under the last face only, out of a tab's way.
-                    if ((e.key === 'Enter' && e.shiftKey) || e.key === 'i') { e.preventDefault(); setSheet(r.agent_id); return; }
-                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void open(r); }
-                  }}
-                  onMouseEnter={() => setHover(r.agent_id)}
-                  onFocus={() => setFocused(r.agent_id)}
-                  onBlur={() => setFocused(null)}
-                >
-                  <AgentFigure r={r} state={st} ring={on ? C.accentTint : hover === r.agent_id ? C.surface2 : C.surface} />
-                </div>
-              );
-            })}
+      {!shut && residents.map((r) => {
+        // One line each, as a sidebar lists things: the face, the name, and
+        // on the right a word or a light only when it is doing something or
+        // has something for you. The rest is in its chat and its sheet.
+        const st = stateOf(r);
+        const on = !!r.home_chat_id && r.home_chat_id === selected;
+        const lit = hover === r.agent_id || focused === r.agent_id;
+        return (
+          <div key={r.agent_id} role="button" tabIndex={0} aria-keyshortcuts="Shift+Enter"
+            aria-label={`${r.label || r.agent_id}: ${lineOf(r)}. Shift+Enter for its settings.`}
+            title={lineOf(r)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 9, height: 32, padding: '0 6px', borderRadius: R.btn,
+              cursor: 'pointer', background: on ? C.accentTint : lit ? C.surface2 : 'transparent',
+            }}
+            onClick={() => void open(r)}
+            onKeyDown={(e) => {
+              if ((e.key === 'Enter' && e.shiftKey) || e.key === 'i') { e.preventDefault(); setSheet(r.agent_id); return; }
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void open(r); }
+            }}
+            onMouseEnter={() => setHover(r.agent_id)}
+            onMouseLeave={() => setHover(null)}
+            onFocus={() => setFocused(r.agent_id)}
+            onBlur={() => setFocused(null)}
+          >
+            <AgentFace r={r} state={st} />
+            <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 500, color: C.text,
+                           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {r.label || r.agent_id}
+            </span>
+            {lit ? (
+              <button type="button" title={`About ${r.label || 'this agent'}`} aria-label="About this agent"
+                onClick={(e) => { e.stopPropagation(); setSheet(r.agent_id); }} style={{
+                  width: 22, height: 22, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  background: 'none', border: 'none', cursor: 'pointer', padding: 0, borderRadius: R.btn, flexShrink: 0,
+                }}>
+                <Icon path={P.more} size={15} color={C.mute} width={2.4} />
+              </button>
+            ) : <StateTag state={st} />}
           </div>
-          {(() => {
-            const r = residents.find((x) => x.agent_id === (hover ?? focused));
-            if (!r) return null;
-            const st = stateOf(r);
-            return (
-              <div style={{
-                display: 'flex', alignItems: 'center', gap: 8, margin: '4px 2px 0', padding: '6px 8px',
-                background: C.surface2, borderRadius: R.card,
-              }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {r.label || r.agent_id}
-                  </div>
-                  <div style={{
-                    fontSize: 12, lineHeight: '16px', color: lineColour(st),
-                    display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
-                  }}>{lineOf(r)}</div>
-                </div>
-                <button type="button" title={`About ${r.label || 'this agent'}`} aria-label="About this agent"
-                  onClick={() => setSheet(r.agent_id)} style={{
-                    width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    background: 'none', border: 'none', cursor: 'pointer', padding: 0, borderRadius: R.btn, flexShrink: 0,
-                  }}>
-                  <Icon path={P.more} size={15} color={C.mute} width={2.4} />
-                </button>
-              </div>
-            );
-          })()}
-        </div>
-      )}
+        );
+      })}
       {sheet && <AgentSheet hostKey={hostKey} agentId={sheet} onClose={() => setSheet(null)}
         onOpenChat={(r) => { setSheet(null); void open(r); }}
         onOpenRun={(cid) => { setSheet(null); onOpen(hostKey, cid); }} />}
