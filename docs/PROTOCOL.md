@@ -423,11 +423,11 @@ refused with `background_chat` when that, or `chat_id`, is a routine's own run.
 | `routine.update` | `{id, title?, prompt?, schedule?, kind?, model?, enabled?}` | the routine. `enabled: false` pauses it; `true` resumes it from its next occurrence and clears its failure streak. `no_routine` |
 | `routine.remove` | `{id}` | `{removed}` — its runs stay on record |
 | `routine.run` | `{id}` | `{run_id}` — once, now, beside the schedule. `routine_running` when a run of it is still going |
-| `routine.runs` | `{routine_id? \| agent_id?, limit?}` | `{runs}` — `{id, routine_id, agent_id, slot, started_at, ended_at, status, chat_id, note, delivered, title}`; `status` is `running`, `quiet` (said `[SILENT]`, or nothing, as a check), `reported`, `failed` or `skipped` (too late to run, the last run still going, or a one-shot held by quiet hours, proactivity or a pause; `note` says which). `delivered` is whether it reached the home chat: a report past the daily cap is kept and not sent |
+| `routine.runs` | `{routine_id? \| agent_id?, limit?}` | `{runs}` — `{id, routine_id, agent_id, slot, started_at, ended_at, status, chat_id, note, delivered, title, created_by}`; `status` is `running`, `quiet` (said `[SILENT]`, or nothing, as a check), `reported`, `failed` or `skipped` (too late to run, the last run still going, or a one-shot held by quiet hours, proactivity or a pause; `note` says which). `delivered` is whether it reached the home chat: a report past the daily cap is kept and not sent |
 
 An agent settles in once, as soon as it has a home: one run, like a routine's,
 in which it decides what to keep an eye on and sets those routines itself.
-Nothing of it is delivered to the home chat. `routine.add` is taken from that run's chat, for that agent
+Nothing of it is delivered to the home chat, but that it gave up after ten. `routine.add` is taken from that run's chat, for that agent
 only; nothing else that changes routines is. Not a chat with no agent, and not
 an agent that is paused or whose proactivity is `off` (it settles in when that
 changes). A failed run comes back after half an hour, then two, eight, and

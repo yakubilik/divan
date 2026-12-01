@@ -498,6 +498,7 @@ async def main() -> None:
     check(R.presence({**res, "paused": 1}, home, [], {}, now=t0)["state"] == "paused", "10. paused")
     failed = [{"status": "failed", "ended_at": t0, "title": "x"}]
     check(p(home, failed) == "failed", "10. a failure not yet seen shows")
+    check(p(home, [{**failed[0], "created_by": "settle"}]) == "idle", "13. but not one of settling in nobody was told of")
 
     print()
     if failures:

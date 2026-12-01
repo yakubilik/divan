@@ -1195,7 +1195,9 @@ def presence(res: dict, home: dict | None, runs: list[dict], run_chats: dict[str
         return out("working", going[0].get("title") or "", going[0].get("started_at"))
     if home and home.get("bg"):
         return out("working", (home["bg"][0] or {}).get("label") or "", (home["bg"][0] or {}).get("since"))
-    last = next((r for r in runs if r["status"] in ("failed", "reported", "quiet")), None)
+    # Not a settling-in run nobody was told of.
+    last = next((r for r in runs if r["status"] in ("failed", "reported", "quiet")
+                 and (r.get("created_by") != "settle" or r.get("delivered"))), None)
     if last and last["status"] == "failed" and float(last.get("ended_at") or 0) > seen:
         return out("failed", last.get("title") or "", last.get("ended_at"))
     if home and float(home.get("done_at") or 0) > seen:
