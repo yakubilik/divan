@@ -19,7 +19,7 @@ from . import divan as divanmod
 from . import residents as residentsmod
 from . import lang
 from .providers.base import DROPPED_NOTE, EXPIRED
-from . import filing
+from . import attachments, filing
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS groups (
@@ -586,11 +586,26 @@ class DB:
                 (before,)).fetchall()
         return [r["id"] for r in rows if r["id"] not in skip]
 
-    def delete_chat(self, cid: str) -> None:
-        with self._lock:
+    def _view_paths(self, cid: str | None = None) -> set[Path]:
+        # Events are the ownership record, including events written before
+        # views became immutable. Do not limit this to a page of history.
+        query = "SELECT payload FROM events WHERE json_type(payload, '$.attachments')='array'"
+        args = () if cid is None else (cid,)
+        if cid is not None:
+            query += " AND chat_id=?"
+        return {p for row in self._c.execute(query, args)
+                for p in attachments.view_paths(json.loads(row["payload"]))}
+
+    def delete_chat(self, cid: str) -> set[Path]:
+        """Delete a confirmed chat and return copies whose last owner went away."""
+        with self._lock, self._c:
+            if not self._c.execute("SELECT 1 FROM chats WHERE id=?", (cid,)).fetchone():
+                return set()
+            owned = self._view_paths(cid)
             self._c.execute("DELETE FROM events WHERE chat_id=?", (cid,))
             self._c.execute("DELETE FROM chats WHERE id=?", (cid,))
-            self._c.commit()
+            unused = owned - self._view_paths() if owned else set()
+        return unused
 
     # ── events ─────────────────────────────────────────────────────────────
     def append_event(self, chat_id: str, type_: str, payload: dict) -> dict:

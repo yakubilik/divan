@@ -44,7 +44,7 @@ from . import link_peer
 from .push import send_push
 from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available
 from .transcribe import known as transcribe_known, disable as transcribe_disable
-from .attachments import KINDS, media_type_of, normalize_image, peaks, served_inert, sniff
+from .attachments import KINDS, discard_views, media_type_of, normalize_image, peaks, served_inert, sniff
 from .security import (ACCESS_EMAIL, SOCKET_PEER, ForgedTunnel, PathPolicy, TunnelAccess, TunnelGate,
                        TunnelLock, tunnel_via)
 from . import screen as screenmod
@@ -3452,7 +3452,11 @@ class Server:
         return chat
 
     async def h_chat_delete(self, dev: Device, d: dict) -> dict:
-        cid = d["chat_id"]
+        requested = d.get("chat_id")
+        chat = self.db.get_chat(requested) if isinstance(requested, str) and requested else None
+        if chat is None:
+            raise Err("no_chat", "no such chat")
+        cid = chat["id"]
         # A chat with no agent that had routines was their agent: they go with it.
         if self.db.residents.resident(f"chat:{cid}"):
             for r in self.db.residents.routines(f"chat:{cid}"):
@@ -3461,8 +3465,14 @@ class Server:
             self._presence.pop(f"chat:{cid}", None)
             self.resident_changed(f"chat:{cid}")
         await self.sessions.drop(cid)
-        self.db.delete_chat(cid)
-        shutil.rmtree(UPLOAD_DIR / "".join(c for c in cid if c.isalnum())[:32], ignore_errors=True)
+        unused = self.db.delete_chat(cid)
+        # Only the canonical row's own direct directory can be removed. Never
+        # normalize an id into another chat's directory or a shared namespace.
+        target = UPLOAD_DIR / cid
+        if (cid.isascii() and cid.isalnum() and len(cid) <= 32 and cid not in {"shown", "misc"}
+                and not target.is_symlink() and target.resolve().parent == UPLOAD_DIR.resolve()):
+            shutil.rmtree(target, ignore_errors=True)
+        discard_views(unused)
         await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.deleted",
                               "data": {"id": cid}, "ts": time.time()})
         return {}
