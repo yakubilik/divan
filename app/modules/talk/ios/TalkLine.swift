@@ -18,7 +18,8 @@ import os
 private let upRate = 16000.0
 private let downRate = 24000.0
 private let frameMs = 20
-private let prebufferSamples = Int(downRate) * 40 / 1000
+private let minPrebufferMs = 40
+private let maxPrebufferMs = 250
 private let log = Logger(subsystem: "dev.divan.talk", category: "call")
 
 // MARK: - Opus, through the system's codec
@@ -100,8 +101,15 @@ final class OpusPair {
 // MARK: - What is waiting to be played
 
 /// Audio by utterance, read by the audio thread. An utterance starts once
-/// 40 ms of it are here (or all of it), can be held while the computer works
+/// enough of it is here (or all of it), can be held while the computer works
 /// out whether the caller interrupted, and can be thrown away.
+///
+/// "Enough" is 40 ms on a steady line and grows with the line's jitter, up to
+/// 250 ms: the computer sends speech about four times faster than it is
+/// spoken, so what has to be covered is only the unevenness of the first few
+/// packets. Measured through an emulated 240 ms, 5 % loss path, a fixed 40 ms
+/// left 1.4 s of gaps in eleven answers. An utterance that does run dry waits
+/// for the same amount again instead of playing a packet at a time.
 final class Playout {
   private struct Utt {
     let id: Int
@@ -109,6 +117,7 @@ final class Playout {
     var read = 0
     var ended = false
     var started = false
+    var dry = false            // ran out mid-sentence: wait for a buffer's worth again
   }
   struct Report {
     var first: [(utt: Int, at: TimeInterval)] = []
@@ -121,6 +130,13 @@ final class Playout {
   private var queue: [Utt] = []
   private var held = false
   private var report = Report()
+  private var prebufferSamples = Int(downRate) * minPrebufferMs / 1000
+
+  func setPrebuffer(ms: Int) {
+    os_unfair_lock_lock(&lock)
+    prebufferSamples = Int(downRate) * max(minPrebufferMs, min(maxPrebufferMs, ms)) / 1000
+    os_unfair_lock_unlock(&lock)
+  }
 
   func append(_ utt: Int, _ samples: [Float]) {
     os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
@@ -183,12 +199,20 @@ final class Playout {
         queue[0].started = true
         report.first.append((queue[0].id, now + Double(done) / downRate))
       }
+      if queue[0].dry {
+        if left < prebufferSamples && !queue[0].ended {
+          report.underrunSamples += count - done
+          break
+        }
+        queue[0].dry = false
+      }
       if left == 0 {
         if queue[0].ended {
           report.played.append(queue[0].id)
           queue.removeFirst()
           continue
         }
+        queue[0].dry = true
         report.underrunSamples += count - done      // mid-sentence and nothing to play
         break
       }
@@ -255,6 +279,8 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private var pingN = 0
   private var pingAt: [Int: TimeInterval] = [:]
   private var rttMs: Int?
+  private var rtts: [Int] = []                  // the last few round trips: their spread is the jitter
+  private var bumpMs = 0                        // added after running dry, taken back slowly
   private var micPeak: Float = 0
   private var ticks = 0
   private var fileSamples: [Int16] = []
@@ -644,7 +670,11 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       emit(["type": "open", "chatId": m["chat_id"] ?? "", "requestId": m["request_id"] ?? NSNull()])
     case "pong":
       if let n = m["n"] as? Int, let at = pingAt.removeValue(forKey: n) {
-        rttMs = Int((ProcessInfo.processInfo.systemUptime - at) * 1000)
+        let ms = Int((ProcessInfo.processInfo.systemUptime - at) * 1000)
+        rttMs = ms
+        rtts.append(ms)
+        if rtts.count > 8 { rtts.removeFirst() }
+        retune()
       }
     case "error":
       finish("error", m["message"] as? String)
@@ -653,6 +683,13 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     default:
       break
     }
+  }
+
+  /// How much of an answer to hold before playing it: the spread of the
+  /// recent round trips, plus what running dry has taught.
+  private func retune() {
+    let spread = (rtts.max() ?? 0) - (rtts.min() ?? 0)
+    playout.setPrebuffer(ms: minPrebufferMs + spread + bumpMs)
   }
 
   // MARK: every 20 ms
@@ -667,6 +704,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     }
     let r = playout.take()
     underrunSamples += r.underrunSamples
+    if r.underrunSamples > 0, bumpMs < 180 { bumpMs += 60; retune() }
     let outLatency = AVAudioSession.sharedInstance().outputLatency
     for f in r.first {
       setPhase("speaking")
@@ -681,6 +719,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       }
     }
     for u in r.played {
+      if bumpMs > 0 { bumpMs -= 10; retune() }
       sendJSON(["t": "played", "utt": u])
       if !playout.speaking && phase == "speaking" { setPhase("listening") }
     }
@@ -688,7 +727,8 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       emit(["type": "level", "mic": muted ? 0 : min(1, micPeak * 2.5), "out": min(1, r.peak * 2.5)])
       micPeak = 0
     }
-    if ticks % 100 == 0, ready {
+    // Often at first, so the line is known before the first answer; then every two seconds.
+    if ready, ticks % (ticks < 200 ? 15 : 100) == 0 {
       pingN += 1
       pingAt[pingN] = now
       if pingAt.count > 8 { pingAt.removeAll() }

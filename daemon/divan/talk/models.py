@@ -16,7 +16,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -143,24 +143,39 @@ class Stt:
 # ── the answering model ────────────────────────────────────────────────────
 @dataclass
 class Mind:
-    """One call's place in the answering model: its cache and what is in it."""
+    """One call's place in the answering model: its cache, and two points in
+    it that can be gone back to. `base` is after the part of the prompt that
+    never changes in a call (the rules and the examples); `turn` is after
+    what is known before the caller's next words (what was said so far, the
+    state of the computer)."""
     cache: object
-    ids: list[int] = field(default_factory=list)
+    base_ids: list[int] | None = None
+    base: list | None = None
+    turn_ids: list[int] | None = None
+    turn: list | None = None
 
 
 class Brain:
     """A small local model that answers in one line. The prompt up to the
     caller's words is evaluated while the caller is still speaking, so after
-    the words arrive only they and the answer are left to compute."""
+    the words arrive only they and the answer are left to compute.
+
+    Going back is by restoring a saved state, never by trimming: Gemma keeps
+    most of its layers in a 512-token rotating cache, which cannot be trimmed
+    once it has wrapped, and `trim_prompt_cache` then trims nothing and says
+    so only in its return value. A call that relied on it answered four
+    questions and then stopped making sense."""
+
+    FEED = 512
 
     def __init__(self, repo: str = LLM_REPO):
         import mlx.core as mx
         from mlx_lm import load
         from mlx_lm.generate import generate_step
-        from mlx_lm.models.cache import make_prompt_cache, trim_prompt_cache
+        from mlx_lm.models.cache import make_prompt_cache
         from mlx_lm.sample_utils import make_sampler
         self.model, self.tok = load(repo)
-        self._mx, self._step, self._make, self._trim = mx, generate_step, make_prompt_cache, trim_prompt_cache
+        self._mx, self._step, self._make = mx, generate_step, make_prompt_cache
         self._sampler = make_sampler(temp=0.0)
         vocab = self.tok.get_vocab()
         self._ban = [i for t, i in vocab.items() if t in ("<|channel>", "<think>", "<|think|>")]
@@ -180,78 +195,75 @@ class Brain:
             logits[:, self._ban] = -1e9
         return logits
 
-    def _align(self, mind: Mind, ids: list[int]) -> list[int]:
-        """Roll the cache back to what it shares with `ids`; return what is left to feed."""
-        k = 0
-        n = min(len(mind.ids), len(ids))
-        while k < n and mind.ids[k] == ids[k]:
-            k += 1
-        if k >= len(ids):
-            k = len(ids) - 1
-        if k < len(mind.ids):
-            self._trim(mind.cache, len(mind.ids) - k)
-            mind.ids = mind.ids[:k]
-        return ids[k:]
+    # A state is saved and restored as arrays of its own: the caches update
+    # theirs in place, and a saved state that shared them would move with them.
+    def _save(self, mind: Mind) -> list:
+        mx = self._mx
+        states = [c.state for c in mind.cache]
+        mx.eval([x for st in states for x in st if isinstance(x, mx.array)])
+        return [tuple(x[...] if isinstance(x, mx.array) else x for x in st) for st in states]
 
-    def _size(self, mind: Mind, fallback: int) -> int:
-        """How many tokens the cache really holds."""
-        for c in mind.cache:
-            n = getattr(c, "offset", None)
-            if isinstance(n, int):
-                return n
-        return fallback
+    def _restore(self, mind: Mind, saved: list) -> None:
+        mx = self._mx
+        for c, st in zip(mind.cache, saved):
+            c.state = tuple(x[...] if isinstance(x, mx.array) else x for x in st)
 
-    def _steps(self, mind: Mind, rest: list[int], max_tokens: int):
-        # `generate_step`, not `stream_generate`: the latter re-pins memory on
-        # every call, measured at 45 to 200 ms before the first token when
-        # Whisper ran just before (37 ms this way).
-        return self._step(self._mx.array(rest), self.model, max_tokens=max_tokens, sampler=self._sampler,
-                          logits_processors=[self._no_thinking], prompt_cache=mind.cache)
+    def _feed(self, mind: Mind, ids: list[int]) -> None:
+        mx = self._mx
+        for i in range(0, len(ids), self.FEED):
+            self.model(mx.array(ids[i:i + self.FEED])[None], cache=mind.cache)
+            mx.eval([x for c in mind.cache for x in c.state if isinstance(x, mx.array)])
 
-    def warm(self, mind: Mind, ids: list[int]) -> None:
-        rest = self._align(mind, ids)
-        if len(rest) <= 1:
+    def _to_base(self, mind: Mind, static: list[int]) -> None:
+        if mind.base is None or mind.base_ids != static:
+            mind.cache = self._make(self.model)
+            self._feed(mind, static)
+            mind.base_ids, mind.base = list(static), self._save(mind)
+            mind.turn_ids = mind.turn = None
+        else:
+            self._restore(mind, mind.base)
+
+    def warm(self, mind: Mind, static: list[int], ids: list[int]) -> None:
+        """Evaluate `ids` (which begins with `static`) and remember the place."""
+        if mind.turn_ids == ids:
             return
-        made = [int(t) for t, _ in self._steps(mind, rest, 1)]
-        full = list(ids) + made
-        have = self._size(mind, len(full))
-        if have > len(ids):
-            self._trim(mind.cache, have - len(ids))
-            have = len(ids)
-        mind.ids = full[:have]
+        self._to_base(mind, static)
+        self._feed(mind, ids[len(static):])
+        mind.turn_ids, mind.turn = list(ids), self._save(mind)
 
-    def answer(self, mind: Mind, ids: list[int], on_text, stop, max_tokens: int = 90) -> tuple[str, int, int]:
+    def answer(self, mind: Mind, static: list[int], ids: list[int], on_text, stop,
+               max_tokens: int = 90) -> tuple[str, int, int]:
         """Generate one line. `on_text(so_far)` is called as it grows; `stop()`
         true ends it early. Returns the line, the ms to its first token, and how
         many prompt tokens were left to evaluate when the words arrived."""
-        rest = self._align(mind, ids)
-        t0, first, out, made = time.perf_counter(), 0, "", []
+        t0 = time.perf_counter()
+        if mind.turn is not None and len(ids) > len(mind.turn_ids) and ids[:len(mind.turn_ids)] == mind.turn_ids:
+            self._restore(mind, mind.turn)
+            rest = ids[len(mind.turn_ids):]
+        else:
+            self._to_base(mind, static)
+            rest = ids[len(static):]
+        first, out = 0, ""
         detok = self.tok.detokenizer
         detok.reset()
         eos = set(getattr(self.tok, "eos_token_ids", None) or [self.tok.eos_token_id])
-        for token, _ in self._steps(mind, rest, max_tokens):
+        # `generate_step`, not `stream_generate`: the latter re-pins memory on
+        # every call, measured at 45 to 200 ms before the first token when
+        # Whisper ran just before (37 ms this way).
+        for token, _ in self._step(self._mx.array(rest), self.model, max_tokens=max_tokens, sampler=self._sampler,
+                                   logits_processors=[self._no_thinking], prompt_cache=mind.cache):
             token = int(token)
             if not first:
                 first = max(1, int((time.perf_counter() - t0) * 1000))
             if token in eos:
                 break
-            made.append(token)
             detok.add_token(token)
             out = detok.text
             if "\n" in out.strip() or stop():
                 break
             on_text(out)
         detok.finalize()
-        out = detok.text
-        # The cache also holds what was computed and not kept (the end token,
-        # one step of lookahead): cut it back to what is on record.
-        full = list(ids) + made
-        have = self._size(mind, len(full))
-        if have > len(full):
-            self._trim(mind.cache, have - len(full))
-            have = len(full)
-        mind.ids = full[:have]
-        return out.strip().split("\n")[0].strip(), first, len(rest)
+        return detok.text.strip().split("\n")[0].strip(), first, len(rest)
 
 
 # ── speech ─────────────────────────────────────────────────────────────────

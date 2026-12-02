@@ -189,6 +189,7 @@ class Line:
         self.enc = codecs.encoder(cfg.get("codec") or "opus", wire.DOWN_RATE)
         self.vad = models.Vad()
         self.mind = engine.brain.mind() if engine.brain else None
+        self.static: list[int] | None = None
         self.history: list[tuple[str, str]] = []
         self.rest = np.zeros(0, np.float32)
         self.preroll: deque = deque(maxlen=PREROLL_WINDOWS)
@@ -249,6 +250,23 @@ class Line:
         msgs.append({"role": "user", "content": f"{self.state}\nLANG: {lang}\nSAID: {said}"})
         return msgs
 
+    def _static(self) -> list[int]:
+        """The tokens every prompt of this call begins with: the rules and the examples."""
+        if self.static is None:
+            brain, keep = self.e.brain, (self.history, self.state)
+            try:
+                self.history, self.state = [], "A"
+                a = brain.render(self._messages("a", "en"))
+                self.history, self.state = [("b", "SAY b")], "B"
+                b = brain.render(self._messages("b", "tr"))
+            finally:
+                self.history, self.state = keep
+            k = 0
+            while k < min(len(a), len(b)) and a[k] == b[k]:
+                k += 1
+            self.static = a[:k]
+        return self.static
+
     def _warm(self) -> None:
         """Evaluate the prompt up to the caller's words, ahead of them."""
         if not self.mind:
@@ -256,11 +274,12 @@ class Line:
         brain, mind, lang = self.e.brain, self.mind, self.lang
 
         def job():
+            static = self._static()
             a, b = brain.render(self._messages("a", lang)), brain.render(self._messages("b c", lang))
             k = 0
             while k < min(len(a), len(b)) and a[k] == b[k]:
                 k += 1
-            brain.warm(mind, a[:k])
+            brain.warm(mind, static, a[:max(k, len(static))])
         fut = self.e.gpu.submit(2, job)
         fut.add_done_callback(lambda f: f.exception() and log.warning("warm failed: %s", f.exception()))
 
@@ -368,7 +387,7 @@ class Line:
                 self.loop.call_soon_threadsafe(put)
 
             def job():
-                return brain.answer(mind, brain.render(self._messages(*ids_for)), on_text,
+                return brain.answer(mind, self._static(), brain.render(self._messages(*ids_for)), on_text,
                                     lambda: sid != self.spec)
             self.answer = e.gpu.submit(1, job)
         self._maybe_commit()
@@ -655,7 +674,7 @@ class Line:
                     self.partial_evt.set()
             self.loop.call_soon_threadsafe(put)
         self.answer = self.e.gpu.submit(1, lambda: brain.answer(
-            mind, brain.render(self._messages(text, lang)), on_text, lambda: sid != self.spec))
+            mind, self._static(), brain.render(self._messages(text, lang)), on_text, lambda: sid != self.spec))
         heard = models.Heard(text, lang, 0.0, 0.0, 1.0)
         await self._reply(sid, heard, {"eos_t": eos_t, "respond": True})
 

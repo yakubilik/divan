@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from divan.talk import codec, wire  # noqa: E402
 
-PREBUFFER_MS = 40      # what the phone holds before it starts an answer
+PREBUFFER_MS, PREBUFFER_MAX_MS = 40, 250   # what the phone holds before it starts an answer (TalkLine.swift)
 
 
 class Phone:
@@ -58,6 +58,9 @@ class Phone:
         self.ended: str | None = None
         self.error: str | None = None
         self.audio: dict[int, list[np.ndarray]] = {}
+        self.rtts: list[int] = []
+        self.bump_ms = 0
+        self._pings: dict[int, float] = {}
         self._waiters: list[tuple] = []
         self._reader: asyncio.Task | None = None
         self._players: dict[int, asyncio.Task] = {}
@@ -73,7 +76,21 @@ class Phone:
         self._reader = asyncio.ensure_future(self._read())
         ready = await self.wait("ready", timeout)
         self.call_id = ready["call"]
+        self._pinger = asyncio.ensure_future(self._ping())
         return ready
+
+    async def _ping(self) -> None:
+        """Round trips, as the phone measures them: often at first, then every two seconds."""
+        n, began = 0, time.monotonic()
+        while not self.ended:
+            n += 1
+            self._pings[n] = time.monotonic()
+            await self.send(t="ping", n=n)
+            await asyncio.sleep(0.3 if time.monotonic() - began < 4 else 2.0)
+
+    def prebuffer_ms(self) -> int:
+        spread = max(self.rtts) - min(self.rtts) if self.rtts else 0
+        return max(PREBUFFER_MS, min(PREBUFFER_MAX_MS, PREBUFFER_MS + spread + self.bump_ms))
 
     async def _read(self) -> None:
         try:
@@ -104,6 +121,10 @@ class Phone:
                     self.pending = m if m.get("verb") else None
                 elif t == "open":
                     self.opened.append(m)
+                elif t == "pong":
+                    at = self._pings.pop(m.get("n"), None)
+                    if at is not None:
+                        self.rtts = (self.rtts + [int((time.monotonic() - at) * 1000)])[-8:]
                 elif t == "bye":
                     self.ended = m.get("reason")
                 elif t == "error":
@@ -136,7 +157,9 @@ class Phone:
         """Play as the phone does: wait for the buffer, then 20 ms per frame;
         an empty buffer mid-sentence is silence the caller hears."""
         u = self.utts[utt]
-        await asyncio.sleep(PREBUFFER_MS / 1000)
+        need = self.prebuffer_ms() // wire.FRAME_MS
+        while u["frames"] < need and not u.get("ended"):
+            await asyncio.sleep(0.005)
         start = self.now_ms()
         if u.get("eos_t") is not None:
             ms = start - u["eos_t"]
@@ -156,9 +179,14 @@ class Phone:
             elif u.get("ended"):
                 break
             else:
-                self.underruns_ms += 10
-                u["underrun_ms"] = u.get("underrun_ms", 0) + 10
-                await asyncio.sleep(0.01)
+                # ran dry mid-sentence: hold on for a buffer's worth, and hold more next time
+                self.bump_ms = min(180, self.bump_ms + 60)
+                need = played + self.prebuffer_ms() // wire.FRAME_MS
+                while u["frames"] < need and not u.get("ended") and utt not in self.flushed:
+                    self.underruns_ms += 10
+                    u["underrun_ms"] = u.get("underrun_ms", 0) + 10
+                    await asyncio.sleep(0.01)
+        self.bump_ms = max(0, self.bump_ms - 10)
         u["played_at"] = self.now_ms()
         await self.send(t="played", utt=utt)
 
@@ -230,8 +258,9 @@ class Phone:
         await self.close()
 
     async def close(self) -> None:
-        for t in self._players.values():
-            t.cancel()
+        for t in [*self._players.values(), getattr(self, "_pinger", None)]:
+            if t is not None:
+                t.cancel()
         try:
             await self.ws.close()
         except Exception:
