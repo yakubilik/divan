@@ -61,3 +61,29 @@ def test_a_route_refuses_the_header_without_the_gate_in_front(tmp_path, monkeypa
         SOCKET_PEER.reset(tok)
     Server._device(Counting(), "Bearer t", None)
     assert seen == ["203.0.113.4", None]
+
+
+def _tunnel_door(alerts):
+    """A Server stand-in holding one tunnel device that has never used this address."""
+    from types import SimpleNamespace
+    from divan.config import Config
+    dev = SimpleNamespace(id="d1", name="Laptop", tunnel=True, seen_addrs=[], last_addr=None)
+    cfg = SimpleNamespace(find_device_by_token=lambda t: dev, tunnel_key=Config.tunnel_key,
+                          record=lambda: None)
+    return SimpleNamespace(cfg=cfg, tunnel_lock=SimpleNamespace(locked_until=lambda k: None),
+                           _alert=lambda kind, **w: alerts.append(kind))
+
+
+@pytest.mark.parametrize("email,pushed", [("owner@example.com", []), (None, ["new_address"])])
+def test_a_new_address_is_pushed_only_when_access_did_not_name_who(email, pushed):
+    """Access lets in only the listed mails, so a sign-in it names is the owner's own."""
+    from divan.security import ACCESS_EMAIL
+    from divan.server import Server
+    alerts = []
+    tok = ACCESS_EMAIL.set(email)
+    try:
+        dev, why = Server._admit(_tunnel_door(alerts), "t", "203.0.113.9")
+    finally:
+        ACCESS_EMAIL.reset(tok)
+    assert why == "" and dev.seen_addrs
+    assert alerts == pushed

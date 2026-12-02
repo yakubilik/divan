@@ -70,6 +70,7 @@ def offline() -> None:
         ("that it is not some other bridge", "not any other bridge or bot"),
         ("where the detail lives", "docs/session-context.md"),
         ("where the methods live", "daemon/divan/method"),
+        ("the method for writing code", "writing-code.md"),
         ("the method for a reported fault", "debugging.md"),
         ("the method for a plan or a ticket", "plan-review.md"),
         ("the method for whether to build it", "product-questions.md"),
@@ -80,7 +81,8 @@ def offline() -> None:
 
     print("\nand each method named in the preamble is a file that exists")
     root = Path(__file__).resolve().parents[2]
-    for name in ("debugging.md", "plan-review.md", "product-questions.md"):
+    for name in ("writing-code.md", "debugging.md", "plan-review.md",
+                 "product-questions.md"):
         f = root / preamble.METHOD_DIR / name
         check(f.is_file() and f.stat().st_size > 500, f"{name} is there and has content",
               f"missing or near-empty: {f}")

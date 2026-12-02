@@ -36,7 +36,7 @@ from urllib.parse import urlsplit
 
 from .config import CONFIG_DIR, machine_home, machine_home_moved
 from .errors import Err
-from . import claude_memory, tools
+from . import claude_memory, mail_signin, tools
 
 log = logging.getLogger("rac.accounts")
 
@@ -402,8 +402,14 @@ class LoginSession:
 
     def __init__(self, account: Account, emit: Callable[[str, dict], Awaitable[None]],
                  email: str | None = None, method: str | None = None,
-                 api_key: str | None = None):
+                 api_key: str | None = None, captchas=None):
         self.account = account
+        # The daemon's captcha desk (captcha.py): a check claude.ai puts up in
+        # the computer's browser is handed to the phone through it.
+        self.captchas = captchas
+        self.captcha_id: str | None = None
+        self._captcha_tried = 0.0
+        self._mail_prompt: dict | None = None
         self.emit = emit
         self.method = method or default_method(account.provider)
         self.spec = method_spec(account.provider, self.method)
@@ -429,6 +435,11 @@ class LoginSession:
         self._queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self._task: asyncio.Task | None = None
         self._reader: threading.Thread | None = None
+        # The computer drives the sign-in page itself and asks the phone only
+        # for the e-mailed code or link (mail_signin.py). None when it is not
+        # in use or has given up, and the page went to the phone instead.
+        self.mail: mail_signin.MailSignIn | None = None
+        self.mailed = False
 
     # ── lifecycle ──────────────────────────────────────────────────────────
     async def start(self) -> None:
@@ -548,6 +559,8 @@ class LoginSession:
                             break
                 if self.code:
                     break
+        if changed and self.url and self._start_mail():
+            return
         if changed:
             log.info("login prompt account=%s after=%.1fs url=%s code=%s",
                      self.account.id, time.time() - self.started_at,
@@ -559,7 +572,86 @@ class LoginSession:
                 "expires_at": self.expires_at,
             })
 
+    # ── the computer signs in, the phone brings the e-mail ─────────────────
+    def _start_mail(self) -> bool:
+        """Hand the sign-in page to a browser on this computer instead of the
+        phone. Only for a claude.ai subscription with an address to fill in,
+        and only when a browser is there to do it."""
+        if (self.mail is not None or self.mailed or self.account.provider != "claude"
+                or self.method != "subscription" or not self.email
+                or os.environ.get("DIVAN_MAIL_SIGNIN") == "0"):
+            return False
+        browser = mail_signin.find_browser()
+        if not browser:
+            return False
+        log.info("login account=%s: the computer drives the sign-in page", self.account.id)
+        self.mail = mail_signin.MailSignIn(
+            self.url, self.email, CONFIG_DIR,
+            on_waiting=self._mail_waiting, on_code=self._mail_code,
+            on_give_up=self._mail_give_up, on_captcha=self._mail_captcha, browser=browser)
+        self.mailed = True
+        self.mail.start()
+        return True
+
+    async def _mail_emit(self, **extra) -> None:
+        self._mail_prompt = {
+            "account_id": self.account.id, "provider": self.account.provider,
+            # No page: the phone has nothing to open, only a box to fill.
+            "url": None, "url_host": None, "code": None, "needs_code": True,
+            "mail": True, "email": self.email, "expires_at": self.expires_at, **extra,
+        }
+        await self.emit("account.login.prompt", self._mail_prompt)
+
+    async def _mail_waiting(self, error: str | None) -> None:
+        await self._mail_emit(mail_error=error)
+
+    async def _mail_code(self, code: str) -> None:
+        if self.pty is None or self.done:
+            return
+        log.info("login account=%s: authorization code from the computer's browser", self.account.id)
+        await self._mail_emit(finishing=True)
+        self.pty.write((code.strip() + "\n").encode())
+
+    async def _mail_captcha(self, port: int) -> None:
+        """claude.ai put a captcha up in the computer's browser: the phone gets
+        it to solve (a push, and a button on the sign-in screen). Once per box;
+        a box that is gone and comes back is a new one."""
+        if self.captchas is None or self.done:
+            return
+        if self.captcha_id:
+            try:
+                if self.captchas.get(self.captcha_id).state == "open":
+                    return
+            except Exception:
+                pass
+        # A page that shows a box the desk cannot find is not asked every second.
+        if time.time() - self._captcha_tried < 10:
+            return
+        self._captcha_tried = time.time()
+        c = await self.captchas.open(port=port, url_match="claude")
+        self.captcha_id = c.id
+        log.info("login account=%s: captcha %s handed to the phone", self.account.id, c.id)
+        if self._mail_prompt is not None:
+            await self.emit("account.login.prompt", {**self._mail_prompt, "captcha_id": c.id})
+
+    async def _mail_give_up(self, reason: str) -> None:
+        """The page goes to the phone after all, exactly as before."""
+        self.mail = None
+        if self.done or not self.url:
+            return
+        log.info("login account=%s: page handed to the phone (%s)", self.account.id, reason)
+        await self.emit("account.login.prompt", {
+            "account_id": self.account.id, "provider": self.account.provider,
+            "url": self.url, "url_host": self.url_host,
+            "code": self.code, "needs_code": self.needs_code,
+            "expires_at": self.expires_at,
+        })
+
     async def submit_code(self, code: str) -> None:
+        if self.mail is not None and not self.done:
+            # the e-mailed code or link, for the browser on this computer
+            await self.mail.reply(code)
+            return
         # A wrong code ends the CLI's session for good, so obvious rubbish is
         # refused here rather than spent: `true` is the authorize URL's own
         # `code=true` flag, which a client can mistake for the real thing.
@@ -581,6 +673,7 @@ class LoginSession:
         if self.done:
             return
         self.done = True
+        await self._stop_mail()
         if force:
             self._kill()
         # refresh() shells out; keep it off the event loop.
@@ -633,8 +726,16 @@ class LoginSession:
             self.pty.close()
             self.pty = None
 
+    async def _stop_mail(self) -> None:
+        if self.mail is not None:
+            m, self.mail = self.mail, None
+            await m.stop()
+        if self.captcha_id and self.captchas is not None:
+            await self.captchas.finish(self.captcha_id, "cancelled")
+
     async def cancel(self) -> None:
         self.done = True
+        await self._stop_mail()
         if self._task:
             self._task.cancel()
         self._kill()

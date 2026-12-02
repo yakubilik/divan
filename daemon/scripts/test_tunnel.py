@@ -10,6 +10,7 @@ keys come from a fetcher that hands back ones made here.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import atexit
 import contextlib
 import io
@@ -197,7 +198,11 @@ def main() -> None:
     CONFIG_PATH.write_text(
         'tunnel_allow_ips = ["203.0.113.4", "203.0.113.9", "198.51.100.7", "203.0.113.5"]\n'
         '[devices.old]\nname = "old phone"\ntoken_hash = "x"\ncreated_at = 1.0\n')
-    panel = token_in(run_cli(cli.cmd_web, name="laptop", at="divan.example.com", no_open=True))
+    printed = run_cli(cli.cmd_web, name="laptop", at="a-long-name-for-a-team.divan.example.com", no_open=True)
+    panel = token_in(printed)
+    fragment = printed.split("#", 1)[1].split()[0]
+    check(len(fragment) < 99, "the link's fragment is short enough to come through an Access sign-in",
+          f"{len(fragment)} characters")
     local = token_in(run_cli(cli.cmd_web, name="here", at=None, no_open=True))
     run_cli(cli.cmd_pair, name="iPhone")
     rows = {d.name: d for d in Config.load().devices.values()}
@@ -228,6 +233,19 @@ def main() -> None:
         got = [ws_code(client, local), http(client, "GET", "/files", local, **files),
                http(client, "POST", "/upload", local, files={"file": ("a.txt", b"x")})]
         check(got == [0, 200, 200], "the same token off the tunnel works as before", repr(got))
+        on_loop: list[bool] = []
+
+        def shrink(path):
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(True)
+            except RuntimeError:
+                on_loop.append(False)
+            return path
+        kept, server_mod.normalize_image = server_mod.normalize_image, shrink
+        http(client, "POST", "/upload", local, files={"file": ("a.png", b"\x89PNG\r\n\x1a\n" + b"x" * 64)})
+        server_mod.normalize_image = kept
+        check(on_loop == [False], "a picture is re-encoded off the event loop, which every socket shares", repr(on_loop))
         got = [ws_code(client, panel), http(client, "GET", "/files", panel, **files)]
         check(got == [4401, 401], "a tunnel token off the tunnel is refused", repr(got))
         sent.clear()
@@ -411,13 +429,10 @@ def main() -> None:
         sent.clear(), logged.clear()
         got = ws_code(client, panel, ELSEWHERE, access=signed())
         settle(srv, client)
-        check(got == 0 and {s["tokens"][0]: s["body"] for s in sent} == {
-            f"ExponentPushToken[{name}]": text.get(lang, text["en"])["new_address_as"].format(name="laptop", email=ME, addr=ELSEWHERE)
-            for name, lang in (("iPhone", "tr"), ("here", "en"))}
-              and all(ME in s["body"] and s["data"]["kind"] == "tunnel_new_address" for s in sent),
-              "the new-address push names the mail", repr((got, sent)))
+        check(got == 0 and sent == [],
+              "a new address Access vouched for is the owner's own: no push", repr((got, sent)))
         check(any(ln.startswith("device connected: laptop") and ME in ln for ln in logged),
-              "and so does the connection log", repr(logged))
+              "the connection log names the mail", repr(logged))
 
     published = None
     srv, client = start()

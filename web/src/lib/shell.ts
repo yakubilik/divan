@@ -45,7 +45,7 @@ export type View =
   // the eight rows of the Machine drawer, in the order Web15 draws them
   | 'machines' | 'executors' | 'terminal' | 'screen' | 'accounts' | 'quota' | 'admin' | 'settings'
   // …and the five pages that are one level under one of those rows
-  | 'fleet' | 'projects' | 'agents' | 'update' | 'preferences'
+  | 'fleet' | 'projects' | 'update' | 'preferences'
   // …and three sections of one computer's preferences, as pages of Settings
   | 'tools' | 'security' | 'about';
 
@@ -137,7 +137,6 @@ export interface MachineAside { view: View; under: View; label: string }
 export const MACHINE_ASIDE: MachineAside[] = [
   { view: 'fleet', under: 'machines', label: 'Sessions and plan limits' },
   { view: 'projects', under: 'machines', label: 'Folders' },
-  { view: 'agents', under: 'executors', label: 'Agents on this computer' },
   { view: 'update', under: 'admin', label: 'Update' },
   { view: 'preferences', under: 'settings', label: 'This computer' },
   { view: 'tools', under: 'settings', label: 'Tools' },
@@ -174,7 +173,6 @@ export const OLD_PANEL: { view: View; was: string }[] = [
   { view: 'screen', was: 'Screen' },
   { view: 'fleet', was: 'Panel' },
   { view: 'projects', was: 'Projects' },
-  { view: 'agents', was: 'Agents' },
   // The two the drawer took the names of: the frames' Admin and Settings are
   // pages of rows, and what the old panel called Admin and Settings — the pull
   // and the restart, every default a new chat takes — is a page under each.
@@ -326,14 +324,14 @@ export const MACHINE_TABS: MachineTab[] = [
   { key: 'machines', label: 'Computers', pages: ['machines', 'screen', 'projects', 'fleet', 'update'] },
   { key: 'accounts', label: 'Accounts', pages: ['accounts', 'quota'] },
   { key: 'terminal', label: 'Terminal', pages: ['terminal'] },
-  { key: 'settings', label: 'Settings', pages: ['settings', 'about', 'executors', 'agents'] },
+  { key: 'settings', label: 'Settings', pages: ['settings', 'about', 'executors'] },
 ];
 
 /** What a page is called in the row under its tab, where that differs from
  *  its row in the old drawer. */
 const SUB_LABEL: Partial<Record<View, string>> = {
   machines: 'Computers', fleet: 'Sessions', accounts: 'Sign-ins', screen: 'Remote screen',
-  settings: 'General', agents: 'Agents', about: 'This computer',
+  settings: 'General', about: 'This computer',
 };
 
 /** Which tab a page is under. A view no tab names is the first tab's, which is

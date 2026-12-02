@@ -32,18 +32,91 @@ _LANG = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$")
 _NAME = re.compile(r"^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")
 
 
+# A machine-wide pack, for the daemons of everyone on a shared computer: each
+# person's daemon has its own home, and nobody should have to copy the pack
+# into every one of them. Used only when the home has none of its own.
+SHARED_DIR = Path(os.environ.get("DIVAN_SHARED_LANG_DIR", "").strip() or "/Users/Shared/divan/lang")
+
+
+def _trusted(uid: int) -> bool:
+    if uid in (0, os.getuid()):
+        return True
+    try:
+        import grp
+        import pwd
+        user = pwd.getpwuid(uid)
+        admin = grp.getgrnam("admin")
+    except (ImportError, KeyError):
+        return False
+    return user.pw_name in admin.gr_mem or user.pw_gid == admin.gr_gid
+
+
+# ACL rights that let somebody change what is in a folder or file (macOS).
+_ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete|delete_child|"
+                        r"writeattr|writeextattr|writesecurity|chown)\b")
+
+
+def _acl_writable(path: Path) -> bool:
+    """Whether an ACL entry on anything under `path` (itself included) lets
+    anybody change it. Read with `ls -le`, the one tool that shows them."""
+    import shutil
+    import subprocess
+    ls = shutil.which("ls")
+    if ls is None:
+        return False
+    try:
+        out = subprocess.run([ls, "-leRa", str(path)], capture_output=True, text=True, timeout=5).stdout
+        out += subprocess.run([ls, "-led", str(path), str(path.parent)], capture_output=True, text=True,
+                              timeout=5).stdout
+    except Exception:
+        return True                  # cannot tell: not trusted
+    return any(_ACL_WRITE.search(line) for line in out.splitlines() if re.match(r"\s*\d+: ", line))
+
+
+def shared_ok(path: Path) -> bool:
+    """A shared pack holds patterns the daemon runs and lines it speaks, so it
+    is read only when nobody but its owner (this user, root or an
+    administrator) can change it: the folder, its parent and everything in it
+    owned by such a user, with no write bits for group or others and no ACL
+    entry granting a change."""
+    import stat
+    if not hasattr(os, "getuid"):
+        return False
+    paths = [path.parent, path]
+    try:
+        for root, dirs, files in os.walk(path):
+            paths += [Path(root) / n for n in dirs + files]
+    except OSError:
+        return False
+    for p in paths:
+        try:
+            st = p.lstat()
+        except OSError:
+            return False
+        if (stat.S_ISLNK(st.st_mode) or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                or not _trusted(st.st_uid)):
+            return False
+        if p in (path.parent, path) and not stat.S_ISDIR(st.st_mode):
+            return False
+    return not _acl_writable(path)
+
+
 def lang_dir() -> Path:
-    """Where the packs are: $DIVAN_LANG_DIR, else <divan home>/lang."""
+    """Where the packs are: $DIVAN_LANG_DIR, else <divan home>/lang, else the
+    machine's shared pack (SHARED_DIR) when it can be trusted."""
     env = os.environ.get("DIVAN_LANG_DIR", "").strip()
     if env:
         return Path(env).expanduser()
     try:
         from .config import resolve_home
+        home = resolve_home() / "lang"
     except ImportError:
         # A tool run outside the daemon's venv (no tomli_w): the same rule, by hand.
-        home = os.environ.get("DIVAN_HOME", "").strip()
-        return (Path(home).expanduser() if home else Path.home() / ".divan") / "lang"
-    return resolve_home() / "lang"
+        h = os.environ.get("DIVAN_HOME", "").strip()
+        home = (Path(h).expanduser() if h else Path.home() / ".divan") / "lang"
+    if not home.is_dir() and shared_ok(SHARED_DIR):
+        return SHARED_DIR
+    return home
 
 
 def available() -> bool:

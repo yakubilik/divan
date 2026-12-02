@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -142,13 +143,7 @@ class CodexProvider(Provider):
                 "default_perm_mode": "bypass"}
 
     # ── process / rpc ──────────────────────────────────────────────────────
-    async def _ensure(self) -> None:
-        if self._proc is not None and self._proc.returncode is None:
-            return
-        # DIVAN_CODEX_CLI names another app-server (the tests' scripted one).
-        cli = os.environ.get("DIVAN_CODEX_CLI") or tools.find_cli("codex")
-        if not cli:
-            raise Err("cli_missing", "the codex CLI is not installed")
+    def _env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
         env.update({k: v for k, v in self.cfg.account_env.items()
                     if not k.startswith(("CLAUDE", "ANTHROPIC"))})
@@ -160,6 +155,82 @@ class CodexProvider(Provider):
             env.update(legacy.chat_env(self.cfg.chat_id))
             # its own scratch folder: mktemp, tempfile and the tools land there, not in /tmp
             env["TMPDIR"] = self.scratch_dir()
+        return env
+
+    def _own_servers(self) -> set[str]:
+        """The MCP servers the person's Codex config and the folder's give a
+        session, by name."""
+        # The home the review's own process gets (`_env`), not the daemon's.
+        home = Path(self._env().get("CODEX_HOME") or Path.home() / ".codex")
+        names: set[str] = set()
+        for f in (home / "config.toml", Path(self.cfg.cwd) / ".codex" / "config.toml"):
+            try:
+                servers = tomllib.loads(f.read_text(encoding="utf-8")).get("mcp_servers")
+            except (OSError, ValueError):
+                continue
+            if isinstance(servers, dict):
+                names |= {str(n) for n in servers}
+        return names
+
+    async def review(self, prompt: str, server: dict, system: str) -> list[dict] | None:
+        """The chat's thread forked and not saved (`codex exec fork
+        --ephemeral`), asked `prompt` once with `server` beside it, in a
+        read-only sandbox that asks nothing: what Hermes's review fork is, on
+        Codex. Codex keeps its own shell; the sandbox is what keeps it from
+        writing anywhere but through Hermes's tools. Not yet run against a
+        signed-in Codex."""
+        if not self._thread_id:
+            return None
+        cli = tools.find_cli("codex")
+        if not cli:
+            return None
+        # None of the person's own MCP servers: they are not the review's to
+        # call. Codex merges an override into its config table by table, so
+        # each is turned off by name. Their config otherwise stays, for the
+        # folder's trust (which lets the Hermes server run outside the
+        # sandbox); nobody is asked anything, and Hermes's tools are not
+        # refused for want of an answer.
+        # Codex splits an override's key at every dot, quotes or not: a
+        # server whose name it cannot address cannot be turned off, and the
+        # review is not run beside it.
+        names = self._own_servers() - {hermes.SERVER}
+        if any(not re.fullmatch(r"[A-Za-z0-9_-]+", n) for n in names):
+            log.warning("hermes review: a Codex MCP server name cannot be turned off; no review")
+            return None
+        theirs = [a for name in sorted(names) for a in ("-c", f"mcp_servers.{name}.enabled=false")]
+        argv = [cli, "exec", "fork", "--ephemeral", "--json", "--skip-git-repo-check",
+                "-m", self.cfg.model,
+                "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', *theirs,
+                "-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"',
+                "-c", f"developer_instructions={json.dumps(system, ensure_ascii=False)}",
+                *hermes.codex_overrides(hermes.SERVER, server), self._thread_id, prompt]
+        out = await hermes.run_review_cli(argv, self.cfg.cwd, self._env())
+        if out is None:
+            return None
+        messages: list[dict] = []
+        for line in out.decode("utf-8", "replace").splitlines():
+            try:
+                ev = json.loads(line)
+                item = ev["item"] if ev.get("type") == "item.completed" else {}
+            except (ValueError, KeyError, TypeError):
+                continue
+            if not isinstance(item, dict) or item.get("type") != "mcp_tool_call" \
+                    or item.get("server") != hermes.SERVER:
+                continue
+            content = (item.get("result") or {}).get("content") or []
+            text = "".join(x.get("text", "") for x in content if isinstance(x, dict))
+            messages += hermes.message_pair(str(item.get("id")), item.get("tool"),
+                                            item.get("arguments"), text)
+        return messages
+
+    async def _ensure(self) -> None:
+        if self._proc is not None and self._proc.returncode is None:
+            return
+        # DIVAN_CODEX_CLI names another app-server (the tests' scripted one).
+        cli = os.environ.get("DIVAN_CODEX_CLI") or tools.find_cli("codex")
+        if not cli:
+            raise Err("cli_missing", "the codex CLI is not installed")
+        env = self._env()
         # An agent's own servers go in as config overrides, which is how the
         # tool is given a server without writing into the person's config.toml.
         await self.attach_agent()
@@ -284,8 +355,8 @@ class CodexProvider(Provider):
                 cmd = params.get("command") or ""
                 if isinstance(cmd, (list, tuple)):
                     cmd = shlex.join(str(c) for c in cmd)
-                reason = asked(destructive_reason(cmd, self.cfg.cwd, params.get("cwd"),
-                                                 self.scratch_dir()), self.cfg.ask_for)
+                hazard = destructive_reason(cmd, self.cfg.cwd, params.get("cwd"), self.scratch_dir())
+                reason = asked(hazard, self.cfg.ask_for)
                 if self.cfg.perm_mode == "bypass" and not self.cfg.bypass_asks:
                     reason = None
                 # Bypass answers everything itself except the destructive list,
@@ -295,7 +366,7 @@ class CodexProvider(Provider):
                 elif reason is None and (self.cfg.perm_mode == "bypass" or self._session_allow_cmds):
                     decision = "allow"
                 else:
-                    decision = await self.approval("Bash", {"command": cmd, "cwd": params.get("cwd")}, reason)
+                    decision = await self.approve("Bash", {"command": cmd, "cwd": params.get("cwd")}, reason, hazard)
                 if decision == "allow_session" and reason is None:
                     self._session_allow_cmds = True
                 result = {"decision": {"allow": "accept", "allow_session": "acceptForSession"}.get(decision, "decline")}

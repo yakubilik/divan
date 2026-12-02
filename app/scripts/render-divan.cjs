@@ -244,6 +244,11 @@ const STUBS = {
   // What they do is not a question a render can answer, so they are the
   // smallest things that answer at all.
   'expo-clipboard': { setStringAsync: () => Promise.resolve(true) },
+  // The link module (`modules/link`), which the store reaches through
+  // `src/reach.ts`. There is no door behind a render, and anything asked of
+  // one says so.
+  'expo-modules-core': { requireNativeModule: () => new Proxy({}, {
+    get: () => () => Promise.reject(new Error('no native module in a render')) }) },
   // The inbox keeps which notice was seen last; nothing here reads it back.
   'expo-secure-store': { getItemAsync: () => Promise.resolve(null), setItemAsync: () => Promise.resolve() },
   // The outbox's file (`src/store.ts`): no document directory here, so it keeps

@@ -72,9 +72,10 @@ export interface HostInfo {
   /** Whether somebody set that folder in settings; false is the first root. */
   default_cwd_chosen?: boolean;
   transcription?: boolean;
-  /** False when the computer has the voice call switched off (`voice_call = false`):
-   *  the call buttons are not drawn. Missing on a computer from before the switch. */
-  call?: boolean;
+  /** True when the computer answers calls (`/talk`, docs/TALK.md): the call
+   *  buttons are drawn. Missing on a computer from before the realtime call,
+   *  false where it is switched off (`talk = false`). */
+  talk?: boolean;
   /** Hours a chat may be quiet before the computer archives it; 0 is off.
    *  Missing on a computer from before auto-archive. */
   auto_archive_h?: number;
@@ -133,6 +134,11 @@ export interface HostConfig {
   /** The computer's local-network address, learned from `host.status` once
    *  paired. Dialled before `host` when there is one (see ws.ts `openLan`). */
   lan?: string | null;
+  /** Set for a computer paired through the link door (docs/LINK.md): the pin
+   *  of its certificate and where the door is found. Such a computer is never
+   *  dialled at `host`, which is only what the list shows; the link module
+   *  opens a port on this phone that leads to it (src/reach.ts). */
+  link?: { fp: string; addrs: string[]; relay?: string | null; tunnel?: string | null } | null;
 }
 
 export interface ProviderDefaults { model: string; effort: string | null; perm_mode: string; account_id?: string | null }
@@ -148,26 +154,6 @@ export interface Defaults {
    *  Unset means never chosen (Hermes, where there is one); null is an
    *  explicit "No agent", which stays one. The panel keeps the same value. */
   lastAgent?: string | null;
-}
-
-export interface StoreItem {
-  id: string;
-  kind?: 'bundle';
-  skills?: number;
-  about?: string;
-  label: string;
-  glyph: string;
-  color: string;
-  repo: string;
-}
-
-export interface StoreSource {
-  id: string;
-  label: string;
-  repo: string;
-  note: string;
-  items: StoreItem[];
-  error?: string;
 }
 
 /** What a ticket came back with (`ustabasi.report`): the worker's summary, the
@@ -321,6 +307,16 @@ export interface LoginPrompt {
   code: string | null;
   needs_code: boolean;
   expires_at: number;
+  /** The computer runs the sign-in page itself and wants only what the
+   *  e-mail holds: its code, or its link. */
+  mail?: boolean;
+  email?: string | null;
+  /** Why the last code or link did not work. */
+  mail_error?: string | null;
+  /** The computer has the authorization code and is finishing. */
+  finishing?: boolean;
+  /** A captcha the page put up, for this phone to solve (app/captcha.tsx). */
+  captcha_id?: string | null;
 }
 
 export interface LoginDone {

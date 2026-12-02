@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import divan as divanmod
+from . import residents as residentsmod
 from . import lang
 from .providers.base import DROPPED_NOTE, EXPIRED
 from . import filing
@@ -98,6 +99,7 @@ class DB:
         # Nothing can be running right after start; clear stale states from a
         # crash/restart. Which chats they were is worth keeping for a moment —
         # they are the ones whose turn died mid-sentence.
+        self.held_at_start: list[str] = []
         interrupted = [r["id"] for r in
                        self._c.execute("SELECT id FROM chats WHERE status!='idle'").fetchall()]
         # A chat whose CLI a holder kept through the restart was not
@@ -106,6 +108,12 @@ class DB:
             from . import held
             if held.enabled():
                 live = set(held.live_keys())
+                # …unless the holder is gone by the time the server looks:
+                # `attach_held` plans a resume for each of these it could not reach.
+                # Only one still in its turn: a turn the CLI finished meanwhile
+                # must not run twice.
+                self.held_at_start = [c for c in interrupted if c in live
+                                      and (held.read_state(c) or {}).get("in_turn")]
                 interrupted = [c for c in interrupted if c not in live]
         except Exception:
             pass
@@ -119,6 +127,8 @@ class DB:
         # than by the server so that anything holding a DB — a test, a script —
         # has the board too, and so that there is only ever one of it.
         self.divan = divanmod.Board(self._c, self._lock)
+        # Resident agents, their routines and runs (`residents.py`), the same way.
+        self.residents = residentsmod.Store(self._c, self._lock)
         self._file_unfiled()
         self._expire_orphan_approvals()
         # What the last process was doing when it stopped, and whether this one
@@ -522,15 +532,19 @@ class DB:
         """Archive every chat that has not moved since `before`, and return them.
 
         Pinned chats and busy ones (`BUSY_STATUSES`, or an id in `skip`) are
-        left alone. Written without touching `updated_at`, for the reason
-        `file_chat` gives: going quiet is not moving, and the archive should
-        still say when the chat last did.
+        left alone, and so is one whose last turn nobody has looked at yet
+        (`done_at` after `seen_at`): an unread result waits in the list for
+        its reader (2 Dec 2026); a job's own chat is out of sight and exempt.
+        Written without touching `updated_at`, for the reason `file_chat`
+        gives: going quiet is not moving, and the archive should still say
+        when the chat last did.
         """
         busy = ",".join("?" for _ in self.BUSY_STATUSES)
         with self._lock:
             ids = [r["id"] for r in self._c.execute(
                 f"SELECT id FROM chats WHERE archived=0 AND pinned=0 AND status NOT IN ({busy}) "
-                "AND updated_at IS NOT NULL AND updated_at < ?",
+                "AND updated_at IS NOT NULL AND updated_at < ? "
+                "AND (background=1 OR COALESCE(done_at, 0) <= COALESCE(seen_at, 0))",
                 (*self.BUSY_STATUSES, before)).fetchall() if r["id"] not in skip]
             for cid in ids:
                 self._c.execute("UPDATE chats SET archived=1 WHERE id=?", (cid,))
@@ -597,6 +611,13 @@ class DB:
         ).fetchall()
         return [self._event_row(r) for r in rows]
 
+    def last_phone_message_ts(self, chat_id: str) -> float | None:
+        """When a phone last wrote to this chat: a `message.user` marked `phone`."""
+        row = self._c.execute("SELECT MAX(ts) FROM events WHERE chat_id=? AND type='message.user'"
+                              " AND json_extract(payload, '$.phone')",
+                              (chat_id,)).fetchone()
+        return row[0] if row else None
+
     def recent_events(self, chat_id: str, limit: int = 500) -> list[dict]:
         """The last `limit` events of a chat, oldest first.
 
@@ -659,6 +680,16 @@ class DB:
         ).fetchall()
         return [{"seq": r["seq"], "chat_id": r["chat_id"], "event": r["type"],
                  "data": json.loads(r["payload"]), "ts": r["ts"]} for r in rows]
+
+    def last_tool_use(self, chat_id: str, tools: tuple[str, ...]) -> int:
+        """The seq of the chat's newest call of one of `tools`, 0 for none."""
+        if not tools:
+            return 0
+        holes = ",".join("?" * len(tools))
+        row = self._c.execute(
+            f"SELECT MAX(seq) FROM events WHERE chat_id=? AND type='tool.use' "
+            f"AND json_extract(payload, '$.tool') IN ({holes})", (chat_id, *tools)).fetchone()
+        return int(row[0] or 0)
 
     def spoken(self, chat_id: str) -> list[dict]:
         """What was said in a chat, by either side, oldest first: no tool

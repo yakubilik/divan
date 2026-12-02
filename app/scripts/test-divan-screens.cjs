@@ -11,6 +11,7 @@ const h = R.React.createElement;
 
 const K = require(path.join(root, 'src/tokens.ts'));
 const P = require(path.join(root, 'src/pair.ts'));
+const Reach = require(path.join(root, 'src/reach.ts'));
 
 const checks = [];
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -20,8 +21,6 @@ const FILES = {
   welcome: 'app/welcome.tsx',
   pair: 'app/pair.tsx',
   accounts: 'app/accounts.tsx',
-  'agent-store': 'app/agent-store.tsx',
-  'agent-install': 'app/agent-install.tsx',
   settings: 'app/settings.tsx',
   'model-sheet': 'app/model-sheet.tsx',
   'host-sheet': 'app/host-sheet.tsx',
@@ -40,8 +39,6 @@ const SOURCE = {
       color: AGENT_COLOUR, repo: 'yakubilik/hermes' },
   ],
 };
-const INSTALLED = { id: 'hermes:assistant', name: 'hermes', label: 'Hermes', description: '',
-                    color: AGENT_COLOUR, glyph: 'H', model: null, scope: 'user' };
 
 const ACCOUNTS = [
   { id: 'own', provider: 'claude', label: 'own', logged_in: true, detail: 'max · yakup', is_default: true },
@@ -138,18 +135,7 @@ const FACES = {
          ['the camera refused', { camera: 'denied' }, ['pairCameraOff', 'pairHost', 'pairToken']],
          ['the camera not asked yet', { camera: null }, ['pairAddTitle', 'pairPoint']]],
   accounts: [['the sign-ins', {}, ['tabAccounts', 'addAccount', 'cliMissing', 'moveFromAnother', 'mPool']]],
-  'agent-store': [['what can be added', {}, ['addAgent', 'Hermes']]],
-  'agent-install': [
-    ['an account to pick', { at: { id: ITEM } }, ['installInto', 'hermesPickAccount']],
-    ['nobody signed in to install under',
-      { at: { id: ITEM }, store: { accounts: [ACCOUNTS[0], ACCOUNTS[1], ACCOUNTS[3]] } },
-      ['hermesNeedsAccount', 'goToAccounts']],
-    ['an account chosen', { at: { id: ITEM }, store: { defaults: { ...DEFAULTS, agentAccountId: 'own' } } },
-      ['installInto', 'installNamed']],
-    ['already installed', { at: { id: ITEM }, store: { agents: [INSTALLED] } },
-      ['hStep1', 'hStep2', 'hStep3', 'goToAgents']],
-    ['an agent no source knows', { at: { id: 'nobody:nothing' } }, ['aiUnknown']]],
-  settings: [['the whole page', {}, ['settings', 'stNewChats', 'sgThisPhone', 'sgMore', 'mAgents']]],
+  settings: [['the whole page', {}, ['settings', 'stNewChats', 'sgThisPhone', 'sgMore', 'mExecutors']]],
   'model-sheet': [
     ['the defaults', { at: { defaults: '1' } }, ['defaultsShort', 'forNewChats', 'model', 'permMode']],
     ["one chat's own", { at: { id: 'c1' } },
@@ -228,8 +214,6 @@ const LED_TO = {
   welcome: ['/pair'],
   pair: [],
   accounts: ['/login-method', '/account-login', '/move-signin'],
-  'agent-store': ['/agent-install'],
-  'agent-install': ['/accounts'],
   // The computers, pairing and the sign-ins are tabs of their own since 7 Nov 2026.
   settings: ['/model-sheet', '/divan-gallery'],
   'model-sheet': ['/chat-settings'],
@@ -260,19 +244,9 @@ const wentTo = (p) => R.nav.pushed().find((x) => x && x.pathname === p);
   draw('dark', 'accounts', 'a computer answering', { at: { all: '1' } });
   const signIn = press('signIn') && wentTo('/login-method');
 
-  draw('dark', 'agent-store', 'a computer answering');
-  const opened = press('Hermes') && wentTo('/agent-install');
-
   draw('dark', 'accounts', 'a computer answering');
   press('mPool');
   const rows = R.nav.pushed().map((x) => (typeof x === 'string' ? x : x.pathname));
-
-  const asked = [];
-  draw('dark', 'agent-install', 'a computer answering',
-    { at: { id: ITEM },
-      store: { defaults: { ...DEFAULTS, agentAccountId: 'own' },
-               installAgent: (id, account) => { asked.push([id, account]); return Promise.resolve(); } } });
-  press('installNamed');
 
   const wrote = [];
   draw('dark', 'settings', 'a computer answering', { store: { setDevicePrefs: (p) => { wrote.push(p); return Promise.resolve(); } } });
@@ -285,9 +259,7 @@ const wentTo = (p) => R.nav.pushed().find((x) => x && x.pathname === p);
   checks.push([`every way through the eight still leads and still writes where it did${lost.length ? ` (lost ${lost.join(', ')})` : ''}`,
     lost.length === 0
     && !!signIn && signIn.params.id === 'a2' && signIn.params.provider === 'claude'
-    && !!opened && opened.params.id === ITEM
     && rows.includes('/pool')
-    && eq(asked, [[ITEM, 'own']])
     && flipped && wrote.length === 1 && wrote[0].push_approval === false
     && eq(switched, ['h2'])]);
 }
@@ -307,6 +279,26 @@ checks.push(
     && P.parsePairCode('{"host":"100.64.1.2"}') === null
     && P.parsePairCode('https://example.com') === null
     && P.parsePairCode('') === null],
+  // What `divan pair --link` prints (daemon/divan/link.py `pair_link`), as Python writes it.
+  ['a code for the link door is read whole: the pin, the code, every address, the relay and the tunnel',
+    eq(P.parseLinkCode('divan://link?v=2&fp=' + 'AB'.repeat(32) + '&code=' + 'c'.repeat(32)
+                       + '&name=Desk+Mac&a=192.168.1.5%3A8792&a=100.64.1.2%3A8792&r=relay.example.org%3A8793&w=Link.Example.org'),
+       { fp: 'ab'.repeat(32), code: 'c'.repeat(32), name: 'Desk Mac', addrs: ['192.168.1.5:8792', '100.64.1.2:8792'],
+         relay: 'relay.example.org:8793', tunnel: 'link.example.org' })
+    && P.parsePairCode('divan://link?v=2&fp=' + 'ab'.repeat(32) + '&code=' + 'c'.repeat(32) + '&a=192.168.1.5%3A8792') === null],
+  ['…and it survives the route it is carried through, whatever the computer is called',
+    P.unpackLink(P.packLink('divan://link?name=50%25 R&D \u00e9\u{1F600}')) === 'divan://link?name=50%25 R&D \u00e9\u{1F600}'
+    && /^[0-9a-f]+$/.test(P.packLink('a&b=%')) && P.unpackLink('zz') === '' && P.unpackLink('ff') === ''],
+  ['two linked computers are one only by their pin: not by the relay they share, and not with an ordinary one',
+    Reach.sameComputer({ host: 'r:1', port: 8790, link: { fp: 'a', addrs: [] } }, { host: 'other', port: 1, link: { fp: 'a', addrs: [] } })
+    && !Reach.sameComputer({ host: 'r:1', port: 8790, link: { fp: 'a', addrs: [] } }, { host: 'r:1', port: 8790, link: { fp: 'b', addrs: [] } })
+    && !Reach.sameComputer({ host: 'r:1', port: 8790, link: { fp: 'a', addrs: [] } }, { host: 'r:1', port: 8790 })
+    && Reach.sameComputer({ host: 'h', port: 1 }, { host: 'h', port: 1 })],
+  ['…and one with no pin, no code or no way to the computer is no code',
+    P.parseLinkCode('divan://link?v=2&fp=abc&code=' + 'c'.repeat(32) + '&a=192.168.1.5%3A8792') === null
+    && P.parseLinkCode('divan://link?v=2&fp=' + 'ab'.repeat(32) + '&code=short&a=192.168.1.5%3A8792') === null
+    && P.parseLinkCode('divan://link?v=2&fp=' + 'ab'.repeat(32) + '&code=' + 'c'.repeat(32)) === null
+    && P.parseLinkCode('divan://pair?host=100.64.1.2&token=t') === null],
 );
 
 // A field's `placeholder` is not one of these: it says what goes in the box.
@@ -315,8 +307,6 @@ const EMPTY = {
   welcome: ['welStep1', 'welTitle1'],
   pair: ['pairTitle', 'pairPoint'],
   accounts: ['tabAccounts', 'addAccount'],
-  'agent-store': ['addAgent', 'asLoading'],
-  'agent-install': ['addAgent', 'asLoading'],
   settings: ['settings', 'stNewChats'],
   'model-sheet': ['defaultsShort'],
   'host-sheet': ['computersTitle', 'addComputer'],

@@ -65,13 +65,6 @@ try {
   await b.cold('/machine/projects');
   ok('Folders asks the computer for host.git on its repositories', await sent('host.git'));
 
-  console.log('── Machine › Executors › Agents');
-  await b.cold('/machine/agents');
-  const removing = await press('Remove');
-  const confirmed = removing && await press('Remove', 'button', true);
-  ok('an installed agent can be removed, which sends agent.remove with its name',
-    await sent('agent.remove', (d) => d.name === 'reviewer'), JSON.stringify({ removing, confirmed }));
-
   console.log('── Machine › Settings › This computer › Accounts and Tools');
   await b.cold('/machine/preferences');
   await press('Accounts', 'nav button');

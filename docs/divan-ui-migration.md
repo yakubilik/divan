@@ -107,12 +107,11 @@ The quoted words are the check's own name.
 | What a restart would cost | Update page | Same | `daemon.status` | drive: "the update page asks what a restart would cost" |
 | Admin | Admin page | `/machine/admin` (off the tabs since 7 Nov 2026) | `account.list` | drive: "…and the place goes on being used, saying nothing about sign-ins rather than none of them" |
 | Executors table | Executors page | Machine › Executors | — | machine: "Executors is W13’s table" |
-| Agents: install, remove | Agents page | Machine › Executors › Agents on this computer | `agent.store`, `agent.install`, `agent.remove` | actions: "an installed agent can be removed, which sends agent.remove with its name" |
 | Install a missing CLI | Accounts page | Machine › Executors › Accounts & sign-ins | `tool.install` | drive: "…and pressing it runs the installer on that computer, for that tool" |
 | Sign-in pool | Accounts page | Same page | `pool.get`, `pool.set` | drive: "…and turning the pool on is a write to that computer, not a switch in a browser" |
 | Accounts: add, rename, sign out | Settings › This computer | Machine › Settings › This computer › Accounts | `tool.status`, `account.create`, `account.rename`, `account.logout` | actions: "the accounts page reads tool.status, and Add sends account.create with the name typed" |
 | Sign in, enter the code, cancel a sign-in | Same | Same | `account.login`, `account.login.submit`, `account.login.cancel` | actions: "Sign in sends account.login, the code goes as account.login.submit, and leaving the sheet sends account.login.cancel" |
-| Delete an account | Same | Same | `account.delete` | drive: "agent.install, account.login and account.delete still go out" |
+| Delete an account | Same | Same | `account.delete` | drive: "account.login and account.delete still go out" |
 | Quota thresholds | Quota page | Machine › Settings › Quota thresholds | — | machine: "quota thresholds are still settable with nothing paired" |
 | Default account and model | — (per chat only) | Machine › Settings | — | drive: "the default account and model set in Machine › Settings are what the composer’s chips show" |
 | File a chat under a product by hand (main, #132) | Chat list: drop on a product heading | Same list in the Chats place | `chat.update` | drive: "dropping a chat on a product heading sends that product’s id, and takes it out of its group" |
@@ -154,8 +153,6 @@ The quoted words are the check's own name.
 | Sign in | Account login | Same | `account.login` | phone: "signing in still sends account.login" |
 | Enter the sign-in code, cancel a sign-in | Account login | Same | `account.login.submit`, `account.login.cancel` | phone: "signing in still sends account.login" — proven up to the code field: the harness draws a screen once and cannot hold typed text, so the press that sends the code is not driven on the phone (the screen and its store call are unchanged from `main`; the same request is driven on the web) |
 | Move a sign-in from another computer | Accounts | Same (one press) | `account.export`, `account.import`, `account.forget` | phone: "Move a sign-in is one press from Accounts" |
-| Agents: install, remove | Agents, store | Machine › Executors › Agents | `agent.install`, `agent.remove` | phone: "holding an installed agent asks, then removes it (removeAgent)" |
-| Install from the store | Agent install | Same | `agent.install` | phone: "Install sends installAgent" |
 | Sign-in pool | Pool | Machine › Executors › pool | `pool.set` | phone: "the pool switch writes setPool" |
 | Software update | Settings | Machine › Settings | `update.apply` | phone: "Update now sends applyUpdate" |
 | Notifications, default model | Settings | Machine › Settings | `device.prefs` | phone: "Settings writes setDevicePrefs, the default model through setDefaults" |
@@ -163,8 +160,8 @@ The quoted words are the check's own name.
 | Default folder for new chats (#299) | — (the first project in the list) | Machine › Settings, kept on the computer | `host.default_cwd` | phone: "Settings shows the computer's default folder and sets another on the computer" |
 | Face ID | Settings | Machine › Settings | — | phone: "Face ID on launch is written with setPrefs, and turning it off asks Face ID first" |
 | Default account and model | — | Machine › Settings | — | phone: "the default account and model set in Machine › Settings are what the Composer’s chips show" |
-| Call the computer | Settings › Call | Machine › Settings › Call | `call.ask` | phone: "answering a call still opens the call screen" |
-| Call a chat (main #143, 7 Oct) | — | Call button in a conversation's header | `chat.send`, `chat.history`, `call.reply` | phone: "chat call: a turn that runs tools says one brief" |
+| Call the computer | Settings › Call | Machine › Settings › Call | the `/talk` socket (docs/TALK.md) | phone: "the call screen still stands up" |
+| Call a chat (main #143, 7 Oct) | — | Call button in a conversation's header | the `/talk` socket, `kind: "chat"` | phone: "a conversation can pick up the phone" |
 | Inbox: what the queue sent (main, 7 Oct) | Dashboard Inbox row | Dashboard foot, above the queue and Conversations rows | `ustabasi.notifications` | phone: "phone: the Dashboard's Inbox row counts what the queue sent and opens the list, a notice opens its ticket, and the ticket page mounts its Report" |
 | Read a ticket's Report (main, 7 Oct) | End of the queue ticket page | Same | `ustabasi.report` | phone: "phone: the Dashboard's Inbox row counts what the queue sent and opens the list, a notice opens its ticket, and the ticket page mounts its Report" |
 
@@ -184,11 +181,19 @@ code left its sheet busy, so Verify could never be pressed (`Preferences.tsx`, t
 No press sends these; the daemon pushes them and the screens above redraw from them:
 `account.login.done`, `account.login.prompt`, `account.switched`, `agent.activity`,
 `approval.request`, `approval.resolved`, `chat.created`, `chat.deleted`, `chat.updated`,
-`daemon.restarting`, `pool.exhausted`, `pool.updated`, `tool.install.output`,
+`daemon.restarting`, `limits.changed`, `pool.exhausted`, `pool.updated`, `tool.install.output`,
 `tool.result`, `tool.use`, `update.applied`, `update.available`. The reads a screen makes on
 its own when it opens — `chat.get`, `chat.list`, `host.info`, `host.projects`,
-`host.status`, `limits.get`, `call.hello`, `device.prefs`, `account.list`, `agent.list` — are
+`host.status`, `limits.get`, `device.prefs`, `account.list`, `agent.list` — are
 named in the rows of the pages that make them or here.
+
+## Resident agents
+
+Not in the frames: the roster above the chat list, an agent's sheet, the New agent
+dialog and the Agents row on the Dashboard (`components/Roster.tsx`, docs/RESIDENTS.md).
+They send `agent.create`, `agent.get`, `agent.update`, `agent.remove_resident`, `resident.home`, `resident.set`,
+`resident.list`, `routine.list`, `routine.run`, `routine.update` and `routine.remove`, and
+redraw from `agent.presence` and `routines.changed`.
 
 ## Where a screen departs from its frame, and why
 

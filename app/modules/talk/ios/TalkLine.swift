@@ -1,0 +1,774 @@
+import AVFoundation
+import AudioToolbox
+import Foundation
+import os
+
+/// One call, from the phone's side (docs/TALK.md, docs/PROTOCOL.md).
+///
+/// Microphone -> echo canceller -> 16 kHz -> Opus, 20 ms a frame -> WebSocket,
+/// and back: WebSocket -> Opus -> a playout buffer per utterance -> speaker.
+/// Nothing here runs on the JavaScript thread; the screen is told the phase,
+/// the captions and the numbers, and draws them when it can.
+///
+/// The numbers are the point of the last third of this file: for every answer
+/// the phone knows when the caller's last word left the microphone (the daemon
+/// names it on the phone's own capture clock) and when the first sample of the
+/// answer reached the speaker, and it keeps the difference.
+
+private let upRate = 16000.0
+private let downRate = 24000.0
+private let frameMs = 20
+private let minPrebufferMs = 40
+private let maxPrebufferMs = 250
+private let log = Logger(subsystem: "dev.divan.talk", category: "call")
+
+// MARK: - Opus, through the system's codec
+
+/// The system has had an Opus codec since iOS 11. If it will not make a
+/// converter for these formats the call falls back to PCM, which both ends
+/// always speak.
+final class OpusPair {
+  private let pcmIn: AVAudioFormat
+  private let pcmOut: AVAudioFormat
+  private let opusUp: AVAudioFormat
+  private let opusDown: AVAudioFormat
+  private let enc: AVAudioConverter
+  private let dec: AVAudioConverter
+
+  init?() {
+    func opus(_ rate: Double) -> AVAudioFormat? {
+      var d = AudioStreamBasicDescription(
+        mSampleRate: rate, mFormatID: kAudioFormatOpus, mFormatFlags: 0, mBytesPerPacket: 0,
+        mFramesPerPacket: UInt32(rate) * UInt32(frameMs) / 1000, mBytesPerFrame: 0, mChannelsPerFrame: 1,
+        mBitsPerChannel: 0, mReserved: 0)
+      return AVAudioFormat(streamDescription: &d)
+    }
+    guard let i = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: upRate, channels: 1, interleaved: true),
+          let o = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: downRate, channels: 1, interleaved: false),
+          let up = opus(upRate), let down = opus(downRate),
+          let e = AVAudioConverter(from: i, to: up), let d = AVAudioConverter(from: down, to: o)
+    else { return nil }
+    e.bitRate = 28000
+    pcmIn = i; pcmOut = o; opusUp = up; opusDown = down; enc = e; dec = d
+  }
+
+  /// One 20 ms frame of int16 in, one packet out.
+  func encode(_ frame: [Int16]) -> Data? {
+    guard let inBuf = AVAudioPCMBuffer(pcmFormat: pcmIn, frameCapacity: AVAudioFrameCount(frame.count)) else { return nil }
+    inBuf.frameLength = AVAudioFrameCount(frame.count)
+    frame.withUnsafeBufferPointer { src in
+      inBuf.int16ChannelData![0].update(from: src.baseAddress!, count: frame.count)
+    }
+    let out = AVAudioCompressedBuffer(format: opusUp, packetCapacity: 1,
+                                      maximumPacketSize: max(1500, enc.maximumOutputPacketSize))
+    var given = false
+    var err: NSError?
+    let status = enc.convert(to: out, error: &err) { _, outStatus in
+      if given { outStatus.pointee = .noDataNow; return nil }
+      given = true
+      outStatus.pointee = .haveData
+      return inBuf
+    }
+    guard err == nil, status != .error, out.byteLength > 0 else { return nil }
+    return Data(bytes: out.data, count: Int(out.byteLength))
+  }
+
+  /// One packet in, 20 ms of float out.
+  func decode(_ packet: Data) -> [Float]? {
+    let inBuf = AVAudioCompressedBuffer(format: opusDown, packetCapacity: 1, maximumPacketSize: max(1500, packet.count))
+    packet.withUnsafeBytes { raw in
+      inBuf.data.copyMemory(from: raw.baseAddress!, byteCount: packet.count)
+    }
+    inBuf.byteLength = UInt32(packet.count)
+    inBuf.packetCount = 1
+    inBuf.packetDescriptions?.pointee = AudioStreamPacketDescription(
+      mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(packet.count))
+    let frames = AVAudioFrameCount(downRate) * AVAudioFrameCount(frameMs) / 1000
+    guard let out = AVAudioPCMBuffer(pcmFormat: pcmOut, frameCapacity: frames * 2) else { return nil }
+    var given = false
+    var err: NSError?
+    let status = dec.convert(to: out, error: &err) { _, outStatus in
+      if given { outStatus.pointee = .noDataNow; return nil }
+      given = true
+      outStatus.pointee = .haveData
+      return inBuf
+    }
+    guard err == nil, status != .error, out.frameLength > 0 else { return nil }
+    return Array(UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength)))
+  }
+}
+
+// MARK: - What is waiting to be played
+
+/// Audio by utterance, read by the audio thread. An utterance starts once
+/// enough of it is here (or all of it), can be held while the computer works
+/// out whether the caller interrupted, and can be thrown away.
+///
+/// "Enough" is 40 ms on a steady line and grows with the line's jitter, up to
+/// 250 ms: the computer sends speech about four times faster than it is
+/// spoken, so what has to be covered is only the unevenness of the first few
+/// packets. Measured through an emulated 240 ms, 5 % loss path, a fixed 40 ms
+/// left 1.4 s of gaps in eleven answers. An utterance that does run dry waits
+/// for the same amount again instead of playing a packet at a time.
+final class Playout {
+  private struct Utt {
+    let id: Int
+    var samples: [Float] = []
+    var read = 0
+    var ended = false
+    var started = false
+    var dry = false            // ran out mid-sentence: wait for a buffer's worth again
+  }
+  struct Report {
+    var first: [(utt: Int, at: TimeInterval)] = []
+    var played: [Int] = []
+    var underrunSamples = 0
+    var peak: Float = 0
+  }
+
+  private var lock = os_unfair_lock()
+  private var queue: [Utt] = []
+  private var held = false
+  private var report = Report()
+  private var prebufferSamples = Int(downRate) * minPrebufferMs / 1000
+  /// Utterances thrown away because the caller spoke over them. The computer
+  /// counts a read-back as heard only when the phone says it played to its
+  /// end, so one that was dropped must never be reported as played.
+  private var dropped = Set<Int>()
+
+  func setPrebuffer(ms: Int) {
+    os_unfair_lock_lock(&lock)
+    prebufferSamples = Int(downRate) * max(minPrebufferMs, min(maxPrebufferMs, ms)) / 1000
+    os_unfair_lock_unlock(&lock)
+  }
+
+  func append(_ utt: Int, _ samples: [Float]) {
+    os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+    if let i = queue.firstIndex(where: { $0.id == utt }) {
+      queue[i].samples.append(contentsOf: samples)
+    } else {
+      queue.append(Utt(id: utt, samples: samples))
+    }
+  }
+
+  func end(_ utt: Int) {
+    os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+    if let i = queue.firstIndex(where: { $0.id == utt }) {
+      queue[i].ended = true
+    } else if !dropped.contains(utt) {
+      // Nothing of it ever arrived, and it was not thrown away: it is over.
+      report.played.append(utt)
+    }
+  }
+
+  /// Drop everything up to and including `utt`.
+  func flush(_ utt: Int) {
+    os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+    dropped.insert(utt)
+    if let i = queue.firstIndex(where: { $0.id == utt }) {
+      for u in queue[0...i] { dropped.insert(u.id) }
+      queue.removeSubrange(0...i)
+    } else {
+      for u in queue { dropped.insert(u.id) }
+      queue.removeAll()
+    }
+    if dropped.count > 256 { dropped.removeAll() }
+    held = false
+  }
+
+  func hold(_ on: Bool) {
+    os_unfair_lock_lock(&lock); held = on; os_unfair_lock_unlock(&lock)
+  }
+
+  func reset() {
+    os_unfair_lock_lock(&lock); queue.removeAll(); held = false; os_unfair_lock_unlock(&lock)
+  }
+
+  var speaking: Bool {
+    os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+    return !queue.isEmpty && queue[0].started
+  }
+
+  func take() -> Report {
+    os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+    let r = report
+    report = Report()
+    return r
+  }
+
+  /// The audio thread. Fills `out` with `count` samples.
+  func render(_ out: UnsafeMutablePointer<Float>, _ count: Int, now: TimeInterval) {
+    var done = 0
+    os_unfair_lock_lock(&lock)
+    while done < count, !held, !queue.isEmpty {
+      let left = queue[0].samples.count - queue[0].read
+      if !queue[0].started {
+        if left < prebufferSamples && !queue[0].ended { break }
+        queue[0].started = true
+        report.first.append((queue[0].id, now + Double(done) / downRate))
+      }
+      if queue[0].dry {
+        if left < prebufferSamples && !queue[0].ended {
+          report.underrunSamples += count - done
+          break
+        }
+        queue[0].dry = false
+      }
+      if left == 0 {
+        if queue[0].ended {
+          report.played.append(queue[0].id)
+          queue.removeFirst()
+          continue
+        }
+        queue[0].dry = true
+        report.underrunSamples += count - done      // mid-sentence and nothing to play
+        break
+      }
+      let n = min(left, count - done)
+      queue[0].samples.withUnsafeBufferPointer { src in
+        (out + done).update(from: src.baseAddress! + queue[0].read, count: n)
+      }
+      queue[0].read += n
+      done += n
+    }
+    var peak: Float = 0
+    for i in stride(from: 0, to: done, by: 8) { peak = max(peak, abs(out[i])) }
+    if peak > report.peak { report.peak = peak }
+    os_unfair_lock_unlock(&lock)
+    if done < count {
+      (out + done).update(repeating: 0, count: count - done)
+    }
+  }
+}
+
+// MARK: - The call
+
+final class TalkLine: NSObject, URLSessionWebSocketDelegate {
+  struct Options {
+    var url: String
+    var kind: String
+    var chatId: String?
+    var lang: String
+    var audioFile: String?
+  }
+
+  /// Which call this is. Every event carries it: a line that is ending while
+  /// the next one starts must not be taken for the next one.
+  let id: Int
+  private let emitRaw: ([String: Any]) -> Void
+  private var opt: Options
+  /// False once another line has taken over the audio session: this one then
+  /// ends without switching the session off under its successor.
+  private var ownsSession = true
+  private let q = DispatchQueue(label: "dev.divan.talk", qos: .userInteractive)
+  private let engine = AVAudioEngine()
+  private var sink: AVAudioSinkNode?
+  private var source: AVAudioSourceNode?
+  private let playout = Playout()
+  private var opus: OpusPair?
+  private var codec = "pcm16"
+  private var resampler: AVAudioConverter?
+  private var hwFormat: AVAudioFormat?
+  private var session: URLSession!
+  private var task: URLSessionWebSocketTask?
+  private var timer: DispatchSourceTimer?
+  private var fileTimer: DispatchSourceTimer?
+
+  private var callId: String?
+  private var phase = "connecting"
+  private var ended = false
+  private var muted = false
+  private var ready = false
+  private var seq: UInt32 = 0
+  private var pcm: [Int16] = []                 // captured, not yet a whole frame
+  private var captured = 0                      // samples at 16 kHz since the call began
+  private var clockZero: TimeInterval = 0       // uptime at capture sample 0
+  private var eosByUtt: [Int: Int] = [:]
+  private var latencies: [Int] = []
+  private var underrunSamples = 0
+  private var reconnects = 0
+  private var retryAt: TimeInterval = 0
+  private var lostAt: TimeInterval = 0
+  private var began = ProcessInfo.processInfo.systemUptime
+  private var pingN = 0
+  private var pingAt: [Int: TimeInterval] = [:]
+  private var rttMs: Int?
+  private var rtts: [Int] = []                  // the last few round trips: their spread is the jitter
+  private var bumpMs = 0                        // added after running dry, taken back slowly
+  private var micPeak: Float = 0
+  private var ticks = 0
+  private var fileSamples: [Int16] = []
+  private var filePos = 0
+
+  init(id: Int, options: Options, emit: @escaping ([String: Any]) -> Void) {
+    self.id = id
+    self.opt = options
+    self.emitRaw = emit
+    super.init()
+    session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+  }
+
+  // MARK: life
+
+  func start() {
+    q.async {
+      self.opus = OpusPair()
+      self.codec = self.opus != nil ? "opus" : "pcm16"
+      do {
+        try self.startAudio()
+      } catch {
+        self.finish("audio", "\(error.localizedDescription)")
+        return
+      }
+      self.setPhase("connecting")
+      self.dial()
+      let t = DispatchSource.makeTimerSource(queue: self.q)
+      t.schedule(deadline: .now() + .milliseconds(20), repeating: .milliseconds(20), leeway: .milliseconds(2))
+      t.setEventHandler { [weak self] in self?.tick() }
+      t.resume()
+      self.timer = t
+      NotificationCenter.default.addObserver(self, selector: #selector(self.interrupted(_:)),
+                                             name: AVAudioSession.interruptionNotification, object: nil)
+      NotificationCenter.default.addObserver(self, selector: #selector(self.reconfigured(_:)),
+                                             name: .AVAudioEngineConfigurationChange, object: self.engine)
+    }
+  }
+
+  func stop() {
+    q.async {
+      guard !self.ended else { return }
+      self.sendJSON(["t": "stats"].merging(self.numbers().mapValues { $0 }) { a, _ in a })
+      self.sendJSON(["t": "bye"])
+      self.q.asyncAfter(deadline: .now() + .milliseconds(120)) { self.finish("hangup", nil) }
+    }
+  }
+
+  private func emit(_ event: [String: Any]) {
+    var e = event
+    e["line"] = id
+    emitRaw(e)
+  }
+
+  /// Another call is starting: end now, and leave the audio session to it.
+  func replaced() {
+    q.sync {
+      guard !self.ended else { return }
+      self.ownsSession = false
+      self.sendJSON(["t": "bye"])
+      self.finish("replaced", nil)
+    }
+  }
+
+  func setMuted(_ on: Bool) { q.async { self.muted = on } }
+
+  func setSpeaker(_ on: Bool) {
+    q.async {
+      try? AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none)
+    }
+  }
+
+  func setUrl(_ url: String) { q.async { self.opt.url = url } }
+
+  /// `id` is the proposal that was on the screen when it was tapped.
+  func confirm(_ yes: Bool, _ id: String) { q.async { self.sendJSON(["t": "confirm", "yes": yes, "id": id]) } }
+
+  private func finish(_ reason: String, _ message: String?) {
+    guard !ended else { return }
+    ended = true
+    timer?.cancel(); timer = nil
+    fileTimer?.cancel(); fileTimer = nil
+    task?.cancel(with: .normalClosure, reason: nil)
+    task = nil
+    session.invalidateAndCancel()
+    NotificationCenter.default.removeObserver(self)
+    engine.stop()
+    playout.reset()
+    if ownsSession {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+    let n = numbers()
+    log.notice("call \(self.callId ?? "-", privacy: .public) ended (\(reason, privacy: .public)): \(String(describing: n), privacy: .public)")
+    NSLog("[talk] call %@ ended (%@): %@", callId ?? "-", reason, String(describing: n))
+    phase = "ended"
+    var e: [String: Any] = ["type": "ended", "reason": reason, "numbers": n]
+    if let message { e["message"] = message }
+    emit(e)
+  }
+
+  private func setPhase(_ p: String) {
+    guard p != phase, !ended else { return }
+    phase = p
+    emit(["type": "phase", "phase": p])
+  }
+
+  private func numbers() -> [String: Any] {
+    let s = latencies.sorted()
+    var n: [String: Any] = [
+      "turns": s.count, "underrunsMs": Int(Double(underrunSamples) / downRate * 1000), "reconnects": reconnects,
+      "codec": codec, "seconds": Int(ProcessInfo.processInfo.systemUptime - began),
+    ]
+    n["msMedian"] = s.isEmpty ? NSNull() : s[s.count / 2]
+    n["msP90"] = s.isEmpty ? NSNull() : s[min(s.count - 1, Int(Double(s.count) * 0.9))]
+    n["msLast"] = latencies.last ?? NSNull()
+    n["rttMs"] = rttMs ?? NSNull()
+    return n
+  }
+
+  // MARK: audio
+
+  private func startAudio() throws {
+    let s = AVAudioSession.sharedInstance()
+    try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+    try? s.setPreferredIOBufferDuration(0.01)
+    try s.setActive(true)
+    try buildGraph()
+  }
+
+  private func buildGraph() throws {
+    engine.stop()
+    if let sink { engine.detach(sink) }
+    if let source { engine.detach(source) }
+    // The echo canceller: without it the computer hears its own voice from
+    // the speaker and takes it for the caller. It must be on before the
+    // engine starts. The simulator has none; a call still works there.
+    do { try engine.inputNode.setVoiceProcessingEnabled(true) } catch {
+      log.notice("no voice processing: \(error.localizedDescription, privacy: .public)")
+    }
+    let hw = engine.inputNode.outputFormat(forBus: 0)
+    hwFormat = hw
+    resampler = nil
+    let sinkNode = AVAudioSinkNode { [weak self] _, frames, buffers -> OSStatus in
+      guard let self, frames > 0 else { return noErr }
+      let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffers))
+      guard let first = list.first, let base = first.mData else { return noErr }
+      let n = Int(frames)
+      let now = ProcessInfo.processInfo.systemUptime
+      let copy = Data(bytes: base, count: n * MemoryLayout<Float>.size)
+      self.q.async { self.captured(copy, n, at: now) }
+      return noErr
+    }
+    let play = playout
+    let out = AVAudioFormat(standardFormatWithSampleRate: downRate, channels: 1)!
+    let sourceNode = AVAudioSourceNode(format: out) { _, _, frames, buffers -> OSStatus in
+      let list = UnsafeMutableAudioBufferListPointer(buffers)
+      guard let base = list.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+      play.render(base, Int(frames), now: ProcessInfo.processInfo.systemUptime)
+      return noErr
+    }
+    engine.attach(sinkNode)
+    engine.attach(sourceNode)
+    if opt.audioFile == nil, hw.sampleRate > 0, hw.channelCount > 0 {
+      engine.connect(engine.inputNode, to: sinkNode, format: hw)
+    }
+    engine.connect(sourceNode, to: engine.mainMixerNode, format: out)
+    sink = sinkNode
+    source = sourceNode
+    engine.prepare()
+    try engine.start()
+    if let path = opt.audioFile, fileTimer == nil { startFile(path) }
+  }
+
+  @objc private func interrupted(_ note: Notification) {
+    guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+          AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+    q.async {
+      guard !self.ended else { return }
+      try? AVAudioSession.sharedInstance().setActive(true)
+      try? self.buildGraph()
+    }
+  }
+
+  @objc private func reconfigured(_ note: Notification) {
+    q.async {
+      guard !self.ended else { return }
+      try? self.buildGraph()
+    }
+  }
+
+  /// Microphone audio at the hardware's rate, off the audio thread.
+  private func captured(_ data: Data, _ frames: Int, at now: TimeInterval) {
+    guard !ended, let hw = hwFormat else { return }
+    if resampler == nil {
+      let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: hw.sampleRate, channels: 1, interleaved: false)!
+      let want = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: upRate, channels: 1, interleaved: true)!
+      resampler = AVAudioConverter(from: mono, to: want)
+    }
+    guard let conv = resampler,
+          let inBuf = AVAudioPCMBuffer(pcmFormat: conv.inputFormat, frameCapacity: AVAudioFrameCount(frames)) else { return }
+    inBuf.frameLength = AVAudioFrameCount(frames)
+    data.withUnsafeBytes { raw in
+      inBuf.floatChannelData![0].update(from: raw.bindMemory(to: Float.self).baseAddress!, count: frames)
+    }
+    let cap = AVAudioFrameCount(Double(frames) * upRate / hw.sampleRate) + 32
+    guard let outBuf = AVAudioPCMBuffer(pcmFormat: conv.outputFormat, frameCapacity: cap) else { return }
+    var given = false
+    var err: NSError?
+    conv.convert(to: outBuf, error: &err) { _, status in
+      if given { status.pointee = .noDataNow; return nil }
+      given = true
+      status.pointee = .haveData
+      return inBuf
+    }
+    let n = Int(outBuf.frameLength)
+    guard n > 0, let p = outBuf.int16ChannelData?[0] else { return }
+    if clockZero == 0 {
+      // Sample 0 was at the microphone this long ago.
+      clockZero = now - Double(frames) / hw.sampleRate - AVAudioSession.sharedInstance().inputLatency
+    }
+    feed(Array(UnsafeBufferPointer(start: p, count: n)))
+  }
+
+  /// 16 kHz int16, from the microphone or a file, into 20 ms frames.
+  private func feed(_ samples: [Int16]) {
+    pcm.append(contentsOf: samples)
+    let n = Int(upRate) * frameMs / 1000
+    while pcm.count >= n {
+      let frame = Array(pcm[0..<n])
+      pcm.removeFirst(n)
+      let tMs = UInt32(truncatingIfNeeded: captured * 1000 / Int(upRate))
+      captured += n
+      var peak: Int16 = 0
+      for i in stride(from: 0, to: n, by: 4) { peak = max(peak, abs(frame[i] == Int16.min ? Int16.max : frame[i])) }
+      micPeak = max(micPeak, Float(peak) / 32768)
+      guard ready, !muted else { continue }
+      let packet: Data?
+      if codec == "opus" {
+        packet = opus?.encode(frame)
+      } else {
+        packet = frame.withUnsafeBufferPointer { Data(buffer: $0) }
+      }
+      guard let packet else { continue }
+      seq &+= 1
+      var head = Data(capacity: 9 + packet.count)
+      head.append(0x01)
+      withUnsafeBytes(of: seq.bigEndian) { head.append(contentsOf: $0) }
+      withUnsafeBytes(of: tMs.bigEndian) { head.append(contentsOf: $0) }
+      head.append(packet)
+      task?.send(.data(head)) { _ in }
+    }
+  }
+
+  /// Development: a recording in the microphone's place, in real time.
+  private func startFile(_ path: String) {
+    guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
+          let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+          (try? file.read(into: buf)) != nil, let ch = buf.floatChannelData?[0] else {
+      log.error("cannot read \(path, privacy: .public)")
+      return
+    }
+    let step = file.processingFormat.sampleRate / upRate
+    var out: [Int16] = []
+    var x = 0.0
+    while Int(x) < Int(buf.frameLength) {
+      out.append(Int16(max(-1, min(1, ch[Int(x)])) * 32767))
+      x += step
+    }
+    fileSamples = out
+    filePos = 0
+    clockZero = ProcessInfo.processInfo.systemUptime
+    let t = DispatchSource.makeTimerSource(queue: q)
+    t.schedule(deadline: .now() + .milliseconds(20), repeating: .milliseconds(20), leeway: .milliseconds(1))
+    t.setEventHandler { [weak self] in
+      guard let self else { return }
+      let n = Int(upRate) * frameMs / 1000
+      var frame = [Int16](repeating: 0, count: n)
+      if self.ready, self.filePos < self.fileSamples.count {
+        let k = min(n, self.fileSamples.count - self.filePos)
+        frame.replaceSubrange(0..<k, with: self.fileSamples[self.filePos..<self.filePos + k])
+        self.filePos += k
+      }
+      self.feed(frame)
+    }
+    t.resume()
+    fileTimer = t
+  }
+
+  // MARK: the socket
+
+  private func dial() {
+    guard !ended, let url = URL(string: opt.url) else { finish("url", nil); return }
+    ready = false
+    let t = session.webSocketTask(with: url)
+    task = t
+    t.resume()
+    var hello: [String: Any] = ["t": "hello", "v": 1, "kind": opt.kind, "lang": opt.lang,
+                                "codecs": opus != nil ? ["opus", "pcm16"] : ["pcm16"]]
+    if let c = opt.chatId { hello["chat_id"] = c }
+    if let id = callId { hello["resume"] = id }
+    sendJSON(hello)
+    receive(t)
+  }
+
+  private func receive(_ t: URLSessionWebSocketTask) {
+    t.receive { [weak self] result in
+      guard let self else { return }
+      self.q.async {
+        guard t === self.task, !self.ended else { return }
+        switch result {
+        case .failure:
+          self.lost()
+        case .success(let msg):
+          switch msg {
+          case .data(let d): self.audio(d)
+          case .string(let s): self.control(s)
+          @unknown default: break
+          }
+          self.receive(t)
+        }
+      }
+    }
+  }
+
+  func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                  didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+    q.async {
+      guard webSocketTask === self.task, !self.ended else { return }
+      if closeCode.rawValue == 4401 { self.finish("refused", "this phone is no longer paired"); return }
+      self.lost()
+    }
+  }
+
+  /// The socket went and nobody said goodbye: come back to the same call.
+  private func lost() {
+    guard !ended, retryAt == 0 else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    if lostAt == 0 { lostAt = now; reconnects += 1 }
+    if now - lostAt > 22 || callId == nil && now - began > 12 {
+      finish("lost", nil)
+      return
+    }
+    ready = false
+    task?.cancel(with: .goingAway, reason: nil)
+    task = nil
+    setPhase("reconnecting")
+    retryAt = now + min(1.5, 0.25 * Double(1 + reconnects))
+  }
+
+  private func sendJSON(_ obj: [String: Any]) {
+    guard let t = task, let d = try? JSONSerialization.data(withJSONObject: obj),
+          let s = String(data: d, encoding: .utf8) else { return }
+    t.send(.string(s)) { _ in }
+  }
+
+  private func audio(_ d: Data) {
+    guard d.count > 7, d[d.startIndex] == 0x02 else { return }
+    let b = d.startIndex
+    let utt = Int(d[b + 5]) << 8 | Int(d[b + 6])
+    let packet = d.subdata(in: (b + 7)..<d.endIndex)
+    if codec == "opus" {
+      if let s = opus?.decode(packet) { playout.append(utt, s) }
+    } else {
+      let n = packet.count / 2
+      var s = [Float](repeating: 0, count: n)
+      packet.withUnsafeBytes { raw in
+        let p = raw.bindMemory(to: Int16.self)
+        for i in 0..<n { s[i] = Float(Int16(littleEndian: p[i])) / 32768 }
+      }
+      playout.append(utt, s)
+    }
+  }
+
+  private func control(_ text: String) {
+    guard let d = text.data(using: .utf8),
+          let m = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let t = m["t"] as? String else { return }
+    switch t {
+    case "preparing":
+      setPhase("preparing")
+    case "ready":
+      callId = m["call"] as? String
+      if let c = m["codec"] as? String { codec = c }
+      ready = true
+      lostAt = 0
+      setPhase("listening")
+    case "state":
+      if let s = m["s"] as? String, !(s == "listening" && playout.speaking) { setPhase(s) }
+    case "utt":
+      if let u = m["utt"] as? Int, let e = m["eos_t"] as? Int { eosByUtt[u] = e }
+    case "utt_end":
+      if let u = m["utt"] as? Int { playout.end(u) }
+    case "hold":
+      playout.hold(true)
+    case "resume":
+      playout.hold(false)
+    case "flush":
+      if let u = m["utt"] as? Int { playout.flush(u) }
+    case "caption":
+      var e: [String: Any] = ["type": "caption", "who": m["who"] ?? "divan", "text": m["text"] ?? ""]
+      if let f = m["final"] { e["final"] = f }
+      if let dr = m["dropped"] { e["dropped"] = dr }
+      emit(e)
+    case "pending":
+      emit(["type": "pending", "verb": m["verb"] ?? NSNull(), "title": m["title"] ?? "", "text": m["text"] ?? "",
+            "chatId": m["chat_id"] ?? NSNull(), "id": m["id"] ?? ""])
+    case "open":
+      emit(["type": "open", "chatId": m["chat_id"] ?? "", "requestId": m["request_id"] ?? NSNull()])
+    case "pong":
+      if let n = m["n"] as? Int, let at = pingAt.removeValue(forKey: n) {
+        let ms = Int((ProcessInfo.processInfo.systemUptime - at) * 1000)
+        rttMs = ms
+        rtts.append(ms)
+        if rtts.count > 8 { rtts.removeFirst() }
+        retune()
+      }
+    case "error":
+      finish("error", m["message"] as? String)
+    case "bye":
+      finish((m["reason"] as? String) ?? "bye", nil)
+    default:
+      break
+    }
+  }
+
+  /// How much of an answer to hold before playing it: the spread of the
+  /// recent round trips, plus what running dry has taught.
+  private func retune() {
+    // The two worst are left out: one lost packet is not the line.
+    let r = rtts.sorted()
+    let spread = r.isEmpty ? 0 : r[max(0, r.count - 3)] - r[0]
+    playout.setPrebuffer(ms: minPrebufferMs + spread + bumpMs)
+  }
+
+  // MARK: every 20 ms
+
+  private func tick() {
+    guard !ended else { return }
+    ticks += 1
+    let now = ProcessInfo.processInfo.systemUptime
+    if retryAt != 0, now >= retryAt {
+      retryAt = 0
+      dial()
+    }
+    let r = playout.take()
+    underrunSamples += r.underrunSamples
+    if r.underrunSamples > 0, bumpMs < 180 { bumpMs += 60; retune() }
+    let outLatency = AVAudioSession.sharedInstance().outputLatency
+    for f in r.first {
+      setPhase("speaking")
+      guard let eos = eosByUtt.removeValue(forKey: f.utt), clockZero > 0 else { continue }
+      // Both ends on the capture clock: the sample reaches the ear `outLatency` after it is rendered.
+      let ms = Int((f.at + outLatency - clockZero) * 1000) - eos
+      if ms > 0 && ms < 60000 {
+        latencies.append(ms)
+        sendJSON(["t": "first", "utt": f.utt, "ms": ms])
+        NSLog("[talk] answer %d: %d ms from end of speech to first sound", f.utt, ms)
+        emit(["type": "numbers", "numbers": numbers()])
+      }
+    }
+    for u in r.played {
+      if bumpMs > 0 { bumpMs -= 10; retune() }
+      sendJSON(["t": "played", "utt": u])
+      if !playout.speaking && phase == "speaking" { setPhase("listening") }
+    }
+    if ticks % 5 == 0 {
+      emit(["type": "level", "mic": muted ? 0 : min(1, micPeak * 2.5), "out": min(1, r.peak * 2.5)])
+      micPeak = 0
+    }
+    // Often at first, so the line is known before the first answer; then every two seconds.
+    if ready, ticks % (ticks < 200 ? 15 : 100) == 0 {
+      pingN += 1
+      pingAt[pingN] = now
+      if pingAt.count > 8 { pingAt.removeAll() }
+      sendJSON(["t": "ping", "n": pingN])
+    }
+  }
+}

@@ -139,6 +139,7 @@ let offline = false;
 const PAGE = 500;
 client.call = async (type, data) => {
   if (type === 'chat.list') return { chats: [], groups: [], people: { names: [], me: null } };
+  if (type === 'chat.create') { daemon.n = []; return { id: 'n', title: 'New chat', ...data }; }
   if (type !== 'chat.get') return {};
   asked.push({ ...data });
   if (offline) { const e = new Error('offline'); e.code = 'offline'; throw e; }
@@ -310,6 +311,23 @@ async function store() {
   useStore.setState({ activeHostId: 'h2', events: {}, loadedChats: {}, truncated: {} });
   await st().peekChat('a');
   check("another computer: one computer's copy is not drawn for another", !st().loadedChats.a);
+
+  // h. A chat this phone has just made has nothing in it yet: it is drawn
+  //    empty at once, not on the skeleton until the computer has said so.
+  //    On 29 Nov 2026 the pen's new chat sat on a loading screen for two to
+  //    three seconds after a reconnect, waiting on a chat.get that could only
+  //    answer "nothing".
+  useStore.setState({ activeHostId: 'h1' });
+  await relaunch();
+  let release; gate = new Promise((r) => { release = r; });
+  await st().createChat({ provider: 'claude', cwd: '/r' });
+  check('new chat: drawn before the computer is asked for it', st().loadedChats.n === true && same(st().events.n, []));
+  const reading = st().openChat('n');
+  frame(ev('n', 1, 'hi'));
+  release(); gate = null;
+  await reading;
+  check('new chat: the computer is still asked for it', asked.length === 1 && asked[0].chat_id === 'n', JSON.stringify(asked));
+  check('new chat: a live event that came first is kept', same(seqs(st().events.n), [1]));
 }
 
 // ── 3. the chat list ─────────────────────────────────────────────────────

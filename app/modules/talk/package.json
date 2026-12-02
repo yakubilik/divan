@@ -1,0 +1,7 @@
+{
+  "name": "talk",
+  "version": "1.0.0",
+  "description": "The realtime call: microphone to the computer and its voice back, all of it off the JavaScript thread (iOS).",
+  "main": "index.ts",
+  "private": true
+}

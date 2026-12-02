@@ -710,6 +710,7 @@ export function App() {
   useEffect(() => {
     if (field !== 'account_id' || !sel) return;
     fleet.refreshAccounts(sel.hostKey).catch(() => {});
+    fleet.refreshLimits(sel.hostKey).catch(() => {});
   }, [field, sel?.hostKey]);
 
   // The chat surface is drawn in two places — as the chat screen, and held over
@@ -1071,7 +1072,6 @@ export function App() {
             onOpenChat={open}
             onNewChat={compose}
             onNewChatIn={(cwd) => setNewChat({ cwd })}
-            onStartChat={(agent, accountId) => setNewChat({ agent: { agent, accountId } })}
             onPeek={(hostKey, chatId) => { select(hostKey, chatId); setPeek(true); }}
             ticket={ticket}
           />

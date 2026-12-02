@@ -7,7 +7,6 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { useFonts } from 'expo-font';
 import * as Notifications from 'expo-notifications';
 import { saveHistoryNow, useStore, useT } from '../src/store';
-import { client } from '../src/ws';
 import { em, FONTS, useColors } from '../src/theme';
 import { Button, Icon, Text } from '../src/components/ui';
 import { DialogHost, MenuHost } from '../src/components/overlay';
@@ -16,7 +15,6 @@ import { follow, Taps } from '../src/tap';
 import { CONNECT_GRACE_MS, deliver, shares } from '../src/share';
 import { alert } from '../src/components/overlay';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import { prepareForCalls, startIncomingCalls } from '../src/incoming-call';
 import { skipLaunch } from '../src/launch';
 
 /** Presented over the page by the app's own sheet (see components/sheet). */
@@ -113,13 +111,9 @@ export default function RootLayout() {
     void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
     void init();
     void registerForPush().then((t) => t && setPushToken(t));
-    // Nothing registers for VoIP pushes until something loads the module, so
-    // this belongs at the root: a phone nobody imported cannot be rung.
-    startIncomingCalls();
-    void prepareForCalls();
     const sub = AppState.addEventListener('change', (st) => {
       if (st === 'active') {
-        client.poke();
+        useStore.getState().foreground();
         // re-lock after 60s in background
         if (bg.current && Date.now() - bg.current > 60_000) lock();
         bg.current = null;
@@ -177,6 +171,8 @@ export default function RootLayout() {
         <Stack.Screen name="index" />
         <Stack.Screen name="welcome" />
         <Stack.Screen name="pair" />
+        {/* A link-door pairing code opened as a link: handed on to `pair`. */}
+        <Stack.Screen name="link" options={{ animation: 'none' }} />
         {/* The share extension's way in: it hands a link over and is gone. */}
         <Stack.Screen name="share" options={{ animation: 'none' }} />
         {/* Divan's three places. They replace each other at the root of the
@@ -217,16 +213,13 @@ export default function RootLayout() {
         <Stack.Screen name="terminal" />
         {/* A call is a mode, not a place: it comes up over whatever you were
             reading and leaves it exactly where it was. */}
-        <Stack.Screen name="call" options={{ presentation: 'modal' }} />
+        <Stack.Screen name="talk" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="settings" />
         {/* The computer's own screen. Full bleed and no animation: it is a
             window onto something already happening, not a page. */}
         <Stack.Screen name="screen" options={{ animation: 'fade', contentStyle: { backgroundColor: '#000' } }} />
         {/* A captcha an agent stopped at: the box alone, solved by hand. */}
         <Stack.Screen name="captcha" options={{ animation: 'fade', contentStyle: { backgroundColor: '#000' } }} />
-        <Stack.Screen name="agents" />
-        <Stack.Screen name="agent-store" />
-        <Stack.Screen name="agent-install" />
         <Stack.Screen name="accounts" />
         <Stack.Screen name="pool" />
         {/* The ticket queue on the computer, and one of its tickets — twice.

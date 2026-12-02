@@ -110,6 +110,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
   // the list is fetched when somebody actually opens it.
   useEffect(() => {
     if (picking !== 'account_id' || slot?.status !== 'online') return;
+    useFleet.getState().refreshLimits(told.host).catch(() => {});
     if (slot.accounts.length || slot.loading.accounts) return;
     useFleet.getState().refreshAccounts(told.host).catch(() => {});
   }, [picking, slot?.status, slot?.accounts.length, slot?.loading.accounts]);

@@ -4,9 +4,10 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
+import { addressOf, reach, ready as reachable, sameComputer, unreach } from './reach';
 import { t as tt, type Key } from './i18n';
 import { dismissChatNotifications } from './push';
-import type { Agent, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, StoreSource, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
+import type { Agent, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
 import { oldHost } from './tickets';
 import { answered, DIVAN_TIMEOUT_MS, Polls, silent, type HostDivan } from './divan';
 import { missed, opening, took, type Open, type Say } from './card';
@@ -93,6 +94,8 @@ export type ProjectMark = { image: string; label: string };
 
 export interface LiveText { segment: number; text: string; final?: boolean }
 export interface TurnProgress { output_tokens: number; open_tools: number }
+/** How long until a linked computer's local port is asked for again. */
+const REDIAL_MS = 5000;
 export interface StoredHost extends HostConfig { id: string }
 /** How the chat list is laid out. `grouped` keeps the project/group sections;
  *  `flat` is one list, newest first. A preference, not a computed thing — the
@@ -104,13 +107,6 @@ export interface Prefs {
   // then the lock is the default's to decide, not a stored `false` from a build
   // whose default was off (see `init`).
   faceIdLaunchChosen?: boolean;
-  // Which voice reads the concierge's answers, per language. Chosen on the call
-  // screen; empty means "whatever the phone has that sounds best".
-  /** Keyed by language tag, e.g. 'tr-TR'. */
-  voiceIds?: Record<string, string>;
-  /** Turkish is read by the system voice even where EMA, the voice made on the
-   *  phone, could read it. Off (EMA) by default. */
-  emaOff?: boolean;
   /** Whose chats the list shows, per computer id: a person's name, or `''`
    *  for everyone. Absent means this phone's own person. */
   chatPerson?: Record<string, string>;
@@ -161,11 +157,6 @@ interface State {
   // a list that has not answered yet must not be drawn as an empty list
   agents: Agent[];
   agentsLoaded: boolean;
-  storeSources: StoreSource[];
-  storeLoaded: boolean;
-  loadStore: () => Promise<void>;
-  installAgent: (id: string, accountId?: string | null) => Promise<void>;
-  removeAgent: (name: string, accountId?: string | null) => Promise<void>;
   loadAgents: (accountId?: string | null, cwd?: string | null, provider?: Provider) => Promise<void>;
   /** The same list, handed back rather than stored: the new-chat sheet asks for
    *  the account and folder it is about without moving the Agents tab's list. */
@@ -317,6 +308,10 @@ interface State {
 
   init: () => Promise<void>;
   addHost: (cfg: HostConfig) => Promise<void>;
+  /** Back in the foreground: the socket is asked whether it is alive. A linked
+   *  computer's local port is asked for first, and dialled again if it is no
+   *  longer the one the socket knows. */
+  foreground: () => void;
   switchHost: (id: string) => Promise<void>;
   removeHost: (id: string) => Promise<void>;
   setDefaults: (d: Partial<Defaults>) => Promise<void>;
@@ -430,7 +425,7 @@ export function agentAccountOf(d: Defaults): string | null {
   return d.agentAccountId !== undefined ? d.agentAccountId : (d.byProvider?.claude?.account_id ?? null);
 }
 const NOBODY: { names: string[]; me: string | null } = { names: [], me: null };
-const PREFS: Prefs = { faceIdLaunch: true, faceIdBypass: true, chatView: 'grouped', voiceIds: {} };
+const PREFS: Prefs = { faceIdLaunch: true, faceIdBypass: true, chatView: 'grouped' };
 
 async function loadJSON<T>(key: string, fallback: T): Promise<T> {
   try {
@@ -660,6 +655,12 @@ export const useStore = create<State>((set, get) => {
         if (st === 'stopping') setTimeout(() => client.poke('restart'), 1500);
         return;
       }
+      // The computer asked the service and a sign-in's plan moved.
+      case 'limits.changed': {
+        const accounts = (ev.data as { accounts?: Record<string, LimitWindow[]> } | null)?.accounts;
+        if (accounts) set({ limits: accounts });
+        return;
+      }
       // What is left of the plan, straight from the tool. Kept per account so a
       // second subscription's numbers never show up under the first.
       case 'limits': {
@@ -698,7 +699,13 @@ export const useStore = create<State>((set, get) => {
           tools: ev.data.tools ?? 0, tool: ev.data.tool, text: ev.data.text } } });
         return;
       }
-      case 'account.login.prompt': set({ loginPrompt: ev.data }); return;
+      case 'account.login.prompt':
+        // A mail sign-in asks again when a code did not work: the box comes
+        // back. One that only adds a captcha is not asking.
+        // When its browser gives up, the page comes instead, and is not waited on.
+        set((ev.data?.mail && !ev.data?.finishing && !ev.data?.captcha_id) || (s.loginPrompt?.mail && !ev.data?.mail)
+          ? { loginPrompt: ev.data, loginSubmitting: false } : { loginPrompt: ev.data });
+        return;
       case 'account.login.done': set({ loginDone: ev.data, loginPrompt: null, loginBusy: false, loginSubmitting: false }); return;
       case 'tool.install.output': set({ installLog: (s.installLog + ev.data.line).slice(-4000) }); return;
       case 'groups.changed': set({ groups: ev.data.groups }); saveListSoon(); return;
@@ -852,7 +859,7 @@ export const useStore = create<State>((set, get) => {
     return {
       chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, hostInfo: null, catalog: null, device: null, projects: [],
       chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [],
-      agents: [], agentsLoaded: false, storeSources: [], storeLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
+      agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
       ustabasi: null, ustabasiError: null, ustabasiOld: false,
     };
   };
@@ -871,11 +878,44 @@ export const useStore = create<State>((set, get) => {
     return h.lan && h.device_id ? { host: h.lan, deviceId: h.device_id } : null;
   }
 
+  /** A linked computer whose local port could not be opened, tried again. */
+  let redial: ReturnType<typeof setTimeout> | null = null;
+  let switchTurn = 0;
+
+  /** The stored computers have been read (`init`). */
+  function loaded(): Promise<void> {
+    if (get().ready) return Promise.resolve();
+    return new Promise((done) => {
+      const off = useStore.subscribe((s) => { if (s.ready) { off(); done(); } });
+    });
+  }
+
+  /** Dial a stored computer. A linked one (src/reach.ts) at the local port
+   *  that leads to it, which is opened first; it has no LAN door of its own,
+   *  the link module tries the computer's addresses itself. */
+  function dial(h: StoredHost) {
+    if (redial) clearTimeout(redial);
+    redial = null;
+    if (!h.link) { client.connect(h.host, h.port, h.token, lanOf(h)); return; }
+    const mine = () => get().host?.id === h.id;
+    void reach(h).then((at) => {
+      if (mine()) client.connect(at.host, at.port, h.token, null);
+    }).catch(() => {
+      // No local port to be had, so there is no socket to say so: this does.
+      if (!mine()) return;
+      client.disconnect();       // its port is gone, and so is whatever it held
+      set({ conn: 'offline' });
+      if (redial) clearTimeout(redial);
+      if (get().switching) settleSwitch({ chats: {}, groups: [], people: NOBODY });
+      redial = setTimeout(() => { redial = null; if (mine()) dial(h); }, REDIAL_MS);
+    });
+  }
+
   /** The computer said which local-network address it listens on, if any:
    *  hand it to the socket for the next dial, and keep it for a cold start. */
   function learnLan(info: any) {
     const h = get().host;
-    if (!h || !h.device_id) return;
+    if (!h || !h.device_id || h.link) return;
     const lan: string | null = Array.isArray(info?.lan) && typeof info.lan[0] === 'string' ? info.lan[0] : null;
     client.setLan(lan ? { host: lan, deviceId: h.device_id } : null);
     if ((h.lan ?? null) === lan) return;
@@ -889,14 +929,14 @@ export const useStore = create<State>((set, get) => {
       // Hold on to `chats`/`groups` — they are what is on screen — and drop
       // everything else now, since no screen draws it without a live computer.
       set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [],
-            agents: [], agentsLoaded: false, storeSources: [], storeLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
+            agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
             ustabasi: null, ustabasiError: null, ustabasiOld: false,
             chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, switching: true });
     } else {
       set({ ...perHost(), switching: false });
     }
     if (h) {
-      client.connect(h.host, h.port, h.token, lanOf(h));
+      dial(h);
       void listFromDisk(h.id);
     }
   }
@@ -927,7 +967,8 @@ export const useStore = create<State>((set, get) => {
       if (get().conn !== 'online') throw new Error(tt('wsNotConnected'));
       return await client.call<T>(type, data, DIVAN_TIMEOUT_MS);
     }
-    return await callOnce<T>(h.host, h.port, h.token, type, data, DIVAN_TIMEOUT_MS);
+    const at = await reach(h);
+    return await callOnce<T>(at.host, at.port, h.token, type, data, DIVAN_TIMEOUT_MS);
   }
 
   /** Whether a paired computer is the one the live socket is on. By pairing
@@ -951,7 +992,7 @@ export const useStore = create<State>((set, get) => {
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
     chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
-    agents: [], agentsLoaded: false, storeSources: [], storeLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
+    agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
     ustabasi: null, ustabasiError: null, ustabasiOld: false, divan: {}, openCard: null,
     chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
 
@@ -986,6 +1027,7 @@ export const useStore = create<State>((set, get) => {
         ? (active ? { [active]: stored as Defaults } : {})
         : (stored as DefaultsByHost));
       const host = hosts.find((h) => h.id === active) ?? null;
+      await reachable(host);
       set({ hosts, activeHostId: active, host, defaultsByHost: byHost,
             defaults: defaultsFor(byHost, active), prefs,
             // Before a computer is paired there is nothing behind the lock, and a
@@ -996,20 +1038,42 @@ export const useStore = create<State>((set, get) => {
       if (host) void listFromDisk(host.id);
       // What the last run left unsent, before the socket that will send it.
       await outbox.load();
-      if (host) client.connect(host.host, host.port, host.token, lanOf(host));
+      // A pairing link may have put another computer in its place meanwhile.
+      if (host && get().host?.id === host.id) dial(host);
+    },
+
+    foreground: () => {
+      const h = get().host;
+      if (!h?.link) { client.poke(); return; }
+      // `connect` leaves a live socket to the same port alone, and moves one
+      // that knows a port iOS has since taken away.
+      void reach(h).then((at) => {
+        if (get().host?.id !== h.id) return;
+        if (!client.aims(at.host, at.port)) client.connect(at.host, at.port, h.token, null);
+        client.poke();
+      }).catch(() => { if (get().host?.id === h.id) dial(h); });
     },
 
     addHost: async (cfg) => {
+      // A link can arrive before the stored computers have: added to a list
+      // not read yet, it would be written over all of them.
+      await loaded();
+      switchTurn++;
+      await reachable(cfg);
       const id = cfg.device_id || `${cfg.host}:${cfg.port}`;
-      // one entry per host:port — re-pairing the same computer replaces its token
-      const hosts = [...get().hosts.filter((h) => h.id !== id && !(h.host === cfg.host && h.port === cfg.port)), { ...cfg, id }];
+      // one entry per computer — re-pairing the same one replaces its token
+      const hosts = [...get().hosts.filter((h) => h.id !== id && !sameComputer(h, cfg)), { ...cfg, id }];
       await persistHosts(hosts, id);
       connectTo(hosts.find((h) => h.id === id)!);
     },
 
     switchHost: async (id) => {
+      // Asked for another while this one's port was opening, or removed: that wins.
+      const turn = ++switchTurn;
       const h = get().hosts.find((x) => x.id === id);
       if (!h || id === get().activeHostId) return;
+      await reachable(h);
+      if (turn !== switchTurn || !get().hosts.some((x) => x.id === id)) return;
       await persistHosts(get().hosts, id);
       connectTo(h, true);
     },
@@ -1019,7 +1083,9 @@ export const useStore = create<State>((set, get) => {
       if (wasActive) {
         try { await client.call('device.revoke_self', {}); } catch {}
       }
+      const gone = get().hosts.find((h) => h.id === id);
       const hosts = get().hosts.filter((h) => h.id !== id);
+      if (gone) unreach(gone, hosts);     // a linked computer's key and certificate
       const active = wasActive ? (hosts[0]?.id ?? null) : get().activeHostId;
       const byHost = { ...get().defaultsByHost };
       delete byHost[id];                  // its folders and accounts go with it
@@ -1320,7 +1386,18 @@ export const useStore = create<State>((set, get) => {
 
     createChat: async (d) => {
       const chat = await client.call<Chat>('chat.create', d);
-      set({ chats: { ...get().chats, [chat.id]: chat } });
+      // A chat just made has no history, so its screen has nothing to wait
+      // for: drawn empty at once rather than on the skeleton until a chat.get
+      // that can only say so (29 Nov 2026: two to three seconds after a
+      // reconnect). The screen still asks, and anything live is kept.
+      const st = get();
+      set({
+        chats: { ...st.chats, [chat.id]: chat },
+        ...(st.loadedChats[chat.id] ? {} : {
+          events: { ...st.events, [chat.id]: st.events[chat.id] ?? [] },
+          loadedChats: { ...st.loadedChats, [chat.id]: true },
+        }),
+      });
       return chat;
     },
 
@@ -1358,7 +1435,8 @@ export const useStore = create<State>((set, get) => {
       const form = new FormData();
       form.append('chat_id', chatId);
       form.append('file', { uri, name, type: guessMime(name) } as any);
-      const res = await fetch(`${httpBase(h.host, h.port)}/upload`, {
+      const at = await reach(h);
+      const res = await fetch(`${httpBase(at.host, at.port)}/upload`, {
         method: 'POST', headers: { Authorization: `Bearer ${h.token}` }, body: form,
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.detail || `${tt('uploadFailed')} (${res.status})`);
@@ -1435,7 +1513,7 @@ export const useStore = create<State>((set, get) => {
           if (active && get().conn !== 'online') throw new Error(tt('wsNotConnected'));
           const snap = active
             ? await client.call<DivanSnapshot>('divan.snapshot', {}, DIVAN_TIMEOUT_MS)
-            : await callOnce<DivanSnapshot>(h.host, h.port, h.token, 'divan.snapshot', {}, DIVAN_TIMEOUT_MS);
+            : await reach(h).then((at) => callOnce<DivanSnapshot>(at.host, at.port, h.token, 'divan.snapshot', {}, DIVAN_TIMEOUT_MS));
           put(answered(snap, Date.now() / 1000));
         } catch (e: any) {
           // The last answer stays, and `silent` is where that rule lives — the
@@ -1563,21 +1641,6 @@ export const useStore = create<State>((set, get) => {
       return r?.message || '';
     },
 
-    loadStore: async () => {
-      const r = await client.call<{ sources: StoreSource[] }>('agent.store', {});
-      set({ storeSources: r.sources, storeLoaded: true });
-    },
-
-    installAgent: async (id, accountId) => {
-      await client.call('agent.install', { id, account_id: accountId ?? null });
-      await get().loadAgents(accountId ?? null, freshCwd(get().hostInfo));
-    },
-
-    removeAgent: async (name, accountId) => {
-      await client.call('agent.remove', { name, account_id: accountId ?? null });
-      await get().loadAgents(accountId ?? null, freshCwd(get().hostInfo));
-    },
-
     loadAccounts: async () => {
       const r = await client.call('account.list', {});
       set({ accounts: r.accounts, accountsLoaded: true });
@@ -1683,7 +1746,7 @@ function guessMime(name: string) {
 
 export interface TimelineItem {
   key: string;
-  kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch';
+  kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch' | 'learned';
   data: any;
   result?: any;
   decision?: string | null;
@@ -1720,6 +1783,8 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
       // answer that follows comes from a session that was handed a summary.
       case 'account.switched': items.push({ key: `s${ev.seq}`, kind: 'switch', data: ev.data }); break;
       case 'pool.exhausted': items.push({ key: `x${ev.seq}`, kind: 'switch', data: { ...ev.data, to: null } }); break;
+      // Hermes's review after a turn, shown only when it changed something.
+      case 'hermes.review': if (ev.data?.actions?.length) items.push({ key: `h${ev.seq}`, kind: 'learned', data: ev.data }); break;
     }
   }
   return groupTools(items);
@@ -1771,6 +1836,7 @@ export function useT() {
 /** Absolute, authenticated URL for a file that lives on the active computer. */
 export function fileUrl(path: string): string | null {
   const h = useStore.getState().host;
-  if (!h) return null;
-  return `${httpBase(h.host, h.port)}/files?path=${encodeURIComponent(path)}&token=${encodeURIComponent(h.token)}`;
+  const at = h && addressOf(h);
+  if (!h || !at) return null;
+  return `${httpBase(at.host, at.port)}/files?path=${encodeURIComponent(path)}&token=${encodeURIComponent(h.token)}`;
 }

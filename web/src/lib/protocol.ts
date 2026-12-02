@@ -375,6 +375,16 @@ export interface LoginPrompt {
   code: string | null;
   needs_code: boolean;
   expires_at: number;
+  /** The computer runs the sign-in page itself and wants only the code (or
+   *  the link) Claude e-mailed to `email`. */
+  mail?: boolean;
+  email?: string | null;
+  /** Why the last code or link did not work. */
+  mail_error?: string | null;
+  /** The computer has the authorization code and is finishing. */
+  finishing?: boolean;
+  /** A captcha the page put up, handed to the phone to solve. */
+  captcha_id?: string | null;
 }
 
 export interface LoginDone {
@@ -710,4 +720,70 @@ export interface DivanSnapshot {
    *  the figure. */
   activity?: Record<string, RepoActivity>;
   queue: { available?: boolean; last_tick?: number | null; paused_until?: number | null };
+}
+
+/** What a resident agent is doing now (`agent.presence`, docs/RESIDENTS.md). */
+export type PresenceState = 'paused' | 'needs_you' | 'thinking' | 'working' | 'failed' | 'news' | 'resting' | 'idle';
+export interface Presence {
+  agent_id: string;
+  state: PresenceState;
+  detail: string;
+  since: number | null;
+  home_chat_id: string | null;
+  /** The step it is on, in words ("Reading server.py"), while it works. */
+  step?: string;
+}
+
+/** A resident agent, as `resident.list` gives one. */
+export interface Resident {
+  agent_id: string;
+  home_chat_id: string | null;
+  provider: string | null;
+  account_id: string | null;
+  proactivity: 'off' | 'low' | 'normal' | 'high';
+  quiet_hours: string | null;
+  paused: boolean;
+  /** Deciding on its own routines, in the first run of its life. */
+  settling?: boolean;
+  routines: number;
+  label?: string;
+  description?: string;
+  /** `avatar-1`..`avatar-8`, `doctor` or `engineer`; absent draws the first avatar. */
+  character?: string | null;
+  color?: string | null;
+  /** The home chat's last line. */
+  last?: string;
+  presence?: Presence;
+}
+
+export interface Routine {
+  id: string;
+  agent_id: string;
+  title: string;
+  prompt: string;
+  schedule: string;
+  kind: 'check' | 'task';
+  model: string | null;
+  cwd: string | null;
+  enabled: boolean;
+  next_run_at: number | null;
+  last_run_at: number | null;
+  last_status: string | null;
+  fail_streak: number;
+  created_by: string | null;
+  /** What holds it at its next time (`paused`, `proactivity_off`, `quiet_hours`), and when it really runs. */
+  held?: string | null;
+  next_effective?: number | null;
+}
+
+export interface RoutineRun {
+  id: number;
+  routine_id: string;
+  status: 'running' | 'quiet' | 'reported' | 'failed' | 'skipped';
+  started_at: number | null;
+  ended_at: number | null;
+  chat_id: string | null;
+  note: string | null;
+  delivered: number;
+  title: string | null;
 }

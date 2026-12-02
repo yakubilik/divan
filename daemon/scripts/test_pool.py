@@ -463,9 +463,10 @@ async def scenario_mid_turn(db) -> None:
 
     # Something typed while the turn ran; it belongs to the chat, not to the
     # sign-in, and has to survive the move.
-    await s.send("and this too", None)
+    await s.send("and this too", None, phone=True)
     check(len(s.queued) == 1, "the second message is queued behind the turn")
 
+    s._asked_at -= 120  # long enough that the end of the work is pushed
     moved = await s.handover("acct-3")
     check(moved, "the pool can take a running turn off the account")
     await s.running
@@ -513,7 +514,7 @@ def stub_host(db, accounts, sessions, **settings):
     host.swept = []
     host._sweep_later = host.swept.append
     for name in ("_limit_rows", "_sessions_on", "_pool_next", "_pool_next_for", "_pool_plan",
-                 "_pool_pick", "_pool_sweep", "_remember_limits", "_fresh_usage",
+                 "_pool_on", "_pool_pick", "_pool_sweep", "_remember_limits", "_fresh_usage",
                  "_recheck_blocked"):
         setattr(host, name, getattr(Server, name).__get__(host))
     host._learn_steps = Server._learn_steps          # a staticmethod, not bound

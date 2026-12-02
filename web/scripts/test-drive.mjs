@@ -140,14 +140,18 @@ const { useThresholds, DEFAULT_THRESHOLDS } = await load('src/lib/machine.js');
 const fixture = await import(pathToFileURL(join(web, 'scripts', 'divan-fixture.js')).href);
 const { boards } = await import(pathToFileURL(join(web, 'scripts', 'overview-fixture.js')).href);
 const { wall: tickets, ticket: queueTicket } = await import(pathToFileURL(join(web, 'scripts', 'ticket-fixture.js')).href);
-const { host: fixtureHost, chat: fakeChat } = await import(pathToFileURL(join(web, 'scripts', 'panel-fixture.js')).href);
+const { host: fixtureHost, chat: fakeChat, NOW } = await import(pathToFileURL(join(web, 'scripts', 'panel-fixture.js')).href);
 /** The fixture's computer, with its chats a minute old by this machine's clock.
  *  The fixture is set at one fixed moment and the chat list keeps only the last
  *  day, so read as it stands every chat on it would be in the archive. */
 const fakeHost = () => {
   const host = fixtureHost();
   const at = Date.now() / 1000 - 60;
-  return { ...host, chats: host.chats.map((c) => ({ ...c, updated_at: at })) };
+  // The plan windows likewise: one past its reset is not quoted at all.
+  const shift = Date.now() / 1000 - NOW;
+  const limits = Object.fromEntries(Object.entries(host.limits ?? {}).map(([k, ws]) => [k,
+    ws.map((w) => ({ ...w, at: w.at + shift, resets_at: w.resets_at == null ? null : w.resets_at + shift }))]));
+  return { ...host, limits, chats: host.chats.map((c) => ({ ...c, updated_at: at })) };
 };
 
 const React = await import('react');
@@ -1968,7 +1972,7 @@ group('the Dashboard and its Composer (HANDOVER §4.1, §5)');
   const offered = [...doc.querySelectorAll('[data-i]')].map((e) => e.textContent ?? '').join(' | ');
   await press('k');
   const wanted = ['New chat', 'Dashboard', 'Chat', 'Machine', 'Settings',
-    ...MACHINE_ROWS.map((r) => `Machine › ${r.label}`), 'Machine › Folders', 'Machine › Agents on this computer',
+    ...MACHINE_ROWS.map((r) => `Machine › ${r.label}`), 'Machine › Folders',
     'Machine › Update', 'Machine › This computer', 'Machine › Sessions and plan limits', 'Light theme'];
   ok('Back from a project is the Dashboard, a reload redraws the page it was on, and every old destination is offered',
     backHome && reloads.every(Boolean) && wanted.every((x) => offered.includes(x))
@@ -2798,7 +2802,7 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   }
   const under = {};
   for (const [tab, pages] of [['Computers', ['screen', 'projects', 'fleet', 'update']],
-                              ['Accounts', ['quota']], ['Settings', ['about', 'executors', 'agents']]]) {
+                              ['Accounts', ['quota']], ['Settings', ['about', 'executors']]]) {
     await click(machineTab(tab));
     for (const v of pages) {
       await click(doc.querySelector(`nav a[href="/machine/${v}"]`));
@@ -2823,13 +2827,6 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   const command = sent('chat.send', (d) => d.chat_id === 'c1' && d.text === 'git status')
     && (doc.body.textContent ?? '').includes('On branch main, nothing to commit.');
   await act(async () => { w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
-  // agent.install, from Executors › Agents on this computer
-  await reload('/machine/agents');
-  await settle();
-  const install = find('Install');
-  if (install) await click(install);
-  await settle();
-  const installed = sent('agent.install', (d) => d.id === 'reviewer');
   // account.login and account.delete, from Settings › This computer › Accounts
   await reload('/machine/preferences');
   const accountsRow = [...doc.querySelectorAll('nav button')].find((b) => (b.textContent ?? '').trim().startsWith('Accounts'));
@@ -2849,11 +2846,11 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   if (confirmDel) await click(confirmDel);
   await settle();
   const deleted = sent('account.delete');
-  ok('Machine has four tabs at their own paths (Computers, Accounts, Terminal, Settings); Screen, Folders, Sessions, Update, Quota, Preferences, Executors and Agents sit under one; Terminal takes a command; agent.install, account.login and account.delete still go out',
+  ok('Machine has four tabs at their own paths (Computers, Accounts, Terminal, Settings); Screen, Folders, Sessions, Update, Quota, Preferences and Executors sit under one; Terminal takes a command; account.login and account.delete still go out',
     JSON.stringify(paths) === JSON.stringify(['/machine/accounts', '/machine/terminal', '/machine/settings', '/machine/machines'])
-    && Object.values(under).every(Boolean) && Object.keys(under).length === 8
-    && command && installed && login && deleted,
-    JSON.stringify({ paths, under, command, installed, login, deleted }));
+    && Object.values(under).every(Boolean) && Object.keys(under).length === 7
+    && command && login && deleted,
+    JSON.stringify({ paths, under, command, login, deleted }));
 
   // 5 · unreachable, running, the quota ring
   studioSnap = { ...fixture.studio(), quota: { enabled: true, accounts: 2, blocked: 0, spent: false,

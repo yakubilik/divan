@@ -622,7 +622,6 @@ group('the screens the panel already had');
   const screens = {
     Fleet: ['src/screens/Fleet.js', 'Fleet', { onOpenChat() {}, onNewChat() {} }],
     Projects: ['src/screens/Projects.js', 'Projects', { onNewChatIn() {}, onOpenChat() {} }],
-    Agents: ['src/screens/Agents.js', 'Agents', { onStartChat() {} }],
     Terminal: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {}, view: 'chats' }],
     Shell: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {} }],
     Screen: ['src/screens/Screen.js', 'Screen', {}],
@@ -736,7 +735,7 @@ group('the screens the panel already had');
   const drawerPages = (world) => Object.fromEntries(DRAWER.map((v) => (
     [`Machine·${v}`, ['src/screens/Machine.js', 'Machine', {
       view: v, fleet: FLEET[world], onView() {}, onOpenChat() {}, onNewChat() {},
-      onNewChatIn() {}, onStartChat() {}, onPeek() {},
+      onNewChatIn() {}, onPeek() {},
     }]]
   )));
 
@@ -763,7 +762,7 @@ group('the screens the panel already had');
   ok('every screen still stands up: alone, paired, stale and unreachable',
     broken.length === 0, broken.join('\n    '));
   ok('…and that is every page of the Machine place as well as every screen',
-    DRAWER.length === 16
+    DRAWER.length === 15
     && DRAWER.every((v) => (drawn[`screen:Machine·${v} unreachable`] ?? '').length > 400),
     DRAWER.map((v) => `${v} ${(drawn[`screen:Machine·${v} unreachable`] ?? '').length}`).join(' · '));
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));
@@ -1060,6 +1059,8 @@ group('the fades that are left are the ones that were decided');
     // An approval form's submit while it is sending or has nothing to send —
     // the disabled control, the same as the chat's own send.
     'src/components/ApprovalForm.tsx': ['busy || !response ? 0.5 : 1'],
+    // …and making an agent with no name yet, the same disabled control.
+    'src/components/Roster.tsx': ['busy || !name.trim() ? 0.5 : 1'],
   };
   const undecided = [];
   const walk = (dir) => {
@@ -1282,17 +1283,26 @@ group('every carried screen asks its computer for exactly what it did');
   /** …and the requests gained on purpose. The folder a new chat opens in
    *  became the computer's (ustabasi #299): Settings sets it with
    *  `host.default_cwd`, and the fleet hands it the folder this browser used
-   *  to remember, once. */
+   *  to remember, once. The fleet also takes `limits.changed`, the computer
+   *  saying a sign-in's plan moved without a turn on it. */
   const ASKS = {
     'src/lib/actions.ts': ['host.default_cwd'],
-    'src/lib/fleet.ts': ['host.default_cwd'],
+    'src/lib/fleet.ts': ['host.default_cwd', 'limits.changed'],
+    // An account added here whose sign-in was left is deleted only if the
+    // computer, asked again, still has it signed out.
+    'src/screens/Preferences.tsx': ['account.list'],
+  };
+  /** …and the requests dropped on purpose: the Agents page, the store and
+   *  its install and remove left the panel on 2 Dec 2026. */
+  const DROPS = {
+    'src/lib/actions.ts': ['agent.install', 'agent.remove', 'agent.store'],
   };
   const allow = (f, before) => {
     const [reqs, drives] = JSON.parse(before);
     const dropped = ON_PURPOSE[f] ?? [];
     const gained = (GAINED[f] ?? []).filter((d) => !drives.includes(d));
     const asks = (ASKS[f] ?? []).filter((r) => !reqs.includes(r));
-    return JSON.stringify([[...reqs, ...asks].sort(), [...drives.filter((d) => !dropped.includes(d)), ...gained].sort()]);
+    return JSON.stringify([[...reqs.filter((r) => !(DROPS[f] ?? []).includes(r)), ...asks].sort(), [...drives.filter((d) => !dropped.includes(d)), ...gained].sort()]);
   };
   const CARRIED = carried();
   let was = null;

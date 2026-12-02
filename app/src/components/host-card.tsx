@@ -77,7 +77,7 @@ export function HostCard({ style }: { style?: object }) {
         // A computer that is not the held one has no socket open, so it has no
         // state to claim: a hollow dot, as on the Computers sheet.
         <ListRow key={h.id} boxed lead={<StatusDot state="quiet" hollow />}
-          title={h.name} note={`${h.host}:${h.port}`} noteMono
+          title={h.name} note={h.link ? h.host : `${h.host}:${h.port}`} noteMono
           style={{ paddingVertical: 10, paddingHorizontal: 14, gap: 10 }}
           onPress={() => pick(h.id)} />
       ))}

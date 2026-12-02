@@ -53,7 +53,6 @@ const chatPlace = src('app/chat/index.tsx');
 const firstWord = src('src/components/first-word.tsx');
 const machine = src('app/machine.tsx');
 const conversation = src('app/chat/[id].tsx');
-const agents = src('app/agents.tsx');
 const hostSheet = src('app/host-sheet.tsx');
 const settings = src('app/settings.tsx');
 const tap = src('src/tap.ts');
@@ -284,7 +283,7 @@ const routes = rows.map((r) => r.route);
 
 checks.push(
   ['the Machine list holds the screens that were about a computer',
-    eq(routes, ['/machines', '/executors', '/agents', '/screen', '/accounts', '/pool', '/call', '/settings'])],
+    eq(routes, ['/machines', '/executors', '/screen', '/accounts', '/pool', '/talk', '/settings'])],
   ['…in the frame’s shape: a name, a grey line, and a chevron one level deeper',
     rows.every((r) => r.title && r.note) && /ListRow/.test(src('src/components/machine.tsx'))],
   ['…and the machines row says how many answered',
@@ -302,16 +301,12 @@ checks.push(
   // The call aside: the chat list has the general call in its header (#142).
   ['…and no other place leads to one of them, the call aside',
     routes.every((route) => !new RegExp(`'${route}'`).test(dash)
-      && (route === '/call' || !new RegExp(`'${route}'`).test(chatPlace)))],
+      && (route === '/talk' || !new RegExp(`'${route}'`).test(chatPlace)))],
   ['pairing is inside it too, behind the machines it adds one to',
     /'\/pair'|pathname: '\/pair'/.test(hostSheet) && /pathname: '\/pair'/.test(machine)],
 
   // Moved, not rewritten. Every one of these is a feature the old top level
   // had, asked for where it now lives.
-  ['the agents screen kept its grid, its account picker and the store',
-    /<AgentCard/.test(agents) && /pickAccount/.test(agents) && /'\/agent-store'/.test(agents)],
-  ['…and lost the computer picker and the chats tab that sat over it',
-    !/HomeTop/.test(agents) && !/<Tabs /.test(agents) && /<BackBar/.test(agents)],
   ['the computer picker still switches, unpairs, adds and shows a screen',
     /switchHost\(/.test(hostSheet) && /removeHost\(/.test(hostSheet)
     && /'\/screen'/.test(hostSheet) && /'\/pair'/.test(hostSheet)],
@@ -508,10 +503,10 @@ checks.push(
   // has a phone in its header as well as the Machine list having a row.
   // The Dashboard opens conversations, so it reaches the phone through them.
   ['…and from neither of the other two places, the call aside',
-    routes.every((route) => route === '/call' || (!fromDashboard.has(route) && !fromChat.has(route)))],
+    routes.every((route) => route === '/talk' || (!fromDashboard.has(route) && !fromChat.has(route)))],
   ['a conversation can pick up the phone',
     // …carrying the conversation's id, so the call talks to it (#143).
-    fromChat.has('/call') && /router\.push\(\{ pathname: '\/call', params: \{ chat: id \} \}\)/.test(conversation)],
+    fromChat.has('/talk') && /router\.push\(\{ pathname: '\/talk', params: \{ chat: id \} \}\)/.test(conversation)],
 
   // Everything a conversation needs is inside its own place: the list, the
   // ones put away, and the form that starts a new one. None of it is a screen

@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import time
 
-from .config import CONFIG_DIR, Config, LOG_DIR, DEFAULT_PORT, lan_ip
+from .config import CONFIG_DIR, CONFIG_PATH, Config, LOG_DIR, DEFAULT_PORT, lan_ip
 
 
 def _sanitize_env() -> None:
@@ -102,10 +102,61 @@ def cmd_serve(args: argparse.Namespace) -> None:
                     proxy_headers=False,
                     ws_ping_interval=None, ws_ping_timeout=None, timeout_graceful_shutdown=5)))
         print(f"divan {cfg.host_name} listening on: " + ", ".join(f"ws://{h}:{cfg.port}/ws" for h in binds))
+        # The link door (link.py), if it was turned on: TLS on every interface,
+        # handing what passes to this daemon's own port. Loopback when the
+        # daemon is bound there, which it is unless `--bind` said otherwise.
+        door = None
+        relayer = None
+        carrier = None
+        if cfg.link:
+            from .link import Door, Identity
+            inner = next((b for b in binds if b.startswith("127.")), binds[0])
+            try:
+                door = Door(cfg, Identity.load(), (inner, cfg.port), on_paired=srv.link_paired)
+                await door.start(None, cfg.resolve_link_port())
+                print(f"link door on port {cfg.resolve_link_port()}, every interface")
+            except (OSError, ValueError) as exc:
+                # A port somebody else holds, or an identity file that cannot
+                # be read, costs the door and not the daemon: the phones that
+                # come over the tailnet are not this door's.
+                print(f"link door not opened (port {cfg.resolve_link_port()}): {exc}", file=sys.stderr)
+                logging.getLogger("rac.link").error("link door not opened: %s", exc)
+                door = None
+            from .link import RelayClient, parse_relay
+            relay_at = parse_relay(cfg.link_relay)
+            if cfg.link_relay and relay_at is None:
+                print(f"link_relay is not host:port, ignored: {cfg.link_relay!r}", file=sys.stderr)
+            # No door, no relay: there would be nothing to bring a caller to.
+            if relay_at is not None and door is not None:
+                relayer = asyncio.create_task(
+                    RelayClient(door.identity, relay_at, cfg.resolve_link_port(), cfg.link_relay,
+                                door=door).run())
+            # A tunnel on this machine, for a phone that is away and a house with
+            # no server for a relay: its end here is a carrier on loopback.
+            from .link import Carrier, parse_tunnel
+            if cfg.link_tunnel and parse_tunnel(cfg.link_tunnel) is None:
+                print(f"link_tunnel is not a host name, ignored: {cfg.link_tunnel!r}", file=sys.stderr)
+            elif cfg.link_tunnel and door is not None:
+                try:
+                    carrier = Carrier(cfg, door, cfg.resolve_link_port())
+                    await carrier.start(cfg.resolve_link_carrier_port())
+                    print(f"link door's tunnel carrier on 127.0.0.1:{cfg.resolve_link_carrier_port()}, "
+                          f"for {parse_tunnel(cfg.link_tunnel)}")
+                except (OSError, ValueError, OverflowError, ImportError) as exc:
+                    print(f"tunnel carrier not opened (port {cfg.resolve_link_carrier_port()}): {exc}",
+                          file=sys.stderr)
+                    logging.getLogger("rac.link").error("tunnel carrier not opened: %s", exc)
+                    carrier = None
+        linked = asyncio.create_task(srv.link_peers.run())
         reaper = asyncio.create_task(srv.reaper())
+        # A device revoked from the CLI loses its open sockets within a second.
+        revoked = asyncio.create_task(srv.revocation_watch())
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())
         follower = asyncio.create_task(srv.follow_tickets())
+        usage = asyncio.create_task(srv.usage_loop())
+        # Resident agents' routines, and what each agent is doing now.
+        routines = asyncio.create_task(srv.residents_loop())
         # Plane's board and the queue: a queue-labelled item moved to In Progress
         # is filed, and what the queue does with it comes back (plane_sync.py).
         planer = asyncio.create_task(srv.plane_sync.loop()) if cfg.plane.get("url") else None
@@ -133,23 +184,131 @@ def cmd_serve(args: argparse.Namespace) -> None:
         try:
             await asyncio.gather(*(s.serve() for s in servers))
         finally:
+            linked.cancel()
             reaper.cancel()
+            revoked.cancel()
             updater.cancel()
             resumer.cancel()
             follower.cancel()
+            usage.cancel()
+            routines.cancel()
             if planer is not None:
                 planer.cancel()
             warmer.cancel()
             watch.cancel()
             learner.cancel()
             stop.cancel()
+            if relayer is not None:
+                relayer.cancel()
+            if carrier is not None:
+                await carrier.close()
+            if door is not None:
+                await door.close()
             # Held CLIs are let go of, not stopped: the next daemon takes them
             # back with their turns still running (`held.py`).
             await srv.sessions.detach_all()
             await srv.terms.close_all()
-            await srv.concierge.close()
+            await srv.talk.stop()
 
     asyncio.run(main())
+
+
+def _here(args: argparse.Namespace) -> dict:
+    """Which agent a routine command is about: the chat it is run from, the
+    way `ustabasi add` knows its chat, or one named with `--agent`."""
+    here = os.environ.get("DIVAN_CHAT_ID")
+    if getattr(args, "agent", None):
+        return {"agent_id": args.agent, **({"from_chat": here} if here else {})}
+    chat = getattr(args, "chat", None) or here
+    if not chat:
+        raise SystemExit("run this from inside a Divan chat, or name the agent with --agent")
+    return {"chat_id": chat, **({"from_chat": here} if here and here != chat else {})}
+
+
+def _from() -> dict:
+    here = os.environ.get("DIVAN_CHAT_ID")
+    return {"from_chat": here} if here else {}
+
+
+def _when(t: float | None) -> str:
+    return time.strftime("%a %d %b %H:%M", time.localtime(t)) if t else "-"
+
+
+def _routine_line(r: dict) -> str:
+    state = "on" if r.get("enabled") else "off"
+    last = f", last {r['last_status']} {_when(r.get('last_run_at'))}" if r.get("last_status") else ""
+    return (f"{r['id']}  [{state}] {r['title']} ({r['kind']}, {r['schedule']}) "
+            f"next {_when(r.get('next_run_at'))}{last}")
+
+
+def cmd_routine(args: argparse.Namespace) -> None:
+    """`divan routine add|list|pause|resume|rm|run|runs`: an agent's own schedule,
+    from the chat it lives in. See docs/RESIDENTS.md."""
+    cfg = Config.load()
+    what = args.what
+
+    def call(typ: str, data: dict) -> dict:
+        return asyncio.run(_protocol(cfg, typ, data))
+
+    if what == "add":
+        prompt = " ".join(args.prompt).strip()
+        if prompt == "-" or not prompt:
+            prompt = sys.stdin.read().strip()
+        r = call("routine.add", {**_here(args), "title": args.title, "prompt": prompt,
+                                 "schedule": args.schedule, "kind": args.kind, "model": args.model})
+        print("added  " + _routine_line(r))
+    elif what == "list":
+        r = call("routine.list", _here(args))
+        for x in r.get("routines") or []:
+            print(_routine_line(x))
+        if not r.get("routines"):
+            print("no routines")
+        if args.runs:
+            for x in r.get("runs") or []:
+                print(f"  run {x['id']}  {x.get('title')}: {x['status']} {_when(x.get('started_at'))}"
+                      + (f"  ({x['note']})" if x.get("note") else ""))
+    elif what in ("pause", "resume"):
+        r = call("routine.update", {**_from(), "id": args.id, "enabled": what == "resume"})
+        print(_routine_line(r))
+    elif what == "rm":
+        call("routine.remove", {**_from(), "id": args.id})
+        print(f"removed {args.id}")
+    elif what == "run":
+        r = call("routine.run", {**_from(), "id": args.id})
+        print(f"started run {r['run_id']}; its result arrives in the agent's chat")
+    elif what == "edit":
+        data = {**_from(), "id": args.id}
+        for k in ("title", "schedule", "kind", "model"):
+            if getattr(args, k, None):
+                data[k] = getattr(args, k)
+        if args.prompt:
+            prompt = " ".join(args.prompt).strip()
+            data["prompt"] = sys.stdin.read().strip() if prompt == "-" else prompt
+            if not data["prompt"]:
+                raise SystemExit("empty instructions; the routine was not changed")
+        print(_routine_line(call("routine.update", data)))
+
+
+def cmd_resident(args: argparse.Namespace) -> None:
+    """`divan resident set|show`: how forward the agent is, and when it keeps quiet."""
+    cfg = Config.load()
+    data = _here(args)
+    if args.what == "set":
+        if args.proactivity:
+            data["proactivity"] = args.proactivity
+        if args.quiet is not None:
+            data["quiet_hours"] = args.quiet
+        if args.pause:
+            data["paused"] = True
+        if args.unpause:
+            data["paused"] = False
+        r = asyncio.run(_protocol(cfg, "resident.set", data))["resident"]
+    else:
+        r = asyncio.run(_protocol(cfg, "resident.home", {**data, "create": False}))["resident"]
+    p = r.get("presence") or {}
+    print(f"{r['agent_id']}: proactivity {r['proactivity']}, quiet hours {r.get('quiet_hours') or 'none'}, "
+          f"{'paused' if r.get('paused') else 'active'}, {r.get('routines', 0)} routine(s) on, "
+          f"now {p.get('state', '?')}, home chat {r.get('home_chat_id')}")
 
 
 def cmd_secret(args: argparse.Namespace) -> None:
@@ -213,8 +372,42 @@ def cmd_captcha(args: argparse.Namespace) -> None:
     sys.exit(0 if state == "solved" else 1)
 
 
+def _pair_link(cfg: Config, name: str) -> None:
+    """`divan pair --link`: a code for the link door instead of a token.
+
+    What is printed is good once and for ten minutes, and names the daemon's
+    certificate, so the QR code is neither a lasting secret nor something a
+    phone could be talked into trusting another computer with. The token is
+    made when the phone spends the code, and never appears here.
+    """
+    if not cfg.link:
+        raise SystemExit("The link door is off. Set `link = true` in "
+                         f"{CONFIG_PATH} and restart the daemon, then pair again.")
+    from . import link
+    from .config import tailscale_ip
+    port = cfg.resolve_link_port()
+    addrs = [f"{ip}:{port}" for ip in dict.fromkeys([lan_ip(), tailscale_ip()]) if ip]
+    if not addrs:
+        raise SystemExit("No address a phone could reach this computer on (no network?).")
+    relay = cfg.link_relay if link.parse_relay(cfg.link_relay) else ""
+    tunnel = link.parse_tunnel(cfg.link_tunnel) or ""
+    text = link.pair_link(link.Identity.load().fp, link.mint_code(name), addrs, cfg.host_name, relay, tunnel)
+    try:
+        import qrcode
+        qr = qrcode.QRCode(border=1)
+        qr.add_data(text)
+        qr.print_ascii(invert=True)
+    except Exception:
+        pass
+    print(f"\nDevice: {name}  Host: {', '.join(addrs)}")
+    print(f"Good once, for {link.PAIR_TTL_S // 60} minutes. Or open this link on the phone:")
+    print(text)
+
+
 def cmd_pair(args: argparse.Namespace) -> None:
     cfg = Config.load()
+    if getattr(args, "link", False):
+        return _pair_link(cfg, args.name)
     dev, token = cfg.add_device(args.name)
     # The phone must reach the Tailscale address even when the daemon only binds
     # 127.0.0.1 (Windows without admin: `tailscale serve` forwards to loopback).
@@ -266,9 +459,11 @@ def cmd_web(args: argparse.Namespace) -> None:
     dev, token = cfg.add_device(args.name, tunnel=bool(args.at))
     host, port = (args.at, 443) if args.at else ("127.0.0.1", cfg.port)
     scheme = "https" if args.at else "http"
-    url = f"{scheme}://{host}:{port}/#" + urlencode({
-        "t": token, "h": host, "p": port, "n": cfg.host_name, "d": dev.id,
-    })
+    # Token and device id, nothing else: the panel reads the address and the port
+    # off the page it was served from. A fragment of 100 characters or more does
+    # not survive a Cloudflare Access one-time-PIN sign-in (its form carries only
+    # a shorter one over), and the browser then lands on a panel with no key.
+    url = f"{scheme}://{host}:{port}/#" + urlencode({"t": token, "d": dev.id})
     print(f"Device: {dev.name} ({dev.id})")
     print(url)
     if args.at and not cfg.tunnel_allow_ips:
@@ -298,7 +493,7 @@ def cmd_peer(args: argparse.Namespace) -> None:
     connecting with it, and keeps it in peers.json. The token is never printed
     back: `list` shows names and addresses only.
     """
-    from . import fleet
+    from . import fleet, link_peer
     cfg = Config.load()
     peers = fleet.Directory(CONFIG_DIR / "peers.json")
     if args.what == "list":
@@ -308,27 +503,43 @@ def cmd_peer(args: argparse.Namespace) -> None:
             print("(no peers)")
         return
     if args.what == "remove":
-        gone = peers.remove(args.target)
+        gone = peers.get(args.target)
         if gone is None:
             print("no such peer")
             sys.exit(1)
-        asyncio.run(fleet.revoke(gone))
+        peers.remove(gone.id)
+        asyncio.run(fleet.retire(gone, None, peers))
         print(f"removed {gone.name} ({gone.id})")
         return
-    try:
-        fields = fleet.parse_link(args.target)
-        info = asyncio.run(fleet.probe(fields["host"], fields["port"], fields["token"]))
-    except fleet.PeerError as exc:
-        print(f"{exc.code}: {exc}", file=sys.stderr)
+    asked = getattr(args, "replace", None)
+    old = peers.get(asked) if asked else None
+    if asked and old is None:
+        print("no such peer to replace", file=sys.stderr)
         sys.exit(2)
     names = cfg.person_names()
     owner = args.owner or (names[0] if names else None)
     if owner and names and owner not in names:
         print(f"no such person: {owner}", file=sys.stderr)
         sys.exit(2)
-    peer, replaced = peers.put(fields, str(info.get("name") or fields["name"])[:80], owner)
+    from . import link
+    identity = link.link_dir() / "identity.pem"
+    try:
+        fields = asyncio.run(fleet.register(args.target, link.Identity.load().fp if identity.exists() else ""))
+    except fleet.PeerError as exc:
+        print(f"{exc.code}: {exc}", file=sys.stderr)
+        sys.exit(2)
+    old = old or peers.match(fields)
+    old_pem = None
+    if old is not None and old.link and link_peer.pem_path(old.link["fp"]).exists():
+        old_pem = link_peer.pem_path(old.link["fp"]).read_bytes()
+    try:
+        peer, replaced = peers.put(fields, str(fields["info"].get("name") or fields["name"])[:80], owner, cfg.port, asked)
+    except (link_peer.LinkPeerError, OSError) as exc:
+        asyncio.run(fleet.give_back(fields))
+        print(f"not registered: {exc}", file=sys.stderr)
+        sys.exit(2)
     if replaced is not None:
-        asyncio.run(fleet.revoke(replaced))
+        asyncio.run(fleet.retire(replaced, old_pem, peers))
     print(f"{'re-paired' if replaced else 'registered'} {peer.name} ({peer.id}) at {peer.addr}")
 
 
@@ -764,6 +975,14 @@ def cmd_install(args: argparse.Namespace) -> None:
         "ProgramArguments": [str(exe), "serve"],
         "RunAtLoad": True,
         "KeepAlive": True,
+        # Without this launchd runs the job as "Standard": every thread of the
+        # daemon, and of whatever it starts, is clamped to Utility QoS and its
+        # disk I/O to a lower tier. On a busy computer that is an event loop
+        # that wakes half a minute late and every client frozen meanwhile.
+        "ProcessType": "Interactive",
+        # launchd's default is 256 open files, and each client, relay and
+        # held CLI takes a few: a daemon at the limit refuses connections.
+        "SoftResourceLimits": {"NumberOfFiles": 8192},
         "WorkingDirectory": str(Path.home()),
         "StandardOutPath": str(LOG_DIR / "launchd.out.log"),
         "StandardErrorPath": str(LOG_DIR / "launchd.err.log"),
@@ -874,11 +1093,21 @@ def setup_logging(log_dir: Path, stderr=None) -> list[logging.Handler]:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["talk-engine"]:
+        # A process of its own, logging to its own stderr: never into the
+        # daemon's rotating log, which another process owns.
+        from .talk.engine import main as engine_main
+        sys.argv = [sys.argv[0] + " talk-engine", *sys.argv[2:]]
+        engine_main()
+        return
     p = argparse.ArgumentParser(prog="divan")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve"); s.add_argument("--bind", nargs="*"); s.add_argument("--port", type=int)
     s.set_defaults(fn=cmd_serve)
-    s = sub.add_parser("pair"); s.add_argument("--name", default="iPhone"); s.set_defaults(fn=cmd_pair)
+    s = sub.add_parser("pair"); s.add_argument("--name", default="iPhone")
+    s.add_argument("--link", action="store_true",
+                   help="pair through the link door: a one-time code, no tailnet needed")
+    s.set_defaults(fn=cmd_pair)
     s = sub.add_parser("web", help="open the desktop panel in a browser")
     s.add_argument("--name", default="Panel"); s.add_argument("--no-open", action="store_true")
     s.add_argument("--at", metavar="HOSTNAME",
@@ -889,8 +1118,9 @@ def main() -> None:
     s.set_defaults(fn=cmd_demo_seed)
     s = sub.add_parser("peer", help="the other computers this one shows in the panel")
     s.add_argument("what", choices=["add", "list", "remove"])
-    s.add_argument("target", nargs="?", default="", help="add: the pairing link; remove: the peer id")
+    s.add_argument("target", nargs="?", default="", help="add: the link `divan pair` or `divan pair --link` printed; remove: the peer id")
     s.add_argument("--owner", help="whose credential it is (a name in `people`); default the first")
+    s.add_argument("--replace", metavar="ID", help="add: the row this is another way to reach, which keeps its id")
     s.set_defaults(fn=cmd_peer)
     s = sub.add_parser("devices"); s.set_defaults(fn=cmd_devices)
     s = sub.add_parser("revoke"); s.add_argument("device_id"); s.set_defaults(fn=cmd_revoke)
@@ -899,6 +1129,36 @@ def main() -> None:
     s = sub.add_parser("unlock", help="lift a tunnel lock on an address, without a restart")
     s.add_argument("addr"); s.set_defaults(fn=cmd_unlock)
     s = sub.add_parser("status"); s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("routine", help="an agent's own schedule: add, list, pause, resume, rm, run")
+    rt = s.add_subparsers(dest="what", required=True)
+    for name in ("add", "list", "pause", "resume", "rm", "run", "edit"):
+        q = rt.add_parser(name)
+        q.add_argument("--agent", help="the agent, when not run from its chat")
+        q.add_argument("--chat", help="the chat, when DIVAN_CHAT_ID is not set")
+        if name in ("pause", "resume", "rm", "run", "edit"):
+            q.add_argument("id")
+        if name in ("add", "edit"):
+            q.add_argument("--title", required=name == "add")
+            q.add_argument("--schedule", required=name == "add",
+                           help="every 30m | daily 08:00 | weekdays 09:00 | mon,thu 09:30 | at 2026-12-01 09:00 | cron")
+            q.add_argument("--kind", choices=["check", "task"], default="check" if name == "add" else None)
+            q.add_argument("--model")
+            q.add_argument("prompt", nargs="*", help="the instructions; '-' or nothing reads stdin")
+        if name == "list":
+            q.add_argument("--runs", action="store_true", help="the newest runs too")
+    s.set_defaults(fn=cmd_routine)
+    s = sub.add_parser("resident", help="an agent's proactivity, quiet hours and pause")
+    rs = s.add_subparsers(dest="what", required=True)
+    for name in ("set", "show"):
+        q = rs.add_parser(name)
+        q.add_argument("--agent")
+        q.add_argument("--chat")
+        if name == "set":
+            q.add_argument("--proactivity", choices=["off", "low", "normal", "high"])
+            q.add_argument("--quiet", help="22:00-08:00, or off")
+            q.add_argument("--pause", action="store_true")
+            q.add_argument("--unpause", action="store_true")
+    s.set_defaults(fn=cmd_resident)
     s = sub.add_parser("secret", help="keep a key from stdin in the keychain, to share in a chat")
     s.add_argument("what", choices=["put"])
     s.add_argument("name", help="a-z, 0-9 and '-': the item becomes rac-secret-<name>")
@@ -911,6 +1171,9 @@ def main() -> None:
     s.add_argument("--whole", action="store_true", help="show the whole tab instead of a box")
     s.add_argument("--timeout", type=float, default=600, help="seconds to wait (default 600)")
     s.set_defaults(fn=cmd_captcha)
+    # Parsed by talk.engine.main itself (see above); listed here for --help.
+    sub.add_parser("talk-engine", help="the call's models as one process for the whole computer: every daemon "
+                                       "whose config names its socket uses it (docs/TALK.md)")
     s = sub.add_parser("install", help="start automatically at login"); s.set_defaults(fn=cmd_install)
     s = sub.add_parser("uninstall"); s.set_defaults(fn=cmd_uninstall)
     args = p.parse_args()

@@ -220,11 +220,6 @@ export const deleteGroup = (key: string, group_id: string) =>
 
 export const listAgents = (key: string, account_id?: string | null, cwd?: string, provider: Provider = 'claude') =>
   call(key, 'agent.list', { provider, ...(account_id ? { account_id } : {}), ...(cwd ? { cwd } : {}) });
-export const agentStore = (key: string) => call(key, 'agent.store', {});
-export const installAgent = (key: string, id: string, account_id?: string | null) =>
-  call(key, 'agent.install', { id, ...(account_id ? { account_id } : {}) });
-export const removeAgent = (key: string, name: string, account_id?: string | null) =>
-  call(key, 'agent.remove', { name, ...(account_id ? { account_id } : {}) });
 
 export const toolStatus = (key: string) => call(key, 'tool.status', {});
 
@@ -240,10 +235,10 @@ function stillWelcome(cfg: HostConfig): void {
 }
 
 /** The board (Plane) for one computer: where its gateway answers for this
- *  page, and on the tunnel the pass the frame needs, which the computer sets as
- *  a cookie on the way back. `base` empty is a computer with no way to show it
- *  here; `upstream` is Plane's own address, which the snapshot's links use. */
-export async function planePass(key: string): Promise<{ base: string; upstream: string }> {
+ *  page, and the ticket the frame carries there to be let in. `base` empty is
+ *  a computer with no way to show it here; `upstream` is Plane's own address,
+ *  which the snapshot's links use. */
+export async function planePass(key: string): Promise<{ base: string; upstream: string; ticket?: string }> {
   const { cfg } = slot(key);
   stillWelcome(cfg);
   const r = await fetch(`${base(cfg)}/plane/pass`, {
@@ -286,10 +281,13 @@ export async function upload(key: string, chatId: string, file: File): Promise<a
  *  the two headers below.
  */
 export async function dictate(key: string, pcm: Int16Array, prompt: string, lang: string,
-                              context = ''): Promise<string> {
+                              context = '', peek = false): Promise<string> {
   const { cfg } = slot(key);
   stillWelcome(cfg);
-  const q = new URLSearchParams({ lang, ...(prompt ? { prompt } : {}), ...(context ? { context } : {}) });
+  // `peek`: a look at the phrase still being spoken, written fast and skipped
+  // when the computer is busy (`transcribe.dictate`).
+  const q = new URLSearchParams({ lang, ...(prompt ? { prompt } : {}), ...(context ? { context } : {}),
+    ...(peek ? { peek: '1' } : {}) });
   const r = await fetch(`${base(cfg)}/dictate?${q}`, {
     method: 'POST',
     headers: {

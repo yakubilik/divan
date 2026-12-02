@@ -56,6 +56,22 @@ export default function Accounts() {
   useFocusEffect(reload);
   useEffect(reload, [reload]);
 
+  /** Accounts added from here whose sign-in has not gone through yet. Back on
+   *  this page with one still signed out means the sign-in was left, and an
+   *  account that never signed in is not kept: adding was only ever the first
+   *  half of signing in. */
+  const unborn = useRef(new Set<string>());
+  useFocusEffect(useCallback(() => {
+    if (!unborn.current.size || conn !== 'online') return;
+    void loadAccounts().then(() => {
+      for (const id of [...unborn.current]) {
+        unborn.current.delete(id);
+        const a = useStore.getState().accounts.find((x) => x.id === id);
+        if (a && !a.logged_in) void deleteAccount(id).catch(() => {});
+      }
+    }).catch(() => {});
+  }, [conn, loadAccounts, deleteAccount]));
+
   /** Two sign-ins at once produce two browser sessions racing for one pty, and
    *  the second one's code lands in the wrong place. */
   function signIn(a: CliAccount, provider: Provider) {
@@ -84,6 +100,7 @@ export default function Accounts() {
           if (e?.code === 'empty_label') return T('errEmptyLabel');
           throw e;
         } finally { setCreating(null); }
+        unborn.current.add(a.id);
         const method = tools.find((t) => t.provider === provider)?.login_methods?.[0]?.id;
         // The dialog closes when this returns; the next screen comes up after it.
         afterOverlays(() => router.push(method

@@ -33,7 +33,7 @@ const confirm = async () => {
   return true;
 };
 
-const METHODS = ['setPrefs', 'authenticate', 'installAgent', 'createAccount', 'renameAccount', 'logoutAccount', 'deleteAccount', 'installTool', 'removeAgent',
+const METHODS = ['setPrefs', 'authenticate', 'createAccount', 'renameAccount', 'logoutAccount', 'deleteAccount', 'installTool',
   'setPool', 'setDefaults', 'updateChat', 'deleteChat', 'createChat', 'setDevicePrefs', 'switchHost', 'removeHost',
   'createGroup', 'renameGroup', 'deleteGroup', 'setShowArchived', 'checkUpdate', 'applyUpdate', 'refreshHost',
   'setDefaultCwd'];
@@ -100,12 +100,6 @@ const ready = (async () => {
   }
   checks.push([`phone: Accounts adds (createAccount), renames, signs out and deletes an account from its menu — ${JSON.stringify({ added, ...flow })}`,
     added && flow.Rename && flow['Sign out'] && flow.Delete]);
-
-  // Agents: an installed agent is removed from its menu.
-  screen('agents.tsx');
-  const held = R.holds().find((x) => x.text.startsWith('Reviewer'));
-  if (held) { held.hold(); await flush(); await confirm(); }
-  checks.push(['phone: holding an installed agent asks, then removes it (removeAgent)', made('removeAgent', (n) => n === 'reviewer')]);
 
   // Pool: the switch turns it on.
   screen('pool.tsx');
@@ -320,9 +314,6 @@ const ready = (async () => {
   screen('machine.tsx');
   await press('Update now');
   const updated = made('applyUpdate');
-  screen('agent-install.tsx', { id: 'src:reviewer' });
-  await press('Install Reviewer');
-  const installed = made('installAgent', (id) => id === 'src:reviewer');
   screen('model-sheet.tsx');
   await press('Sonnet 5');
   const sheet = made('setDefaults', (d) => d.model === 'sonnet');
@@ -330,8 +321,8 @@ const ready = (async () => {
   R.nav.reset();
   await press('Move from another computer');
   const moving = R.nav.pushed().some((to) => (typeof to === 'string' ? to : to?.pathname) === '/move-signin');
-  checks.push([`phone: Update now sends applyUpdate, Install sends installAgent, the model sheet writes setDefaults, and Move a sign-in is one press from Accounts — ${JSON.stringify({ updated, installed, sheet, moving })}`,
-    updated && installed && sheet && moving]);
+  checks.push([`phone: Update now sends applyUpdate, the model sheet writes setDefaults, and Move a sign-in is one press from Accounts — ${JSON.stringify({ updated, sheet, moving })}`,
+    updated && sheet && moving]);
 
   // What the queue sent (main, after the handover): the Dashboard's Inbox row
   // counts it and opens the list, a notice opens its ticket, and that page
@@ -423,16 +414,6 @@ const ready = (async () => {
     checks.push([`phone: the New chat sheet opens in the computer's default folder (not the first project, not a folder the phone remembered), a heading's folder and an explicit pick win, and starting one does not make its folder the default — ${JSON.stringify({ plain, heading, picked, remembered })}`,
       plain[0] === HOME && heading[0] === '/r/quire' && picked[0] === 'set' && picked[1] === '/r/quire'
       && remembered.length === 1 && !('cwd' in remembered[0])]);
-
-    // An agent's own tile opens its chat in the same folder.
-    stand();
-    R.store.set({ hostInfo: { ...useStore().hostInfo, default_cwd: HOME, default_cwd_chosen: true },
-      defaults: { ...useStore().defaults, cwd: '/r/DevTrace-main' } });
-    R.render('dark', h(require(path.join(root, 'app', 'agents.tsx')).default, {}));
-    await press((x) => (x.text ?? '').startsWith('Reviewer') || x.label === 'Reviewer');
-    const agentCwd = cwdOf();
-    checks.push([`phone: an agent's tile opens its chat in the computer's default folder — ${JSON.stringify(agentCwd)}`,
-      agentCwd.length === 1 && agentCwd[0] === HOME]);
 
     // Settings → New chats → Default folder sets it on the computer, for the
     // web panel too (host.default_cwd); the first root goes back to none.

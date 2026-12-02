@@ -21,7 +21,7 @@ import { Sheet, useSheet } from '../../src/components/sheet';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
 import { tailCwd, tilde } from '../../src/components/pickers';
-import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
+import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
 import { useDivanView } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
@@ -610,6 +610,7 @@ export function Conversation({ id }: { id: string }) {
       );
       case 'done': return <TurnFooter cost={item.data.cost_usd} duration={item.data.duration_ms} usage={item.data.usage} stopReason={item.data.stop_reason} />;
       case 'error': return <TurnFooter error={item.data.message} />;
+      case 'learned': return <LearnedNote actions={item.data.actions} />;
       case 'switch': return <SwitchNote to={item.data.to} until={item.data.until} label={accountLabel(item.data.to)}
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
@@ -656,8 +657,8 @@ export function Conversation({ id }: { id: string }) {
         </View>
         <View style={{ flexDirection: 'row' }}>
           {/* A call from here talks to this chat; the chat list's button is the general call. */}
-          {hostInfo?.call !== false && (
-            <Pressable accessibilityLabel={T('mCall')} onPress={() => go(() => router.push({ pathname: '/call', params: { chat: id } }))} hitSlop={6} style={({ pressed }) => [sq40, { marginRight: -6 }, pressed && { opacity: 0.5 }]}>
+          {hostInfo?.talk === true && (
+            <Pressable accessibilityLabel={T('mCall')} onPress={() => go(() => router.push({ pathname: '/talk', params: { chat: id } }))} hitSlop={6} style={({ pressed }) => [sq40, { marginRight: -6 }, pressed && { opacity: 0.5 }]}>
               <Icon name="call" size={21} />
             </Pressable>
           )}

@@ -18,7 +18,7 @@ import { executorLines } from '../lib/machine';
 import { T } from '../lib/theme';
 import type { View } from '../lib/shell';
 import {
-  Button, Card, Cell, EmptyState, ExecutorBadge, NameCell, SectionHeader, Table, Tag,
+  Button, Cell, EmptyState, ExecutorBadge, NameCell, SectionHeader, Table, Tag,
   type Column,
 } from '../ui/divan';
 
@@ -76,17 +76,6 @@ export function Executors({ view, onView, machine }: {
         }))}
         empty="Nothing is installed and nothing is running."
       />
-
-      <Card>
-        <SectionHeader title="Agents on this computer" />
-        <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
-          A branch agent is a folder on a computer: what is installed there is what can be
-          asked for by name. The store, and what each of them is, is one level down.
-        </div>
-        <div>
-          <Button small face="outline" label="Open" onClick={() => onView('agents')} />
-        </div>
-      </Card>
     </>
   );
 }

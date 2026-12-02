@@ -483,7 +483,7 @@ checks.push(
   ['the computer the phone is on is asked over the socket it already has',
     /client\.call<DivanSnapshot>\('divan\.snapshot'/.test(store)],
   ['…and every other machine on a socket of its own',
-    /callOnce<DivanSnapshot>\(h\.host, h\.port, h\.token, 'divan\.snapshot'/.test(store)],
+    /callOnce<DivanSnapshot>\(at\.host, at\.port, h\.token, 'divan\.snapshot'/.test(store)],
   ['every one of those requests is timed out',
     (store.match(/'divan\.snapshot', \{\}, DIVAN_TIMEOUT_MS\)/g) || []).length === 2],
   ['a machine with a poll already out is not asked twice',
@@ -514,7 +514,7 @@ checks.push(
   // of four computers' boards is not the one this phone holds a socket to.
   ['a write goes to the computer the card is on, by name',
     /async function onHost<T>\(hostId: string, type: string/.test(store)
-    && /callOnce<T>\(h\.host, h\.port, h\.token, type, data, DIVAN_TIMEOUT_MS\)/.test(store)
+    && /callOnce<T>\(at\.host, at\.port, h\.token, type, data, DIVAN_TIMEOUT_MS\)/.test(store)
     && /onHost\(what\.host, 'ustabasi\.note'/.test(store)
     && /onHost(<[^>]+>)?\(what\.host, 'divan\.card\.move'/.test(store)],
   ['…and only that machine is re-read afterwards',

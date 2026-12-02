@@ -380,3 +380,175 @@ def test_the_tools_a_chat_calls_are_hermes_own(monkeypatch, tmp_path):
     # reach the model as a failed call and leave the server answering
     assert [r.is_error for r in refused] == [True, True, True]
     assert "Hermes fell over" in refused[2].content[0].text
+
+
+# ── Hermes's review after a turn ─────────────────────────────────────────────
+
+REVIEW = {"memory_every": 3, "skills_every": 4,
+          "prompts": {"memory": "M", "skills": "S", "both": "MS"}}
+
+
+def _ev(kind: str, **data) -> dict:
+    return {"event": kind, "data": data}
+
+
+def test_a_review_is_due_on_hermes_counters():
+    """Newest first, as the chat's events are read: messages count toward the
+    memory review, model steps toward the skill review, each since its last
+    review or since the chat itself last wrote there."""
+    said = [_ev("message.user")] * 3
+    review = lambda *scopes: _ev(hermes.REVIEW_EVENT, scopes=list(scopes))
+    # a step is a turn's num_turns where the tool gives it, else a tool call
+    claude_turn = [_ev("turn.done", num_turns=4), _ev("tool.use", tool="Bash")]
+    codex_turn = [_ev("turn.done", num_turns=None)] + [_ev("tool.use", tool="shell")] * 4
+    for steps in (claude_turn, codex_turn):
+        assert hermes.due(REVIEW, [review("memory")] + said, [review("skills")] + steps) == set()
+        assert hermes.due(REVIEW, said + [review("memory")], steps + [review("skills")]) == {"memory", "skills"}
+    # a review counts only for what it reviewed
+    assert hermes.due(REVIEW, said + [review("skills"), review("memory")], [review("skills")]) == {"memory"}
+    # the chat writing memory or a skill itself starts that count again, on either tool's name for it
+    wrote = [{"seq": n, **_ev("message.user")} for n in (9, 8, 7, 5, 4, 3)]
+    assert hermes.due(REVIEW, wrote, [], {"memory": 7}) == set()
+    assert hermes.due(REVIEW, wrote, [], {"memory": 2}) == {"memory"}
+    assert hermes.due(REVIEW, [], codex_turn[:3] + [_ev("tool.use", tool="skill_manage")] + claude_turn) == set()
+    # never reviewed: picked up modulo the interval, as Hermes resumes a session
+    assert hermes.due(REVIEW, said * 2 + said[:2], []) == set()
+    assert hermes.due(REVIEW, said * 3, []) == {"memory"}
+    # an interval of 0 is Hermes's "off"
+    assert hermes.due({**REVIEW, "memory_every": 0}, said + [review()], claude_turn + [review()]) == {"skills"}
+    assert hermes.due(None, said, claude_turn) == set()
+
+
+FAKE_REVIEW_CLI = '''#!%s
+import json, sys
+json.dump(sys.argv[1:], open(%r, "w"))
+for ev in [
+    {"type": "system", "subtype": "init"},
+    {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "saving"},
+        {"type": "tool_use", "id": "t1", "name": "mcp__divan-hermes__memory",
+         "input": {"target": "user", "operations": [{"action": "add", "content": "x"}]}}]}},
+    {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": json.dumps({"success": True})}]}]}},
+    {"type": "result", "subtype": "success", "is_error": False},
+]:
+    print(json.dumps(ev))
+'''
+
+
+def test_the_review_is_a_copy_of_the_chat_with_only_hermes_tools(monkeypatch, tmp_path):
+    """On Claude Code the review resumes the chat's session as a copy that is
+    not saved, has no tool of its own and Hermes's server as its only one; what
+    it called comes back in the shape Hermes's summary reads."""
+    seen = tmp_path / "argv.json"
+    cli = tmp_path / "claude"
+    cli.write_text(FAKE_REVIEW_CLI % (sys.executable, str(seen)), encoding="utf-8")
+    cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("DIVAN_CLAUDE_CLI", str(cli))
+    p = _claude(tmp_path)
+    p._session_id = "sess-1"
+    srv = {"command": "hermes-python", "args": ["host.py", "serve"], "env": {"DIVAN_HERMES_REVIEW": "memory"}}
+    messages = asyncio.run(p.review("REVIEW PROMPT", srv, "HERMES PROMPT"))
+    argv = json.loads(seen.read_text())
+    flag = lambda name: argv[argv.index(name) + 1]
+    assert flag("--resume") == "sess-1" and "--fork-session" in argv and "--no-session-persistence" in argv
+    assert flag("-p") == "REVIEW PROMPT" and flag("--append-system-prompt") == "HERMES PROMPT"
+    assert flag("--tools") == "" and "--strict-mcp-config" in argv
+    assert json.loads(flag("--mcp-config")) == {"mcpServers": {"divan-hermes": {"type": "stdio", **srv}}}
+    assert flag("--allowedTools") == "mcp__divan-hermes"
+    call, result = messages
+    assert call["tool_calls"][0]["function"]["name"] == "memory"
+    assert json.loads(call["tool_calls"][0]["function"]["arguments"])["target"] == "user"
+    assert result == {"role": "tool", "tool_call_id": "t1", "content": '{"success": true}'}
+
+
+REVIEW_GUARDS = {
+    "tools/skill_provenance.py": '''
+import contextvars
+BACKGROUND_REVIEW = "background_review"
+_origin = contextvars.ContextVar("origin", default="foreground")
+def set_current_write_origin(o):
+    return _origin.set(o)
+def get_current_write_origin():
+    return _origin.get()
+''',
+    "tools/skill_manager_guards.py": '''
+def _reset_background_review_read_marks():
+    pass
+''',
+}
+
+
+def test_a_review_server_offers_what_hermes_review_may_use(monkeypatch, tmp_path):
+    """Served for a review, the tools are those of Hermes's review whitelist
+    and every call is made as Hermes's review makes it, so that Hermes's own
+    guards for an unattended review are the ones that answer."""
+    from mcp import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    tree = _install(tmp_path, monkeypatch)
+    for rel, text in REVIEW_GUARDS.items():
+        (tree / rel).write_text(text, encoding="utf-8")
+    # Hermes's stand-in reports the write origin a call was made under
+    (tree / "model_tools.py").write_text(MODEL_TOOLS.replace(
+        '"session": session_id})',
+        '"session": session_id, "origin": __import__("tools.skill_provenance").skill_provenance'
+        '.get_current_write_origin()})'), encoding="utf-8")
+    srv = hermes.server("chat-4", hermes.runtime())
+
+    async def called(scopes, tool):
+        params = StdioServerParameters(command=srv["command"], args=srv["args"],
+                                       env={**srv["env"], "DIVAN_HERMES_REVIEW": scopes})
+        async with stdio_client(params) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                return await s.call_tool(tool, {"target": "user", "operations": []})
+
+    async def go(scopes):
+        params = StdioServerParameters(command=srv["command"], args=srv["args"],
+                                       env={**srv["env"], "DIVAN_HERMES_REVIEW": scopes})
+        async with stdio_client(params) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                tools = {t.name for t in (await s.list_tools()).tools}
+                view = await s.call_tool("skill_view", {"name": "arxiv"})
+                return tools, json.loads(view.content[0].text)["origin"]
+    tools, origin = asyncio.run(go("skills"))
+    assert tools == {"skills_list", "skill_view", "skill_manage"} and origin == "background_review"
+    # and a tool left out of the list is refused where it is called
+    assert asyncio.run(called("skills", "memory")).is_error
+    tools, _ = asyncio.run(go("memory,skills"))
+    assert "memory" in tools
+
+
+def test_a_codex_review_runs_beside_none_of_the_persons_servers(monkeypatch, tmp_path):
+    """Codex's review would load every server of the person's config. Each is
+    turned off by name, and one whose name Codex cannot address stops the
+    review instead of running beside it."""
+    from divan import tools
+    from divan.providers.codex import CodexProvider
+
+    seen = tmp_path / "argv.json"
+    cli = tmp_path / "codex"
+    cli.write_text(FAKE_REVIEW_CLI % (sys.executable, str(seen)), encoding="utf-8")
+    cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(tools, "find_cli", lambda name: str(cli))
+    home = tmp_path / "codex-home"
+    home.mkdir()
+
+    async def emit(*a, **k):
+        pass
+    cfg = ProviderConfig(model="gpt", effort=None, perm_mode="bypass", cwd=str(tmp_path),
+                         session_id="thread-1", account_home=str(home))
+    p = CodexProvider(cfg, emit, None)
+    srv = {"command": "hermes-python", "args": ["host.py", "serve"], "env": {}}
+
+    (home / "config.toml").write_text('[mcp_servers.github]\ncommand = "gh"\n', encoding="utf-8")
+    assert asyncio.run(p.review("PROMPT", srv, "SYSTEM")) == []
+    argv = json.loads(seen.read_text())
+    assert argv[:2] == ["exec", "fork"] and "--ephemeral" in argv and argv[-2:] == ["thread-1", "PROMPT"]
+    assert "mcp_servers.github.enabled=false" in argv
+
+    seen.unlink()
+    (home / "config.toml").write_text('[mcp_servers."my.server"]\ncommand = "x"\n', encoding="utf-8")
+    assert asyncio.run(p.review("PROMPT", srv, "SYSTEM")) is None and not seen.exists()

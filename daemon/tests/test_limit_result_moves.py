@@ -14,6 +14,9 @@ Guarded here:
   * a limit refusal as the turn's result hands the turn to `pool_next`, which
     carries it on the next sign-in with the transcript, no error shown;
   * with nowhere to go the chat stops as before, saying every account is out;
+  * with the pool off there is no move and no word about the other sign-ins,
+    only the refusal itself (30 Nov 2026: it said every sign-in was out while
+    another one had room);
   * moves are capped, so sign-ins refusing in turn cannot loop forever.
 """
 from __future__ import annotations
@@ -28,8 +31,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from divan import session as sessmod  # noqa: E402
 from divan.config import Config  # noqa: E402
 from divan.db import DB  # noqa: E402
+from divan.pool import Pool, Settings  # noqa: E402
 from divan.providers.base import TurnResult  # noqa: E402
-from divan.session import ChatSession  # noqa: E402
+from divan.server import Server  # noqa: E402
+from divan.session import ChatSession, SessionManager  # noqa: E402
 
 LIMIT = ("You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage"
          " · your 5-hour limit resets 7:30pm (Europe/Amsterdam)")
@@ -120,6 +125,34 @@ def test_with_nowhere_to_go_it_stops_and_says_so():
         assert "pool.exhausted" in events
         assert len(calls) == 1
     asyncio.run(go())
+
+
+def test_with_the_pool_off_it_does_not_claim_every_sign_in_is_out():
+    async def go():
+        db, s, calls, events = _setup([_refused()], [])
+        s.pool_on = lambda _chat: False
+        await s._run(None, None, continuation=True)
+        assert "pool.exhausted" not in events
+        assert "turn.error" in events
+        assert db.get_chat(s.chat_id)["status"] == "idle"
+        assert len(calls) == 1
+    asyncio.run(go())
+
+
+def test_the_server_tells_its_chats_whether_the_pool_is_on():
+    db = DB(Path(tempfile.mkdtemp()) / "db.sqlite")
+    chat = db.create_chat(provider="claude", model="opus", effort="high", perm_mode="bypass",
+                          cwd=tempfile.mkdtemp())
+
+    class Host:
+        pool = Pool(Settings(), dict, lambda _key: [])
+    host = Host()
+    m = SessionManager(db, Config(), None, None, pool_on=Server._pool_on.__get__(host))
+    s = m.get(chat["id"])
+    assert s.pool_on(chat) is False
+    host.pool.settings.enabled = True
+    assert s.pool_on(chat) is True
+    assert s.pool_on({**chat, "pool_pinned": 1}) is False
 
 
 def test_sign_ins_refusing_in_turn_do_not_loop():

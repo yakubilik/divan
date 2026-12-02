@@ -7,8 +7,9 @@ A real `Server` over a temporary `DIVAN_HOME`; no network and no model turns
 (the provider is a stand-in that answers at once). The promises:
 
   1. The sweep archives a chat whose `updated_at` is past `auto_archive_h`
-     (24 by default), and leaves alone one that is younger, one that is pinned,
-     and one that is running or waiting on an approval. Every chat it archives
+     (6 by default), and leaves alone one that is younger, one that is pinned,
+     and one that is running, waiting on an approval, or has a result nobody
+     has opened yet. Every chat it archives
      is announced as `chat.updated` with `archived` set, and none is deleted.
   2. `auto_archive_h = 0` is off: nothing is archived however old.
   3. `chat.autoarchive` reads the threshold, writes a new one to config.toml,
@@ -94,19 +95,20 @@ async def sweep(srv: Server, heard: list[dict]) -> None:
     print("\nthe sweep")
     ids = {
         "old": aged(srv, "quiet for 25h", 25),
-        "young": aged(srv, "quiet for 23h", 23),
+        "young": aged(srv, "quiet for 5h", 5),
         "pinned": aged(srv, "pinned, 25h", 25, pinned=1),
         "running": aged(srv, "running, 25h", 25, status="running"),
         "waiting": aged(srv, "awaiting approval, 25h", 25, status="awaiting_approval"),
+        "unread": aged(srv, "unread result, 25h", 25, done_at=time.time() - 25 * 3600),
     }
     before = srv.db.get_chat(ids["old"])["updated_at"]
-    check(srv.cfg.auto_archive_h == 24, "the threshold is 24 hours by default", repr(srv.cfg.auto_archive_h))
+    check(srv.cfg.auto_archive_h == 6, "the threshold is 6 hours by default", repr(srv.cfg.auto_archive_h))
     heard.clear()
     got = await srv.archive_quiet()
     check([c["id"] for c in got] == [ids["old"]], "the sweep archives exactly the 25h-old idle chat",
           repr([c["title"] for c in got]))
     check(archived(srv, ids["old"]) == 1, "the 25h-old, unpinned, idle chat has archived=1")
-    for k in ("young", "pinned", "running", "waiting"):
+    for k in ("young", "pinned", "running", "waiting", "unread"):
         check(archived(srv, ids[k]) == 0, f"the {k} chat is left alone")
     check(srv.db.get_chat(ids["old"])["updated_at"] == before,
           "archiving keeps updated_at, so the archive still says when the chat last moved")

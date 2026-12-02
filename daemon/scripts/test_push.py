@@ -52,6 +52,7 @@ def stub_host(devices: list[Device]):
     host.cfg = type("Cfg", (), {"devices": {d.id: d for d in devices},
                                 "host_name": "this-computer"})()
     host.notify = Server.notify.__get__(host)
+    host._phones = Server._phones.__get__(host)
     return host
 
 
@@ -72,7 +73,7 @@ async def bodies(devices: list[Device], kind: str) -> list[dict]:
 async def main() -> None:
     print("the table is English and only English")
     check(list(PUSH_TEXT) == ["en"], "one row, 'en'", repr(list(PUSH_TEXT)))
-    check(set(PUSH_TEXT["en"]) == {"approval", "done"}, "and it answers both kinds",
+    check(set(PUSH_TEXT["en"]) == {"approval", "done", "report"}, "and it answers every kind",
           repr(sorted(PUSH_TEXT["en"])))
 
     print("\na language the table does not carry is answered in English")
@@ -114,6 +115,15 @@ async def main() -> None:
     no_token = device("d2", "tr")
     no_token.push_token = None
     check(await bodies([no_token], "done") == [], "no push token means no push")
+
+    print("\na phone paired twice is told once, through the pairing it used last")
+    old, new = device("old", "en"), device("new", "en")
+    old.push_token = new.push_token = "ExponentPushToken[same]"
+    old.last_seen, new.last_seen = 1.0, 2.0
+    sent = await bodies([old, new, device("d3", "en")], "done")
+    check(sorted((s["tokens"][0], s["data"]["device_id"]) for s in sent)
+          == [("ExponentPushToken[d3]", "d3"), ("ExponentPushToken[same]", "new")],
+          "one banner per token", repr(sent))
 
     print(f"\n{'all good' if not failures else str(len(failures)) + ' failed'}")
     sys.exit(1 if failures else 0)

@@ -10,12 +10,16 @@ const { R } = require('./render-chat.cjs');
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
 
-// The native half of an incoming call: what `src/incoming-call.ts` listens to.
-const RINGS = {};
+// The native half of a call: `modules/talk`, which only a phone has.
+const TALK = { started: [] };
 const beneath = Module._load;
 Module._load = function load(request, parent, isMain) {
-  if (request.endsWith('/modules/call') || request === '../modules/call') {
-    return { callAvailable: true, onCallEvent: (name, fn) => { RINGS[name] = fn; } };
+  if (request.endsWith('/modules/talk') || request === '../modules/talk') {
+    return {
+      talkAvailable: true, onTalk: () => ({ remove() {} }),
+      startTalk: async (o) => { TALK.started.push(o); return 1; }, stopTalk: async () => {},
+      setTalkMuted() {}, setTalkSpeaker() {}, setTalkUrl() {}, confirmTalk() {},
+    };
   }
   return beneath.call(this, request, parent, isMain);
 };
@@ -33,8 +37,7 @@ const Dashboard = require(path.join(root, 'app/dashboard.tsx')).Dashboard;
 const Branch = require(path.join(root, 'app/branch/[id].tsx')).default;
 const Pair = require(path.join(root, 'app/pair.tsx')).default;
 const AccountLogin = require(path.join(root, 'app/account-login.tsx')).default;
-const Call = require(path.join(root, 'app/call.tsx')).default;
-const Incoming = require(path.join(root, 'src/incoming-call.ts'));
+const Call = require(path.join(root, 'app/talk.tsx')).default;
 
 const NOW = Math.floor(Date.now() / 1000);
 const HOUR = 3600;
@@ -106,7 +109,7 @@ function stand(o = {}) {
     chats: o.chats ?? { c1: CHAT('c1', { project: 'quire-id', at: NOW - 10 }), c2: CHAT('c2', { title: 'Safari login', at: NOW - 900 }) },
     events: { c1: TURN, c2: [] }, agentActivity: {}, live: {}, thinking: {}, progress: {}, busy: { c1: !!o.busy }, loadedChats: { c1: true, c2: true },
     limits: {}, groups: [], showArchived: false, chatsLoaded: true, switching: false,
-    prefs: { chatView: 'flat', voiceIds: {} }, hostInfo: { name: 'studio', os: 'Darwin', os_version: '25', daemon_version: '1',
+    prefs: { chatView: 'flat' }, hostInfo: { name: 'studio', talk: true, os: 'Darwin', os_version: '25', daemon_version: '1',
       versions: { claude: '1' }, roots: ['/r'], uptime_s: 1, active_sessions: 1, transcription: true },
     catalog: { claude: { models: [{ id: 'opus', label: 'Opus 5', hint: '' }, { id: 'sonnet', label: 'Sonnet 5', hint: '' }],
                          efforts: ['low', 'high'], perm_modes: ['default', 'bypass'] } },
@@ -216,7 +219,7 @@ const ready = (async () => {
       const tabs = R.nav.replaced();
       const pages = [];
       for (const [Screen, title] of [[Machine, 'Screen'], [Accounts, 'Sign-in pool'], [Settings, 'Executors'],
-                                     [Settings, 'Agents'], [Settings, 'Ticket queue'], [Settings, 'Call']]) {
+                                     [Settings, 'Ticket queue'], [Settings, 'Call']]) {
         stand();
         R.render('dark', h(Screen));
         one((p) => p.text.startsWith(title)).press();
@@ -231,7 +234,7 @@ const ready = (async () => {
       const term = R.nav.pushed();
       checks.push(['phone: Machine has four tabs at their own routes (Computers, Accounts, Terminal, Settings); a card opens its Screen, the pool sits under Accounts, the rest under Settings; Terminal opens on a shell, and its Chats opens a chat to type into',
         eq(tabs, ['/accounts', '/terminal', '/settings'])
-        && eq(pages, ['/screen', '/pool', '/executors', '/agents', '/ustabasi', '/call']) && eq(term, ['/chat/c1'])
+        && eq(pages, ['/screen', '/pool', '/executors', '/ustabasi', '/talk']) && eq(term, ['/chat/c1'])
         && shell.includes('data-label="Tab"') && shell.includes('data-label="Control"') && !shell.includes('Refunds')]);
     }
 
@@ -293,12 +296,9 @@ const ready = (async () => {
       await flush();
       const signed = calls.some(([t, d]) => t === 'account.login' && d.account_id === 'a2');
       stand();
-      Incoming.startIncomingCalls();
-      RINGS.onCallAnswered?.({});
-      const rang = R.nav.pushed().includes('/call');
       const call = R.render('dark', h(Call));
-      checks.push(['phone: pairing a phone still adds the computer and lands home, signing in still sends account.login, and answering a call still opens the call screen',
-        paired && signed && rang && !!call]);
+      checks.push(['phone: pairing a phone still adds the computer and lands home, signing in still sends account.login, and the call screen still stands up',
+        paired && signed && /End call|Call ended/.test(call)]);
     }
   } finally {
     R.words.keys();

@@ -20,9 +20,12 @@ Skills and memory live in Hermes's home (`~/.hermes`), not in either tool's
 settings, so they are the same whichever tool the chat runs on, and the same
 ones a `hermes` started in a terminal reads.
 
+Hermes's review after a turn is here too (`review`): when Hermes's own
+counters say it is due, a copy of the chat is asked Hermes's review prompt,
+with only Hermes's skill and memory tools, on the chat's own tool and account.
+
 What this is not: the loop is still Claude Code's or Codex's. Hermes's own
-model loop, its session search, its review after a session and its curator are
-not part of a chat here.
+model loop, its session search and its curator are not part of a chat here.
 
 Only the agent this app installed is treated this way. A `hermes.md` a person
 wrote for themselves, or one a repository carries, is somebody's own agent that
@@ -36,10 +39,12 @@ Hermes chat is what it was before: the skill pack.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -112,11 +117,29 @@ MEMORY_NOTE = (" A memory folder the tool you run in keeps for itself is seen on
                "tool: what has to hold whichever model answers goes into Hermes's memory.")
 
 
+#: Hermes reviews a turn on two counters (`hermes_host.review_settings`). The
+#: events each is counted from, newest first, and how far back to look: past
+#: this many, the count is over any interval anyone would set.
+REVIEW_EVENT = "hermes.review"
+SAID = ("message.user", REVIEW_EVENT)
+STEPS = ("turn.done", "turn.error", "tool.use", REVIEW_EVENT)
+COUNT_BACK = 400
+#: Hermes's cap on the model calls of one review (`_REVIEW_MAX_ITERATIONS`).
+REVIEW_MAX_STEPS = 16
+#: Reviews run at once, across chats: each is a CLI and a Hermes interpreter.
+REVIEWS_AT_ONCE = 2
+#: Hermes stops its review after sixteen model calls; this is the wall clock.
+REVIEW_TIMEOUT_S = 600
+SUMMARY_TIMEOUT_S = 45
+
+
 @dataclass(frozen=True)
 class Brain:
     """What a Hermes chat is started with."""
     prompt: str
     server: dict
+    #: When Hermes would review a turn and with which prompts; None: never.
+    review: dict | None = None
 
 
 def is_agent(agent_id: str | None) -> bool:
@@ -260,7 +283,8 @@ def attach(chat_id: str | None, cwd: str | None = None) -> Brain | None:
         if data is None:
             _broken = (time.monotonic(), cmd)
             return None
-        return Brain(prompt=compose(data), server=server(chat_id, cmd))
+        return Brain(prompt=compose(data), server=server(chat_id, cmd),
+                     review=_settings(data.get("review")))
     except Exception:
         log.exception("hermes: could not attach the install")
         return None
@@ -283,3 +307,175 @@ def codex_overrides(name: str, srv: dict) -> list[str]:
     for k, v in (srv.get("env") or {}).items():
         out += ["-c", f"{key}.env.{k}={toml(v)}"]
     return out
+
+
+def _settings(review) -> dict | None:
+    """The install's review settings, if they are in the shape the host writes."""
+    if not isinstance(review, dict):
+        return None
+    prompts = review.get("prompts")
+    every = (review.get("memory_every"), review.get("skills_every"))
+    if (not isinstance(prompts, dict) or not all(isinstance(n, int) for n in every)
+            or not all(isinstance(prompts.get(k), str) and prompts[k] for k in ("memory", "skills", "both"))):
+        return None
+    return review
+
+
+def _bare(tool) -> str:
+    """A Hermes tool's own name, from what a tool event calls it: Claude Code
+    prefixes the server, Codex does not."""
+    name = str(tool or "")
+    head = f"mcp__{SERVER}__"
+    return name[len(head):] if name.startswith(head) else name
+
+
+def due(review: dict | None, said: list[dict], steps: list[dict],
+        wrote: dict[str, int] | None = None) -> set[str]:
+    """Which of Hermes's two reviews a chat is due for, from its events,
+    newest first (`SAID`, `STEPS`), as Hermes counts them:
+
+    * memory, after `memory_every` messages from the person;
+    * skills, after `skills_every` model steps: a turn's `num_turns` where the
+      tool reports it (Claude Code: each call of the model, as Hermes's own
+      loop counts), and otherwise each tool call (Codex: as Hermes's Codex
+      runtime counts tool-calling steps).
+
+    Each since its last review, or since the chat itself last wrote memory or
+    a skill (`wrote`: the seq of that call, by scope; `written_by`). A chat never reviewed is counted the way Hermes picks a resumed
+    session's count up, modulo the interval, so that a chat from before this
+    is not reviewed on its next turn for all of its history; unless the events
+    were cut at `COUNT_BACK`, where that guess would be wrong."""
+    if not review:
+        return set()
+
+    def count(events, ours: str, tally) -> tuple[int, bool]:
+        n, since = 0, (wrote or {}).get(ours, 0)
+        for e in events:
+            data = e.get("data") or {}
+            if (e.get("event") == REVIEW_EVENT and ours in (data.get("scopes") or ())
+                    or (e.get("seq") or 0) <= since and since
+                    or e.get("event") == "tool.use" and _bare(data.get("tool")) == WRITES[ours]):
+                return n, True
+            n += tally(e)
+        return n, False
+
+    def message(e) -> int:
+        return e.get("event") == "message.user"
+
+    turn_counted = False
+
+    def step(e) -> int:
+        nonlocal turn_counted
+        if e.get("event") == "turn.error":      # its calls have no num_turns to come from
+            turn_counted = False
+            return 0
+        if e.get("event") == "turn.done":
+            steps_ = (e.get("data") or {}).get("num_turns")
+            turn_counted = isinstance(steps_, int)
+            return steps_ if turn_counted else 0
+        return e.get("event") == "tool.use" and not turn_counted
+
+    out = set()
+    for scope, events, tally, every in (("memory", said, message, review["memory_every"]),
+                                        ("skills", steps, step, review["skills_every"])):
+        n, seen = count(events, scope, tally)
+        if every > 0 and n and not seen and len(events) < COUNT_BACK:
+            n = (n - 1) % every + 1     # Hermes: the turns before, modulo, then this one
+        if 0 < every <= n:
+            out.add(scope)
+    return out
+
+
+#: The tool by which a chat writes what each review would.
+WRITES = {"memory": "memory", "skills": "skill_manage"}
+
+
+def written_by(scope: str) -> tuple[str, ...]:
+    """What a tool event calls the chat's own write for `scope`, on either tool."""
+    return (WRITES[scope], f"mcp__{SERVER}__{WRITES[scope]}")
+
+
+_reviews = asyncio.Semaphore(REVIEWS_AT_ONCE)
+
+
+async def review(provider, brain: Brain, scopes: set[str]) -> list[str]:
+    """Run Hermes's review of a chat for `scopes` on the chat's own tool, and
+    say what it did in Hermes's words. Like Hermes's review fork: the prompt
+    Hermes picks for the scopes, the conversation as it is, and only the tools
+    that review may use, served under Hermes's review origin so that Hermes's
+    guards apply (`hermes_host.py`). Never raises, except when cancelled."""
+    key = "both" if {"memory", "skills"} <= scopes else min(scopes)
+    srv = dict(brain.server)
+    srv["env"] = {**(srv.get("env") or {}), "DIVAN_HERMES_REVIEW": ",".join(sorted(scopes))}
+    # Hermes says this to its fork with the prompt; a tool that keeps a shell
+    # of its own (Codex) needs it more than Hermes's fork did.
+    prompt = (brain.review["prompts"][key] + "\n\nYou can only call "
+              + ("memory and skill " if "memory" in scopes else "skill ")
+              + "management tools. Do not use any other tool.")
+    try:
+        async with _reviews:
+            messages = await provider.review(prompt, srv, brain.prompt)
+        if not messages:
+            return []
+        return await asyncio.to_thread(summary, messages, brain.review.get("notify", "on"))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("hermes: the review failed")
+        return []
+
+
+async def run_review_cli(argv: list[str], cwd: str, env: dict[str, str]) -> bytes | None:
+    """A review's CLI, and its whole output; None when it could not start or
+    ran out of time. In a process group of its own, which goes when the review
+    does, cancelled included: `codex` is a wrapper whose child would outlive a
+    kill of the wrapper, and a review left running past a daemon restart would
+    go on writing Hermes's memory with nobody to say so."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True, limit=32 * 1024 * 1024)
+    except OSError as exc:
+        log.warning("hermes review: could not start %s: %s", argv[0], exc)
+        return None
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), REVIEW_TIMEOUT_S)
+        return out
+    except asyncio.TimeoutError:
+        log.warning("hermes review ran out of time")
+        return None
+    finally:
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+def summary(messages: list[dict], notify: str = "on") -> list[str]:
+    """What a review did, as Hermes says it for its own review, under its
+    `display.memory_notifications` (`off` says nothing). Blocking."""
+    cmd = runtime()
+    if cmd is None:
+        return []
+    try:
+        r = subprocess.run([*cmd, "summary"], input=json.dumps({"messages": messages, "notify": notify}), capture_output=True,
+                           text=True, timeout=SUMMARY_TIMEOUT_S)
+        lines = json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        log.warning("hermes: no summary of the review: %s", exc)
+        return []
+    return [str(x) for x in lines] if isinstance(lines, list) else []
+
+
+def message_pair(call_id: str, tool: str, args, result: str) -> list[dict]:
+    """One tool call of a review and its result, as Hermes's messages hold
+    them: what its summary of a review reads. Arguments may come already
+    encoded (Codex), or as an object (Claude Code)."""
+    if not isinstance(args, str):
+        args = json.dumps(args or {})
+    return [{"role": "assistant", "content": "", "tool_calls": [
+                {"id": call_id, "type": "function",
+                 "function": {"name": _bare(tool), "arguments": args}}]},
+            {"role": "tool", "tool_call_id": call_id, "content": result}]

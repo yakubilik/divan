@@ -50,7 +50,7 @@ checks.push(
   // Why `pair` exists at all: the store's switch returns on an id it has no
   // pairing for, and that is left as it is.
   ['switch: the store still ignores an id it is not paired with, which is why the page must not offer it',
-    /switchHost: async \(id\) => \{\s*const h = get\(\)\.hosts\.find\(\(x\) => x\.id === id\);\s*if \(!h \|\| id === get\(\)\.activeHostId\) return;/
+    /switchHost: async \(id\) => \{[^{}]*?const h = get\(\)\.hosts\.find\(\(x\) => x\.id === id\);\s*if \(!h \|\| id === get\(\)\.activeHostId\) return;/
       .test(fs.readFileSync(path.join(root, 'src/store.ts'), 'utf8'))],
 );
 

@@ -66,6 +66,20 @@ if TR and lang.load("tr", "daemon/transcribe"):
 else:
     print("skip: no language pack")
 
+# A look at the open phrase goes to the small model, and a busy whisper makes
+# it give up at once rather than hold up the finished phrase behind it.
+models: list = []
+tr._mlx = lambda audio, prompt, language, model=None: models.append(model) or {"text": "a look", "language": language}
+import asyncio, time                                    # noqa: E402
+check("a look is written with the small model",
+      (asyncio.run(tr.dictate(second, None, "tr", peek=True)) or {}).get("text"), "a look")
+check("…which is the peek model", models, [tr.PEEK_MODEL])
+tr._run_lock.acquire()
+t0 = time.monotonic()
+check("a look while whisper is busy is nothing", asyncio.run(tr.dictate(second, None, "tr", peek=True)), None)
+check("…at once", time.monotonic() - t0 < 1, True)
+tr._run_lock.release()
+
 if fails:
     print(f"FAIL ({len(fails)})")
     for f in fails:

@@ -32,7 +32,7 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/lib/machine.ts', 'src/lib/drafts.ts', 'src/screens/Machine.tsx', 'src/vite-env.d.ts',
+  'src/lib/machine.ts', 'src/lib/drafts.ts', 'src/lib/fields.ts', 'src/screens/Machine.tsx', 'src/vite-env.d.ts',
   '--outDir', out, '--rootDir', '.',
   '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
   '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
@@ -80,6 +80,7 @@ const load = (p) => import(pathToFileURL(join(out, p)).href);
 const K = await load('src/lib/theme.js');
 const D = await load('src/lib/divan.js');
 const M = await load('src/lib/machine.js');
+const F = await load('src/lib/fields.js');
 const { useFleet } = await load('src/lib/fleet.js');
 const MachineUI = await load('src/screens/Machine.js');
 const { createElement: h } = await import('react');
@@ -119,7 +120,7 @@ function page(name, world = 'fresh', fleet = paired) {
   seed(world === 'alone' ? nothing : fleet);
   const markup = renderToStaticMarkup(h(MachineUI.Machine, {
     view: name, fleet: view(world), onView() {}, onOpenChat() {}, onNewChat() {},
-    onNewChatIn() {}, onStartChat() {}, onPeek() {},
+    onNewChatIn() {}, onPeek() {},
   }));
   const cut = markup.indexOf('data-machine-page');
   return { drawer: markup.slice(0, cut), body: markup.slice(cut) };
@@ -421,6 +422,11 @@ group('what is left of a plan');
   ok('a window the newest report left out is marked stale',
     M.planUse([w('five_hour', 0.2), w('seven_day', 0.3, { at: NOW_S - 600 })], NOW_S)
       .windows.map((x) => x.stale).join() === 'false,true');
+  // The account picker says the same in words. 2 Dec 2026: a sign-in idle
+  // since the day before was offered as `104% used`, its five hours long reset.
+  ok('the account picker does not quote a window that has reset',
+    F.accountRoom([w('five_hour', 1.04, { resets_at: NOW_S - 3600 }),
+      w('seven_day', 0.31, { resets_at: NOW_S + 86_400 })], NOW_S) === '31% used');
 }
 
 group('how full the conversation is');

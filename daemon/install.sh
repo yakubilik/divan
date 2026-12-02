@@ -91,6 +91,8 @@ case "$(uname -s)" in
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>8192</integer></dict>
   <key>StandardOutPath</key><string>$DIVAN_HOME/logs/stdout.log</string>
   <key>StandardErrorPath</key><string>$DIVAN_HOME/logs/stderr.log</string>
 </dict></plist>

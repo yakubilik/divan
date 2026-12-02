@@ -60,7 +60,7 @@ globalThis.localStorage = {
 };
 globalThis.location = {
   protocol: 'https:', hostname: 'divan.example', port: '', pathname: '/machine/machines', search: '',
-  hash: `#t=${TOKEN}&h=divan.example&p=443&n=Mac&d=dev1`,
+  hash: `#t=${TOKEN}&d=dev1`,   // what `web --at` prints: the address and port are the page's
 };
 globalThis.history = { replaceState() { globalThis.location.hash = ''; } };
 
@@ -181,6 +181,10 @@ ok('no socket ever went to a plain ws:// address', sockets.every((s) => s.url.st
 ok('the browser\'s own token is the one used; the peer\'s credential is not in the page',
   sockets.every((s) => s.url.includes(`token=${TOKEN}`)));
 const saved = JSON.parse(store.get('rac.hosts'));
+ok('the link named no computer: the name it gives itself is the one kept',
+  saved.find((h) => h.host === 'divan.example')?.name === 'Mac', JSON.stringify(saved));
+ok('the greeting does not rename this browser\'s device on the computer',
+  sent.filter((m) => m.type === 'hello').every((m) => !('device_name' in (m.data ?? {}))));
 ok('the directory\'s rows are not copied into this browser\'s storage',
   saved.every((h) => !h.via) && saved.some((h) => h.host === 'divan.example'), JSON.stringify(saved));
 ok('a file on the peer is fetched through the gateway',

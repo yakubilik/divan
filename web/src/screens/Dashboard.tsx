@@ -19,6 +19,7 @@ import { greeting, short, summary } from '../lib/compose';
 import { uptime } from '../lib/format';
 import { pending, useAsking } from '../lib/asking';
 import { Asking } from '../components/Asking';
+import { AgentsStrip } from '../components/Roster';
 
 export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz, composer, empty }: {
   view: DivanView;
@@ -56,6 +57,8 @@ export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz,
         </section>
 
         <div style={{ marginTop: 32 }}>{composer}</div>
+
+        <AgentsStrip onChat={onChat} />
 
         {waiting.length > 0 && (
           <section style={{ marginTop: 40 }} aria-labelledby="needs-you">
