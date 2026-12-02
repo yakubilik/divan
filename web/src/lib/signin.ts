@@ -65,10 +65,24 @@ export function step(s: SignIn, e: Step): SignIn {
       return s.stage === 'done' ? s : { ...START, problem: e.why };
     case 'prompt':
       if (s.stage === 'done' || s.stage === 'method') return s;
+      // The computer has the authorization code from its own browser.
+      if (e.prompt.finishing) return { ...s, prompt: e.prompt, stage: 'finishing', problem: null };
+      // A mail sign-in asks again when the e-mailed code did not work; a
+      // prompt that only adds a captcha is not asking.
+      if (s.stage === 'finishing' && e.prompt.mail && !e.prompt.captcha_id) {
+        return { ...s, prompt: e.prompt, stage: 'code', problem: mailProblem(e.prompt) };
+      }
+      // …and when its browser gives up, the page is handed over after all.
+      if (s.stage === 'finishing' && s.prompt?.mail && !e.prompt.mail) {
+        return { ...s, prompt: e.prompt, stage: e.prompt.needs_code ? 'code' : 'waiting', problem: null };
+      }
       // A prompt is sent again when the tool prints more (the link, then the
       // one-time code). After the code has gone in, that is not a question.
       if (s.stage === 'finishing') return { ...s, prompt: e.prompt };
-      return { ...s, prompt: e.prompt, stage: e.prompt.needs_code ? 'code' : 'waiting' };
+      return {
+        ...s, prompt: e.prompt, stage: e.prompt.needs_code ? 'code' : 'waiting',
+        ...(e.prompt.mail ? { problem: mailProblem(e.prompt) } : {}),
+      };
     case 'submit':
       return s.stage === 'code' ? { ...s, stage: 'finishing', problem: null } : s;
     case 'unsent':
@@ -81,6 +95,10 @@ export function step(s: SignIn, e: Step): SignIn {
     case 'again':
       return START;
   }
+}
+
+function mailProblem(p: LoginPrompt): string | null {
+  return p.mail_error ? 'That code did not work. Check the newest email from Claude and try again.' : null;
 }
 
 /** While this is true the sheet is holding a live sign-in on that computer,

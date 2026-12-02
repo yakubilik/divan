@@ -282,12 +282,18 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   // rather than a list to read before starting.
   const [others, setOthers] = useState(false);
   const [state, go] = useReducer(step, START);
-  const [email, setEmail] = useState('');
+  // A sign-in being renewed already knows its address.
+  const [email, setEmail] = useState(account.detail?.match(/[^\s@]+@[^\s@]+\.[^\s@]+/)?.[0] ?? '');
   const [apiKey, setApiKey] = useState('');
   const [code, setCode] = useState('');
   const [opened, setOpened] = useState(false);
   const [copied, setCopied] = useState<'link' | 'code' | null>(null);
   const { stage, prompt } = state;
+  // A Claude subscription is signed in by the computer's own browser: the
+  // address is all it needs to have Claude e-mail a code, and the code is all
+  // that comes back from here (daemon mail_signin.py).
+  const mailed = account.provider === 'claude' && method.id === 'subscription';
+  const mailCode = !!prompt?.mail;
 
   // The daemon sends login events only down the socket that asked for the
   // login, which is this computer's one client — so the fleet tap is enough.
@@ -345,7 +351,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   // On a timer so that a mount React undoes at once (its strict mode) starts
   // nothing, rather than starting a sign-in and cancelling it.
   useEffect(() => {
-    if (!auto || options[0].needs_key) return undefined;
+    if (!auto || options[0].needs_key || (mailed && !email.trim())) return undefined;
     const t = setTimeout(() => { void start(); }, 0);
     return () => clearTimeout(t);
   }, []);
@@ -360,7 +366,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   };
 
   const submit = async () => {
-    if (stage !== 'code' || code.trim().length < 10) return;
+    if (stage !== 'code' || code.trim().length < (mailCode ? 4 : 10)) return;
     go({ type: 'submit' });
     try {
       await call(hostKey, 'account.login.submit', { account_id: account.id, code: code.trim() });
@@ -379,7 +385,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
     setCopied(what);
     setTimeout(() => setCopied((was) => (was === what ? null : was)), 1600);
   };
-  const canStart = !method.needs_key || !!apiKey.trim();
+  const canStart = (!method.needs_key || !!apiKey.trim()) && (!mailed || email.includes('@'));
   const openButton = !!prompt?.url && (
     <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
       <Button face={opened ? 'outline' : 'ink'} icon={P.external} label="Open the sign-in page" onClick={open} />
@@ -423,7 +429,9 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
               <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                 <Field value={email} onChange={setEmail} autoFocus placeholder="you@example.com" onEnter={start} />
                 <div style={{ fontSize: 12.5, color: T.ink3, lineHeight: 1.45 }}>
-                  The account’s email, so the page opens on the right one. Optional.
+                  {mailed
+                    ? 'Claude emails a code to this address, and you paste it here. That computer does the rest.'
+                    : 'The account’s email, so the page opens on the right one. Optional.'}
                 </div>
               </div>
             )}
@@ -482,7 +490,24 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
           </>
         )}
 
-        {stage === 'code' && (
+        {stage === 'code' && !prompt && mailed && !!email.trim() && (
+          <Waiting>Asking Claude to email {email.trim()}…</Waiting>
+        )}
+
+        {stage === 'code' && mailCode && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+            <StepHead>Paste the code Claude emailed to {prompt?.email || email.trim()}</StepHead>
+            <Field value={code} onChange={setCode} autoFocus onEnter={submit}
+              placeholder="123456, or the link from the email" />
+          </div>
+        )}
+
+        {!!prompt?.captcha_id && inFlight(state) && (
+          <Note tone="amber" icon={P.warn} title="Claude wants a check solved"
+            body="It went to your phone as a notification. Solve it there and this carries on." />
+        )}
+
+        {stage === 'code' && !mailCode && !(mailed && !prompt && !!email.trim()) && (
           <>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
               <StepHead n={1}>Open the sign-in page and approve</StepHead>
@@ -556,7 +581,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
             )}
             <Button face="outline" label="Cancel" onClick={onClose} />
             {stage === 'code' && (
-              <Button label="Verify" onClick={submit} disabled={code.trim().length < 10} />
+              <Button label="Verify" onClick={submit} disabled={code.trim().length < (mailCode ? 4 : 10)} />
             )}
           </>
         )}

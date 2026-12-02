@@ -704,7 +704,13 @@ export const useStore = create<State>((set, get) => {
           tools: ev.data.tools ?? 0, tool: ev.data.tool, text: ev.data.text } } });
         return;
       }
-      case 'account.login.prompt': set({ loginPrompt: ev.data }); return;
+      case 'account.login.prompt':
+        // A mail sign-in asks again when a code did not work: the box comes
+        // back. One that only adds a captcha is not asking.
+        // When its browser gives up, the page comes instead, and is not waited on.
+        set((ev.data?.mail && !ev.data?.finishing && !ev.data?.captcha_id) || (s.loginPrompt?.mail && !ev.data?.mail)
+          ? { loginPrompt: ev.data, loginSubmitting: false } : { loginPrompt: ev.data });
+        return;
       case 'account.login.done': set({ loginDone: ev.data, loginPrompt: null, loginBusy: false, loginSubmitting: false }); return;
       case 'tool.install.output': set({ installLog: (s.installLog + ev.data.line).slice(-4000) }); return;
       case 'groups.changed': set({ groups: ev.data.groups }); saveListSoon(); return;

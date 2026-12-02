@@ -3713,7 +3713,8 @@ class Server:
             })
             return {"started": True, "provider": a.provider, "needs_code": False}
 
-        s = acct.LoginSession(a, emit, email=email, method=method, api_key=key)
+        s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
+                              captchas=self.captchas)
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}

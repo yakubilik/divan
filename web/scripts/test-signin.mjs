@@ -107,6 +107,22 @@ group('the e-mailed code');
   ok('the page’s own code does not', !looksLikeEmailCode('abcdef-123456#state') && !looksLikeEmailCode(''));
 }
 
+group('a sign-in the computer runs itself, with only the e-mailed code from here');
+{
+  const mail = (more = {}) => page({ url: null, url_host: null, mail: true, email: 'a@b.c', ...more });
+  const asked = walk({ type: 'start', key: false }, { type: 'started', needsCode: true }, mail());
+  ok('the e-mail being sent asks for its code', asked.stage === 'code' && !asked.problem, JSON.stringify(asked));
+  const sent = step(asked, { type: 'submit' });
+  ok('a captcha added while the code is checked does not ask again',
+    step(sent, mail({ captcha_id: 'c1' })).stage === 'finishing');
+  const wrong = step(sent, mail({ mail_error: 'invalid code' }));
+  ok('a code the page refused asks again, saying so', wrong.stage === 'code' && !!wrong.problem, JSON.stringify(wrong));
+  const handed = step(step(asked, { type: 'submit' }), page());
+  ok('a browser that gave up hands the page over, even mid-check', handed.stage === 'code' && !handed.prompt.mail, JSON.stringify(handed));
+  ok('the computer holding the authorization code is finishing',
+    step(asked, mail({ finishing: true })).stage === 'finishing');
+}
+
 group('a sign-in that came back as an account the computer already has');
 {
   const others = [{ detail: 'work@example.com', name: 'Work' }, { detail: 'Logged in using ChatGPT', name: 'Codex one' }];
