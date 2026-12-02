@@ -38,6 +38,8 @@ import urllib.request
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from .captcha import FRAME_SELECTORS, PAGE_SELECTORS
+
 log = logging.getLogger("rac.mail_signin")
 
 # Where the authorization code comes back (the CLI asks for `code=true`).
@@ -53,10 +55,13 @@ DEADLINE_S = 15 * 60
 STUCK_S = 45
 #: How long a code is given to be accepted before it is called wrong.
 VERIFY_S = 20
+#: How long a captcha box has to stay before a person is asked to solve it:
+#: Cloudflare's own check often clears itself in a second or two.
+CAPTCHA_AFTER_S = 4
 
 # One look at the page. Selectors are claude.ai's own test ids; the browser
 # runs in English so the one text match (the approve button) is stable.
-LOOK_JS = r"""(() => {
+LOOK_JS = r"""((captchaSel) => {
   const vis = (e) => !!e && !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
   const q = (s) => document.querySelector(s);
   const email = q('input#email, input[data-testid="email"]');
@@ -65,13 +70,23 @@ LOOK_JS = r"""(() => {
     .map(b => (b.innerText || '').trim()).filter(Boolean).slice(0, 30);
   const err = [...document.querySelectorAll('[role="alert"], .text-danger-000, [data-testid*="error"]')]
     .filter(vis).map(e => (e.innerText || '').trim()).filter(Boolean).join(' ').slice(0, 200);
+  // A captcha box a person could see and nobody has solved yet: an invisible
+  // widget in the form, or one that has already left its token, is not one.
+  const solved = [...document.querySelectorAll(
+    'input[name="cf-turnstile-response"], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]')]
+    .some(e => (e.value || '').length > 20);
+  const captcha = !solved && [...document.querySelectorAll(captchaSel)].some(e => {
+    const r = e.getBoundingClientRect();
+    return r.width >= 20 && r.height >= 20;
+  });
   return JSON.stringify({
     href: location.href, title: document.title,
     challenge: !!q('input[name="cf-turnstile-response"]') && !email && !code,
     email: vis(email), emailValue: email ? email.value : '',
-    code: vis(code), buttons, err,
+    code: vis(code), buttons, err, captcha,
   });
-})()"""
+})"""
+CAPTCHA_SEL = ", ".join(FRAME_SELECTORS + PAGE_SELECTORS)
 
 FILL_JS = r"""((sel, value) => {
   const e = document.querySelector(sel);
@@ -281,12 +296,15 @@ class MailSignIn:
                            (error says why the last one did not work)
     * on_code(code)      — the authorization code, for the CLI
     * on_give_up(reason) — hand the page to the phone instead
+    * on_captcha(port)   — a captcha is up in this browser (DevTools on `port`);
+                           hand it to the phone (captcha.py)
     """
 
     def __init__(self, url: str, email: str, home: Path,
                  on_waiting: Callable[[str | None], Awaitable[None]],
                  on_code: Callable[[str], Awaitable[None]],
                  on_give_up: Callable[[str], Awaitable[None]],
+                 on_captcha: Callable[[int], Awaitable[None]] | None = None,
                  browser: str | None = None):
         self.url = url
         self.email = email
@@ -294,6 +312,8 @@ class MailSignIn:
         self.on_waiting = on_waiting
         self.on_code = on_code
         self.on_give_up = on_give_up
+        self.on_captcha = on_captcha
+        self.port = 0
         self.browser = browser or find_browser()
         self.proc: subprocess.Popen | None = None
         self.tab: _Tab | None = None
@@ -375,6 +395,7 @@ class MailSignIn:
         port = await asyncio.to_thread(self._read_port)
         if not port:
             raise Unsupported("the browser did not start")
+        self.port = port
         ws_url = None
         for _ in range(20):
             try:
@@ -411,7 +432,7 @@ class MailSignIn:
 
     async def _look(self) -> dict:
         assert self.tab
-        raw = await self.tab.eval(LOOK_JS)
+        raw = await self.tab.eval(f"({LOOK_JS})({json.dumps(CAPTCHA_SEL)})")
         return json.loads(raw) if raw else {}
 
     async def _drive(self) -> str:
@@ -421,6 +442,7 @@ class MailSignIn:
         sent_email = 0.0
         approved = 0.0
         verifying = 0.0
+        captcha_since = 0.0
         while time.time() < deadline:
             if self.proc and self.proc.poll() is not None:
                 raise Unsupported("the browser closed")
@@ -435,6 +457,21 @@ class MailSignIn:
                 return code
             host = urllib.parse.urlsplit(href).hostname or ""
             path = urllib.parse.urlsplit(href).path
+
+            if page.get("captcha"):
+                # Waiting on a person: neither stuck nor a refused code.
+                last_known = time.time()
+                captcha_since = captcha_since or time.time()
+                if verifying:
+                    verifying = time.time()
+                if self.on_captcha and time.time() - captcha_since >= CAPTCHA_AFTER_S:
+                    try:
+                        await self.on_captcha(self.port)
+                    except Exception as exc:
+                        log.info("mail sign-in: captcha not handed over: %s", exc)
+                await asyncio.sleep(1)
+                continue
+            captcha_since = 0.0
 
             if page.get("email") and not page.get("code"):
                 last_known = time.time()

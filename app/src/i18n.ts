@@ -286,6 +286,8 @@ const en = {
   loginMailLabel: 'Code or link',
   loginMailPlaceholder: '123456 or https://claude.ai/…',
   loginMailWrong: 'That did not work. Check the newest email and try again.',
+  loginCaptcha: 'Claude wants a check solved first.',
+  loginCaptchaSolve: 'Solve it',
   loginEmailTitle: 'Sign in with your email',
   loginFinishTitle: 'Finish signing in',
   loginFinishingTitle: 'Finishing the sign-in',

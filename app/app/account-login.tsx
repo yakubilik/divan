@@ -129,6 +129,15 @@ export default function AccountLogin() {
     </View>
   );
 
+  // A captcha claude.ai put up in the computer's browser, solved from here.
+  const captcha = !!prompt?.captcha_id && !done && (
+    <View style={{ marginTop: 10, marginHorizontal: 16, gap: 8 }}>
+      <Note icon="warning">{T('loginCaptcha')}</Note>
+      <LinkText title={T('loginCaptchaSolve')}
+        onPress={() => router.push({ pathname: '/captcha', params: { id: prompt!.captcha_id! } })} />
+    </View>
+  );
+
   let body: React.ReactNode;
   if (done?.ok) {
     body = (
@@ -212,6 +221,7 @@ export default function AccountLogin() {
         {!!prompt.mail_error && (
           <Note icon="warning" style={{ marginTop: 10, marginHorizontal: 16 }}>{T('loginMailWrong')}</Note>
         )}
+        {captcha}
         {foot({ primary: T('loginSubmit'), disabled: busy || !code.trim(), onPrimary: () => { void submit().then(() => setCode('')); } })}
       </>
     );
@@ -229,6 +239,7 @@ export default function AccountLogin() {
              : needsEmail ? T('loginMailStarting') : T('wStarting')}
           </Text>
         </View>
+        {captcha}
         {foot({ other: !submitting })}
       </>
     );

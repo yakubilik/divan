@@ -335,6 +335,8 @@ export interface LoginPrompt {
   mail_error?: string | null;
   /** The computer has the authorization code and is finishing. */
   finishing?: boolean;
+  /** A captcha the page put up, for this phone to solve (app/captcha.tsx). */
+  captcha_id?: string | null;
 }
 
 export interface LoginDone {

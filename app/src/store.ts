@@ -705,8 +705,9 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       case 'account.login.prompt':
-        // A mail sign-in asks again when a code did not work: the box comes back.
-        set(ev.data?.mail && !ev.data?.finishing
+        // A mail sign-in asks again when a code did not work: the box comes
+        // back. One that only adds a captcha is not asking.
+        set(ev.data?.mail && !ev.data?.finishing && !ev.data?.captcha_id
           ? { loginPrompt: ev.data, loginSubmitting: false } : { loginPrompt: ev.data });
         return;
       case 'account.login.done': set({ loginDone: ev.data, loginPrompt: null, loginBusy: false, loginSubmitting: false }); return;

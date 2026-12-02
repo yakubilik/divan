@@ -402,8 +402,14 @@ class LoginSession:
 
     def __init__(self, account: Account, emit: Callable[[str, dict], Awaitable[None]],
                  email: str | None = None, method: str | None = None,
-                 api_key: str | None = None):
+                 api_key: str | None = None, captchas=None):
         self.account = account
+        # The daemon's captcha desk (captcha.py): a check claude.ai puts up in
+        # the computer's browser is handed to the phone through it.
+        self.captchas = captchas
+        self.captcha_id: str | None = None
+        self._captcha_tried = 0.0
+        self._mail_prompt: dict | None = None
         self.emit = emit
         self.method = method or default_method(account.provider)
         self.spec = method_spec(account.provider, self.method)
@@ -582,31 +588,51 @@ class LoginSession:
         self.mail = mail_signin.MailSignIn(
             self.url, self.email, CONFIG_DIR,
             on_waiting=self._mail_waiting, on_code=self._mail_code,
-            on_give_up=self._mail_give_up, browser=browser)
+            on_give_up=self._mail_give_up, on_captcha=self._mail_captcha, browser=browser)
         self.mailed = True
         self.mail.start()
         return True
 
-    async def _mail_waiting(self, error: str | None) -> None:
-        await self.emit("account.login.prompt", {
+    async def _mail_emit(self, **extra) -> None:
+        self._mail_prompt = {
             "account_id": self.account.id, "provider": self.account.provider,
             # No page: the phone has nothing to open, only a box to fill.
             "url": None, "url_host": None, "code": None, "needs_code": True,
-            "mail": True, "email": self.email, "mail_error": error,
-            "expires_at": self.expires_at,
-        })
+            "mail": True, "email": self.email, "expires_at": self.expires_at, **extra,
+        }
+        await self.emit("account.login.prompt", self._mail_prompt)
+
+    async def _mail_waiting(self, error: str | None) -> None:
+        await self._mail_emit(mail_error=error)
 
     async def _mail_code(self, code: str) -> None:
         if self.pty is None or self.done:
             return
         log.info("login account=%s: authorization code from the computer's browser", self.account.id)
-        await self.emit("account.login.prompt", {
-            "account_id": self.account.id, "provider": self.account.provider,
-            "url": None, "url_host": None, "code": None, "needs_code": True,
-            "mail": True, "email": self.email, "finishing": True,
-            "expires_at": self.expires_at,
-        })
+        await self._mail_emit(finishing=True)
         self.pty.write((code.strip() + "\n").encode())
+
+    async def _mail_captcha(self, port: int) -> None:
+        """claude.ai put a captcha up in the computer's browser: the phone gets
+        it to solve (a push, and a button on the sign-in screen). Once per box;
+        a box that is gone and comes back is a new one."""
+        if self.captchas is None or self.done:
+            return
+        if self.captcha_id:
+            try:
+                if self.captchas.get(self.captcha_id).state == "open":
+                    return
+            except Exception:
+                pass
+        # A page that shows a box the desk cannot find is not asked every second.
+        if time.time() - self._captcha_tried < 10:
+            return
+        self._captcha_tried = time.time()
+        c = await self.captchas.open(port=port, url_match="claude")
+        self.captcha_id = c.id
+        log.info("login account=%s: captcha %s handed to the phone", self.account.id, c.id)
+        if self._mail_prompt is not None:
+            await self.emit("account.login.prompt", {**self._mail_prompt, "captcha_id": c.id})
 
     async def _mail_give_up(self, reason: str) -> None:
         """The page goes to the phone after all, exactly as before."""
@@ -704,6 +730,8 @@ class LoginSession:
         if self.mail is not None:
             m, self.mail = self.mail, None
             await m.stop()
+        if self.captcha_id and self.captchas is not None:
+            await self.captchas.finish(self.captcha_id, "cancelled")
 
     async def cancel(self) -> None:
         self.done = True

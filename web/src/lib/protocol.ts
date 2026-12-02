@@ -375,6 +375,16 @@ export interface LoginPrompt {
   code: string | null;
   needs_code: boolean;
   expires_at: number;
+  /** The computer runs the sign-in page itself and wants only the code (or
+   *  the link) Claude e-mailed to `email`. */
+  mail?: boolean;
+  email?: string | null;
+  /** Why the last code or link did not work. */
+  mail_error?: string | null;
+  /** The computer has the authorization code and is finishing. */
+  finishing?: boolean;
+  /** A captcha the page put up, handed to the phone to solve. */
+  captcha_id?: string | null;
 }
 
 export interface LoginDone {
