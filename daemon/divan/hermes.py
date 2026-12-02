@@ -70,6 +70,20 @@ NEEDED_TOOLS = ("skills_list", "skill_view")
 
 HOST = Path(__file__).with_name("hermes_host.py")
 
+#: A Hermes install shared by the people of one computer: the HERMES_HOME its
+#: installer was given, which holds the checkout (`hermes-agent/`) and its
+#: dependency environments (`installs/<key>/`). Set in a daemon's environment
+#: by whoever set the computer up; that daemon then asks nothing else for
+#: Hermes, and runs the install on an interpreter its owner prepared, with
+#: the person's own HERMES_HOME.
+ROOT_ENV = "DIVAN_HERMES_ROOT"
+#: What a daemon passes on to every Hermes process it starts, when its own
+#: environment carries them: the home, and the folder Hermes keeps this
+#: process tree's locks in instead of the install's own
+#: (HERMES_INSTALL_STATE_DIR, Hermes's variable for a launcher that is not
+#: the install's owner).
+HOME_ENV = ("HERMES_HOME", "HERMES_INSTALL_STATE_DIR")
+
 #: A module name that exists nowhere, asked for only to see where the launcher
 #: puts it: the one place of Hermes's own start-up line that is replaced.
 _PROBE = "divan_host_probe"
@@ -157,10 +171,44 @@ def is_agent(agent_id: str | None) -> bool:
     return bool(agent_id) and agent_id.rsplit(":", 1)[-1] == "hermes"
 
 
+def shared_root() -> Path | None:
+    v = os.environ.get(ROOT_ENV)
+    return Path(v) if v else None
+
+
+def shared_python(root: Path) -> Path | None:
+    """The interpreter of a shared install's dependency environment, from the
+    one `installs/<key>/facts.json` the install keeps (Hermes writes it; the
+    launcher prints the store Python instead, which prepares dependencies per
+    home and refuses to for a home that is not its owner's). None, with a
+    warning, when there is not exactly one, or it names no interpreter this
+    user may run."""
+    found = sorted(root.glob("installs/*/facts.json"))
+    if len(found) != 1:
+        log.warning("hermes: %s has %d install records; Hermes chats stay on the skill pack", root, len(found))
+        return None
+    try:
+        env = json.loads(found[0].read_text(encoding="utf-8"))["packages"]["venv"]["environment"]
+        py = Path(env) / "bin" / "python3"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log.warning("hermes: %s is not readable here: %s", found[0], exc)
+        return None
+    if not os.access(py, os.X_OK):
+        log.warning("hermes: %s is not an interpreter this user may run", py)
+        return None
+    return py
+
+
 def launcher() -> str | None:
     """The `hermes` command, also where a service's short PATH does not reach.
     Hermes's installer puts it in `~/.local/bin`; the others are where a
-    package manager would."""
+    package manager would. On a shared install, its launcher and nothing else."""
+    root = shared_root()
+    if root is not None:
+        # Never a `hermes` on the PATH: a shim Hermes may have written for
+        # this user would prepare dependencies in a home that cannot hold them.
+        p = root / "hermes-agent" / ".hermes" / "bin" / "hermes"
+        return str(p) if p.is_file() and os.access(p, os.X_OK) else None
     found = shutil.which("hermes")
     if found:
         return found
@@ -215,7 +263,31 @@ def _probe() -> list[str] | None:
                     "Hermes chats stay on the skill pack")
         return None
     boot = line[3][: -len(_RUN_MODULE)] + _RUN_HOST
-    return [line[0], "-I", "-c", boot, str(HOST)]
+    python = line[0]
+    root = shared_root()
+    if root is not None:
+        # The store interpreter the launcher prints would prepare the
+        # dependencies again in this user's home; the install's own
+        # environment is already prepared, and readable.
+        env = shared_python(root)
+        if env is None:
+            return None
+        python = str(env)
+    return [python, "-I", "-c", boot, str(HOST)]
+
+
+def cli() -> list[str] | None:
+    """The `hermes` CLI as this daemon may run it: the launcher, or on a
+    shared install the launcher's own line for its default module, on the
+    environment's interpreter (`_probe`)."""
+    if shared_root() is None:
+        exe = launcher()
+        return [exe] if exe else None
+    cmd = runtime()
+    if cmd is None:
+        return None
+    boot = cmd[3][: -len(_RUN_HOST)] + _RUN_MODULE.replace(_PROBE, "hermes_cli.main")
+    return [cmd[0], "-I", "-c", boot]
 
 
 def server(chat_id: str | None, cmd: list[str]) -> dict:
@@ -223,9 +295,11 @@ def server(chat_id: str | None, cmd: list[str]) -> dict:
     env = {"DIVAN_CHAT_ID": chat_id, "DIVAN_HERMES_SESSIONS": str(sessions_file())} if chat_id else {}
     # A home the daemon was pointed at is the one the prompt was read from; a
     # tool that does not pass its whole environment on must not fall back to
-    # the default one for the tools.
-    if os.environ.get("HERMES_HOME"):
-        env["HERMES_HOME"] = os.environ["HERMES_HOME"]
+    # the default one for the tools. And a person's Hermes keeps its locks
+    # beside its home, not in the install it may not write to.
+    for k in HOME_ENV:
+        if os.environ.get(k):
+            env[k] = os.environ[k]
     return {"command": cmd[0], "args": [*cmd[1:], "serve"], "env": env}
 
 
@@ -606,11 +680,11 @@ def _import(provider: str, f: Path) -> tuple[str | None, bool]:
 def _hermes(*args: str) -> tuple[int, str] | None:
     """One `hermes` command: its exit code and what it printed; None when it
     could not be run or ran out of time."""
-    exe = launcher()
-    if not exe:
+    cmd = cli()
+    if not cmd:
         return None
     try:
-        r = subprocess.run([exe, *args], capture_output=True, text=True, timeout=IMPORT_TIMEOUT_S,
+        r = subprocess.run([*cmd, *args], capture_output=True, text=True, timeout=IMPORT_TIMEOUT_S,
                            stdin=subprocess.DEVNULL, cwd=str(Path.home()))
     except (OSError, subprocess.SubprocessError) as exc:
         log.warning("hermes %s: %s", args[:2], exc)

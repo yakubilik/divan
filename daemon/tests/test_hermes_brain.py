@@ -240,6 +240,64 @@ def test_each_start_asks_again(monkeypatch, tmp_path):
     assert "divan:arxiv" in o.system_prompt["append"]
 
 
+def _shared(root: Path, monkeypatch, facts: str | None = "run") -> Path:
+    """A computer's shared install at `root`, as a person's daemon finds it:
+    the launcher inside the checkout, printing a store interpreter that is
+    not there (only the swap to the install's environment makes it run), and
+    the environment named by `installs/<key>/facts.json`. `facts`: "run", an
+    interpreter that runs; "dead", one that may not be run; None, no record.
+    Returns the environment's interpreter."""
+    real = hermes.launcher
+    tree = _install(root, monkeypatch)
+    monkeypatch.setattr(hermes, "launcher", real)
+    exe = tree / ".hermes" / "bin" / "hermes"
+    exe.parent.mkdir(parents=True)
+    exe.write_text((LAUNCHER % (sys.executable, str(tree), RUNS_MODULE))
+                   .replace("[sys.executable,", "['/nonexistent/store/python3',"), encoding="utf-8")
+    exe.chmod(0o755)
+    py = root / "installs" / "abc" / "environments" / "g1" / "venv" / "bin" / "python3"
+    if facts is not None:
+        py.parent.mkdir(parents=True)
+        py.write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n', encoding="utf-8")
+        py.chmod(0o755 if facts == "run" else 0o644)
+        (root / "installs" / "abc" / "facts.json").write_text(
+            json.dumps({"packages": {"venv": {"environment": str(py.parent.parent)}}}), encoding="utf-8")
+    monkeypatch.setenv(hermes.ROOT_ENV, str(root))
+    # a `hermes` on the PATH is somebody else's and is never asked
+    monkeypatch.setattr(hermes.shutil, "which", lambda name: "/usr/local/bin/hermes")
+    return py
+
+
+def test_a_person_runs_the_shared_install_on_its_own_home(monkeypatch, tmp_path):
+    py = _shared(tmp_path / "opt-hermes", monkeypatch)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "state"))
+    assert hermes.runtime(fresh=True)[0] == str(py)
+    env = hermes.attach("chat-1", str(tmp_path)).server["env"]
+    assert env["HERMES_HOME"] == str(tmp_path / "home")
+    assert env["HERMES_INSTALL_STATE_DIR"] == str(tmp_path / "state")
+    # `hermes sessions ...` runs the same way, on Hermes's own entry module
+    cmd = hermes.cli()
+    assert cmd[:3] == [str(py), "-I", "-c"]
+    assert cmd[3].endswith("runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)")
+
+
+@pytest.mark.parametrize("state", ["not installed", "no install record", "interpreter not runnable"])
+def test_a_shared_install_not_usable_here_is_the_skill_pack(monkeypatch, tmp_path, state):
+    root = tmp_path / "opt-hermes"
+    if state == "not installed":
+        monkeypatch.setenv(hermes.ROOT_ENV, str(root))
+        monkeypatch.setattr(hermes, "_runtime", (0.0, None))
+    else:
+        _shared(root, monkeypatch, facts=None if state == "no install record" else "dead")
+    assert hermes.runtime(fresh=True) is None and hermes.attach("chat-1", str(tmp_path)) is None
+    plugin = _pack_installed(monkeypatch, tmp_path)
+    p = _claude(tmp_path)
+    asyncio.run(p._prepare())
+    o = p._options()
+    assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
+
+
 @pytest.mark.parametrize("agent, installed", [("user:reviewer", True), ("project:hermes", False)])
 def test_only_the_hermes_this_app_installed_is_changed(monkeypatch, tmp_path, agent, installed):
     """Another agent, or a `hermes.md` somebody wrote for themselves: Hermes is
