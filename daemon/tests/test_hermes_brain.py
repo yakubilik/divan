@@ -471,6 +471,11 @@ def set_current_write_origin(o):
     return _origin.set(o)
 def get_current_write_origin():
     return _origin.get()
+_attended = contextvars.ContextVar("attended", default=False)
+def set_review_attended(a):
+    return _attended.set(a)
+def is_unattended_review():
+    return _origin.get() == BACKGROUND_REVIEW and not _attended.get()
 ''',
     "tools/skill_manager_guards.py": '''
 def _reset_background_review_read_marks():
@@ -489,11 +494,13 @@ def test_a_review_server_offers_what_hermes_review_may_use(monkeypatch, tmp_path
     tree = _install(tmp_path, monkeypatch)
     for rel, text in REVIEW_GUARDS.items():
         (tree / rel).write_text(text, encoding="utf-8")
-    # Hermes's stand-in reports the write origin a call was made under
+    # Hermes's stand-in reports the write origin a call was made under, and
+    # whether its unattended-review gate would stage a memory removal
     (tree / "model_tools.py").write_text(MODEL_TOOLS.replace(
         '"session": session_id})',
         '"session": session_id, "origin": __import__("tools.skill_provenance").skill_provenance'
-        '.get_current_write_origin()})'), encoding="utf-8")
+        '.get_current_write_origin(), "unattended": __import__("tools.skill_provenance")'
+        '.skill_provenance.is_unattended_review()})'), encoding="utf-8")
     srv = hermes.server("chat-4", hermes.runtime())
 
     async def called(scopes, tool):
@@ -511,13 +518,15 @@ def test_a_review_server_offers_what_hermes_review_may_use(monkeypatch, tmp_path
             async with ClientSession(r, w) as s:
                 await s.initialize()
                 tools = {t.name for t in (await s.list_tools()).tools}
-                view = await s.call_tool("skill_view", {"name": "arxiv"})
-                return tools, json.loads(view.content[0].text)["origin"]
-    tools, origin = asyncio.run(go("skills"))
+                view = json.loads((await s.call_tool("skill_view", {"name": "arxiv"})).content[0].text)
+                return tools, view["origin"], view["unattended"]
+    tools, origin, unattended = asyncio.run(go("skills"))
     assert tools == {"skills_list", "skill_view", "skill_manage"} and origin == "background_review"
+    # attended: Hermes's guards apply, but memory is tidied without an approval nobody gives here
+    assert unattended is False
     # and a tool left out of the list is refused where it is called
     assert asyncio.run(called("skills", "memory")).is_error
-    tools, _ = asyncio.run(go("memory,skills"))
+    tools, _, _ = asyncio.run(go("memory,skills"))
     assert "memory" in tools
 
 

@@ -37,8 +37,9 @@ the chat's own tool, resumed as a copy of the chat (`hermes.py`). What this
 file adds for it is what the fork would have had inside Hermes: the prompt and
 the cadence from `prompt`, and, under `serve` with `DIVAN_HERMES_REVIEW` set,
 only the tools the review may use, called as Hermes's review calls them (its
-write origin), so that Hermes's own guards for an unattended review apply:
-read a skill before changing it, no memory entry removed unattended.
+write origin), so that Hermes's own guards for a review apply: read a skill
+before changing it, and delete one only by archiving a skill it made into
+another.
 
 `prompt` prints what Hermes would have put in its own system prompt for these
 tools: its guidance, the memory and user-profile blocks, the skill index. It is
@@ -267,9 +268,16 @@ async def serve() -> None:
         # for the whole review. Set here, before the server starts its tasks,
         # so that each call's thread inherits them.
         from tools.skill_manager_guards import _reset_background_review_read_marks
-        from tools.skill_provenance import BACKGROUND_REVIEW, set_current_write_origin
+        from tools.skill_provenance import (BACKGROUND_REVIEW, set_current_write_origin,
+                                            set_review_attended)
 
         set_current_write_origin(BACKGROUND_REVIEW)
+        # Attended, as Hermes marks a review a person asked for (`/refine`):
+        # every guard of a background review still applies, but memory entries
+        # may be replaced and removed without being staged for approval. The
+        # owner's choice (2 Dec 2026): nobody approves Hermes's memory here,
+        # and a full store has to be tidied by the review itself.
+        set_review_attended(True)
         _reset_background_review_read_marks()
     async with stdio_server() as (read, write):
         # Hermes is imported only now: from here on the library has pointed
