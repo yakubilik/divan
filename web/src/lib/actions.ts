@@ -1,5 +1,6 @@
 import { delivery, saveDelivery, newDeliveryId } from './delivery';
 import { t } from './i18n';
+import { useLogs } from './timeline';
 import { directoryKey, hostKey, useFleet } from './fleet';
 import { httpBase } from './ws';
 import { noteRefusal, refusedFor, refusalText } from './refusal';
@@ -200,8 +201,11 @@ export const createChat = (key: string, data: {
 export const updateChat = (key: string, chatId: string, patch: Record<string, any>) =>
   call<Chat>(key, 'chat.update', { chat_id: chatId, ...patch });
 
-export const deleteChat = (key: string, chatId: string) =>
-  call(key, 'chat.delete', { chat_id: chatId });
+export const deleteChat = async (key: string, chatId: string) => {
+  const result = await call(key, 'chat.delete', { chat_id: chatId });
+  useLogs.getState().forget(key, chatId);
+  return result;
+};
 
 /** Install (or reinstall) a tool's CLI on that computer. The daemon streams
  *  what the installer prints as `tool.install.output` events while it runs, and

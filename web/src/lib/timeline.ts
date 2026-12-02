@@ -1,6 +1,7 @@
 import { create } from 'zustand';
+import { t } from './i18n';
 import type { RacEvent } from './protocol';
-import { clientFor, onAnyEvent, onAnyStatus } from './fleet';
+import { clientFor, onAnyEvent, onAnyStatus, useFleet } from './fleet';
 import type { ConnStatus } from './ws';
 
 /** One thing drawn in a conversation. Built by folding the daemon's event log,
@@ -39,24 +40,28 @@ export interface ChatLog {
   error: string | null;
   /** there is older history above the first item — the chat was opened at its tail */
   truncated: boolean;
+  firstSeq?: number;
+  loadingOlder?: boolean;
 }
 
 const EMPTY: ChatLog = { items: [], seq: 0, busy: false, pending: [], loading: false, error: null, truncated: false };
 
-/** A chat.get in flight, per chat. Two callers asking at once both read the
- *  same since_seq, and the slower answer overwrites the fuller one; sharing
- *  the request means they cannot disagree about where the chat ends. */
-const inFlight = new Map<string, Promise<void>>();
+/** Only mounted readers follow live events. Recently closed readers keep a
+ * small tail, never an ever-growing background subscription. */
+const CACHE_CHATS = 8;
+const CACHE_EVENTS = 500;
+interface Reader {
+  refs: number;
+  events: RacEvent[];
+  held: RacEvent[] | null;
+  request?: Promise<void>;
+  generation: number;
+}
+const readers = new Map<string, Reader>();
 
-/** Events that arrived while a chat.get was in the air. They are folded in
- *  after the answer lands rather than before it, so the rebuild cannot throw
- *  away a turn that ended during the load. */
-const held = new Map<string, RacEvent[]>();
-
-/** How many pages of 500 a reconnect will walk before giving up and taking
- *  the tail instead. Ten is an afternoon of events; past that the missed part
- *  is history, not context. */
-const MAX_PAGES = 10;
+function firstSeq(events: RacEvent[]): number {
+  return events.find((e) => e.seq != null)?.seq ?? 0;
+}
 
 export function logKey(hostKey: string, chatId: string): string {
   return `${hostKey}/${chatId}`;
@@ -187,132 +192,212 @@ function closeSegments(items: Item[]): Item[] {
 
 interface LogState {
   logs: Record<string, ChatLog>;
+  retain: (hostKey: string, chatId: string) => () => void;
   open: (hostKey: string, chatId: string) => Promise<void>;
+  older: (hostKey: string, chatId: string) => Promise<void>;
   feed: (hostKey: string, ev: RacEvent) => void;
   forget: (hostKey: string, chatId: string) => void;
-  /** A computer's socket came up or went; see the body. */
   hostStatus: (hostKey: string, status: ConnStatus) => void;
+}
+
+function reader(k: string): Reader {
+  let r = readers.get(k);
+  if (!r) {
+    r = { refs: 0, events: [], held: null, generation: 0 };
+    readers.set(k, r);
+  }
+  return r;
+}
+
+function cache(): void {
+  const idle = [...readers].filter(([, r]) => !r.refs && !r.request);
+  for (const [k, r] of idle) {
+    if (r.events.length <= CACHE_EVENTS) continue;
+    const tail = r.events.slice(-CACHE_EVENTS);
+    const first = tail.findIndex((ev) => ev.seq != null);
+    if (first < 0) {
+      // A tail made entirely of transient tokens has no durable boundary from
+      // which older pages could be read. Reopen it from the server instead.
+      const split = k.lastIndexOf('/');
+      useLogs.getState().forget(k.slice(0, split), k.slice(split + 1));
+      continue;
+    }
+    r.events = tail.slice(first);
+    useLogs.setState((s) => ({ logs: { ...s.logs, [k]: {
+      ...s.logs[k], items: r.events.reduce(apply, [] as Item[]),
+      firstSeq: firstSeq(r.events), truncated: true,
+    } } }));
+  }
+  for (const [k] of idle.slice(0, Math.max(0, idle.length - CACHE_CHATS))) {
+    const split = k.lastIndexOf('/');
+    useLogs.getState().forget(k.slice(0, split), k.slice(split + 1));
+  }
+}
+
+async function load(hostKey: string, chatId: string, older = false): Promise<void> {
+  const k = logKey(hostKey, chatId);
+  const r = reader(k);
+  if (r.request) return r.request;
+  if (older && r.held) {
+    await load(hostKey, chatId);
+    if (r.held || readers.get(k) !== r) return;
+  }
+  const c = clientFor(hostKey);
+  if (!c) { cache(); return; }
+  const have = useLogs.getState().logs[k] ?? EMPTY;
+  if (older && (!have.truncated || !have.firstSeq)) return;
+  const generation = ++r.generation;
+  const current = () => readers.get(k) === r && r.generation === generation;
+  const publish = (log: ChatLog) => {
+    if (current()) useLogs.setState((s) => ({ logs: { ...s.logs, [k]: log } }));
+  };
+  publish({ ...have, loading: !older, loadingOlder: older, error: null });
+  r.held ??= [];
+  // Defer until request ownership is installed, even for an immediate mock response.
+  const run = Promise.resolve().then(async () => {
+    try {
+      let seq = have.seq;
+      let events = [...r.events];
+      let items = have.items;
+      let truncated = have.truncated;
+      let last: any;
+      if (older) {
+        last = await c.call('chat.get', { chat_id: chatId, before_seq: have.firstSeq });
+        if (!current()) return;
+        const page = (last.events ?? []).filter((e: RacEvent) => e.seq != null && e.seq < have.firstSeq!);
+        if (last.truncated && !page.length) throw new Error(t('historyNoProgress'));
+        events = [...page, ...events];
+        // Re-fold across the page boundary: a tool result in the newer page
+        // may belong to a tool use in the page we just fetched.
+        items = events.reduce(apply, [] as Item[]);
+        truncated = !!last.truncated;
+      } else {
+        let since = seq;
+        do {
+          last = await c.call('chat.get', { chat_id: chatId, since_seq: since });
+          if (!current()) return;
+          for (const ev of (last.events ?? []) as RacEvent[]) {
+            if (ev.seq != null && ev.seq <= seq) continue;
+            events.push(ev);
+            items = apply(items, ev);
+            if (ev.seq != null) seq = ev.seq;
+          }
+          if (last.truncated) truncated = true;
+          if (last.more && seq <= since) throw new Error(t('historyNoProgress'));
+          since = seq;
+        } while (last.more);
+      }
+      let busy = older ? have.busy : !!last.busy;
+      const buffered = r.held ?? [];
+      // A completed message in the snapshot already includes the deltas that
+      // preceded its broadcast. Replaying those deltas would draw it twice.
+      let covered = -1;
+      for (let i = 0; i < buffered.length; i++) {
+        if (buffered[i].seq != null && buffered[i].seq! <= seq) covered = i;
+      }
+      for (const ev of buffered.slice(covered + 1)) {
+        if (ev.seq != null && ev.seq <= seq) continue;
+        if (ev.event === 'turn.started') busy = true;
+        else if (ev.event === 'turn.done' || ev.event === 'turn.error') busy = false;
+        events.push(ev);
+        items = apply(items, ev);
+        if (ev.seq != null) seq = ev.seq;
+      }
+      r.events = events;
+      r.held = null;
+      publish({ items, seq, firstSeq: firstSeq(events), truncated, busy,
+        pending: older ? have.pending : last.pending_approvals ?? [],
+        loading: false, loadingOlder: false, error: null });
+    } catch (e: any) {
+      if (!current()) return;
+      if (e?.code === 'no_chat') { useLogs.getState().forget(hostKey, chatId); return; }
+      // Keep the durable cursor and hold future events until a successful retry.
+      // Advancing it after a failed catch-up would hide the missing pages forever.
+      r.held = [];
+      publish({ ...have, loading: false, loadingOlder: false, error: e?.message ?? t('couldNotLoadHistory') });
+    } finally {
+      if (current()) { r.request = undefined; cache(); }
+    }
+  });
+  r.request = run;
+  return run;
 }
 
 export const useLogs = create<LogState>((set, get) => ({
   logs: {},
-
-  open: async (hostKey, chatId) => {
+  retain: (hostKey, chatId) => {
     const k = logKey(hostKey, chatId);
-    const running = inFlight.get(k);
-    if (running) return running;
-    const c = clientFor(hostKey);
-    if (!c) return;
-
-    const run = (async () => {
-      const have = get().logs[k];
-      set((s) => ({ logs: { ...s.logs, [k]: { ...(have ?? EMPTY), loading: true, error: null } } }));
-      // A reconnect may already be holding events (see `hostStatus`): keep them.
-      if (!held.has(k)) held.set(k, []);
-      try {
-        // Where the chat is picked up. A cold open is answered from the tail
-        // (the daemon's doing); a reconnect asks forward from the last seq
-        // already folded in, and keeps asking while the daemon says there is
-        // more — one page short of caught up leaves a hole that never closes.
-        let since = have?.seq ?? 0;
-        let items = since > 0 ? (have?.items ?? []) : [];
-        let seq = since;
-        let truncated = since > 0 ? !!have?.truncated : false;
-        let last: any = null;
-        for (let page = 0; page < MAX_PAGES; page++) {
-          const r: any = await c.call('chat.get', { chat_id: chatId, since_seq: since });
-          last = r;
-          for (const ev of (r.events ?? []) as RacEvent[]) {
-            if (ev.seq != null && ev.seq <= seq) continue;
-            items = apply(items, ev);
-            if (ev.seq != null) seq = ev.seq;
-          }
-          if (r.truncated) truncated = true;
-          if (!r.more) break;
-          if (seq <= since) break;                    // no progress; stop rather than spin
-          since = seq;
-        }
-        // Anything that streamed in while the pages were in the air. A turn
-        // that ended in that window has to move `busy` too, or the answer's
-        // snapshot of it — taken before the event — leaves the chat "running".
-        let busy = !!last?.busy;
-        for (const ev of held.get(k) ?? []) {
-          if (ev.event === 'turn.started') busy = true;
-          else if (ev.event === 'turn.done' || ev.event === 'turn.error') busy = false;
-          if (ev.seq != null && ev.seq <= seq) continue;
-          items = apply(items, ev);
-          if (ev.seq != null) seq = ev.seq;
-        }
-        set((s) => ({
-          logs: {
-            ...s.logs,
-            [k]: {
-              items, seq, truncated, busy,
-              pending: last?.pending_approvals ?? [],
-              loading: false, error: null,
-            },
-          },
-        }));
-      } catch (e: any) {
-        set((s) => ({
-          logs: { ...s.logs, [k]: { ...(s.logs[k] ?? EMPTY), loading: false, error: e?.message ?? 'Could not load the chat' } },
-        }));
-      } finally {
-        held.delete(k);
+    const r = reader(k);
+    r.refs++;
+    readers.delete(k);
+    readers.set(k, r);
+    void get().open(hostKey, chatId);
+    let released = false;
+    return () => {
+      if (released || readers.get(k) !== r) return;
+      released = true;
+      r.refs--;
+      if (!r.refs) {
+        // A closed window must not be resurrected by a late network response.
+        r.generation++;
+        r.request = undefined;
+        r.held = null;
+        set((s) => s.logs[k] ? { logs: { ...s.logs, [k]: { ...s.logs[k], loading: false, loadingOlder: false } } } : s);
+        cache();
       }
-    })();
-
-    inFlight.set(k, run);
-    try { await run; } finally { inFlight.delete(k); }
+    };
   },
-
+  open: (hostKey, chatId) => load(hostKey, chatId),
+  older: (hostKey, chatId) => load(hostKey, chatId, true),
   feed: (hostKey, ev) => {
+    if (ev.event === 'chat.deleted') { get().forget(hostKey, ev.data.id); return; }
     if (!ev.chat_id) return;
     const k = logKey(hostKey, ev.chat_id);
-    const waiting = held.get(k);
-    if (waiting) { waiting.push(ev); return; }   // a load is in the air; fold it in after
+    const r = readers.get(k);
+    if (!r || (!r.refs && !r.request)) return;
+    if (r.held) { r.held.push(ev); return; }
     const cur = get().logs[k];
-    if (!cur) return;                     // not open anywhere; chat.get will catch it up
-    if (ev.seq != null && ev.seq <= cur.seq) return;   // already folded in
+    if (!cur || (ev.seq != null && ev.seq <= cur.seq)) return;
     const items = apply(cur.items, ev);
-    const seq = ev.seq != null && ev.seq > cur.seq ? ev.seq : cur.seq;
+    const seq = ev.seq ?? cur.seq;
     const busy = ev.event === 'turn.started' ? true
-      : ev.event === 'turn.done' || ev.event === 'turn.error' ? false
-      : cur.busy;
+      : ev.event === 'turn.done' || ev.event === 'turn.error' ? false : cur.busy;
     if (items === cur.items && seq === cur.seq && busy === cur.busy) return;
-    set((s) => ({ logs: { ...s.logs, [k]: { ...cur, items, seq, busy } } }));
+    r.events.push(ev);
+    set((s) => ({ logs: { ...s.logs, [k]: { ...cur, items, seq, busy, firstSeq: cur.firstSeq || ev.seq || 0 } } }));
   },
-
-  forget: (hostKey, chatId) => set((s) => {
-    const logs = { ...s.logs };
-    delete logs[logKey(hostKey, chatId)];
-    held.delete(logKey(hostKey, chatId));
-    return { logs };
-  }),
-
-  // The socket went: what happens until it is back (a daemon restart ends a
-  // tool mid-turn and writes its result while nobody is listening) is only in
-  // the daemon's log. The new socket delivers live events the moment it is up,
-  // and folding one in moves `seq` past everything missed, so the result never
-  // arrived and its step said "running" for good (23 Nov 2026). From the
-  // moment the socket goes, an open chat's live events are held; once it is
-  // back, the chat asks forward from where it stood and folds them in after.
+  forget: (hostKey, chatId) => {
+    const k = logKey(hostKey, chatId);
+    readers.delete(k);
+    set((s) => {
+      if (!s.logs[k]) return s;
+      const logs = { ...s.logs };
+      delete logs[k];
+      return { logs };
+    });
+  },
   hostStatus: (hostKey, status) => {
-    const mine = Object.keys(get().logs).filter((k) => k.startsWith(`${hostKey}/`));
-    if (status !== 'online') {
-      for (const k of mine) if (!held.has(k)) held.set(k, []);
-      return;
-    }
-    for (const k of mine) {
-      if (inFlight.has(k)) continue;   // a load already in the air picks up the held events
-      void get().open(hostKey, k.slice(hostKey.length + 1));
+    for (const [k, r] of readers) {
+      if (!k.startsWith(`${hostKey}/`) || !r.refs) continue;
+      if (status !== 'online') {
+        r.generation++;
+        r.request = undefined;
+        r.held = [];
+      } else void get().open(hostKey, k.slice(hostKey.length + 1));
     }
   },
 }));
 
 export function emptyLog(): ChatLog { return EMPTY; }
-
-/** Every open conversation follows its computer's socket for as long as the
- *  panel is running — switching screens must not lose a turn that is mid-flight. */
 onAnyEvent((hostKey, ev) => useLogs.getState().feed(hostKey, ev));
 onAnyStatus((hostKey, status) => useLogs.getState().hostStatus(hostKey, status));
+useFleet.subscribe((state, previous) => {
+  for (const host of Object.keys(previous.hosts)) {
+    const old = previous.hosts[host].cfg;
+    const now = state.hosts[host]?.cfg;
+    if (now && now.token === old.token && now.via === old.via) continue;
+    for (const k of [...readers.keys()]) {
+      if (k.startsWith(`${host}/`)) useLogs.getState().forget(host, k.slice(host.length + 1));
+    }
+  }
+});

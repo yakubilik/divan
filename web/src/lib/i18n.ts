@@ -16,6 +16,11 @@ const en = {
   pairTailscale: 'Connection only over your Tailscale network',
   pairBadCode: 'Unrecognized code', pairBadCodeBody: 'This is not a divan pairing code.',
   // chats
+  retryHistory: 'Retry history', historyNoProgress: 'History page made no progress. Try again.',
+  couldNotLoadHistory: 'Could not load the chat', loadArchiveFailed: 'Could not load the archive',
+  loadOlder: 'Load older messages', loadingOlder: 'Loading older messages…',
+  loadArchive: 'Load older archived chats', loadingArchive: 'Loading archive…',
+  archiveSearchScope: 'Search covers loaded chats. Load older archive pages to search further.',
   chats: 'Chats', search: 'Search', archive: 'Archive', archiveOn: 'Archive shown', ungrouped: 'Daily', computer: 'Computer',
   active: '{n} active', connecting: 'connecting', unauthorized: 'no access', offline: 'offline',
   noChats: 'No chats yet', cantConnect: "Can't reach the computer", noAccess: 'Access denied', noAccessHint: 'This token was revoked or is wrong. Pair again from Settings → Add computer.',
