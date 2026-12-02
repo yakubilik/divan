@@ -12,6 +12,7 @@ imports takes its place, behind a launcher that answers as the real one does.
 """
 import asyncio
 import json
+import os
 import stat
 import sys
 import tomllib
@@ -164,7 +165,7 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     o = p._options()
     srv = o.mcp_servers[hermes.SERVER]
     assert srv["type"] == "stdio" and srv["args"][-2:] == [str(hermes.HOST), "serve"]
-    assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1"}
+    assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1", "DIVAN_HERMES_SESSIONS": str(hermes.sessions_file())}
     # Hermes's own sections, in Hermes's order, after who the agent is here
     text = o.system_prompt["append"]
     marks = ["You are Hermes", "MEMORY GUIDANCE. SKILLS GUIDANCE.", "MEMORY BLOCK", "PROFILE BLOCK",
@@ -177,6 +178,8 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     # only the listing is never asked about: opening a skill can fetch what it
     # needs, and writing is writing
     assert p._session_allow == {f"mcp__{hermes.SERVER}__skills_list"}
+    # one memory, Hermes's: Claude Code's own is off for the chat
+    assert o.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
 
 
 def test_a_store_hermes_has_turned_off_is_not_in_the_prompt(monkeypatch, tmp_path):
@@ -204,8 +207,9 @@ def test_without_an_install_it_knows_the_chat_is_what_it_was(monkeypatch, tmp_pa
     o = p._options()
     assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
     assert "divan:arxiv" in o.system_prompt["append"]
-    # and nothing is allowed unasked on the strength of an install that is not there
-    assert not p._session_allow
+    # and nothing is allowed unasked on the strength of an install that is not there,
+    # nor Claude Code's memory taken away for a memory that is not there
+    assert not p._session_allow and "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in o.env
 
 
 def test_a_broken_install_is_not_started_for_every_chat(monkeypatch, tmp_path):
@@ -294,6 +298,8 @@ def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
     assert given[f"{key}.command"] == want["command"]
     assert given[f"{key}.args"] == want["args"]
     assert given[f"{key}.env.DIVAN_CHAT_ID"] == "hermes-codex"
+    # Hermes's memory is the only one on Codex too
+    assert given["features.memories"] is False
     start = next(l["obj"] for l in lines if l["obj"].get("method") == "thread/start")
     assert "<available_skills>" in start["params"]["developerInstructions"]
 
@@ -422,44 +428,43 @@ def test_a_review_is_due_on_hermes_counters():
 FAKE_REVIEW_CLI = '''#!%s
 import json, sys
 json.dump(sys.argv[1:], open(%r, "w"))
-for ev in [
-    {"type": "system", "subtype": "init"},
-    {"type": "assistant", "message": {"content": [
-        {"type": "text", "text": "saving"},
-        {"type": "tool_use", "id": "t1", "name": "mcp__divan-hermes__memory",
-         "input": {"target": "user", "operations": [{"action": "add", "content": "x"}]}}]}},
-    {"type": "user", "message": {"content": [
-        {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": json.dumps({"success": True})}]}]}},
-    {"type": "result", "subtype": "success", "is_error": False},
-]:
-    print(json.dumps(ev))
 '''
 
 
-def test_the_review_is_a_copy_of_the_chat_with_only_hermes_tools(monkeypatch, tmp_path):
-    """On Claude Code the review resumes the chat's session as a copy that is
-    not saved, has no tool of its own and Hermes's server as its only one; what
-    it called comes back in the shape Hermes's summary reads."""
-    seen = tmp_path / "argv.json"
-    cli = tmp_path / "claude"
-    cli.write_text(FAKE_REVIEW_CLI % (sys.executable, str(seen)), encoding="utf-8")
-    cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
-    monkeypatch.setenv("DIVAN_CLAUDE_CLI", str(cli))
-    p = _claude(tmp_path)
-    p._session_id = "sess-1"
+def test_a_claude_review_is_the_chat_itself_with_tools_refused_where_called(tmp_path):
+    """On Claude Code the review is the chat's own session, resumed as a copy
+    that is not saved, with the chat's own options: what was sent before the
+    review's prompt is then read from the prompt cache. What it may call is
+    decided when it calls, in every permission mode."""
+    from claude_agent_sdk import PermissionResultAllow
+
     srv = {"command": "hermes-python", "args": ["host.py", "serve"], "env": {"DIVAN_HERMES_REVIEW": "memory"}}
-    messages = asyncio.run(p.review("REVIEW PROMPT", srv, "HERMES PROMPT"))
-    argv = json.loads(seen.read_text())
-    flag = lambda name: argv[argv.index(name) + 1]
-    assert flag("--resume") == "sess-1" and "--fork-session" in argv and "--no-session-persistence" in argv
-    assert flag("-p") == "REVIEW PROMPT" and flag("--append-system-prompt") == "HERMES PROMPT"
-    assert flag("--tools") == "" and "--strict-mcp-config" in argv
-    assert json.loads(flag("--mcp-config")) == {"mcpServers": {"divan-hermes": {"type": "stdio", **srv}}}
-    assert flag("--allowedTools") == "mcp__divan-hermes"
-    call, result = messages
-    assert call["tool_calls"][0]["function"]["name"] == "memory"
-    assert json.loads(call["tool_calls"][0]["function"]["arguments"])["target"] == "user"
-    assert result == {"role": "tool", "tool_call_id": "t1", "content": '{"success": true}'}
+    for mode in ("bypass", "ask"):
+        p = _claude(tmp_path)
+        p.cfg.perm_mode = mode
+        p.cfg.mcp_servers = {"divan-hermes": {"command": "hermes-python", "args": ["host.py", "serve"], "env": {}}}
+        p._session_id = "sess-1"
+        chat, review = p._options(), p._review_options(srv)
+        assert (review.system_prompt, review.model, review.permission_mode, review.tools) == \
+               (chat.system_prompt, chat.model, chat.permission_mode, chat.tools)
+        assert set(review.mcp_servers) == set(chat.mcp_servers)
+        assert review.mcp_servers["divan-hermes"]["env"] == {"DIVAN_HERMES_REVIEW": "memory"}
+        assert review.resume == "sess-1" and review.fork_session
+        assert "no-session-persistence" in review.extra_args
+
+        gate = review.hooks["PreToolUse"][0]
+        assert gate.matcher is None
+        said = lambda tool: asyncio.run(gate.hooks[0]({"tool_name": tool}, None, None))
+        assert said("mcp__divan-hermes__memory") == {} and said("Read") == {}
+        # loading a held-back tool's definition is how the chat reaches Hermes's writes
+        assert said("ToolSearch") == {}
+        for tool in ("Bash", "Write", "mcp__claude_ai_Gmail__send"):
+            assert said(tool)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        if mode == "ask":
+            # and a chat that asks the phone does not ask it about a review
+            assert isinstance(asyncio.run(review.can_use_tool("mcp__divan-hermes__skill_view", {}, None)),
+                              PermissionResultAllow)
+            assert not isinstance(asyncio.run(review.can_use_tool("Edit", {}, None)), PermissionResultAllow)
 
 
 REVIEW_GUARDS = {
@@ -471,6 +476,11 @@ def set_current_write_origin(o):
     return _origin.set(o)
 def get_current_write_origin():
     return _origin.get()
+_attended = contextvars.ContextVar("attended", default=False)
+def set_review_attended(a):
+    return _attended.set(a)
+def is_unattended_review():
+    return _origin.get() == BACKGROUND_REVIEW and not _attended.get()
 ''',
     "tools/skill_manager_guards.py": '''
 def _reset_background_review_read_marks():
@@ -489,11 +499,13 @@ def test_a_review_server_offers_what_hermes_review_may_use(monkeypatch, tmp_path
     tree = _install(tmp_path, monkeypatch)
     for rel, text in REVIEW_GUARDS.items():
         (tree / rel).write_text(text, encoding="utf-8")
-    # Hermes's stand-in reports the write origin a call was made under
+    # Hermes's stand-in reports the write origin a call was made under, and
+    # whether its unattended-review gate would stage a memory removal
     (tree / "model_tools.py").write_text(MODEL_TOOLS.replace(
         '"session": session_id})',
         '"session": session_id, "origin": __import__("tools.skill_provenance").skill_provenance'
-        '.get_current_write_origin()})'), encoding="utf-8")
+        '.get_current_write_origin(), "unattended": __import__("tools.skill_provenance")'
+        '.skill_provenance.is_unattended_review()})'), encoding="utf-8")
     srv = hermes.server("chat-4", hermes.runtime())
 
     async def called(scopes, tool):
@@ -511,14 +523,16 @@ def test_a_review_server_offers_what_hermes_review_may_use(monkeypatch, tmp_path
             async with ClientSession(r, w) as s:
                 await s.initialize()
                 tools = {t.name for t in (await s.list_tools()).tools}
-                view = await s.call_tool("skill_view", {"name": "arxiv"})
-                return tools, json.loads(view.content[0].text)["origin"]
-    tools, origin = asyncio.run(go("skills"))
-    assert tools == {"skills_list", "skill_view", "skill_manage"} and origin == "background_review"
+                view = json.loads((await s.call_tool("skill_view", {"name": "arxiv"})).content[0].text)
+                return tools, view["origin"], view["unattended"]
+    tools, origin, unattended = asyncio.run(go("skills"))
+    # the chat's own tools, so that the review reads the chat from the cache
+    assert tools == {"skills_list", "skill_view", "skill_manage", "memory"} and origin == "background_review"
+    # attended: Hermes's guards apply, but memory is tidied without an approval nobody gives here
+    assert unattended is False
     # and a tool left out of the list is refused where it is called
     assert asyncio.run(called("skills", "memory")).is_error
-    tools, _ = asyncio.run(go("memory,skills"))
-    assert "memory" in tools
+    assert not asyncio.run(called("memory,skills", "memory")).is_error
 
 
 def test_a_codex_review_runs_beside_none_of_the_persons_servers(monkeypatch, tmp_path):
@@ -544,11 +558,152 @@ def test_a_codex_review_runs_beside_none_of_the_persons_servers(monkeypatch, tmp
     srv = {"command": "hermes-python", "args": ["host.py", "serve"], "env": {}}
 
     (home / "config.toml").write_text('[mcp_servers.github]\ncommand = "gh"\n', encoding="utf-8")
-    assert asyncio.run(p.review("PROMPT", srv, "SYSTEM")) == []
+    assert asyncio.run(p.review("PROMPT", srv)) == []
     argv = json.loads(seen.read_text())
     assert argv[:2] == ["exec", "fork"] and "--ephemeral" in argv and argv[-2:] == ["thread-1", "PROMPT"]
     assert "mcp_servers.github.enabled=false" in argv
 
     seen.unlink()
     (home / "config.toml").write_text('[mcp_servers."my.server"]\ncommand = "x"\n', encoding="utf-8")
-    assert asyncio.run(p.review("PROMPT", srv, "SYSTEM")) is None and not seen.exists()
+    assert asyncio.run(p.review("PROMPT", srv)) is None and not seen.exists()
+
+
+CURATOR = '''
+import json
+CONSOLIDATE = %s
+def get_consolidate():
+    return CONSOLIDATE
+def maybe_run_curator(idle_for_seconds=None, on_summary=None):
+    on_summary("curator: idle " + str(idle_for_seconds))
+    return {"auto_transitions": {"checked": 3, "archived": 1}}
+'''
+
+
+@pytest.mark.parametrize("consolidate", [False, True])
+def test_hermes_curator_runs_by_hermes_own_schedule(monkeypatch, tmp_path, consolidate):
+    """The curator is asked for through Hermes's own scheduled entry point,
+    which decides by Hermes's interval and idle time; its model pass, which
+    nothing here can run, keeps it from being started at all."""
+    tree = _install(tmp_path, monkeypatch)
+    (tree / "agent" / "curator.py").write_text(CURATOR % consolidate, encoding="utf-8")
+    out = hermes.upkeep(7200.4)
+    if consolidate:
+        assert out["ran"] is False and "consolidate" in out["why"]
+    else:
+        assert out == {"ran": True, "summary": ["curator: idle 7200.0"], "auto": {"checked": 3, "archived": 1}}
+
+
+def test_a_skills_note_goes_with_the_next_message_once(tmp_path):
+    """Hermes's note on skills that changed since the chat's prompt was built
+    rides behind the next message, as Hermes delivers it, and is then what
+    the chat was last told."""
+    import tempfile
+    from divan.config import Config
+    from divan.db import DB
+    from divan.providers.base import Provider, TurnResult
+    from divan.session import ChatSession
+
+    sent = []
+
+    class Fake(Provider):
+        async def run(self, prompt, attachments=None):
+            sent.append(prompt)
+            return TurnResult("sess", None, None, 1, 1)
+
+        async def interrupt(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def catalog(self):
+            return {}
+
+    async def nothing(*a, **k):
+        pass
+
+    db = DB(tmp_path / "db.sqlite")
+    chat = db.create_chat(provider="claude", model="opus", effort="high", perm_mode="bypass",
+                          cwd=tempfile.mkdtemp())
+    s = ChatSession(chat, db, Config(), nothing, nothing)
+    s.provider = Fake(ProviderConfig(model="opus", effort=None, perm_mode="bypass", cwd=chat["cwd"],
+                                     session_id=None), nothing, None)
+    s.provider.skills_note = "[System: The skills available in this conversation changed.]"
+
+    async def go():
+        await s._turn("first", None)
+        await s._turn("second", None)
+    asyncio.run(go())
+    assert sent[0].startswith("first") and sent[0].endswith("changed.]") and sent[1] == "second"
+    assert s.provider.skills_told.endswith("changed.]") and s.provider.skills_note is None
+
+
+
+def test_chats_are_kept_in_hermes_session_store(monkeypatch, tmp_path):
+    """Hermes's own importer takes each session of a Hermes chat in once per
+    change, the older copy going first so the new one keeps its title; a
+    session from a sign-in the pool moved away from stays, with the chat's
+    beginning in it; a session Hermes refused is not offered again until it
+    changes; a chat that is gone here goes there too."""
+    monkeypatch.setattr(hermes, "sessions_file", lambda: tmp_path / "map.json")
+    from divan import claude_memory
+    cwd = str(tmp_path / "proj")
+    homes = {None: tmp_path / "claude", "claude-b": tmp_path / "acct-b"}
+
+    def transcript(home, sid):
+        f = home / "projects" / claude_memory.sanitize(cwd) / f"{sid}.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("{}", encoding="utf-8")
+        return f
+    first, second = transcript(homes[None], "s1"), transcript(homes["claude-b"], "s2")
+    calls, n = [], iter(range(1, 100))
+
+    down = []
+
+    def fake(*args):
+        calls.append(args[1:2] + args[-1:])
+        if args[1] != "import":
+            return 0, "Deleted."
+        if down:
+            return None                     # the importer could not run: not a refusal
+        if args[-1].endswith("bad.jsonl"):
+            return 1, "Error: No user/assistant conversation turns found in it"
+        return 0, f"Imported Claude Code session as h{next(n)}"
+    monkeypatch.setattr(hermes, "_hermes", fake)
+
+    def home_of(provider, account):
+        if account == "gone":
+            raise KeyError(account)
+        return str(homes[account])
+    chat = {"id": "c1", "agent_id": "user:hermes", "provider": "claude", "account_id": "claude-b",
+            "provider_session_id": "s2", "cwd": cwd,
+            "session_ids": json.dumps({"claude:default-claude": "s1", "claude:claude-b": "s2"})}
+    gone = {**chat, "id": "c3", "session_ids": "{}", "account_id": "gone"}
+    other = {**chat, "id": "c2", "agent_id": None}
+    sync = lambda chats, busy=frozenset(): hermes.sync_sessions(chats, home_of, set(busy))
+
+    # both sign-ins' sessions; a chat on a sign-in that is gone does not stop the rest
+    assert sync([gone, chat, other]) == 2
+    assert set(calls) == {("import", str(first)), ("import", str(second))}
+    assert sync([chat]) == 0 and len(calls) == 2          # unchanged: not again
+    os.utime(second, (second.stat().st_mtime + 5,) * 2)
+    assert sync([chat], busy={"c1"}) == 0                         # mid-turn: next hour
+    assert sync([chat]) == 1
+    hid = json.loads((tmp_path / "map.json").read_text())["c1"]["s2"]["hermes_id"]
+    assert calls[2:] == [("delete", "--yes"), ("import", str(second))] and hid == "h3"
+
+    # a failure to run is tried again next hour, not taken for a refusal
+    down.append(1)
+    os.utime(first, (first.stat().st_mtime + 5,) * 2)
+    assert sync([chat]) == 0 and "s1" not in json.loads((tmp_path / "map.json").read_text())["c1"]
+    down.clear()
+    assert sync([chat]) == 1
+    calls.clear()
+
+    bad = transcript(homes[None], "bad")
+    refused = {**chat, "id": "c4", "provider_session_id": "bad", "session_ids": "{}", "account_id": None}
+    assert sync([chat, refused]) == 0 and sync([chat, refused]) == 0
+    assert calls.count(("import", str(bad))) == 1                   # refused once, not every hour
+
+    assert sync([]) == 0 and json.loads((tmp_path / "map.json").read_text()) == {}
+    assert calls.count(("delete", "--yes")) == 2                    # both of c1's; nothing for the refused one

@@ -230,6 +230,9 @@ class ChatSession:
         self._recap_again = False
         # Hermes's review after a turn, while one runs (`_review_if_due`).
         self._reviewing: asyncio.Task | None = None
+        # Hermes's note on changed skills, while it is asked for (`_note_skills`).
+        self._noting: asyncio.Task | None = None
+        self._note_again = False
         # A move the pool asked for while this turn was running: the account it
         # goes to, and why. The turn is interrupted, and _run reads this once
         # the interrupt has come back, rather than tearing the provider down
@@ -952,6 +955,36 @@ class ChatSession:
         if scopes:
             self._reviewing = asyncio.create_task(self._review(self.provider, brain, scopes))
 
+    def _note_skills(self) -> None:
+        """Ask Hermes, off the turn's path, whether the chat's skills changed
+        since its prompt was built (`hermes.skills_note`); what it says goes
+        with the next message. Asked again after a review, which may have
+        written one; one asking at a time, and one more if asked meanwhile."""
+        brain = getattr(self.provider, "brain", None)
+        if brain is None or self.cfg.demo:
+            return
+        if self._noting and not self._noting.done():
+            self._note_again = True
+            return
+        self._noting = asyncio.create_task(self._skills_note(self.provider, brain))
+
+    async def _skills_note(self, provider, brain) -> None:
+        try:
+            while True:
+                self._note_again = False
+                told = provider.skills_told
+                note = await asyncio.to_thread(hermes.skills_note, brain, told, provider.cfg.cwd)
+                # Not for a provider that has since started again, and not
+                # against a note the chat has since been given: asked again.
+                if provider.brain is not brain:
+                    return
+                if provider.skills_told is told:
+                    provider.skills_note = note
+                    if not self._note_again:
+                        return
+        except Exception:
+            log.exception("skills note of chat %s failed", self.chat_id)
+
     async def _review(self, provider, brain, scopes: set[str]) -> None:
         try:
             actions = await hermes.review(provider, brain, scopes)
@@ -964,6 +997,8 @@ class ChatSession:
             raise
         except Exception:
             log.exception("hermes review of chat %s failed", self.chat_id)
+        if self.provider is provider:
+            self._note_skills()
 
     def _named_for_agent(self, chat: dict) -> bool:
         """A chat still called what its agent is called, before a word is said
@@ -1110,15 +1145,27 @@ class ChatSession:
         owner = self._provider_owner
         self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
-        prompt = None
+        prompt = note = None
         if not continuation:
             # What the agent's routines delivered here since its last turn, so
             # the person's answer to a report reaches an agent that has read it.
             lead = residents.notes_block(residents.pop_notes(self.db, self.chat_id))
             prompt, self._recap = f"{self._recap or ''}{lead}{text}", None
+            note = getattr(self.provider, "skills_note", None)
+            if note:
+                # Behind the message, as Hermes delivers it: the system prompt
+                # the chat started with stays as it was, and cached.
+                prompt = f"{prompt}\n\n{note}"
+        noted = self.provider
         try:
             res = (await self.provider.run_continuation() if continuation
                    else await self.provider.run(prompt, attachments))
+            if note:
+                # Told once the tool has taken the message, not before; a
+                # newer note asked for meanwhile still goes with the next one.
+                noted.skills_told = note
+                if noted.skills_note == note:
+                    noted.skills_note = None
         except Exception as exc:
             if self._handover is not None:
                 # The interrupt the pool asked for, arriving as a crash. _run
@@ -1199,6 +1246,7 @@ class ChatSession:
             self._recap_now()
             if res.stop_reason != "interrupted":
                 self._review_if_due()
+            self._note_skills()
 
     async def _past_auth_failure(self, res, owner, text, prompt, attachments):
         """Get a turn the tool refused to authenticate through, if it can be.

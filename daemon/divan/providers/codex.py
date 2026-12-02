@@ -196,7 +196,7 @@ class CodexProvider(Provider):
                 names |= {str(n) for n in servers}
         return names
 
-    async def review(self, prompt: str, server: dict, system: str) -> list[dict] | None:
+    async def review(self, prompt: str, server: dict) -> list[dict] | None:
         """The chat's thread forked and not saved (`codex exec fork
         --ephemeral`), asked `prompt` once with `server` beside it, in a
         read-only sandbox that asks nothing: what Hermes's review fork is, on
@@ -225,8 +225,12 @@ class CodexProvider(Provider):
         argv = [cli, "exec", "fork", "--ephemeral", "--json", "--skip-git-repo-check",
                 "-m", self.cfg.model,
                 "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', *theirs,
+                # as the chat runs (`_ensure`): one memory, and the same prompt
+                *(["-c", "features.memories=false"] if getattr(getattr(self, "brain", None), "memory", False) else []),
                 "-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"',
-                "-c", f"developer_instructions={json.dumps(system, ensure_ascii=False)}",
+                "-c", "developer_instructions=" + json.dumps(
+                    "\n\n".join(p for p in (self.cfg.preamble, self.cfg.agent_prompt) if p),
+                    ensure_ascii=False),
                 *hermes.codex_overrides(hermes.SERVER, server), self._thread_id, prompt]
         out = await hermes.run_review_cli(argv, self.cfg.cwd, self._env())
         if out is None:
@@ -260,6 +264,9 @@ class CodexProvider(Provider):
         await self.attach_agent()
         extra = [a for name, srv in self.cfg.mcp_servers.items()
                  for a in hermes.codex_overrides(name, srv)]
+        if getattr(getattr(self, "brain", None), "memory", False):
+            # Hermes's memory is the chat's only one, as on Claude Code.
+            extra += ["-c", "features.memories=false"]
         argv = [cli, "app-server", *extra]
         # Held outside the daemon (`held.py`): the relay stands in for
         # `codex app-server`, and the app-server outlives a daemon restart.

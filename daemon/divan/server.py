@@ -30,7 +30,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
-from . import secret_share
+from . import hermes, secret_share
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import plane_gateway as plane_gw
@@ -300,6 +300,9 @@ class Server:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.db = DB(DB_PATH)
+        # when Hermes's upkeep was last asked for, and the asking (`hermes_upkeep`)
+        self._hermes_upkeep_at = self._hermes_curator_at = float("-inf")
+        self._hermes_upkeep: asyncio.Task | None = None
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
@@ -4524,6 +4527,54 @@ class Server:
                 await self.drop_empty()
             except Exception as exc:
                 log.warning("empty chats: %s", exc)
+            # Its own task: a curator pass can take minutes, and the reaper's
+            # other chores do not wait for it.
+            if self._hermes_upkeep is None or self._hermes_upkeep.done():
+                self._hermes_upkeep = asyncio.create_task(self.hermes_upkeep())
+
+    async def hermes_upkeep(self) -> None:
+        """Hermes Agent's own upkeep, once an hour: the chats taken into its
+        session store (`hermes.sync_sessions`), then its curator, asked for as
+        `hermes serve` asks for it: never while a turn runs, and with the time
+        since anything last happened in a chat as its idle time. Hermes
+        decides whether a pass is due (`hermes.upkeep`)."""
+        try:
+            mono = time.monotonic()
+            sync = mono - self._hermes_upkeep_at >= hermes.UPKEEP_EVERY_S
+            curate = mono - self._hermes_curator_at >= hermes.UPKEEP_EVERY_S
+            if not (sync or curate):
+                return
+            # Only where this app's Hermes is in use (archived chats count: a
+            # long quiet spell is when the curator is due): a person with
+            # Hermes Agent of their own and no Hermes chat here keeps theirs.
+            chats = self.db.list_chats(include_archived=True)
+            if hermes.launcher() is None or not any(hermes.is_agent(c.get("agent_id")) for c in chats):
+                self._hermes_upkeep_at = self._hermes_curator_at = mono
+                return
+            busy = {cid for cid, s in self.sessions.sessions.items() if s.is_busy()}
+            if sync:
+                # The chats into Hermes's session store, for its session
+                # search; a chat in the middle of a turn waits for the next hour.
+                self._hermes_upkeep_at = mono
+                n = await asyncio.to_thread(hermes.sync_sessions, chats, self._hermes_home, busy)
+                if n:
+                    log.info("hermes: %d chat session(s) taken into Hermes's session store", n)
+            # The curator never while a turn runs, as `hermes serve` does it:
+            # asked again at the next tick rather than the next hour.
+            if curate and not busy:
+                self._hermes_curator_at = mono
+                last = self.db.last_event_ts()
+                idle = time.time() - last if last else 10 ** 9
+                out = await asyncio.to_thread(hermes.upkeep, idle)
+                if out and (out.get("ran") or out.get("why")):
+                    log.info("hermes upkeep: %s", out)
+        except Exception as exc:
+            log.warning("hermes upkeep: %s", exc)
+
+    def _hermes_home(self, provider: str, account_id: str | None) -> str | None:
+        """The home of the sign-in a chat's session ran on (raises for one that
+        is gone)."""
+        return self._resolve_account_home({"provider": provider, "account_id": account_id})[0]
 
     async def archive_quiet(self, now: float | None = None) -> list[dict]:
         """Archive the chats that have been quiet longer than `auto_archive_h`.

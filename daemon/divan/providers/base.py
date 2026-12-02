@@ -125,6 +125,10 @@ class Provider(ABC):
         # What Hermes Agent gave the chat at its last start, when it did
         # (`hermes.Brain`): what its review after a turn is run with.
         self.brain = None
+        # Hermes's note on skills that came or went since that start, waiting
+        # for the next message; and the last one the chat was given.
+        self.skills_note: str | None = None
+        self.skills_told: str | None = None
 
     async def attach_agent(self) -> list[tuple[str, str]]:
         """Give the chat what its agent brings from outside this app, before
@@ -153,6 +157,8 @@ class Provider(ABC):
             brain = await asyncio.to_thread(hermes.attach, self.cfg.chat_id, self.cfg.cwd)
             servers = {k: v for k, v in self.cfg.mcp_servers.items() if k != hermes.SERVER}
             self.brain = brain
+            # a new start has a new skill index in its prompt: nothing told yet
+            self.skills_note = self.skills_told = None
             if brain is None:
                 self.cfg.agent_prompt, self.cfg.skill_plugin = self._pack_prompt, True
             else:
@@ -161,10 +167,10 @@ class Provider(ABC):
             self.cfg.mcp_servers = servers
         return [(hermes.SERVER, tool) for tool in hermes.READ_TOOLS] if brain else []
 
-    async def review(self, prompt: str, server: dict, system: str) -> list[dict] | None:
+    async def review(self, prompt: str, server: dict) -> list[dict] | None:
         """Hermes's review of this chat (`hermes.review`): a copy of the
-        chat's session, asked `prompt` with `server` as its only tools and
-        `system` as its agent, the chat itself left as it was. Returns the
+        chat's session, as the chat runs it, asked `prompt` with `server` in
+        place of Hermes's server, the chat itself left as it was. Returns the
         copy's tool calls and results, in the shape of Hermes's messages;
         None when it could not be run. A provider that cannot copy a session
         has no review."""

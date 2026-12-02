@@ -29,6 +29,8 @@ Where this differs from a tool called inside Hermes's own loop, and why:
     <hermes launcher> hermes_host.py serve     # MCP over stdio
     <hermes launcher> hermes_host.py prompt    # the system-prompt section, as JSON
     <hermes launcher> hermes_host.py summary   # a review's actions, in Hermes's words
+    <hermes launcher> hermes_host.py maintain IDLE_S   # Hermes's curator, if it is due
+    <hermes launcher> hermes_host.py skills-note       # skills changed since a prompt
 
 Hermes's review after a turn (`agent/background_review.py`) is a fork of the
 agent, handed the conversation and one of Hermes's review prompts, allowed only
@@ -36,9 +38,10 @@ the skill tools (and memory, when the memory review is due). Here the fork is
 the chat's own tool, resumed as a copy of the chat (`hermes.py`). What this
 file adds for it is what the fork would have had inside Hermes: the prompt and
 the cadence from `prompt`, and, under `serve` with `DIVAN_HERMES_REVIEW` set,
-only the tools the review may use, called as Hermes's review calls them (its
-write origin), so that Hermes's own guards for an unattended review apply:
-read a skill before changing it, no memory entry removed unattended.
+the tools the review may use (the others listed, as in the chat, but
+refused), called as Hermes's review calls them (its write origin), so that
+Hermes's own guards for a review apply: read a skill before changing it, and
+delete one only by archiving a skill it made into another.
 
 `prompt` prints what Hermes would have put in its own system prompt for these
 tools: its guidance, the memory and user-profile blocks, the skill index. It is
@@ -57,8 +60,9 @@ SERVER_NAME = "divan-hermes"
 
 #: The Hermes tools a chat is given. Each is the name of a Hermes tool; none is
 #: defined here. Not here: everything the host loop already has (a shell, files,
-#: the web), and what needs Hermes's session store (`session_search`).
-TOOLS = ("skills_list", "skill_view", "skill_manage", "memory")
+#: the web). `session_search` searches Hermes's session store, into which the
+#: daemon imports this app's chats with Hermes's own importer (`hermes.py`).
+TOOLS = ("skills_list", "skill_view", "skill_manage", "memory", "session_search")
 
 #: What the host loop can do besides, in Hermes's vocabulary: Claude Code and
 #: Codex both have a shell, files and the web. The skill index is filtered by
@@ -85,18 +89,49 @@ def review_scopes() -> set[str]:
 
 def definitions() -> dict[str, dict[str, Any]]:
     """Hermes's own definition of each tool, as its model would be shown it.
-    For a review, only the toolsets Hermes's review allows
-    (`_review_tool_whitelist`): skills, and memory when memory is reviewed."""
+    The same for a review: Hermes keeps its review fork's tools those of the
+    conversation it reviews, which is what lets the conversation be read from
+    the prompt cache, and refuses the ones the review may not use where they
+    are called (`call`)."""
     from model_tools import get_tool_definitions
 
     # Only the two toolsets these tools belong to: asking for all of them has
     # Hermes check every provider it could talk to, which is slow and noisy.
-    scopes = review_scopes()
-    toolsets = (["skills", "memory"] if not scopes or "memory" in scopes else ["skills"])
     found = {d["function"]["name"]: d["function"]
-             for d in (get_tool_definitions(enabled_toolsets=toolsets, quiet_mode=True) or [])
+             for d in (get_tool_definitions(enabled_toolsets=["skills", "memory"],
+                                            quiet_mode=True) or [])
              if isinstance(d, dict) and d.get("type") == "function"}
+    # Hermes registers this one for its own loop only, which answers it with
+    # the session's store; here it is answered by its registry entry.
+    entry = _search_entry()
+    if entry is not None:
+        found["session_search"] = entry.schema
     return {name: found[name] for name in TOOLS if name in found}
+
+
+def _search_entry():
+    """Hermes's registry entry for `session_search`, when its store is there."""
+    try:
+        from tools.registry import registry
+        import tools.session_search_tool  # noqa: F401  (registers it)
+
+        entry = registry.get_entry("session_search")
+        return entry if entry is not None and entry.check_fn() else None
+    except Exception:
+        return None
+
+
+def own_sessions() -> list[str]:
+    """The Hermes sessions the daemon imported this chat as, newest first, so
+    that a search leaves out the conversation it is asked from, as Hermes's
+    does."""
+    path, chat = os.environ.get("DIVAN_HERMES_SESSIONS"), os.environ.get("DIVAN_CHAT_ID")
+    try:
+        copies = json.loads(open(path, encoding="utf-8").read()).get(chat) if path and chat else None
+        return [c["hermes_id"] for c in sorted(copies.values(), key=lambda c: c.get("mtime") or 0,
+                                               reverse=True) if c.get("hermes_id")] if copies else []
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
 
 
 def call(name: str, args: dict[str, Any]) -> str:
@@ -106,6 +141,18 @@ def call(name: str, args: dict[str, Any]) -> str:
         # called, not only by leaving it out of the list.
         return json.dumps({"success": False, "error": f"{name!r} is not available here"})
     args = {k: v for k, v in (args or {}).items() if v is not None}
+    if name == "session_search":
+        if review_scopes():
+            return json.dumps({"success": False, "error": "'session_search' is not available here"})
+        entry = _search_entry()
+        if entry is None:
+            return json.dumps({"success": False, "error": "Hermes's session store is not there yet"})
+        own = own_sessions()
+        if own:
+            # The chat's own first (Hermes keeps a bounded number), and the
+            # newest as the current one, which a browse leaves out too.
+            args = {**args, "exclude_session_ids": [*own, *(args.get("exclude_session_ids") or [])]}
+        return entry.handler(args, current_session_id=own[0] if own else None)
     if name == "memory":
         from tools.memory_tool import load_on_disk_store, memory_tool
 
@@ -160,10 +207,10 @@ def cannot_serve() -> str:
 
 def prompt_section() -> dict[str, Any]:
     """What Hermes's system prompt says about these tools, in Hermes's order
-    (`agent/system_prompt.py`): the guidance, the two memory blocks, the skill
-    index. Each piece is built by the Hermes function that builds it there,
-    under the switches Hermes's own prompt obeys (a store turned off in its
-    config has no guidance and no block)."""
+    (`agent/system_prompt.py`): the guidance (memory, session search, skills),
+    the two memory blocks, the skill index. Each piece is built by the Hermes
+    function that builds it there, under the switches Hermes's own prompt
+    obeys (a store turned off in its config has no guidance and no block)."""
     from agent import prompt_builder as pb
     from tools.memory_tool import get_builtin_memory_store_flags, load_on_disk_store
 
@@ -173,6 +220,8 @@ def prompt_section() -> dict[str, Any]:
     if memory_on or profile_on:
         guidance.append(pb.build_memory_guidance(memory_on, profile_on,
                                                  skill_manage_available="skill_manage" in names))
+    if "session_search" in names:
+        guidance.append(pb.SESSION_SEARCH_GUIDANCE)
     if "skill_manage" in names:
         guidance.append(pb.SKILLS_GUIDANCE)
     blocks = []
@@ -180,15 +229,45 @@ def prompt_section() -> dict[str, Any]:
         store = load_on_disk_store()
         blocks = [store.format_for_system_prompt(kind)
                   for kind, on in (("memory", memory_on), ("user", profile_on)) if on]
-    skills = ""
-    if names & {"skills_list", "skill_view", "skill_manage"}:
-        skills = pb.build_skills_system_prompt(
-            available_tools=names | host_tools(),
-            available_toolsets={"skills", "memory", *HOST_TOOLSETS})
     return {"tools": sorted(names), "guidance": " ".join(g for g in guidance if g),
-            "memory": [b for b in blocks if b], "skills": skills or "",
+            "memory": [b for b in blocks if b], "skills": skills_index(names),
             "cannot_serve": cannot_serve(),
             "review": review_settings(names, memory_on or profile_on)}
+
+
+def skills_index(names: set[str]) -> str:
+    """The skill index of Hermes's system prompt, as Hermes builds it now."""
+    if not names & {"skills_list", "skill_view", "skill_manage"}:
+        return ""
+    from agent import prompt_builder as pb
+
+    return pb.build_skills_system_prompt(
+        available_tools=names | host_tools(),
+        available_toolsets={"skills", "memory", *HOST_TOOLSETS}) or ""
+
+
+def skills_note(prompt: str, last_note: str | None = None) -> str | None:
+    """Hermes's turn note for skills that came or went since `prompt` was
+    built, or None when the chat already knows (`stage_skills_index_note`).
+    A chat keeps its system prompt for its life, so that it stays cached; a
+    skill written since then reaches it this way, behind the cached part.
+
+    Hermes's function is called as Hermes's gateway calls it for a fresh
+    agent each turn: what the chat was last told comes back to it as the
+    transcript's last note (`last_note`), and the index it compares with is
+    the one Hermes would build now (`skills_index`)."""
+    import types
+
+    from agent import skills_index_delta as delta
+    from agent import system_prompt as sp
+
+    index = skills_index(set(definitions()))
+    sp._skills_prompt = lambda agent: index
+    agent = types.SimpleNamespace()
+    history = [{"role": "user", "content": last_note}] if last_note else []
+    if delta.stage_skills_index_note(agent, prompt, history):
+        return getattr(agent, "_skills_index_note", None)
+    return None
 
 
 def review_settings(names: set[str], memory_on: bool) -> dict[str, Any] | None:
@@ -233,6 +312,32 @@ def summary(messages: list[dict], notify: str = "on") -> list[str]:
     return summarize_background_review_actions(messages, [], notify)
 
 
+def maintain(idle_s: float) -> dict[str, Any]:
+    """Hermes's own upkeep where no Hermes process of its own would run it:
+    the curator, through the entry point Hermes's maintenance timers use
+    (`maybe_run_curator`), which decides by Hermes's interval and idle time
+    whether a pass is due. Its consolidation is a model pass Hermes runs on a
+    model of its own, which nothing here has; with it switched on in Hermes's
+    config, nothing is run."""
+    from agent import curator
+
+    if curator.get_consolidate():
+        return {"ran": False, "why": "curator.consolidate is on, and it needs a model Hermes calls itself"}
+    import threading
+
+    said: list[str] = []
+    result = curator.maybe_run_curator(idle_for_seconds=idle_s, on_summary=lambda x: said.append(str(x)))
+    # A pass finishes on a thread of Hermes's own (its report, its state, its
+    # summary), which a process that answers and exits would cut short: in
+    # Hermes's own processes that thread outlives the call.
+    for t in threading.enumerate():
+        if t.name == "curator-review":
+            t.join(timeout=540)
+    auto = (result or {}).get("auto_transitions")
+    return {"ran": result is not None, "summary": said,
+            "auto": {k: v for k, v in auto.items() if isinstance(v, (int, str))} if isinstance(auto, dict) else None}
+
+
 async def serve() -> None:
     import anyio
     import mcp.types as types
@@ -267,9 +372,16 @@ async def serve() -> None:
         # for the whole review. Set here, before the server starts its tasks,
         # so that each call's thread inherits them.
         from tools.skill_manager_guards import _reset_background_review_read_marks
-        from tools.skill_provenance import BACKGROUND_REVIEW, set_current_write_origin
+        from tools.skill_provenance import (BACKGROUND_REVIEW, set_current_write_origin,
+                                            set_review_attended)
 
         set_current_write_origin(BACKGROUND_REVIEW)
+        # Attended, as Hermes marks a review a person asked for (`/refine`):
+        # every guard of a background review still applies, but memory entries
+        # may be replaced and removed without being staged for approval. The
+        # owner's choice (2 Dec 2026): nobody approves Hermes's memory here,
+        # and a full store has to be tidied by the review itself.
+        set_review_attended(True)
         _reset_background_review_read_marks()
     async with stdio_server() as (read, write):
         # Hermes is imported only now: from here on the library has pointed
@@ -285,14 +397,21 @@ def main(argv: list[str]) -> int:
     os.environ.setdefault("HERMES_QUIET", "1")
     os.environ.setdefault("HERMES_REDACT_SECRETS", "true")
     command = argv[0] if argv else ""
-    if command in ("prompt", "summary"):
+    if command in ("prompt", "summary", "maintain", "skills-note"):
         # Anything written to stdout while Hermes imports must not be read as
         # the answer, a child process's output included: the descriptor itself
         # is pointed at stderr, and the answer goes to a copy kept aside.
         sys.stdout.flush()
         answer = os.fdopen(os.dup(1), "w", encoding="utf-8")
         os.dup2(2, 1)
-        result = prompt_section() if command == "prompt" else summary(**json.load(sys.stdin))
+        if command == "prompt":
+            result = prompt_section()
+        elif command == "summary":
+            result = summary(**json.load(sys.stdin))
+        elif command == "skills-note":
+            result = skills_note(**json.load(sys.stdin))
+        else:
+            result = maintain(float(argv[1]))
         answer.write(json.dumps(result) + "\n")
         answer.close()
         return 0
@@ -301,7 +420,7 @@ def main(argv: list[str]) -> int:
 
         anyio.run(serve)
         return 0
-    sys.stderr.write("usage: hermes_host.py serve | prompt | summary\n")
+    sys.stderr.write("usage: hermes_host.py serve | prompt | summary | maintain IDLE_S | skills-note\n")
     return 2
 
 
