@@ -1736,25 +1736,40 @@ group('the four things the panel could not do to a computer');
 
   // 2 · what the computer does when a sign-in runs out, which was a phone-only
   // setting and the one thing this page could not say.
+  const poolHeader = () => [...doc.querySelectorAll('span')]
+    .find((el) => el.textContent === 'When a sign-in runs out')?.parentElement?.textContent ?? '';
+  const poolChoice = (label) => [...doc.querySelectorAll('[aria-label="Whether the pool is on"] [role="radio"]')]
+    .find((b) => (b.textContent ?? '').trim() === label) ?? null;
   ok('the page says what happens at the limit',
-    text().includes('When a sign-in runs out') && text().includes('the turn stops'),
-    text().slice(-300));
+    poolHeader().includes('the turn stops') && poolChoice('Off')?.getAttribute('aria-checked') === 'true',
+    poolHeader());
   const choice = (label) => [...doc.querySelectorAll('[role="radio"]')]
     .find((b) => (b.textContent ?? '').trim() === label) ?? null;
   asked.length = 0;
-  await click(choice('On'));
+  await click(poolChoice('On'));
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('…and turning the pool on is a write to that computer, not a switch in a browser',
-    asked.some((a) => a.type === 'pool.set' && a.data.enabled === true),
+    asked.some((a) => a.key === 'studio' && a.type === 'pool.set' && a.data.enabled === true),
     JSON.stringify(asked.map((a) => [a.type, a.data])));
   ok('…which the page then says out loud',
-    text().includes('the next sign-in takes over'), text().slice(-300));
+    poolHeader().includes('tries another eligible sign-in') && !poolHeader().includes('the turn stops')
+      && poolChoice('On')?.getAttribute('aria-checked') === 'true', poolHeader());
+  ok('…without promising a handover when no eligible sign-in is available',
+    text().includes('if none is available, the chat waits or stops'), text().slice(-700));
   asked.length = 0;
   await click(choice('80%'));
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('…as is how much of a window to spend first',
     asked.some((a) => a.type === 'pool.set' && a.data.threshold === 0.8),
     JSON.stringify(asked.map((a) => [a.type, a.data])));
+  asked.length = 0;
+  await click(poolChoice('Off'));
+  for (let i = 0; i < 3; i++) await act(async () => {});
+  ok('turning the pool off writes to the same computer and restores the stopping state',
+    asked.some((a) => a.key === 'studio' && a.type === 'pool.set' && a.data.enabled === false)
+      && poolChoice('Off')?.getAttribute('aria-checked') === 'true'
+      && poolHeader().includes('the turn stops') && !poolHeader().includes('tries another eligible sign-in'),
+    poolHeader());
 
   // 3 · what a restart would cost, before it is pressed rather than after.
   // Update sits under Admin.
