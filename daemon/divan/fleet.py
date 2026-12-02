@@ -130,6 +130,13 @@ def parse_link(link: str) -> dict:
             f = {k: v[0] for k, v in parse_qs(parts.fragment).items() if v}
             q = {"token": f.get("t"), "host": f.get("h"), "port": f.get("p"),
                  "name": f.get("n"), "device_id": f.get("d")}
+            # `web` prints only the token and the device: the rest is the URL's own.
+            if parts.scheme in ("http", "https"):
+                try:
+                    own = parts.port or {"https": 443, "http": 80}[parts.scheme]
+                except ValueError:
+                    raise PeerError("bad_link", "that is not a pairing link") from None
+                q["host"], q["port"] = q["host"] or parts.hostname, q["port"] or own
         fields = {k: q.get(k) for k in ("host", "port", "token", "name", "device_id")}
     host = str(fields.get("host") or "").strip()
     token = str(fields.get("token") or "").strip()

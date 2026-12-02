@@ -198,7 +198,11 @@ def main() -> None:
     CONFIG_PATH.write_text(
         'tunnel_allow_ips = ["203.0.113.4", "203.0.113.9", "198.51.100.7", "203.0.113.5"]\n'
         '[devices.old]\nname = "old phone"\ntoken_hash = "x"\ncreated_at = 1.0\n')
-    panel = token_in(run_cli(cli.cmd_web, name="laptop", at="divan.example.com", no_open=True))
+    printed = run_cli(cli.cmd_web, name="laptop", at="a-long-name-for-a-team.divan.example.com", no_open=True)
+    panel = token_in(printed)
+    fragment = printed.split("#", 1)[1].split()[0]
+    check(len(fragment) < 99, "the link's fragment is short enough to come through an Access sign-in",
+          f"{len(fragment)} characters")
     local = token_in(run_cli(cli.cmd_web, name="here", at=None, no_open=True))
     run_cli(cli.cmd_pair, name="iPhone")
     rows = {d.name: d for d in Config.load().devices.values()}
