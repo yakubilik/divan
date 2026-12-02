@@ -135,7 +135,6 @@ const inDrawer = (view: string) => (
 const SCREENS: [string, React.ReactNode][] = [
   ['Fleet', inDrawer('fleet')],
   ['Projects', inDrawer('projects')],
-  ['Agents', inDrawer('agents')],
   ['Terminal', inDrawer('terminal')],
   ['Screen', inDrawer('screen')],
   ['Update', inDrawer('update')],

@@ -956,8 +956,15 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
             const unborn = added === login.id && !signed.current;
             setLogin(null);
             setAdded(null);
-            if (unborn) call(hostKey, 'account.delete', { account_id: login.id }).catch(() => {}).finally(reload);
-            else reload();
+            // The end of a sign-in reaches only the socket that started it, so
+            // a reconnect in between loses it: the computer is asked again.
+            const id = login.id;
+            if (!unborn) { reload(); return; }
+            call<{ accounts?: CliAccount[] }>(hostKey, 'account.list', {})
+              .then((r) => (r?.accounts ?? []).some((a) => a.id === id && !a.logged_in)
+                ? call(hostKey, 'account.delete', { account_id: id }) : undefined)
+              .catch(() => {})
+              .finally(reload);
           }}
           onFinished={() => { signed.current = true; reload(); }}
         />

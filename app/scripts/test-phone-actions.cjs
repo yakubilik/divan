@@ -33,7 +33,7 @@ const confirm = async () => {
   return true;
 };
 
-const METHODS = ['setPrefs', 'authenticate', 'installAgent', 'createAccount', 'renameAccount', 'logoutAccount', 'deleteAccount', 'installTool', 'removeAgent',
+const METHODS = ['setPrefs', 'authenticate', 'createAccount', 'renameAccount', 'logoutAccount', 'deleteAccount', 'installTool',
   'setPool', 'setDefaults', 'updateChat', 'deleteChat', 'createChat', 'setDevicePrefs', 'switchHost', 'removeHost',
   'createGroup', 'renameGroup', 'deleteGroup', 'setShowArchived', 'checkUpdate', 'applyUpdate', 'refreshHost',
   'setDefaultCwd'];

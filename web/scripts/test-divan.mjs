@@ -1288,13 +1288,21 @@ group('every carried screen asks its computer for exactly what it did');
   const ASKS = {
     'src/lib/actions.ts': ['host.default_cwd'],
     'src/lib/fleet.ts': ['host.default_cwd', 'limits.changed'],
+    // An account added here whose sign-in was left is deleted only if the
+    // computer, asked again, still has it signed out.
+    'src/screens/Preferences.tsx': ['account.list'],
+  };
+  /** …and the requests dropped on purpose: the Agents page, the store and
+   *  its install and remove left the panel on 2 Dec 2026. */
+  const DROPS = {
+    'src/lib/actions.ts': ['agent.install', 'agent.remove', 'agent.store'],
   };
   const allow = (f, before) => {
     const [reqs, drives] = JSON.parse(before);
     const dropped = ON_PURPOSE[f] ?? [];
     const gained = (GAINED[f] ?? []).filter((d) => !drives.includes(d));
     const asks = (ASKS[f] ?? []).filter((r) => !reqs.includes(r));
-    return JSON.stringify([[...reqs, ...asks].sort(), [...drives.filter((d) => !dropped.includes(d)), ...gained].sort()]);
+    return JSON.stringify([[...reqs.filter((r) => !(DROPS[f] ?? []).includes(r)), ...asks].sort(), [...drives.filter((d) => !dropped.includes(d)), ...gained].sort()]);
   };
   const CARRIED = carried();
   let was = null;

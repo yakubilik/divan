@@ -62,16 +62,15 @@ export default function Accounts() {
    *  half of signing in. */
   const unborn = useRef(new Set<string>());
   useFocusEffect(useCallback(() => {
-    if (!unborn.current.size) return;
-    const ids = [...unborn.current];
-    unborn.current.clear();
+    if (!unborn.current.size || conn !== 'online') return;
     void loadAccounts().then(() => {
-      for (const id of ids) {
+      for (const id of [...unborn.current]) {
+        unborn.current.delete(id);
         const a = useStore.getState().accounts.find((x) => x.id === id);
         if (a && !a.logged_in) void deleteAccount(id).catch(() => {});
       }
     }).catch(() => {});
-  }, [loadAccounts, deleteAccount]));
+  }, [conn, loadAccounts, deleteAccount]));
 
   /** Two sign-ins at once produce two browser sessions racing for one pty, and
    *  the second one's code lands in the wrong place. */
