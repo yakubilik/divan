@@ -168,10 +168,18 @@ export class RacClient {
   }
 
   private refused(r: Refusal) {
-    this.wanted = false;
+    this.wanted = r.kind === 'locked' && Number.isFinite(r.until);
     this.refusal = r;
     refuse(this.token, r);
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     this.setStatus('unauthorized');
+    if (this.wanted) {
+      // One retry when the lock lifts, including after a background tab wakes.
+      // Cap long waits to the browser's timer range and recheck on wakeup.
+      this.timer = setTimeout(() => this.open(), Math.min(2_147_483_647,
+        Math.max(250, r.until! * 1000 - Date.now())));
+    }
   }
 
   private closeSocket() {
@@ -199,6 +207,7 @@ export class RacClient {
     // Refused over HTTP since the last socket — /upload, say — is refused here too.
     const known = refusedFor(this.token);
     if (known) { this.refused(known); return; }
+    this.refusal = null;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
     this.setStatus('connecting');
     let ws: WebSocket;
@@ -372,6 +381,7 @@ export class RacClient {
    *  computer that is right there. */
   private ready(ms = 6000): Promise<void> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return Promise.resolve();
+    if (this.refusal && !refusedFor(this.token) && this.wanted) this.redial();
     if (this.refusal) return Promise.reject(refusedError(this.refusal));
     if (!this.wanted) return Promise.reject(connError('wsNotConnected'));
     // Hurry a reconnect along; a socket that still counts as online (closing,

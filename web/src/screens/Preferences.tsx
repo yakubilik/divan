@@ -614,6 +614,8 @@ function HostsSection() {
   const [text, setText] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [doomed, setDoomed] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [removal, setRemoval] = useState<string | null>(null);
 
   const add = () => {
     const cfg = parsePairing(text);
@@ -626,8 +628,9 @@ function HostsSection() {
     <>
       <Head
         title="Computers"
-        hint="The panel connects to every paired computer at once. Removing one revokes this browser’s pairing on that computer and forgets it here; nothing else on it is touched."
+        hint={t('removeHostHint')}
       />
+      {removal && <div role="status">{removal}</div>}
 
       {order.map((k) => {
         const slot = hosts[k];
@@ -643,7 +646,7 @@ function HostsSection() {
               right={
                 <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <StatusDot state={st.state} hollow={slot.status !== 'online'} />
-                  <Button small face="outline" label="Remove" onClick={() => setDoomed(k)} />
+                  <Button small face="outline" label="Remove" disabled={removing} onClick={() => setDoomed(k)} />
                 </span>
               }
             />
@@ -678,10 +681,18 @@ function HostsSection() {
 
       {doomed && (
         <Confirm
-          title="Remove this computer?"
-          body={`${hosts[doomed]?.info?.name || hosts[doomed]?.cfg.name || doomed} leaves this panel, and this browser's pairing is revoked on it so the token stops working. Nothing else on that computer is touched — pair again to add it back.`}
+          title={`${t('removeHost')}: ${hosts[doomed]?.info?.name || hosts[doomed]?.cfg.name || doomed}?`}
+          body={t(hosts[doomed]?.cfg.via ? 'removeHostDirectory'
+            : hosts[doomed]?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline')}
           action="Remove"
-          onConfirm={() => removeHost(doomed)}
+          onConfirm={() => {
+            setRemoving(true);
+            setRemoval(t('removingHost'));
+            void removeHost(doomed).then(
+              (result) => setRemoval(t(result === 'revoked' ? 'removeHostRevoked' : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone')),
+              () => setRemoval(t('removeHostFailed')),
+            ).finally(() => setRemoving(false));
+          }}
           onClose={() => setDoomed(null)}
         />
       )}

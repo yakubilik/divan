@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { create } from 'zustand';
 import { setPacks } from './lang';
 import { RacClient, dialable, type ConnStatus } from './ws';
@@ -147,13 +148,15 @@ interface FleetState {
    *  would start on, and the one the other screens look at. */
   allHosts: boolean;
   ready: boolean;
+  /** Survives removing the last row, which opens onboarding. */
+  removalNotice: string | null;
 
   boot: () => void;
   addHost: (cfg: HostConfig) => void;
   /** Register a computer in the shared machine directory from the link its
    *  `divan pair` printed, and show it. Resolves to its row's key. */
   registerPeer: (link: string) => Promise<string>;
-  removeHost: (key: string) => void;
+  removeHost: (key: string) => Promise<'revoked' | 'local' | 'directory'>;
   setFocus: (key: string | null) => void;
   setAllHosts: (on: boolean) => void;
   refresh: (key: string) => Promise<void>;
@@ -235,7 +238,7 @@ export const useFleet = create<FleetState>((set, get) => ({
   focus: null,
   pending: null,
   allHosts: loadAllHosts(),
-  ready: false,
+  ready: false, removalNotice: null,
 
   boot: () => {
     if (get().ready) return;
@@ -268,6 +271,7 @@ export const useFleet = create<FleetState>((set, get) => ({
   },
 
   addHost: (cfg) => {
+    set({ removalNotice: null });
     const key = hostKey(cfg);
     const all = loadHosts().filter((h) => hostKey(h) !== key);
     all.push(cfg);
@@ -290,7 +294,7 @@ export const useFleet = create<FleetState>((set, get) => ({
     return peer.addr;
   },
 
-  removeHost: (key) => {
+  removeHost: async (key) => {
     const slot = get().hosts[key];
     if (slot?.cfg.via) {
       // A computer from the shared directory is unpaired there, for every
@@ -298,19 +302,17 @@ export const useFleet = create<FleetState>((set, get) => ({
       // gateway's credential. Nothing is revoked from this browser's token,
       // which is the gateway's own computer's and still in use.
       const home = hostKey({ host: slot.cfg.host, port: slot.cfg.port });
-      void get().call(home, 'fleet.remove', { id: slot.cfg.via }).catch(() => {});
+      await get().call(home, 'fleet.remove', { id: slot.cfg.via });
       saveHosts(loadHosts().filter((h) => hostKey(h) !== key));
       dropSlot(key, set);
-      return;
+      return 'directory';
     }
-    // Unpairing used to be local only: the panel forgot the computer and the
-    // computer went on trusting the token in it forever. So the computer is
-    // told first, while there is still a socket to tell it on — best effort,
-    // because a machine that cannot be reached must not be a machine you
-    // cannot remove.
-    // Through the store's own `call`, which is the one path a request takes.
-    try { void get().call(key, 'device.revoke_self', {}).catch(() => {}); }
-    catch { /* going anyway */ }
+    // Keep the credential and its socket until the server acknowledges revocation.
+    // An online failure is retryable; an offline removal only forgets this panel.
+    const online = slot?.status === 'online';
+    if (online) await get().call(key, 'device.revoke_self', {});
+    // Pairing may have changed while the server was answering.
+    if (get().hosts[key]?.cfg.token !== slot?.cfg.token) throw new Error(t('removeHostChanged'));
     detach(key);
     saveHosts(loadHosts().filter((h) => hostKey(h) !== key));
     if (loadFocus() === key) saveFocus(null);
@@ -318,8 +320,10 @@ export const useFleet = create<FleetState>((set, get) => ({
       const hosts = { ...s.hosts };
       delete hosts[key];
       const order = s.order.filter((k) => k !== key);
-      return { hosts, order, focus: s.focus === key ? (order[0] ?? null) : s.focus };
+      return { hosts, order, focus: s.focus === key ? (order[0] ?? null) : s.focus,
+        removalNotice: t(online ? 'removeHostRevoked' : 'removeHostLocal') };
     });
+    return online ? 'revoked' : 'local';
   },
 
   setFocus: (key) => {
