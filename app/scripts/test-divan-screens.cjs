@@ -21,8 +21,6 @@ const FILES = {
   welcome: 'app/welcome.tsx',
   pair: 'app/pair.tsx',
   accounts: 'app/accounts.tsx',
-  'agent-store': 'app/agent-store.tsx',
-  'agent-install': 'app/agent-install.tsx',
   settings: 'app/settings.tsx',
   'model-sheet': 'app/model-sheet.tsx',
   'host-sheet': 'app/host-sheet.tsx',
@@ -41,8 +39,6 @@ const SOURCE = {
       color: AGENT_COLOUR, repo: 'yakubilik/hermes' },
   ],
 };
-const INSTALLED = { id: 'hermes:assistant', name: 'hermes', label: 'Hermes', description: '',
-                    color: AGENT_COLOUR, glyph: 'H', model: null, scope: 'user' };
 
 const ACCOUNTS = [
   { id: 'own', provider: 'claude', label: 'own', logged_in: true, detail: 'max · yakup', is_default: true },
@@ -139,18 +135,7 @@ const FACES = {
          ['the camera refused', { camera: 'denied' }, ['pairCameraOff', 'pairHost', 'pairToken']],
          ['the camera not asked yet', { camera: null }, ['pairAddTitle', 'pairPoint']]],
   accounts: [['the sign-ins', {}, ['tabAccounts', 'addAccount', 'cliMissing', 'moveFromAnother', 'mPool']]],
-  'agent-store': [['what can be added', {}, ['addAgent', 'Hermes']]],
-  'agent-install': [
-    ['an account to pick', { at: { id: ITEM } }, ['installInto', 'hermesPickAccount']],
-    ['nobody signed in to install under',
-      { at: { id: ITEM }, store: { accounts: [ACCOUNTS[0], ACCOUNTS[1], ACCOUNTS[3]] } },
-      ['hermesNeedsAccount', 'goToAccounts']],
-    ['an account chosen', { at: { id: ITEM }, store: { defaults: { ...DEFAULTS, agentAccountId: 'own' } } },
-      ['installInto', 'installNamed']],
-    ['already installed', { at: { id: ITEM }, store: { agents: [INSTALLED] } },
-      ['hStep1', 'hStep2', 'hStep3', 'goToAgents']],
-    ['an agent no source knows', { at: { id: 'nobody:nothing' } }, ['aiUnknown']]],
-  settings: [['the whole page', {}, ['settings', 'stNewChats', 'sgThisPhone', 'sgMore', 'mAgents']]],
+  settings: [['the whole page', {}, ['settings', 'stNewChats', 'sgThisPhone', 'sgMore', 'mExecutors']]],
   'model-sheet': [
     ['the defaults', { at: { defaults: '1' } }, ['defaultsShort', 'forNewChats', 'model', 'permMode']],
     ["one chat's own", { at: { id: 'c1' } },
@@ -229,8 +214,6 @@ const LED_TO = {
   welcome: ['/pair'],
   pair: [],
   accounts: ['/login-method', '/account-login', '/move-signin'],
-  'agent-store': ['/agent-install'],
-  'agent-install': ['/accounts'],
   // The computers, pairing and the sign-ins are tabs of their own since 7 Nov 2026.
   settings: ['/model-sheet', '/divan-gallery'],
   'model-sheet': ['/chat-settings'],
@@ -261,19 +244,9 @@ const wentTo = (p) => R.nav.pushed().find((x) => x && x.pathname === p);
   draw('dark', 'accounts', 'a computer answering', { at: { all: '1' } });
   const signIn = press('signIn') && wentTo('/login-method');
 
-  draw('dark', 'agent-store', 'a computer answering');
-  const opened = press('Hermes') && wentTo('/agent-install');
-
   draw('dark', 'accounts', 'a computer answering');
   press('mPool');
   const rows = R.nav.pushed().map((x) => (typeof x === 'string' ? x : x.pathname));
-
-  const asked = [];
-  draw('dark', 'agent-install', 'a computer answering',
-    { at: { id: ITEM },
-      store: { defaults: { ...DEFAULTS, agentAccountId: 'own' },
-               installAgent: (id, account) => { asked.push([id, account]); return Promise.resolve(); } } });
-  press('installNamed');
 
   const wrote = [];
   draw('dark', 'settings', 'a computer answering', { store: { setDevicePrefs: (p) => { wrote.push(p); return Promise.resolve(); } } });
@@ -286,9 +259,7 @@ const wentTo = (p) => R.nav.pushed().find((x) => x && x.pathname === p);
   checks.push([`every way through the eight still leads and still writes where it did${lost.length ? ` (lost ${lost.join(', ')})` : ''}`,
     lost.length === 0
     && !!signIn && signIn.params.id === 'a2' && signIn.params.provider === 'claude'
-    && !!opened && opened.params.id === ITEM
     && rows.includes('/pool')
-    && eq(asked, [[ITEM, 'own']])
     && flipped && wrote.length === 1 && wrote[0].push_approval === false
     && eq(switched, ['h2'])]);
 }
@@ -336,8 +307,6 @@ const EMPTY = {
   welcome: ['welStep1', 'welTitle1'],
   pair: ['pairTitle', 'pairPoint'],
   accounts: ['tabAccounts', 'addAccount'],
-  'agent-store': ['addAgent', 'asLoading'],
-  'agent-install': ['addAgent', 'asLoading'],
   settings: ['settings', 'stNewChats'],
   'model-sheet': ['defaultsShort'],
   'host-sheet': ['computersTitle', 'addComputer'],

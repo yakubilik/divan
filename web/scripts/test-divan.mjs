@@ -622,7 +622,6 @@ group('the screens the panel already had');
   const screens = {
     Fleet: ['src/screens/Fleet.js', 'Fleet', { onOpenChat() {}, onNewChat() {} }],
     Projects: ['src/screens/Projects.js', 'Projects', { onNewChatIn() {}, onOpenChat() {} }],
-    Agents: ['src/screens/Agents.js', 'Agents', { onStartChat() {} }],
     Terminal: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {}, view: 'chats' }],
     Shell: ['src/screens/Terminal.js', 'Terminal', { onPeek() {}, onNewChat() {} }],
     Screen: ['src/screens/Screen.js', 'Screen', {}],
@@ -736,7 +735,7 @@ group('the screens the panel already had');
   const drawerPages = (world) => Object.fromEntries(DRAWER.map((v) => (
     [`Machine·${v}`, ['src/screens/Machine.js', 'Machine', {
       view: v, fleet: FLEET[world], onView() {}, onOpenChat() {}, onNewChat() {},
-      onNewChatIn() {}, onStartChat() {}, onPeek() {},
+      onNewChatIn() {}, onPeek() {},
     }]]
   )));
 
@@ -763,7 +762,7 @@ group('the screens the panel already had');
   ok('every screen still stands up: alone, paired, stale and unreachable',
     broken.length === 0, broken.join('\n    '));
   ok('…and that is every page of the Machine place as well as every screen',
-    DRAWER.length === 16
+    DRAWER.length === 15
     && DRAWER.every((v) => (drawn[`screen:Machine·${v} unreachable`] ?? '').length > 400),
     DRAWER.map((v) => `${v} ${(drawn[`screen:Machine·${v} unreachable`] ?? '').length}`).join(' · '));
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));

@@ -23,11 +23,9 @@ import { Admin } from './Admin';
 import { Fleet } from './Fleet';
 import { Terminal, type TerminalView } from './Terminal';
 import { Projects } from './Projects';
-import { Agents } from './Agents';
 import { Screen } from './Screen';
 import { Update } from './Update';
 import { Preferences, type SectionId } from './Preferences';
-import type { Agent } from '../lib/protocol';
 
 export interface MachineProps {
   view: View;
@@ -43,7 +41,6 @@ export interface MachineProps {
   onOpenChat: (hostKey: string, chatId: string) => void;
   onNewChat: () => void;
   onNewChatIn: (cwd: string) => void;
-  onStartChat: (agent: Agent, accountId: string | null) => void;
   onPeek: (hostKey: string, chatId: string) => void;
   /** The ticket open on the queue's wall: a chat's card link, or a tile. */
   ticket?: number | null;
@@ -69,7 +66,7 @@ export function machineNote(fleet: DivanView): string {
  *  the seven sections of one computer's own settings. */
 const DRAWN_HERE = new Set<View>([
   'machines', 'executors', 'accounts', 'quota', 'admin', 'settings',
-  'fleet', 'projects', 'agents', 'update', 'tools', 'security', 'about',
+  'fleet', 'projects', 'update', 'tools', 'security', 'about',
 ]);
 
 /** HANDOVER §4.9: four tabs — Computers · Accounts · Terminal · Settings — each
@@ -222,7 +219,7 @@ function Mark({ red }: { red?: boolean }) {
 }
 
 function Page(props: MachineProps) {
-  const { view, onView, fleet, onOpenChat, onNewChat, onNewChatIn, onStartChat, onPeek } = props;
+  const { view, onView, fleet, onOpenChat, onNewChat, onNewChatIn, onPeek } = props;
   const setFocus = useFleet.getState().setFocus;
   // The computer the picker over the page holds.
   const fs = useFleet.getState();
@@ -264,7 +261,6 @@ function Page(props: MachineProps) {
   if (view === 'settings') return <Preferences only={['defaults', 'appearance']} />;
   if (view === 'fleet') return <Fleet onOpenChat={onOpenChat} onNewChat={onNewChat} />;
   if (view === 'projects') return <Projects onNewChatIn={onNewChatIn} onOpenChat={onOpenChat} />;
-  if (view === 'agents') return <Agents onStartChat={onStartChat} />;
   if (view === 'update') return <Update />;
   if (view === 'preferences') {
     return props.onSub

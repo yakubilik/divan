@@ -778,6 +778,9 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
   const [login, setLogin] = useState<CliAccount | null>(null);
   /** The account whose sheet was opened by adding it. */
   const [added, setAdded] = useState<string | null>(null);
+  /** Whether that sign-in went through. One that did not leaves no account
+   *  behind: adding was only ever the first half of signing in. */
+  const signed = useRef(false);
   const [renaming, setRenaming] = useState<CliAccount | null>(null);
   const [renameText, setRenameText] = useState('');
   const [doomed, setDoomed] = useState<CliAccount | null>(null);
@@ -842,7 +845,7 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
       const made: any = await call(hostKey, 'account.create', { provider: addTo, label });
       setNewLabel('');
       reload();
-      if (made?.id) { setAdded(made.id); setLogin(made as CliAccount); }
+      if (made?.id) { signed.current = false; setAdded(made.id); setLogin(made as CliAccount); }
     } catch (e) {
       // Said under the field it is about, not at the top of the page.
       setAddProblem(err(e));
@@ -949,8 +952,14 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
           taken={slot.accounts
             .filter((a) => a.id !== login.id && a.provider === login.provider && a.logged_in)
             .map((a) => ({ detail: a.detail, name: accountName(a) }))}
-          onClose={() => { setLogin(null); setAdded(null); reload(); }}
-          onFinished={reload}
+          onClose={() => {
+            const unborn = added === login.id && !signed.current;
+            setLogin(null);
+            setAdded(null);
+            if (unborn) call(hostKey, 'account.delete', { account_id: login.id }).catch(() => {}).finally(reload);
+            else reload();
+          }}
+          onFinished={() => { signed.current = true; reload(); }}
         />
       )}
 

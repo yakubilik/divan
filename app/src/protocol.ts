@@ -156,26 +156,6 @@ export interface Defaults {
   lastAgent?: string | null;
 }
 
-export interface StoreItem {
-  id: string;
-  kind?: 'bundle';
-  skills?: number;
-  about?: string;
-  label: string;
-  glyph: string;
-  color: string;
-  repo: string;
-}
-
-export interface StoreSource {
-  id: string;
-  label: string;
-  repo: string;
-  note: string;
-  items: StoreItem[];
-  error?: string;
-}
-
 /** What a ticket came back with (`ustabasi.report`): the worker's summary, the
  *  verdict, and the documents it named, read and key-masked by the daemon. */
 export interface TicketReport {

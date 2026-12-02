@@ -135,7 +135,7 @@ const chips = (markup) => (markup.match(/>(?:exBusy|exIdle|exUnavailable|exNWait
 checks.push(
   ['the drawer opens on Machines and Executors, above the screens that were already here',
     eq(S.machineRows({ machines: 3, unreachable: 1, executors: 9 }).map((r) => r.route),
-       ['/machines', '/executors', '/agents', '/screen', '/accounts', '/pool', '/talk', '/settings'])
+       ['/machines', '/executors', '/screen', '/accounts', '/pool', '/talk', '/settings'])
     && page('drawer').includes('tabComputers') && page('drawer').includes('tabAccounts')],
   // The quota ring moved to Accounts and the workers to Settings › more (7 Nov
   // 2026): this page is the computers and nothing else.
@@ -216,7 +216,7 @@ checks.push(
 );
 
 // Every route `/machine` led to before this ticket, walked the way test-shell does.
-const BEFORE = ['/account-login', '/accounts', '/agent-install', '/agent-store', '/agents',
+const BEFORE = ['/account-login', '/accounts',
                 // '/host-sheet' left on 7 Nov 2026: the picker said what the cards above it
                 // already say, and a card's own button switches.
                 '/chat-settings', '/chat/[id]', '/divan-gallery', '/login-method',

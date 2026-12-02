@@ -7,7 +7,7 @@ import { callOnce, client, httpBase, type ConnStatus } from './ws';
 import { addressOf, reach, ready as reachable, sameComputer, unreach } from './reach';
 import { t as tt, type Key } from './i18n';
 import { dismissChatNotifications } from './push';
-import type { Agent, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, StoreSource, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
+import type { Agent, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
 import { oldHost } from './tickets';
 import { answered, DIVAN_TIMEOUT_MS, Polls, silent, type HostDivan } from './divan';
 import { missed, opening, took, type Open, type Say } from './card';
@@ -157,11 +157,6 @@ interface State {
   // a list that has not answered yet must not be drawn as an empty list
   agents: Agent[];
   agentsLoaded: boolean;
-  storeSources: StoreSource[];
-  storeLoaded: boolean;
-  loadStore: () => Promise<void>;
-  installAgent: (id: string, accountId?: string | null) => Promise<void>;
-  removeAgent: (name: string, accountId?: string | null) => Promise<void>;
   loadAgents: (accountId?: string | null, cwd?: string | null, provider?: Provider) => Promise<void>;
   /** The same list, handed back rather than stored: the new-chat sheet asks for
    *  the account and folder it is about without moving the Agents tab's list. */
@@ -864,7 +859,7 @@ export const useStore = create<State>((set, get) => {
     return {
       chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, hostInfo: null, catalog: null, device: null, projects: [],
       chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [],
-      agents: [], agentsLoaded: false, storeSources: [], storeLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
+      agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
       ustabasi: null, ustabasiError: null, ustabasiOld: false,
     };
   };
@@ -934,7 +929,7 @@ export const useStore = create<State>((set, get) => {
       // Hold on to `chats`/`groups` — they are what is on screen — and drop
       // everything else now, since no screen draws it without a live computer.
       set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [],
-            agents: [], agentsLoaded: false, storeSources: [], storeLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
+            agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
             ustabasi: null, ustabasiError: null, ustabasiOld: false,
             chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, switching: true });
     } else {
@@ -997,7 +992,7 @@ export const useStore = create<State>((set, get) => {
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
     chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
-    agents: [], agentsLoaded: false, storeSources: [], storeLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
+    agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
     ustabasi: null, ustabasiError: null, ustabasiOld: false, divan: {}, openCard: null,
     chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
 
@@ -1644,21 +1639,6 @@ export const useStore = create<State>((set, get) => {
       // goes away when it has been answered.
       await get().loadUstabasi();
       return r?.message || '';
-    },
-
-    loadStore: async () => {
-      const r = await client.call<{ sources: StoreSource[] }>('agent.store', {});
-      set({ storeSources: r.sources, storeLoaded: true });
-    },
-
-    installAgent: async (id, accountId) => {
-      await client.call('agent.install', { id, account_id: accountId ?? null });
-      await get().loadAgents(accountId ?? null, freshCwd(get().hostInfo));
-    },
-
-    removeAgent: async (name, accountId) => {
-      await client.call('agent.remove', { name, account_id: accountId ?? null });
-      await get().loadAgents(accountId ?? null, freshCwd(get().hostInfo));
     },
 
     loadAccounts: async () => {

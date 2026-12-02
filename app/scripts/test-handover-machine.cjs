@@ -219,7 +219,7 @@ const ready = (async () => {
       const tabs = R.nav.replaced();
       const pages = [];
       for (const [Screen, title] of [[Machine, 'Screen'], [Accounts, 'Sign-in pool'], [Settings, 'Executors'],
-                                     [Settings, 'Agents'], [Settings, 'Ticket queue'], [Settings, 'Call']]) {
+                                     [Settings, 'Ticket queue'], [Settings, 'Call']]) {
         stand();
         R.render('dark', h(Screen));
         one((p) => p.text.startsWith(title)).press();
@@ -234,7 +234,7 @@ const ready = (async () => {
       const term = R.nav.pushed();
       checks.push(['phone: Machine has four tabs at their own routes (Computers, Accounts, Terminal, Settings); a card opens its Screen, the pool sits under Accounts, the rest under Settings; Terminal opens on a shell, and its Chats opens a chat to type into',
         eq(tabs, ['/accounts', '/terminal', '/settings'])
-        && eq(pages, ['/screen', '/pool', '/executors', '/agents', '/ustabasi', '/talk']) && eq(term, ['/chat/c1'])
+        && eq(pages, ['/screen', '/pool', '/executors', '/ustabasi', '/talk']) && eq(term, ['/chat/c1'])
         && shell.includes('data-label="Tab"') && shell.includes('data-label="Control"') && !shell.includes('Refunds')]);
     }
 

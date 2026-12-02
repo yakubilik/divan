@@ -220,9 +220,6 @@ export default function RootLayout() {
         <Stack.Screen name="screen" options={{ animation: 'fade', contentStyle: { backgroundColor: '#000' } }} />
         {/* A captcha an agent stopped at: the box alone, solved by hand. */}
         <Stack.Screen name="captcha" options={{ animation: 'fade', contentStyle: { backgroundColor: '#000' } }} />
-        <Stack.Screen name="agents" />
-        <Stack.Screen name="agent-store" />
-        <Stack.Screen name="agent-install" />
         <Stack.Screen name="accounts" />
         <Stack.Screen name="pool" />
         {/* The ticket queue on the computer, and one of its tickets — twice.
