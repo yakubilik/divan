@@ -376,6 +376,10 @@ class Updater:
         self._lock = asyncio.Lock()
         # The interpreter installs and the import check run in: this venv's.
         self.python = sys.executable
+        self._runtime_environment = Path(sys.prefix).resolve()
+        # A successful environment switch owns this lock until process exit.
+        # Draining can be cancelled; a second update must wait for a restart.
+        self._environment_lock: int | None = None
         # The origin/main commit whose install or import check failed, and why.
         # Retrying it every interval would only fail the same way and roll back
         # again, for ever, so the loop holds until origin/main moves or a
@@ -639,31 +643,154 @@ class Updater:
 
     def _environment(self) -> Path:
         env = Path(self.python).absolute().parent.parent
+        env = env.parent.resolve() / env.name
         if not (env / "pyvenv.cfg").is_file():
             raise RuntimeError("dependency updates require a virtual environment")
         return env
 
-    def _activate_environment(self, staged: Path) -> None:
+    def _active_environment(self) -> Path:
         current = self._environment()
         marker = current / ".divan-update-origin"
         active = Path(marker.read_text()) if marker.is_file() else current
-        (staged / marker.name).write_text(str(active), encoding="utf-8")
-        previous = Path(tempfile.mkdtemp(prefix=".venv-previous-", dir=active.parent))
-        previous.rmdir()
-        # A uniquely named rollback copy cannot overwrite an existing backup.
-        active.rename(previous)
+        active = active.parent.resolve() / active.name
+        if active.resolve() != current.resolve():
+            raise RuntimeError("the selected environment is no longer active; restart before updating")
+        return active
+
+    @staticmethod
+    def _environment_link(path: Path) -> bool:
+        # Path.is_junction is only available from Python 3.12 onward.
+        try:
+            return path.is_symlink() or bool(getattr(path.lstat(), "st_reparse_tag", 0))
+        except FileNotFoundError:
+            return False
+
+    @staticmethod
+    def _retention(env: Path, active: Path) -> dict:
+        # Names alone are not ownership. Old releases and user-created venvs
+        # have no record and are deliberately left alone, including symlinks.
+        if (env.parent != active.parent or not env.name.startswith(".venv-update-")
+                or Updater._environment_link(env)):
+            return {}
+        try:
+            data = json.loads((env / ".divan-update-retention").read_text())
+            if data.get("environment") == env.name and data.get("origin") == str(active):
+                return data
+        except (OSError, ValueError, AttributeError):
+            pass
+        return {}
+
+    def _prune_environment(self, name: str | None, active: Path) -> bool:
+        if name is None:
+            return True
+        if not isinstance(name, str) or not name or Path(name).name != name:
+            return False
+        old = active.parent / name
+        protected = {active.resolve(), self._environment().resolve(), self._runtime_environment}
+        if os.environ.get("VIRTUAL_ENV"):
+            protected.add(Path(os.environ["VIRTUAL_ENV"]).resolve())
+        if old.resolve() not in protected and self._retention(old, active):
+            shutil.rmtree(old)
+        return not os.path.lexists(old)
+
+    def _lock_environment(self) -> None:
+        if self._environment_lock is not None:
+            raise RuntimeError("restart before another dependency update")
+        active = self._active_environment()
+        fd = os.open(active.parent / f".venv-lock-{active.name}",
+                     os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if os.name == "nt":
-                subprocess.run(["cmd", "/c", "mklink", "/J", str(active), str(staged)],
-                               check=True, capture_output=True, timeout=10)
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             else:
-                active.symlink_to(staged, target_is_directory=True)
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            current = self._environment().resolve()
+            # Retry a failed cleanup before allocating another full copy.
+            if not self._prune_environment(self._retention(current, active).get("retired"), active):
+                raise RuntimeError("the retired environment is still in use or no longer owned")
         except BaseException:
-            previous.rename(active)
+            os.close(fd)
             raise
+        self._environment_lock = fd
+
+    @staticmethod
+    def _stable_entrypoints(staged: Path, current: Path, active: Path) -> None:
+        # Dependency scripts may be copied without being reinstalled. Their
+        # shebangs and activation scripts must not name a prunable generation.
+        scripts = staged / ("Scripts" if os.name == "nt" else "bin")
+        if Updater._environment_link(scripts):
+            raise RuntimeError("cannot update linked environment scripts")
+        for script in scripts.iterdir():
+            if Updater._environment_link(script) or not script.is_file():
+                continue
+            data = script.read_bytes()
+            start, end = 0, len(data)
+            if b"\0" in data:
+                # Windows console launchers embed a shebang before their ZIP
+                # payload. Leave the executable and archive bytes untouched.
+                match = re.search(rb"#![^\r\n]+\r?\n", data)
+                if script.suffix.lower() != ".exe" or match is None:
+                    continue
+                start, end = match.span()
+            rewritten = data[start:end]
+            for source in (staged, current):
+                rewritten = re.sub(re.escape(os.fsencode(source)) + rb"(?=[/\\\s'\"]|$)",
+                                   lambda _: os.fsencode(active), rewritten)
+            if rewritten != data[start:end]:
+                script.write_bytes(data[:start] + rewritten + data[end:])
+
+    def _activate_environment(self, staged: Path) -> None:
+        active = self._active_environment()
+        current = self._environment().resolve()
+        retained = self._retention(current, active)
+        self._stable_entrypoints(staged, current, active)
+        state = {"origin": str(active), "environment": staged.name,
+                 "previous": current.name if retained else None,
+                 "retired": retained.get("previous")}
+        for name, value in ((".divan-update-origin", str(active)),
+                            (".divan-update-retention", json.dumps(state))):
+            (staged / name).unlink(missing_ok=True)
+            (staged / name).write_text(value, encoding="utf-8")
+        previous = Path(tempfile.mkdtemp(prefix=".venv-previous-", dir=active.parent))
+        previous.rmdir()
+        if retained and active.is_symlink():
+            # Subsequent POSIX switches keep the stable entrypoint present.
+            try:
+                previous.symlink_to(staged, target_is_directory=True)
+                previous.replace(active)
+            finally:
+                previous.unlink(missing_ok=True)
+        else:
+            # A uniquely named rollback copy cannot overwrite an existing backup.
+            active.rename(previous)
+            try:
+                if os.name == "nt":
+                    subprocess.run(["cmd", "/c", "mklink", "/J", str(active), str(staged)],
+                                   check=True, capture_output=True, timeout=10)
+                else:
+                    active.symlink_to(staged, target_is_directory=True)
+            except BaseException:
+                previous.rename(active)
+                raise
+        # Keep the original, unowned environment once. Later backups are only
+        # aliases: the record retains the preceding physical environment.
+        try:
+            if retained:
+                if previous.is_symlink():
+                    previous.unlink()
+                elif self._environment_link(previous):
+                    previous.rmdir()
+            self._prune_environment(state["retired"], active)
+        except OSError:
+            # Activation already succeeded. The next update retries cleanup
+            # before copying, so a filesystem error cannot grow the backlog.
+            log.warning("could not prune the retired environment", exc_info=True)
 
     async def _advance(self, before: dict, target: str) -> dict:
         staged_env = None
+        environment_locked = False
         activated = False
         merged = False
         after = {"sha": target, "commit": target[:7]}
@@ -679,6 +806,11 @@ class Updater:
                     raise RuntimeError(f"could not stage the revision: {detail[:300]}")
                 python = self.python
                 if await self._deps_changed(before["sha"], target):
+                    try:
+                        self._lock_environment()
+                    except (OSError, RuntimeError) as exc:
+                        return {"ok": False, "error": f"environment update unavailable: {exc}"}
+                    environment_locked = True
                     current = self._environment()
                     staged_env = Path(tempfile.mkdtemp(prefix=".venv-update-", dir=current.parent))
                     copying = asyncio.create_task(asyncio.to_thread(
@@ -690,7 +822,10 @@ class Updater:
                         # still copying files into it.
                         await copying
                         raise
-                    python = str(staged_env / Path(self.python).relative_to(current))
+                    # Keep the interpreter's path inside the venv without
+                    # mixing an aliased parent with the canonical copy path.
+                    interpreter = Path(self.python).absolute()
+                    python = str(staged_env / interpreter.relative_to(interpreter.parent.parent))
                     ok, detail = await self._install_deps(candidate, python)
                     if not ok:
                         raise RuntimeError(f"dependency install failed: {detail}")
@@ -736,6 +871,9 @@ class Updater:
         finally:
             if staged_env is not None and not activated:
                 shutil.rmtree(staged_env, ignore_errors=True)
+            if environment_locked and not activated and self._environment_lock is not None:
+                os.close(self._environment_lock)
+                self._environment_lock = None
 
     async def _rollback(self, before: dict, target: str) -> bool:
         now = await revision(self.root)
