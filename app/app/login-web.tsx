@@ -90,7 +90,9 @@ export default function LoginWeb() {
   const T = useT();
   const c = useColors();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { submitLoginCode, loginPrompt, ready } = useStore();
+  const submitLoginCode = useStore((s) => s.submitLoginCode);
+  const loginPrompt = useStore((s) => s.loginPrompt);
+  const ready = useStore((s) => s.ready);
   const [now, setNow] = useState(() => Date.now() / 1000);
   const prompt = ready ? pendingLogin(loginPrompt, id, Math.max(now, Date.now() / 1000)) : null;
   const authorizeUrl = prompt?.url ?? '';

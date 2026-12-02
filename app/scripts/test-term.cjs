@@ -351,6 +351,32 @@ const ready = (async () => {
   checks.push(['terminal screen: leaving the screen sends term.close for its shell and lets the phone stand upright again',
     JSON.stringify(client.calls) === JSON.stringify([{ type: 'term.close', data: { term_id: 't1' } }])
     && orientation[orientation.length - 1] === 2 && client.listening() === 0]);
+
+  // Opening the Chats route must not create even a hidden terminal page.
+  client = fakeClient(); page = null;
+  R.params.set({ view: 'chats' });
+  await act(async () => { screen = TR.create(view()); });
+  await settle();
+  checks.push(['terminal Chats entry: no WebView, bridge subscription or shell is opened',
+    page === null && client.listening() === 0 && client.of('term.open').length === 0
+    && words().includes('No chat on this computer yet.')]);
+  const tabs = () => screen.root.findAll((x) => typeof x.props.onChange === 'function'
+    && x.props.segments?.some((sg) => sg.key === 'chats'))[0];
+  await act(async () => tabs().props.onChange('shell'));
+  await settle();
+  await say({ t: 'ready', cols: 44, rows: 38 });
+  checks.push(['terminal Chats entry: selecting Shell mounts its page and opens exactly one shell',
+    !!page && client.of('term.open').length === 1]);
+  await act(async () => tabs().props.onChange('chats'));
+  await act(async () => tabs().props.onChange('shell'));
+  await settle();
+  checks.push(['terminal Chats entry: later tab switches keep that same session',
+    client.of('term.open').length === 1 && client.of('term.close').length === 0]);
+  await act(async () => screen.unmount());
+  checks.push(['terminal Chats entry: leaving closes the lazy shell and removes subscriptions',
+    client.of('term.close').length === 1 && client.listening() === 0]);
+  R.params.reset();
+
 })();
 
 module.exports = { checks, ready };

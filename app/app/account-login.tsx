@@ -18,7 +18,11 @@ export default function AccountLogin() {
   const T = useT();
   const c = useColors();
   const { id, provider, method } = useLocalSearchParams<{ id: string; provider: Provider; method?: string }>();
-  const { loginPrompt, loginDone, startLogin, submitLoginCode, cancelLogin } = useStore();
+  const loginPrompt = useStore((s) => s.loginPrompt);
+  const loginDone = useStore((s) => s.loginDone);
+  const startLogin = useStore((s) => s.startLogin);
+  const submitLoginCode = useStore((s) => s.submitLoginCode);
+  const cancelLogin = useStore((s) => s.cancelLogin);
   const submitting = useStore((st) => st.loginSubmitting);
   const account = useStore((st) => st.accounts.find((a) => a.id === id));
   const hostInfo = useStore((st) => st.hostInfo);

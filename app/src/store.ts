@@ -12,7 +12,6 @@ import { oldHost } from './tickets';
 import { answered, DIVAN_TIMEOUT_MS, Polls, silent, type HostDivan } from './divan';
 import { missed, opening, took, type Open, type Say } from './card';
 import { filed, NO_DRAFT, type ComposeDraft, type Filing } from './compose';
-import { freshCwd } from './fresh-chat';
 import { delivered, Outbox, type OutMsg } from './outbox';
 import { OUTBOX_STORAGE } from './outbox-storage';
 import { clearRenderCaches } from './render-cache';

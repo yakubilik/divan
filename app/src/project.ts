@@ -15,11 +15,11 @@
 // Mobile7 S4), one nothing has touched in weeks (Mobile7 S5) and one whose board
 // is still empty (Mobile7 S6). None of them is the busy page with things taken
 // out of it — each is decided here, by name.
-import { COLUMNS, spent, stuck, waiting, type DivanView, type MergedProject } from './divan';
-import { age, asks, clock, dormant, executorKey, latest, staleFor,
+import { COLUMNS, spent, type DivanView, type MergedProject } from './divan';
+import { age, asks, clock, dormant, executorKey, staleFor,
          type Ago, type Said } from './dashboard';
 import type { Key } from './i18n';
-import type { State, Tone } from './tokens';
+import type { Tone } from './tokens';
 
 const DAY = 24 * 3600;
 

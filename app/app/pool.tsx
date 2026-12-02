@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { Pressable, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useStore, useT } from '../src/store';
@@ -32,13 +32,16 @@ function standing(a: PoolAccount, T: (k: any, p?: any) => string, c: Palette): {
 export default function PoolScreen() {
   const T = useT();
   const c = useColors();
-  const { pool, poolAccounts, conn, loadPool, setPool } = useStore();
+  const pool = useStore((s) => s.pool);
+  const poolAccounts = useStore((s) => s.poolAccounts);
+  const conn = useStore((s) => s.conn);
+  const loadPool = useStore((s) => s.loadPool);
+  const setPool = useStore((s) => s.setPool);
 
   const reload = useCallback(() => {
     if (conn === 'online') void loadPool();
   }, [conn, loadPool]);
   useFocusEffect(reload);
-  useEffect(reload, [reload]);
 
   // Only a tool with a second sign-in has anywhere to move a chat to. One
   // account is not a pool, and saying so beats an order list of one.

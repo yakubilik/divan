@@ -28,21 +28,25 @@ export default function Terminal() {
   const T = useT();
   const params = useLocalSearchParams<{ view?: string }>();
   const [view, setView] = useState<'shell' | 'chats'>(params.view === 'chats' ? 'chats' : 'shell');
+  const [shellOpened, setShellOpened] = useState(view === 'shell');
   const host = useStore((s) => s.host);
 
   return (
     <Shell place="machine">
       <View style={{ paddingTop: 8, paddingHorizontal: 16, gap: 10, paddingBottom: 8 }}>
         <MachineTabs here="terminal" />
-        <Segments value={view} onChange={(k) => setView(k === 'chats' ? 'chats' : 'shell')}
+        <Segments value={view} onChange={(k) => {
+          if (k === 'shell') setShellOpened(true);
+          setView(k === 'chats' ? 'chats' : 'shell');
+        }}
           segments={[{ key: 'shell', label: T('tmShell') }, { key: 'chats', label: T('tmChats') }]} />
       </View>
-      {/* Kept mounted behind Chats, so switching over and back finds the same
-          shell; it is let go of when the screen itself is left. */}
-      <View style={{ flex: 1, minHeight: 0, display: view === 'shell' ? 'flex' : 'none' }}>
+      {/* Opened on first selection, then kept behind Chats so switching back
+          finds the same shell until the screen is left. */}
+      {shellOpened && <View style={{ flex: 1, minHeight: 0, display: view === 'shell' ? 'flex' : 'none' }}>
         {host ? <ShellPane key={host.id} name={host.name} visible={view === 'shell'} />
           : <EmptyState title={T('tmNoComputer')} />}
-      </View>
+      </View>}
       {view === 'chats' && <ChatWall />}
     </Shell>
   );

@@ -360,9 +360,6 @@ const parts = require(path.join(root, 'src/components/divan.tsx'));
 // The parts the screens that already exist are made of. They are not Divan's,
 // but they are drawn in Divan's palette now, and that is worth standing up.
 const ui = require(path.join(root, 'src/components/ui.tsx'));
-// An agent's mark, which is the one older part whose colour is not a token: an
-// agent brings its own, and only falls back to the palette when it has none.
-const agentcard = require(path.join(root, 'src/components/agentcard.tsx'));
 const gallery = require(path.join(root, 'app/divan-gallery.tsx'));
 
 /** Render a tree in one of the two themes and hand back its markup. Whatever
@@ -424,5 +421,5 @@ function paint(markup) {
 /** What the last render's viewfinders would do with a code they read. */
 function scans() { return SCANS.slice(); }
 
-module.exports = { React, theme, parts, ui, agentcard, gallery, render, styles, paint, flatten,
+module.exports = { React, theme, parts, ui, gallery, render, styles, paint, flatten,
                    store, params, nav, camera, presses, pressOn, holds, buzzes, typeInto, menus, words, scans };
