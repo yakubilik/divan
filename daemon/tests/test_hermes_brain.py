@@ -608,6 +608,7 @@ def test_a_skills_note_goes_with_the_next_message_once(tmp_path):
     class Fake(Provider):
         async def run(self, prompt, attachments=None):
             sent.append(prompt)
+            self.submitted_delivery_id = self.delivery_id
             return TurnResult("sess", None, None, 1, 1)
 
         async def interrupt(self):

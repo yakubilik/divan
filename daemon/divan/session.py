@@ -1160,9 +1160,21 @@ class ChatSession:
         turn_id = str(uuid.uuid4())
         self.db.delivery_turn(self.chat_id, self._turn_id, turn_id)
         self._turn_id = turn_id
-        self.provider.delivery_id = turn_id
-        self.provider.stop_event = self._stopped
-        return await self.provider.run(prompt, attachments)
+        provider = self.provider
+        provider.delivery_id = turn_id
+        provider.submitted_delivery_id = None
+        provider.stop_event = self._stopped
+        note = getattr(provider, "skills_note", None)
+        try:
+            return await provider.run(prompt, attachments)
+        finally:
+            if (note and prompt.endswith("\n\n" + note)
+                    and provider.submitted_delivery_id == turn_id):
+                # The send owns this acknowledgement, even when waiting for
+                # its reply was stopped. Preserve a newer note for next time.
+                provider.skills_told = note
+                if provider.skills_note == note:
+                    provider.skills_note = None
 
     async def _turn(self, text: str | None, attachments: list[dict] | None,
                     continuation: bool = False) -> None:
@@ -1183,16 +1195,9 @@ class ChatSession:
                 # Behind the message, as Hermes delivers it: the system prompt
                 # the chat started with stays as it was, and cached.
                 prompt = f"{prompt}\n\n{note}"
-        noted = self.provider
         try:
             res = (await self.provider.run_continuation() if continuation
                    else await self._run_provider(prompt, attachments))
-            if note and not self._stopped.is_set():
-                # Told once the tool has taken the message, not before; a
-                # newer note asked for meanwhile still goes with the next one.
-                noted.skills_told = note
-                if noted.skills_note == note:
-                    noted.skills_note = None
         except Exception as exc:
             if self._handover is not None:
                 # The interrupt the pool asked for, arriving as a crash. _run

@@ -116,6 +116,7 @@ class ClaudeProvider(Provider):
     def __init__(self, cfg: ProviderConfig, emit, approval):
         super().__init__(cfg, emit, approval)
         self._client: ClaudeSDKClient | None = None
+        self._held_key: str | None = None
         self._session_allow: set[str] = set()
         # Destructive asks answered "allow for this chat": the same reason is not
         # put to the phone again in this chat (1 Nov 2026). Money always asks.
@@ -567,7 +568,9 @@ class ClaudeProvider(Provider):
         without a detach marker stops the held CLI with it.
         """
         await self._prepare()
-        client = ClaudeSDKClient(options=self._options(fresh))
+        options = self._options(fresh)
+        key = options.env.get(held.ENV_KEY)
+        client = ClaudeSDKClient(options=options)
         try:
             await client.connect()
         except Exception:
@@ -576,9 +579,10 @@ class ClaudeProvider(Provider):
                 await asyncio.wait_for(client.disconnect(), timeout=5)
             except Exception:
                 pass
-            if self.survives_restart:
-                await held.stop(self.cfg.chat_id)
+            if key:
+                await held.stop(key)
             raise
+        self._held_key = key
         return client
 
     #: The CLI is held outside the daemon: a restart does not end its turn.
@@ -606,6 +610,8 @@ class ClaudeProvider(Provider):
             raise
 
     async def close(self) -> None:
+        key, self._held_key = self._held_key, None
+        detach = held.is_detaching()
         # Disconnect first: the SDK stops its own reader as part of it, and
         # cancelling ours out from under it left it tearing down a transport
         # that was already half gone.
@@ -615,6 +621,10 @@ class ClaudeProvider(Provider):
             except Exception as exc:
                 log.warning("disconnect failed: %s", exc)
             self._client = None
+        # SDK teardown can fail before the relay receives EOF. Only a client
+        # that actually connected through a relay owns a holder to stop.
+        if key and not detach:
+            await held.stop(key)
         if self._reader is not None:
             self._reader.cancel()
             try:
@@ -817,6 +827,7 @@ class ClaudeProvider(Provider):
                    "parent_tool_use_id": None}
 
         await client.query(message())
+        self.submitted_delivery_id = self.delivery_id
 
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         # Claimed before the client exists: connecting emits hook events and

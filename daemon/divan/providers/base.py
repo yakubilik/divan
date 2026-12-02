@@ -205,6 +205,9 @@ class Provider(ABC):
     # Native request identity recorded by the holder, separate from a CLI's
     # own turn id. Callers without a durable delivery may leave this unset.
     delivery_id: str | None = None
+    # Set only after the transport has accepted this request, even if the
+    # reply is later interrupted or fails. Reset for each session attempt.
+    submitted_delivery_id: str | None = None
 
     # The session owns this signal across retries and provider replacement.
     # Adapters must check it after connection waits, before submitting work.

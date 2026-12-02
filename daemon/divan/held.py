@@ -154,6 +154,13 @@ def clear_detaching() -> None:
         pass
 
 
+def is_detaching(pid: int | None = None) -> bool:
+    try:
+        return json.loads(marker_path().read_text()).get("pid") == (os.getpid() if pid is None else pid)
+    except Exception:
+        return False
+
+
 def relay_script() -> str:
     """An executable that is the relay, for the SDK's `cli_path` (which takes a
     program, not a program and arguments)."""
@@ -208,11 +215,21 @@ async def stop(key: str, timeout: float = 15) -> bool:
             line = await asyncio.wait_for(r.readline(), max(0.1, end - time.time()))
             if not line:
                 break
+        # EOF acknowledges the CLI exit, not the holder's socket/state
+        # cleanup. A replacement must not race that cleanup under the same key.
+        while sock_path(key).exists():
+            if time.time() >= end:
+                return False
+            await asyncio.sleep(0.05)
         return True
     except Exception:
         return False
     finally:
         w.close()
+        try:
+            await w.wait_closed()
+        except OSError:
+            pass
 
 
 # ── the holder ──────────────────────────────────────────────────────────────
@@ -617,7 +634,13 @@ class Holder:
             sp.unlink()
         except FileNotFoundError:
             pass
-        server = await asyncio.start_unix_server(self.serve_client, path=str(sp), limit=LIMIT)
+        try:
+            server = await asyncio.start_unix_server(self.serve_client, path=str(sp), limit=LIMIT)
+        except BaseException:
+            if self.proc.returncode is None:
+                self.proc.kill()
+            await self.proc.wait()
+            raise
         os.chmod(sp, 0o600)
         self._save()
         tasks = [asyncio.create_task(self.read_cli()), asyncio.create_task(self.read_err()),
@@ -628,13 +651,18 @@ class Holder:
         end = time.time() + EXITED_KEEP_S
         while self.writer is None and time.time() < end and not self._stopping and not self.spent:
             await asyncio.sleep(1)
-        while self.writer is not None and time.time() < end:
+        while self.writer is not None and time.time() < end and not self._stopping:
             await asyncio.sleep(0.2)
         server.close()
+        if self.writer is not None:
+            self._drop_client(self.writer)
+        await server.wait_closed()
         for t in tasks:
             t.cancel()
-        for p in (sp, state_path(self.key), held_dir() / f"{self.key}.err",
-                  held_dir() / f"{self.key}.log"):
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # Removing the socket last lets stop() wait for all keyed files to go.
+        for p in (state_path(self.key), held_dir() / f"{self.key}.err",
+                  held_dir() / f"{self.key}.log", sp):
             try:
                 p.unlink()
             except FileNotFoundError:
@@ -672,11 +700,7 @@ def _passthrough(dialect: str, args: list[str]) -> bool:
 def _detaching(parent: int) -> bool:
     if os.getppid() != parent:
         return True                         # the daemon died under us
-    try:
-        m = json.loads(marker_path().read_text())
-        return m.get("pid") == parent
-    except Exception:
-        return False
+    return is_detaching(parent)
 
 
 async def _connect(key: str, fp: str, fresh: bool = False):
