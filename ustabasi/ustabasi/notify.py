@@ -1,0 +1,453 @@
+"""Deliver messages to the owner, over every path there is, and remember having tried.
+
+Silence is still the default; only exceptions notify. What changed is what "notify"
+means: one fire-and-forget write into a chat nobody is watching is not a notification.
+
+The push into Divan is the path that matters — it is the one the owner can answer
+from, ticket by ticket, on the panel. Telegram stays as the backup, because it is one
+stream for every ticket at once and answering it means finding out which message was
+about what. Both go out on every send, neither gates the other, every attempt is written
+to the database so `ustabasi ls`/`show` can prove the owner was told, and a path that fails
+says so in supervisor.log instead of into a discarded stderr.
+
+The push itself carries no detail: the daemon's sender is content-free by design (the
+text leaves this Mac and goes through Expo's servers), so it says a ticket id, its title
+and what happened to it, and the panel — or `ustabasi show N` — has the rest.
+
+Everything that leaves here is written for a human on a phone: a ticket id, a title, and
+the question itself on one line. `one_line` is that rule, and `escalation_message` applies
+it again on the way out — the reasoning, the background and the transcript stay on this
+Mac in the report, the verdict and the notes, where the next agent still reads them.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+
+from . import config, db
+
+# bin/divan_push.py exit codes that mean "this Mac has no such path", not "the send failed":
+# the daemon is not installed/importable (3) or no paired device has a push token (4).
+# Neither is a problem to wake anybody about — the message still goes out over Telegram.
+PUSH_ABSENT = frozenset({3, 4})
+
+ICONS = {"blocked": "⛔", "failed": "✖", "reminder": "⏰", "done": "✅",
+         "limit": "⏸", "auth": "🔑", "deadline": "⏰", "deadman": "🚨",
+         "delivered": "📦", "delivery_failed": "✖", "disk": "💾", "ci": "🔴",
+         "leftover": "🧟", "leftover_cleared": "✅", "load": "🐢", "battery": "🔋"}
+
+# What a push may say about a ticket, beyond its id and title.
+PUSH_LINE = {
+    "blocked": "waiting for an answer",
+    "failed": "waiting for an answer",
+    "reminder": "still waiting for an answer",
+    "done": "done",
+    "limit": "queue paused",
+    "auth": "an account was signed out, /login needed",
+    "deadline": "deadline passed",
+    "deadman": "the supervisor went quiet",
+    "delivered": "app delivered",
+    "delivery_failed": "app build failed",
+    "disk": "disk almost full, queue waiting",
+    "ci": "CI red after the push",
+    "leftover": "a process was left behind, answer soon",
+    "leftover_cleared": "the left-behind processes are gone",
+    "load": "the machine is too loaded to finish a check",
+    "battery": "",                 # the title says it all: "Mac not charging (88%)"
+}
+
+
+def _warn(msg: str) -> None:
+    """A delivery problem belongs in the supervisor's log, next to the tick that caused it."""
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} WARN notify: {msg}"
+    print(line, file=sys.stderr)
+    try:
+        config.ensure_dirs()
+        with open(config.paths()["log"], "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _run(cmd: list[str], payload: str, path: str, absent: frozenset[int] = frozenset()) -> dict:
+    """Feed `payload` to `cmd` on stdin. Returns {ok, detail}.
+
+    ok is True when the path took the message, False when it tried and failed (which is
+    worth a WARN), and None when there was nothing to try: the path is not configured, or
+    it answered with one of `absent` — this Mac simply does not have it. A missing path is
+    not an incident; the other one carries the message and nobody is woken about it.
+    """
+    if not cmd:
+        return {"ok": None, "detail": "not configured"}
+    try:
+        r = subprocess.run(cmd, input=payload.encode(), capture_output=True, timeout=30)
+    except FileNotFoundError as e:
+        # A path with `absent` codes is an optional one; its command missing altogether
+        # (no daemon venv on this Mac) means the same thing those codes mean.
+        if absent:
+            return {"ok": None, "detail": f"not installed: {e.filename}"}
+        _warn(f"{path} error: {e!r}")
+        return {"ok": False, "detail": repr(e)[:200]}
+    except Exception as e:  # noqa: BLE001
+        _warn(f"{path} error: {e!r}")
+        return {"ok": False, "detail": repr(e)[:200]}
+    if r.returncode in absent:
+        detail = (r.stderr.decode(errors="replace") or "unavailable").strip()
+        return {"ok": None, "detail": detail[:200]}
+    if r.returncode != 0:
+        detail = (r.stderr.decode(errors="replace") or r.stdout.decode(errors="replace")).strip()
+        _warn(f"{path} failed ({r.returncode}): {detail[:200]}")
+        return {"ok": False, "detail": f"exit {r.returncode}: {detail[:200]}"}
+    return {"ok": True, "detail": r.stdout.decode(errors="replace").strip()[:200]}
+
+
+def _rac_payload(ticket_id: int | None, title: str | None, kind: str) -> str:
+    """The push, built from the ticket id, its title and what happened — and nothing else.
+
+    Deliberately not from the message text: an escalation quotes the worker, the worker
+    quotes the repository, and none of that belongs in a banner that travels through
+    Expo's servers. `data` is what the app routes on; the panel opens the ticket and
+    `ustabasi show N` has the detail.
+    """
+    head = f"ustabasi #{ticket_id}" if ticket_id else "ustabasi"
+    first_line = ((title or "").strip().splitlines() or [""])[0].strip()
+    body = " — ".join(x for x in (first_line, PUSH_LINE.get(kind, kind)) if x)
+    return json.dumps({"title": f"{ICONS.get(kind, '•')} {head}", "body": body[:140],
+                       "data": {"source": "ustabasi", "ticket": ticket_id, "kind": kind,
+                                "screen": "ustabasi"}},
+                      ensure_ascii=False)
+
+
+def _deliver(text: str, ticket_id: int | None, title: str | None, kind: str) -> tuple[bool, dict, bool]:
+    """Every configured path, once. Returns (ok, per-path outcomes, whether any was tried)."""
+    cfg = config.load()
+    paths = {
+        "rac": _run(list(cfg.get("divan_push_cmd") or []), _rac_payload(ticket_id, title, kind),
+                    "rac", absent=PUSH_ABSENT),
+        "telegram": _run(list(cfg.get("notify_cmd") or []), text, "telegram"),
+    }
+    tried = [p for p in paths.values() if p["ok"] is not None]
+    return any(p["ok"] for p in tried), paths, bool(tried)
+
+
+def _mark_offline(conn) -> None:
+    """Every path refused and the network is gone: open an outage, so the tick that sees it
+    come back sends this again (supervisor.network_gate). Night watch A7 (10 Oct 2026): a
+    message written while the Wi-Fi was down was recorded ok=0 and never went anywhere."""
+    from . import net
+    if not db.meta_get(conn, "net_down_since") and not net.up():
+        db.meta_set(conn, "net_down_since", db.now())
+
+
+#: What a chat-first question records instead of the external paths: the Divan daemon
+#: reads the notifications row and posts it into the chat the ticket came from.
+CHAT_ONLY = {"chat": {"ok": True}}
+
+
+def origin_chat(conn, ticket_id: int | None) -> str | None:
+    """The chat a ticket was filed from (`card.origin_chat`), or None."""
+    if not ticket_id:
+        return None
+    t = db.get(conn, ticket_id)
+    try:
+        card = json.loads(t["card"] or "{}") if t else {}
+    except ValueError:
+        return None
+    return (card.get("origin_chat") or None) if isinstance(card, dict) else None
+
+
+def chat_first(conn, ticket_id: int | None, kind: str) -> bool:
+    """Whether this message goes to the ticket's chat only, not to the phone.
+
+    The owner, 25 Oct 2026: a question asked from a chat goes to that chat first; only when the
+    chat cannot answer it does it come to him. So the first `blocked` of a ticket with an
+    `origin_chat` is recorded (the daemon wakes the chat from that row) and sent nowhere
+    else; the reminder ladder (`chat_first_minutes`) or `ustabasi escalate` reaches him.
+    Every other kind — done, failed, leftover, reminder — goes out as it always has.
+    """
+    return kind == "blocked" and bool(origin_chat(conn, ticket_id))
+
+
+def send(text: str, *, conn=None, ticket_id: int | None = None, kind: str = "notify",
+         title: str | None = None, phone: bool | None = None) -> bool:
+    """Push `text` down every configured path. True when at least one of them took it.
+
+    `text` is the full message and goes to Telegram; the Divan push is built
+    from `ticket_id`/`title`/`kind` alone, so forgetting `title` costs a push its subject
+    line but can never leak the body of an escalation into a banner.
+
+    `conn` is the caller's open connection: the supervisor sends from inside a write
+    transaction, and a second connection would sit on the lock until it timed out.
+
+    `phone` forces the external paths on (True) or leaves the choice to `chat_first`
+    (None): `ustabasi escalate` is the chat handing a question over, and must reach him.
+    """
+    if phone is None and ticket_id and kind == "blocked":
+        try:
+            if conn is not None:
+                phone = not chat_first(conn, ticket_id, kind)
+            else:
+                with db.tx() as c:
+                    phone = not chat_first(c, ticket_id, kind)
+        except Exception as e:  # noqa: BLE001  — when in doubt, the phone gets it
+            _warn(f"could not read #{ticket_id}'s origin chat: {e!r}")
+            phone = True
+    if phone is False:
+        paths = dict(CHAT_ONLY)
+        try:
+            if conn is not None:
+                db.record_notification(conn, ticket_id, kind, text, paths)
+            else:
+                with db.tx() as c:
+                    db.record_notification(c, ticket_id, kind, text, paths)
+        except Exception as e:  # noqa: BLE001  — without the row the chat never hears of it
+            _warn(f"could not record the chat-first {kind} for #{ticket_id}: {e!r}; sending it out")
+            return send(text, conn=conn, ticket_id=ticket_id, kind=kind, title=title, phone=True)
+        return True
+    ok, paths, tried = _deliver(text, ticket_id, title, kind)
+    if not tried:                      # nothing configured (tests, a bare checkout)
+        print(f"[notify] {text}")
+        ok = True
+    elif not ok:
+        _warn(f"no path delivered {kind} for #{ticket_id}; message follows\n{text}")
+    try:
+        if conn is not None:
+            if not ok:
+                _mark_offline(conn)
+            db.record_notification(conn, ticket_id, kind, text, paths)
+        else:
+            with db.tx() as c:
+                if not ok:
+                    _mark_offline(c)
+                db.record_notification(c, ticket_id, kind, text, paths)
+    except Exception as e:  # noqa: BLE001  — a bookkeeping failure must not swallow the alert
+        _warn(f"could not record the attempt: {e!r}")
+    return ok
+
+
+def resend(conn, row) -> bool:
+    """Try an undelivered notification once more, saying when it was first written.
+
+    The row itself is updated, not a new one added: it is the same message, `ls`/`show`
+    should count it as delivered once it is, and `retried_at` is what keeps it from being
+    tried a third time whatever this attempt does."""
+    t = db.get(conn, row["ticket_id"]) if row["ticket_id"] else None
+    text = f"⏳ delayed, first written {when(row['ts'])} (no network then):\n{row['text']}"
+    ok, paths, tried = _deliver(text, row["ticket_id"], t["title"] if t else None, row["kind"])
+    ok = ok or not tried
+    if not ok:
+        _warn(f"retry of notification {row['id']} ({row['kind']} for #{row['ticket_id']}) failed too")
+    merged = {**json.loads(row["paths"] or "{}"), **{f"{k} retry": v for k, v in paths.items()}}
+    conn.execute("UPDATE notifications SET ok=?, paths=?, retried_at=? WHERE id=?",
+                 (1 if ok else 0, json.dumps(merged, ensure_ascii=False), db.now(), row["id"]))
+    return ok
+
+
+def when(ts: float, now: float | None = None) -> str:
+    """A clock time a person can act on: "10:02" today, "02.10 10:02" any other day.
+
+    Every limit the queue reports used to be a bare %H:%M, which is fine for the five-hour
+    window it was written for and a lie for the weekly one. On 29 Sep 2026 a seven_day
+    rejection parked an account until 1 October and `ls` said "limited until 15:02" — read
+    off a phone that is this afternoon, not the day after tomorrow.
+    """
+    now = time.time() if now is None else now
+    lt, today = time.localtime(ts), time.localtime(now)
+    if (lt.tm_year, lt.tm_yday) == (today.tm_year, today.tm_yday):
+        return time.strftime("%H:%M", lt)
+    return time.strftime("%d.%m %H:%M", lt)
+
+
+# ---------------------------------------------------------------- message shape
+
+# End of a sentence followed by more text. Turkish "ustabasi note 7" style commands and
+# version numbers are not sentences, so a period has to be followed by whitespace to count.
+_SENTENCE_END = re.compile(r"[.!?…](?=\s)")
+
+
+def one_line(text: str, width: int = 160) -> str:
+    """One line, one sentence — the shape of everything the owner reads off this queue.
+
+    The agents may write each other essays and they keep doing it: the report, the verdict
+    and the notes carry the whole story to the next worker. This is the other surface, the
+    one read on a phone between two other things, and there a question is a question and
+    the reasoning behind it is noise. Whatever is dropped is marked with '…', because a
+    message that silently ends early reads like the whole of what was said.
+    """
+    s = " ".join(str(text or "").split())
+    if not s:
+        return ""
+    m = _SENTENCE_END.search(s)
+    if m and m.end() < len(s):
+        s = s[: m.end()] + "…"
+    if len(s) > width:
+        head = s[: width - 1]
+        cut = head.rfind(" ")
+        s = (head[:cut] if cut > width // 3 else head).rstrip(" ,;:-") + "…"
+    return s
+
+
+#: Where the context in front of a question may be dropped: after a sentence, a colon, a
+#: semicolon or a dash. Never at a comma, which is where a question's own choices part
+#: ("shall we close it, or … instead?").
+_CONTEXT_END = re.compile(r"(?:[.!…:;]|\s[—–-])\s+")
+
+
+def asks(text: str) -> bool:
+    """Whether a line puts a question to him."""
+    return "?" in str(text or "")
+
+
+def one_question(text: str, width: int = 160) -> str:
+    """`one_line` for a question: what goes when it is too long is the context in front of it.
+
+    24 Oct 2026, #507: "…left: shall we accept this order difference and close it, or rewrite
+    the history and run every round…" — the width cut took the end, which is the second
+    choice and the question mark, and the owner was asked half a question. Here the question runs
+    to its last '?' and is never cut: context before it is dropped (marked '…') at a sentence
+    or clause boundary until it fits, and a question that still does not fit is sent whole.
+    Anything after the last '?' is dropped first. Text that asks nothing is `one_line`'s.
+    """
+    s = " ".join(str(text or "").split())
+    if not asks(s):
+        return one_line(s, width)
+    if len(s) <= width:
+        return s
+    core = s[: s.rfind("?") + 1]
+    if len(core) <= width:
+        return core
+    first_q = core.find("?")
+    starts = [m.end() for m in _CONTEXT_END.finditer(core, 0, first_q)]
+    for start in starts:
+        if len(core) - start + 1 <= width:
+            return "…" + core[start:]
+    return "…" + core[starts[-1]:] if starts else core
+
+
+def bullets(items, width: int = 160) -> str:
+    """A list of questions the way it is asked: one per line, nothing around them."""
+    lines = [ln for ln in (one_question(i, width) for i in (items or [])) if ln]
+    return "\n".join(f"- {ln}" for ln in lines)
+
+
+#: How many lines of *why* a phone gets. Three plus the head is four sentences, which is
+#: the length the owner will actually read; at six he stops reading and the ticket sits red
+#: for hours with the answer already in the first line (#57, 30 Sep 2026 — he said he did
+#: not even open it). The rest is never lost: the escalation column keeps every finding
+#: and the tail of the message points at `ustabasi show N`.
+MAX_BODY_LINES = 3
+
+#: A line with no letter or digit in it says nothing. The verifier's finding list has
+#: produced bare `4.…` — a numbering fragment that survived truncation — and a bullet like
+#: that costs a line of a four-line message to say nothing at all.
+_HAS_CONTENT = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
+
+
+def _tidy(why: str) -> str:
+    """Last-moment enforcement on the human surface: no paragraphs reach a notification.
+
+    Callers are supposed to hand over short text already; a crash tail or a stray worker
+    paragraph is not a reason to send the owner a wall to scroll past."""
+    out = []
+    for raw in (why or "").splitlines():
+        stripped = raw.strip()
+        bullet = stripped[:2] in ("- ", "* ", "• ")
+        line = one_question(stripped[2:] if bullet else stripped)
+        if line and _HAS_CONTENT.search(line):
+            out.append(f"- {line}" if bullet else line)
+    return "\n".join(out)
+
+
+def _first_lines(body: str, keep: int = MAX_BODY_LINES) -> str:
+    """The first `keep` lines, saying so when there were more.
+
+    Cutting by characters alone gives a message that ends mid-question; cutting by line
+    keeps every line that survives answerable on its own."""
+    lines = [ln for ln in body.splitlines() if ln.strip()]
+    if len(lines) <= keep:
+        return "\n".join(lines)
+    # the marker is one of the `keep`, not an extra: it is the budget that was asked for,
+    # and a line saying what was cut is worth more than the line it replaces
+    return "\n".join(lines[: keep - 1] + [f"- (+{len(lines) - keep + 1} more)"])
+
+
+def _cut_at_sentence(text: str, room: int) -> str:
+    """Trim `text` to at most `room` characters, preferring the last sentence that fits."""
+    if len(text) <= room:
+        return text
+    head = text[: max(room - 1, 1)]
+    cut = max(head.rfind(". "), head.rfind(".\n"), head.rfind("!"), head.rfind("?"),
+              head.rfind("\n"), head.rstrip().rfind("."))
+    if cut < room // 3:                # no sentence boundary worth using: fall back to a word
+        cut = head.rfind(" ")
+    return (head[: cut + 1] if cut > 0 else head).rstrip() + "…"
+
+
+def _fit_body(body: str, room: int) -> str:
+    """`_cut_at_sentence`, except that a question line is never cut or dropped by it.
+
+    The cut takes the end, and in a block the end is where the question is. When it would
+    reach one, every line up to that question is kept whole, the context lines in front of
+    it go first, and a question that still does not fit is sent whole over the budget: a
+    long message can be read, half a question cannot be answered (#507, 24 Oct 2026).
+    """
+    if len(body) <= room:
+        return body
+    lines = body.splitlines()
+    kept = _cut_at_sentence(body, room).splitlines()
+    hit = next((i for i, ln in enumerate(lines) if asks(ln) and (i >= len(kept) or kept[i] != ln)), None)
+    if hit is None:
+        return "\n".join(kept)
+    out = lines[: hit + 1]
+    while len("\n".join(out)) > room and any(not asks(ln) for ln in out):
+        out.remove(next(ln for ln in out if not asks(ln)))
+    if hit + 1 < len(lines):
+        out.append(f"- (+{len(lines) - hit - 1} more)")
+    return "\n".join(out)
+
+
+def escalation_message(tid: int, title: str, status: str, why: str, *, reminder: int = 0,
+                       reminder_max: int = 0, waiting: str = "", max_chars: int | None = None) -> str:
+    """The block message as it lands on a phone: what, which questions, how to answer.
+
+    It opens with the ticket id and carries the note command with that id written out, so
+    a phone full of these says at a glance which one is being answered — the Telegram
+    stream carries every ticket at once, and "reply to the message" is not a thing there.
+
+    Everything needed to reply is above the fold and the whole thing stays under
+    `notify_max_chars`; a longer escalation is cut at a sentence boundary and points at
+    `ustabasi show N` for the rest — but never through a question (`_fit_body`).
+    """
+    limit = max_chars or config.load()["notify_max_chars"]
+    icon = ICONS.get(status, "⛔")
+    head = f"#{tid} {icon} {title[:70]} — {status.upper()}"
+    if reminder:
+        head += f" · reminder {reminder}/{reminder_max}" if reminder_max else f" · reminder {reminder}"
+    if waiting:
+        head += f" · {waiting} unanswered"
+    tail = f'\n\nAnswer: ustabasi note {tid} "..."\nDetail: ustabasi show {tid}'
+    body = _first_lines(_tidy(why)) or "(no detail)"
+    body = _fit_body(body, max(limit - len(head) - len(tail) - 2, 40))
+    return f"{head}\n{body}{tail}"
+
+
+# ---------------------------------------------------------------- cli (deadman uses this)
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="ustabasi.notify", description="Send stdin over every notify path.")
+    ap.add_argument("--kind", default="alert")
+    ap.add_argument("--ticket", type=int)
+    ap.add_argument("--title", default=None, help="subject line for the push (never the body)")
+    a = ap.parse_args(argv)
+    text = sys.stdin.read().strip()
+    if not text:
+        return 2
+    return 0 if send(text, ticket_id=a.ticket, kind=a.kind, title=a.title) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

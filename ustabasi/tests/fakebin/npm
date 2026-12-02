@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Stand-in for npm (DIVAN_NPM): installs and builds nothing real.
+
+Appends its argv and cwd as one JSON line to FAKE_NPM_LOG. `run build -- --outDir X`
+writes X/index.html (and a build.json stamped with a bogus sha, as vite's own plugin
+would, which the delivery script must overwrite). Knobs:
+  FAKE_NPM_FAIL  = a verb ("ci", "run") that exits 2
+  FAKE_NPM_SQL   = SQL run on FAKE_NPM_DB during the build (a chat starting a turn mid-build)
+"""
+import json
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_NPM_LOG"], "a") as f:
+    f.write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\n")
+if args and os.environ.get("FAKE_NPM_FAIL") == args[0]:
+    print(f"npm ERR! fake {args[0]} failure")
+    sys.exit(2)
+if args[:2] == ["run", "build"]:
+    out = Path(args[args.index("--outDir") + 1])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "index.html").write_text("<html>panel</html>\n")
+    (out / "build.json").write_text(json.dumps({"sha": "vite-stamp"}))
+    if os.environ.get("FAKE_NPM_SQL"):
+        conn = sqlite3.connect(os.environ["FAKE_NPM_DB"])
+        conn.executescript(os.environ["FAKE_NPM_SQL"])
+        conn.commit()
+        conn.close()
+    print("fake vite build done")

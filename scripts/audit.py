@@ -144,7 +144,9 @@ TURKISH_WORDS = (
     r"cozum|bilgi|ornek|ozet|baslik|metin|yazi|resim|gorsel|kayit|giris|uygulama|"
     r"ayarla|guncellendi|indir|indirildi|paylas|paylasildi|bir|iki|dort|bes|alti|yedi|"
     r"sekiz|dokuz|yirmi|otuz|degilse|yapildi|yaptim|yapalim|bakalim|bakiyorum|geliyor|"
-    r"gelecek|gitti|kisi|sey|seyi|sayfa|liste|listesi|tarih)\b"
+    r"gelecek|gitti|kisi|sey|seyi|sayfa|liste|listesi|tarih|"
+    # What the ticket queue's own messages and notes carried (ustabasi/, Dec 2026).
+    r"kalan|bulgu|bulgular|anahtar|sustu|tikandi|tikandiginda|denetim)\b"
 )
 # The same letters written as escapes (`Giri\\u015f`, `&#351;`) slip past both
 # patterns above, so a line with an escape is read again decoded. A decoded

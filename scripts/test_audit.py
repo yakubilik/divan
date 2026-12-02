@@ -74,6 +74,13 @@ FIRES = [
     ("turkish-letter", "Bir \u015fey yok"),
     ("turkish-word", "onay bekliyor"),
     ("turkish-word", 'answer = "Evet"'),
+    ("turkish-word", "3 rounds did not pass, kalan bulgular:"),
+    ("turkish-word", "one bulgu left"),
+    ("turkish-word", '"anahtar-tek per note"'),
+    ("turkish-word", 'msg = "supervisor sustu"'),
+    ("turkish-word", "wt/11-worker-tikandiginda-once-hermes"),
+    ("turkish-word", "the queue tikandi again"),
+    ("turkish-word", "bash 09-denetim/sample-check.sh"),
     ("turkish-escaped", 'name = "Giri\\u015f"'),
     ("turkish-escaped", "<b>Giri&#351;</b>"),
 ]

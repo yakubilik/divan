@@ -9,6 +9,7 @@ agree with each other, so most of this file is about that agreement.
 app/     iOS app        (Expo Router, React Native, zustand)
 web/     desktop panel  (React + Vite, built into the daemon)
 daemon/  the daemon     (Python 3.11–3.13, websockets, SQLite)
+ustabasi/ the optional ticket queue (Python, stdlib only; docs/ustabasi.md)
 docs/    the protocol, and notes that outlive a session
 relay/   the link door's relay: one file, for a server of your own
 design/  the artboards the interface was drawn from
@@ -103,6 +104,8 @@ npm test                                       # every app/scripts/test-*.cjs: t
                                                # machines, the i18n table, the sign-in WebView
 cd web && npm run build                        # typechecks, then builds into the daemon
 cd web && npm test                             # the wall's figures, and a ticket as a conversation
+
+sh ustabasi/scripts/test.sh                    # the queue itself: every module, a fake claude, no tokens
 
 cd <the repo root>
 python3 scripts/check-links.py                 # no dead path in the docs

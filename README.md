@@ -180,6 +180,7 @@ desktop panel (React/Vite)   ─┘                      │
 | `daemon/` | The Python daemon: WebSocket server, session manager, permission policy, provider adapters for Claude Code and Codex, push, transcription, self-update. |
 | `app/` | The iOS app (Expo Router, zustand). English, with every string it shows in one table (`app/src/i18n.ts`). |
 | `web/` | The desktop panel (React + Vite). Built into `daemon/divan/webui/` and served by the daemon itself. |
+| `ustabasi/` | An optional ticket queue that runs Claude Code workers, checks and verifiers on its own, and the ustabasi wall's source. Off by default; [docs/ustabasi.md](docs/ustabasi.md) says what it may do, what it costs and how to turn it on. |
 | `design/` | The artboards the interface was drawn from, as standalone HTML. |
 | `docs/PROTOCOL.md` | Every request and every event on the wire. Read this before changing either client. |
 
@@ -351,7 +352,11 @@ cd web && npm test        # every web/scripts/test-*.mjs (npm run test:ui: the -
 cd app && npm test        # every app/scripts/test-*.cjs
 ```
 
-Both run `scripts/run-tests.mjs`, which finds the tests by name. Add a test by
+```bash
+sh ustabasi/scripts/test.sh   # the ticket queue's suite, with a fake claude: no tokens
+```
+
+The web and app commands run `scripts/run-tests.mjs`, which finds the tests by name. Add a test by
 adding a file, never by editing `package.json` — see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Stand-in for a delivery command (config `deliveries[].cmd`): never builds anything.
+
+argv[1] is a file every call appends one line to: when it started, which tickets the
+supervisor said it covers, where it ran. Knobs via env:
+  FAKE_DELIVERY_HOLD   = a path; the call does not finish until it exists
+  FAKE_DELIVERY_EXIT   = exit code (default 0)
+  FAKE_DELIVERY_PRINT  = a line to print, e.g. "INSTALL-PENDING: phone unreachable"
+"""
+import json
+import os
+import sys
+import time
+
+with open(sys.argv[1], "a") as f:
+    f.write(json.dumps({"ts": time.time(), "tickets": os.environ.get("USTABASI_DELIVERY_TICKETS", ""),
+                        "cwd": os.getcwd()}) + "\n")
+print("fake delivery building")
+hold = os.environ.get("FAKE_DELIVERY_HOLD")
+deadline = time.time() + 120
+while hold and not os.path.exists(hold) and time.time() < deadline:
+    time.sleep(0.2)
+if os.environ.get("FAKE_DELIVERY_PRINT"):
+    print(os.environ["FAKE_DELIVERY_PRINT"])
+sys.exit(int(os.environ.get("FAKE_DELIVERY_EXIT") or 0))

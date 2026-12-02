@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Stand-in for a notify path, so the tests never message the owner.
+
+Called as `notify <path-name>`; appends what it was given to $FAKE_NOTIFY_FILE, one JSON
+object per line. Two ways to misbehave, because ustabasi tells them apart:
+
+  FAKE_NOTIFY_FAIL=rac,telegram     exit 3 — tried and failed, worth a WARN
+  FAKE_NOTIFY_ABSENT=rac            exit 3 as divan_push.py does when the daemon is not
+                                    importable, i.e. "this Mac has no such path"
+"""
+import json
+import os
+import sys
+
+name = sys.argv[1] if len(sys.argv) > 1 else "?"
+text = sys.stdin.read()
+path = os.environ.get("FAKE_NOTIFY_FILE")
+if path:
+    with open(path, "a") as f:
+        f.write(json.dumps({"path": name, "text": text}) + "\n")
+if name in (os.environ.get("FAKE_NOTIFY_ABSENT") or "").split(","):
+    sys.stderr.write("divan is not importable here\n")
+    sys.exit(3)
+if name in (os.environ.get("FAKE_NOTIFY_FAIL") or "").split(","):
+    sys.stderr.write(f"fake {name} refused to send\n")
+    sys.exit(5)
+print(f"fake {name} sent")

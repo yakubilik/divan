@@ -1,0 +1,11 @@
+#!/bin/sh
+# Entry point. Pure stdlib Python; no venv needed. POSIX sh, so it runs where zsh is not
+# installed (most Linux machines); the symlinks a PATH entry may go through are followed.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+PYTHONPATH="$(cd "$(dirname "$self")/.." && pwd)"
+export PYTHONPATH
+exec /usr/bin/env python3 -m ustabasi.cli "$@"
