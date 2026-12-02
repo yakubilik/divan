@@ -431,18 +431,32 @@ final class LinkBridge {
   private var port: UInt16 = 0
   private var asking: [(UInt16?) -> Void] = []
   private var legs: [ObjectIdentifier: LinkLeg] = [:]
+  private var suspended = false
 
   private init(name: String) {
     url = URL(string: "wss://\(name)/")
     queue = DispatchQueue(label: "dev.divan.link.bridge")
   }
 
-  /// The port, opening the listener if it is not open: iOS may have taken the
-  /// socket while the app was suspended. Calls back on the bridge's own queue.
+  /// The app went to the background. iOS takes a suspended app's listening
+  /// sockets without telling the listener, whose state stays `.ready` while
+  /// every connection to its port is refused, so it is not trusted again:
+  /// the next `port` opens a new one.
+  static func suspendAll() {
+    lock.lock()
+    let bridges = Array(all.values)
+    lock.unlock()
+    for bridge in bridges { bridge.queue.async { bridge.suspended = true } }
+  }
+
+  /// The port, opening the listener if it is not open, or if the app has
+  /// been in the background since it was. Calls back on the bridge's own queue.
   func port(_ done: @escaping (UInt16?) -> Void) {
     queue.async {
       guard self.url != nil else { return done(nil) }
-      if let listener = self.listener, listener.state == .ready, self.port != 0 { return done(self.port) }
+      if let listener = self.listener, listener.state == .ready, self.port != 0, !self.suspended {
+        return done(self.port)
+      }
       self.asking.append(done)
       if self.asking.count == 1 { self.listen() }
     }
@@ -458,6 +472,7 @@ final class LinkBridge {
     listener?.cancel()
     listener = nil
     port = 0
+    suspended = false
     let params = NWParameters.tcp
     params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
     guard let url, let listener = try? NWListener(using: params) else { return answer(nil) }
@@ -688,6 +703,7 @@ public final class LinkTunnel {
   private var pipes: [ObjectIdentifier: LinkPipe] = [:]
   private var waiting: [LinkPipe] = []
   private var dialling = 0
+  private var suspended = false
   public private(set) var port: UInt16 = 0
 
   public init(route: LinkRoute, queue: DispatchQueue) {
@@ -695,12 +711,20 @@ public final class LinkTunnel {
     self.queue = queue
   }
 
+  /// Runs on `queue`. The app went to the background: the listener is not
+  /// trusted again (see `LinkBridge.suspendAll`), the next `open` makes a new
+  /// one on the same port.
+  public func suspend() {
+    suspended = true
+  }
+
   /// Runs on `queue`. The port the app should dial, the same one as last time
   /// when it can be had: addresses built from it are already on screen.
   public func open(_ done: @escaping (Result<UInt16, LinkError>) -> Void) {
-    if let listener, listener.state == .ready, port != 0 { return done(.success(port)) }
+    if let listener, listener.state == .ready, port != 0, !suspended { return done(.success(port)) }
     listener?.cancel()
     listener = nil
+    suspended = false
     listen(on: port, fallback: port != 0, done)
   }
 
