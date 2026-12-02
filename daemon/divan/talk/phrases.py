@@ -77,6 +77,7 @@ ENGLISH = {
         "empty": "I did not catch what it should do.",
         "failed": "That did not work.",
         "unclear": "Sorry, I did not catch that.",
+        "lost_words": "Sorry, I lost what you just said. Please say it again.",
         "bye": "Goodbye.",
         "not_running": "{title} is not running.",
         "note_done": "{title} has finished.",

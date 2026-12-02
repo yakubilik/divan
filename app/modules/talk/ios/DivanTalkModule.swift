@@ -11,6 +11,10 @@ public class DivanTalkModule: Module {
   /// callback's and the module's teardown: all of it goes through this queue.
   private let q = DispatchQueue(label: "dev.divan.talk.module")
   private var line: TalkLine?
+  /// The line that was last told to stop. It takes a moment to say goodbye
+  /// and then switches the audio session off; a call that starts inside that
+  /// moment must make it leave at once, with the session left alone.
+  private var leaving: TalkLine?
   private var lines = 0
 
   private func current() -> TalkLine? { q.sync { line } }
@@ -31,17 +35,24 @@ public class DivanTalkModule: Module {
         lang: (options["lang"] as? String) ?? "en", audioFile: options["audioFile"] as? String)
       let begin = { [weak self] in
         guard let self else { return }
-        let (old, new): (TalkLine?, TalkLine) = self.q.sync {
+        let (old, gone, new): (TalkLine?, TalkLine?, TalkLine) = self.q.sync {
           self.lines += 1
           let fresh = TalkLine(id: self.lines, options: opt) { [weak self] event in
             self?.sendEvent("talk", event)
           }
           let before = self.line
+          let stopping = self.leaving
           self.line = fresh
-          return (before, fresh)
+          self.leaving = nil
+          return (before, stopping, fresh)
         }
-        // The line before this one ends first, and does not take the audio
-        // session down with it: its late goodbye used to land on the new call.
+        // Every line before this one is ended first, in this order and before
+        // the new one touches the session: the one still up, and the one that
+        // was stopped a moment ago ("Call again", or a call from the next
+        // chat) and has not finished leaving. Neither takes the audio session
+        // down with it; `replaced` returns once the line has ended, and does
+        // nothing to one that already had.
+        gone?.replaced()
         old?.replaced()
         new.start()
         promise.resolve(new.id)
@@ -65,6 +76,7 @@ public class DivanTalkModule: Module {
       let target: TalkLine? = self.q.sync {
         guard let l = self.line, id == nil || l.id == id else { return nil }
         self.line = nil
+        self.leaving = l
         return l
       }
       target?.stop()

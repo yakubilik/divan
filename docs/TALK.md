@@ -78,9 +78,12 @@ stall and corrupts nothing. The measurements below are the evidence.
 Opus, not PCM, because of what a lossy path can carry. At 5 % loss and 380 ms
 round trip a TCP stream sustains about 1460 B / (0.38 s × √0.05) × 1.22 ≈ 21 kB/s
 (Mathis); 16 kHz PCM is 32 kB/s and would fall behind for good, Opus at
-28 kbit/s is 3.5 kB/s. The system's own Opus codec is used on the phone
-(`AVAudioConverter`), PyAV's libopus on the computer, and both ends fall back
-to PCM if either cannot make a codec.
+about 25 kbit/s is 3 kB/s. The system's own Opus codec is used on the phone
+(`AVAudioConverter`) and libopus itself on the computer, called directly from
+where the system has it (`brew install opus`); nothing is bundled, because the
+binding tried first (PyAV) ships an FFmpeg that links GPL encoders. A computer
+without libopus holds its calls in PCM, which both ends always speak: fine on
+a good line, and too much for a bad one, so install it.
 
 Sources read: [LiveKit, "Why WebRTC beats WebSockets for voice AI"](https://livekit.com/blog/why-webrtc-beats-websockets-for-voice-ai-agents);
 [BlogGeek.me, "WebRTC for Voice AI"](https://bloggeek.me/voice-ai/); a
@@ -412,6 +415,7 @@ daemon that cannot hold a call says so in `host.status` and the apps draw no
 button. Two steps, both deliberate:
 
 ```bash
+brew install opus                  # the codec; without it calls are held in PCM
 divan talk-engine --fetch          # the models: about 7 GB, into this user's Hugging Face cache
 ```
 

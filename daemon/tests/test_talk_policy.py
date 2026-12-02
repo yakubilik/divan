@@ -44,6 +44,7 @@ class FakeServer:
         self.cfg = SimpleNamespace(talk_voice_tr="female-01", talk_voice_en="af_heart", talk=True, talk_engine="",
                                    devices={"dev1": object()})
         self.paired = True
+        (tmp / "shop" / "src").mkdir(parents=True, exist_ok=True)
         self.sent: list[dict] = []
         self.created: list[dict] = []
         self.answered: list[dict] = []
@@ -210,7 +211,7 @@ def test_a_proposal_lapses(tmp_path, monkeypatch):
 
 def test_an_ordinary_approval_can_be_allowed_and_denied_by_voice(tmp_path):
     async def go():
-        ap = {"request_id": "r1", "tool": "Edit", "input": {"file_path": "README.md"}, "preview": "Edit README.md",
+        ap = {"request_id": "r1", "tool": "Edit", "input": {"file_path": str(tmp_path / "shop" / "README.md")}, "preview": "Edit README.md",
               "danger": False, "reason": None}
         for verb, decision in (("approve", "allow"), ("deny", "deny")):
             call, server, _ = make_call(tmp_path, ap)
@@ -257,12 +258,12 @@ def test_a_dangerous_approval_is_never_answered_by_voice(tmp_path, approval):
 
 def test_an_approval_that_changed_since_it_was_read_out_is_not_answered(tmp_path):
     async def go():
-        ap = {"request_id": "r1", "tool": "Edit", "input": {"file_path": "a.py"}, "preview": "Edit a.py",
+        ap = {"request_id": "r1", "tool": "Edit", "input": {"file_path": str(tmp_path / "shop" / "a.py")}, "preview": "Edit a.py",
               "danger": False, "reason": None}
         call, server, engine = make_call(tmp_path, ap)
         await call._event(do("approve"))
         await read_back(call)
-        server._approval = {**ap, "request_id": "r2", "input": {"file_path": "b.py"}, "preview": "Edit b.py"}
+        server._approval = {**ap, "request_id": "r2", "input": {"file_path": str(tmp_path / "shop" / "b.py")}, "preview": "Edit b.py"}
         await call._event(heard("Yes."))
         assert server.answered == [] and engine.said()[-1] == "no_approval"
     run(go())
@@ -372,7 +373,8 @@ def test_frames_and_codecs_round_trip():
     assert wire.unpack_up(b"\x02short") is None
     pcm = (np.sin(np.arange(320) / 5) * 9000).astype(np.int16)
     assert np.array_equal(codec.PcmCodec().decode(codec.PcmCodec().encode(pcm)[0]), pcm)
-    av = pytest.importorskip("av")  # noqa: F841 - Opus only where the engine can run
+    if not codec.available():
+        pytest.skip("no libopus on this machine")
     enc, dec = codec.OpusEncoder(16000), codec.OpusDecoder(16000)
     out = np.concatenate([dec.decode(p) for _ in range(10) for p in enc.encode(pcm)])
     assert len(out) == 3200 and np.abs(out).max() > 2000

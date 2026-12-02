@@ -55,12 +55,20 @@ def spoken(tool: str, tool_input: dict, cwd: str | None) -> str | None:
         cmd = " ".join(cmd.split())
         return cmd if len(cmd) <= SAY_LIMIT else None
     path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
-    if isinstance(path, str) and path and cwd:
+    if isinstance(path, str) and cwd:
+        # A file somebody can agree to has a place: a whole path, to a file
+        # (not a folder: Codex names a folder it wants the run of), in a
+        # folder that exists, inside the project. `(file change)`, a bare
+        # name and an empty string are none of that.
+        if not os.path.isabs(os.path.expanduser(path)):
+            return None
         try:
             root = Path(os.path.realpath(os.path.expanduser(cwd)))
-            full = Path(os.path.realpath(os.path.expanduser(path if os.path.isabs(path) else str(root / path))))
+            full = Path(os.path.realpath(os.path.expanduser(path)))
             rel = full.relative_to(root)
         except (ValueError, OSError):
+            return None
+        if full.is_dir() or not full.parent.is_dir() or str(rel) in ("", "."):
             return None
         return f"{tool} {rel}" if len(str(rel)) <= SAY_LIMIT else None
     if tool in ("WebSearch", "WebFetch", "Glob", "Grep", "TodoWrite"):
@@ -99,7 +107,7 @@ def voice_refusal(tool: str, tool_input: dict, danger: bool, reason: str | None,
         if why:
             return why
     if spoken(tool, tool_input, cwd) is None:
-        return "too long or too far from the project to be read out"
+        return "too long, outside the project, or with no real place, to be read out"
     return None
 
 

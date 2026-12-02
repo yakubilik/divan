@@ -77,9 +77,11 @@ first use; none is in this repository. Each is used under its own licence:
   `en_core_web_sm` (MIT).
 - **Silero VAD** by the Silero team (MIT) and **Smart Turn v3** by Daily
   (BSD 2-Clause), for where speech is and whether a sentence is finished.
-- **PyAV** (BSD 3-Clause), for the Opus codec. Its wheels bundle the
-  **FFmpeg** libraries, built as LGPL-2.1-or-later, and **libopus** (BSD
-  3-Clause); they are installed as PyAV ships them and are not modified here.
+- **libopus** (BSD 3-Clause), for the Opus codec, called directly from
+  wherever the system has it (`brew install opus`). It is not bundled and
+  nothing else is loaded for a codec: PyAV was used first and was taken out,
+  because its wheels carry an FFmpeg built LGPL-3.0-or-later that links
+  libx264 and libx265, which are GPL-2.0-or-later.
 - **num2words** (LGPL-2.1), which misaki uses to read numbers.
 
 Deliberately not installed: **phonemizer-fork** and **espeakng-loader** with

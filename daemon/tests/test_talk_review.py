@@ -324,3 +324,128 @@ def test_one_phone_does_not_hold_many_calls(tmp_path):
 def test_an_oversized_frame_is_dropped_not_decoded():
     assert wire.unpack_up(wire.pack_up(1, 0, b"x" * (wire.MAX_PACKET + 1))) is None
     assert wire.unpack_up(wire.pack_up(1, 0, b"x" * 640)) is not None
+
+
+# ── the second review ──────────────────────────────────────────────────────
+@pytest.mark.parametrize("path", ["(file change)", "", "README.md", "../elsewhere/x.py", "."])
+def test_a_file_approval_with_no_real_place_is_not_for_a_voice(tmp_path, path):
+    """Codex sends `(file change)`, or a folder it wants the run of, where a
+    file's path would be. Neither names a file somebody could agree to."""
+    project = tmp_path / "shop"
+    project.mkdir(exist_ok=True)
+    assert policy.spoken("Edit", {"file_path": path}, str(project)) is None
+    assert policy.voice_refusal("Edit", {"file_path": path}, False, None, str(project))
+    assert policy.spoken("Edit", {"file_path": str(project)}, str(project)) is None, "a folder is not a file"
+    assert policy.spoken("Edit", {"file_path": str(project / "src" / "a.py")}, str(project)) is None, "no such folder"
+    (project / "src").mkdir(exist_ok=True)
+    assert policy.spoken("Edit", {"file_path": str(project / "src" / "a.py")}, str(project)) == "Edit src/a.py"
+
+
+class _Switch:
+    """Voice activity on command: loud while `on`, silent otherwise."""
+    WINDOW = 512
+    on = True
+
+    def reset(self):
+        pass
+
+    def prob(self, window):
+        return 1.0 if _Switch.on else 0.0
+
+
+@pytest.mark.parametrize("fault", ["raises", "skipped"])
+def test_a_recognition_that_fails_at_the_cap_does_not_deafen_the_call(monkeypatch, fault):
+    monkeypatch.setattr(models, "Vad", _Switch)
+    events, n = [], [0]
+
+    class Stt:
+        def hear(self, pcm, langs, prefer, hints):
+            n[0] += 1
+            if n[0] == 1 and fault == "raises":
+                raise RuntimeError("the recogniser fell over")
+            return models.Heard("a sentence", "en", -0.2, 0.0, 1.0, 10)
+
+    async def go():
+        import json
+        e = engine_mod.Engine(0)
+        e.stt, e.turn, e.brain = Stt(), SimpleNamespace(complete=lambda audio: 0.9), None
+
+        def send(data):
+            if data[4] == wire.J:
+                events.append(json.loads(data[5:]))
+        line = engine_mod.Line(e, send, {"call": "t", "lang": "en", "codec": "pcm16"})
+        frame = (np.ones(320) * 3000).astype("<i2").tobytes()
+        t = 0
+
+        async def sound(seconds, on):
+            nonlocal t
+            _Switch.on = on
+            for i in range(int(seconds * 50)):
+                line.feed(t, frame)
+                t += 20
+                if i % 25 == 0:
+                    await asyncio.sleep(0)
+            await asyncio.sleep(0.05)
+        if fault == "skipped":
+            real = e.gpu.submit
+
+            def submit(prio, fn, *args, alive=None):          # the first job is one nobody wants by the time it runs
+                first = fn == e.stt.hear and not getattr(submit, "done", False)
+                if first:
+                    submit.done = True
+                return real(prio, fn, *args, alive=(lambda: False) if first else alive)
+            e.gpu.submit = submit
+        await sound(engine_mod.MAX_UTT_S + 2, True)          # past the cap
+        await sound(1.5, False)
+        for _ in range(5):                                   # five more sentences
+            await sound(1.2, True)
+            await sound(1.5, False)
+        line.close()
+    asyncio.run(go())
+    heard = [ev for ev in events if ev.get("ev") == "heard"]
+    assert any(ev.get("dropped") == "lost" for ev in heard), "the caller is told their words were lost"
+    assert len([ev for ev in heard if not ev.get("dropped")]) >= 4, f"later sentences are heard: {heard}"
+
+
+def test_the_caller_is_told_when_their_words_were_lost(tmp_path):
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        await call._event(heard("", dropped="lost", mode="talk"))
+        assert engine.said()[-1] == "lost_words"
+    run(go())
+
+
+def test_a_flush_that_names_the_question_cuts_the_read_back_before_it(tmp_path):
+    """The read-back and its question are two utterances. Speaking over the
+    first drops both; the flush names the last one dropped."""
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        await call._event(do("send", "c1", "Also update the changelog."))
+        await call._event({"ev": "utt", "utt": 7, "tag": "readback", "text": "..."})
+        await call._event({"ev": "utt_end", "utt": 7, "tag": "readback"})     # sent whole, still playing on the phone
+        await call._event({"ev": "utt", "utt": 8, "tag": "ask", "text": "..."})
+        await call._event({"ev": "flush", "utt": 8})
+        await call.from_phone_message({"t": "played", "utt": 7})
+        assert call.pending.played is False and call.pending.cut is True
+        await call._event(heard("Yes."))
+        assert server.sent == [] and engine.said()[-2:] == ["readback", "ask"]
+    run(go())
+
+
+def test_opus_goes_through_libopus_alone_and_falls_back_without_it(monkeypatch):
+    from divan.talk import codec
+    assert "av" not in sys.modules or not hasattr(codec, "_av"), "no FFmpeg build is loaded for a codec"
+    monkeypatch.setattr(codec, "_lib", None)
+    monkeypatch.setattr(codec, "_find", lambda: None)
+    assert codec.available() is False and codec.pick(["opus", "pcm16"]) == "pcm16"
+    monkeypatch.undo()
+    if not codec.available():
+        pytest.skip("no libopus on this machine")
+    assert codec.pick(["opus", "pcm16"]) == "opus" and codec.pick(["pcm16"]) == "pcm16"
+    for rate in (16000, 24000):
+        n = rate // 50
+        tone = (np.sin(np.arange(n * 25) * 2 * np.pi * 440 / rate) * 9000).astype(np.int16)
+        enc, dec = codec.encoder("opus", rate), codec.decoder("opus", rate)
+        out = np.concatenate([dec.decode(p) for i in range(0, len(tone), n) for p in enc.encode(tone[i:i + n])])
+        assert len(out) == len(tone) and 3000 < np.abs(out[n * 5:]).max() < 20000
+        assert all(len(p) < 200 for i in range(0, len(tone), n) for p in enc.encode(tone[i:i + n]))

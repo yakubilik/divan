@@ -21,6 +21,7 @@ from pathlib import Path
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from . import codec as codecs
 from . import policy, wire
 from .enginelink import EngineCall, EngineLink
 from .phrases import RULES, Phrases, faithful
@@ -154,7 +155,7 @@ class TalkCall:
         self.langs = tuple(dict.fromkeys([lang, "en"]))
         self.phrases = Phrases(self.langs)
         self.lang = lang if self.phrases.has(lang) else "en"
-        self.codec = "opus" if "opus" in (hello.get("codecs") or ["opus"]) else "pcm16"
+        self.codec = codecs.pick(hello.get("codecs"))
         self.snap = Snapshot(self.server, self.kind, self.chat_id)
         self.engine: EngineCall | None = None
         self.ws: WebSocket | None = None
@@ -374,7 +375,7 @@ class TalkCall:
         elif name in ("hold", "resume", "flush"):
             if name == "flush":
                 self.counts["barge_ins"] += 1
-                self._was_cut(ev.get("utt"))
+                self._was_cut(ev.get("utt"), through=True)
             elif name == "resume":
                 self.counts["false_holds"] += 1
             await self.tell(name, utt=ev.get("utt"))
@@ -407,11 +408,18 @@ class TalkCall:
                 asyncio.get_running_loop().call_later(4.0, lambda: asyncio.ensure_future(self.end("bye")))
             await self.state("listening")
 
-    def _was_cut(self, utt) -> None:
+    def _was_cut(self, utt, through: bool = False) -> None:
+        """Utterance `utt` was cut. A flush drops everything up to the one it
+        names (`through`), so a read-back that came before its question goes
+        with it, even if the engine had finished sending it."""
         self.cut.add(utt)
         self.whole.discard(utt)
         p = self.pending
-        if p is not None and p.readback_utt == utt:
+        if p is None or p.readback_utt is None or p.played:
+            return
+        if p.readback_utt == utt or (through and isinstance(utt, int) and 0 <= utt - p.readback_utt < 64):
+            self.cut.add(p.readback_utt)
+            self.whole.discard(p.readback_utt)
             p.cut, p.played = True, False
 
     async def _paired(self) -> bool:
@@ -426,6 +434,14 @@ class TalkCall:
 
     async def _heard(self, ev: dict) -> None:
         drop = ev.get("dropped")
+        if drop == "lost":
+            # The engine could not recognise what was said (it failed, or the
+            # clip ran to the cap and its turn was taken): say so, rather than
+            # leave somebody waiting for an answer to words nobody has.
+            self.dropped[drop] = self.dropped.get(drop, 0) + 1
+            self.say("lost_words")
+            await self.state("listening")
+            return
         if drop:
             self.dropped[drop] = self.dropped.get(drop, 0) + 1
             await self.tell("caption", who="you", text=ev.get("text") or "", dropped=drop)

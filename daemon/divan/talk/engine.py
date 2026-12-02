@@ -408,9 +408,19 @@ class Line:
         # A word or two is too little to change language on: the Turkish for
         # "okay" was heard as "come on" whenever the other language could win.
         langs = self.langs if self.speech_windows * WIN_MS >= 1500 else (self.lang,)
-        heard = await e.gpu.submit(0, e.stt.hear, audio, langs, self.lang, self.hints,
-                                   alive=lambda: sid == self.spec and not self.closed)
+        try:
+            heard = await e.gpu.submit(0, e.stt.hear, audio, langs, self.lang, self.hints,
+                                       alive=lambda: sid == self.spec and not self.closed)
+        except Exception:
+            log.exception("call %s: recognition failed", self.id)
+            heard = None
         if heard is None:
+            # No words for this clip: it failed, or its turn was taken before
+            # it ran. A clip closed at the cap has no later silence to try
+            # again on, and one whose recognition failed would wait for ever:
+            # either way the line goes back to listening and says what was lost.
+            if not self.closed and (force or sid == self.spec):
+                self._lost()
             return
         if turn is not None:
             p = await turn
@@ -441,6 +451,19 @@ class Line:
                                     lambda: sid != self.spec)
             self.answer = e.gpu.submit(1, job, alive=lambda: sid == self.spec and not self.closed)
         self._maybe_commit()
+
+    def _lost(self) -> None:
+        if self.phase not in ("pause", "full"):
+            return
+        was_held, self.held = self.held, False
+        self.phase, self.utt, self.run, self.sil = "idle", [], 0, 0
+        self.heard = None
+        self.vad.reset()
+        self.emit("speech", on=False)
+        self.emit("heard", text="", lang=self.lang, conf={}, eos_t=self.eos_t, dropped="lost", mode=self.mode)
+        if was_held:
+            self.gate.set()
+            self.emit("resume", utt=self.speaking["utt"] if self.speaking else self.utt_n)
 
     def _screen(self, h: models.Heard) -> str | None:
         """Why this must not be taken as something the caller said, or None."""

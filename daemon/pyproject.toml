@@ -35,7 +35,6 @@ dependencies = [
   "onnxruntime>=1.20; sys_platform == 'darwin' and platform_machine == 'arm64'",  # ... and its turn model
   "faster-whisper>=1.0; platform_system != 'Darwin'",    # ... and on Windows / Linux (CPU, CTranslate2)
   # The talk engine (docs/TALK.md): Apple silicon only, like the models it runs.
-  "av>=12; sys_platform == 'darwin' and platform_machine == 'arm64'",                    # Opus, 20 ms at a time
   "silero-vad>=5.1; sys_platform == 'darwin' and platform_machine == 'arm64'",            # voice activity
   "mlx-audio>=0.2; sys_platform == 'darwin' and platform_machine == 'arm64'",             # the English voice (Kokoro)
   # Kokoro's text front end, without its `[en]` extra: that extra brings phonemizer-fork and
