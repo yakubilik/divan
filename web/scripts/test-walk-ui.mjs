@@ -22,7 +22,7 @@ const ROUTES = [
   ['project-chat', '/p/quire/chat/c1'], ['ticket', '/p/quire/c/k1'],
   ['chat', '/chats'],
   ...['machines', 'executors', 'terminal', 'settings', 'screen', 'accounts', 'quota', 'admin', 'fleet',
-      'projects', 'agents', 'update', 'preferences'].map((v) => [`machine-${v}`, `/machine/${v}`]),
+      'projects', 'update', 'preferences'].map((v) => [`machine-${v}`, `/machine/${v}`]),
 ];
 /** Things that open over a page and are not a route of their own. */
 const OVER = [

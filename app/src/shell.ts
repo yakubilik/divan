@@ -164,7 +164,6 @@ export function machineRows(m: { machines: number; unreachable: number; executor
     },
     { key: 'executors', icon: 'group', route: '/executors',
       title: 'mExecutors', note: 'mExecutorsNote', noteParams: { n: m.executors } },
-    { key: 'agents', icon: 'face', route: '/agents', title: 'mAgents', note: 'mAgentsNote' },
     { key: 'screen', icon: 'screen_share', route: '/screen', title: 'mScreen', note: 'mScreenNote' },
     { key: 'accounts', icon: 'key', route: '/accounts', title: 'mAccounts', note: 'mAccountsNote' },
     { key: 'pool', icon: 'swap_horiz', route: '/pool', title: 'mPool', note: 'mPoolNote' },
@@ -202,7 +201,6 @@ export const MACHINE_TABS: MachineTab[] = [
   { key: 'terminal', label: 'mTerminal', route: '/terminal', pages: [] },
   { key: 'settings', label: 'mSettings', route: '/settings', pages: [
     { key: 'executors', route: '/executors', icon: 'group', title: 'mExecutors', note: 'mWhoWorks' },
-    { key: 'agents', route: '/agents', icon: 'face', title: 'mAgents', note: 'mAgentsNote' },
     { key: 'queue', route: '/ustabasi', icon: 'terminal', title: 'mQueue', note: 'mQueueNote' },
     { key: 'inbox', route: '/inbox', icon: 'view_agenda', title: 'inboxTitle', note: 'inboxNote' },
     { key: 'office', route: '/office', icon: 'group', title: 'office', note: 'dashOfficeNote' },

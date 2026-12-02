@@ -53,7 +53,6 @@ const chatPlace = src('app/chat/index.tsx');
 const firstWord = src('src/components/first-word.tsx');
 const machine = src('app/machine.tsx');
 const conversation = src('app/chat/[id].tsx');
-const agents = src('app/agents.tsx');
 const hostSheet = src('app/host-sheet.tsx');
 const settings = src('app/settings.tsx');
 const tap = src('src/tap.ts');
@@ -284,7 +283,7 @@ const routes = rows.map((r) => r.route);
 
 checks.push(
   ['the Machine list holds the screens that were about a computer',
-    eq(routes, ['/machines', '/executors', '/agents', '/screen', '/accounts', '/pool', '/talk', '/settings'])],
+    eq(routes, ['/machines', '/executors', '/screen', '/accounts', '/pool', '/talk', '/settings'])],
   ['…in the frame’s shape: a name, a grey line, and a chevron one level deeper',
     rows.every((r) => r.title && r.note) && /ListRow/.test(src('src/components/machine.tsx'))],
   ['…and the machines row says how many answered',
@@ -308,10 +307,6 @@ checks.push(
 
   // Moved, not rewritten. Every one of these is a feature the old top level
   // had, asked for where it now lives.
-  ['the agents screen kept its grid, its account picker and the store',
-    /<AgentCard/.test(agents) && /pickAccount/.test(agents) && /'\/agent-store'/.test(agents)],
-  ['…and lost the computer picker and the chats tab that sat over it',
-    !/HomeTop/.test(agents) && !/<Tabs /.test(agents) && /<BackBar/.test(agents)],
   ['the computer picker still switches, unpairs, adds and shows a screen',
     /switchHost\(/.test(hostSheet) && /removeHost\(/.test(hostSheet)
     && /'\/screen'/.test(hostSheet) && /'\/pair'/.test(hostSheet)],

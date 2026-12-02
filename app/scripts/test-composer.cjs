@@ -92,7 +92,7 @@ const press = (find) => {
 };
 const label = (l) => (x) => x.label === l;
 const chip = (name) => (x) => x.text.startsWith(name) && x.text !== name;
-const ASKERS = ['/new-chat', '/model-sheet', '/host-sheet', '/agents', '/accounts'];
+const ASKERS = ['/new-chat', '/model-sheet', '/host-sheet', '/accounts'];
 
 const checks = [];
 

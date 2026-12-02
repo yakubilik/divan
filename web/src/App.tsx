@@ -1072,7 +1072,6 @@ export function App() {
             onOpenChat={open}
             onNewChat={compose}
             onNewChatIn={(cwd) => setNewChat({ cwd })}
-            onStartChat={(agent, accountId) => setNewChat({ agent: { agent, accountId } })}
             onPeek={(hostKey, chatId) => { select(hostKey, chatId); setPeek(true); }}
             ticket={ticket}
           />

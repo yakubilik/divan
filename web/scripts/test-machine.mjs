@@ -120,7 +120,7 @@ function page(name, world = 'fresh', fleet = paired) {
   seed(world === 'alone' ? nothing : fleet);
   const markup = renderToStaticMarkup(h(MachineUI.Machine, {
     view: name, fleet: view(world), onView() {}, onOpenChat() {}, onNewChat() {},
-    onNewChatIn() {}, onStartChat() {}, onPeek() {},
+    onNewChatIn() {}, onPeek() {},
   }));
   const cut = markup.indexOf('data-machine-page');
   return { drawer: markup.slice(0, cut), body: markup.slice(cut) };

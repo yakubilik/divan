@@ -217,7 +217,7 @@ function seed(patch) {
 function machineProps(view, fleet) {
   return {
     view, fleet, onView() {}, onOpenChat() {}, onNewChat() {},
-    onNewChatIn() {}, onStartChat() {}, onPeek() {},
+    onNewChatIn() {}, onPeek() {},
   };
 }
 
@@ -308,7 +308,7 @@ group('nothing was dropped in the move');
   // computer's sign-ins, managed where they are listed; New chats and the
   // theme as General), so it is Preferences that draws them.
   for (const name of ['Machines', 'Executors', 'Terminal', 'Screen', 'Quota',
-                      'Admin', 'Fleet', 'Projects', 'Agents', 'Update',
+                      'Admin', 'Fleet', 'Projects', 'Update',
                       'Preferences']) {
     ok(`${name} is still drawn, from the place it moved to`,
       new RegExp(`import \\{[^}]*\\b${name}\\b[^}]*\\} from './${name}'`).test(machine));
@@ -753,7 +753,7 @@ group('every screen renders with nothing, with something stale and with a machin
   ok('every screen of the shell stands up in all five states of the fleet',
     broken.length === 0, [...new Set(broken)].slice(0, 6).join('\n    '));
   ok('…and there were enough of them for that to mean something',
-    Object.keys(drawn).length === 5 * 2 * (4 + 8 + 8), `${Object.keys(drawn).length} renders`);
+    Object.keys(drawn).length === 5 * 2 * (4 + 8 + 7), `${Object.keys(drawn).length} renders`);
   ok('…none of them painting a value of its own', strayed.length === 0,
     [...new Set(strayed)].slice(0, 6).join(', '));
   ok('…so every colour on every one of them exists in both themes',
