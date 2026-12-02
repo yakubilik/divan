@@ -74,12 +74,8 @@ export default function AccountLogin() {
   const openPage = useCallback(() => {
     if (!prompt?.url) return;
     router.push({ pathname: '/login-web',
-                  params: { id: id!, url: prompt.url,
-                            ...(prompt.code ? { code: prompt.code } : {}),
-                            // which account to pick, for a page that no longer
-                            // knows: the sign-in opens with an empty cookie jar
-                            ...(email.trim() ? { email: email.trim() } : {}) } });
-  }, [prompt?.url, prompt?.code, id, email]); // eslint-disable-line react-hooks/exhaustive-deps
+                  params: { id: id! } });
+  }, [prompt?.url, id]); // eslint-disable-line react-hooks/exhaustive-deps
   // Codex needs its one-time code on screen before the page is any use, so it
   // waits for the code; Claude has nothing to wait for.
   useEffect(() => {

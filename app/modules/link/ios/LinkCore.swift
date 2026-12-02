@@ -635,24 +635,41 @@ public enum LinkPairing {
         return done(.failure(error as? LinkError ?? LinkError("key", "\(error)")))
       }
       let dial = LinkDial(route: route, identity: nil, queue: queue)
+      var connection: NWConnection?
+      var finished = false
+      var timeout: DispatchWorkItem?
+      func finish(_ result: Result<[String: Any], LinkError>) {
+        guard !finished else { return }
+        finished = true
+        timeout?.cancel()
+        timeout = nil
+        dial.cancel()
+        connection?.cancel()
+        connection = nil
+        if case .failure = result { LinkKeys.drop(tag) }
+        done(result)
+      }
+      let deadline = DispatchWorkItem {
+        finish(.failure(LinkError("timeout", "pairing did not finish in time")))
+      }
+      timeout = deadline
+      queue.asyncAfter(deadline: .now() + 20, execute: deadline)
       dial.start { conn in
-        _ = dial   // held until it has answered
+        guard !finished else { conn?.cancel(); return }
         guard let conn else {
-          LinkKeys.drop(tag)
-          return done(.failure(LinkError(
+          return finish(.failure(LinkError(
             "unreachable", "the computer did not answer, or is not the one this code is for")))
         }
+        connection = conn
         let ask: [String: Any] = ["code": code, "pub": point.base64EncodedString()]
         var line = (try? JSONSerialization.data(withJSONObject: ask)) ?? Data()
         line.append(0x0a)
         var got = Data()
-        func fail(_ e: LinkError) {
-          conn.cancel()
-          LinkKeys.drop(tag)
-          done(.failure(e))
-        }
+        func fail(_ e: LinkError) { finish(.failure(e)) }
         func read() {
+          guard !finished else { return }
           conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { data, _, complete, error in
+            guard !finished else { return }
             if let data { got.append(data) }
             if let end = got.firstIndex(of: 0x0a) {
               guard var answer = (try? JSONSerialization.jsonObject(with: got[..<end])) as? [String: Any] else {
@@ -665,10 +682,9 @@ public enum LinkPairing {
               do { try LinkKeys.keep(route.fp, cert: cert, for: tag) } catch {
                 return fail(error as? LinkError ?? LinkError("cert", "\(error)"))
               }
-              conn.cancel()
               answer["cert"] = nil
               answer["ok"] = nil
-              return done(.success(answer))
+              return finish(.success(answer))
             }
             if complete || error != nil || got.count > 16384 {
               return fail(LinkError("answer", "the computer closed the connection without answering"))
@@ -677,6 +693,7 @@ public enum LinkPairing {
           }
         }
         conn.send(content: line, completion: .contentProcessed { error in
+          guard !finished else { return }
           if error != nil { return fail(LinkError("unreachable", "the connection to the computer was lost")) }
           read()
         })

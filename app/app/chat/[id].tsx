@@ -99,6 +99,7 @@ export function Conversation({ id }: { id: string }) {
   const progress = useStore((s) => s.progress[id!]);
   const busy = useStore((s) => s.busy[id!]);
   const conn = useStore((s) => s.conn);
+  const historyDenied = useStore((s) => s.host?.historyDenied);
   // A captcha an agent of this chat is waiting on (daemon captcha.py): a bar
   // under the header until it is solved, asked for on open and kept current
   // by the daemon's `captcha` events.
@@ -621,6 +622,14 @@ export function Conversation({ id }: { id: string }) {
   const meta = !online ? (conn === 'connecting' ? T('connecting') : T('offline')) : chat?.perm_mode;
   const metaColor = !online ? c.warn : chat?.perm_mode === 'bypass' ? c.accentText : c.muted;
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
+
+  if (historyDenied) return (
+    <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: insets.top + 24, paddingHorizontal: 20, gap: 16 }}>
+      <Text>{T('historyDeniedBody')}</Text>
+      <Pressable onPress={() => router.replace('/pair')}><Text>{T('pairConnect')}</Text></Pressable>
+      <Pressable onPress={() => router.back()}><Text>{T('back')}</Text></Pressable>
+    </View>
+  );
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: c.bg }}>

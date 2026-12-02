@@ -40,7 +40,8 @@ Notes on specific items:
   over a public address, only so that you can test.
 - Face ID: on by default once a computer is paired and can be turned off in
   Settings; it locks the app and confirms a destructive command. A device
-  with no Face ID enrolled is never locked.
+  uses the device passcode when biometrics are not enrolled. With neither
+  biometrics nor a passcode configured, protection is shown as unavailable.
 - The app collects no data at all: no analytics SDK, no crash reporting, no
   identifiers, and no server of ours to send them to.
 

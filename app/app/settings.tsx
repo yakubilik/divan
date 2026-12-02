@@ -23,10 +23,11 @@ export default function Settings() {
   const router = useRouter();
   const T = useT();
   const t = useTokens();
-  const { accounts, hosts, activeHostId, defaults, prefs, device, setPrefs, setDevicePrefs, authenticate, pushToken, catalog } = useStore();
+  const { accounts, hosts, activeHostId, defaults, prefs, device, setPrefs, setDevicePrefs, authenticate, authAvailable, pushToken, catalog } = useStore();
   const setDefaults = useStore((s) => s.setDefaults);
 
   async function toggleFaceId(key: 'faceIdLaunch' | 'faceIdBypass', v: boolean) {
+    if (!authAvailable) return;
     if (!v) { const ok = await authenticate(T('authToDisable')); if (!ok) return; }
     await setPrefs(key === 'faceIdLaunch' ? { faceIdLaunch: v, faceIdLaunchChosen: true } : { [key]: v });
   }
@@ -85,11 +86,23 @@ export default function Settings() {
             onPress={openDefaults} />
         </Group>
 
+        {hosts.filter((h) => !h.link).map((h) => (
+          <Group key={h.id} label={h.name}>
+            <ListRow first boxed chevron={false} title={T('lanShortcut')} note={T('lanShortcutNote')} noteLines={4}
+              right={<Switch label={T('lanShortcut')} value={h.lanTrusted === true} onChange={(on) => {
+                const save = () => { void useStore.getState().setLanTrusted(h.id, on).catch(err); };
+                if (!on) { save(); return; }
+                alert(T('lanTrustTitle', { name: h.name }), T('lanTrustBody'), [
+                  { text: T('cancel'), style: 'cancel' }, { text: T('lanTrustConfirm'), onPress: save },
+                ]);
+              }} />}/>
+          </Group>
+        ))}
         <Group label={T('sgThisPhone')}>
-          <ListRow first boxed chevron={false} title={T('faceIdLaunch')}
-            right={<Switch label={T('faceIdLaunch')} value={prefs.faceIdLaunch} onChange={(v) => void toggleFaceId('faceIdLaunch', v)} />} />
+          <ListRow first boxed chevron={false} title={T('faceIdLaunch')} note={T(authAvailable ? 'deviceAuthNote' : 'deviceAuthUnavailable')} noteLines={3}
+            right={<Switch label={T('faceIdLaunch')} disabled={!authAvailable} value={authAvailable && prefs.faceIdLaunch} onChange={(v) => void toggleFaceId('faceIdLaunch', v)} />} />
           <ListRow boxed chevron={false} title={T('faceIdBypass')} note={T('sgBypassNote')}
-            right={<Switch label={T('faceIdBypass')} value={prefs.faceIdBypass} onChange={(v) => void toggleFaceId('faceIdBypass', v)} />} />
+            right={<Switch label={T('faceIdBypass')} disabled={!authAvailable} value={authAvailable && prefs.faceIdBypass} onChange={(v) => void toggleFaceId('faceIdBypass', v)} />} />
           <ListRow boxed chevron={false} title={T('pushApproval')}
             right={<Switch label={T('pushApproval')} value={device?.push_approval ?? true}
               onChange={(v) => void setDevicePrefs({ push_approval: v }).catch(err)} />} />

@@ -132,8 +132,10 @@ export interface RacEvent<T = any> {
 export interface HostConfig {
   host: string; port: number; token: string; name: string; device_id?: string;
   /** The computer's local-network address, learned from `host.status` once
-   *  paired. Dialled before `host` when there is one (see ws.ts `openLan`). */
+   *  paired. With explicit LAN consent, dialled before `host` (ws.ts `openLan`). */
   lan?: string | null;
+  /** Explicit consent to an unencrypted LAN shortcut; absent in older pairings. */
+  lanTrusted?: boolean;
   /** Set for a computer paired through the link door (docs/LINK.md): the pin
    *  of its certificate and where the door is found. Such a computer is never
    *  dialled at `host`, which is only what the list shows; the link module

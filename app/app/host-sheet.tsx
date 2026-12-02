@@ -1,3 +1,4 @@
+import { removeWithFeedback } from '../src/remove-host';
 import React, { useState } from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -56,9 +57,9 @@ function Body() {
       {
         text: T('remove'), style: 'destructive', onPress: async () => {
           setBusy(id);
-          try { await removeHost(id); } finally { setBusy(null); }
-          // Nothing left to pick from — the pairing screen is the only way out.
-          if (useStore.getState().hosts.length === 0) { router.dismissAll(); router.replace('/pair'); }
+          try { await removeWithFeedback(id, name, removeHost, () => {
+            if (useStore.getState().hosts.length === 0) { router.dismissAll(); router.replace('/pair'); }
+          }, T); } finally { setBusy(null); }
         },
       },
     ]);

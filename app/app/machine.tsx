@@ -1,3 +1,4 @@
+import { removeWithFeedback } from '../src/remove-host';
 import React from 'react';
 import { ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -62,8 +63,9 @@ export default function Machine() {
     alert(T('removeHost'), T('removeHostBody', { name }), [
       { text: T('cancel'), style: 'cancel' },
       { text: T('remove'), style: 'destructive', onPress: async () => {
-        await removeHost(id);
-        if (useStore.getState().hosts.length === 0) { router.dismissAll(); router.replace('/pair'); }
+        await removeWithFeedback(id, name, removeHost, () => {
+          if (useStore.getState().hosts.length === 0) { router.dismissAll(); router.replace('/pair'); }
+        }, T);
       } },
     ]);
   };
