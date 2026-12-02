@@ -417,6 +417,8 @@ class Server:
         # The board's face: a pass for the Plane gateway on port + 1
         # (plane_gateway.py), and where that gateway answers for this page.
         self.app.get("/plane/pass")(self.plane_pass)
+        from .peer_plane import Endpoint
+        self.app.mount("/plane/forward", Endpoint(self))
         # Frames go over HTTP rather than the socket: a phone draws one with
         # <Image> and a browser with <img>, and neither wants base64 in a
         # websocket frame five times a second.
@@ -2398,12 +2400,13 @@ class Server:
 
     # ── the board (Plane) ──────────────────────────────────────────────────
     def plane_gateway(self, binds: list[str]):
-        """The Plane gateway for port + 1, or None when this machine has no
-        Plane. The panel's own origins are the only ones that may frame it."""
+        """Local and registered peers' boards on port + 1.
+
+        Only the panel's own origins may frame it. This listener also serves
+        peers when the gateway itself has no Plane configured.
+        """
         upstream = str(self.cfg.plane.get("url") or "").strip()
-        if not upstream.startswith(("http://", "https://")):
-            return None
-        from .plane_gateway import PlaneGateway
+        from .peer_plane import Boards, LocalBoard
         ancestors = [f"http://{b}:{self.cfg.port}" for b in binds]
         # On the tunnel the panel is a sibling of the gateway's public name
         # (divan.example.dev beside plane.example.dev).
@@ -2412,9 +2415,11 @@ class Server:
         if parent.count(".") >= 1:
             ancestors.append(f"https://*.{parent}")
         from .plane_sync import labels
-        return PlaneGateway(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
-                            labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane),
-                            holder_of=self.plane_holder)
+        local = (LocalBoard(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
+                              labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane),
+                              holder_of=self.plane_holder)
+                 if upstream.startswith(("http://", "https://")) else None)
+        return Boards(self, local, ancestors)
 
     def plane_holder(self, device_id: str) -> str | None:
         """Whose a board pass is, asked again on every request through the
@@ -2434,20 +2439,18 @@ class Server:
         person = self.cfg.person_of(dev.id) or ""
         upstream = str(self.cfg.plane.get("url") or "").strip().rstrip("/")
         if not upstream:
-            return {"base": "", "upstream": ""}
-        host = (request.headers.get("host") or "").split(":")[0]
+            return {"base": "", "upstream": "", "forward": False}
+        return {"base": self._plane_base(request, cf_connecting_ip), "upstream": upstream,
+                "ticket": plane_gw.ticket(self.plane_key, person, dev.id),
+                "forward": upstream.startswith(("http://", "https://"))}
+
+    def _plane_base(self, request: Request, cf_connecting_ip: str | None) -> str:
+        host = request.url.hostname or ""
         if cf_connecting_ip:
-            # The frame must be the same site as the panel, or the browser
-            # keeps no cookie it is given.
             base = str(self.cfg.plane.get("public") or "").strip().rstrip("/")
-            dom = plane_gw.shared_domain(host, urlsplit(base).hostname or "") if base else ""
-            if not base or not dom:
-                return {"base": "", "upstream": upstream}
-        else:
-            h = f"[{host}]" if ":" in host else host
-            base = f"http://{h}:{self.cfg.port + 1}"
-        return {"base": base, "upstream": upstream,
-                "ticket": plane_gw.ticket(self.plane_key, person, dev.id)}
+            return base if base and plane_gw.shared_domain(host, urlsplit(base).hostname or "") else ""
+        h = f"[{host}]" if ":" in host else host
+        return f"http://{h}:{self.cfg.port + 1}"
 
     # ── auth ───────────────────────────────────────────────────────────────
     def _rate_limited(self, ip: str) -> bool:
@@ -2583,7 +2586,11 @@ class Server:
     # ── the machine directory and its gateway (fleet.py) ───────────────────
     #: The HTTP routes a peer is reached on through `/peer/<id>/…`. Only these:
     #: the gateway is a door to a Divan daemon, not a proxy to anything on it.
-    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm"}
+    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm", "plane/pass",
+                 "office/stream", "office/poll", "office/chat", "office/status",
+                 "office/send", "office/archive", "office/report"}
+    PEER_OFFICE_ASSETS = {"", "index.html", "office.js", "pixtuoid_web.js",
+                          "pixtuoid_web_bg.wasm", "fusion-pixel-8px.woff2"}
     # What of a peer's answer reaches the browser. The body is relayed as the
     # peer sent it (`aiter_raw`), so its length and encoding are the peer's too.
     PEER_HTTP_HEADERS = {"content-type", "content-disposition", "cache-control", "content-length",
@@ -2774,13 +2781,23 @@ class Server:
             log.info("device %s (%s) left peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
 
     async def peer_http(self, request: Request, peer_id: str, rest: str) -> Response:
-        """`/upload`, `/files`, `/screen.jpg` and dictation on a peer, relayed.
+        """Files, dictation, Office and a board pass on a peer, relayed.
 
         The browser's token is checked here; the peer gets this daemon's
         credential in a header instead, and never sees the browser's. The
         peer refusing it is answered 502, not 401: a 401 tells the panel its
         own token is no good, and that token is fine.
         """
+        # These are the gateway's public build assets, identical for every
+        # peer. Module/font requests do not inherit the frame's token query.
+        if rest.startswith("office/") and rest[7:] in self.PEER_OFFICE_ASSETS:
+            return FileResponse(Path(__file__).parent / "office_page" / (rest[7:] or "index.html"),
+                                headers={"Cache-Control": "no-cache"})
+        if rest == "office-steps.js":
+            path = Path(__file__).parent / "webui" / "office-steps.js"
+            if not path.is_file():
+                raise HTTPException(404, "panel build unavailable")
+            return FileResponse(path, headers={"Cache-Control": "no-cache"})
         if rest not in self.PEER_HTTP:
             raise HTTPException(status_code=404, detail="not found")
         dev = self._device(request.headers.get("authorization", ""),
@@ -2816,6 +2833,28 @@ class Server:
         except httpx.HTTPError:
             await client.aclose()
             raise HTTPException(status_code=504, detail="that computer did not answer")
+
+        if rest == "plane/pass":
+            try:
+                await r.aread()
+                if r.status_code != 200:
+                    return Response(status_code=502)
+                remote = r.json()
+                # Legacy peers issue direct tickets but have no forwarding
+                # mount. Keep the external-link fallback until they opt in.
+                if remote.get("forward") is not True:
+                    return JSONResponse({"base": "", "upstream": remote.get("upstream", ""),
+                                         "forward": False}, headers={"Cache-Control": "no-store"})
+                from .peer_plane import ticket
+                return JSONResponse({
+                    "base": self._plane_base(request, request.headers.get("cf-connecting-ip")),
+                    "upstream": remote.get("upstream", ""),
+                    "forward": True,
+                    "ticket": ticket(self, peer.id, dev.id), "ticket_param": "divan_peer_pass",
+                }, headers={"Cache-Control": "no-store"})
+            finally:
+                await r.aclose()
+                await client.aclose()
 
         async def close() -> None:
             await r.aclose()

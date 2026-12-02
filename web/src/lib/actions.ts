@@ -259,7 +259,7 @@ function stillWelcome(cfg: HostConfig): void {
  *  page, and the ticket the frame carries there to be let in. `base` empty is
  *  a computer with no way to show it here; `upstream` is Plane's own address,
  *  which the snapshot's links use. */
-export async function planePass(key: string): Promise<{ base: string; upstream: string; ticket?: string }> {
+export async function planePass(key: string): Promise<{ base: string; upstream: string; ticket?: string; ticket_param?: string; forward?: boolean }> {
   const { cfg } = slot(key);
   stillWelcome(cfg);
   const r = await fetch(`${base(cfg)}/plane/pass`, {

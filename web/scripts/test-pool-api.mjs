@@ -17,7 +17,7 @@ let root;
 try {
   Object.assign(globalThis, { window: dom.window, document: dom.window.document,
     localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true });
-  await build({ stdin: { contents: "export { Pool } from './src/screens/Accounts'; export { useFleet } from './src/lib/fleet';",
+  await build({ stdin: { contents: "export { Pool } from './src/screens/Pool'; export { useFleet } from './src/lib/fleet';",
     resolveDir: web, loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs',
     packages: 'external', define: { 'import.meta.env.DEV': 'false' },
     outfile: join(out, 'pool.cjs'), loader: { '.png': 'dataurl', '.css': 'empty' } });

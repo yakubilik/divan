@@ -393,7 +393,8 @@ class PlaneGateway:
     def __init__(self, upstream: str, key: bytes, ancestors: list[str],
                  session_for: Callable[[str], str | None] | None = None,
                  labels: tuple[str, str] = (BOT, HUMAN), via: str = "",
-                 holder_of: Callable[[str], str | None] | None = None) -> None:
+                 holder_of: Callable[[str], str | None] | None = None,
+                 trust_env: bool = True) -> None:
         u = urlsplit(upstream.rstrip("/"))
         # The queue's label and the person label (plane_sync.labels).
         self.labels = labels
@@ -413,7 +414,7 @@ class PlaneGateway:
         self.ancestors = " ".join(sorted(set(a.rstrip("/") for a in ancestors if a)))
         self.via = via
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0),
-                                        follow_redirects=False, transport=Via(via) if via else None)
+                                        follow_redirects=False, transport=Via(via) if via else None, trust_env=trust_env)
         # One client, everybody's requests: a cookie Plane sets for one person
         # must not be kept and sent along with the next person's.
         self.client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))

@@ -17,10 +17,11 @@ drawings themselves are not in this repository.
 Two rules hold across the interface and are easier to state than to derive from
 the tokens:
 
-**Two themes, no toggle.** The phone app is drawn twice, light and dark, and
+**Two themes.** The phone app is drawn twice, light and dark, and
 follows the phone's own appearance setting. There is no switch inside the app:
-the phone already has one, and a second would be a setting nobody changes. The
-desktop panel is still dark only.
+the phone already has one. The desktop panel supports light and dark themes,
+with a switch in the top bar and a system appearance option in Preferences.
+Use the shared theme tokens so new screens follow the selected appearance.
 
 **Nothing moves that was not touched.** A stream arriving, a tool finishing, an
 approval appearing — none of those may reflow what is already on screen. The

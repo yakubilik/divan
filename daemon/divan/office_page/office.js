@@ -464,9 +464,13 @@ async function sendHome(chat) {
 const bubble = document.getElementById('bubble');
 const bTitle = bubble.querySelector('.b-title'), bState = bubble.querySelector('.b-state');
 const bLog = bubble.querySelector('.b-log'), bInput = bubble.querySelector('textarea');
-let open = null, bTimer = null;
+let open = null, bTimer = null, bubbleVersion = 0;
+const bSend = bubble.querySelector('.b-send');
+let sending = false;
+const retries = new Map();
 
 function openBubble(chat) {
+  bubbleVersion++;
   open = chat;
   bTitle.textContent = chat.title;
   bLog.innerHTML = '';
@@ -477,7 +481,7 @@ function openBubble(chat) {
   clearInterval(bTimer);
   bTimer = setInterval(refresh, 2500);
 }
-function closeBubble() { open = null; bubble.hidden = true; clearInterval(bTimer); }
+function closeBubble() { bubbleVersion++; open = null; bubble.hidden = true; clearInterval(bTimer); }
 bubble.querySelector('.b-close').onclick = (e) => { e.stopPropagation(); closeBubble(); };
 bubble.addEventListener('click', (e) => e.stopPropagation());
 bubble.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -510,21 +514,34 @@ async function refresh() {
 
 async function send() {
   const text = bInput.value.trim();
-  if (!open || !text) return;
-  bInput.disabled = true;
+  if (!open || !text || sending) return;
+  const chat = open.id, version = bubbleVersion;
+  const key = chat + '\n' + text;
+  const client_id = retries.get(key) || 'office-' + (crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
+  retries.set(key, client_id);
+  sending = true;
+  bInput.disabled = bSend.disabled = true;
   try {
     const res = await fetch(`send?token=${encodeURIComponent(token)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat: open.id, text, client_id: 'office-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) }),
+      body: JSON.stringify({ chat, text, client_id }),
     });
-    if (res.ok) { bInput.value = ''; setTimeout(refresh, 400); }
-    else bState.textContent = 'not sent (' + res.status + ')';
-  } catch (e) { bState.textContent = 'not sent'; }
-  bInput.disabled = false;
-  bInput.focus();
+    if (res.ok) {
+      retries.delete(key);
+      if (bubbleVersion === version) { bInput.value = ''; setTimeout(refresh, 400); }
+    } else if (bubbleVersion === version) bState.textContent = 'not sent (' + res.status + ')';
+  } catch (e) {
+    if (bubbleVersion === version) bState.textContent = 'not sent';
+  } finally {
+    sending = false;
+    bInput.disabled = bSend.disabled = false;
+    if (bubbleVersion === version) bInput.focus();
+  }
 }
-bubble.querySelector('.b-send').onclick = send;
-bInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+bSend.onclick = send;
+bInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeBubble(); });
 
 let last = 0;

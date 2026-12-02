@@ -75,7 +75,7 @@ globalThis.fetch = async (url) => {
 };
 
 const lib = (p) => import(pathToFileURL(join(out, 'src', 'lib', p)).href);
-const { RacClient, callOnce } = await lib('ws.js');
+const { RacClient } = await lib('ws.js');
 const { REFUSAL_TEXT, parseRefusal, refusalText } = await lib('refusal.js');
 const { resetPacks } = await lib('lang.js');
 const packs = createRequire(import.meta.url)('../../scripts/lang.cjs');
@@ -120,13 +120,12 @@ group('after a 4401 nothing that carries the token is sent');
   for (const [name, run] of [
     ['upload', () => actions.upload(key, 'c1', file)],
     ['dictate', () => actions.dictate(key, pcm, '', 'en')],
-    ['callOnce', () => callOnce(cfg.host, cfg.port, cfg.token, 'ping')],
     ['call', () => c.call('ping')],
   ]) {
     try { await run(); calls.push(`${name}: went through`); } catch (e) { calls.push(`${name}: ${e.message}`); }
   }
   actions.warmDictation(key);
-  ok('no reconnect, no second client, no callOnce socket', sockets.length === before.sockets,
+  ok('no reconnect or second client socket', sockets.length === before.sockets,
     `${sockets.length - before.sockets} new`);
   ok('no fetch for /upload, /dictate or /dictate/warm', fetched.length === before.fetched,
     JSON.stringify(fetched.slice(before.fetched)));
