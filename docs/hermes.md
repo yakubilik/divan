@@ -51,6 +51,42 @@ own approval policy treats them has not been tried against a signed-in Codex.
 If `write_approval` is on in Hermes's config, a write is staged and Hermes's
 answer names a command of its own interface; approving it is done in Hermes.
 
+## One install for several people
+
+On a computer where each person has a daemon of their own, under their own
+user, Hermes Agent can be installed once for all of them. A daemon whose
+environment names that install (`DIVAN_HERMES_ROOT`, the `HERMES_HOME` its
+installer was given) asks nothing else for Hermes: not a `hermes` on the PATH,
+only the install's own launcher. It takes the launcher's bootstrap line as
+above, but runs it on the install's dependency environment (named in
+`installs/<key>/facts.json`), not on the store interpreter the launcher
+prints: that one prepares dependencies per home, and refuses a home that is
+not its owner's.
+
+- **Theirs alone.** Each person's `HERMES_HOME` is their own, and
+  `HERMES_INSTALL_STATE_DIR` (Hermes's variable for a launcher that is not
+  the install's owner) keeps their locks out of the install. The daemon
+  passes both to every Hermes process it starts. What people share is code,
+  interpreter and dependencies; memory, skills, sessions, config and gateway
+  are each person's.
+- **What the install's owner owes them.** The install readable by every
+  person, `facts.json` included (the installer writes it readable by its
+  owner only); `python -m hermes_cli.post_update --scope home` run as each
+  person after an update, and their daemons restarted after it;
+  `cli.expose_on_path: false` in each person's config, since a `hermes` shim
+  in their own `~/.local/bin` would be one that cannot prepare its
+  dependencies.
+- **After an update.** A chat's CLI that was already running keeps its
+  server on the previous environment until the CLI is started again. The
+  install's collector removes that environment when no process of the owner
+  holds it, so tools in such a chat may fail until then: a new chat, or the
+  CLI reaped after thirty idle minutes, has the new one.
+- **Not usable here.** An install that is not there yet, has no readable
+  install record, or names an interpreter the person may not run, is no
+  install: the chat is the skill pack, and the daemon's log says why.
+- **Codex.** On a person's daemon, a Hermes chat on Codex runs on that
+  person's own Codex sign-in, never the owner's.
+
 ## The review after a turn
 
 Hermes Agent learns without being asked: after a turn, on two counters, it
