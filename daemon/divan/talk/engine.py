@@ -65,9 +65,11 @@ HISTORY = 6
 # names, but it costs a short answer its confidence: a call's "yes" was heard
 # at -1.02 with a hint ending in a clipped chat title and -0.21 without one,
 # where -0.8 is the bar a yes must clear; "no" -0.47 against -0.04. A word or
-# two has no names to spell, so a short utterance heard below this is heard
-# once more without the hint, on the clip as it stands at the commit, and that
-# hearing's confidence is the one kept.
+# two has no names to spell, so while a proposal waits for its yes (the only
+# time the confidence decides anything) a short utterance heard below this is
+# heard once more without the hint, on the clip as it stands at the commit,
+# and that hearing's confidence is the one kept. In talk mode no answer would
+# be waiting for it, and the answering model would hold up the commit.
 RECHECK_WORDS = 4
 RECHECK_BELOW = -0.5
 
@@ -507,7 +509,8 @@ class Line:
         if self.recheck_sid == self.spec:
             if self.rechecking:
                 return
-        elif 0 < len(words) <= RECHECK_WORDS and self.heard.avg_logprob < RECHECK_BELOW:
+        elif (self.mode == "confirm" and 0 < len(words) <= RECHECK_WORDS
+              and self.heard.avg_logprob < RECHECK_BELOW):
             self.recheck_sid, self.rechecking = self.spec, True
             self._spawn(self._recheck(self.spec, np.concatenate(self.utt)))
             return

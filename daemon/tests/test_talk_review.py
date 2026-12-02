@@ -472,6 +472,7 @@ def test_a_short_answer_is_judged_without_the_names_hint(monkeypatch):
                 events.append(json.loads(data[5:]))
         line = engine_mod.Line(e, send, {"call": "t", "lang": "en", "codec": "pcm16",
                                          "hints": {"en": "alpha, README for the setup st..."}})
+        line.mode = "confirm"                                # a proposal waits for its yes
         frame = (np.ones(320) * 3000).astype("<i2").tobytes()
         t = 0
         for on, seconds in ((True, 0.5), (False, 1.0)):

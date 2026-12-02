@@ -36,6 +36,8 @@ class Phone:
     def __init__(self, port: int, token: str, lang: str = "tr", kind: str = "general", chat_id: str | None = None,
                  host: str = "127.0.0.1", codec_name: str = "opus", resume: str | None = None, quiet: bool = True):
         self.url = f"ws://{host}:{port}/talk?token={token}"
+        if codec_name == "opus" and not codec.available():
+            codec_name = "pcm16"                   # this end has no libopus: offer what it can speak
         # Offered as the app offers them: Opus first, PCM always. The daemon
         # picks (PCM where it has no libopus) and `ready` says which.
         self.hello = {"t": "hello", "v": 1, "kind": kind, "chat_id": chat_id, "lang": lang,
