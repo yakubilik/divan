@@ -229,7 +229,8 @@ seed(useFleet, {
         started_at: 1, uptime_s: 100, restarts: 2,
         pending: [{ chat_id: 'c2', busy: true, queued: 3 }],
         draining: null, last_restart: null,
-        supervisor: { supervised: false, how: null, detail: null },
+        supervisor: { supervised: false, how: 'systemd:divan',
+          detail: "the unit's Restart is 'on-failure', which does not restart after a clean exit" },
       };
     }
     if (type === 'ustabasi.list') {
@@ -1774,7 +1775,7 @@ group('the four things the panel could not do to a computer');
     JSON.stringify(asked.map((a) => a.type)));
   ok('…and says it beside the button: the work in flight, and that nothing would bring it back',
     text().includes('1 chat running') && text().includes('3 messages queued')
-    && text().includes('nothing would restart it'),
+    && text().includes("Restart is 'on-failure', which does not restart after a clean exit"),
     text().slice(0, 400));
 
   // 4 · unpairing. It used to be local only — the panel forgot the computer
