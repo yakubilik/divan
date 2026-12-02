@@ -122,13 +122,14 @@ def _search_entry():
 
 
 def own_sessions() -> list[str]:
-    """The Hermes sessions the daemon imported this chat as, so that a search
-    leaves out the conversation it is asked from, as Hermes's does."""
+    """The Hermes sessions the daemon imported this chat as, newest first, so
+    that a search leaves out the conversation it is asked from, as Hermes's
+    does."""
     path, chat = os.environ.get("DIVAN_HERMES_SESSIONS"), os.environ.get("DIVAN_CHAT_ID")
     try:
         copies = json.loads(open(path, encoding="utf-8").read()).get(chat) if path and chat else None
-        return [c["hermes_id"] for c in sorted(copies.values(), key=lambda c: c.get("mtime") or 0)
-                if c.get("hermes_id")] if copies else []
+        return [c["hermes_id"] for c in sorted(copies.values(), key=lambda c: c.get("mtime") or 0,
+                                               reverse=True) if c.get("hermes_id")] if copies else []
     except (OSError, ValueError, AttributeError, TypeError):
         return []
 
@@ -151,7 +152,7 @@ def call(name: str, args: dict[str, Any]) -> str:
             # The chat's own first (Hermes keeps a bounded number), and the
             # newest as the current one, which a browse leaves out too.
             args = {**args, "exclude_session_ids": [*own, *(args.get("exclude_session_ids") or [])]}
-        return entry.handler(args, current_session_id=own[-1] if own else None)
+        return entry.handler(args, current_session_id=own[0] if own else None)
     if name == "memory":
         from tools.memory_tool import load_on_disk_store, memory_tool
 
