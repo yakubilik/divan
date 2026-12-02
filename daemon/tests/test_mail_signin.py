@@ -24,3 +24,10 @@ def test_the_authorization_code_is_read_from_the_callback_only():
     assert M.code_from_callback(
         "https://claude.ai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com"
         "%2Foauth%2Fcode%2Fcallback%3Fcode%3Dabcdefghijkl") is None
+
+
+def test_only_the_cli_s_own_consent_page_is_approved():
+    mine = "https://claude.ai/oauth/authorize?code=true&client_id=cli1&state=s1&scope=x"
+    assert M.same_client("https://claude.ai/oauth/authorize?client_id=cli1&state=s1", mine)
+    assert not M.same_client("https://claude.ai/oauth/authorize?client_id=other&state=s1", mine)
+    assert not M.same_client("https://claude.ai/oauth/authorize?client_id=cli1&state=s2", mine)

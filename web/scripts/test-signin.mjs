@@ -117,6 +117,8 @@ group('a sign-in the computer runs itself, with only the e-mailed code from here
     step(sent, mail({ captcha_id: 'c1' })).stage === 'finishing');
   const wrong = step(sent, mail({ mail_error: 'invalid code' }));
   ok('a code the page refused asks again, saying so', wrong.stage === 'code' && !!wrong.problem, JSON.stringify(wrong));
+  const handed = step(step(asked, { type: 'submit' }), page());
+  ok('a browser that gave up hands the page over, even mid-check', handed.stage === 'code' && !handed.prompt.mail, JSON.stringify(handed));
   ok('the computer holding the authorization code is finishing',
     step(asked, mail({ finishing: true })).stage === 'finishing');
 }

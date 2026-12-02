@@ -68,8 +68,10 @@ LOOK_JS = r"""((captchaSel) => {
   const code = q('input#code, input[data-testid="code"]');
   const buttons = [...document.querySelectorAll('button')].filter(vis)
     .map(b => (b.innerText || '').trim()).filter(Boolean).slice(0, 30);
+  // Next.js announces every route in a 1px role="alert"; that is no error.
   const err = [...document.querySelectorAll('[role="alert"], .text-danger-000, [data-testid*="error"]')]
-    .filter(vis).map(e => (e.innerText || '').trim()).filter(Boolean).join(' ').slice(0, 200);
+    .filter(e => vis(e) && e.id !== '__next-route-announcer__' && !e.closest('next-route-announcer')
+      && e.getBoundingClientRect().width > 2).map(e => (e.innerText || '').trim()).filter(Boolean).join(' ').slice(0, 200);
   // A captcha box a person could see and nobody has solved yet: an invisible
   // widget in the form, or one that has already left its token, is not one.
   const solved = [...document.querySelectorAll(
@@ -148,6 +150,17 @@ def code_from_callback(url: str) -> str | None:
         return None
     state = (p.get("state") or [""])[0]
     return f"{code}#{state}" if state else code
+
+
+def same_client(page_url: str, authorize_url: str) -> bool:
+    """Whether a consent page asks for the very sign-in the CLI started. The
+    browser holds a claude.ai session, so a consent page reached any other way
+    (a pasted link, say) is never approved."""
+    def ids(u: str) -> tuple[str, str]:
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)
+        return (q.get("client_id") or [""])[0], (q.get("state") or [""])[0]
+    mine = ids(authorize_url)
+    return bool(mine[0]) and ids(page_url) == mine
 
 
 def classify_reply(text: str) -> tuple[str, str]:
@@ -392,7 +405,10 @@ class MailSignIn:
         args.append("about:blank")
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.PIPE, text=True)
-        port = await asyncio.to_thread(self._read_port)
+        try:
+            port = await asyncio.wait_for(asyncio.to_thread(self._read_port), 35)
+        except asyncio.TimeoutError:
+            port = None
         if not port:
             raise Unsupported("the browser did not start")
         self.port = port
@@ -442,6 +458,7 @@ class MailSignIn:
         sent_email = 0.0
         approved = 0.0
         verifying = 0.0
+        err_before = ""                      # what the page already said when the code went in
         captcha_since = 0.0
         while time.time() < deadline:
             if self.proc and self.proc.poll() is not None:
@@ -484,22 +501,30 @@ class MailSignIn:
                         sent_email = time.time()
             elif page.get("code"):
                 last_known = time.time()
-                if verifying and time.time() - verifying < VERIFY_S and not page.get("err"):
+                new_err = page.get("err") if page.get("err") != err_before else ""
+                if verifying and time.time() - verifying < VERIFY_S and not new_err:
                     pass                     # still checking the last one
                 else:
                     if verifying or not self.waiting:
                         err = None
                         if verifying:
-                            err = page.get("err") or "that code was not accepted"
+                            err = new_err or "that code was not accepted"
                             log.info("mail sign-in: code refused")
                         self.waiting = True
                         verifying = 0.0
                         await self.on_waiting(err)
-                    reply = await self._next_reply(deadline)
+                    # A second at a time, so the page is still watched while
+                    # the person is in their mail: it may move on by itself.
+                    try:
+                        reply = await asyncio.wait_for(self._reply.get(), 1)
+                    except asyncio.TimeoutError:
+                        continue
+                    err_before = page.get("err") or ""
                     if await self._use(reply):
                         verifying = time.time()
                     continue
-            elif host in ("claude.ai", "claude.com") and path.startswith("/oauth/authorize"):
+            elif (host in ("claude.ai", "claude.com") and path.startswith("/oauth/authorize")
+                  and same_client(href, self.url)):
                 if any(b.lower().startswith(APPROVE_WORDS) for b in page.get("buttons") or []):
                     last_known = time.time()
                     if time.time() - approved > 8 and await self.tab.eval(
@@ -510,7 +535,7 @@ class MailSignIn:
                 pass                         # a Cloudflare check or a load in progress
             elif host == CALLBACK_HOST:
                 last_known = time.time()     # the callback page, before its code shows
-            elif any(self.email.lower() in b.lower() for b in page.get("buttons") or []):
+            elif host in LINK_HOSTS and any(self.email.lower() in b.lower() for b in page.get("buttons") or []):
                 # an account chooser in a browser that is already signed in
                 last_known = time.time()
                 if time.time() - approved > 8 and await self.tab.eval(
@@ -521,10 +546,6 @@ class MailSignIn:
                 raise Unsupported(f"stuck on {host}{path} ({page.get('title', '')[:60]})")
             await asyncio.sleep(1)
         raise Unsupported("timed out")
-
-    async def _next_reply(self, deadline: float) -> str:
-        left = max(1.0, deadline - time.time())
-        return await asyncio.wait_for(self._reply.get(), left)
 
     async def _use(self, reply: str) -> bool:
         """Put what the person pasted to work. True when a code was submitted
@@ -548,13 +569,13 @@ class MailSignIn:
         if self.tab:
             tab, self.tab = self.tab, None
             await tab.close()
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+        proc, self.proc = self.proc, None
+        if proc and proc.poll() is None:
+            proc.terminate()
             try:
-                await asyncio.to_thread(self.proc.wait, 5)
+                await asyncio.to_thread(proc.wait, 5)
             except Exception:
-                self.proc.kill()
-        self.proc = None
+                proc.kill()
 
 
 def threading_drain(stream) -> None:

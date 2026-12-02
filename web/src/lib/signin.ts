@@ -72,6 +72,10 @@ export function step(s: SignIn, e: Step): SignIn {
       if (s.stage === 'finishing' && e.prompt.mail && !e.prompt.captcha_id) {
         return { ...s, prompt: e.prompt, stage: 'code', problem: mailProblem(e.prompt) };
       }
+      // …and when its browser gives up, the page is handed over after all.
+      if (s.stage === 'finishing' && s.prompt?.mail && !e.prompt.mail) {
+        return { ...s, prompt: e.prompt, stage: e.prompt.needs_code ? 'code' : 'waiting', problem: null };
+      }
       // A prompt is sent again when the tool prints more (the link, then the
       // one-time code). After the code has gone in, that is not a question.
       if (s.stage === 'finishing') return { ...s, prompt: e.prompt };
