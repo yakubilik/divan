@@ -77,7 +77,7 @@ socket, not as the device connecting and disconnecting.
 | `chat.get` | `{chat_id, since_seq?, before_seq?, limit?}` | `{chat, events, pending_approvals, busy, more, truncated}` — `events` are shaped like the envelope's events (`{event, chat_id, seq, data, ts}`). At most `limit` (500) at a time, and **which end** depends on the ask: `since_seq: 0` is a cold open and is answered from the *tail*, with `truncated: true` when there is older history above it; a `since_seq` is a catch-up and is answered forward, with `more: true` while events remain. A client that stops on `more` leaves a hole in its own timeline — the live feed only ever appends — so it asks again from the last seq it got until `more` is false. `before_seq` reads back instead: the `limit` events just above that seq, oldest first, with `truncated: true` while older history remains — how a client that opened on a short tail gets the rest. A daemon from before this ignores the field and answers with the tail again, so a client takes from the page only what is above what it holds |
 | `chat.update` | `{chat_id, ...fields}` | chat (changing model/perm/cwd rebuilds the provider; the resume id survives) |
 | `chat.delete` | `{chat_id}` | –; `no_chat` if the id does not identify a stored chat. Removes only that chat's uploads and generated views with no remaining chat references |
-| `chat.send` | `{chat_id, text, attachments?: [{path}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer; the web panel keeps the same id, created chat and uploaded references for a failed draft's retry across reloads, and clears that draft only after `accepted: true`; browser files not yet uploaded need reselection after reload): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — claimed before asynchronous routing and stored in a durable delivery ledger with a unique `(chat_id, client_id)` key. The ledger retains the acknowledgement across restarts without a history lookback limit. A timeline message whose preparation failed remains pending and can be retried with the same id. Without one, every send is a new message, as before |
+| `chat.send` | `{chat_id, text, attachments?: [{path, kind?, transcript?}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer; the web panel keeps the same id, created chat and uploaded references for a failed draft's retry across reloads, and clears that draft only after `accepted: true`; browser files not yet uploaded need reselection after reload): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — claimed before asynchronous routing and stored in a durable delivery ledger with a unique `(chat_id, client_id)` key. The ledger retains the acknowledgement across restarts without a history lookback limit. A timeline message whose preparation failed remains pending and can be retried with the same id. Without one, every send is a new message, as before |
 | `chat.interrupt` | `{chat_id}` | – |
 | `chat.seen` | `{chat_id}` | `{chat}` — somebody is looking at the chat, on any screen: `seen_at` is stamped and every screen gets a `chat.updated`, so the list's "finished, not seen" light goes out on the phone and the panel alike. Nothing is stamped or broadcast when nothing has ended since the last look. `updated_at` does not move. A `chat.send` from a device counts as a look too |
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
@@ -159,6 +159,34 @@ The panel is build output and is not in git, while the daemon is an editable
 install and therefore updates with a pull. Left alone they come apart, invisibly,
 on exactly the machine nobody sits in front of — hence the stamp, and hence one
 button for both.
+
+### Chat model settings and limits
+
+Each model row in `host.models` can include `efforts` and `default_effort`.
+An empty `efforts` list means no effort parameter. A missing list falls back
+to the provider's list for older catalogs. On create, or a model/provider
+change, omitted effort uses the model's declared default, then `high` if
+supported, then its first level. A valid existing effort survives a model
+change. Explicit unsupported levels return `unknown_effort`; unknown models
+return `unknown_model`. Unrelated updates do not revalidate old stored models
+or efforts, including full settings payloads that repeat the saved selection.
+Changing provider, model or effort validates the resulting selection against
+the current catalog before saving any fields.
+
+`max_turns` and `max_budget_usd` are Claude-only limits for each provider
+request, not cumulative chat limits. Turns must be a positive integer and the
+budget a positive finite number (`invalid_limit` otherwise). `null` clears a
+limit. Setting a non-null limit for Codex returns `unsupported_limits` before
+any changes are saved. Switching tools clears inherited caps unless new,
+supported caps are explicitly supplied. Existing
+Codex rows may retain old caps on unrelated updates; these are not enforced or
+shown as active limits. Both clients omit Codex caps when saving settings.
+
+Automatic titles and recaps use the chat's provider and account (Haiku for
+Claude, the selected model for Codex), with no cross-provider fallback. New
+auxiliary calls are skipped when that account is blocked. At most two title
+or recap jobs run concurrently. They read bounded opening/latest message
+samples and the prior recap, not the complete conversation.
 
 ## The Divan board
 

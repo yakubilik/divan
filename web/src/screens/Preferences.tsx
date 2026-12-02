@@ -1,3 +1,4 @@
+import { modelEfforts } from '../lib/model-settings';
 /** This computer: everything one paired machine keeps, and the one setting
  *  that is this browser's.
  *
@@ -1268,11 +1269,11 @@ function DefaultsSection({ hostKey, slot }: { hostKey: string; slot: HostSlot })
             />
           )}
         </Setting>
-        {!!pc?.efforts?.length && (
+        {!!modelEfforts(pc, now.model).length && (
           <Setting title="Effort">
             <Choice
               label="Effort" value={now.effort ?? ''}
-              options={pc.efforts.map((e) => ({ key: e, label: e }))}
+              options={modelEfforts(pc, now.model).map((e) => ({ key: e, label: e }))}
               onChange={(e) => setProviderDefaults(hostKey, provider, { effort: e })}
             />
           </Setting>

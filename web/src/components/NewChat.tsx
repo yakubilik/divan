@@ -1,3 +1,4 @@
+import { chatLimits, modelEffort, modelEfforts } from '../lib/model-settings';
 import { useEffect, useMemo, useState } from 'react';
 import { C, R } from '../lib/theme';
 import { Btn, Dot, Icon, Label, P, Radio, Segment, Spinner, mono } from '../ui/kit';
@@ -69,13 +70,18 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
   // that must not quietly put the model back to the default under the user.
   useEffect(() => {
     const models = pc?.models ?? [];
-    const efforts = pc?.efforts ?? [];
     const perms = pc?.perm_modes ?? [];
     const d = resolveDefaults(providerDefaults(defaults, provider), pc);
     setModel((m) => (m && models.some((x) => x.id === m) ? m : d.model));
-    setEffort((e) => (e && efforts.includes(e) ? e : d.effort));
+    const chosen = models.some((m) => m.id === model) ? model : d.model;
+    setEffort((e) => modelEffort(pc, chosen, e ?? d.effort));
     setPerm((p) => (p && perms.includes(p) ? p : d.perm_mode));
   }, [provider, catalog]);
+
+  const efforts = modelEfforts(pc, model);
+  useEffect(() => {
+    if (pc?.models.some((m) => m.id === model)) setEffort((e) => modelEffort(pc, model, e));
+  }, [pc, model]);
 
   // Only sign-ins of this tool can run this chat, and only ones that are
   // actually signed in — plus the computer's own, which always counts.
@@ -171,8 +177,7 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
         ...(agent ? { title: agent.label } : {}),
         cwd: cwd ?? undefined,
         group_id: groupId,
-        max_turns: maxTurns ? Number(maxTurns) : null,
-        max_budget_usd: budget ? Number(budget) : null,
+        ...chatLimits(provider, maxTurns, budget),
       });
       // Starting a chat is where these are chosen, so what was chosen here is
       // what the next one opens with. Settings shows and edits the same values.
@@ -333,9 +338,9 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
         <div style={{ display: 'flex', gap: 16, marginBottom: 12 }}>
           <div style={{ flex: 1 }}>
             <Label>Effort</Label>
-            {pc?.efforts?.length
-              ? <Segment value={effort} options={pc.efforts} onChange={setEffort} />
-              : <div style={{ fontSize: 13, color: C.mute }}>this tool has no effort setting</div>}
+            {efforts.length
+              ? <Segment value={effort} options={efforts} onChange={setEffort} />
+              : <div style={{ fontSize: 13, color: C.mute }}>this model has no effort setting</div>}
           </div>
           <div style={{ flex: 1 }}>
             <Label>Permission mode</Label>
@@ -388,7 +393,7 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
           )}
         </div>
 
-        <button
+        {provider === 'claude' && <><button
           type="button" onClick={() => setAdvanced((a) => !a)}
           style={{
             display: 'flex', alignItems: 'center', gap: 6, background: 'transparent',
@@ -397,7 +402,7 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
         >
           <Icon path={advanced ? P.chevronDown : P.chevronRight} size={13} color={C.mute} />
           <span style={{ fontSize: 13, color: C.text2 }}>Advanced</span>
-          <span style={{ fontSize: 12, color: C.faint, marginLeft: 8 }}>caps are per chat</span>
+          <span style={{ fontSize: 12, color: C.faint, marginLeft: 8 }}>caps apply to each request</span>
         </button>
         {advanced && (
           <div style={{ display: 'flex', gap: 12 }}>
@@ -423,6 +428,7 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
             ))}
           </div>
         )}
+        </>}
       </div>
 
       <div style={{

@@ -61,6 +61,7 @@ from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TIT
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
 from .providers.demo import DemoProvider
+from .providers.settings import model_effort, validate_limits
 
 log = logging.getLogger("rac.server")
 
@@ -701,14 +702,15 @@ class Server:
         return a.home, a.env()
 
     def _naming_env(self, chat: dict) -> dict[str, str] | None:
-        """The Claude account a chat's title is asked for on: its own, or the
-        computer's where the chat runs on another tool. None where there is
-        no such account, and the chat keeps the name it has."""
+        """Auxiliary work stays on the chat's provider and account. A blocked
+        account gets no background calls and never falls back to another tool."""
         if self.cfg.demo:
             return None
         try:
-            return self._account(chat.get("account_id") if chat["provider"] == "claude" else None,
-                                 "claude").env()
+            account = self._account(chat.get("account_id"), chat["provider"])
+            if self.pool.state(account.id, account.provider).blocked:
+                return None
+            return account.env()
         except (Err, KeyError):
             return None
 
@@ -3277,14 +3279,15 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
-        cat = PROVIDERS[provider].catalog()
+        cat = self.catalog()[provider]
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
         # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
         # 2026); the catalog no longer offers it either.
         if provider == "claude" and model == "fable":
             model = "opus"
-        effort = d.get("effort") or ("high" if cat["efforts"] else None)
+        effort = model_effort(cat, model, d.get("effort"), strict=True)
+        validate_limits(provider, d)
         # A chat nobody gave a mode opens in the tool's declared default, which
         # is `bypass` for both tools: a chat run from a phone is work handed
         # over, and a turn that stops on its first prompt has been stopped, not
@@ -3413,6 +3416,24 @@ class Server:
         switching_provider = provider != prev["provider"]
         if switching_provider and provider not in PROVIDERS:
             raise Err("unknown_provider", "unknown tool")
+        validate_limits(provider, fields)
+        if switching_provider:
+            # Caps from the old tool have no meaning on the destination.
+            # Unrelated edits to legacy rows leave their stored values alone.
+            fields.setdefault("max_turns", None)
+            fields.setdefault("max_budget_usd", None)
+        # Mobile settings submit the whole selection even for a permission or
+        # title edit. A catalog refresh must not make saved chats uneditable.
+        # Only a new selection opts into today's catalog validation.
+        selection_changed = switching_provider or any(
+            key in fields and fields[key] != prev.get(key) for key in ("model", "effort"))
+        if selection_changed:
+            cat = self.catalog()[provider]
+            model = fields.get("model", cat["models"][0]["id"] if switching_provider else prev["model"])
+            fields["model"] = model
+            effort = (fields["effort"] if "effort" in fields else
+                      model_effort(cat, model, None if switching_provider else prev.get("effort")))
+            fields["effort"] = model_effort(cat, model, effort, strict=True)
         if switching_provider or "account_id" in fields:
             # Resolve against the destination tool before mutating anything.
             # An omitted account on a tool switch means that tool's default.

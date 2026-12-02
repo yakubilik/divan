@@ -9,6 +9,7 @@
  *  on which screen asked. The agent rule is the panel's: what the last chat was
  *  opened with, or Hermes where it has never been chosen, and an explicit "No
  *  agent" stays one. */
+import { chatLimits, modelEffort, modelEfforts } from '../src/model-settings';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -88,12 +89,16 @@ function Body() {
     const d = defaults.byProvider?.[provider];
     setModel((m) => (cat.models.some((x) => x.id === m) ? m
       : d?.model && cat.models.some((x) => x.id === d.model) ? d.model : cat.models[0].id));
-    setEffort((e) => (e && cat.efforts.includes(e) ? e
-      : d?.effort && cat.efforts.includes(d.effort) ? d.effort : cat.efforts[0] ?? null));
+    const chosen = cat.models.some((m) => m.id === model) ? model
+      : d?.model && cat.models.some((m) => m.id === d.model) ? d.model : cat.models[0].id;
+    setEffort((e) => modelEffort(cat, chosen, e ?? d?.effort));
     setPerm((p) => (cat.perm_modes.includes(p) ? p
       : permissionFor(provider, cat, defaults)));
   }, [cat, provider]); // eslint-disable-line react-hooks/exhaustive-deps
-  const efforts: string[] = (cat?.models.find((m: any) => m.id === model) as any)?.efforts ?? cat?.efforts ?? [];
+  const efforts = modelEfforts(cat, model);
+  useEffect(() => {
+    if (cat?.models.some((m) => m.id === model)) setEffort((e) => modelEffort(cat, model, e));
+  }, [cat, model]);
 
   const accountOpts = useMemo(
     () => accountOptions(accounts, provider, T('useDefaultAccount'), T('notSignedIn')),
@@ -176,8 +181,7 @@ function Body() {
         group_id: groupId ?? undefined, account_id: account || undefined,
         // An agent chat is named after the agent, as the panel names it.
         ...(agent ? { agent_id: agent.id, title: agent.label || agent.name } : {}),
-        max_turns: maxTurns ? Number(maxTurns) : null,
-        max_budget_usd: budget ? Number(budget) : null,
+        ...chatLimits(provider, maxTurns, budget),
       } as any);
       // Not the folder: one picked here is for this chat, and the default one
       // is the computer's, set in Settings.
@@ -283,7 +287,7 @@ function Body() {
           <GroupChips value={groupId} groups={groups} onChange={setGroupId} onNew={newGroup} />
         </View>
 
-        <View style={{ gap: 8 }}>
+        {provider === 'claude' && <View style={{ gap: 8 }}>
           <Pressable onPress={() => setAdvanced((a) => !a)} hitSlop={6}
             style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 }}>
             <Icon name={advanced ? 'expand_more' : 'chevron_right'} size={16} color={c.muted} />
@@ -306,7 +310,7 @@ function Body() {
               ))}
             </View>
           )}
-        </View>
+        </View>}
 
         <View style={{ marginTop: 'auto', paddingTop: 20, paddingBottom: insets.bottom + 6 }}>
           <Button title={T('startChat')} onPress={() => void start()} disabled={busy || agentsLoading || !cat || !effectiveCwd} />

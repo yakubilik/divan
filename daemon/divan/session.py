@@ -23,6 +23,8 @@ from .providers.demo import DemoProvider
 
 log = logging.getLogger("rac.session")
 
+_summaries = asyncio.Semaphore(2)
+
 PROVIDERS: dict[str, type[Provider]] = {"claude": ClaudeProvider, "codex": CodexProvider}
 NEW_CHAT_TITLE = "New chat"
 # Every title says which project it is about, first. A list of forty chats is
@@ -224,7 +226,7 @@ class ChatSession:
         self.dirty = False
         # transcript to hand a freshly opened CLI session, built once per provider
         self._recap: str | None = None
-        # The environment of a Claude account to ask for a title on, set by the
+        # The environment of the chat's own account for auxiliary calls, set by the
         # manager; and the asking itself, while one is in the air.
         self.naming_env = None
         self._renaming: asyncio.Task | None = None
@@ -921,19 +923,21 @@ class ChatSession:
         try:
             while True:
                 self._recap_again = False
-                chat = self.db.get_chat(self.chat_id)
-                env = self.naming_env(chat) if chat else None
-                if env is None:
-                    return
-                events = self.db.spoken(self.chat_id)
-                for e in events:
-                    e["data"]["text"] = secrets.shown(e["data"].get("text") or "")
-                had = recap.Recap(chat.get("task") or "", recap.lines(chat.get("done")))
-                got = await recap.ask(recap.brief(events, had), env)
-                if got and got != had and self.db.get_chat(self.chat_id) is not None:
-                    chat = self.db.recap_chat(self.chat_id, got.task, got.done)
-                    await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
-                                          "data": chat, "ts": time.time()})
+                async with _summaries:
+                    chat = self.db.get_chat(self.chat_id)
+                    env = self.naming_env(chat) if chat else None
+                    if env is None:
+                        return
+                    events = self.db.brief_spoken(self.chat_id, recap._FIRST, recap._LAST, recap._REPLIES)
+                    for e in events:
+                        e["data"]["text"] = secrets.shown(e["data"].get("text") or "")
+                    had = recap.Recap(chat.get("task") or "", recap.lines(chat.get("done")))
+                    got = await recap.ask(recap.brief(events, had), env,
+                                          provider=chat["provider"], model=chat["model"])
+                    if got and got != had and self.db.get_chat(self.chat_id) is not None:
+                        chat = self.db.recap_chat(self.chat_id, got.task, got.done)
+                        await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
+                                              "data": chat, "ts": time.time()})
                 if not self._recap_again:
                     return
         except Exception:
@@ -990,6 +994,9 @@ class ChatSession:
 
     async def _review(self, provider, brain, scopes: set[str]) -> None:
         try:
+            if self.naming_env is not None and self.naming_env({
+                    "provider": provider.name, "account_id": provider.cfg.account_id}) is None:
+                return
             actions = await hermes.review(provider, brain, scopes)
             # Not through `emit`: a note about the chat is not something
             # happening in it, and does not bring an archived chat back.
@@ -1024,33 +1031,39 @@ class ChatSession:
                 or chat.get("title_by") == "user"
                 or (self._renaming and not self._renaming.done())):
             return
-        events = self.db.spoken(self.chat_id)
-        said = sum(1 for e in events if e["event"] == "message.user")
+        said = self.db.said_count(self.chat_id)
         if not naming.due(said, int(chat.get("named_at") or 0)):
             return
-        self._renaming = asyncio.create_task(self._rename(chat, events, said))
+        self._renaming = asyncio.create_task(self._rename(chat, said))
 
-    async def _rename(self, chat: dict, events: list[dict], said: int) -> None:
+    async def _rename(self, chat: dict, said: int) -> None:
         try:
-            env = self.naming_env(chat)
-            if env is None:
-                return
-            project = self.policy.project_for(chat["cwd"])
-            head = f"{project}{TITLE_SEP}" if project else ""
-            current = chat["title"][len(head):] if head and chat["title"].startswith(head) else chat["title"]
-            for e in events:
-                e["data"]["text"] = secrets.shown(e["data"].get("text") or "")
-            title = await naming.ask(naming.brief(events, current, project), env)
-            now = self.db.get_chat(self.chat_id)
-            if now is None or now.get("title_by") == "user":
-                return          # deleted, or renamed by hand while the model was thinking
-            fields: dict = {"named_at": said}
-            if title and title != current:
-                fields["title"] = with_project(title, project)
-            chat = self.db.update_chat(self.chat_id, **fields)
-            if "title" in fields:
-                await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
-                                      "data": chat, "ts": time.time()})
+            async with _summaries:
+                # The account/tool may have changed while this job waited.
+                chat = self.db.get_chat(self.chat_id)
+                if chat is None or chat.get("title_by") == "user":
+                    return
+                env = self.naming_env(chat)
+                if env is None:
+                    return
+                project = self.policy.project_for(chat["cwd"])
+                head = f"{project}{TITLE_SEP}" if project else ""
+                current = chat["title"][len(head):] if head and chat["title"].startswith(head) else chat["title"]
+                events = self.db.brief_spoken(self.chat_id, naming._FIRST, naming._LAST, 1)
+                for e in events:
+                    e["data"]["text"] = secrets.shown(e["data"].get("text") or "")
+                title = await naming.ask(naming.brief(events, current, project), env,
+                                         provider=chat["provider"], model=chat["model"])
+                now = self.db.get_chat(self.chat_id)
+                if now is None or now.get("title_by") == "user":
+                    return          # deleted, or renamed by hand while the model was thinking
+                fields: dict = {"named_at": said}
+                if title and title != current:
+                    fields["title"] = with_project(title, project)
+                chat = self.db.update_chat(self.chat_id, **fields)
+                if "title" in fields:
+                    await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
+                                          "data": chat, "ts": time.time()})
         except Exception:
             log.exception("naming chat %s failed", self.chat_id)
 

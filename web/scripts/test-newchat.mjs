@@ -56,6 +56,14 @@ for (const f of readdirSync(join(web, 'src', 'assets'))) {
   if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
 }
 
+const modelSettings = await import(pathToFileURL(join(out, 'src/lib/model-settings.js')).href);
+const modelCatalog = { models: [{ id: 'plain', model_id: 'full-plain', efforts: [] },
+  { id: 'next', efforts: ['minimal', 'high'], default_effort: 'minimal' }], efforts: ['low', 'high'] };
+ok('empty model effort overrides the provider list', modelSettings.modelEffort(modelCatalog, 'plain', 'high') === null
+  && modelSettings.modelEffort(modelCatalog, 'full-plain', 'high') === null);
+ok('a live model default and new effort survive', modelSettings.modelEffort(modelCatalog, 'next', null) === 'minimal'
+  && modelSettings.modelEffort(modelCatalog, 'next', 'minimal') === 'minimal');
+
 // ── a document ──────────────────────────────────────────────────────────────
 
 const { JSDOM } = await import('jsdom');
@@ -112,6 +120,9 @@ const fakeHost = () => {
     projects: [{ path: '/Users/x/projects/DevTrace-main', name: 'DevTrace-main', is_git: true }, ...host.projects] };
 };
 const host = fakeHost();
+host.catalog.codex = { models: [{ id: 'sample', label: 'Sample', efforts: ['minimal', 'high'], default_effort: 'minimal' }],
+  efforts: ['high'], perm_modes: ['bypass'] };
+host.accounts.push({ id: 'default-codex', provider: 'codex', label: 'Dummy Codex', is_default: true, logged_in: true });
 const HOST = hostKey(host.cfg);
 useFleet.getState().addHost(host.cfg);
 const client = clientFor(HOST);
@@ -442,9 +453,22 @@ const moreOptions = () => [...doc.querySelectorAll('button')].find((b) => (b.tex
 const lastCreate = () => asked.filter((a) => a.type === 'chat.create').at(-1)?.data;
 await click(moreOptions());
 await settle();
+const advancedButton = () => [...doc.querySelectorAll('button')].find((b) => (b.textContent ?? '').startsWith('Advanced'));
+await click(advancedButton());
+await settle();
+ok('Claude offers request limits', !!doc.querySelector('input[name="max_turns"]') && !!doc.querySelector('input[name="max_budget_usd"]'));
+await type(doc.querySelector('input[name="max_turns"]'), '3');
+await type(doc.querySelector('input[name="max_budget_usd"]'), '2');
+const codexButton = [...doc.querySelectorAll('button')].find((b) => [...b.querySelectorAll('span')].some((s) => s.textContent === 'codex'));
+await click(codexButton);
+await settle();
+ok('switching to Codex hides both caps, even with remembered values', !advancedButton()
+  && !doc.querySelector('input[name="max_turns"]') && !doc.querySelector('input[name="max_budget_usd"]'));
 asked.length = 0;
 await click(dialogStart());
 await settle();
+ok('Codex creation omits unsupported caps', lastCreate()?.provider === 'codex'
+  && !('max_turns' in lastCreate()) && !('max_budget_usd' in lastCreate()));
 ok('the dialog opens on the computer’s default folder and starts the chat there', lastCreate()?.cwd === HOME,
   JSON.stringify(lastCreate()));
 ok('…and starting it leaves no folder of its own behind in this browser',

@@ -163,6 +163,10 @@ const en = {
   locked: 'Locked', unlockBtn: 'Unlock with Face ID', unlockReason: 'Unlock Divan',
   // ws
   // errors from the computer, keyed by the daemon's error code
+  errUnknownModel: 'That model is not in this tool’s catalog.',
+  errUnknownEffort: 'That model does not support this effort level.',
+  errUnsupportedLimits: 'This tool cannot enforce turn or budget limits.',
+  errInvalidLimit: 'Limits must be positive finite numbers; turns must be an integer.',
   errUnknownTool: 'Unknown tool', errUnknownProvider: 'Unknown tool', errUnknownPermMode: 'Unknown permission mode',
   errInstallRunning: 'An installation is already running', errNpmMissing: 'Node.js (npm) is not installed on the computer',
   errInstallTimeout: 'The installation timed out', errInstallFailed: 'The installation failed',
@@ -194,6 +198,8 @@ export function t(key: Key, params?: Record<string, string | number>): string {
 /** Daemon error code -> translation key. The daemon always sends English text
  *  next to the code, which is what we fall back to for a code we don't know. */
 const ERR_KEYS: Record<string, Key> = {
+  unknown_model: 'errUnknownModel', unknown_effort: 'errUnknownEffort',
+  unsupported_limits: 'errUnsupportedLimits', invalid_limit: 'errInvalidLimit',
   unknown_tool: 'errUnknownTool', unknown_provider: 'errUnknownProvider', unknown_perm_mode: 'errUnknownPermMode',
   install_running: 'errInstallRunning', npm_missing: 'errNpmMissing', install_timeout: 'errInstallTimeout',
   install_failed: 'errInstallFailed', install_no_cli: 'errInstallNoCli',
