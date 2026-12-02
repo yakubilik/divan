@@ -1,0 +1,116 @@
+/** Large normal transcripts with an in-memory RPC/storage fixture. No daemon. */
+const assert = require('node:assert/strict');
+require('./render-chat.cjs');
+const H = require('../src/history.ts');
+const { useStore, history } = require('../src/store.ts');
+const { client } = require('../src/ws.ts');
+const counts = new Map(), asked = [];
+const event = (id, seq) => ({ event: 'message.assistant', chat_id: id, seq, ts: seq, data: { segment: seq, text: `Fixture message ${seq}` } });
+const frame = (e) => client.handle(JSON.stringify({ type: 'event', ...e }));
+const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+const state = () => useStore.getState();
+const tick = () => new Promise((r) => setImmediate(r));
+let failPage = 0, gate = null;
+client.call = async (type, q) => {
+  if (type !== 'chat.get') return type === 'chat.list' ? { chats: [], groups: [] } : {};
+  asked.push(q);
+  if (gate) await gate;
+  if (failPage && --failPage === 0) throw Object.assign(Error('fixture offline'), { code: 'offline' });
+  const end = counts.get(q.chat_id) ?? 80, limit = q.limit ?? 500;
+  const first = q.before_seq ? Math.max(1, q.before_seq - limit) : q.since_seq ? q.since_seq + 1 : Math.max(1, end - limit + 1);
+  const last = q.before_seq ? q.before_seq - 1 : q.since_seq ? Math.min(end, q.since_seq + limit) : end;
+  return { chat: { id: q.chat_id }, busy: false, more: !q.before_seq && last < end,
+    truncated: !q.since_seq && first > 1, events: range(first, last).map((n) => event(q.chat_id, n)) };
+};
+async function main() {
+  useStore.setState({ activeHostId: 'fixture', host: { id: 'fixture', token: 'dummy' } });
+  client.setStatus('online');
+  counts.set('long', 80);
+  await state().openChat('long');
+  client.setStatus('offline'); counts.set('long', 6200); client.setStatus('online');
+  frame(event('long', 6200));
+  asked.length = 0;
+  await state().openChat('long');
+  assert(asked.filter((q) => q.since_seq).length > 10);
+  assert.deepEqual(state().events.long.map((e) => e.seq), range(5201, 6200));
+  assert(state().truncated.long);
+  const reached = new Set(state().events.long.map((e) => e.seq));
+  while (state().truncated.long) {
+    await state().loadEarlier('long');
+    assert(state().events.long.length <= H.WINDOW);
+    for (const e of state().events.long) reached.add(e.seq);
+  }
+  assert.deepEqual([...reached].sort((a, b) => a - b), range(1, 6200));
+  counts.set('long', 6201);
+  const older = state().events.long;
+  frame(event('long', 6201));
+  assert.equal(state().events.long, older);
+  await state().openChat('long');
+  assert.equal(state().events.long, older);
+  while (state().later.long) {
+    await state().loadLater('long');
+    assert(state().events.long.length <= H.WINDOW);
+  }
+  assert.deepEqual(state().events.long.map((e) => e.seq), range(5202, 6201));
+
+  client.setStatus('offline'); counts.set('long', 8000); client.setStatus('online');
+  failPage = 3;
+  frame(event('long', 8000));
+  await assert.rejects(state().openChat('long'), /fixture offline/);
+  asked.length = 0;
+  await state().openChat('long');
+  assert.equal(asked[0].since_seq, 6201);
+  assert.deepEqual(state().events.long.map((e) => e.seq), range(7001, 8000));
+
+  for (let i = 0; i < H.MEMORY_CHATS + 5; i++) await state().openChat(`recent-${i}`);
+  assert(Object.keys(state().loadedChats).length <= H.MEMORY_CHATS);
+  assert(!state().events.long);
+  frame(event('long', 8001));
+  assert(!state().events.long);
+  const latest = `recent-${H.MEMORY_CHATS + 4}`, inactive = `recent-${H.MEMORY_CHATS + 3}`;
+  for (let n = 81; n <= 2000; n++) { frame(event(latest, n)); frame(event(inactive, n)); }
+  assert.equal(state().events[latest].length, H.WINDOW);
+  assert.equal(state().events[inactive].length, H.KEEP);
+  await state().openChat('long');
+  assert.equal(state().events.long.at(-1).seq, 8000);
+
+  let release;
+  gate = new Promise((r) => { release = r; });
+  const pending = state().openChat('deleted').catch(() => {});
+  await tick();
+  frame({ event: 'chat.deleted', data: { id: 'deleted' } });
+  release(); gate = null; await pending; await history.flush();
+  assert(!state().events.deleted && !state().loadedChats.deleted);
+
+  gate = new Promise((r) => { release = r; });
+  const unrelated = state().openChat('survivor');
+  await tick(); frame({ event: 'chat.deleted', data: { id: 'other-chat' } });
+  release(); gate = null; await unrelated;
+  assert(state().loadedChats.survivor);
+
+  const disk = new Map();
+  let releaseWrite;
+  const blocked = new Promise((r) => { releaseWrite = r; });
+  let wait = false;
+  const cache = new H.History({ storage: {
+    read: async (k) => disk.get(k) ?? null,
+    write: async (k, text) => { if (wait) await blocked; disk.set(k, text); },
+    remove: async (k) => { disk.delete(k); },
+    list: async () => [...disk.keys()].map((key, at) => ({ key, at })),
+  } });
+  for (let i = 0; i < H.MAX_CHATS + 5; i++) {
+    cache.touch('fixture', String(i), () => H.snapshot({ id: String(i) }, [event(String(i), 1)], false, i));
+    await cache.flush();
+  }
+  assert.equal(disk.size, H.MAX_CHATS);
+  wait = true;
+  cache.touch('fixture', 'pending', () => H.snapshot({}, [event('pending', 1)], false, 1));
+  const writing = cache.flush(); await tick();
+  const removing = cache.forgetHost('fixture');
+  releaseWrite(); await writing; await removing;
+  assert.equal(disk.size, 0);
+  console.log('History bounds: long reconnect, interrupted replay, bidirectional pages, live/inactive limits, LRU reopen, deletion race and disk pruning passed');
+}
+main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(async () => {
+  await history.flush(); client.disconnect(); client.__outbox.stop();
+});

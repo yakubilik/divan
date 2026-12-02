@@ -109,7 +109,7 @@ const EXTRA = {
     deleteAsync: () => Promise.resolve(), copyAsync: () => Promise.resolve(),
     makeDirectoryAsync: () => Promise.resolve(),
     createUploadTask: () => ({ uploadAsync: () => Promise.resolve({ status: 200, body: '{}' }) }),
-    FileSystemUploadType: { MULTIPART: 1 }, File: class {}, Directory: class {},
+    FileSystemUploadType: { MULTIPART: 1 }, ...require('./memory-files.cjs'),
   },
   'expo-secure-store': { getItemAsync: () => Promise.resolve(null),
                          setItemAsync: () => Promise.resolve(), deleteItemAsync: () => Promise.resolve() },

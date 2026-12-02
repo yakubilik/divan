@@ -219,6 +219,7 @@ final class LinkDial {
 
   private let route: LinkRoute
   private let identity: SecIdentity?
+  private let bridge: LinkBridge?
   private let queue: DispatchQueue
   private let expected: Int
   private var tries: [NWConnection] = []
@@ -226,9 +227,10 @@ final class LinkDial {
   private var finished = false
   private var done: ((NWConnection?) -> Void)?
 
-  init(route: LinkRoute, identity: SecIdentity?, queue: DispatchQueue) {
+  init(route: LinkRoute, identity: SecIdentity?, queue: DispatchQueue, bridge: LinkBridge?) {
     self.route = route
     self.identity = identity
+    self.bridge = bridge
     self.queue = queue
     self.expected = route.addrs.compactMap(endpoint).count + (route.relay.flatMap(endpoint) == nil ? 0 : 1)
       + (route.tunnel == nil ? 0 : 1)
@@ -248,13 +250,13 @@ final class LinkDial {
         self.attempt(host, port, serverName: self.route.relayName)
       }
     }
-    if let name = route.tunnel {
+    if let bridge {
       // The same head start, and the same TLS: the bridge is a local port
       // whose far end is the door, by way of the tunnel.
       let wait = direct.isEmpty ? 0 : Self.relayHeadStart
       queue.asyncAfter(deadline: .now() + wait) { [weak self] in
         guard let self, !self.finished else { return }
-        LinkBridge.shared(name).port { [weak self] port in
+        bridge.port { [weak self] port in
           self?.queue.async {
             guard let self, !self.finished else { return }
             guard let port, let local = NWEndpoint.Port(rawValue: port) else {
@@ -415,16 +417,19 @@ final class LinkBridge {
   private static var all: [String: LinkBridge] = [:]
   private static let lock = NSLock()
 
-  /// One for each tunnel, for as long as the app runs.
-  static func shared(_ name: String) -> LinkBridge {
+  /// Pairing operations and open tunnels each own one reference.
+  static func acquire(_ name: String) -> LinkBridge {
     lock.lock()
     defer { lock.unlock() }
-    if let have = all[name] { return have }
+    if let have = all[name] { have.owners += 1; return have }
     let made = LinkBridge(name: name)
     all[name] = made
     return made
   }
 
+  private let name: String
+  private var owners = 1 // protected by the registry lock
+  private var closed = false // confined to queue
   private let url: URL?
   private let queue: DispatchQueue
   private var listener: NWListener?
@@ -434,8 +439,32 @@ final class LinkBridge {
   private var suspended = false
 
   private init(name: String) {
+    self.name = name
     url = URL(string: "wss://\(name)/")
     queue = DispatchQueue(label: "dev.divan.link.bridge")
+  }
+
+  func release() {
+    Self.lock.lock()
+    guard owners > 0 else { Self.lock.unlock(); return }
+    owners -= 1
+    let last = owners == 0
+    if last, Self.all[name] === self { Self.all[name] = nil }
+    Self.lock.unlock()
+    if last { queue.async { self.close() } }
+  }
+
+  private func close() {
+    guard !closed else { return }
+    closed = true
+    listener?.stateUpdateHandler = nil
+    listener?.newConnectionHandler = nil
+    listener?.cancel()
+    listener = nil
+    port = 0
+    for leg in Array(legs.values) { leg.close() }
+    legs = [:]
+    answer(nil)
   }
 
   /// The app went to the background. iOS takes a suspended app's listening
@@ -453,7 +482,7 @@ final class LinkBridge {
   /// been in the background since it was. Calls back on the bridge's own queue.
   func port(_ done: @escaping (UInt16?) -> Void) {
     queue.async {
-      guard self.url != nil else { return done(nil) }
+      guard !self.closed, self.url != nil else { return done(nil) }
       if let listener = self.listener, listener.state == .ready, self.port != 0, !self.suspended {
         return done(self.port)
       }
@@ -493,7 +522,7 @@ final class LinkBridge {
       }
     }
     listener.newConnectionHandler = { [weak self] inbound in
-      guard let self else { return inbound.cancel() }
+      guard let self, !self.closed else { return inbound.cancel() }
       let leg = LinkLeg(inbound: inbound, url: url, queue: self.queue) { [weak self] leg in
         self?.legs[ObjectIdentifier(leg)] = nil
       }
@@ -634,7 +663,8 @@ public enum LinkPairing {
       do { (tag, point) = try LinkKeys.make(route.fp) } catch {
         return done(.failure(error as? LinkError ?? LinkError("key", "\(error)")))
       }
-      let dial = LinkDial(route: route, identity: nil, queue: queue)
+      let bridge = route.tunnel.map(LinkBridge.acquire)
+      let dial = LinkDial(route: route, identity: nil, queue: queue, bridge: bridge)
       var connection: NWConnection?
       var finished = false
       var timeout: DispatchWorkItem?
@@ -646,6 +676,7 @@ public enum LinkPairing {
         dial.cancel()
         connection?.cancel()
         connection = nil
+        bridge?.release()
         if case .failure = result { LinkKeys.drop(tag) }
         done(result)
       }
@@ -720,12 +751,15 @@ public final class LinkTunnel {
   private var pipes: [ObjectIdentifier: LinkPipe] = [:]
   private var waiting: [LinkPipe] = []
   private var dialling = 0
+  private var bridge: LinkBridge?
+  private var closed = false
   private var suspended = false
   public private(set) var port: UInt16 = 0
 
   public init(route: LinkRoute, queue: DispatchQueue) {
     self.route = route
     self.queue = queue
+    self.bridge = route.tunnel.map(LinkBridge.acquire)
   }
 
   /// Runs on `queue`. The app went to the background: the listener is not
@@ -738,6 +772,7 @@ public final class LinkTunnel {
   /// Runs on `queue`. The port the app should dial, the same one as last time
   /// when it can be had: addresses built from it are already on screen.
   public func open(_ done: @escaping (Result<UInt16, LinkError>) -> Void) {
+    guard !closed else { return done(.failure(LinkError("closed", "the tunnel was closed"))) }
     if let listener, listener.state == .ready, port != 0, !suspended { return done(.success(port)) }
     suspended = false
     guard let old = listener else { return listen(on: port, fallback: port != 0, done) }
@@ -760,6 +795,7 @@ public final class LinkTunnel {
   }
 
   private func listen(on wanted: UInt16, fallback: Bool, _ done: @escaping (Result<UInt16, LinkError>) -> Void) {
+    guard !closed else { return done(.failure(LinkError("closed", "the tunnel was closed"))) }
     let params = NWParameters.tcp
     // Loopback only, by the address it is bound to below. Another app on this
     // phone can still dial it, and gets what a tailnet neighbour gets: a
@@ -771,9 +807,15 @@ public final class LinkTunnel {
     guard let listener = try? NWListener(using: params) else {
       return done(.failure(LinkError("listen", "could not open a local port")))
     }
+    self.listener = listener
     var answered = false
     listener.stateUpdateHandler = { [weak self, weak listener] state in
       guard let self, let listener else { return }
+      if self.closed {
+        listener.cancel()
+        if !answered { answered = true; done(.failure(LinkError("closed", "the tunnel was closed"))) }
+        return
+      }
       switch state {
       case .ready:
         if answered { return }
@@ -782,6 +824,7 @@ public final class LinkTunnel {
         self.port = listener.port?.rawValue ?? 0
         done(.success(self.port))
       case .failed, .cancelled:
+        if self.listener === listener { self.listener = nil }
         if answered { return }
         answered = true
         listener.cancel()
@@ -794,8 +837,8 @@ public final class LinkTunnel {
       }
     }
     listener.newConnectionHandler = { [weak self] inbound in
-      guard let self else { return inbound.cancel() }
-      let pipe = LinkPipe(inbound: inbound, route: self.route, queue: self.queue) { [weak self] pipe in
+      guard let self, !self.closed else { return inbound.cancel() }
+      let pipe = LinkPipe(inbound: inbound, route: self.route, queue: self.queue, bridge: self.bridge) { [weak self] pipe in
         self?.pipes[ObjectIdentifier(pipe)] = nil
       }
       self.pipes[ObjectIdentifier(pipe)] = pipe
@@ -807,7 +850,7 @@ public final class LinkTunnel {
   }
 
   private func next() {
-    while dialling < Self.dialsAtOnce, !waiting.isEmpty {
+    while !closed, dialling < Self.dialsAtOnce, !waiting.isEmpty {
       let pipe = waiting.removeFirst()
       dialling += 1
       pipe.dial { [weak self] in
@@ -819,11 +862,15 @@ public final class LinkTunnel {
   }
 
   public func close() {
+    guard !closed else { return }
+    closed = true
     listener?.cancel()
     listener = nil
     waiting = []
-    for pipe in pipes.values { pipe.close() }
+    for pipe in Array(pipes.values) { pipe.close() }
     pipes = [:]
+    bridge?.release()
+    bridge = nil
   }
 }
 
@@ -831,6 +878,7 @@ public final class LinkTunnel {
 final class LinkPipe {
   private let inbound: NWConnection
   private let route: LinkRoute
+  private let bridge: LinkBridge?
   private let queue: DispatchQueue
   private let onClose: (LinkPipe) -> Void
   private var outbound: NWConnection?
@@ -839,8 +887,9 @@ final class LinkPipe {
   private var back: LinkFeed?
   private var closed = false
 
-  init(inbound: NWConnection, route: LinkRoute, queue: DispatchQueue, onClose: @escaping (LinkPipe) -> Void) {
+  init(inbound: NWConnection, route: LinkRoute, queue: DispatchQueue, bridge: LinkBridge?, onClose: @escaping (LinkPipe) -> Void) {
     self.inbound = inbound
+    self.bridge = bridge
     self.route = route
     self.queue = queue
     self.onClose = onClose
@@ -871,7 +920,7 @@ final class LinkPipe {
       close()
       return queue.async(execute: dialled)
     }
-    let dial = LinkDial(route: route, identity: identity, queue: queue)
+    let dial = LinkDial(route: route, identity: identity, queue: queue, bridge: bridge)
     self.dial = dial
     dial.start { [weak self] conn in
       dialled()

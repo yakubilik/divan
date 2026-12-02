@@ -156,6 +156,7 @@ async function rules() {
   {
     const r = rig({ online: true, answer: async () => { throw offline(); } });
     await r.ob.add('h1', 'c1', 'for the other computer');
+    await settle();
     r.ob.items = r.ob.items.map((m) => ({ ...m, host: 'h2' }));
     r.setAnswer(ack);
     r.ob.link(true);
@@ -325,6 +326,7 @@ async function live() {
 
 const ready = (async () => {
   for (const [name, fn] of [['rules', rules], ['bubble', bubble], ['live', live]]) {
+    if (name === 'live' && process.argv.includes('--unit-only')) continue;
     try { await fn(); } catch (e) { check(`${name}: ran (${e?.stack || e})`, false); }
   }
 })();
