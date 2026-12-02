@@ -36,8 +36,10 @@ class Phone:
     def __init__(self, port: int, token: str, lang: str = "tr", kind: str = "general", chat_id: str | None = None,
                  host: str = "127.0.0.1", codec_name: str = "opus", resume: str | None = None, quiet: bool = True):
         self.url = f"ws://{host}:{port}/talk?token={token}"
+        # Offered as the app offers them: Opus first, PCM always. The daemon
+        # picks (PCM where it has no libopus) and `ready` says which.
         self.hello = {"t": "hello", "v": 1, "kind": kind, "chat_id": chat_id, "lang": lang,
-                      "codecs": [codec_name], "resume": resume}
+                      "codecs": [codec_name] if codec_name == "pcm16" else ["opus", "pcm16"], "resume": resume}
         self.codec_name, self.quiet = codec_name, quiet
         self.enc = codec.encoder(codec_name, wire.UP_RATE)
         self.dec = codec.decoder(codec_name, wire.DOWN_RATE)
@@ -76,6 +78,10 @@ class Phone:
         self._reader = asyncio.ensure_future(self._read())
         ready = await self.wait("ready", timeout)
         self.call_id = ready["call"]
+        if ready.get("codec") and ready["codec"] != self.codec_name:
+            self.codec_name = ready["codec"]
+            self.enc = codec.encoder(self.codec_name, wire.UP_RATE)
+            self.dec = codec.decoder(self.codec_name, wire.DOWN_RATE)
         self._pinger = asyncio.ensure_future(self._ping())
         return ready
 
@@ -278,7 +284,7 @@ class Phone:
         lat = sorted(self.latencies)
         return {"turns": len(lat), "ms_median": round(statistics.median(lat)) if lat else None,
                 "ms_p90": lat[int(len(lat) * 0.9)] if lat else None, "ms_max": lat[-1] if lat else None,
-                "underruns_ms": self.underruns_ms, "ended": self.ended, "error": self.error}
+                "underruns_ms": self.underruns_ms, "ended": self.ended, "error": self.error, "codec": self.codec_name}
 
 
 def load_wav(path: str) -> np.ndarray:

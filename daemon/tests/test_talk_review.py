@@ -449,3 +449,40 @@ def test_opus_goes_through_libopus_alone_and_falls_back_without_it(monkeypatch):
         out = np.concatenate([dec.decode(p) for i in range(0, len(tone), n) for p in enc.encode(tone[i:i + n])])
         assert len(out) == len(tone) and 3000 < np.abs(out[n * 5:]).max() < 20000
         assert all(len(p) < 200 for i in range(0, len(tone), n) for p in enc.encode(tone[i:i + n]))
+
+
+def test_a_short_answer_is_judged_without_the_names_hint(monkeypatch):
+    """The hint of chat names cost a spoken "yes" its confidence (-1.02 with it,
+    -0.21 without, on the same clip): a yes that was said could not run."""
+    monkeypatch.setattr(models, "Vad", _Switch)
+    events, hints_seen = [], []
+
+    class Stt:
+        def hear(self, pcm, langs, prefer, hints):
+            hints_seen.append(hints)
+            return models.Heard("Yes" if hints else "Yes.", "en", -1.0 if hints else -0.2, 0.0, 1.0, 10)
+
+    async def go():
+        import json
+        e = engine_mod.Engine(0)
+        e.stt, e.turn, e.brain = Stt(), SimpleNamespace(complete=lambda audio: 0.9), None
+
+        def send(data):
+            if data[4] == wire.J:
+                events.append(json.loads(data[5:]))
+        line = engine_mod.Line(e, send, {"call": "t", "lang": "en", "codec": "pcm16",
+                                         "hints": {"en": "alpha, README for the setup st..."}})
+        frame = (np.ones(320) * 3000).astype("<i2").tobytes()
+        t = 0
+        for on, seconds in ((True, 0.5), (False, 1.0)):
+            _Switch.on = on
+            for i in range(int(seconds * 50)):
+                line.feed(t, frame)
+                t += 20
+                await asyncio.sleep(0.005)
+        await asyncio.sleep(0.1)
+        line.close()
+    asyncio.run(go())
+    heard = [ev for ev in events if ev.get("ev") == "heard"]
+    assert len(heard) == 1 and heard[0]["conf"]["avg_logprob"] == -0.2, heard
+    assert hints_seen[-1] is None

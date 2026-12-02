@@ -328,6 +328,10 @@ guarantee is in code that no model can talk its way past
    phrase from the yes list; the recogniser must be confident of it; it must
    have 220 ms of speech in it; and the phone must have reported the read-back
    as played to its end. A yes spoken over the read-back is asked for again.
+   The confidence is the one heard without the names hint: with a hint ending
+   in a clipped chat title the same spoken Turkish yes scored -1.02 against -0.21
+   without, and -0.8 is the bar, so every short utterance heard below -0.5 is
+   heard a second time without it (about 340 ms more, on those only).
    Anything else drops the proposal, and what was said is heard afresh.
 3. **A proposal lapses** after 25 s. A yes later than that is a yes to nothing.
 4. **What is read back is what was said.** If fewer than two thirds of the
