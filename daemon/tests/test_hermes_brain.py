@@ -12,6 +12,7 @@ imports takes its place, behind a launcher that answers as the real one does.
 """
 import asyncio
 import json
+import os
 import stat
 import sys
 import tomllib
@@ -164,7 +165,7 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     o = p._options()
     srv = o.mcp_servers[hermes.SERVER]
     assert srv["type"] == "stdio" and srv["args"][-2:] == [str(hermes.HOST), "serve"]
-    assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1"}
+    assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1", "DIVAN_HERMES_SESSIONS": str(hermes.sessions_file())}
     # Hermes's own sections, in Hermes's order, after who the agent is here
     text = o.system_prompt["append"]
     marks = ["You are Hermes", "MEMORY GUIDANCE. SKILLS GUIDANCE.", "MEMORY BLOCK", "PROFILE BLOCK",
@@ -635,3 +636,74 @@ def test_a_skills_note_goes_with_the_next_message_once(tmp_path):
     asyncio.run(go())
     assert sent[0].startswith("first") and sent[0].endswith("changed.]") and sent[1] == "second"
     assert s.provider.skills_told.endswith("changed.]") and s.provider.skills_note is None
+
+
+
+def test_chats_are_kept_in_hermes_session_store(monkeypatch, tmp_path):
+    """Hermes's own importer takes each session of a Hermes chat in once per
+    change, the older copy going first so the new one keeps its title; a
+    session from a sign-in the pool moved away from stays, with the chat's
+    beginning in it; a session Hermes refused is not offered again until it
+    changes; a chat that is gone here goes there too."""
+    monkeypatch.setattr(hermes, "sessions_file", lambda: tmp_path / "map.json")
+    from divan import claude_memory
+    cwd = str(tmp_path / "proj")
+    homes = {None: tmp_path / "claude", "claude-b": tmp_path / "acct-b"}
+
+    def transcript(home, sid):
+        f = home / "projects" / claude_memory.sanitize(cwd) / f"{sid}.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("{}", encoding="utf-8")
+        return f
+    first, second = transcript(homes[None], "s1"), transcript(homes["claude-b"], "s2")
+    calls, n = [], iter(range(1, 100))
+
+    down = []
+
+    def fake(*args):
+        calls.append(args[1:2] + args[-1:])
+        if args[1] != "import":
+            return 0, "Deleted."
+        if down:
+            return None                     # the importer could not run: not a refusal
+        if args[-1].endswith("bad.jsonl"):
+            return 1, "Error: No user/assistant conversation turns found in it"
+        return 0, f"Imported Claude Code session as h{next(n)}"
+    monkeypatch.setattr(hermes, "_hermes", fake)
+
+    def home_of(provider, account):
+        if account == "gone":
+            raise KeyError(account)
+        return str(homes[account])
+    chat = {"id": "c1", "agent_id": "user:hermes", "provider": "claude", "account_id": "claude-b",
+            "provider_session_id": "s2", "cwd": cwd,
+            "session_ids": json.dumps({"claude:default-claude": "s1", "claude:claude-b": "s2"})}
+    gone = {**chat, "id": "c3", "session_ids": "{}", "account_id": "gone"}
+    other = {**chat, "id": "c2", "agent_id": None}
+    sync = lambda chats, busy=frozenset(): hermes.sync_sessions(chats, home_of, set(busy))
+
+    # both sign-ins' sessions; a chat on a sign-in that is gone does not stop the rest
+    assert sync([gone, chat, other]) == 2
+    assert set(calls) == {("import", str(first)), ("import", str(second))}
+    assert sync([chat]) == 0 and len(calls) == 2          # unchanged: not again
+    os.utime(second, (second.stat().st_mtime + 5,) * 2)
+    assert sync([chat], busy={"c1"}) == 0                         # mid-turn: next hour
+    assert sync([chat]) == 1
+    hid = json.loads((tmp_path / "map.json").read_text())["c1"]["s2"]["hermes_id"]
+    assert calls[2:] == [("delete", "--yes"), ("import", str(second))] and hid == "h3"
+
+    # a failure to run is tried again next hour, not taken for a refusal
+    down.append(1)
+    os.utime(first, (first.stat().st_mtime + 5,) * 2)
+    assert sync([chat]) == 0 and "s1" not in json.loads((tmp_path / "map.json").read_text())["c1"]
+    down.clear()
+    assert sync([chat]) == 1
+    calls.clear()
+
+    bad = transcript(homes[None], "bad")
+    refused = {**chat, "id": "c4", "provider_session_id": "bad", "session_ids": "{}", "account_id": None}
+    assert sync([chat, refused]) == 0 and sync([chat, refused]) == 0
+    assert calls.count(("import", str(bad))) == 1                   # refused once, not every hour
+
+    assert sync([]) == 0 and json.loads((tmp_path / "map.json").read_text()) == {}
+    assert calls.count(("delete", "--yes")) == 2                    # both of c1's; nothing for the refused one
