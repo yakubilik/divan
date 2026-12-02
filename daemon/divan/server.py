@@ -3228,10 +3228,8 @@ class Server:
         cat = PROVIDERS[provider].catalog()
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
-        # New chats open on Opus, even when a client asks for Fable: the phone
-        # and the panel resend the model they last showed, and that was Fable
-        # while it headed the list. Switching a chat to Fable stays possible
-        # (owner, 2 Dec 2026).
+        # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
+        # 2026); the catalog no longer offers it either.
         if provider == "claude" and model == "fable":
             model = "opus"
         effort = d.get("effort") or ("high" if cat["efforts"] else None)

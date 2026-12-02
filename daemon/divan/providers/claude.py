@@ -152,8 +152,6 @@ class ClaudeProvider(Provider):
     FALLBACK_MODELS = [
         {"id": "opus", "label": "Opus 5", "model_id": "claude-opus-5",
          "hint": "1M context · $5/$25 per 1M", "efforts": EFFORTS},
-        {"id": "fable", "label": "Fable 5.1", "model_id": "claude-fable-5-1",
-         "hint": "most capable · 1M context · $10/$50 per 1M", "efforts": EFFORTS},
         {"id": "sonnet", "label": "Sonnet 5", "model_id": "claude-sonnet-5",
          "hint": "1M context · $2/$10 per 1M", "efforts": EFFORTS},
         {"id": "haiku", "label": "Haiku 4.5", "model_id": "claude-haiku-4-5",

@@ -57,6 +57,9 @@ _cache: tuple[tuple, list[dict]] | None = None
 
 # The alias a chat opens on when nobody picks; it heads the list.
 DEFAULT = "opus"
+# Not offered at all: the owner wants no chat on Fable (2 Dec 2026). A client
+# that remembers it then falls back to the first row, as for any model gone.
+HIDDEN = {"fable"}
 
 
 def cli_path() -> str | None:
@@ -209,6 +212,8 @@ def _shape(cat: dict) -> list[dict] | None:
     best = cat.get("best")
     out: list[dict] = []
     for alias, spec in (cat.get("aliases") or {}).items():
+        if alias in HIDDEN:
+            continue
         model_id = (spec or {}).get("default")
         row = rows.get(model_id)
         if not row:
@@ -231,8 +236,7 @@ def _shape(cat: dict) -> list[dict] | None:
         # how a picker reads; the fallback keeps an unranked model last.
         out.append((row.get("advisor_rank") or 0, model))
     # The first row is what a chat opens on when nobody picks, on the daemon and
-    # on every client. That is the latest Opus, not the most capable model: the
-    # owner wants Opus everywhere by default (2 Dec 2026).
+    # on every client: the latest Opus (owner, 2 Dec 2026).
     out.sort(key=lambda pair: (pair[1]["id"] != DEFAULT, -pair[0]))
     return [m for _, m in out] or None
 
