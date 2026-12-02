@@ -926,3 +926,15 @@ stopped attempt; the adapter checks cancellation before sending the prompt.
 This guarantees idempotent acceptance and handoff, not exactly-once external
 side effects: after a CLI dies mid-turn, recovery may repeat provider work whose
 completion never reached the daemon.
+
+## Read-only MCP bridge
+
+The separate MCP bridge exposes `divan_list_chats`, `divan_read_chat`,
+`divan_chat_result`, `divan_list_tickets` and `divan_ticket`. Every returned
+string, including nested values and metadata, passes through the daemon's
+secret masker. Text limits apply after masking.
+
+`divan_ticket` keeps the queue's structured `verdict` (object, legacy text,
+or null) and its `steps` shape: `{stage, round, at, ended_at?, outcome?, pid?,
+model?, account?, note?}`. Verdict text leaves are limited to 4,000 characters;
+step notes are masked before the queue shortens them to 120 characters.

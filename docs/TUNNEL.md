@@ -387,7 +387,10 @@ host and port + 1: the gateway serves nothing without a pass on any door.
 One sign-in: `divan plane-login <person> <email>` makes a Plane session for
 that person with Plane's own Django shell (`[plane] shell`, e.g.
 `ssh me@plane-host docker exec -i plane-api-1 python manage.py shell`) and keeps
-it in the keychain as `rac-secret-plane-session-<person>`. The pass names whose
+it in the keychain as `rac-secret-plane-session-v2-<identity hash>`, using the
+exact configured person name. Legacy entries are migrated only when their
+folded name belongs to one configured person; colliding names need separate
+`plane-login` calls. The pass names whose
 device asked, and a request with no Plane session of its own is signed in as
 that person on its way to Plane. The session itself never reaches the browser.
 A person with none sees Plane's own sign-in.
