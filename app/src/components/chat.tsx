@@ -654,6 +654,20 @@ export function SwitchNote({ to, until, label, from, window: win, reason }: { to
   );
 }
 
+/** What Hermes's review after a turn wrote to its skills or memory, in Hermes's own words. */
+export function LearnedNote({ actions }: { actions: string[] }) {
+  const T = useT();
+  const c = useColors();
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}>
+      <Icon name="edit_square" size={16} color={c.muted} />
+      <Text style={{ fontSize: 12, color: c.muted, flex: 1, lineHeight: 17 }}>
+        {T('hermesLearned')}{actions.join(' · ')}
+      </Text>
+    </View>
+  );
+}
+
 /** One quiet line while a turn runs: a dot with a halo, then elapsed · tokens ·
  *  open tools · what it is doing. */
 export function WorkingRow({ phase, since, tokens, tools, hint }: {

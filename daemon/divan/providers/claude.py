@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import logging
 import time
@@ -337,12 +338,14 @@ class ClaudeProvider(Provider):
         }
 
     # ── lifecycle ──────────────────────────────────────────────────────────
-    def _options(self, fresh: bool = True) -> ClaudeAgentOptions:
-        c = self.cfg
+    def _model(self) -> str:
         # A chat saved on Fable, or moved to it by an older client, runs on
         # Opus: no chat runs on Fable (owner, 2 Dec 2026).
-        alias = "opus" if c.model == "fable" else c.model
-        model = claude_models.resolved(alias) or MODEL_ALIASES.get(alias, alias)
+        alias = "opus" if self.cfg.model == "fable" else self.cfg.model
+        return claude_models.resolved(alias) or MODEL_ALIASES.get(alias, alias)
+
+    def _env(self) -> dict[str, str]:
+        c = self.cfg
         # The account decides the environment: its config dir, and its key when
         # it was signed in with one. Anything inherited from the daemon's own
         # shell would quietly sign in as somebody else.
@@ -350,13 +353,19 @@ class ClaudeProvider(Provider):
         env.update({k: v for k, v in (c.account_env or {}).items() if k in ACCOUNT_ENV})
         if c.account_home:
             env["CLAUDE_CONFIG_DIR"] = c.account_home
-        # every account reads and writes the same memory for this folder
-        accounts.share_memory(env.get("CLAUDE_CONFIG_DIR"), c.cwd)
         if c.chat_id:
             env["DIVAN_CHAT_ID"] = c.chat_id
             env.update(legacy.chat_env(c.chat_id))
             # its own scratch folder: mktemp, tempfile and the tools land there, not in /tmp
             env["TMPDIR"] = self.scratch_dir()
+        return env
+
+    def _options(self, fresh: bool = True) -> ClaudeAgentOptions:
+        c = self.cfg
+        model = self._model()
+        env = self._env()
+        # every account reads and writes the same memory for this folder
+        accounts.share_memory(env.get("CLAUDE_CONFIG_DIR"), c.cwd)
         kw: dict[str, Any] = dict(
             env=env,
             cwd=c.cwd,
@@ -410,6 +419,50 @@ class ClaudeProvider(Provider):
         else:
             kw["can_use_tool"] = self._can_use_tool
         return ClaudeAgentOptions(**kw)
+
+    async def review(self, prompt: str, server: dict, system: str) -> list[dict] | None:
+        """The chat's session resumed as a copy (`--fork-session`, not saved),
+        asked `prompt` once, with no tool of its own and `server` as its only
+        server: what Hermes's review fork is, on Claude Code."""
+        from .. import hermes
+        if not self._session_id:
+            return None
+        argv = [_real_cli(), "-p", prompt, "--resume", self._session_id, "--fork-session",
+                "--no-session-persistence", "--model", self._model(),
+                "--output-format", "stream-json", "--verbose",
+                "--setting-sources", "", "--tools", "", "--disable-slash-commands",
+                "--strict-mcp-config", "--mcp-config",
+                json.dumps({"mcpServers": {hermes.SERVER: {"type": "stdio", **server}}}),
+                "--allowedTools", f"mcp__{hermes.SERVER}", "--append-system-prompt", system,
+                "--max-turns", str(hermes.REVIEW_MAX_STEPS)]
+        if self.cfg.effort:
+            argv += ["--effort", self.cfg.effort]
+        # Claude Code's own memory instructions would have it write Hermes's
+        # memory in the shape of Claude Code's memory files.
+        env = {**self._env(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+        out = await hermes.run_review_cli(argv, self.cfg.cwd, env)
+        if out is None:
+            return None
+        calls: dict[str, tuple[str, Any]] = {}
+        messages: list[dict] = []
+        for line in out.decode("utf-8", "replace").splitlines():
+            try:
+                ev = json.loads(line)
+                blocks = ev["message"]["content"] if ev.get("type") in ("assistant", "user") else []
+            except (ValueError, KeyError, TypeError):
+                continue
+            for b in blocks if isinstance(blocks, list) else []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use":
+                    calls[b.get("id")] = (b.get("name"), b.get("input"))
+                elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+                    content = b.get("content")
+                    text = content if isinstance(content, str) else "".join(
+                        x.get("text", "") for x in content or [] if isinstance(x, dict))
+                    name, args = calls[b["tool_use_id"]]
+                    messages += hermes.message_pair(b["tool_use_id"], name, args, text)
+        return messages
 
     async def _ensure_client(self, retry: bool = True) -> ClaudeSDKClient:
         if self._client is not None and self._reader is not None and self._reader.done():

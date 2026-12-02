@@ -12,7 +12,7 @@ from .accounts import DEFAULT_ID
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
-from . import attachments, naming, preamble, recap, residents, secrets, structured_approval
+from . import attachments, hermes, naming, preamble, recap, residents, secrets, structured_approval
 from .pool import Wait
 from .security import PathPolicy
 from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, ProviderConfig
@@ -228,6 +228,8 @@ class ChatSession:
         # (`recap`). `_recap_again` is a turn that ended while one was asked.
         self._recapping: asyncio.Task | None = None
         self._recap_again = False
+        # Hermes's review after a turn, while one runs (`_review_if_due`).
+        self._reviewing: asyncio.Task | None = None
         # A move the pool asked for while this turn was running: the account it
         # goes to, and why. The turn is interrupted, and _run reads this once
         # the interrupt has come back, rather than tearing the provider down
@@ -898,6 +900,38 @@ class ChatSession:
         except Exception:
             log.exception("recap of chat %s failed", self.chat_id)
 
+    def _review_if_due(self) -> None:
+        """Hermes's review of this chat, when Hermes's counters say it is due
+        (`hermes.review`). Off the turn's own path, one at a time. The review
+        is written down even when it did nothing or failed: Hermes's counters
+        start again from a review either way, and a failing one is not paid
+        for again on every turn."""
+        brain = getattr(self.provider, "brain", None)
+        # Not for a routine's chat, as Hermes does not review a cron run.
+        if (brain is None or not brain.review or self.cfg.demo or self._job
+                or (self._reviewing and not self._reviewing.done())):
+            return
+        scopes = hermes.due(brain.review,
+                            self.db.tail_events(self.chat_id, hermes.SAID, hermes.COUNT_BACK),
+                            self.db.tail_events(self.chat_id, hermes.STEPS, hermes.COUNT_BACK),
+                            {scope: self.db.last_tool_use(self.chat_id, hermes.written_by(scope))
+                             for scope in hermes.WRITES})
+        if scopes:
+            self._reviewing = asyncio.create_task(self._review(self.provider, brain, scopes))
+
+    async def _review(self, provider, brain, scopes: set[str]) -> None:
+        try:
+            actions = await hermes.review(provider, brain, scopes)
+            # Not through `emit`: a note about the chat is not something
+            # happening in it, and does not bring an archived chat back.
+            if self.db.get_chat(self.chat_id) is not None:
+                await self.broadcast(self.db.append_event(
+                    self.chat_id, hermes.REVIEW_EVENT, {"scopes": sorted(scopes), "actions": actions}))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("hermes review of chat %s failed", self.chat_id)
+
     def _named_for_agent(self, chat: dict) -> bool:
         """A chat still called what its agent is called, before a word is said
         in it. A client that opens a chat with an agent titles it after the
@@ -1130,6 +1164,8 @@ class ChatSession:
         if not res.is_error:
             self._rename_if_due()
             self._recap_now()
+            if res.stop_reason != "interrupted":
+                self._review_if_due()
 
     async def _past_auth_failure(self, res, owner, text, prompt, attachments):
         """Get a turn the tool refused to authenticate through, if it can be.
@@ -1253,7 +1289,14 @@ class ChatSession:
         if self.provider:
             await self.provider.interrupt()
 
+    def _stop_review(self) -> None:
+        # Its CLI goes with it (`hermes.run_review_cli`); a daemon that comes
+        # back counts the chat again.
+        if self._reviewing and not self._reviewing.done():
+            self._reviewing.cancel()
+
     async def close(self) -> None:
+        self._stop_review()
         await self.interrupt()
         if self.running and not self.running.done():
             self.running.cancel()
@@ -1277,6 +1320,7 @@ class ChatSession:
         memory is handed back, for the server to keep on disk.
         """
         queued, self.queued = list(self.queued), []
+        self._stop_review()
         if self.running and not self.running.done():
             self.running.cancel()
             await asyncio.gather(self.running, return_exceptions=True)

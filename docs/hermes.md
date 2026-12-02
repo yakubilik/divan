@@ -47,14 +47,40 @@ own approval policy treats them has not been tried against a signed-in Codex.
 If `write_approval` is on in Hermes's config, a write is staged and Hermes's
 answer names a command of its own interface; approving it is done in Hermes.
 
+## The review after a turn
+
+Hermes Agent learns without being asked: after a turn, on two counters, it
+forks the agent, hands it the conversation and one of its review prompts, and
+lets it write skills and memory. The same happens to a Hermes chat here, on
+the chat's own tool and sign-in.
+
+- **When.** Hermes's counters and its config: the memory review after
+  `memory.nudge_interval` messages from the person, the skill review after
+  `skills.creation_nudge_interval` tool calls, each counted since that review
+  last ran or since the chat itself last wrote memory or a skill.
+  `auxiliary.background_review.enabled: false` turns it off.
+- **What runs.** A copy of the chat's session that is not saved: on Claude
+  Code, the session resumed with `--fork-session`; on Codex, `codex exec fork
+  --ephemeral` in a read-only sandbox. It is asked the prompt Hermes picks for
+  what is due, as Hermes's install has it. Its only tools are the ones
+  Hermes's review may use (the skill tools, and memory when memory is
+  reviewed), served by `hermes_host.py` under Hermes's review origin, so
+  Hermes's own guards for an unattended review answer: a skill is read before
+  it is changed, and a memory entry is not removed without approval (Hermes
+  stages it; approving is done in Hermes).
+- **What shows.** What it changed, in Hermes's words ("User profile
+  updated"), as one line on the chat's timeline (`hermes.review`). A review
+  that changed nothing shows nothing.
+
+A review spends the chat's sign-in like a turn does. The Codex review has not
+been run against a signed-in Codex.
+
 ## What is not there
 
 The loop is Claude Code's or Codex's. These parts of Hermes Agent are not part
 of a chat here:
 
 - its session search (the chats of this app are not in Hermes's session store);
-- its review after a session, which is what writes skills and memory without
-  being asked;
 - its curator, which runs when Hermes itself runs.
 
 A chat's CLI that was already running when Hermes Agent was installed keeps

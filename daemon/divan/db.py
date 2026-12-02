@@ -681,6 +681,16 @@ class DB:
         return [{"seq": r["seq"], "chat_id": r["chat_id"], "event": r["type"],
                  "data": json.loads(r["payload"]), "ts": r["ts"]} for r in rows]
 
+    def last_tool_use(self, chat_id: str, tools: tuple[str, ...]) -> int:
+        """The seq of the chat's newest call of one of `tools`, 0 for none."""
+        if not tools:
+            return 0
+        holes = ",".join("?" * len(tools))
+        row = self._c.execute(
+            f"SELECT MAX(seq) FROM events WHERE chat_id=? AND type='tool.use' "
+            f"AND json_extract(payload, '$.tool') IN ({holes})", (chat_id, *tools)).fetchone()
+        return int(row[0] or 0)
+
     def spoken(self, chat_id: str) -> list[dict]:
         """What was said in a chat, by either side, oldest first: no tool
         calls, no deltas. What `naming` reads."""

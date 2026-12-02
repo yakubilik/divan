@@ -28,6 +28,17 @@ Where this differs from a tool called inside Hermes's own loop, and why:
 
     <hermes launcher> hermes_host.py serve     # MCP over stdio
     <hermes launcher> hermes_host.py prompt    # the system-prompt section, as JSON
+    <hermes launcher> hermes_host.py summary   # a review's actions, in Hermes's words
+
+Hermes's review after a turn (`agent/background_review.py`) is a fork of the
+agent, handed the conversation and one of Hermes's review prompts, allowed only
+the skill tools (and memory, when the memory review is due). Here the fork is
+the chat's own tool, resumed as a copy of the chat (`hermes.py`). What this
+file adds for it is what the fork would have had inside Hermes: the prompt and
+the cadence from `prompt`, and, under `serve` with `DIVAN_HERMES_REVIEW` set,
+only the tools the review may use, called as Hermes's review calls them (its
+write origin), so that Hermes's own guards for an unattended review apply:
+read a skill before changing it, no memory entry removed unattended.
 
 `prompt` prints what Hermes would have put in its own system prompt for these
 tools: its guidance, the memory and user-profile blocks, the skill index. It is
@@ -36,6 +47,7 @@ session shows in the next one.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -57,29 +69,42 @@ HOST_TOOLSETS = ("terminal", "file", "web")
 #: `memory_tool`'s own parameters (`agent/inline_tool_executors.py`, `_memory`).
 MEMORY_ARGS = ("action", "target", "content", "old_text", "new_text", "operations")
 
+#: The scopes of a review this server serves, from `DIVAN_HERMES_REVIEW`:
+#: "memory", "skills". Empty for a chat.
+REVIEW_ENV = "DIVAN_HERMES_REVIEW"
+
 INSTRUCTIONS = (
     "Hermes Agent's skills and persistent memory on this computer. skills_list and "
     "skill_view read the skill library; skill_manage records or fixes a skill; memory "
     "keeps the few facts that hold for every session.")
 
 
+def review_scopes() -> set[str]:
+    return {x for x in os.environ.get(REVIEW_ENV, "").split(",") if x in ("memory", "skills")}
+
+
 def definitions() -> dict[str, dict[str, Any]]:
-    """Hermes's own definition of each tool, as its model would be shown it."""
+    """Hermes's own definition of each tool, as its model would be shown it.
+    For a review, only the toolsets Hermes's review allows
+    (`_review_tool_whitelist`): skills, and memory when memory is reviewed."""
     from model_tools import get_tool_definitions
 
     # Only the two toolsets these tools belong to: asking for all of them has
     # Hermes check every provider it could talk to, which is slow and noisy.
+    scopes = review_scopes()
+    toolsets = (["skills", "memory"] if not scopes or "memory" in scopes else ["skills"])
     found = {d["function"]["name"]: d["function"]
-             for d in (get_tool_definitions(enabled_toolsets=["skills", "memory"],
-                                            quiet_mode=True) or [])
+             for d in (get_tool_definitions(enabled_toolsets=toolsets, quiet_mode=True) or [])
              if isinstance(d, dict) and d.get("type") == "function"}
     return {name: found[name] for name in TOOLS if name in found}
 
 
 def call(name: str, args: dict[str, Any]) -> str:
     """One tool call, answered by Hermes. Returns Hermes's JSON string."""
-    if name not in TOOLS:
-        return json.dumps({"success": False, "error": f"unknown tool {name!r}"})
+    if name not in TOOLS or name == "memory" and review_scopes() and "memory" not in review_scopes():
+        # Hermes's review refuses a tool outside its whitelist where it is
+        # called, not only by leaving it out of the list.
+        return json.dumps({"success": False, "error": f"{name!r} is not available here"})
     args = {k: v for k, v in (args or {}).items() if v is not None}
     if name == "memory":
         from tools.memory_tool import load_on_disk_store, memory_tool
@@ -162,7 +187,50 @@ def prompt_section() -> dict[str, Any]:
             available_toolsets={"skills", "memory", *HOST_TOOLSETS})
     return {"tools": sorted(names), "guidance": " ".join(g for g in guidance if g),
             "memory": [b for b in blocks if b], "skills": skills or "",
-            "cannot_serve": cannot_serve()}
+            "cannot_serve": cannot_serve(),
+            "review": review_settings(names, memory_on or profile_on)}
+
+
+def review_settings(names: set[str], memory_on: bool) -> dict[str, Any] | None:
+    """When Hermes would review a turn and what it would ask, or None when it
+    would not review at all. The cadence is Hermes's two counters, read from
+    the config keys and with the defaults Hermes's agent reads them with
+    (`agent/agent_init.py`); the prompts are the ones Hermes picks for each
+    scope (`_PROMPT_NAME_BY_SCOPE`). A counter of 0, or a store or tool that is
+    off, turns that half off, as it does there."""
+    try:
+        from agent import background_review as br
+        from hermes_cli.config import load_config_readonly
+
+        enabled, _task = br.load_background_review_settings()
+        if not enabled:
+            return None
+        from tools.memory_tool import get_builtin_memory_config
+
+        cfg = load_config_readonly() or {}
+        memory_every = int(get_builtin_memory_config(cfg).get("nudge_interval", 10))
+        skills_every = 10
+        with contextlib.suppress(Exception):     # as Hermes reads it (`_apply_agent_section`)
+            skills_every = int(cfg.get("skills", {}).get("creation_nudge_interval", 10))
+        notify = str(((cfg.get("display") or {}).get("memory_notifications", "on")))
+        prompts = {key: getattr(br, br._PROMPT_NAME_BY_SCOPE[scope])
+                   for key, scope in (("memory", (True, False)), ("skills", (False, True)),
+                                      ("both", (True, True)))}
+    except Exception as exc:
+        sys.stderr.write(f"hermes_host: no review settings: {type(exc).__name__}: {exc}\n")
+        return None
+    return {"memory_every": memory_every if memory_on and "memory" in names else 0,
+            "skills_every": skills_every if "skill_manage" in names else 0,
+            "prompts": prompts, "notify": notify}
+
+
+def summary(messages: list[dict], notify: str = "on") -> list[str]:
+    """What a review did, in the lines Hermes shows for its own review
+    (`summarize_background_review_actions`), from the review's tool calls and
+    results in the shape Hermes's messages have."""
+    from agent.background_review import summarize_background_review_actions
+
+    return summarize_background_review_actions(messages, [], notify)
 
 
 async def serve() -> None:
@@ -193,6 +261,16 @@ async def serve() -> None:
 
     server = Server(SERVER_NAME, instructions=INSTRUCTIONS,
                     on_list_tools=list_tools, on_call_tool=call_tool)
+    if review_scopes():
+        # As Hermes's review fork does before it runs: every call is then a
+        # background review's, and the read marks its guard keeps are one set
+        # for the whole review. Set here, before the server starts its tasks,
+        # so that each call's thread inherits them.
+        from tools.skill_manager_guards import _reset_background_review_read_marks
+        from tools.skill_provenance import BACKGROUND_REVIEW, set_current_write_origin
+
+        set_current_write_origin(BACKGROUND_REVIEW)
+        _reset_background_review_read_marks()
     async with stdio_server() as (read, write):
         # Hermes is imported only now: from here on the library has pointed
         # the process's stdout at stderr, so whatever Hermes or one of its
@@ -207,15 +285,15 @@ def main(argv: list[str]) -> int:
     os.environ.setdefault("HERMES_QUIET", "1")
     os.environ.setdefault("HERMES_REDACT_SECRETS", "true")
     command = argv[0] if argv else ""
-    if command == "prompt":
+    if command in ("prompt", "summary"):
         # Anything written to stdout while Hermes imports must not be read as
         # the answer, a child process's output included: the descriptor itself
         # is pointed at stderr, and the answer goes to a copy kept aside.
         sys.stdout.flush()
         answer = os.fdopen(os.dup(1), "w", encoding="utf-8")
         os.dup2(2, 1)
-        section = prompt_section()
-        answer.write(json.dumps(section) + "\n")
+        result = prompt_section() if command == "prompt" else summary(**json.load(sys.stdin))
+        answer.write(json.dumps(result) + "\n")
         answer.close()
         return 0
     if command == "serve":
@@ -223,7 +301,7 @@ def main(argv: list[str]) -> int:
 
         anyio.run(serve)
         return 0
-    sys.stderr.write("usage: hermes_host.py serve | prompt\n")
+    sys.stderr.write("usage: hermes_host.py serve | prompt | summary\n")
     return 2
 
 

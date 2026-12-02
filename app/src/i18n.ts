@@ -313,6 +313,8 @@ const en = {
   ownShort: "Computer's own",
   pickMethodTitle: 'How do you want to sign in?',
   poolMovedTo: 'Moved to ',
+  // Hermes Agent's review after a turn wrote to its skills or memory (docs/hermes.md)
+  hermesLearned: 'Hermes learned: ',
   poolOrderOf: '{p} order',
   prefillsPage: 'Pre-fills the sign-in page.',
   ranCommands: 'Ran {n} commands',

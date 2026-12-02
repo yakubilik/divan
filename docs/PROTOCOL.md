@@ -535,6 +535,7 @@ than on the list.
 | `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
 | `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
+| `hermes.review` | ✓ | `{scopes, actions}` — Hermes Agent's review after a turn ran (`docs/hermes.md`). `scopes` is what it reviewed (`memory`, `skills`); `actions` is what it changed, in Hermes's own words, empty when it changed nothing or could not run |
 | `pool.updated` | – | `{settings, accounts}` — someone changed the pool from another device |
 | `update.available` | – | the whole of `update.status` — the daemon holds the fetch loop and says so when it finds this computer behind, or its panel stale |
 | `daemon.restarting` | – | `{state, reason, pending, deadline, forced}` — `state` is `draining` (waiting, and `pending` says for what; re-sent whenever that count moves), `stopping` (the sockets are about to close; reconnect rather than treating it as a dropped connection) or `cancelled` (it is not happening; sends are accepted again) |

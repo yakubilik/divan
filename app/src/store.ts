@@ -1746,7 +1746,7 @@ function guessMime(name: string) {
 
 export interface TimelineItem {
   key: string;
-  kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch';
+  kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch' | 'learned';
   data: any;
   result?: any;
   decision?: string | null;
@@ -1783,6 +1783,8 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
       // answer that follows comes from a session that was handed a summary.
       case 'account.switched': items.push({ key: `s${ev.seq}`, kind: 'switch', data: ev.data }); break;
       case 'pool.exhausted': items.push({ key: `x${ev.seq}`, kind: 'switch', data: { ...ev.data, to: null } }); break;
+      // Hermes's review after a turn, shown only when it changed something.
+      case 'hermes.review': if (ev.data?.actions?.length) items.push({ key: `h${ev.seq}`, kind: 'learned', data: ev.data }); break;
     }
   }
   return groupTools(items);
