@@ -287,7 +287,7 @@ class TurkishVoice:
     audio already sent buys time for, so the phone never runs dry."""
 
     RIGHT, EVERY = 2, 1
-    STEPS = (1, 3, 5, 8, 12)        # frames per chunk; the last repeats
+    STEPS = (1, 2, 4, 6, 10, 12)    # frames per chunk; the last repeats
     RATE = 24000
     SOFT = "\u2060"                 # ends a piece that stops mid-sentence: no pause after it
 

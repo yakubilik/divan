@@ -740,11 +740,23 @@ async def serve(path: str, idle_exit: float = 0.0) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Divan talk engine")
-    ap.add_argument("--socket", required=True)
+    ap.add_argument("--socket")
+    ap.add_argument("--fetch", action="store_true",
+                    help="download and load every model once, say what was found, and leave: run it before "
+                         "the first call, which would otherwise wait for several gigabytes")
     ap.add_argument("--idle-exit", type=float, default=0.0,
                     help="leave after this many seconds without a call (0: stay)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    if args.fetch:
+        async def fetch() -> int:
+            engine = Engine(1)
+            await engine.load()
+            print(json.dumps(engine.stats()))
+            return 1 if engine.error else 0
+        raise SystemExit(asyncio.run(fetch()))
+    if not args.socket:
+        ap.error("--socket is needed")
     asyncio.run(serve(args.socket, args.idle_exit))
 
 
