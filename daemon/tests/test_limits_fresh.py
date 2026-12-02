@@ -44,3 +44,47 @@ def test_fresh_asks_the_service_and_a_plain_read_does_not(monkeypatch):
     assert asked == ["claude-a"]
     row = fresh["accounts"]["claude-a"][0]
     assert row["utilization"] == 0.1 and row["status"] == "allowed"
+
+
+def test_the_loop_tells_the_devices_when_a_figure_moves(monkeypatch):
+    """Every other sign-in used to keep its last turn's figure for as long as
+    nothing ran on it. While a device is connected the loop asks for all of
+    them, and says so only when one moved."""
+    srv = Server.__new__(Server)
+    srv.accounts = {"claude-a": acct.Account(id="claude-a", provider="claude", label="a")}
+    srv.limits = {}
+    srv._usage_asked = {}
+    srv.db = DB(Path(tempfile.mkdtemp()) / "db.sqlite")
+    srv._sweep_later = lambda key: None
+    srv.draining = None
+    srv.clients = {}
+    srv.USAGE_POLL_S = 0
+    srv.USAGE_EVERY_S = 0
+    told: list[dict] = []
+    passes = {"n": 0}
+
+    def read(a):
+        passes["n"] += 1
+        if passes["n"] >= 3:
+            srv.draining = {"why": "test"}
+        return [{"window": "five_hour", "utilization": 0.2, "resets_at": 9e9}]
+    monkeypatch.setattr(servermod.usagemod, "read", read)
+
+    async def broadcast(ev):
+        told.append(ev)
+    srv.broadcast = broadcast
+
+    # No device: no request at all.
+    async def one_idle_pass():
+        task = asyncio.create_task(srv.usage_loop())
+        await asyncio.sleep(0.05)
+        task.cancel()
+    asyncio.run(one_idle_pass())
+    assert passes["n"] == 0 and told == []
+
+    srv.clients = {object(): None}
+    asyncio.run(asyncio.wait_for(srv.usage_loop(), 5))
+    # Asked every pass; told once, when the figure first appeared.
+    assert passes["n"] == 3
+    assert [e["event"] for e in told] == ["limits.changed"]
+    assert told[0]["data"]["accounts"]["claude-a"][0]["utilization"] == 0.2

@@ -515,6 +515,10 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
     if (ev.event === 'routines.changed') void loadResidents(key, c, set);
     const line = activityText(ev);
     if (line) pushActivity(set, key, name, ev, line);
+    // The computer asked the service and a sign-in's plan moved.
+    if (ev.event === 'limits.changed' && ev.data?.accounts) {
+      patch(set, key, (slot) => ({ ...slot, limits: ev.data.accounts }));
+    }
     // A finished turn is when spend and plan usage actually moved.
     if (ev.event === 'turn.done') {
       c.call('limits.get', {})

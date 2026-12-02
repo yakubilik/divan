@@ -876,6 +876,38 @@ class Server:
     def _limit_rows(self, key: str) -> list[dict]:
         return sorted(self.limits.get(key, {}).values(), key=lambda x: str(x.get("window")))
 
+    #: How often the plans are asked for while anybody is looking.
+    USAGE_POLL_S = 60.0
+
+    def _limits_view(self) -> dict:
+        return {k: sorted(v.values(), key=lambda x: str(x.get("window")))
+                for k, v in self.limits.items()}
+
+    async def usage_loop(self) -> None:
+        """Keep every sign-in's figure current while a device is connected.
+
+        A turn reports only the sign-in it runs on, so every other one showed
+        whatever its own last turn said, hours or a day old. Each pass asks the
+        service about all of them and tells the devices when anything moved."""
+        def marks() -> dict:
+            return {(k, w): (r.get("utilization"), r.get("status"), r.get("resets_at"))
+                    for k, v in self.limits.items() for w, r in v.items()}
+        while True:
+            await asyncio.sleep(self.USAGE_POLL_S)
+            if self.draining:
+                return
+            if not self.clients:
+                continue
+            try:
+                before = marks()
+                keys = [k for k, a in self.accounts.items() if a.provider == "claude"]
+                await asyncio.gather(*(self._fresh_usage(k) for k in keys), return_exceptions=True)
+                if marks() != before:
+                    await self.broadcast({"seq": None, "chat_id": None, "event": "limits.changed",
+                                          "data": {"accounts": self._limits_view()}, "ts": time.time()})
+            except Exception:
+                log.exception("plan usage pass failed")
+
     async def h_limits_get(self, dev: Device, d: dict) -> dict:
         """What is known of every sign-in's plan. `fresh` asks the service
         about each of them first: the stored figure is only as new as the last
