@@ -65,8 +65,6 @@ def test_the_loop_tells_the_devices_when_a_figure_moves(monkeypatch):
 
     def read(a):
         passes["n"] += 1
-        if passes["n"] >= 3:
-            srv.draining = {"why": "test"}
         return [{"window": "five_hour", "utilization": 0.2, "resets_at": 9e9}]
     monkeypatch.setattr(servermod.usagemod, "read", read)
 
@@ -83,8 +81,14 @@ def test_the_loop_tells_the_devices_when_a_figure_moves(monkeypatch):
     assert passes["n"] == 0 and told == []
 
     srv.clients = {object(): None}
-    asyncio.run(asyncio.wait_for(srv.usage_loop(), 5))
+
+    async def three_passes():
+        task = asyncio.create_task(srv.usage_loop())
+        while passes["n"] < 3:
+            await asyncio.sleep(0.01)
+        task.cancel()
+    asyncio.run(asyncio.wait_for(three_passes(), 5))
     # Asked every pass; told once, when the figure first appeared.
-    assert passes["n"] == 3
+    assert passes["n"] >= 3
     assert [e["event"] for e in told] == ["limits.changed"]
     assert told[0]["data"]["accounts"]["claude-a"][0]["utilization"] == 0.2

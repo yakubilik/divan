@@ -667,14 +667,14 @@ export const useStore = create<State>((set, get) => {
         if (st === 'stopping') setTimeout(() => client.poke('restart'), 1500);
         return;
       }
-      // What is left of the plan, straight from the tool. Kept per account so a
-      // second subscription's numbers never show up under the first.
       // The computer asked the service and a sign-in's plan moved.
       case 'limits.changed': {
         const accounts = (ev.data as { accounts?: Record<string, LimitWindow[]> } | null)?.accounts;
         if (accounts) set({ limits: accounts });
         return;
       }
+      // What is left of the plan, straight from the tool. Kept per account so a
+      // second subscription's numbers never show up under the first.
       case 'limits': {
         const chat = ev.chat_id ? get().chats[ev.chat_id] : null;
         const key = chat?.account_id || `default-${chat?.provider ?? 'claude'}`;

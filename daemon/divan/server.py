@@ -894,9 +894,8 @@ class Server:
                     for k, v in self.limits.items() for w, r in v.items()}
         while True:
             await asyncio.sleep(self.USAGE_POLL_S)
-            if self.draining:
-                return
-            if not self.clients:
+            # A restart can be called off, so draining skips a pass, never ends the loop.
+            if self.draining or not self.clients:
                 continue
             try:
                 before = marks()
