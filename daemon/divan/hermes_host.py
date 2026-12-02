@@ -38,7 +38,8 @@ file adds for it is what the fork would have had inside Hermes: the prompt and
 the cadence from `prompt`, and, under `serve` with `DIVAN_HERMES_REVIEW` set,
 only the tools the review may use, called as Hermes's review calls them (its
 write origin), so that Hermes's own guards for a review apply: read a skill
-before changing it, never delete one.
+before changing it, and delete one only by archiving a skill it made into
+another.
 
 `prompt` prints what Hermes would have put in its own system prompt for these
 tools: its guidance, the memory and user-profile blocks, the skill index. It is
