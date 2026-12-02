@@ -415,6 +415,9 @@ def run(srv: Server, client: TestClient, peer: FakePeer, peers_file: Path,
     check(f["host"] == "100.76.67.2" and f["port"] == 8790, "the QR's JSON is a link too")
     f = fleet.parse_link("http://100.76.67.2:8790/#t=tok&h=100.76.67.2&p=8790&n=PC&d=dd")
     check(f["token"] == "tok" and f["device_id"] == "dd", "so is a panel link")
+    f = fleet.parse_link("https://divan.example.com:443/#t=tok&d=dd")
+    check((f["host"], f["port"], f["token"]) == ("divan.example.com", 443, "tok"),
+          "and one that leaves the address to the URL", str(f))
     for bad in ("divan://pair?host=a b&token=t", "divan://pair?host=x&port=99999&token=t", ""):
         try:
             fleet.parse_link(bad)

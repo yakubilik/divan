@@ -454,9 +454,11 @@ def cmd_web(args: argparse.Namespace) -> None:
     dev, token = cfg.add_device(args.name, tunnel=bool(args.at))
     host, port = (args.at, 443) if args.at else ("127.0.0.1", cfg.port)
     scheme = "https" if args.at else "http"
-    url = f"{scheme}://{host}:{port}/#" + urlencode({
-        "t": token, "h": host, "p": port, "n": cfg.host_name, "d": dev.id,
-    })
+    # Token and device id, nothing else: the panel reads the address and the port
+    # off the page it was served from. A fragment of 100 characters or more does
+    # not survive a Cloudflare Access one-time-PIN sign-in (its form carries only
+    # a shorter one over), and the browser then lands on a panel with no key.
+    url = f"{scheme}://{host}:{port}/#" + urlencode({"t": token, "d": dev.id})
     print(f"Device: {dev.name} ({dev.id})")
     print(url)
     if args.at and not cfg.tunnel_allow_ips:

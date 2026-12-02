@@ -204,8 +204,10 @@ function loadAllHosts(): boolean {
 }
 
 /** A pairing handed over in the address bar: the `web` command opens the panel
- *  at …/#t=<token>&h=<host>&p=<port>&n=<name>. Consumed once, then wiped from
- *  the URL so the token does not sit in the address bar or in history. */
+ *  at …/#t=<token>&d=<device>, and the computer is the one that served the
+ *  page (`h`, `p` and `n` say otherwise, for a link from before). Consumed
+ *  once, then wiped from the URL so the token does not sit in the address bar
+ *  or in history. */
 function hostFromHash(): HostConfig | null {
   const hash = location.hash.replace(/^#/, '');
   if (!hash) return null;
@@ -215,7 +217,7 @@ function hostFromHash(): HostConfig | null {
   const cfg: HostConfig = {
     token,
     host: q.get('h') || location.hostname || '127.0.0.1',
-    port: Number(q.get('p') || location.port || 8790),
+    port: Number(q.get('p') || location.port || (location.protocol === 'https:' ? 443 : 8790)),
     name: q.get('n') || 'This computer',
     device_id: q.get('d') || undefined,
   };
@@ -476,7 +478,9 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
       set(() => ({ pending: null }));
     }
     if (status === 'online') {
-      c.call('hello', { device_name: cfg.name || 'Panel' })
+      // No `device_name`: `cfg.name` is the computer's, and sending it renamed
+      // this browser's device there, over the name it was paired under.
+      c.call('hello', {})
         .then((r: any) => patch(set, key, (slot) => ({
           ...slot, info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
         })))

@@ -128,7 +128,9 @@ def parse_link(link: str) -> dict:
         q = {k: v[0] for k, v in parse_qs(parts.query).items() if v}
         if parts.fragment and "t=" in parts.fragment:
             f = {k: v[0] for k, v in parse_qs(parts.fragment).items() if v}
-            q = {"token": f.get("t"), "host": f.get("h"), "port": f.get("p"),
+            # `web` prints only the token and the device: the rest is the URL's own.
+            q = {"token": f.get("t"), "host": f.get("h") or parts.hostname,
+                 "port": f.get("p") or parts.port or (443 if parts.scheme == "https" else None),
                  "name": f.get("n"), "device_id": f.get("d")}
         fields = {k: q.get(k) for k in ("host", "port", "token", "name", "device_id")}
     host = str(fields.get("host") or "").strip()

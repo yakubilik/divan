@@ -60,7 +60,7 @@ globalThis.localStorage = {
 };
 globalThis.location = {
   protocol: 'https:', hostname: 'divan.example', port: '', pathname: '/machine/machines', search: '',
-  hash: `#t=${TOKEN}&h=divan.example&p=443&n=Mac&d=dev1`,
+  hash: `#t=${TOKEN}&d=dev1`,   // what `web --at` prints: the address and port are the page's
 };
 globalThis.history = { replaceState() { globalThis.location.hash = ''; } };
 
