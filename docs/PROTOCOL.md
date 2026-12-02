@@ -1023,3 +1023,10 @@ Short-lived CLI helpers own a process group on POSIX and a kill-on-close Job
 Object on Windows. The Windows bootstrap joins its job before launching the CLI;
 cleanup retains descendants even after the initial process exits. Pipe drainage
 and process waits have deadlines, including when a pipe never closes.
+
+`captcha.input` accepts an optional integer `frame` from `captcha.frame`. When
+supplied, it must still be in the retained frame history; an expired, unknown or
+invalid identifier returns `stale_frame` before sending any page input. The next
+normal frame poll resends the image even if its pixels have not changed. Clients
+must wait for that refresh and must not automatically retry the rejected input.
+Older clients that omit `frame` retain the current-box behavior.
