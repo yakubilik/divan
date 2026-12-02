@@ -53,6 +53,7 @@ class Provider:
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
+    monkeypatch.setenv(held.ENV_DIR, str(tmp_path / 'held'))
     monkeypatch.setattr(held, 'enabled', lambda: False)
     monkeypatch.setattr(ChatSession, '_recap_now', Mock())
     monkeypatch.setattr(ChatSession, '_rename_if_due', Mock())
