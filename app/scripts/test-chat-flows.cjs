@@ -53,7 +53,9 @@ const inWeb = (parent) => !!parent?.filename?.startsWith(path.join(WEB, 'src'));
 const beneath = Module._load;
 Module._load = function load(request, parent, isMain) {
   if (inWeb(parent)) {
-    if (/^react(-dom)?(\/|$)/.test(request)) {
+    // Both clients use these libraries. The app CI job installs only app/;
+    // resolve them there, including Zustand used by the real web timeline.
+    if (/^(react(-dom)?|zustand)(\/|$)/.test(request)) {
       return beneath.call(this, request, { ...parent, filename: path.join(root, 'index.js'), paths: Module._nodeModulePaths(root) }, isMain);
     }
     // Timeline now shares this boundary with actions. Never initialize the
