@@ -541,10 +541,9 @@ def sessions_file() -> Path:
     return CONFIG_DIR / "hermes-sessions.json"
 
 
-def session_file(chat: dict, home: str | None) -> Path | None:
-    """The tool's own record of a chat's session, as Hermes's importer reads
-    it: Claude Code's transcript, or Codex's rollout."""
-    sid = chat.get("provider_session_id")
+def session_file(chat: dict, sid: str, home: str | None) -> Path | None:
+    """The tool's own record of one of a chat's sessions, as Hermes's
+    importer reads it: Claude Code's transcript, or Codex's rollout."""
     if not sid:
         return None
     if chat.get("provider") == "codex":
@@ -552,13 +551,39 @@ def session_file(chat: dict, home: str | None) -> Path | None:
         found = sorted(root.glob(f"**/rollout-*{sid}.jsonl")) if root.is_dir() else []
         return found[-1] if found else None
     from . import claude_memory
-    root = Path(home) if home else claude_memory.default_claude_home()
-    path = root / "projects" / claude_memory.sanitize(chat.get("cwd") or "") / f"{sid}.jsonl"
-    return path if path.is_file() else None
+    root = (Path(home) if home else claude_memory.default_claude_home()) / "projects"
+    path = root / claude_memory.sanitize(chat.get("cwd") or "") / f"{sid}.jsonl"
+    if path.is_file():
+        return path
+    # a chat moved to another folder keeps its session where it began
+    found = sorted(root.glob(f"*/{sid}.jsonl")) if root.is_dir() else []
+    return found[-1] if found else None
+
+
+def chat_sessions(chat: dict) -> dict[str, tuple[str, str | None]]:
+    """Every CLI session a chat has had, by session id: the sign-in it ran on
+    (provider, account) for each. A chat the pool moved to another sign-in
+    starts a new session there that holds only a recap of the old one, so the
+    old one is still where its beginning is."""
+    out: dict[str, tuple[str, str | None]] = {}
+    try:
+        owners = json.loads(chat.get("session_ids") or "{}")
+    except ValueError:
+        owners = {}
+    for owner, sid in (owners.items() if isinstance(owners, dict) else ()):
+        provider, _, account = str(owner).partition(":")
+        if sid and provider in ("claude", "codex"):
+            out[str(sid)] = (provider, account if account and not account.startswith("default-") else None)
+    if chat.get("provider_session_id"):
+        out.setdefault(chat["provider_session_id"], (chat.get("provider") or "claude", chat.get("account_id")))
+    return out
 
 
 def _forget(hermes_id: str) -> bool:
-    """Delete a session from Hermes's store; True when it is not there now."""
+    """Delete a session from Hermes's store; True when it is not there now.
+    Never with an empty id: Hermes reads an id as a prefix."""
+    if not hermes_id:
+        return False
     out = _hermes("sessions", "delete", hermes_id, "--yes", gone_ok=True)
     return out is not None
 
@@ -583,14 +608,22 @@ def _hermes(*args: str, gone_ok: bool = False) -> str | None:
     return r.stdout
 
 
+def _write_known(path: Path, known: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(known), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def sync_sessions(chats: list[dict], home_of, busy: set[str]) -> int:
     """Bring Hermes's session store up to date with this app's Hermes chats,
-    through Hermes's own commands: a chat whose session changed since it was
-    last taken in is imported again (`hermes sessions import`, which reads
-    Claude Code's and Codex's own files) and its older copy deleted (`hermes
-    sessions delete`); a chat that is gone here goes there too. Hermes's own
-    `session_search` then finds them. Returns how many were imported.
-    Blocking; `home_of(chat)` is the account home the chat's tool runs with."""
+    through Hermes's own commands: each CLI session of a chat that changed
+    since it was last taken in is imported again (`hermes sessions import`,
+    which reads Claude Code's and Codex's own files) after its older copy is
+    deleted (`hermes sessions delete`); a chat that is gone here goes there
+    too. Hermes's own `session_search` then finds them. A session Hermes
+    would not take is not offered again until it changes. Returns how many
+    were imported. Blocking; `home_of(provider, account_id)` is the home of
+    the sign-in a session ran on, and may raise for one that is gone."""
     path = sessions_file()
     try:
         known = json.loads(path.read_text(encoding="utf-8"))
@@ -598,31 +631,41 @@ def sync_sessions(chats: list[dict], home_of, busy: set[str]) -> int:
         known = {}
     if not isinstance(known, dict):
         known = {}
+    known = {cid: copies for cid, copies in known.items()
+             if isinstance(copies, dict) and all(isinstance(c, dict) for c in copies.values())}
     live = {c["id"]: c for c in chats if is_agent(c.get("agent_id"))}
     imported = 0
     for cid in [c for c in known if c not in live]:
-        if _forget(known[cid].get("hermes_id", "")):
+        copies = known[cid]
+        for sid in list(copies):
+            if not copies[sid].get("hermes_id") or _forget(copies[sid]["hermes_id"]):
+                del copies[sid]
+        if not copies:
             del known[cid]
     for cid, chat in live.items():
         if cid in busy:
             continue
-        f = session_file(chat, home_of(chat))
-        if f is None:
-            continue
-        mtime, was = f.stat().st_mtime, known.get(cid) or {}
-        if was.get("path") == str(f) and was.get("mtime", 0) >= mtime:
-            continue
-        # The older copy first: Hermes gives an import the title of its first
-        # line, and a title is one session's only.
-        if was.get("hermes_id") and not _forget(was["hermes_id"]):
-            continue
-        known.pop(cid, None)
-        m = _IMPORTED.search(_hermes("sessions", "import", str(f)) or "")
-        if not m:
-            path.write_text(json.dumps(known), encoding="utf-8")
-            continue
-        known[cid] = {"hermes_id": m.group(1), "path": str(f), "mtime": mtime}
-        imported += 1
-        path.write_text(json.dumps(known), encoding="utf-8")
-    path.write_text(json.dumps(known), encoding="utf-8")
+        copies = known.setdefault(cid, {})
+        for sid, (provider, account) in chat_sessions(chat).items():
+            try:
+                f = session_file({**chat, "provider": provider}, sid, home_of(provider, account))
+                mtime = f.stat().st_mtime if f is not None else None
+            except Exception as exc:     # a sign-in that is gone, a file that just went
+                log.info("hermes: session %s of chat %s not found: %s", sid, cid, exc)
+                continue
+            was = copies.get(sid) or {}
+            if f is None or (was.get("path") == str(f) and was.get("mtime", 0) >= mtime):
+                continue
+            # The older copy first: Hermes gives an import the title of its
+            # first line, and a title is one session's only.
+            if was.get("hermes_id") and not _forget(was["hermes_id"]):
+                continue
+            m = _IMPORTED.search(_hermes("sessions", "import", "--from", provider, str(f)) or "")
+            # Taken in or not, it is not offered again until it changes.
+            copies[sid] = {"hermes_id": m.group(1) if m else None, "path": str(f), "mtime": mtime}
+            imported += bool(m)
+            _write_known(path, known)
+        if not copies:
+            known.pop(cid, None)
+    _write_known(path, known)
     return imported

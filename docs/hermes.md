@@ -114,17 +114,24 @@ consolidation pass needs a model Hermes calls itself; with
 Hermes searches its past conversations itself (`session_search`), in its own
 session store. This app's Hermes chats are taken into that store once an hour,
 as part of the upkeep, by Hermes's own importer (`hermes sessions import`,
-which reads Claude Code's transcripts and Codex's rollouts): a chat whose
-session changed since it was last taken in is deleted there (`hermes sessions
-delete`) and imported again, and a chat deleted here is deleted there. A chat
-in the middle of a turn waits for the next hour. Which Hermes session each chat
+which reads Claude Code's transcripts and Codex's rollouts). Each CLI session a
+chat has had is its own copy there: a chat the pool moved to another sign-in
+began a new session that holds only a recap, so the one where it began is kept
+too. A session that changed since it was last taken in is deleted there
+(`hermes sessions delete`) and imported again; one Hermes would not take is not
+offered again until it changes; a chat deleted here is deleted there. A chat in
+the middle of a turn waits for the next hour. Which Hermes sessions each chat
 became is kept in `hermes-sessions.json` in this app's home, so that a search
 from a chat leaves that chat out, as Hermes's own does. Hermes's importer
 writes through Hermes's gateway, which it starts itself and which exits when
 it has been idle.
 
-A search sees what Hermes's importer takes from a session: what was said, and
-which tools ran, not their output.
+What a search sees is what Hermes's importer takes from a session: what was
+said, and which tools ran, not their input or output. Two things to know:
+Hermes's store is a copy this app's secret scrub (`divan scrub`) does not reach
+(a scrubbed transcript is imported again, but SQLite may keep the old text in
+free pages), and a copy imported again has a new Hermes id, so a session link
+Hermes gave earlier stops working.
 
 ## What is not there
 

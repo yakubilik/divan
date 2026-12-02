@@ -121,17 +121,15 @@ def _search_entry():
         return None
 
 
-def current_session() -> str | None:
-    """The Hermes session the daemon imported this chat as, so that a search
+def own_sessions() -> list[str]:
+    """The Hermes sessions the daemon imported this chat as, so that a search
     leaves out the conversation it is asked from, as Hermes's does."""
     path, chat = os.environ.get("DIVAN_HERMES_SESSIONS"), os.environ.get("DIVAN_CHAT_ID")
     try:
-        return json.loads(open(path, encoding="utf-8").read()).get(chat, {}).get("hermes_id") if path and chat else None
-    except (OSError, ValueError, AttributeError):
-        return None
-
-
-
+        copies = json.loads(open(path, encoding="utf-8").read()).get(chat) if path and chat else None
+        return [c["hermes_id"] for c in copies.values() if c.get("hermes_id")] if copies else []
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
 
 
 def call(name: str, args: dict[str, Any]) -> str:
@@ -147,7 +145,10 @@ def call(name: str, args: dict[str, Any]) -> str:
         entry = _search_entry()
         if entry is None:
             return json.dumps({"success": False, "error": "Hermes's session store is not there yet"})
-        return entry.handler(args, current_session_id=current_session())
+        own = own_sessions()
+        if own:
+            args = {**args, "exclude_session_ids": [*(args.get("exclude_session_ids") or []), *own]}
+        return entry.handler(args)
     if name == "memory":
         from tools.memory_tool import load_on_disk_store, memory_tool
 
