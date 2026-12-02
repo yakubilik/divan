@@ -336,7 +336,10 @@ class ClaudeProvider(Provider):
     # ── lifecycle ──────────────────────────────────────────────────────────
     def _options(self, fresh: bool = True) -> ClaudeAgentOptions:
         c = self.cfg
-        model = claude_models.resolved(c.model) or MODEL_ALIASES.get(c.model, c.model)
+        # A chat saved on Fable, or moved to it by an older client, runs on
+        # Opus: no chat runs on Fable (owner, 2 Dec 2026).
+        alias = "opus" if c.model == "fable" else c.model
+        model = claude_models.resolved(alias) or MODEL_ALIASES.get(alias, alias)
         # The account decides the environment: its config dir, and its key when
         # it was signed in with one. Anything inherited from the daemon's own
         # shell would quietly sign in as somebody else.
