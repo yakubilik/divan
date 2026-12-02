@@ -5149,12 +5149,12 @@ class ResidentHost(residentsmod.Host):
 
     async def discard(self, chat_id: str) -> None:
         # Only one nobody touched: still archived (an approval or a person's
-        # word brings a run's chat forward) and nothing written but the prompt.
+        # word brings a run's chat forward) and no message in it from anyone;
+        # the run's own prompt is sent silent and leaves none.
         chat = self.s.db.get_chat(chat_id)
         if chat is None or not chat.get("archived"):
             return
-        said = [e for e in self.s.db.recent_events(chat_id, 200) if e.get("type") == "message.user"]
-        if len(said) <= 1:
+        if not self.s.db.tail_events(chat_id, ("message.user",), 1):
             await self.s.h_chat_delete(None, {"chat_id": chat_id})
 
     async def start(self, resident: dict, routine: dict, prompt: str, opened) -> str:
