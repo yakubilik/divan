@@ -106,7 +106,7 @@ class RetriedAfterTheWindowTest(HeldCheckoutCase):
         self._cfg(merge_retry_minutes=0)
         self.dirty_a_file_the_branch_touches()
         tid = self.held_ticket()
-        self.cli("note", str(tid), "ben hallederim")
+        self.cli("note", str(tid), "I will handle it")
         row = self.ticket_row(tid)
         self.assertEqual((row["status"], row["checkout_held"]), ("queued", None))
 

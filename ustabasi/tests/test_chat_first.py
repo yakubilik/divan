@@ -156,7 +156,7 @@ class EscalateCommandTest(ChatFirstBase):
         self.assertEqual([s["path"] for s in sent], ["rac", "telegram"], sent)
         push = json.loads(sent[0]["text"])
         self.assertEqual(push["data"]["kind"], "blocked")
-        self.assertNotIn("hesap bilgisi", json.dumps(push, ensure_ascii=False), "the banner carries no detail")
+        self.assertNotIn("account details", json.dumps(push, ensure_ascii=False), "the banner carries no detail")
         self.assertIn(ASK, sent[1]["text"])
         self.assertIn("why: I do not have the account details", sent[1]["text"])
         rows = self.rows(tid, "blocked")

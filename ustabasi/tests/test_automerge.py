@@ -232,7 +232,7 @@ class MergeRepairTest(MergeRoundCase):
 class BaseMovedTest(MergeRoundCase):
     """13 Oct 2026: main moved again during each 9-15 min check, so #228 and #229 conflicted a
     second time after a merge-only round had resolved the first conflict, and each time the owner
-    was asked a question whose answer was always "Evet". A new conflict against a base that
+    was asked a question whose answer was always "yes". A new conflict against a base that
     moved is new work, not the old round failing."""
 
     def test_a_base_that_moved_during_the_round_gets_another_round(self):

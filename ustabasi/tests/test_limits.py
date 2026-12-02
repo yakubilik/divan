@@ -133,7 +133,7 @@ class SignedOutTest(LoopCase):
         self.assertIn("a signed out", self.cli("ls", "--all"))
 
     def test_one_failed_sign_in_tries_the_same_account_again_without_a_message(self):
-        """5 Nov 2026: three "/login gerek" for an account that worked in Divan minutes later."""
+        """5 Nov 2026: three "/login needed" pushes for an account that worked in Divan minutes later."""
         self._cfg(claude_accounts=[{"name": "a", "dir": str(self.tmp / "acct-a")},
                                    {"name": "b", "dir": str(self.tmp / "acct-b")}])
         tid = self.ticket()
