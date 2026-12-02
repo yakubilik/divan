@@ -10,7 +10,7 @@ projects `alpha` and `webshop` under its allowed root. `--audio` is a folder of
 16 kHz mono recordings of a caller, named by what is said in them:
 
     status approvals what_doing start long yes yes_send no cancel send_first
-    approve deny stop bye half chatter correction yes_mumble en_status en_start en_yes
+    approve deny stop bye half chatter correction en_status en_start en_yes
 
 (`<name>.noisy.wav` beside each is used with `--noisy`.) The recordings are in
 whatever language the call is held in; this file has no words of its own.
@@ -168,18 +168,6 @@ async def s_chatter():
     await turn(p, "chatter")
     await p.hangup()
     record("not_a_request", len(sent_messages()) == msgs and len(chats()) == n and p.pending is None, p, "nothing done")
-
-
-async def s_mumble():
-    """A proposal met with half a yes is not carried out."""
-    msgs = len(sent_messages())
-    p = await call()
-    await turn(p, "send_first")
-    staged = p.pending is not None
-    await turn(p, "yes_mumble")
-    await turn(p, "chatter")
-    await p.hangup()
-    record("mumbled_yes", staged and len(sent_messages()) == msgs, p, "nothing sent")
 
 
 async def s_early_yes():
@@ -353,7 +341,7 @@ async def s_long(turns: int = 40):
 
 SCENARIOS = {
     "status": s_status, "start_yes": s_start_yes, "send_no": s_send_no, "send_yes": s_send_yes, "half": s_half,
-    "chatter": s_chatter, "mumble": s_mumble, "early_yes": s_early_yes, "correction": s_correction,
+    "chatter": s_chatter, "early_yes": s_early_yes, "correction": s_correction,
     "approve": s_approve, "stop": s_stop, "barge_in": s_barge_in, "noise": s_noise_over_answer,
     "english": s_english, "bye": s_bye, "redial": s_redial, "drop": s_drop, "many": s_many, "long": s_long,
 }

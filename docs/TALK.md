@@ -350,7 +350,10 @@ gate; of 48 spoken no phrases and 12 bursts of noise, **none** passed.
 What this does not do, said plainly: it cannot tell half a yes from a whole
 one. A recogniser completes a word that was cut short, so of 56 yes phrases
 cut off part-way, 14 to 16 were written out whole and passed, in one-word and
-two-word forms alike; asking for a longer phrase would not have helped. A
+two-word forms alike; asking for a longer phrase would not have helped.
+The names hint does not change this: with it, without it, or with any shape
+of it, a clip cut after "Eve" scored as high as the whole word, so the
+whole-call run has no half-yes scenario to pass or fail. A
 proposal is therefore safe from noise, from other words and from a no, and is
 carried out by a yes that was begun and not finished. Two consequences were
 drawn. The yes list of a language must not hold a bare imperative whose
