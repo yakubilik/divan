@@ -787,8 +787,10 @@ class Server:
         return key
 
     # How long a reading asked of the service is good for before it is asked
-    # again. The panel polls once a minute; this keeps two tabs at one request.
-    USAGE_EVERY_S = 45.0
+    # again, whoever asks: the poll, the panel, the account picker. Usage
+    # tools asking every 30-60 s were held at 429 for hours; three minutes is
+    # what the ones that were left alone use.
+    USAGE_EVERY_S = 170.0
 
     async def _fresh_usage(self, key: str) -> None:
         """Ask the service where one sign-in's plan stands, and file the answer
@@ -877,7 +879,7 @@ class Server:
         return sorted(self.limits.get(key, {}).values(), key=lambda x: str(x.get("window")))
 
     #: How often the plans are asked for while anybody is looking.
-    USAGE_POLL_S = 60.0
+    USAGE_POLL_S = 180.0
 
     def _limits_view(self) -> dict:
         return {k: sorted(v.values(), key=lambda x: str(x.get("window")))

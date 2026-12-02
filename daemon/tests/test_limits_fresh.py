@@ -92,3 +92,31 @@ def test_the_loop_tells_the_devices_when_a_figure_moves(monkeypatch):
     assert passes["n"] >= 3
     assert [e["event"] for e in told] == ["limits.changed"]
     assert told[0]["data"]["accounts"]["claude-a"][0]["utilization"] == 0.2
+
+
+def test_a_429_keeps_the_sign_in_quiet_for_ten_minutes(monkeypatch):
+    """Usage tools that kept asking after a 429 were held at 429 for hours."""
+    import importlib.util
+    import urllib.error
+    # conftest replaces `read` for every test; this one needs the real one.
+    spec = importlib.util.spec_from_file_location(
+        "divan._usage_under_test", Path(servermod.__file__).with_name("usage.py"))
+    usage = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(usage)
+    a = acct.Account(id="claude-a", provider="claude", label="a")
+    monkeypatch.setattr(usage, "_token", lambda a, now: "tok")
+    calls: list[int] = []
+
+    def refuse(req, timeout):
+        calls.append(1)
+        raise urllib.error.HTTPError(usage.URL, 429, "Too Many Requests", {"retry-after": "0"}, None)
+    monkeypatch.setattr(usage.urllib.request, "urlopen", refuse)
+    clock = [1000.0]
+    monkeypatch.setattr(usage.time, "time", lambda: clock[0])
+
+    assert usage.read(a) == [] and len(calls) == 1
+    clock[0] += usage.BACKOFF_S - 1
+    assert usage.read(a) == [] and len(calls) == 1
+    clock[0] += 2
+    usage.read(a)
+    assert len(calls) == 2
