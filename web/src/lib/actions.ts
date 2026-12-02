@@ -240,10 +240,10 @@ function stillWelcome(cfg: HostConfig): void {
 }
 
 /** The board (Plane) for one computer: where its gateway answers for this
- *  page, and on the tunnel the pass the frame needs, which the computer sets as
- *  a cookie on the way back. `base` empty is a computer with no way to show it
- *  here; `upstream` is Plane's own address, which the snapshot's links use. */
-export async function planePass(key: string): Promise<{ base: string; upstream: string }> {
+ *  page, and the ticket the frame carries there to be let in. `base` empty is
+ *  a computer with no way to show it here; `upstream` is Plane's own address,
+ *  which the snapshot's links use. */
+export async function planePass(key: string): Promise<{ base: string; upstream: string; ticket?: string }> {
   const { cfg } = slot(key);
   stillWelcome(cfg);
   const r = await fetch(`${base(cfg)}/plane/pass`, {

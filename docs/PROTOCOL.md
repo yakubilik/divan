@@ -69,7 +69,7 @@ socket, not as the device connecting and disconnecting.
 | `host.git` | `{paths?}` | `{repos: {<path>: {is_git, branch, dirty, staged, untracked, subject, author, committed_at}}}` — read-only git status, for the desktop panel's project grid. Without `paths`, every allowed project. Runs in a thread pool behind a 20 s cache. `host.projects` does not carry this: the phone's folder picker would have to wait on dozens of git calls every time it opened. |
 | `device.prefs` | `{push_approval?, push_done?, push_token?}` | the device's current preferences |
 | `device.revoke_self` | – | revokes this device's token |
-| `lang.get` | `{lang, names?}` | `{lang, packs: {name: data}}` — the language pack a client reads its words of another language from (the repository holds English only; the packs live on the computer, `$DIVAN_LANG_DIR` or `<DIVAN_HOME>/lang`, see `daemon/divan/lang.py`). `names` lists packs such as `app/tts-words` or `web/steps`; without it every pack under `app/` and `web/` is sent. Only those two areas are served, and a name outside them is refused. A pack the computer does not have is left out, so a computer with no pack answers `packs: {}` and the client stays in English |
+| `lang.get` | `{lang, names?}` | `{lang, packs: {name: data}}` — the language pack a client reads its words of another language from (the repository holds English only; the packs live on the computer, `$DIVAN_LANG_DIR` or `<DIVAN_HOME>/lang`, see `daemon/divan/lang.py`). `names` lists packs such as `app/tts-words` or `web/steps`; without it every pack under `app/` and `web/` is sent. Only those two areas are served, and a name outside them is refused. A pack the computer does not have is left out, so a computer with no pack answers `packs: {}`: a client that has no pack stays in English, and one that already holds a pack from another computer keeps it (an empty answer never replaces a pack) |
 | `group.list` / `group.create {name}` / `group.rename {group_id,name}` / `group.delete {group_id}` | | |
 | `chat.list` | `{include_archived?, archived_limit?}` | `{chats, groups, agent_marks, project_marks, people}`. With `include_archived`, only the newest `archived_limit` archived chats come (100 when not given, all with `null`); the rest are paged with `chat.archived`. A chat carries `project_id` and `project`: the product it is work on and that product's name, filed by this computer from the folders its agent's recent tool calls were in — first by the folder it opened in, then for good by the first turn that works in a product — `""` when nothing claims it. `agent_marks` is `{agent id: {glyph, color, label}}`; `project_marks` is `{project id: {image, label}}`, `image` a PNG data URI from `<data home>/project-icons/<slug>.png`, for each listed chat's product that has one. A row wears its product's picture, else its agent's mark, else its tool's icon. It is read-only: `group_id` is where a person files a chat, and outranks it |
 | `chat.archived` | `{before?, limit?}` | `{chats, more, agent_marks, project_marks}`: one page of the archive, newest first, older than `before` (an `updated_at`); `limit` 10 by default, at most 50 |
@@ -81,7 +81,7 @@ socket, not as the device connecting and disconnecting.
 | `chat.interrupt` | `{chat_id}` | – |
 | `chat.seen` | `{chat_id}` | `{chat}` — somebody is looking at the chat, on any screen: `seen_at` is stamped and every screen gets a `chat.updated`, so the list's "finished, not seen" light goes out on the phone and the panel alike. Nothing is stamped or broadcast when nothing has ended since the last look. `updated_at` does not move. A `chat.send` from a device counts as a look too |
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
-| `limits.get` | – | `{accounts: {<account_id>: [window, …]}}` — the last word on every plan, as the tool reported it |
+| `limits.get` | `{fresh?}` | `{accounts: {<account_id>: [window, …]}}` — the last word on every plan. With `fresh`, every Claude sign-in is asked of the service first (at most once per three minutes each) |
 | `pool.get` | `{provider?}` | `{settings, accounts}` — see *The account pool* |
 | `pool.set` | any of `{enabled, threshold, thresholds, use_overage, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
 | `ustabasi.list` | – | `{available, tickets, queue}` — a snapshot of the ustabasi ticket queue, if this computer runs one. `available: false` is the ordinary answer: most computers have no queue, which is not an error and not an empty one. A ticket carries `{id, title, status, stage, round, repo, branch, goal, done_criteria, escalation, verdict, notes, note_count, last_event, …timestamps}`; `status` is one of `queued running done blocked failed cancelled`, and `escalation` is what a stopped worker is waiting to be told (on a finished ticket, its closing report). `queue` is `{last_tick, paused_until}` — the supervisor stamps `last_tick` at the start of every tick, and a stale one means the queue is not running whatever the tickets say. Read-only, and read straight from that queue's own database |
@@ -411,15 +411,32 @@ refused with `background_chat` when that, or `chat_id`, is a routine's own run.
 
 | type | data | returns |
 |---|---|---|
-| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, routines, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null |
+| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, settling, routines, label, description, character, color, glyph, last, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null. `settling` is true while the agent is deciding on its own routines. `character` is how the agent is drawn (`avatar-1`…`avatar-8`, or `doctor` / `engineer`, the two drawn in a pose per state). `last` is the home chat's last line. Two residents that would look alike (an older database, an agent made elsewhere) are told apart on the way out: the newer one is given the first free character. A computer whose roster is empty starts it with Hermes, when Hermes is installed, with no home until it is opened |
+| `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, an unknown character), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
 | `resident.home` | `{agent_id \| chat_id, account_id?, provider?}` | `{resident, chat_id}` — the agent's home chat, opened (and the agent made a resident) the first time |
 | `resident.set` | `{agent_id \| chat_id, proactivity?, quiet_hours?, paused?}` | `{resident}` — `proactivity` is `off`, `low`, `normal` or `high`: `off` stops checks and leaves tasks, the others set how high the bar for reporting is. `quiet_hours: "off"` or null clears them. `paused` stops every routine. `bad_proactivity`, `bad_quiet_hours` |
+| `agent.remove_resident` | `{agent_id}` | `{removed}` — an agent off the roster with its routines; a panel-made agent's definition is deleted too. Its home chat stays as an ordinary chat, unpinned |
+| `agent.get` | `{agent_id}` | `{agent_id, label, description, character, color, persona, editable}` — what an agent's sheet edits. `persona` is the personality as the person wrote it; `editable` is false for an agent not made on this panel (installed, shared, or a person's own file), which is shown and not changed |
+| `agent.update` | `{agent_id, label?, description?, character?, color?, persona?}` | `{resident}` — change an agent made here; only what is sent changes. For an agent not made here (Hermes from the store) only `label` and `character` are taken, and kept on the roster rather than in its file. Its home chat takes the new definition on its next turn. `agent_not_yours`, `no_agent`, `bad_agent` |
 | `routine.list` | `{agent_id? \| chat_id?, limit?}` | `{routines, runs}` — one agent's, or every routine on the computer; `runs` newest first, each with its routine's `title` |
-| `routine.add` | `{agent_id \| chat_id, title, prompt, schedule, kind?, model?}` | the routine: `{id, agent_id, title, prompt, schedule, kind, model, cwd, enabled, next_run_at, last_run_at, last_status, fail_streak, created_by, created_at}`. `schedule` is `every 30m`, `daily 08:00`, `weekdays 09:00`, `mon,thu 09:30`, `at 2026-12-01 09:00` or a five-field cron line, in the computer's local time. `kind` is `check` (default: may stay silent, held by quiet hours, proactivity and the daily cap) or `task` (always reports, runs regardless). `created_by` is `agent` when it came through `divan routine` from a chat. Refused from a routine's own run chat (`background_chat`). `bad_schedule`, `too_often` (under five minutes apart), `too_many_routines` (twenty enabled per agent), `bad_routine` |
+| `routine.add` | `{agent_id \| chat_id, title, prompt, schedule, kind?, model?}` | the routine: `{id, agent_id, title, prompt, schedule, kind, model, cwd, enabled, next_run_at, last_run_at, last_status, fail_streak, created_by, created_at}`. `schedule` is `every 30m`, `daily 08:00`, `weekdays 09:00`, `mon,thu 09:30`, `at 2026-12-01 09:00` or a five-field cron line, in the computer's local time. `kind` is `check` (default: may stay silent, held by quiet hours, proactivity and the daily cap) or `task` (always reports, runs regardless). `created_by` is `agent` when it came through `divan routine` from a chat, `self` when the agent set it while settling in, where only recurring checks at least an hour apart are taken, and at most four (`settling`, `too_often`, `too_many_routines`). Refused from a routine's own run chat (`background_chat`). `bad_schedule`, `too_often` (under five minutes apart), `too_many_routines` (twenty enabled per agent), `bad_routine` |
 | `routine.update` | `{id, title?, prompt?, schedule?, kind?, model?, enabled?}` | the routine. `enabled: false` pauses it; `true` resumes it from its next occurrence and clears its failure streak. `no_routine` |
 | `routine.remove` | `{id}` | `{removed}` — its runs stay on record |
 | `routine.run` | `{id}` | `{run_id}` — once, now, beside the schedule. `routine_running` when a run of it is still going |
-| `routine.runs` | `{routine_id? \| agent_id?, limit?}` | `{runs}` — `{id, routine_id, agent_id, slot, started_at, ended_at, status, chat_id, note, delivered, title}`; `status` is `running`, `quiet` (said `[SILENT]`, or nothing, as a check), `reported`, `failed` or `skipped` (too late to run, the last run still going, or a one-shot held by quiet hours, proactivity or a pause; `note` says which). `delivered` is whether it reached the home chat: a report past the daily cap is kept and not sent |
+| `routine.runs` | `{routine_id? \| agent_id?, limit?}` | `{runs}` — `{id, routine_id, agent_id, slot, started_at, ended_at, status, chat_id, note, delivered, title, created_by}`; `status` is `running`, `quiet` (said `[SILENT]`, or nothing, as a check), `reported`, `failed` or `skipped` (too late to run, the last run still going, or a one-shot held by quiet hours, proactivity or a pause; `note` says which). `delivered` is whether it reached the home chat: a report past the daily cap is kept and not sent |
+
+An agent settles in once, as soon as it has a home: one run, like a routine's,
+in which it decides what to keep an eye on and sets those routines itself.
+Nothing of it is delivered to the home chat, but that it gave up after ten. `routine.add` is taken from that run's chat, for that agent
+only; nothing else that changes routines is. Not a chat with no agent, and not
+an agent that is paused or whose proactivity is `off` (it settles in when that
+changes). A failed run comes back after half an hour, then two, eight, and
+daily. It is in no list of routines; its runs are, titled "Settling in".
+`resident.list` says `settling` while one is going.
+
+In its home chat the agent is also told what the home is: talk briefly,
+hand work longer than a minute to a background agent and keep talking, set a
+routine rather than promise, and ask before anything outbound.
 
 A run is a background chat (`background: 1`, archived, so the lists put it with
 the jobs) on the agent's account and model, in the routine's folder. Its turns
@@ -439,7 +456,7 @@ Events:
 | event | data |
 |---|---|
 | `routines.changed` | `{agent_id}` — a routine was added, changed or removed, or a run started or ended: ask `routine.list` again |
-| `agent.presence` | `{agent_id, state, detail, since, home_chat_id}` — sent when the state moves; `chat_id` on the envelope is the home chat. `state`, worst news first: `paused`, `needs_you` (a run or the home chat waits on an approval), `thinking` (the home chat is in a turn), `working` (a run is going, or the home chat left background work; `detail` names it), `failed` (a run failed since the home chat was last seen), `news` (something was delivered and not yet seen), `resting` (quiet hours), `idle` |
+| `agent.presence` | `{agent_id, state, detail, since, home_chat_id, step?}` — `step` is the step its chat is on, in words ("Reading server.py"), while it thinks or a run works; sent when the state moves; `chat_id` on the envelope is the home chat. `state`, worst news first: `paused`, `needs_you` (a run or the home chat waits on an approval), `thinking` (the home chat is in a turn), `working` (a run is going, or the home chat left background work; `detail` names it), `failed` (a run failed since the home chat was last seen), `news` (something was delivered and not yet seen), `resting` (quiet hours), `idle` |
 
 ## Terminal
 
@@ -510,11 +527,12 @@ than on the list.
 | `message.assistant` | ✓ | `{segment, text, attachments?}` — the segment's final form; replace the live text with this. `attachments` lists the files the text names by local path (see below) |
 | `tool.use` | ✓ | `{id, tool, input}` |
 | `tool.result` | ✓ | `{id, output, is_error}` |
-| `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason}` |
+| `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason, hazard?}`. `hazard` is on a shell command's request: what the command guard found in the folder the shell stood in, before the machine's `ask_for` was applied (null: nothing). `reason` and `danger` say what a person is asked about; `hazard` is what a voice on a call must not approve |
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
 | `turn.done` | ✓ | `{cost_usd, usage, duration_ms, num_turns, stop_reason}` |
 | `turn.error` | ✓ | `{message, code?}` — `code: "daemon_stopped"` is written on the way *back up*, for a turn that was running when the process ended. Nothing else could write it: `text.delta` is not durable and the answer only lands as `message.assistant` once it is whole, so without this line an interrupted turn is a question with silence after it and a chat that reads as idle |
 | `limits` | – | `{window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Only Claude sends it, only while a turn is running, and the account it describes is the one that chat is on. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
+| `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
 | `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
 | `pool.updated` | – | `{settings, accounts}` — someone changed the pool from another device |
@@ -541,100 +559,75 @@ The timeline is the durable events, in `seq` order. Live `text.delta`s go into a
 temporary "streaming segment" bubble; when `message.assistant` arrives, that
 segment becomes permanent. A `tool.use` closes the segment before it.
 
-## Voice session
+## The call
 
-A phone call that streams both ways (`daemon/divan/voice.py`; the design
-and its measurements are `docs/voice-quality-plan.md` and
-`docs/voice-session.md`). The phone sends microphone audio and plays what it is
-told; **the daemon owns turns**: it decides when the caller has finished, hands
-out turn ids, and is the only side that lets anything reach an agent. One
-voice session per socket; a second `voice.start` on the same socket ends the
-first.
+A spoken conversation with the computer (`daemon/divan/talk/`; the design and
+its measurements are `docs/TALK.md`). It has a socket of its own,
 
-Audio is 16 kHz mono signed 16-bit little-endian PCM, base64 in the JSON
-envelope (the socket is text-only), about 100 ms per message.
-`voice.audio`, `voice.playback`, `voice.barge` and `voice.ready` are fire and forget: sent
-**without an `id`** they get no reply unless they fail (an error still comes
-back, with `id: null`).
+    ws://<host>:<port>/talk?token=<token>
 
-Requests (phone → daemon):
+authenticated exactly as `/ws` is: the same token, the same doors (a tailnet
+address, the link door's local port, the tunnel with its own devices), the same
+`4401` for a token that is refused. `host.status` carries `talk: true` on a
+computer where calls were switched on and can run; a client draws no call
+button without it. A third call from one device is refused (`4429`), and a
+call whose device is revoked is closed like any other socket of that device.
 
-| type | data | returns |
+Text frames are JSON objects with a `t`; binary frames are audio, one codec
+packet of 20 ms each:
+
+    up    0x01 | u32 seq | u32 t_ms      | packet     16 kHz mono
+    down  0x02 | u32 seq | u16 utterance | packet     24 kHz mono
+
+`t_ms` is the phone's capture clock: milliseconds of audio since the call
+began. The codec is Opus when both ends have it (`codecs` in `hello`, `codec`
+in `ready`), else `pcm16` (little-endian samples). The phone sends audio
+continuously while it is not muted; the daemon decides when the caller has
+started, stopped, or spoken over an answer.
+
+Phone to daemon:
+
+| `t` | fields | meaning |
 |---|---|---|
-| `voice.start` | `{chat_id?, lang: "tr-TR", sample_rate: 16000, client: {build, device}, session_id?}` | `{session_id, turn_id}`. With `chat_id` the call is about that chat (a *chat call*); without, it is about the whole computer (the *general call*). With the `session_id` of a session this device lost less than 30 s ago it is resumed instead: `{session_id, turn_id, resumed: true}`, under a new turn id, and nothing of the interrupted turn is replayed |
-| `voice.ready` | `{session_id, t_client_ms}` | – . The phone's player is running (it has produced audible output once). Until then, or for 3 s after `voice.start`, the daemon says nothing on its own (progress, questions, a finished agent's reply); its answers to the caller are not held, since the caller cannot have spoken before the phone was listening. The same handshake as medkit's `client_ready` |
-| `voice.audio` | `{session_id, seq, t_client_ms, pcm_b64}` | – . `seq` counts from 0 with no gaps; a gap is filled with silence of the same length (the time passed) and counted, a repeat is dropped |
-| `voice.playback` | `{session_id, turn_id, piece, state: "started" \| "done" \| "stopped", played_ms, t_client_ms}` | – . While the current turn is playing the daemon listens over it with the barge-in threshold (−35 dBFS for 120 ms) instead of the speech threshold (−45 dBFS for 60 ms) |
-| `voice.barge` | `{session_id, turn_id, played_ms, t_client_ms}` | – . The phone heard the caller over playback and has already stopped its player. Answered with `voice.cancel {reason: "barge"}` for that turn |
-| `voice.ping` | `{t_client_ms}` | `{t_client_ms, t_server_ms}` — for the clock offset in timing reports |
-| `voice.stop` | `{session_id}` | `{ok, turns: [{turn_id, t_speech_end_ms, text, routed, cancelled, empty, after_speech_end_ms: {soft_end, fast_stt, first_token, first_say, commit, final_stt, executed}, brain}], audio_gaps}` — the session's own timing of every turn, in ms after the arrival of the audio that held the last speech |
+| `hello` | `{v: 1, kind: "general" \| "chat", chat_id?, lang, codecs, resume?}` | first frame. `lang` is the language the caller is expected to speak (`tr`, `en`); English is always understood too. `resume` is a call id from an earlier `ready`: the same call is taken up again if it is still alive (25 s after a socket is lost) |
+| `first` | `{utt, ms}` | the first sound of utterance `utt` reached the speaker `ms` after the caller's last word (`eos_t` of that `utt`), on the phone's clock. Logged per call by the daemon |
+| `played` | `{utt}` | utterance `utt` was played to its end. A proposal can be confirmed only after the phone has said this of its read-back |
+| `confirm` | `{yes, id}` | the caller tapped yes or no on what is `pending`. `id` is that proposal's; a tap that names another, or none, is ignored |
+| `stats` | `{...}` | the phone's own numbers for the call, sent before `bye` and written into the call log as they are |
+| `ping` | `{n}` | answered with `pong {n}` |
+| `bye` | | hang up |
 
-Events (daemon → phone). Every one carries `session_id` and `turn_id`, and
-`chat_id` is the chat call's chat (or `null`):
+Daemon to phone:
 
-| event | data |
-|---|---|
-| `voice.state` | `{state, t_server_ms}`; `state` is `listening` (nobody is talking, nothing is running), `hearing` (the caller is talking), `thinking` (a reply has been asked for and has said nothing yet), `speaking` (pieces are going out), `working` (a chat this call handed work to is running) or `reconnecting` |
-| `voice.transcript` | `{text, final}` — `final: false` is the fast recognition the reply is built on; `final: true` is the commit's, and what an agent receives |
-| `voice.say` | `{piece, text, last, kind}` — one piece to synthesise and play, in `piece` order. `kind` is `reply`, `ack`, `progress`, `question` (an approval the agent is waiting on) or `notice` (something went wrong; it says what). A `last: true` piece may have empty `text`: it only closes the turn's speech |
-| `voice.cancel` | `{reason: "barge" \| "resumed" \| "superseded" \| "error"}` — drop every queued and playing piece of this `turn_id` |
-| `voice.turn` | `{committed_text, routed, t_speech_end_ms}` — the turn is final. `routed` is `conversation` (nothing was handed on), `chat:<id>` (sent to, approved or stopped in that chat) or `new:<id>` (a new chat was started). `t_speech_end_ms` is on the session's audio timeline (ms since `voice.start`) |
-| `voice.error` | `{code, message, retry_in_ms?}` — `voice_stt_failed`, `voice_reply_failed`; the requests above fail with `voice_no_session`, `voice_bad_audio`, `voice_no_transcriber` or `no_chat`. A failure is retried once, then reported, then said aloud as a `notice`, and the session goes back to `listening`: it is never silent about it. The phone shows them through its `ERR_KEYS` |
+| `t` | fields | meaning |
+|---|---|---|
+| `preparing` | | the models are being loaded; `ready` follows |
+| `ready` | `{call, codec, up_rate, down_rate, frame_ms, lang, resumed, v}` | the call is open; audio may flow |
+| `state` | `{s}` | `listening`, `hearing` (the caller is speaking), `thinking`, `speaking` |
+| `caption` | `{who: "you" \| "divan", text, final?, dropped?}` | what was heard or is being said. `dropped` names why something heard was not taken as speech for the computer (`noise_phrase`, `low_confidence`, `echo`, `too_short`, ...) |
+| `utt` | `{utt, eos_t}` | audio frames tagged `utt` follow. `eos_t` is the capture-clock time of the last word this answers, or null when it answers nothing (a greeting, a read-back) |
+| `utt_end` | `{utt, cut}` | no more frames for `utt` |
+| `hold` / `resume` | `{utt}` | the caller may be speaking over `utt`: stop playing but keep what is buffered; play on |
+| `flush` | `{utt}` | the caller did speak: drop every buffered frame up to and including `utt` |
+| `pending` | `{verb, title, text, chat_id, id}` | what the computer proposes to do and is waiting to hear yes or no to, in full: `text` is the instruction, or the whole command or the tool and file an approval is for. `verb: null` when nothing is pending any more |
+| `open` | `{chat_id, request_id}` | an approval that cannot be answered by voice: show it in the app |
+| `pong` | `{n}` | |
+| `error` | `{message}` | the call cannot go on; `bye` follows |
+| `bye` | `{reason}` | `hangup`, `bye` (the caller said goodbye), `lost`, `engine`, `shutdown`, `revoked` (the device is no longer paired; the socket closes `4401`) |
 
-The phone's rules:
+Rules for a client:
 
-* **Play by turn id.** Play the `voice.say` pieces of the newest `turn_id` in
-  order; drop any piece whose `turn_id` is older than the newest seen in any
-  `voice.*` event, and everything of a turn named by `voice.cancel`. The
-  daemon already never sends a piece of a cancelled or superseded turn after
-  the fact; the rule is for pieces that were in flight.
-* **Never decide a turn has ended.** There is no "send now": the daemon commits
-  after 2.5 s of quiet (or 1.8 s/2.5 s after a trailing joining word). It may
-  start answering after 0.7 s; if the caller goes on, it cancels that answer
-  (`resumed`) and the turn grows under a new id.
-* **Barge-in is detected on the phone**, over its echo-cancelled input, because
-  that is where 300 ms can be met: stop the player first, then send
-  `voice.barge`.
-* **The phone's own line is turn 0.** A greeting said before anyone has spoken
-  is reported with `voice.playback` under `turn_id: 0`, so the daemon listens
-  over it with the barge-in threshold; its `done` ends that.
-* **`done` trails the player by 250 ms.** The last of a piece's echo is still in
-  microphone audio the phone has not sent yet; reporting `done` after it keeps
-  the daemon on the over-playback threshold until that audio has arrived.
-* **Audio keeps its `seq` across a dropped socket.** Messages captured while the
-  socket was down are not sent; on resume the daemon fills the gap with silence,
-  so the timeline stays the phone's. A fresh session starts again at 0.
-
-The phone's side is `app/src/voice-session.ts` (what is described here) on
-`app/modules/call/ios/VoiceEngine.swift` (the echo-cancelled engine); see
-`docs/voice-phone.md`.
-
-How the daemon treats a turn:
-
-* **Commit is the only gate to execution.** The conversational layer may ask for
-  an action at any time, but its tools only record an intent; nothing reaches a
-  chat until the turn is committed, and then it goes through the same server
-  actions the phone's own buttons use (`chat.send` into the chat, a new chat in
-  a project, an approval, a stop) — same account, model and permission mode.
-  A turn withdrawn before its commit (`resumed`, or a barge into a speculative
-  answer) does nothing. A committed turn that is barged into still runs; only
-  its words stop.
-* What is said about an action is a fixed line built from what the action
-  returned; the model's own words on that turn are discarded, and any sentence
-  of its that claims an action it never took is dropped.
-* A chat this call handed work to is followed: a tool call becomes at most one
-  `progress` line per 20 s, an approval request becomes a `question`, and the
-  turn's end becomes the spoken form of the agent's reply (`kind: reply`), only
-  after that chat's `turn.done` has been sent. None of it is said while the
-  caller is talking or a turn of theirs is still being answered; it waits.
-* An ordinary question is answered while a chat works; it does not wait on it.
-
-The older half-duplex call stays until the phone no longer uses it:
-`call.hello` (`{working, blocked, idle}`, and warms the concierge), `call.ask`
-`{text, lang?, reset?}` (`{text, ms, first_token_ms, did, ...}`: one whole
-answer), `call.reply` `{chat_id, lang?}` (`{text}`: what a chat call reads
-aloud of the turn that just ended) and `call.digest` (`{digest}`: the snapshot
-the concierge answers from).
+* **Play by utterance.** Start an utterance once 40 ms of it are buffered or
+  `utt_end` has come; the daemon sends faster than real time, so a stall on the
+  network is absorbed by what is already here.
+* **`flush` is not optional.** Audio the phone goes on playing after it is what
+  makes a voice feel deaf.
+* **Report honestly.** `first` and `played` are what the call's numbers and its
+  safety rest on: `first` when a sample is at the speaker, `played` when the
+  last one was. An utterance dropped by `flush` was not played and is not
+  reported; the daemon ignores `played` for one it knows was cut.
+* **Come back.** A socket that closes without `bye` is a network that blinked:
+  dial again with `resume`, and keep the microphone open meanwhile.
 
 ## HTTP: the LAN door
 
@@ -672,7 +665,12 @@ Files stay under `~/.divan/uploads/<chat_id>/`.
 Two kinds qualify: anything under the uploads folder (the phone sent it), and
 anything the path policy allows — inside an allowed root, outside every denied
 path, not a secret (`.env*`, keys, `.git/`, `.ssh/`, …). `download=1` sets a
-`Content-Disposition: attachment` so a browser saves instead of showing.
+`Content-Disposition: attachment` so a browser saves instead of showing. Only a
+picture, a recording, a PDF or plain text is ever shown; anything else (an HTML
+page, an SVG) is an attachment whatever was asked, and every answer carries
+`X-Content-Type-Options: nosniff` and, but for a PDF, a sandboxing
+`Content-Security-Policy`: the panel shares this origin and keeps its tokens on
+it. `/peer/<id>/files` holds a peer's file to the same rule.
 
 The agent has no upload button. To show a file it writes the path into its
 message as Markdown — `![caption](/abs/path.png)` or `[name](/abs/path.pdf)` —

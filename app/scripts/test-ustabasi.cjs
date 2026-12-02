@@ -1300,19 +1300,13 @@ const newTicket = require('./test-new-ticket.cjs');
 // seeks, the speed chip goes round and is remembered. Its bubble is pressed
 // for real, and play waits on the audio mode, so it too has a `ready`.
 const voicenote = require('./test-voicenote.cjs');
-// …and the text side of the voice that runs on the phone: EMA Lightning's
-// frontend and chunker in TypeScript, held to what the Python says.
-checks.push(...require('./test-tts.cjs').checks);
-// …and that voice running: the ONNX pipeline against the PyTorch reference,
-// who reads an answer, a stop in the middle of one, and a build without it.
-const ema = require('./test-ema.cjs');
 // …and the socket's reconnect path: two missed heartbeats, a foreground return,
 // and the reason each one hands to the next `hello` (#188).
 const wsReconnect = require('./test-ws.cjs');
 
 // …and the Dashboard's Composer, pressed once the two above have let go of
 // the shared store: it types, presses send and waits for what comes back.
-void Promise.all([newTicket.ready, voicenote.ready, ema.ready, wsReconnect.ready]).then(async () => {
+void Promise.all([newTicket.ready, voicenote.ready, wsReconnect.ready]).then(async () => {
   const composer = require('./test-composer.cjs');
   await composer.ready();
   // …and the project page, its board and the locked Composer (#125).
@@ -1331,30 +1325,18 @@ void Promise.all([newTicket.ready, voicenote.ready, ema.ready, wsReconnect.ready
   // …and the actions on screens that came over from main unchanged, pressed.
   const actions = require('./test-phone-actions.cjs');
   await actions.ready;
-  // …and the general call: the chat list's button and the pickup (#142).
-  const call = require('./test-call-pickup.cjs');
-  await call.ready;
-  // …and a call placed from inside a chat, which talks to that chat (#143).
-  const chatCall = require('./test-call-chat.cjs');
-  await chatCall.ready;
   // …and the pen on the chat list, which opens a fresh chat in one press (#176).
   const fresh = require('./test-fresh-chat.cjs');
   await fresh.ready;
   // …and switching computers from the Machine page itself (#206).
   const machineSwitch = require('./test-machine-switch.cjs');
   await machineSwitch.ready;
-  // …and the streaming call (#150): the phone's session against an isolated daemon, then the call screen
-  // on it, its buttons pressed.
-  const voiceSession = require('./test-voice-session.cjs');
-  await voiceSession.run();
-  const liveCall = require('./test-call-live.cjs');
-  await liveCall.ready;
   // …and ticket notices in a chat (#159): one line, tapped open and shut.
   const notice = require('./test-notice.cjs');
   await notice.ready;
-  checks.push(...newTicket.checks, ...voicenote.checks, ...ema.checks, ...wsReconnect.checks, ...composer.checks, ...project.checks, ...ticket.checks,
-              ...machine.checks, ...every.checks, ...actions.checks, ...call.checks, ...chatCall.checks, ...fresh.checks, ...machineSwitch.checks,
-              ...voiceSession.checks, ...liveCall.checks, ...notice.checks);
+  checks.push(...newTicket.checks, ...voicenote.checks, ...wsReconnect.checks, ...composer.checks, ...project.checks, ...ticket.checks,
+              ...machine.checks, ...every.checks, ...actions.checks, ...fresh.checks, ...machineSwitch.checks,
+              ...notice.checks);
 
   let bad = 0;
   for (const [name, ok] of checks) {

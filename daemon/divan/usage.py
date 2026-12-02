@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 
@@ -23,6 +24,10 @@ from . import accounts as acct
 URL = "https://api.anthropic.com/api/oauth/usage"
 WINDOWS = ("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet")
 TIMEOUT_S = 4.0
+#: After a 429 a sign-in is not asked again for at least this long. Tools that
+#: kept asking every 30-60 s were held at 429 for hours.
+BACKOFF_S = 600.0
+_quiet_until: dict[str, float] = {}
 
 
 def _service(a: acct.Account) -> str:
@@ -78,11 +83,22 @@ def read(a: acct.Account) -> list[dict]:
     token = a.api_key.strip() if a.api_key else _token(a, time.time())
     if not token:
         return []
+    now = time.time()
+    if _quiet_until.get(a.id, 0.0) > now:
+        return []
     req = urllib.request.Request(URL, headers={
         "Authorization": "Bearer " + token, "anthropic-beta": "oauth-2025-04-20"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
             body = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            try:
+                wait = float(e.headers.get("retry-after") or 0)
+            except ValueError:
+                wait = 0.0
+            _quiet_until[a.id] = now + max(wait, BACKOFF_S)
+        return []
     except Exception:
         return []
     return rows(body) if isinstance(body, dict) else []

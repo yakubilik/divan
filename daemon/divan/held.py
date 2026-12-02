@@ -71,7 +71,10 @@ ENV_KEY, ENV_DIALECT, ENV_CLI = "DIVAN_HELD_KEY", "DIVAN_HELD_DIALECT", "DIVAN_H
 #: …and where the holders are: the daemon's own, named outright, so a relay and
 #: its holder can never look in another home than the daemon that started them.
 ENV_DIR = "DIVAN_HELD_DIR"
-_OURS = (ENV_KEY, ENV_DIALECT, ENV_CLI, ENV_DIR)
+#: …and whether the daemon wants a CLI that is still running, not the tail of one
+#: that exited: it is starting a turn, not taking back what a restart left.
+ENV_FRESH = "DIVAN_HELD_FRESH"
+_OURS = (ENV_KEY, ENV_DIALECT, ENV_CLI, ENV_DIR, ENV_FRESH)
 
 
 def enabled() -> bool:
@@ -107,6 +110,19 @@ def _alive(pid: int | None) -> bool:
         return False
     except PermissionError:
         return True
+
+
+def note(key: str, what: str) -> None:
+    """One line in `events.log`, which outlives the holder: a CLI was stopped
+    in a restart on 1 Dec 2026 and nothing left said who asked for it."""
+    try:
+        p = held_dir() / "events.log"
+        if p.exists() and p.stat().st_size > 1_000_000:
+            p.replace(p.with_suffix(".log.1"))
+        with p.open("a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {key} pid={os.getpid()} {what}\n")
+    except Exception:
+        pass
 
 
 def read_state(key: str) -> dict | None:
@@ -157,8 +173,9 @@ def relay_script() -> str:
     return str(p)
 
 
-def relay_env(key: str, dialect: str, cli: str) -> dict[str, str]:
-    return {ENV_KEY: key, ENV_DIALECT: dialect, ENV_CLI: cli, ENV_DIR: str(held_dir())}
+def relay_env(key: str, dialect: str, cli: str, fresh: bool = False) -> dict[str, str]:
+    return {ENV_KEY: key, ENV_DIALECT: dialect, ENV_CLI: cli, ENV_DIR: str(held_dir()),
+            ENV_FRESH: "1" if fresh else ""}
 
 
 def fingerprint(cli: str, args: list[str], cwd: str, env: dict) -> str:
@@ -231,6 +248,7 @@ class Holder:
         self.attaches = 0
         self.last_client = time.time()
         self.exit_code: int | None = None
+        self.spent = False                   # its CLI exited and a relay wants a new one
         self.proc: asyncio.subprocess.Process | None = None
         self.done = asyncio.Event()
         self._stopping = False
@@ -367,6 +385,7 @@ class Holder:
             self.lines.append(line if keep else None)
             await self._pump_out()
         self.exit_code = await self.proc.wait()
+        note(self.key, f"cli exited {self.exit_code}" + (" (stopped)" if self._stopping else ""))
         self._save()
         # A client still attaching is told by `serve_client`, after its replay.
         if self.writer is not None and not self.gated:
@@ -447,8 +466,18 @@ class Holder:
             return
         hello = _obj(first.decode(errors="replace")) or {}
         if hello.get("stop"):
-            await self.stop()
+            await self.stop("asked by a stop hello")
             w.write(b'{"x":0}\n')
+            w.close()
+            return
+        if hello.get("fresh") and self.exit_code is not None:
+            # A turn picked up again after its CLI was killed reached this
+            # holder while it was still going away, and read the old exit back
+            # each time (1 Dec 2026). It wants a CLI, and this one is gone.
+            self.spent = True
+            note(self.key, "spent: a relay wanted a running CLI")
+            w.write(b'{"gone":1}\n')
+            await w.drain()
             w.close()
             return
         if hello.get("fp") != self.fp:
@@ -519,16 +548,17 @@ class Holder:
         if "w" in f:
             await self._from_client(f["w"])
         elif f.get("stop"):
-            await self.stop()
+            await self.stop("asked by its relay")
             await self._send({"x": self.exit_code if self.exit_code is not None else 0})
             return False
         elif f.get("detach"):
             return False
         return True
 
-    async def stop(self) -> None:
+    async def stop(self, why: str = "") -> None:
         if self._stopping or self.proc is None:
             return
+        note(self.key, f"stopping: {why}")
         self._stopping = True
         p = self.proc
         if p.returncode is None:
@@ -555,7 +585,7 @@ class Holder:
                 continue
             quiet = time.time() - self.last_client
             if quiet > ORPHAN_HARD_S or (quiet > ORPHAN_S and not self.in_turn):
-                await self.stop()
+                await self.stop("orphaned")
 
     async def run(self) -> int:
         env = {k: v for k, v in os.environ.items() if k not in _OURS}
@@ -576,7 +606,7 @@ class Holder:
         # The tail of a CLI that exited is kept for a daemon that is not here
         # to collect it, for a while.
         end = time.time() + EXITED_KEEP_S
-        while self.writer is None and time.time() < end and not self._stopping:
+        while self.writer is None and time.time() < end and not self._stopping and not self.spent:
             await asyncio.sleep(1)
         while self.writer is not None and time.time() < end:
             await asyncio.sleep(0.2)
@@ -599,7 +629,7 @@ def hold_main(key: str, dialect: str, fp: str, argv: list[str]) -> int:
 
     async def go() -> int:
         loop = asyncio.get_running_loop()
-        loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.ensure_future(h.stop()))
+        loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.ensure_future(h.stop("SIGTERM")))
         return await h.run()
     return asyncio.run(go())
 
@@ -629,12 +659,21 @@ def _detaching(parent: int) -> bool:
         return False
 
 
-async def _connect(key: str, fp: str):
+async def _connect(key: str, fp: str, fresh: bool = False):
     r, w = await asyncio.open_unix_connection(str(sock_path(key)), limit=LIMIT)
-    w.write((json.dumps({"hello": 1, "fp": fp}) + "\n").encode())
+    w.write((json.dumps({"hello": 1, "fp": fp, "fresh": fresh}) + "\n").encode())
     await w.drain()
     first = _obj((await asyncio.wait_for(r.readline(), 10)).decode(errors="replace")) or {}
     return r, w, first
+
+
+async def _gone(key: str, timeout: float = 10) -> None:
+    """Until a spent holder has cleared its socket and state away: a new one
+    started before would have them deleted under it."""
+    pid = (read_state(key) or {}).get("pid")
+    end = time.time() + timeout
+    while time.time() < end and _alive(pid) and sock_path(key).exists():
+        await asyncio.sleep(0.05)
 
 
 def _spawn_holder(key: str, dialect: str, fp: str, argv: list[str]) -> None:
@@ -646,15 +685,18 @@ def _spawn_holder(key: str, dialect: str, fp: str, argv: list[str]) -> None:
     errlog.close()
 
 
-async def _attach(key: str, dialect: str, fp: str, argv: list[str]):
+async def _attach(key: str, dialect: str, fp: str, argv: list[str], fresh: bool = False):
     for attempt in range(2):
         try:
-            r, w, first = await _connect(key, fp)
+            r, w, first = await _connect(key, fp, fresh)
         except (FileNotFoundError, ConnectionRefusedError, OSError, asyncio.TimeoutError):
             first, r, w = None, None, None
         if first and first.get("ok"):
             return r, w
-        if first and first.get("mismatch"):
+        if first and first.get("gone"):
+            w.close()
+            await _gone(key)
+        elif first and first.get("mismatch"):
             # A different CLI under this chat's name (the model changed while we
             # were away): it is not ours to talk to, so it is stopped.
             w.close()
@@ -682,7 +724,7 @@ async def relay(argv_in: list[str]) -> int:
     argv = [cli, *argv_in]
     parent = os.getppid()
     fp = fingerprint(cli, argv_in, os.getcwd(), dict(os.environ))
-    r, w = await _attach(key, dialect, fp, argv)
+    r, w = await _attach(key, dialect, fp, argv, fresh=os.environ.get(ENV_FRESH) == "1")
     loop = asyncio.get_running_loop()
     stdin = asyncio.StreamReader(limit=LIMIT)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(stdin), sys.stdin)
@@ -698,6 +740,7 @@ async def relay(argv_in: list[str]) -> int:
             if _detaching(parent):
                 w.write(b'{"detach":1}\n')
             else:
+                note(key, f"relay asks to stop (daemon {parent}, parent now {os.getppid()})")
                 w.write(b'{"stop":1}\n')
             await w.drain()
         except Exception:

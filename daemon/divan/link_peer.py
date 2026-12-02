@@ -38,6 +38,12 @@ log = logging.getLogger("rac.link.peer")
 
 #: The door's own addresses are tried first; the ways round get this much later.
 HEAD_START_S = 0.4
+#: Doors, by pin, whose own addresses lost the last dial to a way round. The
+#: head start is for a door that answers at home in milliseconds. Away from it
+#: every dial would wait it out for an address that is not there, so a door
+#: that was last reached the long way is dialled every way at once; the day
+#: its own address answers first, the head start is back.
+_away: set[str] = set()
 #: How long reaching the door may take, however it is reached.
 DIAL_S = 10
 #: Dials in flight at once for one peer. The door gives a source six places for
@@ -239,14 +245,14 @@ async def open_door(route: Route, pem: Path | None):
         return lambda: asyncio.open_connection(*at, ssl=ctx, server_hostname=name, ssl_handshake_timeout=DIAL_S)
 
     direct = [e for e in map(_endpoint, route.addrs) if e]
-    wait = HEAD_START_S if direct else 0
+    wait = HEAD_START_S if direct and route.fp not in _away else 0
     tries = [one(0, tcp(e, "divan-link")) for e in direct]
     relay = linkmod.parse_relay(route.relay)
     if relay:
         tries.append(one(wait, tcp(relay, linkmod.relay_name(route.fp))))
     if route.tunnel:
         tries.append(one(wait, lambda: _through_tunnel(route.tunnel, ctx)))
-    tasks = {asyncio.create_task(t) for t in tries}
+    tasks = [asyncio.create_task(t) for t in tries]
     won = None
     try:
         end = asyncio.get_running_loop().time() + DIAL_S
@@ -268,6 +274,8 @@ async def open_door(route: Route, pem: Path | None):
                 t.add_done_callback(_drop)
     if won is None:
         raise LinkPeerError("peer_unreachable", f"{route.label} did not answer, or is not the computer that was paired")
+    if direct and len(tasks) > len(direct):
+        (_away.discard if tasks.index(won) < len(direct) else _away.add)(route.fp)
     return won.result()
 
 

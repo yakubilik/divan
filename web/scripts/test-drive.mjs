@@ -140,14 +140,18 @@ const { useThresholds, DEFAULT_THRESHOLDS } = await load('src/lib/machine.js');
 const fixture = await import(pathToFileURL(join(web, 'scripts', 'divan-fixture.js')).href);
 const { boards } = await import(pathToFileURL(join(web, 'scripts', 'overview-fixture.js')).href);
 const { wall: tickets, ticket: queueTicket } = await import(pathToFileURL(join(web, 'scripts', 'ticket-fixture.js')).href);
-const { host: fixtureHost, chat: fakeChat } = await import(pathToFileURL(join(web, 'scripts', 'panel-fixture.js')).href);
+const { host: fixtureHost, chat: fakeChat, NOW } = await import(pathToFileURL(join(web, 'scripts', 'panel-fixture.js')).href);
 /** The fixture's computer, with its chats a minute old by this machine's clock.
  *  The fixture is set at one fixed moment and the chat list keeps only the last
  *  day, so read as it stands every chat on it would be in the archive. */
 const fakeHost = () => {
   const host = fixtureHost();
   const at = Date.now() / 1000 - 60;
-  return { ...host, chats: host.chats.map((c) => ({ ...c, updated_at: at })) };
+  // The plan windows likewise: one past its reset is not quoted at all.
+  const shift = Date.now() / 1000 - NOW;
+  const limits = Object.fromEntries(Object.entries(host.limits ?? {}).map(([k, ws]) => [k,
+    ws.map((w) => ({ ...w, at: w.at + shift, resets_at: w.resets_at == null ? null : w.resets_at + shift }))]));
+  return { ...host, limits, chats: host.chats.map((c) => ({ ...c, updated_at: at })) };
 };
 
 const React = await import('react');

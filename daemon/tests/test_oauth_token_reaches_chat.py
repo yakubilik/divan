@@ -49,9 +49,7 @@ def test_a_token_in_the_daemons_shell_is_not_inherited(tmp_path, monkeypatch):
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in env and env["CLAUDE_CONFIG_DIR"] == home
 
 
-def test_call_and_voice_use_the_same_list():
-    from divan import call, voice
-    assert call.ACCOUNT_ENV is ACCOUNT_ENV and voice.ACCOUNT_ENV is ACCOUNT_ENV
+def test_the_token_is_one_of_the_account_settings():
     assert "CLAUDE_CODE_OAUTH_TOKEN" in ACCOUNT_ENV
 
 

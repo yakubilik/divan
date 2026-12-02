@@ -12,5 +12,8 @@ rules are the ones agents break:
 - **Scan before you push.** `python scripts/audit.py` must print `0 finding(s)`. The
   pre-push hook (`git config core.hooksPath scripts/hooks`) runs it on the pushed
   commit and refuses a red one; do not bypass it with `--no-verify`.
-- **A push is done when CI is green.** After pushing, check the run
-  (`gh run list -L 1`); a red main is yours to fix before you say "done".
+- **Check here, not on GitHub.** `sh scripts/check.sh` runs every CI job on this
+  computer, side by side, in about six minutes; it must end `all parts passed`
+  before you merge, and that is the check to wait for. GitHub runs the same jobs
+  on Linux and the other Pythons: do not wait on that run, read it afterwards
+  (`gh run list -L 1`); a red main is still yours to fix.

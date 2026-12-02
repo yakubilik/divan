@@ -367,6 +367,14 @@ function Assistant({ item, hostKey, chatId }: { item: Extract<Item, { kind: 'ass
       paddingRight: 32, fontSize: 15, lineHeight: '23px',
       textWrap: (item.done ? 'pretty' : 'wrap') as any,
     }}>
+      {item.origin?.kind === 'routine' && (
+        // Said without being asked: which routine it came from, so a message
+        // that arrived at three in the morning explains itself.
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: item.origin.status === 'failed' ? C.danger : C.mute, marginBottom: 2 }}>
+          <Icon path={P.clock} size={12} color={item.origin.status === 'failed' ? C.danger : C.mute} />
+          {item.origin.title ? `${item.origin.title} · ` : ''}{item.origin.status === 'failed' ? 'did not run' : 'on its own'}
+        </div>
+      )}
       <ShareContext.Provider value={where}><Prose text={stripLocalRefs(item.text, atts)} /></ShareContext.Provider>
       {atts.length > 0 && <div style={{ marginTop: 8 }}><Attachments list={atts} hostKey={hostKey} /></div>}
       {!item.done && (

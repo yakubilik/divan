@@ -99,6 +99,7 @@ class DB:
         # Nothing can be running right after start; clear stale states from a
         # crash/restart. Which chats they were is worth keeping for a moment —
         # they are the ones whose turn died mid-sentence.
+        self.held_at_start: list[str] = []
         interrupted = [r["id"] for r in
                        self._c.execute("SELECT id FROM chats WHERE status!='idle'").fetchall()]
         # A chat whose CLI a holder kept through the restart was not
@@ -107,6 +108,12 @@ class DB:
             from . import held
             if held.enabled():
                 live = set(held.live_keys())
+                # …unless the holder is gone by the time the server looks:
+                # `attach_held` plans a resume for each of these it could not reach.
+                # Only one still in its turn: a turn the CLI finished meanwhile
+                # must not run twice.
+                self.held_at_start = [c for c in interrupted if c in live
+                                      and (held.read_state(c) or {}).get("in_turn")]
                 interrupted = [c for c in interrupted if c not in live]
         except Exception:
             pass
@@ -599,6 +606,13 @@ class DB:
             (chat_id, since_seq, limit),
         ).fetchall()
         return [self._event_row(r) for r in rows]
+
+    def last_phone_message_ts(self, chat_id: str) -> float | None:
+        """When a phone last wrote to this chat: a `message.user` marked `phone`."""
+        row = self._c.execute("SELECT MAX(ts) FROM events WHERE chat_id=? AND type='message.user'"
+                              " AND json_extract(payload, '$.phone')",
+                              (chat_id,)).fetchone()
+        return row[0] if row else None
 
     def recent_events(self, chat_id: str, limit: int = 500) -> list[dict]:
         """The last `limit` events of a chat, oldest first.

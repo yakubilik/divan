@@ -149,9 +149,12 @@ def cmd_serve(args: argparse.Namespace) -> None:
                     carrier = None
         linked = asyncio.create_task(srv.link_peers.run())
         reaper = asyncio.create_task(srv.reaper())
+        # A device revoked from the CLI loses its open sockets within a second.
+        revoked = asyncio.create_task(srv.revocation_watch())
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())
         follower = asyncio.create_task(srv.follow_tickets())
+        usage = asyncio.create_task(srv.usage_loop())
         # Resident agents' routines, and what each agent is doing now.
         routines = asyncio.create_task(srv.residents_loop())
         # Plane's board and the queue: a queue-labelled item moved to In Progress
@@ -183,9 +186,11 @@ def cmd_serve(args: argparse.Namespace) -> None:
         finally:
             linked.cancel()
             reaper.cancel()
+            revoked.cancel()
             updater.cancel()
             resumer.cancel()
             follower.cancel()
+            usage.cancel()
             routines.cancel()
             if planer is not None:
                 planer.cancel()
@@ -203,7 +208,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             # back with their turns still running (`held.py`).
             await srv.sessions.detach_all()
             await srv.terms.close_all()
-            await srv.concierge.close()
+            await srv.talk.stop()
 
     asyncio.run(main())
 
@@ -451,9 +456,11 @@ def cmd_web(args: argparse.Namespace) -> None:
     dev, token = cfg.add_device(args.name, tunnel=bool(args.at))
     host, port = (args.at, 443) if args.at else ("127.0.0.1", cfg.port)
     scheme = "https" if args.at else "http"
-    url = f"{scheme}://{host}:{port}/#" + urlencode({
-        "t": token, "h": host, "p": port, "n": cfg.host_name, "d": dev.id,
-    })
+    # Token and device id, nothing else: the panel reads the address and the port
+    # off the page it was served from. A fragment of 100 characters or more does
+    # not survive a Cloudflare Access one-time-PIN sign-in (its form carries only
+    # a shorter one over), and the browser then lands on a panel with no key.
+    url = f"{scheme}://{host}:{port}/#" + urlencode({"t": token, "d": dev.id})
     print(f"Device: {dev.name} ({dev.id})")
     print(url)
     if args.at and not cfg.tunnel_allow_ips:
@@ -965,6 +972,14 @@ def cmd_install(args: argparse.Namespace) -> None:
         "ProgramArguments": [str(exe), "serve"],
         "RunAtLoad": True,
         "KeepAlive": True,
+        # Without this launchd runs the job as "Standard": every thread of the
+        # daemon, and of whatever it starts, is clamped to Utility QoS and its
+        # disk I/O to a lower tier. On a busy computer that is an event loop
+        # that wakes half a minute late and every client frozen meanwhile.
+        "ProcessType": "Interactive",
+        # launchd's default is 256 open files, and each client, relay and
+        # held CLI takes a few: a daemon at the limit refuses connections.
+        "SoftResourceLimits": {"NumberOfFiles": 8192},
         "WorkingDirectory": str(Path.home()),
         "StandardOutPath": str(LOG_DIR / "launchd.out.log"),
         "StandardErrorPath": str(LOG_DIR / "launchd.err.log"),
@@ -1075,6 +1090,13 @@ def setup_logging(log_dir: Path, stderr=None) -> list[logging.Handler]:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["talk-engine"]:
+        # A process of its own, logging to its own stderr: never into the
+        # daemon's rotating log, which another process owns.
+        from .talk.engine import main as engine_main
+        sys.argv = [sys.argv[0] + " talk-engine", *sys.argv[2:]]
+        engine_main()
+        return
     p = argparse.ArgumentParser(prog="divan")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve"); s.add_argument("--bind", nargs="*"); s.add_argument("--port", type=int)
@@ -1146,6 +1168,9 @@ def main() -> None:
     s.add_argument("--whole", action="store_true", help="show the whole tab instead of a box")
     s.add_argument("--timeout", type=float, default=600, help="seconds to wait (default 600)")
     s.set_defaults(fn=cmd_captcha)
+    # Parsed by talk.engine.main itself (see above); listed here for --help.
+    sub.add_parser("talk-engine", help="the call's models as one process for the whole computer: every daemon "
+                                       "whose config names its socket uses it (docs/TALK.md)")
     s = sub.add_parser("install", help="start automatically at login"); s.set_defaults(fn=cmd_install)
     s = sub.add_parser("uninstall"); s.set_defaults(fn=cmd_uninstall)
     args = p.parse_args()

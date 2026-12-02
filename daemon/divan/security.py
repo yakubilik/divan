@@ -1425,9 +1425,12 @@ class TunnelLock:
     does not open the tunnel is not counted at all — see `Server._admit`.
 
     Only the tunnel's addresses are ever in here. `CF-Connecting-IP` is written
-    by Cloudflare's edge, so it is the one address a request cannot choose; a
+    by Cloudflare's edge, so a request from outside cannot choose it; a
     tailnet client has no such header and never meets this, and one that
     writes the header itself is refused by `TunnelGate` before it gets here.
+    A program on this machine can write it, as cloudflared does: with Access
+    set it gets no further than `TunnelGate`, without it it can lock an
+    address out (docs/TUNNEL.md).
 
     The lock lives in memory, and `unlock` lifts it on the running daemon —
     `divan unlock <ip>`, or the same request from a paired phone.

@@ -37,6 +37,13 @@ push that names the chat and says nothing of what is in it (`push.py`). The
 agent's next turn there is told what was delivered since its last one, so a
 "yes, do it" answers the report it is about.
 
+**Settling in.** An agent does not wait to be given routines. The first run of
+its life, which nobody has to ask for, is spent deciding what somebody in its
+place would keep an eye on, and it sets those routines itself, without a word
+to the owner. It is a run like any other (a one-shot routine, `created_by`
+"settle", kept out of the lists), so it happens once and survives a restart; a
+failed one comes back later, and only giving up is said.
+
 **Presence** is derived, never stored: from the home chat's status, the runs in
 flight and the chats they run in, quiet hours and the paused flag.
 """
@@ -115,6 +122,19 @@ MAX_ENABLED = 20
 DAILY_CAP = 24
 #: Failures in a row after which a routine is switched off.
 FAIL_LIMIT = 10
+#: Settling in: routines an agent may set itself there, and the shortest gap
+#: between two runs of one. Tighter than what an owner may ask for, because
+#: nobody asked for these.
+SETTLE_ROUTINES = 4
+SETTLE_FLOOR_S = 3600
+#: How long after a failed settling-in run the next comes, by how many have
+#: failed; the last one from there on, until `FAIL_LIMIT`. A spent plan or a
+#: signed-out account is over in hours, not in minutes.
+SETTLE_RETRY_S = (1800.0, 7200.0, 28800.0, 86400.0)
+#: The night, for an agent with no quiet hours. One older than `SETTLE_NEW_S`
+#: is not settled in then: its owner is not there having just made it.
+SETTLE_NIGHT = (23 * 60, 7 * 60)
+SETTLE_NEW_S = 3600.0
 #: Runs in flight on this computer at once, every agent together.
 MAX_PARALLEL = 3
 #: How long one run may take before it is stopped and counted as failed.
@@ -450,6 +470,9 @@ def run_prompt(routine: dict, proactivity: str, now: float | None = None) -> str
         "message, then say why in a sentence.",
         "Do the whole job in this turn: do not start background agents or background commands, "
         "and do not end before what you started has finished.",
+        "Look, do not change: unless the instructions below say to, do not modify anything — no "
+        "fetch --prune, pull, push or commit, no files written inside a repository or its .git "
+        "folder. Keep any notes you need in your own scratch folder ($TMPDIR).",
         "This run executes an existing routine. Do not create, change or remove routines from "
         "here, whatever the instructions say about recurring times.]",
         "",
@@ -473,6 +496,72 @@ def notes_block(notes: list[dict]) -> str:
     return "\n".join(out) + "\n\n"
 
 
+def settle_prompt(label: str, about: str, cwd: str, quiet: str | None, mine: list[dict],
+                  others: list[str], now: float | None = None) -> str:
+    """What the run an agent settles in with is told. The owner neither wrote
+    it nor hears of it."""
+    when = time.strftime("%A %Y-%m-%d %H:%M", time.localtime(now))
+    lines = [
+        "[You have just been put to work as a resident agent, and this run is where you settle in. The "
+        "owner did not write this and does not see it. Nobody is going to hand you a list: decide what "
+        f"you will keep an eye on, and set it up now. It is {when}, local time.",
+        f"You are {label}." + (f" What the owner made you for: {about}." if about else "")
+        + f" You work in {cwd}.",
+        "",
+        "1. Look around first, a few minutes at most: your definition above, what you know about the owner, "
+        "the folder you work in, and what you can really reach from here. Look, do not change anything: no "
+        "files written outside $TMPDIR, nothing pushed, sent or started in the background.",
+        "2. Choose what somebody good in your place would check without being told. Each thing must move "
+        "over time, be readable from here (try its source once now; what you could not read is not a "
+        "routine), and matter to the owner on the day it moves. Never the same thing under two names. One "
+        f"or two good ones are better than {SETTLE_ROUTINES}; at most {SETTLE_ROUTINES}. Zero is a good "
+        "answer when you were made to be asked things.",
+        "3. Set each one with `divan routine add`, the command your session context gives, as a check; from "
+        "this run it is allowed, and only adding is. The schedule follows how fast the thing really moves: "
+        "most are daily or on weekdays, none more often than every hour, and none "
+        + (f"inside your quiet hours ({quiet}), when checks do not run" if quiet
+           else "between 23:00 and 07:00 unless that is the point of it") + ". "
+        "Each run is a fresh session that remembers nothing: write down what to look at, where exactly, "
+        "over what stretch of time (\"since yesterday 08:00\", never \"since last time\"), and what "
+        "would be worth the owner's attention.",
+    ]
+    if mine:
+        lines.append("You already have these routines. Leave them as they are and do not set one that "
+                     "does their job again: "
+                     + "; ".join(f"\"{r['title']}\" ({r['schedule']})" for r in mine) + ".")
+    if others:
+        lines.append("The owner's other agents already watch: " + "; ".join(f"\"{t}\"" for t in others[:30])
+                     + ". Do not watch the same things.")
+    lines += [
+        "4. The owner is not told: they see your routines where routines are listed, and say so if they do "
+        "not like one. End with one line naming what you set. Ask nothing.",
+        f"If you could not do the job, put {FAILED_MARKER} alone on the first line of your last message, "
+        "then say why in a sentence.]",
+    ]
+    return "\n".join(lines)
+
+
+def home_note(label: str, tool: str) -> str:
+    """What an agent is told in its home chat, beside its own definition."""
+    work = ("start it as a background agent (the Agent tool with run_in_background) and keep talking; "
+            "when it reports back, tell the owner what came of it in a few lines"
+            if tool == "claude" else "say in one line that you are on it, then do it")
+    return (
+        "<home>\n"
+        f"This chat is your home as {label}, one of the owner's resident agents. It never resets, the "
+        "owner comes back to it, and what your routines find is delivered into it.\n"
+        "- Talk like a person on a phone call: short, one thing at a time. The owner should never wait "
+        "on you to have a conversation.\n"
+        f"- Anything that takes more than a minute of work: {work}.\n"
+        "- When they want something regularly or later, set a routine instead of promising to remember. "
+        "When they ask to run a routine now, run it as the routine (`divan routine run ID`); never do "
+        "its work yourself in this chat, or there is no record that the routine works.\n"
+        "- A report from your routine is yours: if they answer it, carry it on.\n"
+        "- Ask before anything that sends, publishes, pays or deletes.\n"
+        "</home>"
+    )
+
+
 def skill_line(python: str) -> str:
     """What every chat is told about scheduling its own work."""
     cmd = f"{python} -m divan routine"
@@ -487,6 +576,8 @@ def skill_line(python: str) -> str:
         "each run is told by itself how to stay silent, so the instructions need not say it. "
         f"Also `{cmd} list`, `pause ID`, `resume ID`, `rm ID`, `run ID` (now), and "
         f"`{python} -m divan resident set --proactivity off|low|normal|high --quiet 22:00-08:00`. "
+        "A routine should look, not change things, unless the person asked for a change. To run one now, "
+        f"use `{cmd} run ID` rather than doing its work yourself. "
         "Each routine runs as you, in this chat's folder, in a chat of its own; what it finds "
         f"arrives in your home chat (`{python} -m divan resident show` says which: the chat your "
         "first routine was set from). Say in one line what you set and when it runs."
@@ -500,6 +591,14 @@ def migrate(conn: sqlite3.Connection) -> None:
     have = {r[1] for r in conn.execute("PRAGMA table_info(routines)")}
     if "cwd" not in have:
         conn.execute("ALTER TABLE routines ADD COLUMN cwd TEXT")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(residents)")}
+    # How an agent this app did not write looks on the roster (Hermes from the
+    # store): its own file is not this app's to change, its look is.
+    for col, kind in (("label", "TEXT"), ("character", "TEXT"),
+                      # When its settling in was set up, for good.
+                      ("settle_at", "REAL")):
+        if col not in have:
+            conn.execute(f"ALTER TABLE residents ADD COLUMN {col} {kind}")
     have = {r[1] for r in conn.execute("PRAGMA table_info(routine_runs)")}
     if "result" not in have:
         conn.execute("ALTER TABLE routine_runs ADD COLUMN result TEXT")
@@ -541,6 +640,20 @@ class Store:
 
     def drop_resident(self, agent_id: str) -> None:
         self._write("DELETE FROM residents WHERE agent_id=?", (agent_id,))
+
+    def unsettled(self) -> list[dict]:
+        """Agents that have a home and have not been settled in. Not a chat with
+        no agent (nobody is there to have a job), and not one told to keep still."""
+        return self._all(
+            "SELECT * FROM residents WHERE settle_at IS NULL AND home_chat_id IS NOT NULL "
+            "AND agent_id!='default' AND agent_id NOT LIKE 'chat:%' "
+            "AND COALESCE(paused, 0)=0 AND COALESCE(proactivity, 'normal')!='off' ORDER BY created_at")
+
+    def settling(self) -> dict[str, str | None]:
+        """The agents whose settling-in run is going, and the chat it runs in."""
+        return {r["agent_id"]: r["chat_id"] for r in self._all(
+            "SELECT u.agent_id, u.chat_id FROM routine_runs u JOIN routines t ON t.id=u.routine_id "
+            "WHERE u.status='running' AND t.created_by='settle'")}
 
     def resident_by_home(self, chat_id: str) -> dict | None:
         return self._one("SELECT * FROM residents WHERE home_chat_id=?", (chat_id,))
@@ -670,6 +783,10 @@ class Host:
         """Put a result in the agent's home chat and notify the owner."""
         raise NotImplementedError
 
+    def describe(self, resident: dict) -> tuple[str, str, str]:
+        """The agent's name, what its owner made it for, and where it works."""
+        raise NotImplementedError
+
     def changed(self, agent_id: str) -> None:
         """Something about this agent's routines or presence moved."""
 
@@ -682,7 +799,9 @@ def start_of_day(t: float) -> float:
 class Scheduler:
     TICK_S = 20.0
 
-    def __init__(self, store: Store, host: Host, clock: Callable[[], float] = time.time):
+    def __init__(self, store: Store, host: Host, clock: Callable[[], float] = time.time,
+                 settles: bool = True):
+        self.settles = settles
         self.store = store
         self.host = host
         self.clock = clock
@@ -699,6 +818,8 @@ class Scheduler:
             raise ResidentError("bad_routine", f"kind is one of {', '.join(KINDS)}")
         now = self.clock()
         sched = self._checked(schedule, now)
+        if created_by == "self":
+            self._checked_own(agent_id, kind, sched, now)
         if self.store.enabled_count(agent_id) >= MAX_ENABLED:
             raise ResidentError("too_many_routines",
                                 f"an agent can hold {MAX_ENABLED} enabled routines; pause or remove one")
@@ -747,6 +868,20 @@ class Scheduler:
         self.store.remove_routine(rid)
         self.host.changed(r["agent_id"])
 
+    def _checked_own(self, agent_id: str, kind: str, sched: Schedule, now: float) -> None:
+        """What an agent may give itself while settling in, where nobody asked."""
+        if kind != "check":
+            raise ResidentError("settling", "while settling in, set checks only")
+        if sched.period(now) is None:
+            raise ResidentError("settling", "while settling in, set what recurs, not a one-off")
+        gap = sched.shortest_gap(now)
+        if gap is not None and gap < SETTLE_FLOOR_S:
+            raise ResidentError("too_often", "while settling in, a routine runs at most every hour")
+        own = [r for r in self.store.routines(agent_id) if r["created_by"] == "self"]
+        if len(own) >= SETTLE_ROUTINES:
+            raise ResidentError("too_many_routines",
+                                f"while settling in, at most {SETTLE_ROUTINES} routines of your own")
+
     def _checked(self, schedule: str, now: float) -> Schedule:
         sched = parse_schedule(schedule, now)
         period = sched.shortest_gap(now)
@@ -782,8 +917,12 @@ class Scheduler:
     def tick(self) -> list[int]:
         """Claim and start every occurrence that is due. The run ids started."""
         now = self.clock()
+        self._settle_in(now)
         started: list[int] = []
         busy = {x["routine_id"] for x in self.store.running()}
+        # One agent settles in at a time: the next is told what this one took,
+        # and the owner's own routines keep the other places.
+        settle_rows = {r["id"] for r in self.store.routines() if r["created_by"] == "settle"}
         for r in self.store.due(now):
             res = self.store.resident(r["agent_id"]) or {}
             slot = float(r["next_run_at"])
@@ -795,7 +934,12 @@ class Scheduler:
                 continue
             nxt = sched.next_after(max(now, slot))
             advance = {"next_run_at": nxt, **({"enabled": 0} if nxt is None else {})}
-            if now - slot > grace_s(sched, now):
+            if r["created_by"] == "settle":
+                # Waits for as long as it has to: there is only the one.
+                if (res.get("paused") or res.get("proactivity") == "off" or self._night(res, now)
+                        or any(x["routine_id"] in settle_rows for x in self.store.running())):
+                    continue
+            elif now - slot > grace_s(sched, now):
                 # Missed while the computer was off or asleep: one row says so,
                 # however many occurrences went by.
                 self.store.claim(r, slot, status="skipped",
@@ -826,6 +970,32 @@ class Scheduler:
             started.append(run_id)
         return started
 
+    # settling in
+    def _settle_in(self, now: float) -> None:
+        """Put every agent that has not been settled in up for it, once."""
+        for res in self.store.unsettled() if self.settles else ():
+            self.store.put_resident(res["agent_id"], settle_at=now)
+            self.store.add_routine(
+                agent_id=res["agent_id"], title="Settling in", prompt="Decide what to keep an eye on.",
+                schedule=time.strftime("at %Y-%m-%d %H:%M", time.localtime(now)), kind="task",
+                cwd=res.get("cwd"), next_run_at=now, created_by="settle")
+
+    def _night(self, res: dict, now: float) -> bool:
+        """Whether an agent's settling in should wait for the morning."""
+        hours = (res["quiet_start"], res["quiet_end"]) if res.get("quiet_start") is not None else SETTLE_NIGHT
+        return now - float(res.get("created_at") or 0) > SETTLE_NEW_S and in_quiet(now, *hours)
+
+    def _arm_again(self, routine: dict, after: float = 10.0) -> None:
+        """One more run, at a slot of its own: the last one is claimed."""
+        self.store.set_routine(routine["id"], enabled=1, next_run_at=self.clock() + after)
+
+    def _settle_prompt(self, res: dict, routine: dict) -> str:
+        every = [r for r in self.store.routines() if r["enabled"] and r["created_by"] != "settle"]
+        label, about, cwd = self.host.describe(res)
+        return settle_prompt(label, about, cwd, quiet_text(res.get("quiet_start"), res.get("quiet_end")),
+                             [r for r in every if r["agent_id"] == routine["agent_id"]],
+                             [r["title"] for r in every if r["agent_id"] != routine["agent_id"]], self.clock())
+
     def _spawn(self, run_id: int, routine: dict, chat_id: str | None = None) -> None:
         task = asyncio.create_task(self._execute(run_id, routine, chat_id))
         self.tasks[run_id] = task
@@ -845,11 +1015,15 @@ class Scheduler:
             self.tasks[-run["id"]] = task
             task.add_done_callback(lambda _t, i=-run["id"]: self.tasks.pop(i, None))
         for run in self.store.running():
+            if run["id"] in self.tasks:
+                continue                    # started by this process already
             r = self.store.routine(run["routine_id"])
             if r is None:
                 self.store.set_run(run["id"], status="failed", ended_at=self.clock(),
                                    note="its routine was removed")
                 continue
+            if not run.get("chat_id") and r["created_by"] == "settle":
+                self._arm_again(r)
             if not run.get("chat_id"):
                 self.store.set_run(run["id"], status="failed", ended_at=self.clock(),
                                    note="the daemon stopped before it started")
@@ -862,7 +1036,8 @@ class Scheduler:
         outcome: Outcome
         try:
             if chat_id is None:
-                prompt = run_prompt(routine, res.get("proactivity") or "normal", self.clock())
+                prompt = (self._settle_prompt(res, routine) if routine["created_by"] == "settle"
+                          else run_prompt(routine, res.get("proactivity") or "normal", self.clock()))
                 chat_id = await self.host.start(res, routine, prompt,
                                                 lambda cid: self.store.set_run(run_id, chat_id=cid))
                 self.store.set_run(run_id, chat_id=chat_id)
@@ -878,8 +1053,14 @@ class Scheduler:
     async def _finish(self, run_id: int, routine: dict, outcome: Outcome) -> None:
         now = self.clock()
         agent_id = routine["agent_id"]
-        res = self.store.resident(agent_id) or {"agent_id": agent_id}
-        fresh = self.store.routine(routine["id"]) or routine
+        res = self.store.resident(agent_id)
+        fresh = self.store.routine(routine["id"])
+        if res is None or (fresh is None and routine["created_by"] == "settle"):
+            # Taken off the roster meanwhile: nobody to report as, and one made
+            # since under the same name is another agent.
+            self.store.set_run(run_id, status="failed", ended_at=now, note="its agent was removed")
+            return
+        fresh = fresh or routine
         failed = outcome.error or failure_of(outcome.text)
         empty = not (outcome.text or "").strip()
         if failed is None and empty and fresh["kind"] != "check":
@@ -889,10 +1070,14 @@ class Scheduler:
             fields: dict[str, Any] = {"fail_streak": streak, "last_status": "failed", "last_run_at": now}
             self.store.set_run(run_id, status="failed", ended_at=now, note=str(failed)[:500])
             text = None
+            settling = fresh["created_by"] == "settle"
             if streak >= FAIL_LIMIT:
                 fields.update(enabled=0, next_run_at=None)
                 text = (f"\"{fresh['title']}\" failed {streak} times in a row, so it is switched off. "
                         f"Last error: {str(failed)[:300]}")
+            elif settling:
+                # It comes back by itself; a word only when it is over.
+                self._arm_again(fresh, SETTLE_RETRY_S[min(streak, len(SETTLE_RETRY_S)) - 1])
             elif streak == 1:
                 text = f"\"{fresh['title']}\" did not run: {str(failed)[:300]}"
             self.store.set_routine(routine["id"], **fields)
@@ -909,6 +1094,11 @@ class Scheduler:
             return
         self.store.set_run(run_id, status="reported", ended_at=now, result=outcome.text.strip()[:20000])
         self.store.set_routine(routine["id"], last_status="reported")
+        if fresh["created_by"] == "settle":
+            # Kept with its run. What an agent chose to watch is its own
+            # business until it finds something.
+            self.host.changed(agent_id)
+            return
         if fresh["kind"] == "check" and self.store.delivered_since(agent_id, start_of_day(now)) >= DAILY_CAP:
             self.store.set_run(run_id, note="kept, not sent: the daily cap was reached")
             self.host.changed(agent_id)
@@ -944,6 +1134,35 @@ class Scheduler:
 
 # ── presence ─────────────────────────────────────────────────────────────────
 
+_DOING = {
+    "Bash": "Running a command", "Read": "Reading", "Write": "Writing", "Edit": "Editing",
+    "MultiEdit": "Editing", "Grep": "Looking through files", "Glob": "Looking through files",
+    "WebSearch": "Searching the web", "WebFetch": "Reading a page", "Agent": "Working with a helper",
+    "Task": "Working with a helper", "TodoWrite": "Planning", "NotebookEdit": "Editing a notebook",
+}
+
+
+def doing(events: list[dict]) -> str:
+    """The step a chat is on, in words, from its newest tool events (newest
+    first): the call that has not come back yet, or "" between steps."""
+    done = {(e.get("data") or {}).get("id") for e in events if e.get("event") == "tool.result"}
+    for e in events:
+        if e.get("event") != "tool.use":
+            continue
+        d = e.get("data") or {}
+        if d.get("id") in done:
+            return ""
+        tool = str(d.get("tool") or "")
+        what = _DOING.get(tool) or (tool.split("__")[-1].replace("_", " ") if tool else "")
+        inp = d.get("input") or {}
+        target = inp.get("file_path") or inp.get("path") or inp.get("url") or inp.get("query") or ""
+        if target and tool in ("Read", "Write", "Edit", "MultiEdit", "WebFetch", "WebSearch"):
+            target = str(target).rstrip("/").rsplit("/", 1)[-1] if tool != "WebSearch" else str(target)
+            return f"{what} {target}"[:80]
+        return what[:80]
+    return ""
+
+
 STATES = ("paused", "needs_you", "thinking", "working", "failed", "news", "resting", "idle")
 
 
@@ -976,7 +1195,9 @@ def presence(res: dict, home: dict | None, runs: list[dict], run_chats: dict[str
         return out("working", going[0].get("title") or "", going[0].get("started_at"))
     if home and home.get("bg"):
         return out("working", (home["bg"][0] or {}).get("label") or "", (home["bg"][0] or {}).get("since"))
-    last = next((r for r in runs if r["status"] in ("failed", "reported", "quiet")), None)
+    # Not a settling-in run nobody was told of.
+    last = next((r for r in runs if r["status"] in ("failed", "reported", "quiet")
+                 and (r.get("created_by") != "settle" or r.get("delivered"))), None)
     if last and last["status"] == "failed" and float(last.get("ended_at") or 0) > seen:
         return out("failed", last.get("title") or "", last.get("ended_at"))
     if home and float(home.get("done_at") or 0) > seen:
@@ -984,6 +1205,35 @@ def presence(res: dict, home: dict | None, runs: list[dict], run_chats: dict[str
     if in_quiet(now, res.get("quiet_start"), res.get("quiet_end")):
         return out("resting")
     return out("idle")
+
+
+def held(routine: dict, res: dict, now: float | None = None) -> tuple[str | None, float | None]:
+    """Why a routine will not run at its next time, if something holds it, and
+    when it actually will: what a sheet should promise instead of `next_run_at`."""
+    now = time.time() if now is None else now
+    nxt = routine.get("next_run_at")
+    if not routine.get("enabled") or nxt is None:
+        return None, None
+    if res.get("paused"):
+        return "paused", None
+    if routine.get("kind") != "check":
+        return None, nxt
+    if res.get("proactivity") == "off":
+        return "proactivity_off", None
+    if not in_quiet(nxt, res.get("quiet_start"), res.get("quiet_end")):
+        return None, nxt
+    try:
+        sched = parse_schedule(routine["schedule"], now)
+    except ResidentError:
+        return None, nxt
+    t = nxt
+    for _ in range(2000):
+        t = sched.next_after(t)
+        if t is None:
+            return "quiet_hours", None
+        if not in_quiet(t, res.get("quiet_start"), res.get("quiet_end")):
+            return "quiet_hours", t
+    return "quiet_hours", None
 
 
 def public(res: dict) -> dict:

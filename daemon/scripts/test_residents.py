@@ -51,6 +51,10 @@ class FakeHost(R.Host):
         self.delivered: list[tuple[str, str, str]] = []
         self.started: list[str] = []
         self.n = 0
+        self.during = None
+
+    def describe(self, resident):
+        return "Ada", "watches the mail", "/w"
 
     async def start(self, resident, routine, prompt, opened):
         self.n += 1
@@ -60,6 +64,8 @@ class FakeHost(R.Host):
         return cid
 
     async def wait(self, chat_id, timeout):
+        if self.during:
+            self.during()
         return self.script.pop(0) if self.script else R.Outcome(text="[SILENT]")
 
     async def deliver(self, resident, routine, run, text, status):
@@ -74,7 +80,7 @@ def fresh(clock_t: float):
     db = DB(Path(tempfile.mkdtemp(dir=HOME)) / "db.sqlite")
     host = FakeHost()
     sched = R.Scheduler(db.residents, host, clock=Clock(clock_t))
-    db.residents.put_resident("user:hermes", home_chat_id="home1", proactivity="normal")
+    db.residents.put_resident("user:hermes", home_chat_id="home1", proactivity="normal", settle_at=clock_t)
     return db, host, sched
 
 
@@ -279,12 +285,203 @@ async def main() -> None:
     check(host3.delivered == [("cut", "reported", "the report")] and db.residents.run(run_id)["delivered"] == 1,
           "2. a delivery cut off by a restart arrives once afterwards")
 
+    # 13. an agent settles in: once, by itself, with routines of its own
+    def newcomer(t: float = t0, **fields):
+        db, host, sched = fresh(t)
+        db.residents.put_resident("user:ada", **{"home_chat_id": "home2", "created_at": t, **fields})
+        return db, host, sched
+
+    async def turn(sched) -> None:
+        sched.tick()
+        await settle(sched)
+
+    db, host, sched = newcomer()
+    refused: list[str] = []
+    said = R.Outcome(text="I will watch the mail.")
+
+    def sets_routines() -> None:
+        check(db.residents.settling() == {"user:ada": "run1"},
+              "13. its run, and only its run, may set routines")
+        for n, (sch, kind) in enumerate([("every 30m", "check"), ("daily 08:00", "task"),
+                                         ("at 2026-12-03 09:00", "check"), *[("daily 09:00", "check")] * 5]):
+            try:
+                sched.add("user:ada", f"r{n}", "x", sch, kind=kind, created_by="self")
+            except R.ResidentError as exc:
+                refused.append(exc.code)
+    host.during, host.script = sets_routines, [said]
+    await turn(sched)
+    host.during = None
+    own = [r for r in db.residents.routines("user:ada") if r["created_by"] == "self"]
+    check(len(host.started) == 1 and host.delivered == [],
+          "13. an agent with a home settles in without being asked, and without a word")
+    check("watches the mail" in host.started[0] and "Do not create, change or remove routines" not in host.started[0],
+          "13. it is told what it was made for")
+    check(refused == ["too_often", "settling", "settling", "too_many_routines"] and len(own) == 4,
+          f"13. it may set four recurring checks, an hour apart or more (refused {refused})")
+    check(not db.residents.settling(), "13. and no more once it is over")
+    sched.clock.t += 30
+    await turn(sched)
+    check(len(host.started) == 1, "13. once")
+    r = sched.add("user:ada", "asked", "x", "every 30m", created_by="agent")
+    check(bool(r), "13. what the owner asks for later is not held to that")
+
+    for why, fields in (("paused", {"paused": 1}), ("told not to speak up", {"proactivity": "off"}),
+                        ("with no home yet", {"home_chat_id": None})):
+        db, host, sched = newcomer(**fields)
+        await turn(sched)
+        check(host.started == [], f"13. not an agent {why}")
+        db.residents.put_resident("user:ada", paused=0, proactivity="normal", home_chat_id="home2")
+        await turn(sched)
+        check(len(host.started) == 1, f"13. until it is no longer {why}")
+    db, host, sched = fresh(t0)
+    db.residents.put_resident("chat:c9", home_chat_id="c9")
+    await turn(sched)
+    check(host.started == [], "13. not a chat with no agent")
+
+    night = local(2026, 12, 1, 3, 0)
+    db, host, sched = newcomer(night, created_at=night - 86400)
+    await turn(sched)
+    check(host.started == [], "13. an agent that was here before is not settled in at night")
+    db, host, sched = newcomer(night)
+    await turn(sched)
+    check(len(host.started) == 1, "13. one made just now is")
+
+    db, host, sched = newcomer()
+    host.script = [R.Outcome(error="plan limit"), R.Outcome(error="plan limit"), said]
+    await turn(sched)
+    sched.clock.t += 60
+    await turn(sched)
+    check(len(host.started) == 1 and host.delivered == [], "13. a failed one is not tried again at once")
+    sched.clock.t += R.SETTLE_RETRY_S[0]
+    await turn(sched)
+    sched.clock.t += R.SETTLE_RETRY_S[1] + 86400
+    await turn(sched)
+    check(len(host.started) == 3 and host.delivered == [],
+          f"13. it comes back, late too, and is quiet about it (got {host.delivered})")
+
+    db, host, sched = newcomer()
+    host.script = [R.Outcome(error="plan limit")] * 99
+    sched.clock.t += 43200
+    for _ in range(30):
+        await turn(sched)
+        sched.clock.t += 86400
+    check(len(host.started) == R.FAIL_LIMIT and len(host.delivered) == 1,
+          "13. not for ever, and giving up is said")
+
+    db, host, sched = newcomer()
+    host.script = [R.Outcome(error="x"), said]
+    await turn(sched)
+    db.residents.put_resident("user:ada", paused=1)
+    sched.clock.t += 86400
+    await turn(sched)
+    check(len(host.started) == 1, "13. a pause holds the retry")
+    db.residents.put_resident("user:ada", paused=0)
+    await turn(sched)
+    check(len(host.started) == 2, "13. and does not lose it")
+
+    db, host, sched = newcomer()
+    host.during = lambda: db.residents.drop_resident("user:ada")
+    host.script = [said]
+    await turn(sched)
+    check(host.delivered == [] and db.residents.resident("user:ada") is None,
+          "13. an agent removed meanwhile stays removed, and says nothing")
+
+    db, host, sched = newcomer()
+    sched._settle_in(t0)
+    row = next(r for r in db.residents.routines("user:ada") if r["created_by"] == "settle")
+    db.residents.claim(row, t0)
+    db.residents.set_routine(row["id"], enabled=0, next_run_at=None)
+    await sched.recover()
+    sched.clock.t += 30
+    await turn(sched)
+    check(len(host.started) == 1, "13. a restart before its run had a chat starts it again")
+
+    db, host, sched = newcomer()
+    db.residents.put_resident("user:can", home_chat_id="home3", created_at=t0)
+    sched.tick()
+    check(len(sched.tasks) == 1, "13. one agent settles in at a time")
+    await settle(sched)
+    await turn(sched)
+    check(len(host.started) == 2, "13. and then the next")
+
+    db, host, sched = newcomer(local(2026, 12, 1, 22, 50))
+    host.script = [R.Outcome(error="x"), said]
+    await turn(sched)
+    sched.clock.t += 7200
+    await turn(sched)
+    check(len(host.started) == 1, "13. a retry does not come at night")
+    sched.clock.t += 8 * 3600
+    await turn(sched)
+    check(len(host.started) == 2, "13. but in the morning")
+
     # 9. notes reach the next turn once
     db, host, sched = fresh(t0)
     R.push_note(db, "home1", {"at": t0, "title": "mail", "status": "reported", "text": "Two mails."})
     block = R.notes_block(R.pop_notes(db, "home1"))
     check("Two mails." in block and R.notes_block(R.pop_notes(db, "home1")) == "",
           "9. the next turn is told what was delivered, once")
+
+    # an installed agent's look is the roster's to choose, kept on the resident
+    db, host, sched = fresh(t0)
+    db.residents.put_resident("user:hermes", label="Hermes", character="engineer")
+    r = db.residents.resident("user:hermes")
+    check(r["label"] == "Hermes" and r["character"] == "engineer", "a resident keeps a name and a look of its own")
+
+    # the panel's own agents: what is written, and what is refused
+    from divan import agents as A
+    from divan.errors import Err
+    acc = tempfile.mkdtemp(dir=HOME)
+    a = A.write_own(acc, "Defne", "Defne", "mail and the day", "doctor", "#C2522D", "Be brief.")
+    check(A.find(a["id"], acc, None)["character"] == "doctor", "an agent made on the panel is found, with its character")
+    for bad in (dict(name="Defne", character="doctor"), dict(name="Ece", character="wizard"), dict(name="!!", character=None)):
+        try:
+            A.write_own(acc, bad["name"], bad["name"], "", bad["character"], None, "x")
+            ok = False
+        except Err:
+            ok = True
+        check(ok, f"refused: {bad}")
+    inj = A.write_own(acc, "Inj", "Nice\u2028route: .", "d\u0085model: opus\x0cglyph: x", None, None, "x")
+    check(inj.get("route") is None and inj.get("model") is None and A.route("hello there", acc) is None,
+          "no header line can be smuggled in through a label")
+    import os as _os
+    A.PANEL_AGENTS.mkdir(parents=True, exist_ok=True)
+    _os.symlink("/nonexistent/elsewhere.md", A.PANEL_AGENTS / "ghost.md")
+    try:
+        A.write_own(acc, "Ghost", "Ghost", "", None, None, "x")
+        ok = False
+    except Err:
+        ok = True
+    check(ok and not Path("/nonexistent/elsewhere.md").exists(), "a dangling link is not written through")
+    check(A._slug("\u00c7a\u011fr\u0131 Kaya") == "cagri-kaya", "a Turkish name keeps its letters in the file name")
+    other = A.ACCOUNTS_DIR / "claude-other" / "agents"
+    other.mkdir(parents=True, exist_ok=True)
+    (other / "scout.md").write_text("---\nname: scout\ndescription: x\n---\nx\n")
+    try:
+        A.write_own(None, "Scout", "Scout", "", None, None, "x")
+        ok = False
+    except Err:
+        ok = True
+    check(ok, "a name another sign-in's agent has is refused")
+    check(Path(a["path"]).parent == A.PANEL_AGENTS and A.find(a["id"], str(A.ACCOUNTS_DIR / "claude-other"), None),
+          "a panel agent is found from any sign-in")
+    check("Defne" in R.home_note("Defne", "claude") and "background agent" in R.home_note("Defne", "claude")
+          and "background agent" not in R.home_note("Defne", "codex"), "the home note fits the tool")
+
+    ev = lambda kind, i, **d: {"event": kind, "data": {"id": i, **d}}  # noqa: E731
+    check(R.doing([ev("tool.use", "2", tool="Read", input={"file_path": "/a/b/server.py"}),
+                   ev("tool.result", "1"), ev("tool.use", "1", tool="Bash", input={})]) == "Reading server.py",
+          "presence says the step in words")
+    check(R.doing([ev("tool.result", "2"), ev("tool.use", "2", tool="Read", input={})]) == "",
+          "and nothing between steps")
+
+    # what a sheet promises: the real next time, past quiet hours
+    rq = {"enabled": 1, "kind": "check", "schedule": "every 1h", "next_run_at": local(2026, 12, 1, 23, 0)}
+    res_q = {"quiet_start": 22 * 60, "quiet_end": 7 * 60}
+    why, nxt = R.held(rq, res_q, now=local(2026, 12, 1, 22, 30))
+    check(why == "quiet_hours" and nxt == local(2026, 12, 2, 7, 0), f"held by quiet hours until 07:00 (got {why}, {nxt})")
+    check(R.held({**rq, "kind": "task"}, res_q)[0] is None, "a task is not held by quiet hours")
+    check(R.held(rq, {"paused": 1})[0] == "paused" and R.held(rq, {"proactivity": "off"})[0] == "proactivity_off",
+          "paused and proactivity off hold a check")
 
     # 10. presence
     res = {"agent_id": "user:hermes", "home_chat_id": "home1"}
@@ -301,6 +498,7 @@ async def main() -> None:
     check(R.presence({**res, "paused": 1}, home, [], {}, now=t0)["state"] == "paused", "10. paused")
     failed = [{"status": "failed", "ended_at": t0, "title": "x"}]
     check(p(home, failed) == "failed", "10. a failure not yet seen shows")
+    check(p(home, [{**failed[0], "created_by": "settle"}]) == "idle", "13. but not one of settling in nobody was told of")
 
     print()
     if failures:

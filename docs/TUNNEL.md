@@ -44,6 +44,14 @@ counted towards the lock below, nobody is notified, and the daemon logs it at
 most once per peer address every ten minutes. The board's gateway on
 `port + 1` follows the same rule.
 
+Loopback is this machine, not only `cloudflared`: any program on it, another
+user's on a shared Mac included, can connect to `127.0.0.1` and write the
+header. Without Access such a program can send five wrong tokens in a listed
+address's name and lock it out. With `tunnel_access_*` set it cannot: every
+tunnelled request must carry an Access token that verifies before a device
+token is looked at or counted. On a computer that more than one person uses,
+set Access.
+
 **A `cloudflared` on another machine, forwarding to this one over the network,
 is therefore not supported**: every request it forwards would be refused. Run
 it on the daemon's own machine, pointed at `127.0.0.1`.
@@ -112,7 +120,9 @@ divan web --at divan.example.com --name "laptop"
 ```
 
 It prints a link. The token is in the fragment, the part of a URL a browser
-never sends to a server; the panel stores it and wipes the address bar. The
+never sends to a server; the panel stores it and wipes the address bar. It is
+kept under 100 characters, the most Cloudflare Access carries across a
+one-time-PIN sign-in. The
 device is its own — its own line in `devices`, `revoke <id>` cuts off that
 browser and nothing else. Send the link over something you trust, and mind
 that anybody who reads it in transit has the token.
@@ -361,21 +371,26 @@ tunnel reaches under its own name, beside the panel's:
 ```
 
 and `[plane] public = "https://plane.example.dev"` in `config.toml`. The two
-names must share a parent domain: the panel fetches `/plane/pass`, and the
-daemon answers it with a signed cookie on that domain, which the frame then
-carries. On the tunnel the gateway serves nothing without that pass, so do
+names must share a parent domain, so that the frame is the same site as the
+panel and the browser keeps the gateway's cookie. The panel fetches
+`/plane/pass`, and the daemon answers it with a ticket that lives two minutes;
+the frame's first address carries it to the gateway, which trades it for the
+pass: a signed cookie of the gateway's own host, naming the device it was made
+for. The gateway looks that device up on every request, so `divan revoke`
+closes the board too, and it refuses a request whose `Origin` is any page but
+its own. On the tunnel the gateway serves nothing without that pass, so do
 **not** put the gateway's name behind Cloudflare Access: Access's sign-in
 cannot run inside a frame, and the pass already stands for a device that got
-through the panel's own door. On the tailnet the pass is a cookie on the
-panel's own host, which the browser also sends to port + 1: the gateway serves
-nothing without one on any door.
+through the panel's own door. On the tailnet it is the same, on the panel's
+host and port + 1: the gateway serves nothing without a pass on any door.
 
 One sign-in: `divan plane-login <person> <email>` makes a Plane session for
 that person with Plane's own Django shell (`[plane] shell`, e.g.
 `ssh me@plane-host docker exec -i plane-api-1 python manage.py shell`) and keeps
 it in the keychain as `rac-secret-plane-session-<person>`. The pass names whose
-device asked, and a browser with no Plane session of its own is signed in as
-that person. A person with none sees Plane's own sign-in.
+device asked, and a request with no Plane session of its own is signed in as
+that person on its way to Plane. The session itself never reaches the browser.
+A person with none sees Plane's own sign-in.
 
 ## Who does a work item: the queue's label or the person label
 

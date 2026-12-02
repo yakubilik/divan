@@ -29,21 +29,16 @@ const SUITES = {
     match: /^test-.*\.cjs$/,
     // Not run on their own: each is a module `test-ustabasi.cjs` requires and
     // folds into its own run (look for `require('./test-…')` there), so running
-    // it again here would only repeat it — and the voice ones would start a
-    // second isolated daemon. A file `test-ustabasi.cjs` stops folding in
+    // it again here would only repeat it. A file `test-ustabasi.cjs` stops folding in
     // leaves this list and is run on its own.
     skip: [
       'test-board.cjs',
-      'test-call-chat.cjs',
-      'test-call-live.cjs',
-      'test-call-pickup.cjs',
       'test-card.cjs',
       'test-composer.cjs',
       'test-dashboard.cjs',
       'test-divan-merge.cjs',
       'test-divan-screens.cjs',
       'test-divan.cjs',
-      'test-ema.cjs',
       'test-every-screen.cjs',
       'test-fresh-chat.cjs',
       'test-handover-machine.cjs',
@@ -56,8 +51,6 @@ const SUITES = {
       'test-phone-actions.cjs',
       'test-project.cjs',
       'test-shell.cjs',
-      'test-tts.cjs',
-      'test-voice-session.cjs',
       'test-voicenote.cjs',
       'test-waiting.cjs',
       'test-ws.cjs',

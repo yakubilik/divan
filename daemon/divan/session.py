@@ -61,6 +61,13 @@ MAX_QUEUED = 20
 # person wrote to it, or it needs the person.
 WAKES_ARCHIVED = frozenset({"message.user", "approval.request"})
 
+# A finished turn is pushed to the phone only once per message the person
+# sent from it, and only when the answer took longer than this: a reply that
+# came while they were still holding the phone is not news, and neither are the
+# turns an agent starts on its own afterwards, nor chats only agents, routines
+# or other computers write to (2 Dec 2026, "everything sends a push"). A
+# message from the phone is marked `phone` (`send`).
+DONE_PUSH_AFTER_S = 60
 # A turn whose CLI was killed from outside is picked up again this many times
 # before it is reported as failed.
 REVIVE_MAX = 2
@@ -161,6 +168,10 @@ class ChatSession:
     # before: it costs a subprocess, and a turn that is over its plan must not
     # keep generating through it.
     pool_next = None
+    # `chat -> bool`: may the pool move this chat at all? With it off there is
+    # nothing to hand a refused turn to, and "every sign-in is out of plan"
+    # would be said about sign-ins nobody looked at. None means yes.
+    pool_on = None
     # `(chat, failed) -> account id | None`: the sign-in a chat should run on
     # instead of its own, when its own cannot authenticate. `failed` says a
     # turn was just refused there; without it this only checks.
@@ -188,6 +199,12 @@ class ChatSession:
         # them one by one when it finishes, so the phone never has to stop the
         # agent just to get a word in.
         self.queued: list[tuple[str, list[dict]]] = []
+        # When the last message from the phone still owed a push was sent
+        # (`_finish`). Read back from disk, so a turn that outlives a daemon
+        # restart is still pushed: one newer than the chat's last idle was
+        # never answered.
+        asked = db.last_phone_message_ts(self.chat_id)
+        self._asked_at: float | None = asked if asked and asked > (chat.get("done_at") or 0) else None
         self.pending: dict[str, asyncio.Future] = {}
         self._approval_inputs: dict[str, dict] = {}
         self.last_active = time.monotonic()
@@ -216,6 +233,9 @@ class ChatSession:
         # the interrupt has come back, rather than tearing the provider down
         # underneath a coroutine that is still draining it.
         self._handover: tuple[str | None, str] | None = None
+        #: What a silent turn was asked: on no timeline, so a move to another
+        #: sign-in has to carry it along itself.
+        self._unsaid: str | None = None
         # limit refusals handed to the pool in this run of turns (LIMIT_MOVES_MAX)
         self._limit_moves = 0
         # A wait the pool asked for before the turn opened, done by `_run`
@@ -243,6 +263,8 @@ class ChatSession:
             # event itself so the list has the chat the event belongs to.
             if type_ == "message.user":
                 self._job = False
+                if payload.get("phone"):
+                    self._asked_at = time.time()
             if type_ in WAKES_ARCHIVED or not (self._archived_mid_turn or self._job):
                 self._archived_mid_turn = False
                 chat = self.db.unarchive(self.chat_id)
@@ -263,16 +285,22 @@ class ChatSession:
                               "data": chat, "ts": time.time()})
 
     # ── approvals ──────────────────────────────────────────────────────────
-    async def _approval(self, tool: str, tool_input: dict, reason: str | None) -> str | dict:
+    async def _approval(self, tool: str, tool_input: dict, reason: str | None,
+                        hazard: str | None | bool = False) -> str | dict:
+        """`hazard` is what the command guard found before `ask_for` was
+        applied (None: it looked and found nothing; False: nobody looked). The
+        reason shown to a person follows the machine's settings; a call does
+        not allow by voice what the guard calls destructive, whatever they are."""
         req_id = new_id()
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self.pending[req_id] = fut
         self._approval_inputs[req_id] = tool_input
         preview = _preview(tool, tool_input)
-        await self.emit("approval.request", {
-            "request_id": req_id, "tool": tool, "input": tool_input,
-            "preview": preview, "danger": reason is not None, "reason": reason,
-        }, True)
+        request = {"request_id": req_id, "tool": tool, "input": tool_input,
+                   "preview": preview, "danger": reason is not None, "reason": reason}
+        if hazard is not False:
+            request["hazard"] = hazard
+        await self.emit("approval.request", request, True)
         await self._set_status("awaiting_approval", last_preview=preview)
         chat = self.db.get_chat(self.chat_id) or {}
         await self.notify("approval", {**chat, "preview": preview})
@@ -694,7 +722,7 @@ class ChatSession:
         return self.running is not None and not self.running.done()
 
     async def send(self, text: str, attachments: list[dict] | None,
-                   client_id: str | None = None, silent: bool = False) -> bool:
+                   client_id: str | None = None, silent: bool = False, phone: bool = False) -> bool:
         """Start a turn, or queue the message behind the one already running.
 
         Returns True when the message went to the back of the queue. Waiting for
@@ -710,8 +738,13 @@ class ChatSession:
         so a chat a script opens (the morning coach) begins with the agent's
         answer instead of a bubble the owner never wrote. Only for an idle chat:
         a silent message cannot be queued behind a running turn.
+
+        `phone`: sent from a phone that takes pushes, which makes the answer
+        worth one (`DONE_PUSH_AFTER_S`).
         """
         said = {"client_id": client_id} if client_id else {}
+        if phone:
+            said["phone"] = True
         # A key pasted into the message is taken out before anything else sees
         # it: the timeline, the queue, the title and the prompt all get the
         # placeholder, and the value is only in the keychain.
@@ -739,11 +772,12 @@ class ChatSession:
                                 {"text": text, "attachments": attachments or [], "queued": True, **said}, True)
                 return True
             await self._prepare(text, attachments, announce=not silent, said=said)
+            self._unsaid = text if silent else None
             self.running = asyncio.create_task(self._run(text, attachments))
         return False
 
     async def hold(self, text: str, attachments: list[dict] | None,
-                   client_id: str | None = None) -> tuple[str, list[dict]]:
+                   client_id: str | None = None, phone: bool = False) -> tuple[str, list[dict]]:
         """Take a message while the daemon is restarting, and start nothing.
 
         It is written into the timeline at once — so the phone sees it arrive
@@ -754,6 +788,8 @@ class ChatSession:
         Returns the text as stored, keys already moved to the keychain.
         """
         said = {"client_id": client_id} if client_id else {}
+        if phone:
+            said["phone"] = True
         text = await self._capture_secrets(text)
         await self.emit("message.user", {"text": text, "attachments": attachments or [],
                                          "queued": True, "held": True, **said}, True)
@@ -934,6 +970,13 @@ class ChatSession:
     async def _run(self, text: str | None, attachments: list[dict] | None,
                    continuation: bool = False) -> None:
         """Run the turn, then keep running whatever was queued behind it."""
+        try:
+            await self._run_all(text, attachments, continuation)
+        finally:
+            self._unsaid = None
+
+    async def _run_all(self, text: str | None, attachments: list[dict] | None,
+                       continuation: bool = False) -> None:
         self._limit_moves = 0
         if self._pending_wait is not None:
             # The account was spent before the turn opened. Wait here, in the
@@ -966,6 +1009,9 @@ class ChatSession:
                     return
                 if text is None:
                     return
+                if self._unsaid and text != RESUME_NOTE:
+                    text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
+                             + self._unsaid)
                 attachments = None
                 continue
             async with self.lock:
@@ -976,9 +1022,11 @@ class ChatSession:
                     # now, not to whatever gets typed next.
                     if self.provider is not None and self.provider.has_pending():
                         text, attachments, continuation = None, None, True
+                        self._unsaid = None
                         continue
                     return
                 text, attachments = self.queued.pop(0)
+                self._unsaid = None
             # A queued message was already announced when it arrived; it only
             # needs the provider and the status that a fresh send would set up.
             try:
@@ -1040,6 +1088,7 @@ class ChatSession:
         chat = self.db.get_chat(self.chat_id) or {}
         if (self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
                 and self.pool_next and not chat.get("pool_pinned")
+                and (self.pool_on is None or self.pool_on(chat))
                 and self._limit_moves < LIMIT_MOVES_MAX):
             self._limit_moves += 1
             log.warning("chat %s: account=%s refused the turn for its plan limit; handing it to the pool (%d/%d)",
@@ -1131,7 +1180,11 @@ class ChatSession:
             except Exception as exc:
                 log.exception("turn crashed while retrying after an authentication failure")
                 from .providers.base import TurnResult
-                res = TurnResult(None, None, None, None, None, True, str(exc))
+                # A process that dies on start right after a refusal is the same
+                # refusal seen from outside (30 Nov 2026: "payment past due", then
+                # exit 1 on the fresh process): keep counting it as one, so the
+                # loop still reaches the next sign-in instead of ending the turn.
+                res = TurnResult(None, None, None, None, None, True, str(exc), auth_failed=True)
         return res, owner
 
     def _windows_allow(self, account_id: str | None) -> bool:
@@ -1181,7 +1234,9 @@ class ChatSession:
         failed = str(fields.get("last_preview") or "").startswith("Error")
         self.db.mark_chat(self.chat_id, done_at=time.time(), done_failed=int(failed))
         await self._set_status("idle", **fields)
-        await self.notify("done", self.db.get_chat(self.chat_id) or {})
+        if self._asked_at is not None and time.time() - self._asked_at >= DONE_PUSH_AFTER_S:
+            self._asked_at = None
+            await self.notify("done", self.db.get_chat(self.chat_id) or {})
 
     async def interrupt(self) -> None:
         # Stopping means stopping: what was waiting in line never asked to be
@@ -1286,7 +1341,7 @@ HELD_SENDS = "held_sends"
 class SessionManager:
     def __init__(self, db: DB, cfg: Config, broadcast: BroadcastFn, notify: NotifyFn,
                  resolve_account=None, agent_prompt=None, pool_pick=None, pool_next=None,
-                 naming_env=None, live_account=None, agent_installed=None):
+                 naming_env=None, live_account=None, agent_installed=None, pool_on=None):
         self.db, self.cfg, self.broadcast, self.notify = db, cfg, broadcast, notify
         self.resolve_account = resolve_account
         self.naming_env = naming_env
@@ -1294,6 +1349,7 @@ class SessionManager:
         self.agent_installed = agent_installed
         self.pool_pick = pool_pick
         self.pool_next = pool_next
+        self.pool_on = pool_on
         self.live_account = live_account
         self.sessions: dict[str, ChatSession] = {}
 
@@ -1310,6 +1366,7 @@ class SessionManager:
             s.agent_installed = self.agent_installed
             s.pool_pick = self.pool_pick
             s.pool_next = self.pool_next
+            s.pool_on = self.pool_on
             s.live_account = self.live_account
             self.sessions[chat_id] = s
         return s

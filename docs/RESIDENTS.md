@@ -66,9 +66,13 @@ These are the points every product above agrees on, taken as the standard:
 3. **Three ways to wake up:** a schedule, an event, and a periodic check — and
    the periodic check is just a scheduled job, not a second loop (OpenClaw
    retired theirs).
-4. **Routines are made by asking.** The agent creates them from the
-   conversation (`divan routine add`), and they are listed, paused and deleted
-   in one place.
+4. **An agent sets its own routines, and more are made by asking.** Its first
+   run is spent deciding what somebody in its place would check, and
+   setting it (`divan routine add`). Until 2026-12-01 routines were only made
+   by asking, and an agent nobody had asked anything of never woke up. Duet
+   ships its brief and its check of connected apps switched on; here the agent
+   picks, because what is worth checking depends on what it was made for. All
+   of them are listed, paused and deleted in one place.
 5. **Silence is the default and is machine-checked.** A check ends with the
    literal `[SILENT]` when nothing clears the bar; the run is still recorded,
    nothing is delivered. Failures are never silent.
@@ -129,13 +133,17 @@ flowchart LR
    over the protocol; `divan routine` for the agent; the resident preamble.
    Testable on the phone app as it is today: reports arrive as messages in a
    chat, with a push.
-2. **The roster and the home screen.** The phone's agent list becomes a roster
-   with presence drawn on each avatar (Grok Bot's states, OpenBot's orb
-   moods); an agent's page with its routines, recent runs and settings.
-   Reference screens are approved before anything is drawn.
+2. **The roster and the home screen.** On the desktop panel first. Agents are
+   drawn as Skola Labs' Evren students rather than abstract avatars: the pose
+   is the state (facing you, writing, back turned at the desk, walking to you
+   with news). (A doctor and an engineer that grew through four stages with
+   the work done were tried on 2026-12-01 and taken out: a counter that
+   looked like progress and meant nothing.) An agent's
+   sheet holds its routines, recent runs, how forward it is and its quiet
+   hours; an agent is made on the panel with a name, a character, a
+   personality, and settles in by itself. The phone follows.
 3. **Events and briefs.** Mail (the IMAP sign-in already in the keychain), the
-   board, webhooks; a morning brief and an important-mail check as starting
-   routines, from Hermes Agent's blueprints.
+   board, webhooks.
 4. **Voice per agent.** A call opened on an agent is a call into its home chat;
    each agent may carry its own voice. The live session's fast layer learns the
    state of the agent's runs from the same presence record.
@@ -177,3 +185,7 @@ the code:
     binds the routine to that chat's agent.
 12. Nothing here sends message text in a push: the banner names the agent, not
     what it said.
+13. An agent with a home settles in once: what it sets then is at most four
+    recurring checks an hour or more apart, from that run only; a failed run
+    comes back by itself, and an agent that is paused or told not to speak up
+    is left alone.

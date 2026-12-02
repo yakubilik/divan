@@ -15,7 +15,9 @@ import socket
 import subprocess
 import sys
 import time
+import tempfile
 import tomllib
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -93,6 +95,43 @@ def _mtime(path: Path) -> float | None:
         return path.stat().st_mtime_ns
     except OSError:
         return None
+
+
+@contextmanager
+def _writing():
+    """Hold config.toml for one writer at a time, across processes.
+
+    `save()` reads the file, folds in what changed there, and writes its own
+    picture back. Two processes doing that at once lose one of the two: a
+    daemon that had read just before `divan revoke` replaced the file wrote
+    the revoked device back, with the revoked hash gone from the list, and
+    the CLI had already printed "revoked". So every save takes this lock for
+    the whole read-and-write; a reader needs none, as the file is only ever
+    replaced whole.
+    """
+    CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(CONFIG_DIR / "config.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:     # LK_LOCK gives up after ten seconds; keep waiting
+                    continue
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        if sys.platform == "win32":
+            import msvcrt
+            try:
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        os.close(fd)
 
 
 @dataclass
@@ -241,14 +280,21 @@ class Config:
     # use keeps it (see load). Only ever set here, by hand: no request on the
     # wire turns it on. Re-read when the file changes, like `ask_for`.
     terminal: bool = False
-    # Speech recognition: voice notes, dictation and the voice call. Off means
-    # no Whisper model is ever loaded, which is gigabytes of GPU memory a
-    # daemon otherwise keeps for its whole life. A file without the key is on.
+    # Speech recognition for voice notes and dictation. Off means their
+    # Whisper model is never loaded, which is gigabytes of GPU memory a daemon
+    # otherwise keeps for its whole life. A file without the key is on. The
+    # call has a switch and models of its own (`talk`).
     voice: bool = True
-    # The voice call alone (call.* and voice.*): off refuses it and tells the
-    # apps to hide the button, while voice notes and dictation go on working.
-    # A file without the key is on.
-    voice_call: bool = True
+    # The realtime call (divan/talk, docs/TALK.md). Off unless the file says
+    # `talk = true` or names an engine: a call loads gigabytes of models, and
+    # nobody should find that out by pressing a button. `voice = false` (no
+    # speech at all) and the old `voice_call = false` still mean off.
+    # `talk_engine` is the socket of an engine somebody else runs for the
+    # whole computer; empty, the daemon starts its own on the first call.
+    talk: bool = False
+    talk_engine: str = ""
+    talk_voice_tr: str = "female-01"
+    talk_voice_en: str = "af_heart"
     # The office (office.py): this computer's agents as a pixel office, from
     # the hook lines of pixtuoid's shim. Off unless set by hand: the socket is
     # per macOS user, so a second daemon under the same user (another person's
@@ -321,8 +367,12 @@ class Config:
         if not isinstance(cfg.link_tunnel, str):
             cfg.link_tunnel = ""
         cfg.voice = raw.get("voice") is not False
-        cfg.voice_call = raw.get("voice_call") is not False
-        cfg._hand_seen = {"voice": cfg.voice, "voice_call": cfg.voice_call}
+        cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
+        cfg.talk = cls._talk_on(raw)
+        for key in ("talk_voice_tr", "talk_voice_en"):
+            if isinstance(raw.get(key), str) and raw[key]:
+                setattr(cfg, key, raw[key])
+        cfg._hand_seen = {"voice": cfg.voice, "talk": cfg.talk}
         cfg.devices = devices
         cfg.accounts = accounts
         cfg.pool = pool if isinstance(pool, dict) else {}
@@ -338,6 +388,10 @@ class Config:
     def save(self) -> None:
         CONFIG_DIR.mkdir(mode=0o700, exist_ok=True)
         LOG_DIR.mkdir(exist_ok=True)
+        with _writing():
+            self._save()
+
+    def _save(self) -> None:
         # The tunnel's settings are only ever written by hand, so the file is
         # right and this process's copy may be stale. Written back unread, a
         # push token arriving would undo an edit nobody had asked the tunnel
@@ -376,7 +430,10 @@ class Config:
             "remote_control": self.remote_control,
             "terminal": self.terminal,
             "voice": self.voice,
-            "voice_call": self.voice_call,
+            "talk": self.talk,
+            "talk_engine": self.talk_engine,
+            "talk_voice_tr": self.talk_voice_tr,
+            "talk_voice_en": self.talk_voice_en,
             "office": self.office,
             # Left out once, and `bypass_asks = false` set by hand was gone
             # after the next pairing — the exact trap the comment above names.
@@ -403,10 +460,20 @@ class Config:
             "scrub_extra_paths": self.scrub_extra_paths,
             "plane": self.plane,
         }
-        tmp = CONFIG_PATH.with_suffix(".tmp")
-        tmp.write_text(tomli_w.dumps(data))
-        tmp.chmod(0o600)
-        tmp.replace(CONFIG_PATH)
+        # A temporary file of this write's own, made 0600: one fixed name
+        # shared by every process was a file another writer could replace or
+        # remove under this one.
+        fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix="config.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(tomli_w.dumps(data))
+            os.replace(tmp, CONFIG_PATH)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         self._devices_mtime = _mtime(CONFIG_PATH)
         self._disk_ids = set(self.devices)
 
@@ -438,10 +505,17 @@ class Config:
         return dev, token
 
     def find_device_by_token(self, token: str) -> Device | None:
-        dev = self._match_token(token)
-        if dev is None and self.reload_devices():
-            dev = self._match_token(token)
-        return dev
+        """The device this token belongs to, as the file says now.
+
+        Re-read on every lookup (one stat when nothing changed), not only on a
+        miss: a device `divan revoke` removed from another process still
+        matched the row this process held, and was let in until something
+        unrelated made it read the file again. A revoked token is refused even
+        if a row for it is somehow still here."""
+        self.reload_devices()
+        if self.hash_token(token) in self.revoked_tokens:
+            return None
+        return self._match_token(token)
 
     def _match_token(self, token: str) -> Device | None:
         h = self.hash_token(token)
@@ -480,8 +554,14 @@ class Config:
         self._disk_ids = set(raw)
         return True
 
+    @staticmethod
+    def _talk_on(raw: dict) -> bool:
+        """Calls are on when the file asks for them and nothing older says no."""
+        asked = raw.get("talk") is True or (raw.get("talk") is None and bool(raw.get("talk_engine")))
+        return asked and raw.get("voice") is not False and raw.get("voice_call") is not False
+
     def _keep_hand_switches(self) -> None:
-        """`voice` and `voice_call` are only ever set by hand, so an edit in the file wins
+        """`voice` and `talk` are only ever set by hand, so an edit in the file wins
         over this process's copy. 23 Nov 2026: dictation was switched back on
         in config.toml, the running daemon wrote its startup `voice = false`
         over it on the next save, and the restart the next morning came up
@@ -495,12 +575,12 @@ class Config:
         # or wrote it is a hand edit; one changed in memory (a test, a future
         # setting in the app) still wins.
         seen = getattr(self, "_hand_seen", {})
-        for key in ("voice", "voice_call"):
+        for key in ("voice", "talk"):
             if key in raw:
-                on = raw[key] is not False
+                on = raw[key] is not False if key == "voice" else self._talk_on(raw)
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
-        self._hand_seen = {"voice": self.voice, "voice_call": self.voice_call}
+        self._hand_seen = {"voice": self.voice, "talk": self.talk}
 
     def _keep_link(self) -> None:
         """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and

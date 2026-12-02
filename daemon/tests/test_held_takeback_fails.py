@@ -118,3 +118,21 @@ def test_the_server_resumes_a_turn_it_could_not_take_back(monkeypatch, config_ke
         assert stopped == [cid]
         assert plans == [{"chat_id": cid, "messages": [("apply the plan", [])]}]
     asyncio.run(go())
+
+
+def test_a_turn_whose_holder_went_during_the_restart_is_resumed(monkeypatch, config_kept):
+    """1 Dec 2026: a chat's CLI died while the daemon restarted. Its holder was
+    still there when the database was opened, so the turn was not planned for a
+    resume; it was gone by the take-back, so nothing took it back either. The
+    turn was dropped and the chat showed its last tool running for hours."""
+    async def go():
+        srv, cwd = server()
+        chat = await srv.h_chat_create(None, {"cwd": cwd, "title": "vanished"})
+        cid = chat["id"]
+        srv.db.append_event(cid, "message.user", {"text": "ship it", "attachments": []})
+        srv.db.held_at_start = [cid]
+        monkeypatch.setattr(held, "enabled", lambda: True)
+        monkeypatch.setattr(held, "live_keys", lambda: [])
+        plans = await srv.attach_held()
+        assert plans == [{"chat_id": cid, "messages": [("ship it", [])]}]
+    asyncio.run(go())

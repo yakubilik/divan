@@ -107,13 +107,6 @@ export interface Prefs {
   // then the lock is the default's to decide, not a stored `false` from a build
   // whose default was off (see `init`).
   faceIdLaunchChosen?: boolean;
-  // Which voice reads the concierge's answers, per language. Chosen on the call
-  // screen; empty means "whatever the phone has that sounds best".
-  /** Keyed by language tag, e.g. 'tr-TR'. */
-  voiceIds?: Record<string, string>;
-  /** Turkish is read by the system voice even where EMA, the voice made on the
-   *  phone, could read it. Off (EMA) by default. */
-  emaOff?: boolean;
   /** Whose chats the list shows, per computer id: a person's name, or `''`
    *  for everyone. Absent means this phone's own person. */
   chatPerson?: Record<string, string>;
@@ -437,7 +430,7 @@ export function agentAccountOf(d: Defaults): string | null {
   return d.agentAccountId !== undefined ? d.agentAccountId : (d.byProvider?.claude?.account_id ?? null);
 }
 const NOBODY: { names: string[]; me: string | null } = { names: [], me: null };
-const PREFS: Prefs = { faceIdLaunch: true, faceIdBypass: true, chatView: 'grouped', voiceIds: {} };
+const PREFS: Prefs = { faceIdLaunch: true, faceIdBypass: true, chatView: 'grouped' };
 
 async function loadJSON<T>(key: string, fallback: T): Promise<T> {
   try {
@@ -665,6 +658,12 @@ export const useStore = create<State>((set, get) => {
         const st = ev.data?.state;
         set({ restarting: st === 'cancelled' ? null : ev.data });
         if (st === 'stopping') setTimeout(() => client.poke('restart'), 1500);
+        return;
+      }
+      // The computer asked the service and a sign-in's plan moved.
+      case 'limits.changed': {
+        const accounts = (ev.data as { accounts?: Record<string, LimitWindow[]> } | null)?.accounts;
+        if (accounts) set({ limits: accounts });
         return;
       }
       // What is left of the plan, straight from the tool. Kept per account so a

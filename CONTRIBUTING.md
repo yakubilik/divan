@@ -39,6 +39,10 @@ when the ruleset and `.github/workflows/ci.yml` disagree, and runs on CI. If you
 rename or add a job, change the ruleset file in the same pull request; the
 maintainer then applies it with the command in that script's docstring.
 
+The maintainer's own changes do not wait for the hosted run: they go in on a
+green `sh scripts/check.sh` (below) and a review, through the administrator's
+bypass the ruleset grants, and the CI run on `main` is read afterwards.
+
 ## Getting set up
 
 ```bash
@@ -91,7 +95,7 @@ python scripts/smoke.py --token TOKEN          # 18 protocol checks, no model tu
 .venv312/bin/python scripts/test_ustabasi_run.py  # a run's log, read a page at a time
 .venv312/bin/python scripts/test_divan.py      # the board, the mirror, and one answer per machine
 .venv312/bin/python scripts/test_residents.py  # routines: silence, the scheduler contract, presence
-python scripts/test_voice_bench.py             # the live-voice bench's WER and turn-end judgements
+.venv312/bin/python -m pytest tests/test_talk_policy.py  # what a voice on a call may and may not do
 
 cd app && npx tsc --noEmit
 npm test                                       # every app/scripts/test-*.cjs: the wall's judgements,
@@ -173,6 +177,17 @@ second one while both sides were only looking for the first.
 `scripts/e2e.py` is the one that spends real model turns. Run it when you have
 touched the session or the provider adapters.
 
+All of it at once, the way CI runs it, on your own computer:
+
+```bash
+sh scripts/check.sh                # audit, docs, daemon, app and web, side by side
+sh scripts/check.sh daemon web     # only those parts
+```
+
+It ends `all parts passed` or names the part that failed and shows the end of
+its log. It runs on the one Python you have, so the two ends of the range are
+still CI's to check.
+
 Everything above except `smoke.py` and `e2e.py` also runs on CI
 (`.github/workflows/ci.yml`) against the two ends of the supported Python range,
 because the middle is what everybody develops on and the ends are where it
@@ -212,9 +227,9 @@ on a release and `v0.2.0+7` seven commits past one, so a machine following
 
 **Language.** Everything is English — code, comments, commit messages,
 documentation and every string either client shows. `python scripts/audit.py`
-fails on anything else, so this is checked rather than asked for. The one place
-another language is allowed is `daemon/divan/call.py`, where it is data
-a language detector cannot work without; that exception is listed in the script.
+fails on anything else, so this is checked rather than asked for. Words a
+feature needs in another language (what a call says and listens for) are data
+in a language pack on the computer, outside the repository (`daemon/divan/lang.py`).
 No Turkish word and no Turkish-only letter (dotless i, soft g, cedilla s and
 c) goes into a tracked file anywhere else, comments, tests and fixtures
 included: a test that needs non-English text uses a marked data block. The scan also runs before every push

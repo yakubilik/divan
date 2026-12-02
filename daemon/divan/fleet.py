@@ -64,6 +64,10 @@ BLOCKED = {
     "account.export": "a sign-in is moved from the phone, not through the gateway",
     "account.import": "a sign-in is moved from the phone, not through the gateway",
 }
+# Keyed the way the peer finds a handler (`Server._dispatch`: "h_" + the type
+# with every "." made "_"), so that `account_export` is the request
+# `account.export` is: matched by its spelling, it went through.
+_BLOCKED_HANDLERS = {k.replace(".", "_"): v for k, v in BLOCKED.items()}
 
 
 class PeerError(Exception):
@@ -126,6 +130,13 @@ def parse_link(link: str) -> dict:
             f = {k: v[0] for k, v in parse_qs(parts.fragment).items() if v}
             q = {"token": f.get("t"), "host": f.get("h"), "port": f.get("p"),
                  "name": f.get("n"), "device_id": f.get("d")}
+            # `web` prints only the token and the device: the rest is the URL's own.
+            if parts.scheme in ("http", "https"):
+                try:
+                    own = parts.port or {"https": 443, "http": 80}[parts.scheme]
+                except ValueError:
+                    raise PeerError("bad_link", "that is not a pairing link") from None
+                q["host"], q["port"] = q["host"] or parts.hostname, q["port"] or own
         fields = {k: q.get(k) for k in ("host", "port", "token", "name", "device_id")}
     host = str(fields.get("host") or "").strip()
     token = str(fields.get("token") or "").strip()
@@ -321,10 +332,14 @@ def filter_request(raw: str) -> tuple[str | None, dict | None]:
         return raw, None
     if not isinstance(req, dict):
         return raw, None
-    typ = req.get("type")
-    if typ in BLOCKED:
+    typ = req.get("type", "")
+    if not isinstance(typ, str):
+        return None, {"id": req.get("id"), "type": "error", "data": {
+            "code": "bad_request", "message": "a request is an object with a string type"}}
+    blocked = _BLOCKED_HANDLERS.get(typ.replace(".", "_"))
+    if blocked is not None:
         return None, {"id": req.get("id"), "type": "error",
-                      "data": {"code": "forbidden", "message": BLOCKED[typ]}}
+                      "data": {"code": "forbidden", "message": blocked}}
     if typ == "hello" and isinstance(req.get("data"), dict) and "device_name" in req["data"]:
         req = {**req, "data": {k: v for k, v in req["data"].items() if k != "device_name"}}
         return json.dumps(req), None

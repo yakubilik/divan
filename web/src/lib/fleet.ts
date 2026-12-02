@@ -3,7 +3,7 @@ import { setPacks } from './lang';
 import { RacClient, dialable, type ConnStatus } from './ws';
 import { localCwdToAdopt, usePrefs } from './prefs';
 import type {
-  AgentMark, Catalog, Chat, CliAccount, DirectoryPeer, Group, HostConfig, HostInfo, LimitWindow, Project, ProjectMark, RacEvent,
+  AgentMark, Catalog, Chat, CliAccount, DirectoryPeer, Group, HostConfig, HostInfo, LimitWindow, Project, ProjectMark, RacEvent, Resident,
 } from './protocol';
 import type { Refusal } from './refusal';
 
@@ -72,6 +72,8 @@ export interface HostSlot {
    *  or none is a computer with nobody to tell apart. */
   people: { names: string[]; me: string | null };
   projects: Project[];
+  /** The computer's resident agents (`resident.list`), with what each is doing. */
+  residents: Resident[];
   accounts: CliAccount[];
   /** account id → the windows that account last reported */
   limits: Record<string, LimitWindow[]>;
@@ -156,13 +158,14 @@ interface FleetState {
   setAllHosts: (on: boolean) => void;
   refresh: (key: string) => Promise<void>;
   refreshAccounts: (key: string) => Promise<void>;
+  refreshLimits: (key: string) => Promise<void>;
   call: <T = any>(key: string, type: string, data?: Record<string, any>) => Promise<T>;
 }
 
 function emptySlot(cfg: HostConfig): HostSlot {
   return {
     cfg, status: 'idle', info: null, catalog: null,
-    chats: [], groups: [], agentMarks: {}, projectMarks: {}, people: { names: [], me: null }, projects: [], accounts: [], limits: {},
+    chats: [], groups: [], agentMarks: {}, projectMarks: {}, people: { names: [], me: null }, projects: [], residents: [], accounts: [], limits: {},
     loading: {}, lastOnline: null,
   };
 }
@@ -202,19 +205,23 @@ function loadAllHosts(): boolean {
 }
 
 /** A pairing handed over in the address bar: the `web` command opens the panel
- *  at …/#t=<token>&h=<host>&p=<port>&n=<name>. Consumed once, then wiped from
- *  the URL so the token does not sit in the address bar or in history. */
+ *  at …/#t=<token>&d=<device>, and the computer is the one that served the
+ *  page (`h`, `p` and `n` say otherwise, for a link from before). Consumed
+ *  once, then wiped from the URL so the token does not sit in the address bar
+ *  or in history. */
 function hostFromHash(): HostConfig | null {
   const hash = location.hash.replace(/^#/, '');
   if (!hash) return null;
   const q = new URLSearchParams(hash);
   const token = q.get('t');
   if (!token) return null;
+  const host = q.get('h') || location.hostname || '127.0.0.1';
   const cfg: HostConfig = {
     token,
-    host: q.get('h') || location.hostname || '127.0.0.1',
-    port: Number(q.get('p') || location.port || 8790),
-    name: q.get('n') || 'This computer',
+    host,
+    port: Number(q.get('p') || location.port || (location.protocol === 'https:' ? 443 : 80)),
+    // Its address, until it has said what it is called (see the greeting).
+    name: q.get('n') || host,
     device_id: q.get('d') || undefined,
   };
   history.replaceState(null, '', location.pathname + location.search);
@@ -352,6 +359,7 @@ export const useFleet = create<FleetState>((set, get) => ({
       info: info.status === 'fulfilled' ? info.value : slot.info,
     }));
     if (info.status === 'fulfilled') await adoptLocalCwd(key, info.value);
+    void loadResidents(key, c, set);
     // Plan usage only reaches the phone as an event during a turn, so a panel
     // that just opened would show nothing. limits.get is the cold-start read.
     try {
@@ -391,6 +399,15 @@ export const useFleet = create<FleetState>((set, get) => ({
     })();
     accountsInFlight.set(key, run);
     return run;
+  },
+
+  /** Every sign-in's plan, asked of the service rather than remembered: what
+   *  is on record is only as new as the last turn each one ran, which for a
+   *  sign-in nobody used since yesterday is yesterday's figure. */
+  refreshLimits: async (key) => {
+    const lim = await get().call<{ accounts?: Record<string, LimitWindow[]> }>(
+      key, 'limits.get', { fresh: true });
+    patch(set, key, (s) => ({ ...s, limits: lim?.accounts ?? s.limits }));
   },
 }));
 
@@ -473,10 +490,21 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
       set(() => ({ pending: null }));
     }
     if (status === 'online') {
-      c.call('hello', { device_name: cfg.name || 'Panel' })
-        .then((r: any) => patch(set, key, (slot) => ({
-          ...slot, info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
-        })))
+      // No `device_name`: `cfg.name` is the computer's, and sending it renamed
+      // this browser's device there, over the name it was paired under.
+      c.call('hello', {})
+        .then((r: any) => {
+          // Paired from a link that named nothing: the computer's own name is
+          // kept from here on, so a page address with that name in it resolves
+          // before the next greeting. A name somebody gave is left alone.
+          const now = get().hosts[key]?.cfg;
+          const named = now && !now.via && now.name === now.host && r.host?.name ? String(r.host.name) : null;
+          if (named) saveHosts(loadHosts().map((h) => (hostKey(h) === key ? { ...h, name: named } : h)));
+          patch(set, key, (slot) => ({
+            ...slot, cfg: named ? { ...slot.cfg, name: named } : slot.cfg,
+            info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
+          }));
+        })
         .then(() => get().refresh(key))
         .then(() => loadDirectory(key, set, get))
         .catch((e) => {
@@ -497,8 +525,15 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
     patch(set, key, (slot) => reduce(slot, ev));
     for (const tap of taps) tap(key, ev);
     if (ev.event === 'fleet.changed') void loadDirectory(key, set, get);
+    // A routine added, run or finished, or an agent made: read the roster again.
+    // Presence alone is folded in by `reduce`, without asking.
+    if (ev.event === 'routines.changed') void loadResidents(key, c, set);
     const line = activityText(ev);
     if (line) pushActivity(set, key, name, ev, line);
+    // The computer asked the service and a sign-in's plan moved.
+    if (ev.event === 'limits.changed' && ev.data?.accounts) {
+      patch(set, key, (slot) => ({ ...slot, limits: ev.data.accounts }));
+    }
     // A finished turn is when spend and plan usage actually moved.
     if (ev.event === 'turn.done') {
       c.call('limits.get', {})
@@ -596,6 +631,15 @@ function detach(key: string) {
   clients.delete(key);
 }
 
+/** The roster, asked again. A daemon from before resident agents says no,
+ *  and the roster stays empty. */
+async function loadResidents(key: string, c: RacClient, set: Setter): Promise<void> {
+  try {
+    const r = await c.call('resident.list', {});
+    patch(set, key, (slot) => ({ ...slot, residents: r?.residents ?? [] }));
+  } catch { /* older daemon */ }
+}
+
 /** Fold one event into a computer's slot. Chat timelines are built elsewhere
  *  (timeline.ts); this only keeps the fleet-level lists true. */
 function reduce(slot: HostSlot, ev: RacEvent): HostSlot {
@@ -613,6 +657,8 @@ function reduce(slot: HostSlot, ev: RacEvent): HostSlot {
       return { ...slot, chats: slot.chats.map((c) => (c.id === d.id ? d : c)) };
     case 'chat.deleted':
       return { ...slot, chats: slot.chats.filter((c) => c.id !== d.id) };
+    case 'agent.presence':
+      return { ...slot, residents: (slot.residents ?? []).map((r) => (r.agent_id === d.agent_id ? { ...r, presence: d } : r)) };
     default:
       return slot;
   }

@@ -54,6 +54,16 @@ public class RacLinkModule: Module {
       }
     }
 
+    // A suspended app's listening sockets are taken without a word to their
+    // listeners; the return to the foreground asks `open` again, which then
+    // makes new ones.
+    OnAppEntersBackground {
+      self.queue.async {
+        for tunnel in self.tunnels.values { tunnel.suspend() }
+      }
+      LinkBridge.suspendAll()
+    }
+
     OnDestroy {
       self.queue.sync {
         for tunnel in self.tunnels.values { tunnel.close() }

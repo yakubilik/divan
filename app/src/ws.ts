@@ -284,6 +284,12 @@ export class RacClient {
       && this.target?.host === host && this.target.port === port;
   }
 
+  /** Which computer this is the line to: its token, which is this phone's on that computer and no other,
+   *  and does not change with the address it is reached at. */
+  peer(): string | null {
+    return this.target?.token ?? null;
+  }
+
   /** Nobody is going to answer what was asked on the socket that just went. */
   private dropPending() {
     const waiting = [...this.pending.values()];

@@ -1,0 +1,95 @@
+import AVFoundation
+import ExpoModulesCore
+import Foundation
+
+/// The realtime call, for the JavaScript side (see TalkLine.swift for what it is).
+///
+/// One call at a time. `start` asks for the microphone if it has not been
+/// asked, and every later thing the screen needs arrives as a `talk` event.
+public class DivanTalkModule: Module {
+  /// `line` is read and written from JavaScript's thread, the permission
+  /// callback's and the module's teardown: all of it goes through this queue.
+  private let q = DispatchQueue(label: "dev.divan.talk.module")
+  private var line: TalkLine?
+  /// The line that was last told to stop. It takes a moment to say goodbye
+  /// and then switches the audio session off; a call that starts inside that
+  /// moment must make it leave at once, with the session left alone.
+  private var leaving: TalkLine?
+  private var lines = 0
+
+  private func current() -> TalkLine? { q.sync { line } }
+
+  public func definition() -> ModuleDefinition {
+    Name("DivanTalk")
+    Events("talk")
+
+    /// Resolves with the new line's id; every `talk` event carries the id of
+    /// the line it is about.
+    AsyncFunction("start") { (options: [String: Any], promise: Promise) in
+      guard let url = options["url"] as? String else {
+        promise.reject("bad_options", "a url is needed")
+        return
+      }
+      let opt = TalkLine.Options(
+        url: url, kind: (options["kind"] as? String) ?? "general", chatId: options["chatId"] as? String,
+        lang: (options["lang"] as? String) ?? "en", audioFile: options["audioFile"] as? String)
+      let begin = { [weak self] in
+        guard let self else { return }
+        let (old, gone, new): (TalkLine?, TalkLine?, TalkLine) = self.q.sync {
+          self.lines += 1
+          let fresh = TalkLine(id: self.lines, options: opt) { [weak self] event in
+            self?.sendEvent("talk", event)
+          }
+          let before = self.line
+          let stopping = self.leaving
+          self.line = fresh
+          self.leaving = nil
+          return (before, stopping, fresh)
+        }
+        // Every line before this one is ended first, in this order and before
+        // the new one touches the session: the one still up, and the one that
+        // was stopped a moment ago ("Call again", or a call from the next
+        // chat) and has not finished leaving. Neither takes the audio session
+        // down with it; `replaced` returns once the line has ended, and does
+        // nothing to one that already had.
+        gone?.replaced()
+        old?.replaced()
+        new.start()
+        promise.resolve(new.id)
+      }
+      if opt.audioFile != nil {
+        begin()
+        return
+      }
+      AVAudioSession.sharedInstance().requestRecordPermission { granted in
+        if granted {
+          begin()
+        } else {
+          promise.reject("microphone", "the microphone is not allowed")
+        }
+      }
+    }
+
+    /// Ends line `id`, or whichever is up when no id is given. A stop meant
+    /// for a line that has already been replaced does nothing.
+    AsyncFunction("stop") { (id: Int?) in
+      let target: TalkLine? = self.q.sync {
+        guard let l = self.line, id == nil || l.id == id else { return nil }
+        self.line = nil
+        self.leaving = l
+        return l
+      }
+      target?.stop()
+    }
+
+    Function("setMuted") { (on: Bool) in self.current()?.setMuted(on) }
+    Function("setSpeaker") { (on: Bool) in self.current()?.setSpeaker(on) }
+    Function("setUrl") { (url: String) in self.current()?.setUrl(url) }
+    Function("confirm") { (yes: Bool, id: String) in self.current()?.confirm(yes, id) }
+
+    OnDestroy {
+      let l: TalkLine? = self.q.sync { let x = self.line; self.line = nil; return x }
+      l?.stop()
+    }
+  }
+}
