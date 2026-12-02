@@ -192,6 +192,8 @@ export function Conversation({ id }: { id: string }) {
   // Whether the computer has history above what is on screen, and whether a
   // page of it is on its way.
   const hasEarlier = useStore((s) => !!s.truncated?.[id!]);
+  const hasLater = useStore((s) => !!s.later?.[id!]);
+  const loadLater = useStore((s) => s.loadLater);
   const loadingEarlier = useStore((s) => !!s.earlier?.[id!]);
   useEffect(() => {
     if (conn !== 'online') return;
@@ -345,7 +347,8 @@ export function Conversation({ id }: { id: string }) {
     try { await send(id!, body, atts); }
     catch (e: any) {
       alert(T('notSent'), e?.message ? `${T('notSentBody')}\n${e.message}` : T('notSentBody'));
-      setText(t); setPending(atts);
+      setText((current) => current ? `${t}\n${current}` : t);
+      setPending((current) => [...atts, ...current]);
     }
   }
   /** A message given up on: try it again, or take it back into the composer. */
@@ -711,6 +714,11 @@ export function Conversation({ id }: { id: string }) {
           // finger arrives there.
           onEndReached={() => { if (hasEarlier && conn === 'online') void loadEarlier(id!).catch(() => {}); }}
           onEndReachedThreshold={1.5}
+          ListHeaderComponent={hasLater ? (
+            <SmallButton title={T('loadNewer')} onPress={() => {
+              if (conn === 'online') void loadLater(id!).catch(() => {});
+            }} />
+          ) : null}
           ListFooterComponent={loadingEarlier ? (
             <View style={{ alignItems: 'center', paddingVertical: 10 }}><Spinner size={16} track={c.spinTrack} /></View>
           ) : null}

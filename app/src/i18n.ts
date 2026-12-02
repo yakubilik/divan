@@ -175,6 +175,8 @@ const en = {
   // settings
   settings: 'Settings', computers: 'Computers', addComputer: 'Add computer', hostHint: 'Long-press a computer to remove it.',
   viewScreen: 'View its screen',
+  loadNewer: 'Load newer messages',
+  removePending: 'Pending messages to delete from this phone: {n}.',
   removeHost: 'Remove computer', removeHostBody: 'Revoke this phone on {name}, then remove its pairing and cached chats from this phone.',
   removeHostFailed: 'Removal did not finish',
   removeHostFailedBody: 'The pairing was kept. Retry revoking this phone on {name}, or forget it locally. Local forgetting does not revoke the token on the computer; revoke the device there when it is reachable.',

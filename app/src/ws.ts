@@ -72,7 +72,7 @@ export function httpBase(host: string, port: number): string {
 }
 
 
-type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
+type Pending = { timer: ReturnType<typeof setTimeout>; resolve: (v: any) => void; reject: (e: Error) => void };
 
 /** The daemon speaks one language (English) and tags every error with a code;
  *  it is translated here so no screen has to think about it. The code rides
@@ -294,7 +294,7 @@ export class RacClient {
   private dropPending() {
     const waiting = [...this.pending.values()];
     this.pending.clear();
-    for (const p of waiting) p.reject(connError('wsDropped'));
+    for (const p of waiting) { clearTimeout(p.timer); p.reject(connError('wsDropped')); }
   }
 
   private closeSocket() {
@@ -328,6 +328,10 @@ export class RacClient {
     this.connectTimer = null;
   }
 
+  private recordFailure(failure: DialFail) {
+    this.fails = [...this.fails.slice(-11), failure];
+  }
+
   private open() {
     if (!this.wanted) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
@@ -344,7 +348,7 @@ export class RacClient {
     const proof = await lanProof(lan.host, lan.port, lan.token, lan.deviceId);
     if (gen !== this.dialGen || !this.wanted || this.ws) return;
     if (proof !== 'ok') {
-      this.fails.push(proof);
+      this.recordFailure(proof);
       this.skipLan = true;
       this.open();
       return;
@@ -359,13 +363,13 @@ export class RacClient {
     this.setStatus('connecting');
     const failed = (kind: 'timeout' | 'error') => {
       if (door === 'lan') {
-        this.fails.push(kind === 'timeout' ? 'lan-timeout' : 'lan-error');
+        this.recordFailure(kind === 'timeout' ? 'lan-timeout' : 'lan-error');
         this.skipLan = true;
         this.setStatus('offline');
         this.open();
         return;
       }
-      this.fails.push(kind);
+      this.recordFailure(kind);
       // The tailnet failed too: give the LAN door another go on the next dial.
       this.skipLan = false;
       this.setStatus('offline');
@@ -597,6 +601,7 @@ export class RacClient {
     if ((m.type === 'ok' || m.type === 'error') && this.pending.has(m.id)) {
       const p = this.pending.get(m.id)!;
       this.pending.delete(m.id);
+      clearTimeout(p.timer);
       if (m.type === 'ok') p.resolve(m.data);
       else p.reject(rpcError(m.data));
       return;
@@ -656,17 +661,18 @@ export class RacClient {
     if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(connError('wsNotConnected'));
     const id = ++this.rid;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.pending.delete(id); reject(connError('wsTimeout'));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
       try {
         ws.send(JSON.stringify({ id, type, data }));
       } catch {
         this.pending.delete(id);
+        clearTimeout(timer);
         reject(connError('wsNotConnected'));
         return;
       }
-      setTimeout(() => {
-        if (this.pending.has(id)) { this.pending.delete(id); reject(connError('wsTimeout')); }
-      }, timeoutMs);
     });
   }
 

@@ -20,7 +20,7 @@ const clipboard = fs.readFileSync(path.join(root, 'modules/secret-clipboard/ios/
 const source = String.raw`
 import Foundation
 public struct LinkError: Error { let code: String; let description: String; init(_ c: String, _ d: String) { code = c; description = d } }
-public struct LinkRoute { let fp: String }
+public struct LinkRoute { let fp: String; var tunnel: String? = nil }
 public final class DispatchWorkItem {
   var cancelled = false
   let run: () -> Void
@@ -52,20 +52,25 @@ enum LinkKeys {
   static func drop(_ tag: Data) { dropped += 1 }
   static func keep(_ fp: String, cert: Data, for tag: Data) throws { kept += 1 }
 }
+final class LinkBridge {
+  static var owners = 0
+  static func acquire(_ name: String) -> LinkBridge { owners += 1; return LinkBridge() }
+  func release() { Self.owners -= 1 }
+}
 final class LinkDial {
   static var last: LinkDial?
   var callback: ((NWConnection?) -> Void)?
   var cancelled = false
-  init(route: LinkRoute, identity: Int?, queue: DispatchQueue) { Self.last = self }
+  init(route: LinkRoute, identity: Int?, queue: DispatchQueue, bridge: LinkBridge?) { Self.last = self }
   func start(_ f: @escaping (NWConnection?) -> Void) { callback = f }
   func cancel() { cancelled = true; let f = callback; callback = nil; f?(nil) }
   func connected(_ c: NWConnection) { let f = callback; callback = nil; f?(c) }
 }
 ` + pairing + String.raw`
 let queue = DispatchQueue()
-let route = LinkRoute(fp: "dummy")
+let route = LinkRoute(fp: "dummy", tunnel: "fixture.invalid")
 var outcomes: [Result<[String: Any], LinkError>] = []
-func reset() { outcomes = []; LinkKeys.dropped = 0; LinkKeys.kept = 0 }
+func reset() { assert(LinkBridge.owners == 0); outcomes = []; LinkKeys.dropped = 0; LinkKeys.kept = 0 }
 func begin() { LinkPairing.pair(route: route, code: "dummy", queue: queue) { outcomes.append($0) } }
 reset(); begin(); queue.expire()
 assert(outcomes.count == 1 && LinkKeys.dropped == 1 && LinkDial.last!.cancelled)
@@ -80,6 +85,8 @@ assert(outcomes.count == 1 && LinkKeys.dropped == 0 && LinkKeys.kept == 1 && goo
 reset(); begin()
 let writing = NWConnection(); LinkDial.last!.connected(writing); queue.expire(); writing.writer?(nil)
 assert(outcomes.count == 1 && writing.cancelled && LinkKeys.dropped == 1 && writing.reader == nil)
+
+assert(LinkBridge.owners == 0)
 
 final class Promise {
   var code: String?, value: Int?

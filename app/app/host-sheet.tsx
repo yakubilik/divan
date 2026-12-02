@@ -51,8 +51,11 @@ function Body() {
     void switchHost(id);
   }
 
-  function confirmRemove(id: string, name: string) {
-    alert(T('removeHost'), T('removeHostBody', { name }), [
+  async function confirmRemove(id: string, name: string) {
+    let n: number;
+    try { n = await useStore.getState().pendingSends(id); }
+    catch (e: any) { alert(T('removeHostFailed'), e?.message || T('error')); return; }
+    alert(T('removeHost'), [T('removeHostBody', { name }), T('removePending', { n })].join('\n\n'), [
       { text: T('cancel'), style: 'cancel' },
       {
         text: T('remove'), style: 'destructive', onPress: async () => {

@@ -40,6 +40,7 @@ const METHODS = ['setPrefs', 'authenticate', 'createAccount', 'renameAccount', '
 let calls = [];
 function stand(params) {
   machine.stand({ params });
+  R.store.set({ pendingSends: async () => 0 });
   calls = [];
   const rec = Object.fromEntries(METHODS.map((m) => [m, async (...args) => { calls.push([m, args]); return { id: 'n1' }; }]));
   R.store.set({

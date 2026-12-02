@@ -51,6 +51,7 @@ function clock() {
     clearTimeout: (h) => { pending.delete(h); },
     clearInterval: (h) => { pending.delete(h); },
     now: () => now,
+    count: () => pending.size,
     /** Time passing with no timer running: the app asleep. */
     skip(ms) { now += ms; },
     async advance(ms) {
@@ -115,6 +116,41 @@ async function online(s) {
 const GRACE = 250;                                     // HEARTBEAT_GRACE_MS
 
 const ready = (async () => {
+  {
+    const s = sandbox();
+    const client = await online(s), socket = s.sockets.at(-1);
+    const baseline = s.c.count();
+    for (let i = 0; i < 80; i++) {
+      const answer = client.call('fixture.read');
+      await flush();
+      socket.reply(socket.sent.at(-1).id);
+      await answer;
+    }
+    check('ws: successful RPCs release their timers immediately', s.c.count() === baseline && client.pending.size === 0);
+    const error = client.call('fixture.read').catch((e) => e);
+    await flush();
+    socket.onmessage({ data: JSON.stringify({ type: 'error', id: socket.sent.at(-1).id, data: { code: 'fixture', message: 'unavailable' } }) });
+    await error;
+    check('ws: error replies release their timers too', s.c.count() === baseline);
+    const pending = client.call('fixture.read').catch((e) => e);
+    await flush(); client.disconnect(); await pending;
+    check('ws: disconnect releases all RPC and heartbeat timers', s.c.count() === 0 && client.pending.size === 0);
+  }
+  {
+    const s = sandbox(), client = new s.RacClient();
+    client.connect('dummy.invalid', 8790, 'dummy-token');
+    let bounded = true;
+    for (let i = 0; i < 100; i++) {
+      s.sockets.at(-1).onerror();
+      client.poke(null);
+      bounded &&= client.fails.length <= 12;
+    }
+    check('ws: every failed dial keeps at most twelve diagnostics', bounded);
+    s.sockets.at(-1).open();
+    const report = client.takeReconnect();
+    check('ws: bounded diagnostics preserve the total dial count', report.dials === 101 && report.fails.length === 12);
+    client.disconnect();
+  }
   // ── the heartbeat ─────────────────────────────────────────────────────────
   {
     const s = sandbox();

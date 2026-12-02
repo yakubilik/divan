@@ -42,7 +42,7 @@ import { BoardSummary, ProjectHead, QuietNote, StateLines } from '../src/compone
 import { statusDot } from '../src/components/board';
 import { PlaneBoard } from '../src/components/plane';
 import { Text } from '../src/components/text';
-import { POLL_MS as INBOX_POLL_MS, unread, useInbox } from '../src/inbox';
+import { useInboxPolling, unread, useInbox } from '../src/inbox';
 import { em, useTokens, type State } from '../src/theme';
 import { Shell } from '../src/components/shell';
 
@@ -651,12 +651,7 @@ function InboxRow({ onOpen }: { onOpen: () => void }) {
   const T = useT();
   const items = useInbox((s) => s.items);
   const seen = useInbox((s) => s.seen);
-  const poll = useInbox((s) => s.poll);
-  React.useEffect(() => {
-    void poll();
-    const t = setInterval(() => { void poll(); }, INBOX_POLL_MS);
-    return () => clearInterval(t);
-  }, [poll]);
+  useInboxPolling();
   const n = unread(items, seen);
   return (
     <ListRow boxed first icon="view_agenda" title={T('inboxTitle')}

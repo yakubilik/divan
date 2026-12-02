@@ -1,3 +1,5 @@
+import { mediaSizes as sizes, mediaPosters as posters, NEGATIVE_CACHE_MS } from '../render-cache';
+import { File } from 'expo-file-system';
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, FlatList, Image, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -21,9 +23,9 @@ function srcOf(a: Attachment): string | null {
 /** The pixel size of each picture and video a bubble has drawn, by address,
  *  so a bubble scrolled away and back is the right shape at once instead of
  *  starting from the placeholder again. */
-const sizes = new Map<string, { w: number; h: number }>();
+
 /** A video's first frame, made once per address. */
-const posters = new Map<string, string>();
+
 
 /** What a bubble learns once its picture or first frame has loaded; exported
  *  so `scripts/test-media.cjs` can hand a bubble a size without a decoder. */
@@ -156,7 +158,7 @@ const DISMISS = 90;
 function VideoPage({ item, width, height, active, onClose }: { item: Attachment; width: number; height: number; active: boolean; onClose: () => void }) {
   const uri = viewerSources(item, fileUrl)[0] ?? null;
   const bubble = srcOf(item);
-  const poster = bubble ? posters.get(bubble) ?? null : null;
+  const poster = bubble ? posters.get(bubble)?.uri ?? null : null;
   return (
     <ScrollView style={{ width, height }} contentContainerStyle={{ width, height }} alwaysBounceVertical
       showsVerticalScrollIndicator={false} scrollEventThrottle={16}
@@ -277,10 +279,11 @@ function Thumb({ a, style, onPress, onSize, children }: {
 
 /** The pixel size of what `uri` points at, once something has measured it. */
 function useMeasured(uri: string | null) {
+  const generation = useRef(sizes.generation).current;
   const [size, setSize] = useState(() => (uri ? sizes.get(uri) ?? null : null));
   const measured = (w: number, h: number) => {
     if (!uri) return;
-    rememberSize(uri, w, h);
+    if (generation === sizes.generation) rememberSize(uri, w, h);
     setSize((s) => (s && s.w === w && s.h === h ? s : { w, h }));
   };
   return [size, measured] as const;
@@ -346,18 +349,23 @@ export function ImageGroup({ items, align = 'right', group }: { items: Attachmen
  *  Tap opens it in the viewer, in the system player. */
 export function VideoBubble({ item, stacked, group }: { item: Attachment; stacked?: boolean; group?: Attachment[] }) {
   const uri = srcOf(item);
-  const [thumb, setThumb] = useState<string | null>(() => (uri ? posters.get(uri) ?? null : null));
+  const [thumb, setThumb] = useState<string | null>(() => (uri ? posters.get(uri)?.uri ?? null : null));
   const [size, measured] = useMeasured(uri);
   const { open, viewer } = useViewer(group ?? [item]);
   useEffect(() => {
     let alive = true;
+    const generation = posters.generation;
     if (uri && !posters.has(uri) && Platform.OS !== 'web') {
       VideoThumbnails.getThumbnailAsync(uri, { time: 500 }).then((r) => {
-        posters.set(uri, r.uri);
+        const dispose = () => { try { const f = new File(r.uri); if (f.exists) f.delete(); } catch {} };
+        if (generation !== posters.generation) { dispose(); return; }
+        posters.set(uri, { uri: r.uri, dispose });
         if (!alive) return;
         setThumb(r.uri);
         if (r.width > 0 && r.height > 0) measured(r.width, r.height);
-      }).catch(() => {});
+      }).catch(() => {
+        if (generation === posters.generation) posters.set(uri, { uri: null }, NEGATIVE_CACHE_MS);
+      });
     }
     return () => { alive = false; };
   }, [uri]); // eslint-disable-line react-hooks/exhaustive-deps
