@@ -25,6 +25,7 @@ from divan.server import PART_CHARS, Conn, Outbox, Server
 from divan.term import Terms
 import os
 from pathlib import Path
+import tempfile
 from divan.talk.service import TalkService
 
 
@@ -64,7 +65,7 @@ class Writers:
         self.writers: dict = {}
         self.conns: dict = {}
         self.cfg = SimpleNamespace(office=False)
-        self.talk = TalkService(self, Path(os.environ["DIVAN_HOME"]))   # no calls on it; broadcast tells it
+        self.talk = TalkService(self, Path(tempfile.gettempdir()))   # no calls on it; broadcast tells it
         self.terms = Terms(self.send_to)
 
     def attach(self, ws: Sock, parts: bool) -> Conn:

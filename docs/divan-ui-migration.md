@@ -163,8 +163,8 @@ The quoted words are the check's own name.
 | Default folder for new chats (#299) | — (the first project in the list) | Machine › Settings, kept on the computer | `host.default_cwd` | phone: "Settings shows the computer's default folder and sets another on the computer" |
 | Face ID | Settings | Machine › Settings | — | phone: "Face ID on launch is written with setPrefs, and turning it off asks Face ID first" |
 | Default account and model | — | Machine › Settings | — | phone: "the default account and model set in Machine › Settings are what the Composer’s chips show" |
-| Call the computer | Settings › Call | Machine › Settings › Call | `call.ask` | phone: "answering a call still opens the call screen" |
-| Call a chat (main #143, 7 Oct) | — | Call button in a conversation's header | `chat.send`, `chat.history`, `call.reply` | phone: "chat call: a turn that runs tools says one brief" |
+| Call the computer | Settings › Call | Machine › Settings › Call | the `/talk` socket (docs/TALK.md) | phone: "the call screen still stands up" |
+| Call a chat (main #143, 7 Oct) | — | Call button in a conversation's header | the `/talk` socket, `kind: "chat"` | phone: "a conversation can pick up the phone" |
 | Inbox: what the queue sent (main, 7 Oct) | Dashboard Inbox row | Dashboard foot, above the queue and Conversations rows | `ustabasi.notifications` | phone: "phone: the Dashboard's Inbox row counts what the queue sent and opens the list, a notice opens its ticket, and the ticket page mounts its Report" |
 | Read a ticket's Report (main, 7 Oct) | End of the queue ticket page | Same | `ustabasi.report` | phone: "phone: the Dashboard's Inbox row counts what the queue sent and opens the list, a notice opens its ticket, and the ticket page mounts its Report" |
 
@@ -187,7 +187,7 @@ No press sends these; the daemon pushes them and the screens above redraw from t
 `daemon.restarting`, `pool.exhausted`, `pool.updated`, `tool.install.output`,
 `tool.result`, `tool.use`, `update.applied`, `update.available`. The reads a screen makes on
 its own when it opens — `chat.get`, `chat.list`, `host.info`, `host.projects`,
-`host.status`, `limits.get`, `call.hello`, `device.prefs`, `account.list`, `agent.list` — are
+`host.status`, `limits.get`, `device.prefs`, `account.list`, `agent.list` — are
 named in the rows of the pages that make them or here.
 
 ## Resident agents

@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from divan.server import OUTBOX_MAX, Outbox, Server
 from divan.term import Terms
 import os
+import tempfile
 from divan.talk.service import TalkService
 
 failures = 0
@@ -74,7 +75,7 @@ class Fanout:
         self.writers: dict = {}
         self.conns: dict = {}
         self.cfg = SimpleNamespace(office=False)   # broadcast feeds the office only when it is on
-        self.talk = TalkService(self, Path(os.environ["DIVAN_HOME"]))   # no calls on it; broadcast tells it
+        self.talk = TalkService(self, Path(tempfile.gettempdir()))   # no calls on it; broadcast tells it
         self.terms = Terms(self.send_to)    # _drop detaches a socket from its shells
 
     def attach(self, ws: Sock) -> None:
