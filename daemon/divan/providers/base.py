@@ -122,6 +122,9 @@ class Provider(ABC):
         # it cannot be had; and one attach at a time.
         self._pack_prompt = cfg.agent_prompt
         self._agent_lock = asyncio.Lock()
+        # What Hermes Agent gave the chat at its last start, when it did
+        # (`hermes.Brain`): what its review after a turn is run with.
+        self.brain = None
 
     async def attach_agent(self) -> list[tuple[str, str]]:
         """Give the chat what its agent brings from outside this app, before
@@ -149,6 +152,7 @@ class Provider(ABC):
             # and the next start asks again.
             brain = await asyncio.to_thread(hermes.attach, self.cfg.chat_id, self.cfg.cwd)
             servers = {k: v for k, v in self.cfg.mcp_servers.items() if k != hermes.SERVER}
+            self.brain = brain
             if brain is None:
                 self.cfg.agent_prompt, self.cfg.skill_plugin = self._pack_prompt, True
             else:
@@ -156,6 +160,15 @@ class Provider(ABC):
                 servers[hermes.SERVER] = brain.server
             self.cfg.mcp_servers = servers
         return [(hermes.SERVER, tool) for tool in hermes.READ_TOOLS] if brain else []
+
+    async def review(self, prompt: str, server: dict, system: str) -> list[dict] | None:
+        """Hermes's review of this chat (`hermes.review`): a copy of the
+        chat's session, asked `prompt` with `server` as its only tools and
+        `system` as its agent, the chat itself left as it was. Returns the
+        copy's tool calls and results, in the shape of Hermes's messages;
+        None when it could not be run. A provider that cannot copy a session
+        has no review."""
+        return None
 
     async def approve(self, tool: str, tool_input: dict, reason: str | None, hazard: str | None | bool = False):
         """Ask for an approval, handing on what the command guard found
