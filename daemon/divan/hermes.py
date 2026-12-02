@@ -414,7 +414,7 @@ async def review(provider, brain: Brain, scopes: set[str]) -> list[str]:
               + "management tools. Do not use any other tool.")
     try:
         async with _reviews:
-            messages = await provider.review(prompt, srv, brain.prompt)
+            messages = await provider.review(prompt, srv)
         if not messages:
             return []
         return await asyncio.to_thread(summary, messages, brain.review.get("notify", "on"))

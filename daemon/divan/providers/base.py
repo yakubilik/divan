@@ -161,10 +161,10 @@ class Provider(ABC):
             self.cfg.mcp_servers = servers
         return [(hermes.SERVER, tool) for tool in hermes.READ_TOOLS] if brain else []
 
-    async def review(self, prompt: str, server: dict, system: str) -> list[dict] | None:
+    async def review(self, prompt: str, server: dict) -> list[dict] | None:
         """Hermes's review of this chat (`hermes.review`): a copy of the
-        chat's session, asked `prompt` with `server` as its only tools and
-        `system` as its agent, the chat itself left as it was. Returns the
+        chat's session, as the chat runs it, asked `prompt` with `server` in
+        place of Hermes's server, the chat itself left as it was. Returns the
         copy's tool calls and results, in the shape of Hermes's messages;
         None when it could not be run. A provider that cannot copy a session
         has no review."""

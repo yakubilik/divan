@@ -60,17 +60,21 @@ the chat's own tool and sign-in.
   last ran or since the chat itself last wrote memory or a skill.
   `auxiliary.background_review.enabled: false` turns it off.
 - **What runs.** A copy of the chat's session that is not saved: on Claude
-  Code, the session resumed with `--fork-session`; on Codex, `codex exec fork
-  --ephemeral` in a read-only sandbox. It is asked the prompt Hermes picks for
-  what is due, as Hermes's install has it. Its only tools are the ones
-  Hermes's review may use (the skill tools, and memory when memory is
-  reviewed), served by `hermes_host.py` under Hermes's review origin, so
-  Hermes's own guards for a review answer: a skill is read before it is
-  changed, and the only one it deletes is one it made itself and folded into
-  another, which Hermes archives rather than removes. The review is marked attended, as Hermes marks
-  one a person asked for, so it replaces and removes memory entries itself
-  instead of staging them for an approval nobody here would give; that is
-  also what lets it tidy a store that is full.
+  Code, the session resumed with `fork_session` and the chat's own options, so
+  that the conversation is read from the prompt cache instead of sent again,
+  as Hermes keeps its own fork's tools for the same reason; on Codex, `codex
+  exec fork --ephemeral` in a read-only sandbox. It is asked the prompt Hermes
+  picks for what is due, as Hermes's install has it. What it may call is
+  decided when it calls, as Hermes decides it for its review: Hermes's skill
+  tools, memory when memory is reviewed, and reading files; anything else is
+  refused, in every permission mode. Hermes's tools are served by
+  `hermes_host.py` under Hermes's review origin, so Hermes's own guards for a
+  review answer: a skill is read before it is changed, and the only one it
+  deletes is one it made itself and folded into another, which Hermes
+  archives rather than removes. The review is marked attended, as Hermes
+  marks one a person asked for, so it patches and removes memory entries
+  itself instead of staging them for an approval nobody here would give; that
+  is also what lets it tidy a store that is full.
 - **What shows.** What it changed, in Hermes's words ("User profile
   updated"), as one line on the chat's timeline (`hermes.review`). A review
   that changed nothing shows nothing.
