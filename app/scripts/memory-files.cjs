@@ -22,5 +22,6 @@ class Directory {
   create() { directories.add(this.uri); }
   list() { return [...files.keys()].filter((p) => p.startsWith(this.uri + '/') && !p.slice(this.uri.length + 1).includes('/')).map((p) => new File(p)); }
 }
-module.exports = { File, Directory, Paths: { document: '/dummy/documents', cache: '/dummy/cache' },
+module.exports = { File, Directory,
+  Paths: { document: new Directory('/dummy/documents'), cache: new Directory('/dummy/cache') },
   reset() { files.clear(); directories.clear(); } };

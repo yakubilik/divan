@@ -252,8 +252,7 @@ const STUBS = {
     get: () => () => Promise.reject(new Error('no native module in a render')) }) },
   // The inbox keeps which notice was seen last; nothing here reads it back.
   'expo-secure-store': { getItemAsync: () => Promise.resolve(null), setItemAsync: () => Promise.resolve() },
-  // The outbox's file (`src/store.ts`): no document directory here, so it keeps
-  // nothing, which the store takes as a phone with nothing waiting.
+  // The store's files live only in memory, with Expo's Directory-shaped roots.
   'expo-file-system': require('./memory-files.cjs'),
   'expo-linking': { openURL: () => Promise.resolve(true), createURL: (p) => `divan://${p}` },
   // …and the camera, whose permission is not a stub but a state a check sets:
