@@ -5125,8 +5125,37 @@ class ResidentHost(residentsmod.Host):
     #: in anyway.
     DELIVER_WAIT_S = 600.0
 
+    #: How often a tool with no sign-in is asked again while a run waits on it.
+    RECHECK_S = 60.0
+
     def __init__(self, server: "Server"):
         self.s = server
+        self._rechecked: dict[str, float] = {}
+
+    def can_run(self, resident: dict) -> bool:
+        # Any sign-in of the tool will do: a chat moves off one that is signed
+        # out (`_live_account`), so only having none at all stops a run.
+        if self.s.cfg.demo:
+            return True
+        provider = resident.get("provider") or "claude"
+        return any(a.provider == provider and a.logged_in for a in self.s.accounts.values())
+
+    async def recheck(self, providers: set[str]) -> None:
+        now = time.time()
+        for provider in providers:
+            if now - self._rechecked.get(provider, 0.0) >= self.RECHECK_S:
+                self._rechecked[provider] = now
+                await self.s._first_signed_in(provider, set())
+
+    async def discard(self, chat_id: str) -> None:
+        # Only one nobody touched: still archived (an approval or a person's
+        # word brings a run's chat forward) and no message in it from anyone;
+        # the run's own prompt is sent silent and leaves none.
+        chat = self.s.db.get_chat(chat_id)
+        if chat is None or not chat.get("archived"):
+            return
+        if not self.s.db.tail_events(chat_id, ("message.user",), 1):
+            await self.s.h_chat_delete(None, {"chat_id": chat_id})
 
     async def start(self, resident: dict, routine: dict, prompt: str, opened) -> str:
         srv = self.s
