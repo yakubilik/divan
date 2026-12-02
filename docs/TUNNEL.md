@@ -120,7 +120,9 @@ divan web --at divan.example.com --name "laptop"
 ```
 
 It prints a link. The token is in the fragment, the part of a URL a browser
-never sends to a server; the panel stores it and wipes the address bar. The
+never sends to a server; the panel stores it and wipes the address bar. It is
+kept under 100 characters, the most Cloudflare Access carries across a
+one-time-PIN sign-in. The
 device is its own — its own line in `devices`, `revoke <id>` cuts off that
 browser and nothing else. Send the link over something you trust, and mind
 that anybody who reads it in transit has the token.

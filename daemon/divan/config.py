@@ -280,18 +280,21 @@ class Config:
     # use keeps it (see load). Only ever set here, by hand: no request on the
     # wire turns it on. Re-read when the file changes, like `ask_for`.
     terminal: bool = False
-    # Speech recognition: voice notes, dictation and the voice call. Off means
-    # no Whisper model is ever loaded, which is gigabytes of GPU memory a
-    # daemon otherwise keeps for its whole life. A file without the key is on.
+    # Speech recognition for voice notes and dictation. Off means their
+    # Whisper model is never loaded, which is gigabytes of GPU memory a daemon
+    # otherwise keeps for its whole life. A file without the key is on. The
+    # call has a switch and models of its own (`talk`).
     voice: bool = True
-    # The voice call alone (call.* and voice.*): off refuses it and tells the
-    # apps to hide the button, while voice notes and dictation go on working.
-    # A file without the key is on.
-    voice_call: bool = True
-    # Keep every voice call's audio and transcripts on this computer
-    # (call_record.py), to find out what a call got wrong. Off unless set by
-    # hand: it is somebody's voice.
-    voice_record: bool = False
+    # The realtime call (divan/talk, docs/TALK.md). Off unless the file says
+    # `talk = true` or names an engine: a call loads gigabytes of models, and
+    # nobody should find that out by pressing a button. `voice = false` (no
+    # speech at all) and the old `voice_call = false` still mean off.
+    # `talk_engine` is the socket of an engine somebody else runs for the
+    # whole computer; empty, the daemon starts its own on the first call.
+    talk: bool = False
+    talk_engine: str = ""
+    talk_voice_tr: str = "female-01"
+    talk_voice_en: str = "af_heart"
     # The office (office.py): this computer's agents as a pixel office, from
     # the hook lines of pixtuoid's shim. Off unless set by hand: the socket is
     # per macOS user, so a second daemon under the same user (another person's
@@ -364,9 +367,12 @@ class Config:
         if not isinstance(cfg.link_tunnel, str):
             cfg.link_tunnel = ""
         cfg.voice = raw.get("voice") is not False
-        cfg.voice_call = raw.get("voice_call") is not False
-        cfg.voice_record = raw.get("voice_record") is True
-        cfg._hand_seen = {"voice": cfg.voice, "voice_call": cfg.voice_call, "voice_record": cfg.voice_record}
+        cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
+        cfg.talk = cls._talk_on(raw)
+        for key in ("talk_voice_tr", "talk_voice_en"):
+            if isinstance(raw.get(key), str) and raw[key]:
+                setattr(cfg, key, raw[key])
+        cfg._hand_seen = {"voice": cfg.voice, "talk": cfg.talk}
         cfg.devices = devices
         cfg.accounts = accounts
         cfg.pool = pool if isinstance(pool, dict) else {}
@@ -424,8 +430,10 @@ class Config:
             "remote_control": self.remote_control,
             "terminal": self.terminal,
             "voice": self.voice,
-            "voice_call": self.voice_call,
-            "voice_record": self.voice_record,
+            "talk": self.talk,
+            "talk_engine": self.talk_engine,
+            "talk_voice_tr": self.talk_voice_tr,
+            "talk_voice_en": self.talk_voice_en,
             "office": self.office,
             # Left out once, and `bypass_asks = false` set by hand was gone
             # after the next pairing — the exact trap the comment above names.
@@ -546,8 +554,14 @@ class Config:
         self._disk_ids = set(raw)
         return True
 
+    @staticmethod
+    def _talk_on(raw: dict) -> bool:
+        """Calls are on when the file asks for them and nothing older says no."""
+        asked = raw.get("talk") is True or (raw.get("talk") is None and bool(raw.get("talk_engine")))
+        return asked and raw.get("voice") is not False and raw.get("voice_call") is not False
+
     def _keep_hand_switches(self) -> None:
-        """`voice`, `voice_call` and `voice_record` are only ever set by hand, so an edit in the file wins
+        """`voice` and `talk` are only ever set by hand, so an edit in the file wins
         over this process's copy. 23 Nov 2026: dictation was switched back on
         in config.toml, the running daemon wrote its startup `voice = false`
         over it on the next save, and the restart the next morning came up
@@ -561,25 +575,12 @@ class Config:
         # or wrote it is a hand edit; one changed in memory (a test, a future
         # setting in the app) still wins.
         seen = getattr(self, "_hand_seen", {})
-        for key in ("voice", "voice_call", "voice_record"):
-            # Recording is off unless the file says so, taken out of it included.
-            if key in raw or key == "voice_record":
-                on = raw.get(key) is True if key == "voice_record" else raw[key] is not False
+        for key in ("voice", "talk"):
+            if key in raw:
+                on = raw[key] is not False if key == "voice" else self._talk_on(raw)
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
-        self._hand_seen = {"voice": self.voice, "voice_call": self.voice_call, "voice_record": self.voice_record}
-
-    def recording_calls(self) -> bool:
-        """`voice_record` as the file has it now: switched on and off without a
-        restart. A file that cannot be read is a no, and one in memory too, so
-        that a later save does not write the switch back on over a mistyped off."""
-        try:
-            self.voice_record = tomllib.loads(CONFIG_PATH.read_text()).get("voice_record") is True
-        except Exception:
-            self.voice_record = False
-        if hasattr(self, "_hand_seen"):
-            self._hand_seen["voice_record"] = self.voice_record
-        return self.voice_record
+        self._hand_seen = {"voice": self.voice, "talk": self.talk}
 
     def _keep_link(self) -> None:
         """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and

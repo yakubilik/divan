@@ -62,7 +62,7 @@ socket, not as the device connecting and disconnecting.
 | `hello` | `{device_name?, push_token?, reconnect?}` | `{host, catalog, device}` — `reconnect: {reason, code, offline_s, silent_s?}` is why the last socket went, for the daemon's log: `offline_s` from when the client noticed, `silent_s` from the last thing the old socket delivered (they differ by however long the phone slept) |
 | `ping` | – | `{ts}` — the client's heartbeat. A socket can die without either end being told (the computer slept, a NAT dropped an idle flow) and the client goes on reporting it open while the turn it is watching silently stops arriving. Both clients ask every 15 s and give up on the socket after 10 s of silence (the phone after two such misses). The phone also pings with a 2 s limit before sending a request on a socket that has said nothing for longer than a heartbeat, and on a foreground return; a socket that has been silent that long on a foreground return is replaced without asking |
 | `host.info` | – | host information |
-| `client.note` | `{kind, data?}` | `{logged}` — something a client saw that only it could see, written into the daemon's log and nowhere else: `kind` is a short name (`send.lost`: a tap on the send button that no press followed, with where the finger was and how far the press got; `voice-call.up` and `voice-call.end`: a streaming call's own numbers, [voice-phone.md](voice-phone.md#the-line-in-the-daemons-log)), `data` a small JSON of numbers and flags, never message text. Capped at 600 characters and twenty a minute per device (`logged: false` past that). Not an event, and nothing acts on it; a daemon from before this answers `unknown type`, which the client ignores |
+| `client.note` | `{kind, data?}` | `{logged}` — something a client saw that only it could see, written into the daemon's log and nowhere else: `kind` is a short name (`send.lost`: a tap on the send button that no press followed, with where the finger was and how far the press got), `data` a small JSON of numbers and flags, never message text. Capped at 600 characters and twenty a minute per device (`logged: false` past that). Not an event, and nothing acts on it; a daemon from before this answers `unknown type`, which the client ignores |
 | `host.models` | – | `{claude: {models, efforts, perm_modes, default_perm_mode}, codex: {...}}` — `default_perm_mode` is what a chat opens in when `chat.create` names none, and what both clients offer first; it is `bypass` for every tool |
 | `host.projects` | – | `{projects: [{path,name,is_git}], roots}` |
 | `host.default_cwd` | `{cwd?}` | `{cwd, chosen}` — the folder a new chat opens in when nothing more specific was chosen (no product page, no folder picked): the one answer both clients use, and what `chat.create` without a `cwd` opens in. With `cwd`, sets it (written to config.toml as `default_cwd`, told to every client as `host.status`); an empty or null `cwd` goes back to the first root. A folder outside the roots or not there is refused. `chosen` is whether one was set; `host.info` carries the same pair as `default_cwd` and `default_cwd_chosen`. A chosen folder that later disappears falls back to the first root |
@@ -527,7 +527,7 @@ than on the list.
 | `message.assistant` | ✓ | `{segment, text, attachments?}` — the segment's final form; replace the live text with this. `attachments` lists the files the text names by local path (see below) |
 | `tool.use` | ✓ | `{id, tool, input}` |
 | `tool.result` | ✓ | `{id, output, is_error}` |
-| `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason}` |
+| `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason, hazard?}`. `hazard` is on a shell command's request: what the command guard found in the folder the shell stood in, before the machine's `ask_for` was applied (null: nothing). `reason` and `danger` say what a person is asked about; `hazard` is what a voice on a call must not approve |
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
 | `turn.done` | ✓ | `{cost_usd, usage, duration_ms, num_turns, stop_reason}` |
 | `turn.error` | ✓ | `{message, code?}` — `code: "daemon_stopped"` is written on the way *back up*, for a turn that was running when the process ended. Nothing else could write it: `text.delta` is not durable and the answer only lands as `message.assistant` once it is whole, so without this line an interrupted turn is a question with silence after it and a chat that reads as idle |
@@ -559,104 +559,75 @@ The timeline is the durable events, in `seq` order. Live `text.delta`s go into a
 temporary "streaming segment" bubble; when `message.assistant` arrives, that
 segment becomes permanent. A `tool.use` closes the segment before it.
 
-## Voice session
+## The call
 
-A phone call that streams both ways (`daemon/divan/voice.py`; the design
-and its measurements are `docs/voice-quality-plan.md` and
-`docs/voice-session.md`). The phone sends microphone audio and plays what it is
-told; **the daemon owns turns**: it decides when the caller has finished, hands
-out turn ids, and is the only side that lets anything reach an agent. One
-voice session per socket; a second `voice.start` on the same socket ends the
-first.
+A spoken conversation with the computer (`daemon/divan/talk/`; the design and
+its measurements are `docs/TALK.md`). It has a socket of its own,
 
-Audio is 16 kHz mono signed 16-bit little-endian PCM, base64 in the JSON
-envelope (the socket is text-only), about 100 ms per message.
-`voice.audio`, `voice.playback`, `voice.barge` and `voice.ready` are fire and forget: sent
-**without an `id`** they get no reply unless they fail (an error still comes
-back, with `id: null`).
+    ws://<host>:<port>/talk?token=<token>
 
-Requests (phone → daemon):
+authenticated exactly as `/ws` is: the same token, the same doors (a tailnet
+address, the link door's local port, the tunnel with its own devices), the same
+`4401` for a token that is refused. `host.status` carries `talk: true` on a
+computer where calls were switched on and can run; a client draws no call
+button without it. A third call from one device is refused (`4429`), and a
+call whose device is revoked is closed like any other socket of that device.
 
-| type | data | returns |
+Text frames are JSON objects with a `t`; binary frames are audio, one codec
+packet of 20 ms each:
+
+    up    0x01 | u32 seq | u32 t_ms      | packet     16 kHz mono
+    down  0x02 | u32 seq | u16 utterance | packet     24 kHz mono
+
+`t_ms` is the phone's capture clock: milliseconds of audio since the call
+began. The codec is Opus when both ends have it (`codecs` in `hello`, `codec`
+in `ready`), else `pcm16` (little-endian samples). The phone sends audio
+continuously while it is not muted; the daemon decides when the caller has
+started, stopped, or spoken over an answer.
+
+Phone to daemon:
+
+| `t` | fields | meaning |
 |---|---|---|
-| `voice.start` | `{chat_id?, lang: "tr-TR", sample_rate: 16000, client: {build, device}, session_id?}` | `{session_id, turn_id}`. With `chat_id` the call is about that chat (a *chat call*); without, it is about the whole computer (the *general call*). With the `session_id` of a session this device lost less than 30 s ago it is resumed instead: `{session_id, turn_id, resumed: true}`, under a new turn id, and nothing of the interrupted turn is replayed. Its `voice.state` comes before the answer (a chat still working is `working`), and when the line went in the middle of the caller's words, which no commit carried, the resumed session asks for them again (`kind: notice`) |
-| `voice.ready` | `{session_id, t_client_ms}` | – . The phone's player is running (it has produced audible output once). Until then, or for 3 s after `voice.start`, the daemon says nothing on its own (progress, questions, a finished agent's reply); its answers to the caller are not held, since the caller cannot have spoken before the phone was listening. The same handshake as medkit's `client_ready` |
-| `voice.audio` | `{session_id, seq, t_client_ms, pcm_b64}` | – . `seq` counts from 0 with no gaps; a gap is filled with silence of the same length (the time passed) and counted, a repeat is dropped |
-| `voice.playback` | `{session_id, turn_id, piece, state: "started" \| "done" \| "stopped", played_ms, t_client_ms}` | – . While the current turn is playing the daemon listens over it with the barge-in threshold (−35 dBFS for 120 ms) instead of the speech threshold (−45 dBFS for 60 ms) |
-| `voice.barge` | `{session_id, turn_id, played_ms, t_client_ms}` | – . The phone heard the caller over playback and has already stopped its player. Answered with `voice.cancel {reason: "barge"}` for that turn |
-| `voice.ping` | `{t_client_ms}` | `{t_client_ms, t_server_ms}` — for the clock offset in timing reports |
-| `voice.stop` | `{session_id}` | `{ok, turns: [{turn_id, t_speech_end_ms, text, routed, cancelled, empty, after_speech_end_ms: {soft_end, fast_stt, first_token, first_say, commit, final_stt, executed}, brain}], audio_gaps}` — the session's own timing of every turn, in ms after the arrival of the audio that held the last speech |
+| `hello` | `{v: 1, kind: "general" \| "chat", chat_id?, lang, codecs, resume?}` | first frame. `lang` is the language the caller is expected to speak (`tr`, `en`); English is always understood too. `resume` is a call id from an earlier `ready`: the same call is taken up again if it is still alive (25 s after a socket is lost) |
+| `first` | `{utt, ms}` | the first sound of utterance `utt` reached the speaker `ms` after the caller's last word (`eos_t` of that `utt`), on the phone's clock. Logged per call by the daemon |
+| `played` | `{utt}` | utterance `utt` was played to its end. A proposal can be confirmed only after the phone has said this of its read-back |
+| `confirm` | `{yes, id}` | the caller tapped yes or no on what is `pending`. `id` is that proposal's; a tap that names another, or none, is ignored |
+| `stats` | `{...}` | the phone's own numbers for the call, sent before `bye` and written into the call log as they are |
+| `ping` | `{n}` | answered with `pong {n}` |
+| `bye` | | hang up |
 
-Events (daemon → phone). Every one carries `session_id` and `turn_id`, and
-`chat_id` is the chat call's chat (or `null`):
+Daemon to phone:
 
-| event | data |
-|---|---|
-| `voice.state` | `{state, t_server_ms}`; `state` is `listening` (nobody is talking, nothing is running), `hearing` (the caller is talking), `thinking` (a reply has been asked for and has said nothing yet), `speaking` (pieces are going out), `working` (a chat this call handed work to is running) or `reconnecting` |
-| `voice.transcript` | `{text, final}` — `final: false` is the fast recognition the reply is built on; `final: true` is the commit's, and what an agent receives |
-| `voice.say` | `{piece, text, last, kind}` — one piece to synthesise and play, in `piece` order. `kind` is `reply`, `ack`, `progress`, `question` (an approval the agent is waiting on) or `notice` (something went wrong; it says what). A `last: true` piece may have empty `text`: it only closes the turn's speech |
-| `voice.cancel` | `{reason: "barge" \| "resumed" \| "superseded" \| "error"}` — drop every queued and playing piece of this `turn_id` |
-| `voice.turn` | `{committed_text, routed, t_speech_end_ms}` — the turn is final. `routed` is `conversation` (nothing was handed on), `chat:<id>` (sent to, approved or stopped in that chat) or `new:<id>` (a new chat was started). `t_speech_end_ms` is on the session's audio timeline (ms since `voice.start`) |
-| `voice.error` | `{code, message, retry_in_ms?}` — `voice_stt_failed`, `voice_reply_failed`; the requests above fail with `voice_no_session`, `voice_bad_audio`, `voice_no_transcriber` or `no_chat`. A failure is retried once, then reported, then said aloud as a `notice`, and the session goes back to `listening`: it is never silent about it. The phone shows them through its `ERR_KEYS` |
+| `t` | fields | meaning |
+|---|---|---|
+| `preparing` | | the models are being loaded; `ready` follows |
+| `ready` | `{call, codec, up_rate, down_rate, frame_ms, lang, resumed, v}` | the call is open; audio may flow |
+| `state` | `{s}` | `listening`, `hearing` (the caller is speaking), `thinking`, `speaking` |
+| `caption` | `{who: "you" \| "divan", text, final?, dropped?}` | what was heard or is being said. `dropped` names why something heard was not taken as speech for the computer (`noise_phrase`, `low_confidence`, `echo`, `too_short`, ...) |
+| `utt` | `{utt, eos_t}` | audio frames tagged `utt` follow. `eos_t` is the capture-clock time of the last word this answers, or null when it answers nothing (a greeting, a read-back) |
+| `utt_end` | `{utt, cut}` | no more frames for `utt` |
+| `hold` / `resume` | `{utt}` | the caller may be speaking over `utt`: stop playing but keep what is buffered; play on |
+| `flush` | `{utt}` | the caller did speak: drop every buffered frame up to and including `utt` |
+| `pending` | `{verb, title, text, chat_id, id}` | what the computer proposes to do and is waiting to hear yes or no to, in full: `text` is the instruction, or the whole command or the tool and file an approval is for. `verb: null` when nothing is pending any more |
+| `open` | `{chat_id, request_id}` | an approval that cannot be answered by voice: show it in the app |
+| `pong` | `{n}` | |
+| `error` | `{message}` | the call cannot go on; `bye` follows |
+| `bye` | `{reason}` | `hangup`, `bye` (the caller said goodbye), `lost`, `engine`, `shutdown`, `revoked` (the device is no longer paired; the socket closes `4401`) |
 
-The phone's rules:
+Rules for a client:
 
-* **Play by turn id.** Play the `voice.say` pieces of the newest `turn_id` in
-  order; drop any piece whose `turn_id` is older than the newest seen in any
-  `voice.*` event, and everything of a turn named by `voice.cancel`. The
-  daemon already never sends a piece of a cancelled or superseded turn after
-  the fact; the rule is for pieces that were in flight.
-* **Never decide a turn has ended.** There is no "send now": the daemon commits
-  after 2.5 s of quiet (or 1.8 s/2.5 s after a trailing joining word). It may
-  start answering after 0.7 s; if the caller goes on, it cancels that answer
-  (`resumed`) and the turn grows under a new id.
-* **Barge-in is detected on the phone**, over its echo-cancelled input, because
-  that is where 300 ms can be met: stop the player first, then send
-  `voice.barge`.
-* **The phone's own line is turn 0.** A greeting said before anyone has spoken
-  is reported with `voice.playback` under `turn_id: 0`, so the daemon listens
-  over it with the barge-in threshold; its `done` ends that.
-* **`done` trails the player by 250 ms.** The last of a piece's echo is still in
-  microphone audio the phone has not sent yet; reporting `done` after it keeps
-  the daemon on the over-playback threshold until that audio has arrived.
-* **Audio keeps its `seq` across a dropped socket.** Messages captured while the
-  socket was down are not sent; on resume the daemon fills the gap with silence,
-  so the timeline stays the phone's. A fresh session starts again at 0.
-
-The phone's side is `app/src/voice-session.ts` (what is described here) on
-`app/modules/call/ios/VoiceEngine.swift` (the echo-cancelled engine); see
-`docs/voice-phone.md`.
-
-How the daemon treats a turn:
-
-* **Commit is the only gate to execution.** The conversational layer may ask for
-  an action at any time, but its tools only record an intent; nothing reaches a
-  chat until the turn is committed, and then it goes through the same server
-  actions the phone's own buttons use (`chat.send` into the chat, a new chat in
-  a project, an approval, a stop) — same account, model and permission mode.
-  A turn withdrawn before its commit (`resumed`, or a barge into a speculative
-  answer) does nothing. A committed turn that is barged into still runs; only
-  its words stop.
-* What is said about an action is a fixed line built from what the action
-  returned; the model's own words on that turn are discarded, and any sentence
-  of its that claims an action it never took is dropped.
-* An action whose result is not out 0.5 s after the commit (on the general
-  call the CLI layer's tool call alone takes 1.5-3 s) gets one short `ack`
-  line first, then its result.
-* A chat this call handed work to is followed: a tool call becomes a
-  `progress` line 20 s, then 40 s, then 60 s apart while that chat's turn runs
-  (from 20 s again for its next turn), an approval request becomes a `question`, and the
-  turn's end becomes the spoken form of the agent's reply (`kind: reply`), only
-  after that chat's `turn.done` has been sent. None of it is said while the
-  caller is talking or a turn of theirs is still being answered; it waits.
-* An ordinary question is answered while a chat works; it does not wait on it.
-
-The older half-duplex call stays until the phone no longer uses it:
-`call.hello` (`{working, blocked, idle}`, and warms the concierge), `call.ask`
-`{text, lang?, reset?}` (`{text, ms, first_token_ms, did, ...}`: one whole
-answer), `call.reply` `{chat_id, lang?}` (`{text}`: what a chat call reads
-aloud of the turn that just ended) and `call.digest` (`{digest}`: the snapshot
-the concierge answers from).
+* **Play by utterance.** Start an utterance once 40 ms of it are buffered or
+  `utt_end` has come; the daemon sends faster than real time, so a stall on the
+  network is absorbed by what is already here.
+* **`flush` is not optional.** Audio the phone goes on playing after it is what
+  makes a voice feel deaf.
+* **Report honestly.** `first` and `played` are what the call's numbers and its
+  safety rest on: `first` when a sample is at the speaker, `played` when the
+  last one was. An utterance dropped by `flush` was not played and is not
+  reported; the daemon ignores `played` for one it knows was cut.
+* **Come back.** A socket that closes without `bye` is a network that blinked:
+  dial again with `resume`, and keep the microphone open meanwhile.
 
 ## HTTP: the LAN door
 

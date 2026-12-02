@@ -23,7 +23,10 @@ from types import SimpleNamespace
 from divan import server as servermod
 from divan.server import PART_CHARS, Conn, Outbox, Server
 from divan.term import Terms
-from divan.voice import Hub
+import os
+from pathlib import Path
+import tempfile
+from divan.talk.service import TalkService
 
 
 class Sock:
@@ -62,7 +65,7 @@ class Writers:
         self.writers: dict = {}
         self.conns: dict = {}
         self.cfg = SimpleNamespace(office=False)
-        self.voice = Hub(self)
+        self.talk = TalkService(self, Path(tempfile.gettempdir()))   # no calls on it; broadcast tells it
         self.terms = Terms(self.send_to)
 
     def attach(self, ws: Sock, parts: bool) -> Conn:

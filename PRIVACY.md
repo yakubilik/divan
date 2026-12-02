@@ -36,14 +36,14 @@ Two exceptions, both of which happen on your computer and not in the app:
 
 ## Voice calls
 
-The call feature is separate from voice messages, and one part of it does leave
-your own equipment. While a call is up the phone uses Apple's speech
-recognition to turn what you say into text, and asks for the server-based
-recogniser rather than the on-device one, because the questions are full of
-project and branch names the on-device model has never seen. Apple's privacy
-policy applies to that audio. Only the resulting text is sent to your computer;
-the answer is read back by the phone's own speech synthesiser, which is entirely
-on the phone.
+A call stays on your own equipment. The phone sends what its microphone hears
+to your computer, over the same private connection the rest of the app uses,
+and the computer does everything else itself: it recognises the speech, a
+model on the computer works out the answer, and the computer makes the voice
+that reads it back. No audio, transcript or question goes to Apple, to the
+developer or to any other service, and the computer keeps neither the audio
+nor the transcript once the call has ended: its log holds timings and counts.
+The models are downloaded once, from Hugging Face, when the first call is made.
 
 ## Push notifications
 

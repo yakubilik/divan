@@ -270,16 +270,22 @@ class ChatSession:
                               "data": chat, "ts": time.time()})
 
     # ── approvals ──────────────────────────────────────────────────────────
-    async def _approval(self, tool: str, tool_input: dict, reason: str | None) -> str | dict:
+    async def _approval(self, tool: str, tool_input: dict, reason: str | None,
+                        hazard: str | None | bool = False) -> str | dict:
+        """`hazard` is what the command guard found before `ask_for` was
+        applied (None: it looked and found nothing; False: nobody looked). The
+        reason shown to a person follows the machine's settings; a call does
+        not allow by voice what the guard calls destructive, whatever they are."""
         req_id = new_id()
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self.pending[req_id] = fut
         self._approval_inputs[req_id] = tool_input
         preview = _preview(tool, tool_input)
-        await self.emit("approval.request", {
-            "request_id": req_id, "tool": tool, "input": tool_input,
-            "preview": preview, "danger": reason is not None, "reason": reason,
-        }, True)
+        request = {"request_id": req_id, "tool": tool, "input": tool_input,
+                   "preview": preview, "danger": reason is not None, "reason": reason}
+        if hazard is not False:
+            request["hazard"] = hazard
+        await self.emit("approval.request", request, True)
         await self._set_status("awaiting_approval", last_preview=preview)
         chat = self.db.get_chat(self.chat_id) or {}
         await self.notify("approval", {**chat, "preview": preview})

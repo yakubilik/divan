@@ -8,11 +8,9 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "test": "node ../scripts/run-tests.mjs app",
-    "tts:models": "sh scripts/copy-tts-models.sh"
+    "test": "node ../scripts/run-tests.mjs app"
   },
   "dependencies": {
-    "@jamsch/expo-speech-recognition": "^0.2.15",
     "expo": "~54.0.36",
     "expo-audio": "~1.1.1",
     "expo-camera": "~17.0.10",
@@ -31,11 +29,9 @@
     "expo-router": "~6.0.24",
     "expo-screen-orientation": "~9.0.9",
     "expo-secure-store": "~15.0.8",
-    "expo-speech": "~14.0.8",
     "expo-status-bar": "~3.0.9",
     "expo-video": "~3.0.16",
     "expo-video-thumbnails": "~10.0.8",
-    "onnxruntime-react-native": "^1.24.3",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "react-native-markdown-display": "^7.0.2",
@@ -47,7 +43,6 @@
   },
   "devDependencies": {
     "@types/react": "~19.1.0",
-    "onnxruntime-node": "^1.24.3",
     "react-dom": "^19.1.0",
     "react-test-renderer": "19.1.0",
     "sucrase": "^3.35.1",

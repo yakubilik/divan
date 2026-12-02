@@ -31,19 +31,17 @@ from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
 from . import secret_share
+from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import plane_gateway as plane_gw
 from . import accounts as acct
 from . import pool as poolmod
 from . import usage as usagemod
 from .errors import Err
-from . import agents, projectmarks, secrets, tools
+from . import agents, projectmarks, tools
 from . import fleet as fleetmod
 from . import link_peer
-from .call import (Concierge, NoRoom, hermes_installed, headline as call_headline, last_reply,
-                   snapshot as call_snapshot, spoken_reply)
 from .push import send_push
-from . import voice as voicemod
 from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available
 from .transcribe import known as transcribe_known, disable as transcribe_disable
 from .attachments import KINDS, media_type_of, normalize_image, peaks, served_inert, sniff
@@ -138,8 +136,6 @@ OUTBOX_MAX = 1024
 # The largest attachment /upload takes, and the size it is read in.
 UPLOAD_MAX = 100 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
-# Requests that are answered only when they fail, if sent without an id.
-QUIET_TYPES = {"voice.audio", "voice.playback", "voice.barge", "voice.ready"}
 SEND_TIMEOUT_S = 20.0
 # The longest message sent to a client that asked for parts (`?parts=1`) in
 # one frame. Anything longer goes as consecutive `part` frames of at most this
@@ -401,6 +397,9 @@ class Server:
         # allowed in gets its 403 before anything here looks at the request.
         self.app.add_middleware(TunnelGate, cfg=self.cfg, access=self.tunnel_access)
         self.app.websocket("/ws")(self.ws_endpoint)
+        # The realtime call: its own socket, behind the same doors (talk/service.py).
+        self.talk = TalkService(self, CONFIG_DIR)
+        self.app.websocket("/talk")(self.talk.endpoint)
         self.app.get("/health")(lambda: {"ok": True, "version": __version__})
         self.app.get("/lan/proof")(self.lan_proof)
         self.app.post("/upload")(self.upload)
@@ -453,22 +452,8 @@ class Server:
         self._models: dict[str, list[dict]] = {}
         self._model_tasks: dict[str, asyncio.Task] = {}
         self._models_at: dict[str, float] = {}
-        # The voice concierge. Built here but not connected — the CLI only
-        # starts when somebody actually asks it something.
-        # The account the concierge last connected as; work it starts goes there.
-        self._concierge_acct: acct.Account | None = None
-        # Accounts that refused a call's turn, and until when the call leaves
-        # them alone whatever the pool has on record for them.
-        self._concierge_skip: dict[str, float] = {}
         # account id -> when the CLI last said it was signed in (`_signed_in`)
         self._live_checked: dict[str, float] = {}
-        self.concierge = Concierge(self.call_snapshot, self._concierge_account,
-                                   self._concierge_actions(),
-                                   on_limits=self._concierge_limits,
-                                   on_limited=self._concierge_limited)
-        # The streaming voice session (voice.py): one per call, each with its
-        # own warm fast layer, all following the chats they handed work to.
-        self.voice = voicemod.Hub(self)
         # Resident agents: their routines, the runs, and what each is doing now.
         self.residents = residentsmod.Scheduler(self.db.residents, ResidentHost(self),
                                                 settles=not self.cfg.demo)
@@ -1562,7 +1547,7 @@ class Server:
             self.office_feed.observe(event)
         # After the event itself, so a call never says a turn is done before
         # the phone has been told that it is.
-        self.voice.observe(event)
+        self.talk.observe(event)
         if event.get("event") in ("chat.updated", "tool.use", "tool.result") and self._presence:
             self._presence_soon()
 
@@ -1620,7 +1605,6 @@ class Server:
         """
         self.clients.pop(ws, None)
         self.outbox.pop(ws, None)
-        self.voice.detach(ws)
         self.terms.detach(ws)
         t = self.writers.pop(ws, None)
         if t is not None:
@@ -1650,6 +1634,8 @@ class Server:
             if dev.id not in self.cfg.devices:
                 await self._shut_revoked(ws, dev)
                 gone += 1
+        # A call has a socket of its own, in neither list.
+        gone += await self.talk.close_revoked()
         return gone
 
     async def _shut_revoked(self, ws: WebSocket, dev: Device) -> None:
@@ -1756,15 +1742,24 @@ class Server:
             except BaseException:      # teardown: a cancel here must not hide the exit
                 pass
 
+    def _phones(self) -> list[Device]:
+        """The devices a push goes to, each phone once. A phone paired twice
+        with this computer (2 Dec 2026: the same iPhone under two pairings)
+        carries one push token in both rows, and was sent every banner twice;
+        the pairing it used last is the one kept."""
+        by_token: dict[str, Device] = {}
+        for d in sorted(self.cfg.devices.values(), key=lambda d: d.last_seen or 0, reverse=True):
+            if d.push_token:
+                by_token.setdefault(d.push_token, d)
+        return list(by_token.values())
+
     async def notify(self, kind: str, chat: dict) -> None:
         title = chat.get("title", "Chat")
         if kind == "done" and chat.get("archived"):
             # Put out of the list while it worked (the publication repairs, 20 Nov 2026:
             # a chat that does not need the owner should not message them): its end is not news.
             return
-        for d in self.cfg.devices.values():
-            if not d.push_token:
-                continue
+        for d in self._phones():
             if kind == "approval" and d.push_approval:
                 body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["approval"]
             elif kind == "report" and d.push_done:
@@ -1798,9 +1793,7 @@ class Server:
         task.add_done_callback(self._alerts.discard)
 
     async def _tunnel_push(self, kind: str, **words) -> None:
-        for d in list(self.cfg.devices.values()):
-            if not d.push_token:
-                continue
+        for d in self._phones():
             text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])[kind]
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
@@ -1809,8 +1802,8 @@ class Server:
     def link_paired(self, new: Device) -> None:
         """Tell the phones already paired that another one just was (link.py)."""
         async def push() -> None:
-            for d in list(self.cfg.devices.values()):
-                if d.id == new.id or not d.push_token:
+            for d in self._phones():
+                if d.id == new.id:
                     continue
                 text = LINK_PUSH_TEXT.get(d.lang, LINK_PUSH_TEXT["en"])
                 await send_push([d.push_token], self.cfg.host_name, text.format(name=new.name), {
@@ -2270,9 +2263,7 @@ class Server:
         if what != "open":
             return
         where = (c.title or c.url or "browser")[:80]
-        for d in list(self.cfg.devices.values()):
-            if not d.push_token:
-                continue
+        for d in self._phones():
             text = CAPTCHA_PUSH_TEXT.get(d.lang, CAPTCHA_PUSH_TEXT["en"])
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
                 "kind": "captcha", "captcha_id": c.id, "chat_id": c.chat_id,
@@ -2935,8 +2926,6 @@ class Server:
                 result = await handler(dev, data, ws)
             else:
                 result = await handler(dev, data)
-            if rid is None and typ in QUIET_TYPES:
-                return              # ten audio messages a second need no receipts
             out = {"id": rid, "type": "ok", "data": result}
         except Exception as exc:
             log.warning("%s failed: %s", typ, exc)
@@ -3268,6 +3257,10 @@ class Server:
         cat = PROVIDERS[provider].catalog()
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
+        # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
+        # 2026); the catalog no longer offers it either.
+        if provider == "claude" and model == "fable":
+            model = "opus"
         effort = d.get("effort") or ("high" if cat["efforts"] else None)
         # A chat nobody gave a mode opens in the tool's declared default, which
         # is `bypass` for both tools: a chat run from a phone is work handed
@@ -3633,251 +3626,6 @@ class Server:
         if not ok:
             raise approval_gone(self.db.approval_outcome(d["chat_id"], d["request_id"]))
         return {}
-
-    # ── the call ───────────────────────────────────────────────────────────
-    # A phone call is a different shape of question than a chat. Nobody wants a
-    # coding agent read out loud; they want to know whether the thing finished.
-    # So the concierge is answered from the daemon's own state, and never waits
-    # for a session's turn — see call.py.
-
-    def call_snapshot(self):
-        # The queue, statuses only: one read of its database, no `git log` per
-        # worktree, because this runs before every question. A queue that is
-        # absent or locked is no section, never an error on a call.
-        try:
-            queue = ustabasimod.snapshot(self.policy.project_for, git=False)
-        except Exception as exc:
-            log.warning("call: could not read the ticket queue: %s", exc)
-            queue = None
-        return call_snapshot(self.db, self.sessions, self.cfg.host_name, queue)
-
-    def _concierge_actions(self) -> dict:
-        """The four things the concierge may do, as the daemon already does them.
-
-        Each one goes through the same path the phone's own buttons use, so a
-        session started by voice is a session like any other: same permission
-        mode, same approvals coming back to the phone, same place in the list.
-        Nothing here is a shortcut around the session layer."""
-
-        async def send(chat_id: str, text: str) -> bool:
-            return await self.sessions.get(chat_id).send(text.strip(), None)
-
-        async def start(project: str, instruction: str) -> str:
-            want = project.strip().casefold()
-            hits = [p for p in self.policy.list_projects()
-                    if p["name"].casefold() == want]
-            if not hits:
-                hits = [p for p in self.policy.list_projects()
-                        if want and want in p["name"].casefold()]
-            if not hits:
-                raise Err("no_project", f"there is no project called {project}")
-            cwd = hits[0]["path"]
-            # A request made on the phone goes to Hermes when the account the
-            # call speaks as has it: a real agent with skills, so "add this to
-            # my calendar" or "file a ticket for that" lands somewhere that can
-            # do it. The concierge itself still has none of those.
-            want_chat = {"cwd": cwd, "title": secrets.mask(instruction)[:60]}
-            a = self._concierge_acct or self._account(None, "claude")
-            hermes = agents.find("hermes", a.home, cwd) if hermes_installed(a.home) else None
-            if hermes:
-                want_chat["agent_id"] = hermes["id"]
-                if a.home:
-                    want_chat["account_id"] = a.id
-            chat = await self.h_chat_create(None, want_chat)
-            await self.sessions.get(chat["id"]).send(instruction.strip(), None)
-            return hits[0]["name"]
-
-        async def approve(chat_id: str, allow: bool) -> None:
-            s = self.sessions.peek(chat_id)
-            if not s or not s.pending:
-                raise Err("no_pending_approval", "nothing is waiting there")
-            request_id = next(iter(s.pending))
-            # Whether it is dangerous is already decided and already written
-            # down; read it back rather than judging it again here.
-            danger = False
-            for ev in self.db.tail_events(chat_id, ("approval.request",), limit=8):
-                if (ev["data"] or {}).get("request_id") == request_id:
-                    danger = bool((ev["data"] or {}).get("danger"))
-                    break
-            if danger and allow:
-                raise PermissionError(
-                    "that one is destructive; it has to be approved in the app")
-            s.respond(request_id, "allow" if allow else "deny")
-
-        async def stop(chat_id: str) -> None:
-            s = self.sessions.peek(chat_id)
-            if s:
-                await s.interrupt()
-
-        return {"send": send, "start": start, "approve": approve, "stop": stop}
-
-    # How long an account that refused a call's turn is left alone when the
-    # pool has no reading that says it is spent. A short limit's worth: long
-    # enough not to knock on it again during the same call.
-    CONCIERGE_SKIP_S = 900.0
-
-    def _concierge_account(self) -> tuple[str | None, dict[str, str]]:
-        """The concierge speaks as the computer, so it uses the computer's own
-        Claude login rather than any one chat's account.
-
-        On a machine where that login was never made — nothing in ~/.claude, and
-        every sign-in held under a named account instead — insisting on it gave a
-        call that picked up and then answered "not logged in" out loud. Any
-        signed-in Claude account is a better answer than none; which subscription
-        pays for a status question matters far less than the call working, and
-        the concierge never touches a chat's files either way.
-
-        The same goes for a login that is out of plan: the pool knows which
-        sign-ins are spent, and the call takes the first one that is not. With
-        none left it raises `NoRoom`, carrying when the earliest comes back."""
-        a = self._account(None, "claude")
-        now = time.time()
-        skip = {k for k, t in self._concierge_skip.items() if t > now}
-
-        def spent(x: acct.Account) -> bool:
-            return x.id in skip or self.pool.state(x.id, "claude", now).blocked
-
-        # `logged_in` is only true after a refresh, and this runs once per
-        # concierge session rather than per turn, so the cost is paid while the
-        # caller is still being greeted.
-        acct.refresh(a)
-        if not a.logged_in or spent(a):
-            # The pool's own ranking of who has room, the same one a chat is
-            # moved by. Whether a sign-in is still valid only the CLI knows, so
-            # it is asked of them one at a time, best first.
-            for aid in self.pool.candidates("claude", skip | {a.id}, now):
-                x = self.accounts[aid]
-                acct.refresh(x)
-                if x.logged_in:
-                    log.info("concierge: %s, speaking as account=%s",
-                             "machine login is out of plan" if a.logged_in
-                             else "no machine login", x.id)
-                    self._concierge_acct = x
-                    return x.home, x.env()
-            # Nobody with room. If anybody is signed in at all, that is the
-            # thing to say; a machine with no sign-in keeps the old answer.
-            back: list[float] = []
-            signed_in = a.logged_in
-            for x in self.accounts.values():
-                if x.provider != "claude":
-                    continue
-                if x is not a:
-                    acct.refresh(x)
-                if not x.logged_in:
-                    continue
-                signed_in = True
-                until = self.pool.state(x.id, "claude", now).until
-                if until and until > now:
-                    back.append(until)
-            if signed_in:
-                raise NoRoom(min(back) if back else None)
-        self._concierge_acct = a
-        return a.home, a.env()
-
-    def _concierge_limits(self, data: dict) -> None:
-        """A plan reading from the call's own turn, filed like a chat's."""
-        a = self._concierge_acct
-        if a is not None:
-            self._sweep_later(self._remember_limits({"data": data}, key=a.id))
-
-    def _concierge_limited(self) -> None:
-        """The account the call was on refused a turn. Whatever the pool makes
-        of its last reading, the call does not go back to it for a while."""
-        a = self._concierge_acct
-        if a is not None:
-            self._concierge_skip[a.id] = time.time() + self.CONCIERGE_SKIP_S
-
-    async def _concierge_move(self) -> None:
-        """Drop a warm session whose account has run out since it connected,
-        so the next question opens on one that has room."""
-        a = self._concierge_acct
-        if a is not None and self.pool.state(a.id, "claude").blocked:
-            await self.concierge.reset()
-
-    def _call_on(self) -> None:
-        """config.toml's `voice_call = false`: every way into the call is
-        refused, the older half-duplex one included, or a phone told no by
-        `voice.start` would fall back to it."""
-        if not self.cfg.voice_call:
-            raise Err("call_off", "the voice call is switched off on this computer")
-
-    async def h_call_hello(self, dev: Device, d: dict) -> dict:
-        """Picking up the phone.
-
-        Answers off one SQLite read so the greeting is immediate, and starts the
-        model session in the background while the caller is being greeted. By
-        the time they have finished saying what they want, the session that
-        would have cost them five seconds is already open."""
-        self._call_on()
-        await self._concierge_move()
-        asyncio.create_task(self.concierge.warm())
-        return call_headline(self.db, self.sessions)
-
-    async def h_call_ask(self, dev: Device, d: dict) -> dict:
-        self._call_on()
-        text = str(d.get("text") or "").strip()
-        if not text:
-            raise Err("empty_message", "empty question")
-        if d.get("reset"):
-            await self.concierge.reset()
-        else:
-            await self._concierge_move()
-        return await self.concierge.ask(text, d.get("lang"))
-
-    async def h_call_reply(self, dev: Device, d: dict) -> dict:
-        """What a call made from inside a chat reads aloud of the turn that just
-        ended. The turn itself went through `chat.send`, like a typed message:
-        same session, model, account and permission mode, and the whole reply
-        is already in the transcript. This only reads it back and cuts it to
-        something a person will listen to (see `spoken_reply`)."""
-        self._call_on()
-        if self.db.get_chat(d["chat_id"]) is None:
-            raise Err("no_chat", "no such chat")
-        return {"text": spoken_reply(last_reply(self.db, d["chat_id"]), d.get("lang"))}
-
-    async def h_call_digest(self, dev: Device, d: dict) -> dict:
-        """The snapshot itself, with no model in the way. Answering a status
-        question badly is almost always the snapshot's fault, not the model's,
-        and this is how you find out which."""
-        return {"digest": self.call_snapshot()[0]}
-
-
-    # ── the voice session ──────────────────────────────────────────────────
-    # The streaming call (voice.py, docs/PROTOCOL.md "Voice session"). Audio,
-    # playback reports and barge-ins are fire and forget: sent without an id,
-    # they get no answer unless they fail.
-
-    async def h_voice_start(self, dev: Device, d: dict, ws: WebSocket) -> dict:
-        self._call_on()
-        return await self.voice.start(dev, ws, d)
-
-    async def h_voice_audio(self, dev: Device, d: dict) -> dict:
-        # Taken in before anything is awaited: these handlers run as tasks in
-        # the order the messages arrived, and that is the order of the audio.
-        s = self.voice.get(dev, d)
-        seq = d.get("seq")
-        s.feed(int(seq) if seq is not None else None, voicemod.decode_audio(d))
-        return {}
-
-    async def h_voice_playback(self, dev: Device, d: dict) -> dict:
-        self.voice.get(dev, d).playback(d)
-        return {}
-
-    async def h_voice_barge(self, dev: Device, d: dict) -> dict:
-        self.voice.get(dev, d).barge(d)
-        return {}
-
-    async def h_voice_ready(self, dev: Device, d: dict) -> dict:
-        self.voice.get(dev, d).ready()
-        return {}
-
-    async def h_voice_ping(self, dev: Device, d: dict) -> dict:
-        return {"t_client_ms": d.get("t_client_ms"), "t_server_ms": int(time.time() * 1000)}
-
-    async def h_voice_stop(self, dev: Device, d: dict) -> dict:
-        s = self.voice.get(dev, d)
-        await self.voice.stop_session(s)
-        return {"ok": True, "turns": s.metrics, "audio_gaps": s.gaps}
 
     # ── accounts ───────────────────────────────────────────────────────────
     async def h_account_list(self, dev: Device, d: dict) -> dict:
@@ -4714,8 +4462,12 @@ class Server:
             # Never the import itself: host_info runs on the loop on every
             # connect. False until learn_transcription has the answer.
             "transcription": bool(transcribe_known()),
-            # False hides the call button in the apps (`voice_call = false`).
-            "call": self.cfg.voice_call,
+            # The realtime call (`/talk`): true only where it was switched on
+            # (`talk = true`) and can run; anything else hides its button.
+            "talk": self.cfg.talk and talk_can_run(self.cfg.talk_engine),
+            # For a phone from before it: that app draws its old call button
+            # unless told `call: false`, and the old call is gone.
+            "call": False,
             "npm": tools.npm_available(),
             # Every device is told, every time it asks and every time it
             # changes. A computer that can be driven from a pocket does not get

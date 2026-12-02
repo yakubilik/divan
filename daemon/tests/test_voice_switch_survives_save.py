@@ -32,13 +32,13 @@ def _set(key: str, value: str) -> None:
 def test_hand_edit_of_voice_is_not_undone_by_a_save():
     Config.load()                        # writes a first config.toml
     _set("voice", "false")
-    _set("voice_call", "false")
+    _set("talk", "false")
     running = Config.load()              # the daemon starts with both off
     assert running.voice is False
 
     _set("voice", "true")
-    _set("voice_call", "true")
+    _set("talk", "true")
     running.save()                       # the running daemon, still on its old copy
     again = Config.load()
     assert again.voice is True
-    assert again.voice_call is True
+    assert again.talk is True

@@ -1,6 +1,8 @@
 """Provider interface: one instance per chat, drives one CLI session."""
 from __future__ import annotations
 
+import inspect
+
 import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -10,7 +12,7 @@ from typing import Any, Awaitable, Callable
 EmitFn = Callable[[str, dict, bool], Awaitable[None]]
 # approval(tool_name, tool_input, reason) -> "allow" | "allow_session" | "deny"
 #   | "expired" (nobody answered in time: not approved, and not a "no" either)
-ApprovalFn = Callable[[str, dict, str | None], Awaitable[str | dict]]
+ApprovalFn = Callable[..., Awaitable[str | dict]]     # (tool, input, reason, hazard=False)
 
 # An approval nobody answered. The decision the timeline records, the line it
 # shows under the request, and what the agent is told instead of "denied".
@@ -154,6 +156,21 @@ class Provider(ABC):
                 servers[hermes.SERVER] = brain.server
             self.cfg.mcp_servers = servers
         return [(hermes.SERVER, tool) for tool in hermes.READ_TOOLS] if brain else []
+
+    async def approve(self, tool: str, tool_input: dict, reason: str | None, hazard: str | None | bool = False):
+        """Ask for an approval, handing on what the command guard found
+        (`hazard`: a reason, None for nothing, False when nobody looked) to an
+        approval function that takes it. One written for three arguments is
+        called with three."""
+        if hazard is not False:
+            try:
+                takes = len(inspect.signature(self.approval).parameters) >= 4 or any(
+                    p.kind is p.VAR_POSITIONAL for p in inspect.signature(self.approval).parameters.values())
+            except (TypeError, ValueError):
+                takes = False
+            if takes:
+                return await self.approval(tool, tool_input, reason, hazard)
+        return await self.approval(tool, tool_input, reason)
 
     def scratch_dir(self) -> str | None:
         """The chat's own temp folder, its CLI's TMPDIR; None without a chat.

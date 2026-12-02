@@ -143,14 +143,13 @@ class ClaudeProvider(Provider):
         self._attached_turn = False
 
     # The list as of Claude Code 2.1, for when the CLI's catalog cannot be read.
+    # Opus first: the first row is the default a new chat opens on.
     # Each model carries its own effort list, because they differ: Haiku takes no
     # effort setting at all and errors when sent one, so an inherited five-way
     # control was offering a choice that could only break the turn. The hint is
     # what a person needs to choose between them — how much it holds and what it
     # costs — rather than an adjective.
     FALLBACK_MODELS = [
-        {"id": "fable", "label": "Fable 5.1", "model_id": "claude-fable-5-1",
-         "hint": "most capable · 1M context · $10/$50 per 1M", "efforts": EFFORTS},
         {"id": "opus", "label": "Opus 5", "model_id": "claude-opus-5",
          "hint": "1M context · $5/$25 per 1M", "efforts": EFFORTS},
         {"id": "sonnet", "label": "Sonnet 5", "model_id": "claude-sonnet-5",
@@ -205,8 +204,11 @@ class ClaudeProvider(Provider):
             }}
         if self.cfg.perm_mode == "bypass" and not self.cfg.bypass_asks:
             return {}
-        reason = asked(destructive_reason(cmd, self.cfg.cwd, input_data.get("cwd"),
-                                        self.scratch_dir()), self.cfg.ask_for)
+        # Judged where the shell stands (the hook is told; the tool's input is
+        # not), and kept as found: `ask_for` decides what a person is asked,
+        # not what a voice on a call may allow (talk/policy.py).
+        hazard = destructive_reason(cmd, self.cfg.cwd, input_data.get("cwd"), self.scratch_dir())
+        reason = asked(hazard, self.cfg.ask_for)
         if not reason:
             if self.cfg.perm_mode != "ask" or "Bash" in self._session_allow:
                 return {}
@@ -215,7 +217,7 @@ class ClaudeProvider(Provider):
                 "hookEventName": "PreToolUse", "permissionDecision": "allow",
                 "permissionDecisionReason": "Allowed from the phone for this chat.",
             }}
-        decision = await self._ask("Bash", input_data.get("tool_input") or {}, reason)
+        decision = await self._ask("Bash", input_data.get("tool_input") or {}, reason, hazard)
         if decision == "allow_session":
             self._session_allow.add("Bash")
             if reason and not reason.startswith(MONEY):
@@ -233,10 +235,10 @@ class ClaudeProvider(Provider):
             "permissionDecisionReason": EXPIRED_TO_AGENT if decision == EXPIRED else "Denied from the phone.",
         }}
 
-    async def _ask(self, tool: str, tool_input: dict, reason: str | None):
+    async def _ask(self, tool: str, tool_input: dict, reason: str | None, hazard: str | None | bool = False):
         self._asking += 1
         try:
-            return await self.approval(tool, tool_input, reason)
+            return await self.approve(tool, tool_input, reason, hazard)
         finally:
             self._asking -= 1
 
@@ -337,7 +339,10 @@ class ClaudeProvider(Provider):
     # ── lifecycle ──────────────────────────────────────────────────────────
     def _options(self, fresh: bool = True) -> ClaudeAgentOptions:
         c = self.cfg
-        model = claude_models.resolved(c.model) or MODEL_ALIASES.get(c.model, c.model)
+        # A chat saved on Fable, or moved to it by an older client, runs on
+        # Opus: no chat runs on Fable (owner, 2 Dec 2026).
+        alias = "opus" if c.model == "fable" else c.model
+        model = claude_models.resolved(alias) or MODEL_ALIASES.get(alias, alias)
         # The account decides the environment: its config dir, and its key when
         # it was signed in with one. Anything inherited from the daemon's own
         # shell would quietly sign in as somebody else.
