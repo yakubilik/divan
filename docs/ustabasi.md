@@ -159,6 +159,13 @@ it is a separate step, done by its owner, and it is reversible:
    `default_verify_cmd`, `fresh_round_after_failure`, `deliveries` (with `DIVAN_DEVICE` for
    `bin/deliver-divan.sh`), `disk_cleaner_cmd`, `disk_docker_prune` / `disk_docker_pushed`.
    The queue's own messages are English now.
+
+   **Do this before step 3, not after.** Three of these were defaults in the old copy and
+   are empty here, and a queue switched over without them fails quietly:
+   `owner_only_words` empty means questions about keys, passwords and money go to triage
+   instead of straight to you; `notify_cmd` empty means the Telegram path is off; and
+   `deliveries` empty means finished app tickets are no longer put on the device. Copy all
+   three into the live `config.json` first.
 3. Re-run the installer from this copy with `USTABASI_LAUNCHD_PREFIX` set to the old jobs'
    label prefix, so the jobs are replaced rather than doubled, and point `USTABASI_CLI` at
    `ustabasi/bin/ustabasi` in this checkout.

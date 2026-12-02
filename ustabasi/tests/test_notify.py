@@ -456,6 +456,20 @@ class DeadmanTest(NotifyBase):
         self.assertIn("went quiet", self.sent_lines()[1]["text"])
         self.assertNotIn("was off", self.sent_lines()[1]["text"])
 
+    def test_the_raw_fallback_runs_a_shell_command_when_every_path_fails(self):
+        # USTABASI_NOTIFY_FALLBACK is the current name; a value that is not a *.py path is
+        # run with sh -c and handed the message on stdin
+        self.cli("ls")
+        caught = self.tmp / "fallback.txt"
+        env = {k: v for k, v in self.env.items() if k != "USTABASI_TELEGRAM_FALLBACK"}
+        env.update({"USTABASI_NOTIFY_FALLBACK": f"cat > '{caught}'",
+                    "FAKE_NOTIFY_FAIL": "rac,telegram"})
+        r = subprocess.run(["/bin/sh", str(ROOT / "bin" / "deadman.sh"), "30"],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(caught.exists(), r.stderr)
+        self.assertIn("never wrote a heartbeat", caught.read_text())
+
 
 class HumanSurfaceTest(NotifyBase):
     """Whatever reaches the owner is one line per thing.
@@ -528,7 +542,7 @@ class HumanSurfaceTest(NotifyBase):
         self.run_to_red(tid, env)
         row = self.ticket_row(tid)
         esc = row["escalation"]
-        self.assertTrue(esc.startswith("1 rounds did not pass"), esc)
+        self.assertTrue(esc.startswith("1 round did not pass"), esc)
         self.assert_one_sentence_per_line(esc, "escalation")
         self.assertIn("feature.txt is covered by a test", esc)
         self.assertNotIn("missing test:", esc, "a test the card did not ask for is advisory, not a block")
@@ -570,7 +584,7 @@ class MessageShapeTest(unittest.TestCase):
         """#57, 30 Sep 2026: six verifier findings went out as 889 characters and the owner
         said he did not open it. The head is one line, the body gets three, and what is
         cut says so rather than ending mid-sentence."""
-        why = "3 rounds did not pass, kalan bulgular:\n" + "\n".join(
+        why = "3 rounds did not pass, the findings left:\n" + "\n".join(
             f"- finding number {i} is a whole sentence about a thing that went wrong." for i in range(6))
         msg = notify.escalation_message(57, "Inventory", "blocked", why)
         above_the_tail = msg.split("\n\nAnswer:")[0]
@@ -581,7 +595,7 @@ class MessageShapeTest(unittest.TestCase):
     def test_a_bullet_that_says_nothing_does_not_cost_a_line(self):
         """The verifier's list has produced a bare `4.…` — a numbering fragment that
         survived truncation. It is not worth one of the three lines the owner reads."""
-        why = "kalan bulgular:\n- 4.…\n- the document counts 28 screens where its own list has 30."
+        why = "the findings left:\n- 4.…\n- the document counts 28 screens where its own list has 30."
         body = notify.escalation_message(3, "t", "blocked", why).split("\n\nAnswer:")[0]
         self.assertNotIn("4.…", body)
         self.assertIn("counts 28 screens", body)

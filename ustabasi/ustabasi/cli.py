@@ -398,7 +398,7 @@ def cmd_show(a) -> None:
             first = (n["text"] or "").splitlines()[0] if n["text"] else ""
             print(f"  {time.strftime('%m-%d %H:%M', time.localtime(n['ts']))} {n['kind']:<9} {state:<24} {first[:60]}")
     else:
-        print("\nNotifications: none — The owner was never told about this ticket")
+        print("\nNotifications: none — the owner was never told about this ticket")
     print("\nEvents:")
     for e in evs:
         # the ticket's end summary is printed whole: it is the one line that says what went
@@ -961,7 +961,7 @@ def main(argv=None) -> None:
     # behalf says so, or the verifier reads its note as his and the phone quotes it back
     # to him as an order (30 Sep 2026, #57).
     p.add_argument("--from", dest="source", default="user", choices=["user", "hermes"],
-                   help="who writes the note: user (The owner, default) or hermes (the chat assistant)")
+                   help="who writes the note: user (the owner, default) or hermes (the chat assistant)")
     p.add_argument("--criterion", action="store_true",
                    help="also append the text to the ticket's done criteria (allowed while it runs);"
                         " the next verifier must give it a finding. Only the owner's words: refused with --from hermes")

@@ -170,7 +170,7 @@ def triage_schema(owner_language: str = "en") -> dict:
                                                                       "instruction (\"open the page in a visible "
                                                                       "browser window, check it, close it\")."},
                         "reason": {"type": "string", "description": "One line: why this is safe to decide without "
-                                                                    "The owner — what makes it cheap and reversible."},
+                                                                    "the owner — what makes it cheap and reversible."},
                     },
                     "required": ["q", "question", "decision", "reason"],
                 },
@@ -628,7 +628,7 @@ Before you leave any question for the owner, read the ticket's notes above for a
 
 When their note withdraws one of the card's done criteria, also list it under `dropped_criteria` with the question's number, the criterion's number and their words copied exactly. The supervisor takes that criterion off the card, so the worker and the verifier stop being held to it. Only for a criterion their note plainly withdraws — not one you think is unnecessary, and not one the note merely mentions.
 
-Only `[user]` notes are theirs. `[hermes]` and `[triage]` notes are the queue's own assistant: they can tell you where to look, but they never answer for the owner and never drop a criterion. A question only a `[hermes]` note answers is still their.
+Only `[user]` notes are theirs. `[hermes]` and `[triage]` notes are the queue's own assistant: they can tell you where to look, but they never answer for the owner and never drop a criterion. A question only a `[hermes]` note answers is still theirs.
 
 Do not guess, and do not invent a plausible-looking value. A wrong answer costs more than a question does: if you are not sure whether a fact is right, or whether a choice is yours to make under the lists below, it is `remaining`.
 
@@ -650,7 +650,7 @@ Every one of these must be low-risk, reversible, free, and confined to the ticke
 - Product and preference choices: what the user sees, names, copy, scope, which of two behaviours the product should have.
 
 === A QUESTION THAT NEEDS A DEVICE IN HIS HAND ===
-Some of what is theirs cannot be answered with a line of text at all: "unlock the iPad and leave it open for a few minutes", "plug the phone into the Mac", "tap Allow on the Mac's screen", "open the app on your phone". Set `needs_device` to true on a `remaining` question exactly when answering it needs them to unlock, hold or open a phone, an iPad or the Mac, or to be physically at one. Asking that again every hour does not bring them any closer to the device: on 18 Oct 2026 #340 asked them to unlock the iPad and was repeated five times, hourly, into the night. A device question gets one reminder in the evening instead. Every other question — a choice, a preference, a fact only they knows — is `needs_device: false`, even when the owner is likely to answer it from their phone.
+Some of what is theirs cannot be answered with a line of text at all: "unlock the iPad and leave it open for a few minutes", "plug the phone into the Mac", "tap Allow on the Mac's screen", "open the app on your phone". Set `needs_device` to true on a `remaining` question exactly when answering it needs them to unlock, hold or open a phone, an iPad or the Mac, or to be physically at one. Asking that again every hour does not bring them any closer to the device: on 18 Oct 2026 #340 asked them to unlock the iPad and was repeated five times, hourly, into the night. A device question gets one reminder in the evening instead. Every other question — a choice, a preference, a fact only they know — is `needs_device: false`, even when the owner is likely to answer it from their phone.
 
 === KEYS, MONEY AND WHO PAYS ARE ALWAYS HIS ===
 A question about API keys, credentials, tokens or passwords, about spending money, or about which account or company pays is ALWAYS left in `remaining` for the owner — even when you can find an answer on this machine. Finding a key is not permission to use it. Never copy a secret from one project into another: not into a new keychain item, not into a file, not into the worktree. On 7 Oct 2026 a triage found another project's Anthropic key in that project's env file, copied it into a new keychain item for this one, and the worker ran a paid eval on it.
@@ -672,10 +672,10 @@ The card's check is `{card.get('verify_cmd') or '(none)'}`, and the supervisor r
 
 That is a mistake in the card, not a decision for the owner, and you may correct it: put the right command in `verify_cmd` and say in `verify_cmd_reason` why the card's cannot run here. Run yours first and see it pass. Then the question it stopped on is `resolved`, with `where` saying the card's check was corrected.
 
-Only for a command that genuinely cannot run — it calls a tool the repository does not use (`npm test` in a project with no `package.json`), or a path that is not there. Not for a command that runs and fails: that is the work, and the worker fixes it. You may not weaken the check to get it passing, you may not empty it, and `verify_cmd` is the only field of the card you may touch — the goal and the done criteria are the owner's words and stay their.
+Only for a command that genuinely cannot run — it calls a tool the repository does not use (`npm test` in a project with no `package.json`), or a path that is not there. Not for a command that runs and fails: that is the work, and the worker fixes it. You may not weaken the check to get it passing, you may not empty it, and `verify_cmd` is the only field of the card you may touch — the goal and the done criteria are the owner's words and stay theirs.
 
 === SECRETS ===
-A question about a secret is their (above). Should a secret still turn up in what you read, its value NEVER appears in your report. Not in `answer`, not in `where`, not anywhere. What you write is read back by a human on a phone, put into the ticket's notes and possibly sent over Telegram; a token that lands there is a token that has leaked.
+A question about a secret is theirs (above). Should a secret still turn up in what you read, its value NEVER appears in your report. Not in `answer`, not in `where`, not anywhere. What you write is read back by a human on a phone, put into the ticket's notes and possibly sent over Telegram; a token that lands there is a token that has leaked.
 
 Point at where it already lives — a keychain item name, an `op://` reference, a file path — and never move or copy it anywhere. `answer` says what the thing is, `where` says where it is. Never the value.
 
@@ -771,7 +771,7 @@ def ceiling_schema(owner_language: str = "en") -> dict:
             "note": {"type": "string", "description": "Only for retry: the brief for the extra round — exactly "
                                                       "what to close, and that anything else is out of scope."},
             "question": {"type": "string", "description": "Only for ask: ONE line, one sentence, asked straight at "
-                                                          "The owner the way you would text it, in plain "
+                                                          "the owner the way you would text it, in plain "
                                                           f"{language_name(owner_language)}. "
                                                           + plain_ask(owner_language)},
         },

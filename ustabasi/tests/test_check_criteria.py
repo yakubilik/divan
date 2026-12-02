@@ -30,7 +30,7 @@ UNCLAIMED_484 = [
     "SAMPLE_CHECK one-line wrapper exists and ./check.sh && bash SAMPLE_CHECK exits 0",
 ]
 REPORT_484 = {"status": "done", "summary": "everything but the combined check",
-              "criteria": [{"criterion": "anahtar-tek ≤ 10 % per note, counts in REPORT", "status": "met",
+              "criteria": [{"criterion": "single-key ≤ 10 % per note, counts in REPORT", "status": "met",
                             "evidence": "gate: 18/198 = 9.1 %"}]
               + [{"criterion": c, "status": "untested",
                   "evidence": "preview tests timed out at 300 s under load ~19"} for c in UNCLAIMED_484]}

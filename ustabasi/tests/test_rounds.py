@@ -79,7 +79,7 @@ class RoundsTest(LoopCase):
         env = {**self.env, "FAKE_VERIFIER_MODE": "fail", "FAKE_CEILING_MODE": "crash"}
         self.run_until(tid, ["[done", "[blocked", "[failed"], ticks=40, env=env)
         self.assertIn("[blocked", self.status(tid))
-        self.assertTrue(self.ticket_row(tid)["escalation"].startswith("1 rounds did not pass"))
+        self.assertTrue(self.ticket_row(tid)["escalation"].startswith("1 round did not pass"))
 
     def test_round_two_is_the_verifier_s_split_not_the_whole_card(self):
         tid = self.ticket()

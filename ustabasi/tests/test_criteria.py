@@ -84,7 +84,7 @@ class CheckSettlesTest(unittest.TestCase):
 
     def test_one_segment_named_whole_is_enough_and_cd_is_not_a_segment(self):
         """#485: `./check.sh exits 0 with TARGET_NOTES ...` against
-        `./check.sh && bash 09-denetim/.../sample-check.sh`; the `cd app` of a command is
+        `./check.sh && bash 09-audit/.../sample-check.sh`; the `cd app` of a command is
         where it runs, not what it proves."""
         cmd = "./check.sh && bash 09-audit/re-verify/ih-dsp-10b-sample-check.sh"
         out = {"criteria": [

@@ -13,11 +13,17 @@ FALLBACK="${USTABASI_NOTIFY_FALLBACK:-${USTABASI_TELEGRAM_FALLBACK:-}}"
 FLAG="$STATE/deadman.alerted"
 title=""
 
-mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"; }
-hhmm() { date -r "$1" +%H:%M 2>/dev/null || date -d "@$1" +%H:%M; }
+# GNU first: GNU stat reads -f as "file system" and prints that before failing, so a
+# BSD-first `||` would append the right answer to garbage. BSD stat rejects -c silently.
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+hhmm() { date -d "@$1" +%H:%M 2>/dev/null || date -r "$1" +%H:%M; }
 boottime() {
   if [ -n "${USTABASI_FAKE_BOOTTIME:-}" ]; then echo "$USTABASI_FAKE_BOOTTIME"; return; fi
-  sysctl -n kern.boottime 2>/dev/null | sed -E 's/.*sec = ([0-9]+).*/\1/' && return
+  # sysctl's own status decides, not sed's: on Linux there is no kern.boottime
+  if out=$(sysctl -n kern.boottime 2>/dev/null); then
+    printf '%s\n' "$out" | sed -E 's/.*sec = ([0-9]+).*/\1/'
+    return
+  fi
   awk '/^btime/ {print $2}' /proc/stat 2>/dev/null
 }
 

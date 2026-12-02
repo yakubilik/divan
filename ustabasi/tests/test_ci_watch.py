@@ -43,7 +43,7 @@ class CiCase(LoopCase):
         self.env = {**self.env, "FAKE_GH_RUNS": str(self.runs), "FAKE_GH_LOG": str(self.gh_log)}
         self._cfg(gh_bin=str(FAKE_GH))
 
-    def github_remote(self, url: str = "https://github.com/yakubilik/sample.git") -> Path:
+    def github_remote(self, url: str = "https://github.com/owner/sample.git") -> Path:
         bare = self.tmp / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
         _git(self.repo, "remote", "add", "origin", url)
@@ -92,7 +92,7 @@ class CiWatchTest(CiCase):
         call = self.gh_calls()[-1]
         self.assertEqual(call[:2], ["run", "list"])
         self.assertEqual(call[call.index("--commit") + 1], sha)
-        self.assertEqual(call[call.index("--repo") + 1], "yakubilik/sample")
+        self.assertEqual(call[call.index("--repo") + 1], "owner/sample")
 
         # completed and green: one event per workflow, no message, the ticket stays done
         self.set_runs([run("tests", rid=1), run("lint", rid=2)])
@@ -192,7 +192,7 @@ class CiSkipTest(CiCase):
         self.assert_skipped(tid)
 
     def test_a_remote_that_is_not_github_is_not_watched(self):
-        self.github_remote(url="https://gitlab.com/yakubilik/sample.git")
+        self.github_remote(url="https://gitlab.com/owner/sample.git")
         tid = self.done_and_pushed()
         self.assert_skipped(tid)
 

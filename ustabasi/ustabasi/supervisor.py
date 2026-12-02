@@ -815,7 +815,7 @@ def _nag_leftovers(conn, cfg: dict) -> None:
 # On 14 Oct 2026 the disk gate held the queue from 03:07 to 14:56: every iOS ticket had made
 # a simulator of its own (1.5-2.5 GB each) and nothing ever removed one, so
 # ~/Library/Developer/CoreSimulator/Devices went from 6 to 17 GB in a day (#268). The rule
-# doctors's ios/scripts/simulator.sh already followed is now the queue's: a simulator a
+# doctors' ios/scripts/simulator.sh already followed is now the queue's: a simulator a
 # ticket creates ends its name with an owner tag, the first 8 hex chars of
 # `pwd | shasum` run in the worktree (the sha1 of the path *and* the newline after it).
 # Removing a worktree deletes the simulators carrying its tag; an hourly sweep deletes the
@@ -3998,7 +3998,7 @@ def _stuck_line(found: list[str]) -> str:
     A real defect says more about being stuck than a missing check does, so `defect:` wins
     when there is one. The label in front is stripped either way: left on, it turns the
     line into an order — the note the owner sent in came back to him as `[user round 3 · 3]
-    main'i merge et`, which reads as the queue telling him to go and merge something.
+    merge main`, which reads as the queue telling them to go and merge something.
     """
     ranked = sorted(found, key=lambda f: 0 if re.match(r"\s*defect\s*:", f, re.I) else 1)
     for f in ranked:
@@ -4040,7 +4040,8 @@ def _ceiling_retry_used(t) -> bool:
 
 
 def _escalate_ceiling(conn, t, found: list[str], question: str | None = None) -> None:
-    lines = [f"{t['round']} rounds did not pass, the findings left:"]
+    n = t['round']
+    lines = [f"{n} round{'' if n == 1 else 's'} did not pass, the findings left:"]
     lines.append(notify.bullets(found[:6]) or "- (the verifier gave no reason)")
     _escalate(conn, t, "\n".join(lines), ask=_ceiling_ask(t, {"max_rounds": t["round"]}, found, question))
 
@@ -5372,7 +5373,7 @@ def battery_gate(conn, cfg: dict, state: tuple[bool, int] | None = None) -> int 
 
     Night watch A65 (28 Oct 2026): the Mac ran on battery from 21:03, died at ~07:39 and was
     off until 09:46; nothing said so, and the deadman's push after the reboot read
-    "supervisor sustu". An episode starts with the first tick on battery (`battery_since`).
+    "supervisor went quiet". An episode starts with the first tick on battery (`battery_since`).
     After `battery_tell_minutes` the owner gets one push; the first tick at or under
     `battery_min_percent` closes the gate and sends a second one. Like the disk gate it only
     holds starts. Back on power the episode ends, with one line if he was told."""

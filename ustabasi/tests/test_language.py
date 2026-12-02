@@ -123,7 +123,9 @@ class OwnerPromptTest(unittest.TestCase):
 
 
 #: a title in the owner's language, as escapes
-GIRIS = "Giri\u015f"
+# audit: language-data — a title the language check must refuse has to be Turkish
+TITLE_TR = "Giri\u015f"
+# audit: end-language-data
 
 
 class TitleLanguageTest(LoopCase):
@@ -137,7 +139,9 @@ class TitleLanguageTest(LoopCase):
     def test_english_refuses_turkish_letters(self):
         # written as escapes (scripts/audit.py): a title with s-cedilla, a dotted capital I,
         # and the six lowercase letters themselves
-        for title in (GIRIS, "\u0130lk", "\u00e7\u011f\u0131\u00f6\u015f\u00fc"):
+        # audit: language-data — a title the language check must refuse has to be Turkish
+        for title in (TITLE_TR, "\u0130lk", "\u00e7\u011f\u0131\u00f6\u015f\u00fc"):
+            # audit: end-language-data
             r = self.add(title)
             self.assertNotEqual(r.returncode, 0, title)
             self.assertIn("title must be in English", r.stderr)
@@ -145,14 +149,14 @@ class TitleLanguageTest(LoopCase):
 
     def test_turkish_accepts_turkish_letters(self):
         self._cfg(artifact_language="tr")
-        r = self.add(GIRIS)
+        r = self.add(TITLE_TR)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(f"queued: {GIRIS}", r.stdout)
+        self.assertIn(f"queued: {TITLE_TR}", r.stdout)
 
     def test_edit_refuses_a_turkish_title_too(self):
         tid = self.ticket()
         env = {k: v for k, v in self.env.items() if k != "USTABASI_ROLE"}   # a session may not edit at all
-        r = subprocess.run([sys.executable, "-m", "ustabasi.cli", "edit", str(tid), "--title", GIRIS],
+        r = subprocess.run([sys.executable, "-m", "ustabasi.cli", "edit", str(tid), "--title", TITLE_TR],
                            cwd=ROOT, env=env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("title must be in English", r.stderr)

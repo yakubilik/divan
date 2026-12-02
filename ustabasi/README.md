@@ -205,7 +205,7 @@ are how the next worker and the verifier learn what happened, and nothing there 
 The other surface is the one the owner reads on a phone — the escalation, the push and the
 Telegram message — and there a question is one line and one sentence, with what got
 dropped marked by `…` (`notify.one_line`). So a block carries the questions and not the
-worker's summary, and running out of rounds carries `N rounds did not pass` plus one line per
+worker's summary, and running out of rounds carries `N round(s) did not pass` plus one line per
 finding, while the verifier's full detail waits in the verdict column. The prompt asks the
 worker for `blocked_on` items in that shape; `escalation_message` enforces it on the way
 out, whatever the agent wrote.
@@ -276,8 +276,8 @@ anything that writes logic, sonnet for mechanical single-file work.
 Two settings in `config.json`. `artifact_language` (default `en`) is everything that lands in
 git or on a ticket: the worker is told to write commit messages and code comments in it, and
 with `en` a title with Turkish letters is refused by `add` and `edit`, because the title
-becomes the branch name and the merge commit. `owner_language` (default `tr`) is what reaches
-The owner's phone: the questions triage and the lead session ask. `bin/install-launchd.sh`
+becomes the branch name and the merge commit. `owner_language` (default `en`) is what reaches
+the owner's phone: the questions triage and the lead session ask. `bin/install-launchd.sh`
 runs `ustabasi setup`, which asks for the artifact language once when it is not set; so does
 the first `ustabasi` run from a terminal.
 
@@ -301,7 +301,7 @@ puts in every agent's environment, into `card.origin_chat`. When the ticket is d
 or failed, the daemon sends the result into that chat and the agent there tells the person —
 the chat that said "I'll tell you when it's done" is the one that does.
 
-**A question asked from a chat goes to that chat first** (The owner, 25 Oct 2026: "if you
+**A question asked from a chat goes to that chat first** (the owner, 25 Oct 2026: "if you
 cannot answer the message that came to you either, then let it come to me"). The first
 `blocked` of a ticket with `card.origin_chat` is recorded — the daemon wakes the chat from
 that notifications row, paths `{"chat": {"ok": true}}` — and sent down neither the push nor
@@ -446,7 +446,7 @@ checkout, and logs each with the space freed. A name without an 8-hex-char tag i
 touched, nor is anything of a ticket that is running or waiting for its check. No `xcrun`
 (`xcrun_bin` in the config), or one that fails, is logged once and skipped.
 
-At most one iOS simulator is booted on this Mac at a time, never two (The owner's rule, 17 Oct
+At most one iOS simulator is booted on this Mac at a time, never two (the owner's rule, 17 Oct
 2026, after #318 and #319 each had one booted at once). A ticket boots and uses its simulator
 only inside `ustabasi sim -- <cmd>` (worker rule 10): an flock on `sim.lock` in the state
 directory, so a second ticket waits for the first the way builds wait for the build lock. When
@@ -741,7 +741,7 @@ a person can settle it.
   question. If the lead crashes or cannot start, the old message goes out instead.
 - Notes carry who wrote them. `ustabasi note N "…"` is you; a chat assistant writing on
   your behalf uses `--from hermes`, so the verifier and the lead do not read its words as
-  yours (30 Sep 2026: a Hermes note came back to your phone as `[user …] main'i merge et`).
+  yours (30 Sep 2026: a Hermes note came back to your phone as `[user …] merge main`).
 - A plain note is not a done criterion: the verifier judges the card's list, not the notes. A
   requirement you add mid-ticket goes in with `ustabasi note N "…" --criterion`: the text is
   appended to `done_criteria` (also while a run is live, the way `edit --verify` is — `edit

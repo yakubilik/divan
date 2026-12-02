@@ -58,7 +58,7 @@ def _is_slug(s: str) -> bool:
     """Lowercase words (and the odd number) joined by - or _: a branch name, a worktree
     directory, a keychain item. Long, hyphenated and letters-with-digits, so it looks
     exactly like a token to the rule below — and it is the pointer a triage note exists to
-    carry, so `.../wt/11-ustabasi-worker-tikandiginda-once-hermes/.env.ustabasi` has to
+    carry, so `.../wt/11-ustabasi-worker-asks-hermes-first/.env.ustabasi` has to
     come out the other side whole. A credential is not written this way: it has capitals,
     or a chunk that mixes letters and digits, or no separators at all."""
     parts = re.split(r"[-_]", s)
