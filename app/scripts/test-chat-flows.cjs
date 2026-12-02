@@ -40,12 +40,14 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // the web's requests are written down.
 const WEB_RPC = [];
 const FLEET = {
-  useFleet: { getState: () => ({ hosts: {}, call: async (key, type, data) => {
+  useFleet: { subscribe: () => () => {}, getState: () => ({ hosts: {}, call: async (key, type, data) => {
     WEB_RPC.push([type, data]);
     if (type === 'group.create') return { id: 'g9', name: data.name, sort: 9 };
     return {};
   } }) },
   directoryKey: () => '', hostKey: () => '',
+  onAnyEvent: () => () => {}, onAnyStatus: () => () => {},
+  clientFor: () => { throw new Error('unexpected web socket access'); },
 };
 const inWeb = (parent) => !!parent?.filename?.startsWith(path.join(WEB, 'src'));
 const beneath = Module._load;
@@ -54,8 +56,10 @@ Module._load = function load(request, parent, isMain) {
     if (/^react(-dom)?(\/|$)/.test(request)) {
       return beneath.call(this, request, { ...parent, filename: path.join(root, 'index.js'), paths: Module._nodeModulePaths(root) }, isMain);
     }
+    // Timeline now shares this boundary with actions. Never initialize the
+    // browser fleet (or its Vite import.meta.env) inside the phone renderer.
+    if (request.startsWith('.') && path.resolve(path.dirname(parent.filename), request) === path.join(WEB, 'src/lib/fleet')) return FLEET;
     if (parent.filename.endsWith(path.join('lib', 'actions.ts'))) {
-      if (request === './fleet') return FLEET;
       if (request === './ws') return { httpBase: () => '' };
       if (request === './refusal') return { noteRefusal() {}, refusedFor: () => null, refusalText: () => '' };
     }

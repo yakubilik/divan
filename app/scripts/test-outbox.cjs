@@ -226,11 +226,21 @@ async function live() {
     if (process.argv.includes('--require-daemon')) check('a daemon Python to run against', false);
     return;
   }
-  const peer = await kit.peer(py, ['--tick-ms', '0', '--drop-ack']);
-  const px = await kit.proxy(peer.port);
+  const peer = await kit.peer(py, ['--tick-ms', '0', '--drop-ack', '--outbox']);
+  let px;
   const dirs = [];
   const phones = [];
-  const newPhone = (dir) => { const p = kit.phone('outbox-live-child.cjs', { OUTBOX_DIR: dir }); phones.push(p); return p; };
+  const newPhone = (dir) => {
+    const p = kit.phone('outbox-live-child.cjs', { OUTBOX_DIR: dir });
+    const ask = p.ask.bind(p);
+    p.ask = async (...args) => {
+      const result = await ask(...args);
+      if (result.error) throw new Error(`phone ${args[0]}: ${result.error}`);
+      return result;
+    };
+    phones.push(p);
+    return p;
+  };
   const until = async (pred, ms, what) => {
     const t0 = Date.now();
     for (;;) {
@@ -242,7 +252,21 @@ async function live() {
   };
   const users = async (p, id) => (await p.ask('transcript', { chat: peer.info.chat_id })).users.filter((u) => u.client_id === id);
   const states = (p, id) => p.heard.filter((m) => m.kind === 'out' && m.id === id).map((m) => m.state);
+  // Inspect bytes independently of the phone's storage adapter. A cached
+  // in-memory adapter must not pass a durability assertion.
+  const diskItems = (dir) => {
+    const revisions = fs.readdirSync(path.join(dir, 'outbox')).filter((n) => /^\d+\.json$/.test(n))
+      .sort((a, b) => Number(b.slice(0, -5)) - Number(a.slice(0, -5)));
+    if (!revisions.length) throw new Error('no committed outbox revision');
+    return JSON.parse(fs.readFileSync(path.join(dir, 'outbox', revisions[0]), 'utf8'));
+  };
+  const completed = async (phone, count) => until(async () => {
+    const transcript = await phone.ask('transcript', { chat: peer.info.chat_id });
+    if (transcript.errors.length) throw new Error(JSON.stringify(transcript.errors));
+    return transcript.completed >= count && transcript;
+  }, 10000, `${count} completed dummy provider turns`);
   try {
+    px = await kit.proxy(peer.port);
     const { token, chat_id: chat } = peer.info;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'divan-outbox-'));
     dirs.push(dir);
@@ -259,11 +283,14 @@ async function live() {
     const waiting = st.outbox.find((m) => m.client_id === a.client_id);
     check('live a: sent with the computer unreachable, the message waits in the outbox as "sending"',
       waiting?.state === 'sending', JSON.stringify(st.outbox));
-    check('live a: …written to the phone\'s disk', (st.disk ?? '').includes(a.client_id), st.disk);
+    check('live a: …written to the phone\'s disk', diskItems(dir).some((m) =>
+      m.client_id === a.client_id && m.text === 'sent while the Mac was away' && m.state === 'sending'), st.disk);
     px.unblock();
     await until(async () => !(await phone.ask('state')).outbox.some((m) => m.client_id === a.client_id), 20000, 'delivery');
     const gotA = await users(phone, a.client_id);
     check('live a: the computer back, it is delivered exactly once', gotA.length === 1, JSON.stringify(gotA));
+    const ranA = await completed(phone, 1);
+    check('live a: the outgoing provider ran the message once', ranA.provider.length === 1 && ranA.provider[0].text === gotA[0]?.text, JSON.stringify(ranA));
     // "sent" is the moment between the answer and the timeline's own copy, and
     // the copy usually arrives first: either way the waiting bubble gives way
     // to the delivered one, and nothing in between says it failed.
@@ -284,32 +311,51 @@ async function live() {
     const gotB = await users(phone, b.client_id);
     check('live b: the daemon accepted it and the socket died before the answer',
       log.some((l) => l.includes(`chat.send ${b.client_id} accepted; closing the socket`)), log.slice(-5).join(' | '));
-    check('live b: the phone sent it again after reconnecting, and the daemon answered from the id',
-      log.some((l) => l.includes(b.client_id) && /not run again/.test(l)), log.filter((l) => /chat\.send/.test(l)).join(' | '));
+    const retries = st.requests.filter((r) => r.data.client_id === b.client_id);
+    check('live b: the phone sent the same payload on a new socket and received its acknowledgement',
+      retries.length === 2 && retries[0].socket !== retries[1].socket
+      && JSON.stringify(retries[0].data) === JSON.stringify(retries[1].data)
+      && st.acks.some((ack) => ack.client_id === b.client_id && ack.accepted === true), JSON.stringify({ retries, acks: st.acks }));
     check('live b: exactly one user message in the transcript', gotB.length === 1, JSON.stringify(gotB));
+    const ranB = await completed(phone, 2);
+    check('live b: the lost acknowledgement did not run the provider twice',
+      ranB.provider.length === 2 && ranB.provider.filter((p) => p.text === gotB[0]?.text).length === 1, JSON.stringify(ranB));
+    await phone.ask('open', { chat });
+    await until(async () => !(await phone.ask('state')).outbox.some((m) => m.client_id === b.client_id), 5000, 'timeline reconciliation');
+    check('live b: reopening the chat replaces the pending bubble with its timeline copy',
+      states(phone, b.client_id).at(-1) === 'gone' && !diskItems(dir).some((m) => m.client_id === b.client_id));
     check('live b: …and the bubble never said it failed', !states(phone, b.client_id).includes('failed'), states(phone, b.client_id).join(' → '));
 
     // ── c · the app is killed with a message waiting ──────────────────────
     px.block();
     await until(async () => (await phone.ask('state')).link !== 'online', 5000, 'lost connection');
     const c = await phone.ask('send', { chat, text: 'written just before the app was killed' });
-    await until(async () => ((await phone.ask('state')).disk ?? '').includes(c.client_id), 5000, 'saved message');
+    const savedC = diskItems(dir).find((m) => m.client_id === c.client_id);
+    check('live c: the complete pending message is committed before the app is killed',
+      savedC?.state === 'sending' && savedC?.host === 'mac' && savedC?.chat_id === chat
+      && savedC?.text === 'written just before the app was killed' && Array.isArray(savedC?.attachments), JSON.stringify(savedC));
     await phone.kill();
+    await peer.restart();
     const again = newPhone(dir);
     const back = await again.ask('init');
     check('live c: the new app finds the message where the old one left it',
-      back.outbox.some((m) => m.client_id === c.client_id && m.state === 'sending'), JSON.stringify(back.outbox));
+      back.outbox.some((m) => JSON.stringify(m) === JSON.stringify(savedC)), JSON.stringify(back.outbox));
     px.unblock();
     await until(async () => !(await again.ask('state')).outbox.some((m) => m.client_id === c.client_id), 20000, 'delivery');
     const gotC = await users(again, c.client_id);
     check('live c: …reconnects and delivers it, once', gotC.length === 1, JSON.stringify(gotC));
+    const ranC = await completed(again, 3);
+    check('live c: the restarted daemon runs the restored message once and keeps prior turns',
+      ranC.provider.length === 3 && ranC.provider.filter((p) => p.text === savedC?.text).length === 1, JSON.stringify(ranC));
     const disk = (await again.ask('state')).disk;
-    check('live c: …and the disk no longer holds it', !(disk ?? '').includes(c.client_id), disk);
+    check('live c: …and the disk no longer holds it', !diskItems(dir).some((m) => m.client_id === c.client_id), disk);
 
     // ── d · a chat the computer does not have ─────────────────────────────
     const d = await again.ask('send', { chat: 'no-such-chat', text: 'into nothing' });
     await until(async () => (await again.ask('state')).outbox.find((m) => m.client_id === d.client_id)?.state === 'failed', 10000, 'failure');
-    check('live d: a chat that is not there makes it "not sent", without waiting', true);
+    const failed = diskItems(dir).find((m) => m.client_id === d.client_id);
+    check('live d: a chat that is not there makes it "not sent", durably and without a provider call',
+      failed?.state === 'failed' && !!failed.error && (await again.ask('transcript', { chat })).provider.length === 3, JSON.stringify(failed));
   } catch (e) {
     // What each side last said, so a failure here can be read without a rerun.
     const last = phones.at(-1);
@@ -318,7 +364,7 @@ async function live() {
       + `\n    heard: ${JSON.stringify(last?.heard.slice(-12))}\n    daemon: ${peer.log.slice(-15).join('\n      ')}`);
   } finally {
     for (const p of phones) await p.close().catch(() => {});
-    await px.close();
+    await px?.close();
     await peer.close();
     for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
   }
