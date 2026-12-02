@@ -214,11 +214,13 @@ function hostFromHash(): HostConfig | null {
   const q = new URLSearchParams(hash);
   const token = q.get('t');
   if (!token) return null;
+  const host = q.get('h') || location.hostname || '127.0.0.1';
   const cfg: HostConfig = {
     token,
-    host: q.get('h') || location.hostname || '127.0.0.1',
-    port: Number(q.get('p') || location.port || (location.protocol === 'https:' ? 443 : 8790)),
-    name: q.get('n') || 'This computer',
+    host,
+    port: Number(q.get('p') || location.port || (location.protocol === 'https:' ? 443 : 80)),
+    // Its address, until it has said what it is called (see the greeting).
+    name: q.get('n') || host,
     device_id: q.get('d') || undefined,
   };
   history.replaceState(null, '', location.pathname + location.search);
@@ -481,9 +483,18 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
       // No `device_name`: `cfg.name` is the computer's, and sending it renamed
       // this browser's device there, over the name it was paired under.
       c.call('hello', {})
-        .then((r: any) => patch(set, key, (slot) => ({
-          ...slot, info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
-        })))
+        .then((r: any) => {
+          // Paired from a link that named nothing: the computer's own name is
+          // kept from here on, so a page address with that name in it resolves
+          // before the next greeting. A name somebody gave is left alone.
+          const now = get().hosts[key]?.cfg;
+          const named = now && !now.via && now.name === now.host && r.host?.name ? String(r.host.name) : null;
+          if (named) saveHosts(loadHosts().map((h) => (hostKey(h) === key ? { ...h, name: named } : h)));
+          patch(set, key, (slot) => ({
+            ...slot, cfg: named ? { ...slot.cfg, name: named } : slot.cfg,
+            info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
+          }));
+        })
         .then(() => get().refresh(key))
         .then(() => loadDirectory(key, set, get))
         .catch((e) => {
