@@ -189,12 +189,14 @@ let pool = {
 /** Set while the computer is to refuse the one request a page in here makes of
  *  it: an older daemon that has never heard of it, or one that times out. */
 let accountsFail = false;
+let revokeFail = false;
 /** The board this computer answers `divan.snapshot` with, where a group gives one. */
 let snapshotAnswer = null;
 seed(useFleet, {
   hosts: { studio: fakeHost() }, order: ['studio'], focus: 'studio', ready: true,
   call: async (key, type, data) => {
     asked.push({ key, type, data });
+    if (type === 'device.revoke_self' && revokeFail) throw new Error('Fixture revocation failure');
     if (type === 'ustabasi.notifications' || type === 'ustabasi.report') queueReads.push({ type, data });
     // The board is the one thing not answered from here: the snapshots are
     // seeded below, and a socket that answered `{}` would replace a fixture with
@@ -1790,7 +1792,14 @@ group('the four things the panel could not do to a computer');
     .find((b) => (b.textContent ?? '').trim() === 'Sure?') ?? null;
   ok('…which asks first, and says what it will do', !!confirm
     && /Unpair .* from this panel/.test(confirm?.getAttribute('aria-label') ?? ''), confirm?.getAttribute('aria-label') ?? '');
+  revokeFail = true;
   await click(confirm);
+  for (let i = 0; i < 3; i++) await act(async () => {});
+  ok('a failed removal is visible and keeps the computer available to retry',
+    text().includes('Removal was not confirmed') && !!useFleet.getState().hosts.studio);
+  revokeFail = false;
+  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Remove'));
+  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Sure?'));
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('…and removing it revokes this browser’s pairing on that computer',
     asked.some((a) => a.key === 'studio' && a.type === 'device.revoke_self'),
@@ -1798,6 +1807,17 @@ group('the four things the panel could not do to a computer');
   ok('…and the computer is gone from the panel',
     !Object.keys(useFleet.getState().hosts).length,
     Object.keys(useFleet.getState().hosts).join(', '));
+  await act(async () => {
+    seed(useFleet, { hosts: { studio: { ...fakeHost(), status: 'offline' } }, order: ['studio'], focus: 'studio' });
+  });
+  await goMachine('Machines');
+  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Remove'));
+  ok('offline confirmation promises local forgetting only', text().includes('its key will not be revoked'));
+  asked.length = 0;
+  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Sure?'));
+  for (let i = 0; i < 3; i++) await act(async () => {});
+  ok('offline removal reports the actual outcome without requesting revocation',
+    text().includes('Its key was not revoked') && !asked.some((a) => a.type === 'device.revoke_self'));
 }
 
 group('the Dashboard and its Composer (HANDOVER §4.1, §5)');

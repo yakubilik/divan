@@ -909,6 +909,7 @@ export function App() {
       <>
         <style>{themeCss()}</style>
         <style>{KEYFRAMES}</style>
+        {fleet.removalNotice && <div role="status" style={{ padding: 16 }}>{fleet.removalNotice}</div>}
         <Onboarding onPaired={() => go(HOME)} />
       </>
     );

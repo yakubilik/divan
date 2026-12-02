@@ -140,7 +140,7 @@ group('a 401 over HTTP stops the socket too');
 {
   const cfg = host('locked-token', '100.64.0.10');
   const key = seat(cfg);
-  answer = { status: 401, body: { detail: 'locked:1790000000:203.0.113.5' } };
+  answer = { status: 401, body: { detail: `locked:${Date.now() / 1000 + 60}:203.0.113.5` } };
   let said = '';
   try { await actions.upload(key, 'c1', file); } catch (e) { said = e.message; }
   answer = { status: 200, body: {} };
@@ -149,7 +149,8 @@ group('a 401 over HTTP stops the socket too');
   const n = sockets.length;
   const c = new RacClient();
   c.connect(cfg.host, cfg.port, cfg.token);
-  ok('and a socket for that token is never opened', sockets.length === n && c.refusal?.kind === 'locked');
+  ok('a socket is not opened while the lock is active', sockets.length === n && c.refusal?.kind === 'locked');
+  c.disconnect();
 }
 
 group('a different token is not caught by somebody else\'s refusal');
