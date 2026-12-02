@@ -206,6 +206,27 @@ try {
   assert.deepEqual(requests[0].attachments, requests[1].attachments);
   useFleet.setState({ focus: 'studio' });
 
+  console.log('a repository-less product hint survives initial delivery and reload retry');
+  let scopedCreates = 0;
+  const scopedRequests = [];
+  transport = async (target, method, data) => {
+    if (method === 'chat.create') { scopedCreates++; return chat({ id: 'scoped' }); }
+    assert.equal(method, 'chat.send');
+    scopedRequests.push({ target, ...data });
+    if (scopedRequests.length === 1) throw new Error('Acknowledgement lost');
+    return { accepted: true, client_id: data.client_id };
+  };
+  const scopedId = D.beginDelivery('scoped-chat', 'Plan the launch', []);
+  await assert.rejects(tell('Plan the launch', { name: 'Quire', repos: [], hosts: ['studio'] },
+    { agent: null }, [], scopedId), /Acknowledgement lost/);
+  assert.deepEqual(scopedRequests[0], { target: 'studio', chat_id: 'scoped',
+    text: 'Plan the launch\n\n(This is about Quire.)', client_id: scopedId });
+  const scopedReload = await reloadPanel();
+  await scopedReload.tell('Plan the launch', null, { agent: null }, [], scopedId);
+  assert.equal(scopedCreates, 1);
+  assert.equal(scopedRequests.length, 2);
+  assert.deepEqual(scopedRequests[1], scopedRequests[0]);
+
   console.log('dashboard edits, files and chips survive an in-flight send');
   const dashboardWait = deferred(); let asks = 0;
   await render(h(Composer, { view: { projects: [] }, onAsk: () => { asks++; return dashboardWait.promise; } }));
