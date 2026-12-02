@@ -196,6 +196,15 @@ class Provider(ABC):
     @abstractmethod
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult: ...
 
+    # Native request identity recorded by the holder, separate from a CLI's
+    # own turn id. Callers without a durable delivery may leave this unset.
+    delivery_id: str | None = None
+
+    # The session owns this signal across retries and provider replacement.
+    # Adapters must check it after connection waits, before submitting work.
+    # Standalone callers can keep using run() without a cancellation signal.
+    stop_event: asyncio.Event | None = None
+
     async def run_continuation(self) -> TurnResult:
         """Drain a turn the model started on its own. Only providers that call
         `on_idle_output` are ever asked for one."""

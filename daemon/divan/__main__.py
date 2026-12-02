@@ -189,6 +189,10 @@ def cmd_serve(args: argparse.Namespace) -> None:
             revoked.cancel()
             updater.cancel()
             resumer.cancel()
+            recovery_tasks = [t for t in (srv._recovery, *srv._recovery_chats.values()) if t is not None]
+            for task in recovery_tasks:
+                task.cancel()
+            await asyncio.gather(*recovery_tasks, return_exceptions=True)
             follower.cancel()
             usage.cancel()
             routines.cancel()
