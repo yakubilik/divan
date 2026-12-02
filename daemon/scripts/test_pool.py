@@ -463,7 +463,7 @@ async def scenario_mid_turn(db) -> None:
 
     # Something typed while the turn ran; it belongs to the chat, not to the
     # sign-in, and has to survive the move.
-    await s.send("and this too", None)
+    await s.send("and this too", None, phone=True)
     check(len(s.queued) == 1, "the second message is queued behind the turn")
 
     s._asked_at -= 120  # long enough that the end of the work is pushed

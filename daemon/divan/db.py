@@ -607,9 +607,11 @@ class DB:
         ).fetchall()
         return [self._event_row(r) for r in rows]
 
-    def last_event_ts(self, chat_id: str, type_: str) -> float | None:
-        row = self._c.execute("SELECT MAX(ts) FROM events WHERE chat_id=? AND type=?",
-                              (chat_id, type_)).fetchone()
+    def last_phone_message_ts(self, chat_id: str) -> float | None:
+        """When a phone last wrote to this chat: a `message.user` marked `phone`."""
+        row = self._c.execute("SELECT MAX(ts) FROM events WHERE chat_id=? AND type='message.user'"
+                              " AND json_extract(payload, '$.phone')",
+                              (chat_id,)).fetchone()
         return row[0] if row else None
 
     def recent_events(self, chat_id: str, limit: int = 500) -> list[dict]:

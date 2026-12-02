@@ -62,9 +62,11 @@ MAX_QUEUED = 20
 WAKES_ARCHIVED = frozenset({"message.user", "approval.request"})
 
 # A finished turn is pushed to the phone only once per message the person
-# sent, and only when the answer took longer than this: a reply that came while
-# they were still holding the phone is not news, and neither are the turns an
-# agent starts on its own afterwards (2 Dec 2026, "everything sends a push").
+# sent from it, and only when the answer took longer than this: a reply that
+# came while they were still holding the phone is not news, and neither are the
+# turns an agent starts on its own afterwards, nor chats only agents, routines
+# or other computers write to (2 Dec 2026, "everything sends a push"). A
+# message from the phone is marked `phone` (`send`).
 DONE_PUSH_AFTER_S = 60
 # A turn whose CLI was killed from outside is picked up again this many times
 # before it is reported as failed.
@@ -197,10 +199,11 @@ class ChatSession:
         # them one by one when it finishes, so the phone never has to stop the
         # agent just to get a word in.
         self.queued: list[tuple[str, list[dict]]] = []
-        # When the last message still owed a push was sent (`_finish`). Read
-        # back from disk, so a turn that outlives a daemon restart is still
-        # pushed: a message newer than the chat's last idle was never answered.
-        asked = db.last_event_ts(self.chat_id, "message.user")
+        # When the last message from the phone still owed a push was sent
+        # (`_finish`). Read back from disk, so a turn that outlives a daemon
+        # restart is still pushed: one newer than the chat's last idle was
+        # never answered.
+        asked = db.last_phone_message_ts(self.chat_id)
         self._asked_at: float | None = asked if asked and asked > (chat.get("done_at") or 0) else None
         self.pending: dict[str, asyncio.Future] = {}
         self._approval_inputs: dict[str, dict] = {}
@@ -260,7 +263,8 @@ class ChatSession:
             # event itself so the list has the chat the event belongs to.
             if type_ == "message.user":
                 self._job = False
-                self._asked_at = time.time()
+                if payload.get("phone"):
+                    self._asked_at = time.time()
             if type_ in WAKES_ARCHIVED or not (self._archived_mid_turn or self._job):
                 self._archived_mid_turn = False
                 chat = self.db.unarchive(self.chat_id)
@@ -718,7 +722,7 @@ class ChatSession:
         return self.running is not None and not self.running.done()
 
     async def send(self, text: str, attachments: list[dict] | None,
-                   client_id: str | None = None, silent: bool = False) -> bool:
+                   client_id: str | None = None, silent: bool = False, phone: bool = False) -> bool:
         """Start a turn, or queue the message behind the one already running.
 
         Returns True when the message went to the back of the queue. Waiting for
@@ -734,8 +738,13 @@ class ChatSession:
         so a chat a script opens (the morning coach) begins with the agent's
         answer instead of a bubble the owner never wrote. Only for an idle chat:
         a silent message cannot be queued behind a running turn.
+
+        `phone`: sent from a phone that takes pushes, which makes the answer
+        worth one (`DONE_PUSH_AFTER_S`).
         """
         said = {"client_id": client_id} if client_id else {}
+        if phone:
+            said["phone"] = True
         # A key pasted into the message is taken out before anything else sees
         # it: the timeline, the queue, the title and the prompt all get the
         # placeholder, and the value is only in the keychain.
@@ -768,7 +777,7 @@ class ChatSession:
         return False
 
     async def hold(self, text: str, attachments: list[dict] | None,
-                   client_id: str | None = None) -> tuple[str, list[dict]]:
+                   client_id: str | None = None, phone: bool = False) -> tuple[str, list[dict]]:
         """Take a message while the daemon is restarting, and start nothing.
 
         It is written into the timeline at once — so the phone sees it arrive
@@ -779,6 +788,8 @@ class ChatSession:
         Returns the text as stored, keys already moved to the keychain.
         """
         said = {"client_id": client_id} if client_id else {}
+        if phone:
+            said["phone"] = True
         text = await self._capture_secrets(text)
         await self.emit("message.user", {"text": text, "attachments": attachments or [],
                                          "queued": True, "held": True, **said}, True)
