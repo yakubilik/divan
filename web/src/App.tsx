@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import type { ApprovalResponse } from './lib/approval-input';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLangPacks } from './lib/lang';
@@ -50,14 +51,18 @@ interface Selection { hostKey: string; chatId: string }
 export function App() {
   // A language pack arriving for the first time re-renders the panel in it.
   useLangPacks();
-  const fleet = useFleet();
+  const fleet = useFleet(useShallow((s) => ({
+    hosts: s.hosts, order: s.order, focus: s.focus, pending: s.pending,
+    ready: s.ready, allHosts: s.allHosts, removalNotice: s.removalNotice,
+    boot: s.boot, setFocus: s.setFocus, setAllHosts: s.setAllHosts,
+    refreshAccounts: s.refreshAccounts, refreshLimits: s.refreshLimits,
+  })));
   /** The computer the Board and the Office are about: the one picked. */
   const picked = pickedKey(fleet);
   // Read for one reason: the palette has to offer the theme that is not on
   // screen. Nothing else in the panel re-renders on a theme change — the
   // colours are custom properties and the switch is one attribute on <html>.
   const theme = useTheme();
-  const logs = useLogs();
   // Every product on every machine, merged here and read by both the bar and
   // the page under it. `now` comes back on the view, so the bar's clock and a
   // machine's age are the same moment.
@@ -358,13 +363,13 @@ export function App() {
     return fleet.hosts[sel.hostKey]?.chats.find((c) => c.id === sel.chatId) ?? null;
   }, [sel, fleet.hosts]);
 
-  const log = sel ? (logs.logs[logKey(sel.hostKey, sel.chatId)] ?? emptyLog()) : emptyLog();
+  const showingChat = view === 'chats' || (view === 'overview' && tab === 'chat') || (view === 'terminal' && peek);
+  const log = useLogs((s) => showingChat && sel ? s.logs[logKey(sel.hostKey, sel.chatId)] ?? emptyLog() : emptyLog());
 
   const select = useCallback((hostKey: string, chatId: string) => {
     setSel({ hostKey, chatId });
     setFresh(false);
     fleet.setFocus(hostKey);
-    logs.open(hostKey, chatId);
   }, []);
 
   // …and the other direction: the browser hands an entry back, and the panel
@@ -531,17 +536,6 @@ export function App() {
     return () => { alive = false; clearInterval(t); };
   }, []);
 
-  // The chat on screen catches itself up the moment its computer answers
-  // again. Without this a panel that was asleep, or whose socket died quietly
-  // under a long turn, goes on drawing the timeline it had when the connection
-  // went — and every event it missed is a hole no later event fills, because
-  // the live feed only ever appends.
-  const selStatus = sel ? (fleet.hosts[sel.hostKey]?.status ?? null) : null;
-  useEffect(() => {
-    if (!sel || selStatus !== 'online') return;
-    void useLogs.getState().open(sel.hostKey, sel.chatId);
-  }, [sel?.hostKey, sel?.chatId, selStatus]);
-
   // The chat being read is seen: its light goes out here and on the phone.
   // Asked again whenever a turn ends in it while it is on screen, and when the
   // tab comes back — a hidden tab is not anybody looking.
@@ -621,15 +615,22 @@ export function App() {
       .filter((c) => c.status === 'awaiting_approval')
       .map((c) => `${k}/${c.id}`)), [fleet.hosts, fleet.order]);
 
+  const waitingLogs = useLogs(useShallow((s) => waiting.map((id) => s.logs[id])));
   useEffect(() => {
-    for (const id of waiting) {
+    const releases = waiting.map((id) => {
+      const split = id.lastIndexOf('/');
+      return useLogs.getState().retain(id.slice(0, split), id.slice(split + 1));
+    });
+    return () => { for (const release of releases) release(); };
+  }, [waiting.join('\n')]);
+
+  useEffect(() => {
+    for (let i = 0; i < waiting.length; i++) {
+      const id = waiting[i];
       const [hostKey, chatId] = [id.slice(0, id.lastIndexOf('/')), id.slice(id.lastIndexOf('/') + 1)];
-      if (pending.some((p) => p.hostKey === hostKey && p.chatId === chatId)) continue;
-      const existing = useLogs.getState().logs[logKey(hostKey, chatId)];
-      if (!existing) { useLogs.getState().open(hostKey, chatId); continue; }
+      const existing = waitingLogs[i];
+      if (!existing || pending.some((p) => p.hostKey === hostKey && p.chatId === chatId)) continue;
       const slot = useFleet.getState().hosts[hostKey];
-      // Only what the daemon says it still holds. An unanswered card in the log
-      // is not enough: one that died unresolved can never be answered.
       const open = existing.items.filter((it: any) => it.kind === 'approval' && it.decision == null
         && existing.pending.includes(it.requestId) && !dismissed.current.has(it.requestId));
       if (!open.length) continue;
@@ -644,7 +645,7 @@ export function App() {
         return add.length ? [...q, ...add] : q;
       });
     }
-  }, [waiting, logs.logs, pending]);
+  }, [waiting, waitingLogs, pending]);
 
   const blocking = pending.find((p) => p.danger) ?? null;
 

@@ -1,5 +1,5 @@
 import type { ApprovalResponse } from '../lib/approval-input';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { C, R, SHADOW, T } from '../lib/theme';
 import { Chip, Dot, Icon, P, Pulse, Spinner, mono, Empty } from '../ui/kit';
 import { Timeline, type TicketLink } from './Timeline';
@@ -11,7 +11,8 @@ import { contextUse, type ContextUse } from '../lib/machine';
 import { bareTitle, shortPath } from '../lib/format';
 import type { Field } from './FieldSheet';
 import type { AgentMark, Chat, Group, LimitWindow } from '../lib/protocol';
-import type { ChatLog } from '../lib/timeline';
+import { useLogs, type ChatLog } from '../lib/timeline';
+import { OlderHistory } from './OlderHistory';
 import { useFleet } from '../lib/fleet';
 import { AgentFigure } from './Roster';
 import type { PresenceState, Resident } from '../lib/protocol';
@@ -328,6 +329,9 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
   const people = useFleet((f) => (hostKey ? f.hosts[hostKey]?.people?.names : undefined));
   const agent = useFleet((f) => (hostKey && chat?.agent_id ? f.hosts[hostKey]?.agentMarks?.[chat.agent_id] ?? null : null));
   const resident = useFleet((f) => (hostKey && chat ? (f.hosts[hostKey]?.residents ?? []).find((r) => r.home_chat_id === chat.id) ?? null : null));
+  useEffect(() => {
+    if (hostKey && chat) return useLogs.getState().retain(hostKey, chat.id);
+  }, [hostKey, chat?.id]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [menu, setMenu] = useState(false);
@@ -345,7 +349,16 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
     if (sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode)) return;
     el.scrollTop = el.scrollHeight;
   };
-  useEffect(follow, [log.items]);
+  const previousPage = useRef({ hostKey, chatId: chat?.id, first: log.firstSeq });
+  useLayoutEffect(() => {
+    const previous = previousPage.current;
+    const sameChat = previous.hostKey === hostKey && previous.chatId === chat?.id;
+    const prepended = sameChat && !!log.firstSeq && !!previous.first && log.firstSeq < previous.first;
+    previousPage.current = { hostKey, chatId: chat?.id, first: log.firstSeq };
+    if (!sameChat) stick.current = true;
+    if (prepended) { stick.current = false; return; }
+    follow();
+  }, [log.items, hostKey, chat?.id]);
   // Not every row comes with an item: the "Thinking…" row appears when the
   // chat turns busy, a moment after the message that started it, and a picture
   // gets its height when it loads. Followed by the items alone, those stayed
@@ -421,6 +434,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
           <div style={{ fontSize: 13, color: C.danger, padding: 12 }}>{log.error}</div>
         )}
         <div ref={column} style={{ maxWidth: 760, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <OlderHistory hostKey={hostKey ?? ''} chatId={chat.id} log={log} />
           {!!filedUnder && (
             <div className="dv-filed" data-filed-under={filedUnder}>
               <span className="dv-meta">filed under {filedUnder}</span>
