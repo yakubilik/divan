@@ -69,8 +69,8 @@ def decisions() -> list[str]:
     return [json.loads(r[0]).get("decision", "") for r in db("select payload from events where type='approval.resolved' order by seq")]
 
 
-async def call(**kw) -> Phone:
-    phone = Phone(args.via or args.port, args.token, kw.pop("lang", args.lang), **kw)
+async def call(token: str | None = None, **kw) -> Phone:
+    phone = Phone(args.via or args.port, token or args.token, kw.pop("lang", args.lang), **kw)
     await phone.connect()
     await phone.listen(6)          # the greeting
     return phone
@@ -314,9 +314,14 @@ async def s_drop():
 
 
 async def s_many(n: int = 3):
-    """Several callers at once."""
+    """Several callers at once: different phones (`--more-tokens`), since one
+    phone is not given more than two calls."""
+    tokens = [args.token, *[t for t in (args.more_tokens or "").split(",") if t]]
+    if len(tokens) < n:
+        return record(f"{n}_callers", False, None, f"needs {n} paired devices; pass --more-tokens")
+
     async def one(i: int) -> Phone:
-        p = await call()
+        p = await call(tokens[i])
         await asyncio.sleep(0.3 * i)
         for name in ("status", "what_doing", "approvals"):
             await turn(p, name)
@@ -391,6 +396,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--token", required=True)
+    ap.add_argument("--more-tokens", help="tokens of other paired devices, comma separated, for callers at once")
     ap.add_argument("--home", required=True, help="the test daemon's DIVAN_HOME, to read what it did")
     ap.add_argument("--audio", required=True)
     ap.add_argument("--lang", default="tr")

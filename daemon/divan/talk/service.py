@@ -711,6 +711,10 @@ class TalkService:
             if call is not None and (call.closing or call.dev.id != dev.id):
                 call = None
             if call is None:
+                # A new call from a phone whose earlier call lost its socket
+                # and was not taken up again: that one is over.
+                for old in [c for c in self.calls.values() if c.dev.id == dev.id and c.ws is None and not c.closing]:
+                    await old.end("lost")
                 if not self.room_for(dev):
                     await ws.send_text(json.dumps({"t": "error", "message": "this phone already has calls open"}))
                     await ws.close(code=4429)
