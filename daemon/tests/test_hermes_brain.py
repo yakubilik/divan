@@ -12,6 +12,7 @@ imports takes its place, behind a launcher that answers as the real one does.
 """
 import asyncio
 import json
+import os
 import stat
 import sys
 import tomllib
@@ -164,7 +165,7 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     o = p._options()
     srv = o.mcp_servers[hermes.SERVER]
     assert srv["type"] == "stdio" and srv["args"][-2:] == [str(hermes.HOST), "serve"]
-    assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1"}
+    assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1", "DIVAN_HERMES_SESSIONS": str(hermes.sessions_file())}
     # Hermes's own sections, in Hermes's order, after who the agent is here
     text = o.system_prompt["append"]
     marks = ["You are Hermes", "MEMORY GUIDANCE. SKILLS GUIDANCE.", "MEMORY BLOCK", "PROFILE BLOCK",
@@ -635,3 +636,37 @@ def test_a_skills_note_goes_with_the_next_message_once(tmp_path):
     asyncio.run(go())
     assert sent[0].startswith("first") and sent[0].endswith("changed.]") and sent[1] == "second"
     assert s.provider.skills_told.endswith("changed.]") and s.provider.skills_note is None
+
+
+
+def test_chats_are_kept_in_hermes_session_store(monkeypatch, tmp_path):
+    """Hermes's own importer takes a Hermes chat in once per change, the older
+    copy going first so the new one keeps its title; a chat that is gone here
+    goes there too, and nothing else is touched."""
+    monkeypatch.setattr(hermes, "sessions_file", lambda: tmp_path / "map.json")
+    claude = tmp_path / "claude"
+    monkeypatch.setattr("divan.claude_memory.default_claude_home", lambda: claude)
+    from divan import claude_memory
+    cwd = str(tmp_path / "proj")
+    f = claude / "projects" / claude_memory.sanitize(cwd) / "s1.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("{}", encoding="utf-8")
+    calls, n = [], iter(range(1, 100))
+
+    def fake(*args, gone_ok=False):
+        calls.append(args[:2] + args[2:3])
+        return f"Imported Claude Code session as h{next(n)}" if args[1] == "import" else ""
+    monkeypatch.setattr(hermes, "_hermes", fake)
+    hermes_chat = {"id": "c1", "agent_id": "user:hermes", "provider": "claude",
+                   "provider_session_id": "s1", "cwd": cwd}
+    other = {**hermes_chat, "id": "c2", "agent_id": None}
+    sync = lambda chats, busy=frozenset(): hermes.sync_sessions(chats, lambda c: None, set(busy))
+
+    assert sync([hermes_chat, other]) == 1 and calls == [("sessions", "import", str(f))]
+    assert sync([hermes_chat]) == 0 and len(calls) == 1          # unchanged: not again
+    os.utime(f, (f.stat().st_mtime + 5, f.stat().st_mtime + 5))
+    assert sync([hermes_chat], busy={"c1"}) == 0                  # mid-turn: next hour
+    assert sync([hermes_chat]) == 1
+    assert calls[1:] == [("sessions", "delete", "h1"), ("sessions", "import", str(f))]
+    assert sync([]) == 0 and calls[-1] == ("sessions", "delete", "h2")
+    assert json.loads((tmp_path / "map.json").read_text()) == {}

@@ -24,8 +24,9 @@ Hermes's review after a turn is here too (`review`): when Hermes's own
 counters say it is due, a copy of the chat is asked Hermes's review prompt,
 with only Hermes's skill and memory tools, on the chat's own tool and account.
 
-What this is not: the loop is still Claude Code's or Codex's. Hermes's own
-model loop, its session search and its curator are not part of a chat here.
+So is its session search over this app's chats (`sync_sessions`), and its
+curator (`upkeep`). What this is not: the loop is still Claude Code's or
+Codex's, not Hermes's own.
 
 Only the agent this app installed is treated this way. A `hermes.md` a person
 wrote for themselves, or one a repository carries, is somebody's own agent that
@@ -43,6 +44,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -218,7 +220,7 @@ def _probe() -> list[str] | None:
 
 def server(chat_id: str | None, cmd: list[str]) -> dict:
     """The stdio MCP server, as both tools take one."""
-    env = {"DIVAN_CHAT_ID": chat_id} if chat_id else {}
+    env = {"DIVAN_CHAT_ID": chat_id, "DIVAN_HERMES_SESSIONS": str(sessions_file())} if chat_id else {}
     # A home the daemon was pointed at is the one the prompt was read from; a
     # tool that does not pass its whole environment on must not fall back to
     # the default one for the tools.
@@ -522,3 +524,105 @@ def skills_note(brain: Brain, told: str | None, cwd: str | None) -> str | None:
         log.warning("hermes: no skills note: %s", exc)
         return None
     return note if isinstance(note, str) and note else None
+
+
+
+# ── the chats in Hermes's session store ──────────────────────────────────
+
+#: What Hermes Agent's importer prints for a session it took in.
+_IMPORTED = re.compile(r"Imported .* session as (\S+)")
+IMPORT_TIMEOUT_S = 120
+
+
+def sessions_file() -> Path:
+    """Which Hermes session each chat was imported as, by chat id: written by
+    `sync_sessions`, read by the host to leave a chat's own out of a search."""
+    from .config import CONFIG_DIR
+    return CONFIG_DIR / "hermes-sessions.json"
+
+
+def session_file(chat: dict, home: str | None) -> Path | None:
+    """The tool's own record of a chat's session, as Hermes's importer reads
+    it: Claude Code's transcript, or Codex's rollout."""
+    sid = chat.get("provider_session_id")
+    if not sid:
+        return None
+    if chat.get("provider") == "codex":
+        root = Path(home or os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+        found = sorted(root.glob(f"**/rollout-*{sid}.jsonl")) if root.is_dir() else []
+        return found[-1] if found else None
+    from . import claude_memory
+    root = Path(home) if home else claude_memory.default_claude_home()
+    path = root / "projects" / claude_memory.sanitize(chat.get("cwd") or "") / f"{sid}.jsonl"
+    return path if path.is_file() else None
+
+
+def _forget(hermes_id: str) -> bool:
+    """Delete a session from Hermes's store; True when it is not there now."""
+    out = _hermes("sessions", "delete", hermes_id, "--yes", gone_ok=True)
+    return out is not None
+
+
+def _hermes(*args: str, gone_ok: bool = False) -> str | None:
+    """One `hermes` command, and what it printed; None when it failed. With
+    `gone_ok`, Hermes saying there is no such session is not a failure."""
+    exe = launcher()
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, *args], capture_output=True, text=True, timeout=IMPORT_TIMEOUT_S,
+                           stdin=subprocess.DEVNULL, cwd=str(Path.home()))
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("hermes %s: %s", args[:2], exc)
+        return None
+    if r.returncode != 0:
+        if gone_ok and "No session" in r.stdout + r.stderr:
+            return ""
+        log.warning("hermes %s: %s", args[:2], (r.stdout + r.stderr).strip()[-300:])
+        return None
+    return r.stdout
+
+
+def sync_sessions(chats: list[dict], home_of, busy: set[str]) -> int:
+    """Bring Hermes's session store up to date with this app's Hermes chats,
+    through Hermes's own commands: a chat whose session changed since it was
+    last taken in is imported again (`hermes sessions import`, which reads
+    Claude Code's and Codex's own files) and its older copy deleted (`hermes
+    sessions delete`); a chat that is gone here goes there too. Hermes's own
+    `session_search` then finds them. Returns how many were imported.
+    Blocking; `home_of(chat)` is the account home the chat's tool runs with."""
+    path = sessions_file()
+    try:
+        known = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    if not isinstance(known, dict):
+        known = {}
+    live = {c["id"]: c for c in chats if is_agent(c.get("agent_id"))}
+    imported = 0
+    for cid in [c for c in known if c not in live]:
+        if _forget(known[cid].get("hermes_id", "")):
+            del known[cid]
+    for cid, chat in live.items():
+        if cid in busy:
+            continue
+        f = session_file(chat, home_of(chat))
+        if f is None:
+            continue
+        mtime, was = f.stat().st_mtime, known.get(cid) or {}
+        if was.get("path") == str(f) and was.get("mtime", 0) >= mtime:
+            continue
+        # The older copy first: Hermes gives an import the title of its first
+        # line, and a title is one session's only.
+        if was.get("hermes_id") and not _forget(was["hermes_id"]):
+            continue
+        known.pop(cid, None)
+        m = _IMPORTED.search(_hermes("sessions", "import", str(f)) or "")
+        if not m:
+            path.write_text(json.dumps(known), encoding="utf-8")
+            continue
+        known[cid] = {"hermes_id": m.group(1), "path": str(f), "mtime": mtime}
+        imported += 1
+        path.write_text(json.dumps(known), encoding="utf-8")
+    path.write_text(json.dumps(known), encoding="utf-8")
+    return imported

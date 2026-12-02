@@ -19,8 +19,8 @@ install. This is only for the Hermes the app installed, as the app wrote it:
 a `hermes.md` of your own, one a repository carries, or the installed one
 after you have rewritten its opening, is left as written.
 
-- **Tools.** `skills_list`, `skill_view`, `skill_manage` and `memory` are
-  Hermes's own functions, called with Hermes's own schemas, served to the chat
+- **Tools.** `skills_list`, `skill_view`, `skill_manage`, `memory` and
+  `session_search` are Hermes's own functions, called with Hermes's own schemas, served to the chat
   over MCP by `daemon/divan/hermes_host.py`, which runs inside the Hermes
   install under Hermes's interpreter. The server is called `divan-hermes`.
 - **System prompt.** The guidance for those tools, the memory and user-profile
@@ -109,12 +109,28 @@ the tools are Hermes's, and so is the usage record they keep. The curator's
 consolidation pass needs a model Hermes calls itself; with
 `curator.consolidate` on, the curator is not run here at all.
 
+## Past chats
+
+Hermes searches its past conversations itself (`session_search`), in its own
+session store. This app's Hermes chats are taken into that store once an hour,
+as part of the upkeep, by Hermes's own importer (`hermes sessions import`,
+which reads Claude Code's transcripts and Codex's rollouts): a chat whose
+session changed since it was last taken in is deleted there (`hermes sessions
+delete`) and imported again, and a chat deleted here is deleted there. A chat
+in the middle of a turn waits for the next hour. Which Hermes session each chat
+became is kept in `hermes-sessions.json` in this app's home, so that a search
+from a chat leaves that chat out, as Hermes's own does. Hermes's importer
+writes through Hermes's gateway, which it starts itself and which exits when
+it has been idle.
+
+A search sees what Hermes's importer takes from a session: what was said, and
+which tools ran, not their output.
+
 ## What is not there
 
 The loop is Claude Code's or Codex's. These parts of Hermes Agent are not part
 of a chat here:
 
-- its session search (the chats of this app are not in Hermes's session store);
 - its curator's consolidation pass (see Upkeep).
 
 A chat's CLI that was already running when Hermes Agent was installed keeps

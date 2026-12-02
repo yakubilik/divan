@@ -60,8 +60,9 @@ SERVER_NAME = "divan-hermes"
 
 #: The Hermes tools a chat is given. Each is the name of a Hermes tool; none is
 #: defined here. Not here: everything the host loop already has (a shell, files,
-#: the web), and what needs Hermes's session store (`session_search`).
-TOOLS = ("skills_list", "skill_view", "skill_manage", "memory")
+#: the web). `session_search` searches Hermes's session store, into which the
+#: daemon imports this app's chats with Hermes's own importer (`hermes.py`).
+TOOLS = ("skills_list", "skill_view", "skill_manage", "memory", "session_search")
 
 #: What the host loop can do besides, in Hermes's vocabulary: Claude Code and
 #: Codex both have a shell, files and the web. The skill index is filtered by
@@ -100,7 +101,37 @@ def definitions() -> dict[str, dict[str, Any]]:
              for d in (get_tool_definitions(enabled_toolsets=["skills", "memory"],
                                             quiet_mode=True) or [])
              if isinstance(d, dict) and d.get("type") == "function"}
+    # Hermes registers this one for its own loop only, which answers it with
+    # the session's store; here it is answered by its registry entry.
+    entry = _search_entry()
+    if entry is not None:
+        found["session_search"] = entry.schema
     return {name: found[name] for name in TOOLS if name in found}
+
+
+def _search_entry():
+    """Hermes's registry entry for `session_search`, when its store is there."""
+    try:
+        from tools.registry import registry
+        import tools.session_search_tool  # noqa: F401  (registers it)
+
+        entry = registry.get_entry("session_search")
+        return entry if entry is not None and entry.check_fn() else None
+    except Exception:
+        return None
+
+
+def current_session() -> str | None:
+    """The Hermes session the daemon imported this chat as, so that a search
+    leaves out the conversation it is asked from, as Hermes's does."""
+    path, chat = os.environ.get("DIVAN_HERMES_SESSIONS"), os.environ.get("DIVAN_CHAT_ID")
+    try:
+        return json.loads(open(path, encoding="utf-8").read()).get(chat, {}).get("hermes_id") if path and chat else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+
 
 
 def call(name: str, args: dict[str, Any]) -> str:
@@ -110,6 +141,13 @@ def call(name: str, args: dict[str, Any]) -> str:
         # called, not only by leaving it out of the list.
         return json.dumps({"success": False, "error": f"{name!r} is not available here"})
     args = {k: v for k, v in (args or {}).items() if v is not None}
+    if name == "session_search":
+        if review_scopes():
+            return json.dumps({"success": False, "error": "'session_search' is not available here"})
+        entry = _search_entry()
+        if entry is None:
+            return json.dumps({"success": False, "error": "Hermes's session store is not there yet"})
+        return entry.handler(args, current_session_id=current_session())
     if name == "memory":
         from tools.memory_tool import load_on_disk_store, memory_tool
 
@@ -164,10 +202,10 @@ def cannot_serve() -> str:
 
 def prompt_section() -> dict[str, Any]:
     """What Hermes's system prompt says about these tools, in Hermes's order
-    (`agent/system_prompt.py`): the guidance, the two memory blocks, the skill
-    index. Each piece is built by the Hermes function that builds it there,
-    under the switches Hermes's own prompt obeys (a store turned off in its
-    config has no guidance and no block)."""
+    (`agent/system_prompt.py`): the guidance (memory, session search, skills),
+    the two memory blocks, the skill index. Each piece is built by the Hermes
+    function that builds it there, under the switches Hermes's own prompt
+    obeys (a store turned off in its config has no guidance and no block)."""
     from agent import prompt_builder as pb
     from tools.memory_tool import get_builtin_memory_store_flags, load_on_disk_store
 
@@ -177,6 +215,8 @@ def prompt_section() -> dict[str, Any]:
     if memory_on or profile_on:
         guidance.append(pb.build_memory_guidance(memory_on, profile_on,
                                                  skill_manage_available="skill_manage" in names))
+    if "session_search" in names:
+        guidance.append(pb.SESSION_SEARCH_GUIDANCE)
     if "skill_manage" in names:
         guidance.append(pb.SKILLS_GUIDANCE)
     blocks = []

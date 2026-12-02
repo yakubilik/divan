@@ -4507,21 +4507,31 @@ class Server:
                 self._hermes_upkeep = asyncio.create_task(self.hermes_upkeep())
 
     async def hermes_upkeep(self) -> None:
-        """Hermes Agent's own upkeep, its curator above all, asked for once an
-        hour as `hermes serve` asks for it: never while a turn runs, and with
-        the time since anything last happened in a chat as its idle time.
-        Hermes decides whether a pass is due (`hermes.upkeep`)."""
+        """Hermes Agent's own upkeep, once an hour: the chats taken into its
+        session store (`hermes.sync_sessions`), then its curator, asked for as
+        `hermes serve` asks for it: never while a turn runs, and with the time
+        since anything last happened in a chat as its idle time. Hermes
+        decides whether a pass is due (`hermes.upkeep`)."""
         try:
             mono = time.monotonic()
             if mono - self._hermes_upkeep_at < hermes.UPKEEP_EVERY_S:
-                return
-            if any(s.is_busy() for s in self.sessions.sessions.values()):
                 return
             self._hermes_upkeep_at = mono
             # Only where this app's Hermes is in use (archived chats count: a
             # long quiet spell is when the curator is due): a person with
             # Hermes Agent of their own and no Hermes chat here keeps theirs.
-            if not any(hermes.is_agent(c.get("agent_id")) for c in self.db.list_chats(include_archived=True)):
+            chats = self.db.list_chats(include_archived=True)
+            if hermes.launcher() is None or not any(hermes.is_agent(c.get("agent_id")) for c in chats):
+                return
+            busy = {cid for cid, s in self.sessions.sessions.items() if s.is_busy()}
+            # The chats into Hermes's session store, for its session search;
+            # a chat in the middle of a turn waits for the next hour.
+            n = await asyncio.to_thread(hermes.sync_sessions, chats,
+                                        lambda c: self._resolve_account_home(c)[0], busy)
+            if n:
+                log.info("hermes: %d chat(s) taken into Hermes's session store", n)
+            # The curator never while a turn runs, as `hermes serve` does it.
+            if busy:
                 return
             last = self.db.last_event_ts()
             idle = time.time() - last if last else 10 ** 9
