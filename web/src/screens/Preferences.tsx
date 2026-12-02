@@ -34,7 +34,7 @@ import { hostAddr, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from '../lib/prefs';
 import { installTool, listAgents, pairComputer, parsePairing, setDefaultCwd, toolStatus } from '../lib/actions';
 import {
-  availability, dictateEngine, dictateLang, install, langChoices, langName,
+  availability, cloudSpeechAllowed, setCloudSpeechAllowed, dictateEngine, dictateLang, install, langChoices, langName,
   setDictateEngine, setDictateLang, support, type Availability, type EnginePref,
 } from '../lib/dictate';
 import { errText, t } from '../lib/i18n';
@@ -1402,6 +1402,7 @@ function AboutSection({ slot, whole }: {
  *  offered.
  */
 function DictationRows() {
+  const [cloud, setCloud] = useState(cloudSpeechAllowed);
   const [lang, setLang] = useState(dictateLang);
   const [engine, setEngine] = useState(dictateEngine);
   const [state, setState] = useState<Availability | null>(null);
@@ -1430,13 +1431,21 @@ function DictationRows() {
       : state === 'downloadable'
         ? `This browser can fetch a ${langName(lang)} model and then run it here. A few hundred megabytes, once.`
         : state === 'cloud'
-          ? `This browser has no ${langName(lang)} model of its own, so it will send the audio to its maker's speech service.`
+          ? `This browser has no ${langName(lang)} model of its own, so cloud recognition requires your permission to send audio to its maker's speech service.`
           : state === 'whisper'
             ? 'Whisper runs on the computer the chat is on. Nothing is sent anywhere else, and the words arrive a phrase at a time, each time you pause.'
             : 'Nothing here can turn speech into text, so the composer draws no microphone.';
 
   return (
     <>
+      <Setting title={t('cloudSpeechAllow')}>
+        <label>
+          <input type="checkbox" checked={cloud} onChange={(e) => {
+            setCloudSpeechAllowed(e.target.checked); setCloud(cloudSpeechAllowed());
+          }} />
+          {t('cloudSpeechConsent')}
+        </label>
+      </Setting>
       <Setting title="Dictation language">
         <Select
           label="Dictation language" value={lang}

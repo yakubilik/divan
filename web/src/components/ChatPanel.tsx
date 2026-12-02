@@ -171,14 +171,11 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
     }
   };
 
-  const say = async (words: string, attachments: any[] = []) => {
-    if (sending) return;
+  const say = async (words: string, attachments: any[] = [], clientId?: string) => {
     setSending(true);
     setError(null);
     try {
-      await send(told.host, told.chatId, words, attachments);
-    } catch (e: any) {
-      setError(e?.message ?? 'That did not reach the computer');
+      await send(told.host, told.chatId, words, attachments, clientId);
     } finally {
       setSending(false);
     }
@@ -302,7 +299,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
         // composer could do less than the screen's was two chats.
         <ChatComposer
           chat={chat} hostKey={told.host} busy={!!busy} sending={sending} compact={!big}
-          onSend={(words, attachments) => { void say(words, attachments); }}
+          onSend={say}
           onInterrupt={() => { interrupt(told.host, told.chatId).catch(() => {}); }}
           onUpload={(f) => upload(told.host, told.chatId, f)}
         />

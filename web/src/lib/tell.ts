@@ -19,6 +19,7 @@
  *  them. `scripts/test-overview.mjs` holds those without a browser and
  *  `scripts/test-drive.mjs` types into the bar in one.
  */
+import { delivery, saveDelivery, newDeliveryId, requireFile, type SendFile } from './delivery';
 import { create } from 'zustand';
 import { createChat, listAgents, send, upload } from './actions';
 import type { Provider } from './protocol';
@@ -192,8 +193,20 @@ export interface ToldPicks {
   cwd?: string;
 }
 
+const sending = new Map<string, Promise<Told>>();
 export async function tell(text: string, scope?: Scoped | null, picks: ToldPicks = {},
-                           files: File[] = []): Promise<Told> {
+                           files: SendFile[] = [], clientId: string = newDeliveryId()): Promise<Told> {
+  const pending = sending.get(clientId);
+  if (pending) return pending;
+  const work = startTell(text, scope, picks, files, clientId);
+  sending.set(clientId, work);
+  try { return await work; } finally { sending.delete(clientId); }
+}
+
+async function startTell(text: string, scope: Scoped | null | undefined, picks: ToldPicks,
+                         files: SendFile[], clientId: string): Promise<Told> {
+  const previous = delivery(clientId);
+  if (previous?.told) return deliver(previous.told, text, files, clientId, previous.project);
   // Files with nothing typed still say something: the line a chat's own box
   // gives an attachment sent on its own.
   const words = (text || '').trim() || (files.length ? 'Have a look at this.' : '');
@@ -251,16 +264,26 @@ export async function tell(text: string, scope?: Scoped | null, picks: ToldPicks
   // see the chat's own title.
   // The files go up once there is a chat to file them under: which computer
   // that is depends on the scope, so the Composer cannot upload them itself.
-  const attached: any[] = [];
-  for (const f of files) attached.push(await upload(host, chat.id, f));
+  saveDelivery(clientId, { told, project: at.project && !at.cwd ? at.project : null });
+  return deliver(told, text, files, clientId, at.project && !at.cwd ? at.project : null);
+}
+
+async function deliver(told: Told, text: string, files: SendFile[], clientId: string, project?: string | null): Promise<Told> {
+  const { host, chatId } = told;
+  if (delivery(clientId)?.ack?.accepted) return told;
+  const attached = [...(delivery(clientId)?.uploaded ?? [])];
+  for (const f of files.slice(attached.length)) {
+    attached.push(await upload(host, chatId, requireFile(f)));
+    saveDelivery(clientId, { uploaded: attached });
+  }
   // Nothing typed: a voice note's words are what was said, the way a chat's
   // own box captions one (`ChatComposer`), and they exist only once it is up.
   const said = (text || '').trim()
     || attached.map((a) => a?.transcript).filter(Boolean).join('\n')
-    || words;
-  await send(host, chat.id, at.project && !at.cwd
-    ? `${said}\n\n(This is about ${at.project}.)`
-    : said, attached);
+    || 'Have a look at this.';
+  await send(host, chatId, project
+    ? `${said}\n\n(This is about ${project}.)`
+    : said, attached, clientId);
   return told;
 }
 

@@ -33,6 +33,11 @@ const en = {
   chatSettings: 'Chat settings', titleLabel: 'TITLE', limits: 'LIMITS', maxTurns: 'Max turns', maxBudget: 'Max $ / turn',
   budgetClaudeOnly: 'Budget is Claude-only', sessionInfo: 'Session: {id} · Total ${cost} · The session is kept when model/mode change.',
   notYet: 'not yet', couldNotSave: "Couldn't save",
+  sendUnconfirmed: 'The computer did not confirm this message. Your draft is kept; try again.',
+  sendFileMissing: 'Select {name} again to finish sending, or remove it from the draft.',
+  cloudSpeechConsent: "Browser speech may send your audio to the browser maker's speech service. Allow cloud speech on this browser?",
+  cloudSpeechAllow: 'Allow cloud speech',
+  cloudSpeechBlocked: 'Cloud speech is off. You can allow it in Settings or use a local speech engine.',
   // chat
   message: 'Message', noConnection: 'No connection', worksIn: 'Will work in {cwd}.\nTap the title to change model and mode.',
   notSent: "Couldn't send", noPermission: 'No permission', photosDenied: 'Photo access was not granted.', uploadFailed: 'Upload failed',

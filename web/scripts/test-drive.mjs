@@ -196,6 +196,7 @@ seed(useFleet, {
   hosts: { studio: fakeHost() }, order: ['studio'], focus: 'studio', ready: true,
   call: async (key, type, data) => {
     asked.push({ key, type, data });
+    if (type === 'chat.send') return { accepted: true, queued: false, client_id: data.client_id };
     if (type === 'device.revoke_self' && revokeFail) throw new Error('Fixture revocation failure');
     if (type === 'ustabasi.notifications' || type === 'ustabasi.report') queueReads.push({ type, data });
     // The board is the one thing not answered from here: the snapshots are
@@ -2727,6 +2728,8 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   const allowed = sent('approval.respond', (d) => d.request_id === 'r9' && d.decision === 'allow');
   const dictate = labelledBtn('Dictate');
   if (dictate) await click(dictate);
+  const consent = find('Allow cloud speech');
+  if (consent) await click(consent);
   const listening = () => !!dictate && (dictate.getAttribute('aria-pressed') === 'true' || !!labelledBtn('Stop dictating')
     || dictate.disabled);
   // Starting to listen is asynchronous; a loaded machine takes longer than one settle.

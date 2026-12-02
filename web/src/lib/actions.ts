@@ -1,3 +1,5 @@
+import { delivery, saveDelivery, newDeliveryId } from './delivery';
+import { t } from './i18n';
 import { directoryKey, hostKey, useFleet } from './fleet';
 import { httpBase } from './ws';
 import { noteRefusal, refusedFor, refusalText } from './refusal';
@@ -17,10 +19,25 @@ function call<T = any>(key: string, type: string, data: Record<string, any> = {}
   return useFleet.getState().call<T>(key, type, data);
 }
 
-export const send = (key: string, chatId: string, text: string, attachments: any[] = []) =>
-  call<{ accepted: boolean; queued: boolean }>(key, 'chat.send', {
-    chat_id: chatId, text, ...(attachments.length ? { attachments } : {}),
+const sending = new Map<string, Promise<{ accepted: boolean; queued: boolean; client_id?: string }>>();
+export const send = async (key: string, chatId: string, text: string, attachments: any[] = [],
+                           clientId: string = newDeliveryId()) => {
+  const prior = delivery(clientId)?.ack;
+  if (prior?.accepted) return prior;
+  const pending = sending.get(clientId);
+  if (pending) return pending;
+  const work = call<{ accepted: boolean; queued: boolean; client_id?: string }>(key, 'chat.send', {
+    chat_id: chatId, text, client_id: clientId, ...(attachments.length ? { attachments } : {}),
+  }).then((ack) => {
+    if (ack?.accepted !== true || (ack.client_id && ack.client_id !== clientId)) {
+      throw new Error(t('sendUnconfirmed'));
+    }
+    saveDelivery(clientId, { ack });
+    return ack;
   });
+  sending.set(clientId, work);
+  try { return await work; } finally { sending.delete(clientId); }
+};
 
 /** Set the folder new chats open in on that computer — for the phone as well,
  *  which reads the same answer. Null goes back to the computer's first root.
