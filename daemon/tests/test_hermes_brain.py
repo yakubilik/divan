@@ -450,6 +450,8 @@ def test_a_claude_review_is_the_chat_itself_with_tools_refused_where_called(tmp_
         assert gate.matcher is None
         said = lambda tool: asyncio.run(gate.hooks[0]({"tool_name": tool}, None, None))
         assert said("mcp__divan-hermes__memory") == {} and said("Read") == {}
+        # loading a held-back tool's definition is how the chat reaches Hermes's writes
+        assert said("ToolSearch") == {}
         for tool in ("Bash", "Write", "mcp__claude_ai_Gmail__send"):
             assert said(tool)["hookSpecificOutput"]["permissionDecision"] == "deny"
         if mode == "ask":

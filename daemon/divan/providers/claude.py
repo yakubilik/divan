@@ -43,9 +43,11 @@ _STREAM_BROKEN = object()
 #: the key or `claude setup-token` token it was signed in with. Never taken from
 #: the daemon's own environment, and always taken from the account's.
 ACCOUNT_ENV = ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
-#: What Hermes's review may read with besides its own tools (`read_file`,
-#: `search_files` in Hermes): reading a skill's files before changing one.
-REVIEW_READS = frozenset({"Read", "Grep", "Glob"})
+#: What Hermes's review may use besides Hermes's own tools: reading files
+#: (`read_file`, `search_files` in Hermes), and loading the definition of a
+#: tool the chat had not loaded yet, which is how Claude Code reaches an MCP
+#: tool it holds back, Hermes's `memory` and `skill_manage` among them.
+REVIEW_READS = frozenset({"Read", "Grep", "Glob", "ToolSearch"})
 
 
 class _StreamEnded(Exception):
@@ -509,7 +511,9 @@ class ClaudeProvider(Provider):
             return None
         finally:
             try:
-                await asyncio.wait_for(client.disconnect(), timeout=10)
+                # The SDK's own shutdown takes up to about twenty seconds
+                # before its last resort, a kill: not cut short.
+                await asyncio.wait_for(client.disconnect(), timeout=30)
             except Exception:
                 pass
         return messages
