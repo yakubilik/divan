@@ -87,7 +87,7 @@ def main() -> int:
     text = I18N.read_text(encoding="utf-8")
     keys = table_keys(text)
     check(len(keys) > 200, f"the table has {len(keys)} keys")
-    check("cancel" in keys and "callStart" in keys, "and it parsed as a table of keys",
+    check("cancel" in keys and "talkEnd" in keys, "and it parsed as a table of keys",
           f"sample missing from {sorted(keys)[:8]}")
 
     sources = [p for p in tracked("app/*.ts", "app/*.tsx", "app/**/*.ts", "app/**/*.tsx")
@@ -120,8 +120,8 @@ def main() -> int:
 
     # settings.tsx, login-method.tsx twice, limits.tsx. ERR_KEYS is the fifth
     # and lives in i18n.ts, which is read separately below.
-    check(tables == 4, f"{tables} lookup tables of keys, read as well",
-          "`grep -rn 'Record<string, Key>' app` should list five, one of them in i18n.ts")
+    check(tables == 5, f"{tables} lookup tables of keys, read as well",
+          "`grep -rn 'Record<string, Key>' app` should list six, one of them in i18n.ts")
     check(len(seen) > 300, f"{len(seen)} distinct keys are asked for by name")
     check(not missing, "every one of them is in the table", "\n        " + "\n        ".join(missing))
 

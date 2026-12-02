@@ -258,26 +258,38 @@ class Brain:
 _CLAUSE = re.compile(r"(?<=[.!?…])(?:\s+|$)|(?<=[,;:])\s+(?=\S)")
 
 
+EARLY_AFTER = int(os.environ.get("DIVAN_TALK_EARLY_WORDS", "8"))   # 0: never start mid-clause
+EARLY_WORDS = 6
+
+
 def first_clause(text: str, min_words: int = 3) -> int:
     """Where the first speakable clause of a growing answer ends, or 0: speech
-    starts on it while the rest is still being written."""
+    starts on it while the rest is still being written.
+
+    A clause is the natural place. A first clause that runs past eight words
+    with no comma in sight is started on its first six instead: waiting for
+    its end was measured at 380 ms of silence against 200."""
     for m in _CLAUSE.finditer(text):
         if len(text[: m.start()].split()) >= min_words:
             return m.end()
+    words = text.split(" ")
+    if EARLY_AFTER and len(words) > EARLY_AFTER:
+        return len(" ".join(words[:EARLY_WORDS])) + 1
     return 0
 
 
 class TurkishVoice:
     """Yazgi, streamed in our own steps. The library yields its first audio
     after six codec frames and four of lookahead, then a second at a time;
-    here the first chunk is two frames with two of lookahead (first audio at
-    134 ms against 388, measured, and 24 dB against the unstreamed audio, the
-    same as the library's own setting), and the chunks grow only as fast as
-    the audio already sent buys time for, so the phone never runs dry."""
+    here the first chunk is one frame with two of lookahead: first audio at
+    97 ms against 388, measured, and 38 dB against the unstreamed audio (the
+    library's own setting gives 20). The chunks then grow only as fast as the
+    audio already sent buys time for, so the phone never runs dry."""
 
-    RIGHT, EVERY = 2, 2
-    STEPS = (2, 4, 6, 10, 12)       # frames per chunk; the last repeats
+    RIGHT, EVERY = 2, 1
+    STEPS = (1, 3, 5, 8, 12)        # frames per chunk; the last repeats
     RATE = 24000
+    SOFT = "\u2060"                 # ends a piece that stops mid-sentence: no pause after it
 
     def __init__(self, pronunciations: dict | None = None):
         import torch
@@ -296,6 +308,8 @@ class TurkishVoice:
         sampling = {"temperature": inp["temperature"], "pred_temperature": inp["pred_temperature"]}
         pron = inp["pronunciations"] if pronunciations is None else pronunciations
         frame, left, right = synth.FRAME, synth.LEFT, self.RIGHT
+        soft = text.endswith(self.SOFT)
+        text = text.rstrip(self.SOFT)
         with torch.no_grad():
             for chunk in synth.chunks(synth.normalize(text, pron)):
                 ids = synth.encode(chunk)
@@ -327,7 +341,7 @@ class TurkishVoice:
                         yield decode(sent + want, False)
                 if seq is not None and sent < len(seq):
                     yield decode(len(seq), True)
-                if seq is not None:
+                if seq is not None and not soft:
                     yield np.zeros(int(self.RATE * synth.pause_after(chunk)), np.float32)
 
 

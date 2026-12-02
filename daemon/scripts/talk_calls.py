@@ -287,14 +287,15 @@ async def s_redial():
     """Hang up and call again, three times: every call answers."""
     times, ok = [], True
     for _ in range(3):
-        t = time.monotonic()
         p = await call()
-        times.append(round((time.monotonic() - t) * 1000))
+        ready = next(e["_at"] for e in p.events if e.get("t") == "ready")
+        sound = min((u["first_at"] for u in p.utts.values() if "first_at" in u), default=None)
+        times.append((ready, sound))
         await turn(p, "status")
         ok = ok and len(p.latencies) == 1
         all_ms.extend(p.latencies)
         await p.hangup()
-    record("redial", ok, None, f"ms from dial to greeting heard: {times}")
+    record("redial", ok, None, f"ms from dialling to (line open, first sound of the greeting): {times}")
 
 
 async def s_drop():

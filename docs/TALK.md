@@ -1,0 +1,323 @@
+# Talk: a spoken conversation with the computer
+
+You phone your computer and talk to it: what is running, what a chat is doing,
+what is waiting for you; tell a chat to do something, start new work, allow or
+deny an ordinary approval, stop a chat. It answers out loud, in under a second
+on a good line, and you can talk over it.
+
+This is the design, what it was chosen over, and the numbers both rest on.
+Everything was measured on the computer it was built for (Apple M2 Max, 32 GB,
+macOS 26) on 2 December 2026; the wire format is in `docs/PROTOCOL.md` ("The
+call"), the code in `daemon/divan/talk/` and `app/modules/talk/`.
+
+## The shape
+
+```
+phone (app/modules/talk, Swift)                 computer
+┌──────────────────────────────┐   one WebSocket, /talk    ┌────────── daemon ──────────┐   unix socket   ┌──── talk engine ────┐
+│ mic → echo canceller → 16 kHz│ ── Opus, 20 ms frames ──▶ │ auth, relay, policy:       │ ──────────────▶ │ voice activity      │
+│ speaker ← playout buffer     │ ◀─ Opus, 20 ms frames ─── │ what a voice may do,       │ ◀────────────── │ end of turn         │
+│ numbers: end of speech →     │    JSON: captions, state  │ read-back and confirmation │                 │ speech recognition  │
+│ first sound, per answer      │                           │ per-call log               │                 │ answering model     │
+└──────────────────────────────┘                           └────────────────────────────┘                 │ speech synthesis    │
+                                                                                                          └─────────────────────┘
+```
+
+Three decisions carry the rest.
+
+**All audio on the phone is native.** Microphone, echo canceller, codec,
+socket and playout buffer live in one Swift module and never touch the
+JavaScript thread; the screen is told what to draw and may be as slow as it
+likes.
+
+**One WebSocket, through the doors the app already has.** `/talk` is
+authenticated exactly as `/ws` is, so a call works wherever the app works: on
+the tailnet, through the link door, and through a Cloudflare tunnel.
+
+**The models are a process of their own.** The talk engine owns the five
+models and nothing else; the daemon starts one on the first call and lets it
+leave after fifteen idle minutes, or uses one somebody runs for the whole
+computer (`divan talk-engine --socket …`, `talk_engine = "…"` in
+`config.toml`), so three people's daemons on one Mac load the models once and
+queue for the GPU instead of fighting over it.
+
+## What was chosen, and over what
+
+### Transport: WebSocket carrying Opus
+
+The phone reaches the computer two ways, and they do not carry the same things.
+
+| | Tailscale | Cloudflare tunnel (link door) |
+|---|---|---|
+| carries | anything: it is WireGuard over UDP | HTTP and WebSocket only |
+| UDP media (WebRTC) | yes, peer to peer | no: a tunnel's public hostname proxies HTTP; UDP needs Spectrum (Enterprise) or a TURN relay |
+
+Cloudflare's own documentation says Tunnel supports WebSockets and its public
+hostnames carry HTTP ([Tunnel FAQ](https://developers.cloudflare.com/cloudflare-one/faq/tunnel/),
+[Spectrum limitations](https://developers.cloudflare.com/spectrum/reference/limitations/));
+`docs/LINK.md` is built on the same fact, and the link door is a byte pipe once
+the certificates match (`link.py`, `_pipe`), so a second WebSocket path passes
+it unchanged.
+
+So WebRTC would need, for the tunnel path, a TURN relay with a public address:
+Cloudflare Realtime TURN or a server of one's own. Both are a paid service or a
+new public port, which this build was told not to set up. LiveKit and Pipecat's
+WebRTC transports have the same requirement and add a media server besides.
+**Rejected: WebRTC, LiveKit (self-hosted or cloud), a TURN relay.**
+
+What WebRTC would have bought is its behaviour under loss: a late packet is
+skipped, not waited for. That matters for two people talking. It matters much
+less here, for a reason that is specific to talking to a machine: **the
+computer speaks faster than real time.** Speech is synthesised at about four
+times real time and sent as it is made, so a second into an answer the phone
+is holding several seconds of it, and a stalled TCP connection stalls nothing
+the caller hears. In the other direction the daemon measures silence in audio
+time, not arrival time, so a burst of late frames delays the answer by the
+stall and corrupts nothing. The measurements below are the evidence.
+
+Opus, not PCM, because of what a lossy path can carry. At 5 % loss and 380 ms
+round trip a TCP stream sustains about 1460 B / (0.38 s × √0.05) × 1.22 ≈ 21 kB/s
+(Mathis); 16 kHz PCM is 32 kB/s and would fall behind for good, Opus at
+28 kbit/s is 3.5 kB/s. The system's own Opus codec is used on the phone
+(`AVAudioConverter`), PyAV's libopus on the computer, and both ends fall back
+to PCM if either cannot make a codec.
+
+Sources read: [LiveKit, "Why WebRTC beats WebSockets for voice AI"](https://livekit.com/blog/why-webrtc-beats-websockets-for-voice-ai-agents);
+[BlogGeek.me, "WebRTC for Voice AI"](https://bloggeek.me/voice-ai/); a
+developer's A/B of the two transports that found the transport under 5 % of
+total latency ([dev.to](https://dev.to/nick_lackman/i-tested-our-websocket-audio-pipeline-with-webrtc-heres-why-i-switched-it-back-3g1j)).
+
+### Speech recognition: Whisper large-v3-turbo, whole context
+
+150 Turkish and 60 English utterances from FLEURS (real speakers, the shortest
+in the test split), in three conditions: as recorded; "phone" (pink noise at
+15 dB, Opus 16 kbit/s); "noisy" (four other speakers talking at 8 dB, Opus
+16 kbit/s). Word error rate after Turkish-aware normalisation; latency is the
+median for one utterance on this machine.
+
+| Model | runs on | clean | phone | noisy | ms | verdict |
+|---|---|---|---|---|---|---|
+| **Whisper large-v3-turbo** (MLX, MIT) | GPU | **6.6** | **9.8** | **14.6** | 343 | chosen |
+| Qwen3-ASR 1.7B 8-bit (MLX) | GPU | 9.0 | 14.7 | 18.8 | 361 | worse and no faster |
+| ufakzeka-kulak, 31.6 M FastConformer-TDT (sherpa-onnx) | CPU | 12.1 | 16.2 | 27.4 | 70 | fast, falls apart in noise |
+| Nemotron 3.5 ASR streaming 0.6B (MLX) | GPU | 14.0 | 20.2 | 30.6 | 720 | streaming, and wrong twice as often |
+| Qwen3-ASR 0.6B 8-bit (MLX) | GPU | 16.0 | 24.5 | 31.1 | 186 | wrong too often |
+| Whisper turbo, English set | GPU | 4.2 | 5.6 | 6.5 | 324 | the same model serves both languages |
+
+"Wrong hearing" was a complaint, so accuracy decides, and nothing measured is
+close. Not measured, and why: Parakeet v3, Canary v2, Voxtral Realtime, Kyutai
+STT, Cohere Transcribe and Moonshine have no Turkish; Apple's on-device
+recogniser would have needed a system permission prompt on this Mac; the
+Turkish fine-tunes of Whisper report a point or two of gain on read speech
+([selimc/whisper-large-v3-turbo-turkish](https://huggingface.co/selimc/whisper-large-v3-turbo-turkish),
+[BuzzASR/turkish](https://huggingface.co/BuzzASR/turkish)) and give up English.
+
+Two things were tried to make Whisper answer sooner, and one was kept.
+
+* *Sizing the audio context to the utterance* (the encoder is most of the
+  cost, and it always reads 30 s). Twice as fast and useless: 43 % of words
+  wrong at utterance length, 25 % with two seconds of padding, 11-15 % with
+  eight. **Rejected.**
+* *One encoder pass.* The language is chosen between the call's two languages
+  from the same features the text is decoded from, instead of a detection pass
+  and then a transcription pass. **Kept.**
+
+The recogniser is told what to expect: one sentence, in the caller's language,
+naming the projects and chats on the computer. An utterance under a second and
+a half stays in the call's language: allowed to choose, Whisper heard the
+Turkish for "okay" as "come on" in six noisy clips out of nine.
+
+### End of turn: Silero VAD, Smart Turn, and no waiting
+
+Silero VAD v5 (MIT) on 32 ms windows says where speech is. Recognition starts
+after 64 ms of silence, speculatively: if the caller goes on, it is thrown
+away. [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3)
+(BSD-2, 23 languages including Turkish) reads the last eight seconds of audio
+and says whether the sentence sounded finished: 23 ms on two CPU threads here,
+and it called 98-100 % of finished Turkish sentences finished. When it does,
+and the transcript does not end on a word that promises more (a list in the
+language pack), the turn is committed after 288 ms of silence; otherwise after
+a second. Its other half, holding on when the speaker is not done, could not
+be validated on read speech (cutting a recording mid-sentence is not how
+people hesitate) and is taken on the model card's word. LiveKit's turn
+detector was not used: its licence ties it to LiveKit Agents.
+
+Because recognition and the answer start before the turn is committed, the
+commit costs nothing: by 288 ms the recogniser is still working.
+
+### Answering: a small local model, because Claude is not fast enough
+
+Claude Haiku through the subscription CLI, warm session, six short turns:
+first token after **842 to 2467 ms, median 1395**. That alone is more than the
+whole budget, so the model that answers a call cannot be Claude.
+
+Gemma 4 E4B (4-bit, MLX, Apache-2.0) answers in one line: `SAY …` or
+`DO send|start|approve|deny|stop|bye …`. 32 Turkish and English requests
+against a made-up computer:
+
+| Model | right | first token | whole line | memory |
+|---|---|---|---|---|
+| **Gemma 4 E4B 4-bit**, examples as chat turns | 31/32 | 45 ms | 202 ms | 5.0 GB |
+| Qwen3.5 4B 4-bit, examples as chat turns | 31/32 | 65 ms | 192 ms | 3.8 GB |
+| Gemma 4 E4B, rules only | 26/32 (and invented instructions) | 45 ms | 252 ms | |
+| Qwen3.5 4B, rules only | 14/32 (echoes the question) | 59 ms | 181 ms | |
+
+Small models follow examples, not rules, and only when the examples are real
+turns of the conversation: the same examples pasted into the system prompt
+scored 1/32 and 17/32. Gemma was taken over Qwen for its wording.
+
+The prompt up to the caller's words (rules, examples, the state of the
+computer: about 1300 tokens) is evaluated while the caller is still speaking,
+so when the words arrive only they and the answer are left: 37 ms to the first
+token in isolation, about 110 ms in a call with a full prompt. Generation is
+driven a step at a time: `mlx_lm.stream_generate` re-pins memory on every call
+and cost 80 to 250 ms before the first token when Whisper had just run.
+
+**What the model is not trusted with** is in "Nothing by accident" below.
+
+### Speech: Yazgi for Turkish, Kokoro for English
+
+| Voice | licence | first audio | speed | naturalness (authors' UTMOS, Freya-TR-Eval) | understood back by Whisper |
+|---|---|---|---|---|---|
+| **Yazgi-TTS-1**, 81 M, 8 voices, CPU | Apache-2.0 | **97 ms** as streamed here (388 as shipped) | 3.7× real time on 2 threads | 4.01 | 2.9 % WER |
+| Okur v1.0, 9.8 M, one voice, CPU | Apache-2.0, weights CC BY 4.0 | 72 ms for a whole sentence | 28× | 2.93 | 2.9 % WER |
+| **Kokoro-82M** (English), MLX | Apache-2.0 | 60-130 ms | | | |
+| macOS `say` | system | 850-1060 ms | | | |
+
+[Yazgi](https://huggingface.co/erkamk/yazgi-tts-1) is much the more natural
+of the two Turkish voices and both are understood equally well.
+[Okur](https://huggingface.co/ahakan/okur-tts) would be faster still and
+needs Python 3.13, which the daemon does not run on. Yazgi is streamed in
+steps of our own: its library yields first audio after six codec frames and
+four of lookahead; one frame and two of lookahead gives 97 ms and is closer to
+the unstreamed audio (38 dB against 20), and the chunks after it grow only as
+fast as the audio already sent buys time for, so the phone's buffer never
+empties (the library's own schedule left 170 ms of silence mid-sentence).
+
+Not usable: XTTS-v2 and Fish (non-commercial licences), Kokoro, Qwen3-TTS,
+Pocket TTS, Voxtral TTS (no Turkish), Chatterbox multilingual and FreyaTTS
+(several times the size for a voice not measured here).
+
+A first clause is spoken as soon as it exists; one that runs past eight words
+with no comma is started on its first six (`DIVAN_TALK_EARLY_WORDS`, 0 to
+switch off). That is 180 ms on long answers, and a seam the owner should judge
+by ear.
+
+### Speech to speech: none
+
+Moshi and Unmute speak English and French; no open full-duplex model speaks
+Turkish, and the hosted ones (OpenAI Realtime, Gemini Live) are paid and take
+the audio off the computer. **Rejected.**
+
+### Echo and interruption
+
+The phone runs Apple's voice processing (`setVoiceProcessingEnabled`) on the
+input node, in `voiceChat` mode: the canceller needs to be on before the
+engine starts, and converges in a few hundred milliseconds
+([Apple forum thread](https://developer.apple.com/forums/thread/829784),
+[WWDC19 510](https://developer.apple.com/videos/play/wwdc2019/510)). The
+computer does not rely on it alone:
+
+* speech over an answer must last 250 ms before anything happens, and then the
+  answer is *held*, not thrown away; if what was heard turns out not to be
+  speech for the computer, it plays on from where it stopped;
+* what is heard over an answer and is mostly the answer's own words is the
+  echo, and is dropped.
+
+## Where the time goes
+
+From the caller's last word, in a call on this machine (medians of the turn
+log; the phone's own measurement is the last line):
+
+| at | what |
+|---|---|
+| 0 ms | last speech window |
+| 64 ms | two silent windows: recognition starts; the end-of-turn model runs beside it (23 ms) |
+| ~390 ms | the words are known (Whisper, 300-355 ms); the answering model starts on them |
+| ~500 ms | its first token (110 ms with the prompt already evaluated) |
+| ~590 ms | the first clause exists (earlier for a short answer, later for a long one) |
+| ~690 ms | first audio leaves the engine (Yazgi, 97 ms) |
+| + one round trip | the network, there and back |
+| + 40 ms | the phone's playout buffer |
+
+MEASURED_SUMMARY
+
+## Nothing by accident
+
+Noise, half a word and a misheard phrase must not send or run anything. The
+guarantee is in code that no model can talk its way past
+(`daemon/divan/talk/policy.py`, `tests/test_talk_policy.py`):
+
+1. **A voice only proposes.** The answering model can write `DO send c1 | …`;
+   the daemon does not carry it out. It reads it back, word for word as it
+   would be done, and shows it on the phone with a yes and a no button.
+2. **Only a clear yes carries it out.** The next thing heard must be, whole, a
+   phrase from the yes list; the recogniser must be confident of it; it must
+   have 220 ms of speech in it; and the phone must have reported the read-back
+   as played to its end. A yes spoken over the read-back is asked for again.
+   Anything else drops the proposal, and what was said is heard afresh.
+3. **A proposal lapses** after 25 s. A yes later than that is a yes to nothing.
+4. **What is read back is what was said.** If fewer than two thirds of the
+   model's instruction are words the caller spoke, the caller's own sentence
+   is used instead. A bare yes or no is never an instruction.
+5. **Before that**, an utterance is not taken as speech at all when the
+   recogniser says it probably is not, is unsure of its words, or wrote one of
+   the phrases it is known to write over silence (the pack's list).
+6. **The call is not ended by a guess**: `DO bye` needs a farewell in what was
+   heard.
+
+Measured on 200 short clips (four voices, clean and with noise at 12 and 5 dB,
+through Opus): of 84 spoken yes phrases 66 were heard as one and 65 passed the
+gate; of 48 spoken no phrases and 12 bursts of noise, **none** was heard as a
+yes. Of 56 yes phrases cut off at 40 %, 14 passed, and in each the part that
+was left was itself the whole word for yes.
+
+**Dangerous approvals are never answered by voice.** The server's permission
+code decides what is dangerous (`security.destructive_reason`: it spends
+money, exposes the machine or a secret, can destroy data). A voice may answer
+an approval only when the request carries no danger and no reason, is not a
+form, comes from a tool on a short list, and, for a shell command, when
+`destructive_reason` asked *again and without the machine's `ask_for` filter*
+finds nothing (a computer set to be asked only about money still does not get
+its deletions approved by voice). Otherwise the caller is told it must be
+answered in the app, and the phone is sent there. The same check runs again at
+the moment of the yes, against what is waiting then.
+
+## What each call writes down
+
+The phone logs, for every answer, the milliseconds from the caller's last word
+to the first sound at the speaker (`[talk] answer N: … ms`), shows the median
+on the call screen, and sends each number to the daemon. The daemon writes one
+line per call to `<home>/logs/talk.jsonl`: both ends' medians, every turn's
+stages (`stt_ms`, `turn_p`, `silence_ms`, `llm_first_ms`, `llm_ms`,
+`tts_first_ms`, `out_ms`, `phone_ms`), what was dropped and why, interruptions,
+reconnects, and the phone's own count of milliseconds it ran dry. The same
+summary is one line in `daemon.log`. No audio and no transcript is kept.
+
+## Testing it
+
+`daemon/scripts/talk_phone.py` is a phone made of recordings: it speaks the
+protocol as the app does, plays what comes back through the same 40 ms buffer
+in simulated time, and so measures what a phone measures. `talk_calls.py`
+drives whole calls with it against a throwaway daemon and reads the daemon's
+database for what was actually done. `talk_line.py` puts a lossy mobile path in
+between. `tests/test_talk_policy.py` holds the guarantees above with no model
+at all.
+
+## Running the engine for a whole computer
+
+```bash
+divan talk-engine --socket /Users/Shared/divan/talk.sock
+```
+
+with `DIVAN_TALK_SOCKET_MODE=660` and a group the daemons' users share, and in
+each person's `config.toml`:
+
+```toml
+talk_engine = "/Users/Shared/divan/talk.sock"
+```
+
+`DIVAN_TALK_VOICES` (default 2) is how many callers can be spoken to at the
+same instant in Turkish; a third waits for a free voice. The models (Whisper
+1.6 GB, Gemma 5 GB, Yazgi, Kokoro, the two small ones) come from Hugging Face
+on first start and are read from its cache afterwards.

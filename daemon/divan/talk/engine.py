@@ -114,6 +114,7 @@ class Engine:
         self.english: models.EnglishVoice | None = None
         self.turkish: queue.Queue = queue.Queue()
         self._turkish_n = turkish_voices
+        self.turkish_loaded = 0
         self.calls: set[Line] = set()
         self.started = time.time()
 
@@ -142,6 +143,7 @@ class Engine:
                         for _ in v.speak("Test.", "female-01"):
                             pass
                     self.turkish.put(v)
+                    self.turkish_loaded += 1
             except Exception as exc:
                 log.warning("no Turkish voice: %s", exc)
         try:
@@ -159,7 +161,7 @@ class Engine:
     def stats(self) -> dict:
         return {"calls": len(self.calls), "gpu_queue": self.gpu.depth(), "up_s": int(time.time() - self.started),
                 "ready": self.ready.is_set(), "error": self.error,
-                "voices": {"tr": self.turkish.qsize(), "en": bool(self.english)}}
+                "voices": {"tr": self.turkish_loaded, "en": bool(self.english)}}
 
 
 def _norm(text: str) -> str:
@@ -337,8 +339,8 @@ class Line:
     async def _speculation(self, sid: int, audio: np.ndarray, force: bool) -> None:
         e = self.e
         turn = None if force else self.loop.run_in_executor(e.cpu, e.turn.complete, audio)
-        # A word or two is too little to change language on: "tamam" was
-        # heard as "come on" whenever the other language was allowed to win.
+        # A word or two is too little to change language on: the Turkish for
+        # "okay" was heard as "come on" whenever the other language could win.
         langs = self.langs if self.speech_windows * WIN_MS >= 1500 else (self.lang,)
         heard = await e.gpu.submit(0, e.stt.hear, audio, langs, self.lang, self.hints)
         if turn is not None:
@@ -452,7 +454,9 @@ class Line:
                 cut = models.first_clause(text[4:])
                 if cut and text[4:4 + cut].strip() not in ("?", ""):
                     utt, pieces = self._open_utt(heard.lang, turn)
-                    pieces.put_nowait(text[4:4 + cut])
+                    piece = text[4:4 + cut]
+                    mid = piece.rstrip()[-1:] not in ".!?…,;:"
+                    pieces.put_nowait(piece.rstrip() + models.TurkishVoice.SOFT if mid else piece)
                     spoken = 4 + cut
             waiter = asyncio.ensure_future(self.partial_evt.wait())
             await asyncio.wait({waiter, answer}, return_when=asyncio.FIRST_COMPLETED)
@@ -525,7 +529,9 @@ class Line:
         out: asyncio.Queue = asyncio.Queue()
         loop, e = self.loop, self.e
         put = lambda x: loop.call_soon_threadsafe(out.put_nowait, x)  # noqa: E731
-        use_tr = lang == "tr" and (e.turkish.qsize() or not e.english)
+        use_tr = lang == "tr" and (e.turkish_loaded or not e.english)
+        if not use_tr:
+            text = text.rstrip(models.TurkishVoice.SOFT)
 
         def turkish():
             try:
@@ -573,7 +579,7 @@ class Line:
                 text = await pieces.get()
                 if text is None:
                     break
-                said = (said + " " + text).strip()
+                said = (said + " " + text.rstrip(models.TurkishVoice.SOFT)).strip()
                 self.speaking["text"] = said
                 chunks = self._synth(text, lang, cancel)
                 while True:

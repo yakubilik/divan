@@ -428,6 +428,9 @@ class TalkCall:
         if kind == "say":
             self.unclear_run = 0
             return
+        if kind == "unclear" and self.phrases.farewell(ev.get("said") or "") and len((ev.get("said") or "").split()) <= 6:
+            # A short sentence with a farewell in it is a goodbye, whatever the model made of it.
+            return self.say("bye", tag="bye")
         if kind == "unclear":
             self.unclear_run += 1
             # Say so once; after that silence is kinder than a refrain.

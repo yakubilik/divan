@@ -52,7 +52,6 @@ What that gets you, in practice:
 | <img src="docs/screenshots/chat.png" width="230"> | **A turn, streaming.** Text arrives token by token; a run of tool calls folds into one line until you ask for it. The footer is what the turn actually cost. |
 | <img src="docs/screenshots/approval.png" width="230"> | **The approval.** In `ask` mode every shell command stops here. A command the guard recognises as dangerous stops here even in `bypass`. |
 | <img src="docs/screenshots/new-chat.png" width="230"> | **Starting one.** Pick the tool, the model, how hard it should think, how much rope it gets, and which folder it opens in. |
-| <img src="docs/screenshots/call.png" width="230"> | **Calling it.** A voice line to a concierge that can see every chat on that computer and say what each one is doing. It answers out loud; when the computer wants you, the phone rings. |
 | <img src="docs/screenshots/settings.png" width="230"> | **Settings.** Several computers, several sign-ins per tool, and a daemon that follows `origin/main` on its own. |
 | <img src="docs/screenshots/machines.png" width="230"> | **Machines.** Which computers answer, how much of the plan is left and when it resets, and who is working on what. |
 
@@ -84,10 +83,13 @@ are the current app; there is deliberately no picture of the remote screen,
 for the reason in
 [docs/screenshots/README.md](docs/screenshots/README.md).
 
-- **A voice call to the computer.** Tap the handset and talk to a concierge
-  that can see every chat on that machine and say what each one is doing. It
-  answers out loud, and when the computer wants you the phone rings through
-  CallKit, whether or not the app is open.
+- **A call to the computer.** Tap the handset and talk: what is running, what
+  a chat is doing, what is waiting for you. Tell a chat what to do, start new
+  work, allow an ordinary approval, stop a chat. It answers out loud in about a
+  second and you can talk over it. Everything runs on your computer (speech
+  recognition, the model that answers, the voice); nothing is sent or run
+  until it has read it back and heard a clear yes, and anything destructive is
+  left for the app. Turkish and English. See [docs/TALK.md](docs/TALK.md).
 - **The computer's screen, in your hand.** A few frames a second and a
   pointer — enough to press Allow in a dialog no agent can answer, on macOS
   and on Windows. Every monitor is listed, and a tap lands where your finger
@@ -368,9 +370,9 @@ client turns the code into its own wording (`app/src/ws.ts`) and falls back to
 that text for a code it does not know. Adding a code means adding it to
 `ERR_KEYS` in both clients.
 
-One exception, and it is data rather than copy: a voice call is answered in the
-language it was made in, so `daemon/divan/call.py` carries the words a
-language detector needs. It is the only file in the project that does.
+A call is answered in the language it was made in. The words that needs in a
+language other than English are not in the repository: they come from a
+language pack on the computer (`daemon/divan/lang.py`, `daemon/divan/talk/phrases.py`).
 
 ## Media
 
