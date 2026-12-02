@@ -8,6 +8,8 @@ app's instead, and only a chat that runs an agent is handed it.
 """
 import json
 
+import pytest
+
 from divan import agents
 from divan.providers.base import ProviderConfig
 from divan.providers.claude import ClaudeProvider
@@ -94,3 +96,56 @@ def test_hermes_already_there_is_left_alone(monkeypatch, tmp_path):
     mine.write_text("---\nname: hermes\ndescription: mine\n---\nmine\n", encoding="utf-8")
     assert agents.install_starters() == []
     assert agents.body(str(mine)) == "mine"
+
+
+@pytest.mark.parametrize("links", ["root", "children", "file"])
+def test_install_takes_ownership_only_of_replaced_shared_files(monkeypatch, tmp_path, links):
+    _own_account(monkeypatch, tmp_path)
+    shared, home, other = (tmp_path / name for name in ("shared", "account", "other"))
+    for name in ("arxiv", "untouched"):
+        skill = shared / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("Shared skill")
+        (skill / "helper.py").write_text("# Shared helper\n")
+    (shared / "agents").mkdir()
+    for name in ("hermes", "untouched"):
+        (shared / "agents" / f"{name}.md").write_text("Shared agent")
+    for root in (home, other):
+        root.mkdir()
+        for folder in ("skills", "agents"):
+            if links == "root" or root == other:
+                (root / folder).symlink_to(shared / folder, target_is_directory=True)
+            else:
+                (root / folder).mkdir()
+                for child in (shared / folder).iterdir():
+                    dest = root / folder / child.name
+                    if child.is_dir() and links == "file":
+                        dest.mkdir()
+                        for item in child.iterdir():
+                            (dest / item.name).symlink_to(item)
+                    else:
+                        dest.symlink_to(child, target_is_directory=child.is_dir())
+    agents.install_bundle(SRC, str(home))
+    assert (home / "skills/arxiv/SKILL.md").read_text().endswith("body\n")
+    assert not (home / "skills/arxiv").is_symlink()
+    assert not (home / "skills/arxiv/SKILL.md").is_symlink()
+    assert (home / "skills/arxiv/helper.py").read_text() == "# Shared helper\n"
+    assert not (home / "agents/hermes.md").is_symlink()
+    for root in (shared, other):
+        assert (root / "skills/arxiv/SKILL.md").read_text() == "Shared skill"
+        assert (root / "agents/hermes.md").read_text() == "Shared agent"
+    assert (home / "skills/untouched/SKILL.md").read_text() == "Shared skill"
+
+
+def test_single_agent_install_replaces_the_link_not_the_shared_file(monkeypatch, tmp_path):
+    _own_account(monkeypatch, tmp_path)
+    monkeypatch.setitem(agents._BY_ID, "fixture", {"repo": "fixture/agents"})
+    shared = tmp_path / "shared.md"
+    shared.write_text("Shared agent")
+    home = tmp_path / "account"
+    (home / "agents").mkdir(parents=True)
+    (home / "agents/x.md").symlink_to(shared)
+    agents.install("fixture:main/x.md", str(home))
+    assert shared.read_text() == "Shared agent"
+    assert not (home / "agents/x.md").is_symlink()
+    assert (home / "agents/x.md").read_text().endswith("body\n")

@@ -49,6 +49,8 @@ def ws_call(client: TestClient, token: str, typ: str, data: dict, headers: dict 
 
 @pytest.fixture()
 def setup(monkeypatch):
+    monkeypatch.setattr(acct, "_keychain_read", lambda *args: None)
+    monkeypatch.setattr(servermod.tools, "version", lambda _: "dummy")
     # conftest may have pointed config at its own home before this module ran.
     monkeypatch.setattr(config, "CONFIG_DIR", Path(HOME))
     monkeypatch.setattr(config, "CONFIG_PATH", Path(HOME) / "config.toml")

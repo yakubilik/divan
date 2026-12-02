@@ -22,7 +22,7 @@ REFRESH_ACCOUNT = acct.refresh
 @pytest.fixture(autouse=True)
 def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(acct.subprocess, 'run', Mock(side_effect=AssertionError('No real CLI')))
-    monkeypatch.setattr(acct, '_keychain_read', Mock(side_effect=AssertionError('No keychain')))
+    monkeypatch.setattr(acct, '_keychain_read', Mock(return_value=None))
     monkeypatch.setattr(acct, 'check_api_key', Mock(return_value=(False, 'Dummy rejection')))
     monkeypatch.setattr(acct, 'verify_signed_in', Mock(return_value=(False, 'Dummy rejection')))
     monkeypatch.setattr(acct, 'refresh', lambda a: a)

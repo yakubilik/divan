@@ -626,10 +626,10 @@ class Server:
             a.id: {k: v for k, v in
                    {"provider": a.provider, "label": a.label, "home": a.home,
                     "created_at": a.created_at, "imported": a.imported,
-                    "api_key": a.api_key}.items() if v is not None}
-            # the built-in account has no folder of its own, but a key it was
-            # signed in with has to outlive a restart all the same
-            for a in self.accounts.values() if a.home or a.api_key
+                    "api_key": a.api_key, "expected_email": a.expected_email}.items() if v is not None}
+            # The built-in account has no folder of its own, but its key or
+            # rejected login identity must outlive a restart all the same.
+            for a in self.accounts.values() if a.home or a.api_key or a.expected_email
         }
         self.cfg.save()
 

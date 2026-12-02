@@ -34,6 +34,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from . import secrets
+
 # Both are overridable so a second install, or a test, can point elsewhere.
 STATE_DIR = Path(os.environ.get("USTABASI_STATE_DIR") or (Path.home() / "projects" / ".ustabasi")).expanduser()
 CLI = Path(os.environ.get("USTABASI_CLI") or (Path.home() / "projects" / "ustabasi" / "bin" / "ustabasi")).expanduser()
@@ -515,7 +517,7 @@ def _steps(events: list[sqlite3.Row], status: str) -> list[dict]:
     for ev in events:
         kind = ev["kind"]
         msg = ev["msg"] or ""
-        line = msg.split("\n", 1)[0].strip()[:MAX_STEP_NOTE]
+        line = secrets.mask(msg).split("\n", 1)[0].strip()[:MAX_STEP_NOTE]
         if kind == "start":
             m = START_LINE.match(msg)
             if not m:

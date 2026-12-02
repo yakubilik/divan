@@ -9,6 +9,8 @@ import json
 import os
 import logging
 import re
+import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -560,12 +562,24 @@ def install_bundle(src: dict, account_home: str | None) -> dict:
             missing.append(name)
             continue
         d = skills_root / re.sub(r"[^A-Za-z0-9_-]", "-", name)[:60]
+        if d.is_symlink():
+            # Keep supporting files, but take an account-owned copy before
+            # replacing a skill inherited from the machine's shared folder.
+            with tempfile.TemporaryDirectory(dir=skills_root) as tmp:
+                copy = Path(tmp) / "skill"
+                shutil.copytree(d, copy)
+                d.unlink()
+                copy.rename(d)
         d.mkdir(parents=True, exist_ok=True)
+        if (d / "SKILL.md").is_symlink():
+            (d / "SKILL.md").unlink()
         (d / "SKILL.md").write_bytes(blob)
         names.append(name)
     if not names:
         raise Err("agent_fetch_failed", "could not download it")
     target = _own_agents_dir(account_home) / f"{src['id']}.md"
+    if target.is_symlink():
+        target.unlink()
     target.write_text(bundle_file(src, names, skills_root), encoding="utf-8")
     if missing:
         # Half an agent used to pass for a whole one. Nothing said which skills
@@ -642,6 +656,8 @@ def install(store_id: str, account_home: str | None) -> dict:
     root = _own_agents_dir(account_home)
     stem = re.sub(r"[^A-Za-z0-9_-]", "-", h["name"])[:60] or "agent"
     target = root / f"{stem}.md"
+    if target.is_symlink():
+        target.unlink()
     target.write_text(text, encoding="utf-8")
     return {"path": str(target), "name": h["name"], "source": s["repo"]}
 
