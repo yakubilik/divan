@@ -43,7 +43,7 @@ function stand(params) {
   calls = [];
   const rec = Object.fromEntries(METHODS.map((m) => [m, async (...args) => { calls.push([m, args]); return { id: 'n1' }; }]));
   R.store.set({
-    ...rec,
+    ...rec, authAvailable: true,
     agents: [{ id: 'user:reviewer', name: 'reviewer', label: 'Reviewer', installed: true, scope: 'user', path: '/x' }],
     agentsLoaded: true, loadAgents: async () => {}, storeLoaded: true, loadStore: async () => {},
     pool: { enabled: false, threshold: 0.9 }, poolAccounts: [], loadPool: async () => {},

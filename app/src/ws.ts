@@ -741,7 +741,7 @@ export function callOnce<T = any>(host: string, port: number, token: string,
     ws.onopen = () => { try { ws.send(JSON.stringify({ id: 1, type, data })); } catch {} };
     ws.onerror = () => {};
     ws.onclose = (e: any) => finish(() => reject(
-      e?.code === 4401 ? new Error(t('copyUnauthorized')) : connError('wsNotConnected')));
+      e?.code === 4401 ? Object.assign(new Error(t('copyUnauthorized')), { code: 'unauthorized' }) : connError('wsNotConnected')));
     const parts = new PartJoiner();
     ws.onmessage = (m) => {
       let msg: any;

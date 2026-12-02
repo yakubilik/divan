@@ -36,25 +36,33 @@ export function isPairLink(text: string): boolean {
  *  host is nothing at all. */
 export function parsePairCode(data: string): HostConfig | null {
   const text = (data || '').trim();
-  if (isPairLink(text)) {
-    const q = text.slice(text.indexOf('?') + 1);
-    const p: Record<string, string> = {};
-    for (const pair of q.split('&')) {
-      const i = pair.indexOf('=');
-      if (i > 0) p[decodeURIComponent(pair.slice(0, i))] = decodeURIComponent(pair.slice(i + 1));
-    }
-    if (!p.host || !p.token) return null;
-    return { host: p.host, port: Number(p.port) || DEFAULT_PORT, token: p.token,
-             name: p.name || p.host, device_id: p.device_id };
-  }
   try {
-    const j = JSON.parse(text);
-    if (!j.host || !j.token) return null;
-    return { host: j.host, port: Number(j.port) || DEFAULT_PORT, token: j.token,
-             name: j.name || j.host, device_id: j.device_id };
+    if (isPairLink(text)) {
+      const q = text.slice(text.indexOf('?') + 1);
+      const p: Record<string, string> = {};
+      for (const pair of q.split('&')) {
+        const i = pair.indexOf('=');
+        if (i > 0) p[decodeURIComponent(pair.slice(0, i))] = decodeURIComponent(pair.slice(i + 1));
+      }
+      return legacyPair(p);
+    }
+    return legacyPair(JSON.parse(text));
   } catch {
     return null;
   }
+}
+
+/** Validate every legacy entry point without importing options from a QR payload. */
+export function legacyPair(p: any): HostConfig | null {
+  if (!p || typeof p.host !== 'string' || typeof p.token !== 'string') return null;
+  const host = p.host.trim(), token = p.token.trim();
+  const port = p.port == null || p.port === '' ? DEFAULT_PORT : Number(p.port);
+  if (!host || /[\s/@?#\\]/.test(host) || !token || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  // Bracketed IPv6 is supported by the socket URL builder too.
+  try { if (new URL(`http://${host}:${port}`).hostname !== host.toLowerCase()) return null; } catch { return null; }
+  if (p.name != null && typeof p.name !== 'string') return null;
+  if (p.device_id != null && typeof p.device_id !== 'string') return null;
+  return { host, port, token, name: p.name || host, device_id: p.device_id };
 }
 
 /** What `divan pair --link` prints: no token and no address to trust, but

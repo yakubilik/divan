@@ -120,7 +120,7 @@ const EXTRA = {
   'expo-constants': { __esModule: true, default: { expoConfig: { extra: {} } } },
   'expo-device': { deviceName: 'iPhone', modelName: 'iPhone' },
   'expo-localization': { getLocales: () => [{ languageCode: 'en', languageTag: 'en-US' }] },
-  'expo-local-authentication': { hasHardwareAsync: () => Promise.resolve(true),
+  'expo-local-authentication': { getEnrolledLevelAsync: () => Promise.resolve(2), hasHardwareAsync: () => Promise.resolve(true),
                                  isEnrolledAsync: () => Promise.resolve(true),
                                  authenticateAsync: () => Promise.resolve({ success: true }),
                                  supportedAuthenticationTypesAsync: () => Promise.resolve([]) },

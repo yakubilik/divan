@@ -465,6 +465,28 @@ const ready = (async () => {
       soon && !s.sockets.at(-1).sent.some((m) => JSON.stringify(m).includes('chat.create')));
   }
 
+  {
+    const s = sandbox();
+    const revoked = s.callOnce('dummy.invalid', 8790, 'dummy-token', 'device.revoke_self', {}).catch((e) => e);
+    s.sockets[0].drop(4401);
+    check('ws: a one-shot revocation recognizes an already revoked pairing', (await revoked).code === 'unauthorized');
+  }
+
+  {
+    const s = sandbox(), client = await online(s);
+    s.c.skip(18_000);
+    const revoked = client.call('device.revoke_self', {}).catch((e) => e);
+    await flush();
+    client.connect('100.64.0.1', 8790, 'dummy-replacement-token');
+    s.sockets.at(-1).open();
+    await flush();
+    await s.c.advance(GRACE);
+    const result = await Promise.race([revoked, new Promise((r) => setTimeout(r, 50, null))]);
+    check('ws: revocation waiting on the old pairing never reaches its replacement',
+      result?.code === 'offline' && !s.sockets.at(-1).sent.some((m) => m.type === 'device.revoke_self'));
+    client.disconnect();
+  }
+
   // ── the LAN door (2026-11-06: tailnet reconnects of 136-782 s at home) ──────
   const crypto = require('crypto');
   const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');

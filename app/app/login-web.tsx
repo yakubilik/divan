@@ -1,4 +1,5 @@
-import React, { useCallback, useRef, useState } from 'react';
+import type { LoginPrompt } from '../src/protocol';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -21,12 +22,20 @@ const CALLBACK_PATH = '/oauth/code/callback';
  *  authorize URL carries this very callback as its `redirect_uri`, and iOS
  *  hands back the address decoded — so a substring match fires on the sign-in
  *  page itself and reads `code=true` out of it. */
-export function codeFromCallback(url: string): string | null {
+export function codeFromCallback(url: string, authorize?: string): string | null {
   let u: URL;
   try { u = new URL(url); } catch { return null; }
-  if (u.host !== CALLBACK_HOST || !u.pathname.startsWith(CALLBACK_PATH)) return null;
+  if (u.protocol !== 'https:' || u.username || u.password || u.host !== CALLBACK_HOST || u.pathname !== CALLBACK_PATH) return null;
   const p = new URLSearchParams(
     u.search.replace(/^\?/, '') + '&' + u.hash.replace(/^#/, '').replace(/#/g, '&'));
+  if (authorize) {
+    try {
+      const a = new URL(authorize);
+      const redirect = a.searchParams.get('redirect_uri');
+      if (redirect && new URL(redirect).origin + new URL(redirect).pathname !== u.origin + u.pathname) return null;
+      if (a.searchParams.has('state') && p.get('state') !== a.searchParams.get('state')) return null;
+    } catch { return null; }
+  }
   const code = p.get('code');
   // `code=true` is the CLI's own request flag, not an authorization code.
   if (!code || code === 'true' || code.length < 10) return null;
@@ -54,15 +63,43 @@ export function isSignInPage(url: string): boolean {
   return AUTH_MARKERS.some((m) => p.includes(m));
 }
 
+const LOGIN_HOSTS = {
+  claude: ['claude.ai', 'claude.com', 'www.claude.com', 'platform.claude.com', 'console.anthropic.com', 'auth.anthropic.com'],
+  codex: ['auth.openai.com', 'chatgpt.com', 'platform.openai.com'],
+};
+
+/** Only the live provider request may supply the initial browser destination. */
+export function pendingLogin(prompt: LoginPrompt | null, id: unknown, now = Date.now() / 1000): LoginPrompt | null {
+  if (!prompt || prompt.account_id !== id || !prompt.url || prompt.finishing || !(prompt.expires_at > now)) return null;
+  try {
+    const u = new URL(prompt.url);
+    if (u.protocol !== 'https:' || u.username || u.password || u.port || prompt.url.includes('\\') ||
+        !LOGIN_HOSTS[prompt.provider]?.includes(u.hostname)) return null;
+    const redirect = u.searchParams.get('redirect_uri');
+    if (redirect) {
+      const r = new URL(redirect);
+      if (r.origin !== `https://${CALLBACK_HOST}` || r.pathname !== CALLBACK_PATH || r.username || r.password) return null;
+    }
+    return prompt;
+  } catch { return null; }
+}
+
 export default function LoginWeb() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const T = useT();
   const c = useColors();
-  const { id, url, code: oneTime } =
-    useLocalSearchParams<{ id: string; url: string; code?: string; email?: string }>();
-  const { submitLoginCode } = useStore();
-  const authorizeUrl = String(url);
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const { submitLoginCode, loginPrompt, ready } = useStore();
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  const prompt = ready ? pendingLogin(loginPrompt, id, Math.max(now, Date.now() / 1000)) : null;
+  const authorizeUrl = prompt?.url ?? '';
+  const oneTime = prompt?.code;
+  useEffect(() => {
+    if (!loginPrompt) return;
+    const timer = setTimeout(() => setNow(Date.now() / 1000), Math.max(0, loginPrompt.expires_at * 1000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [loginPrompt]);
   const [host, setHost] = useState(() => {
     try { return new URL(authorizeUrl).host; } catch { return ''; }
   });
@@ -84,7 +121,9 @@ export default function LoginWeb() {
   const onNav = useCallback((nav: WebViewNavigation) => {
     try { setHost(new URL(nav.url).host); } catch {}
     if (sent.current) return;
-    const code = codeFromCallback(nav.url);
+    const current = useStore.getState();
+    if (!current.ready || !pendingLogin(current.loginPrompt, id) || current.loginPrompt?.url !== authorizeUrl) return;
+    const code = codeFromCallback(nav.url, authorizeUrl);
     if (code) {
       sent.current = true;
       setSending(true);
@@ -96,7 +135,11 @@ export default function LoginWeb() {
     // Only once a page has settled: a redirect chain passes through addresses
     // that mean nothing on their own.
     if (!nav.loading) setStrayed(!isSignInPage(nav.url));
-  }, [id, router, submitLoginCode]);
+  }, [id, router, submitLoginCode, authorizeUrl]);
+
+  if (!prompt) return <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: insets.top + 24, paddingHorizontal: 20 }}>
+    <Text>{T('loginNotPending')}</Text><Button title={T('back')} onPress={() => router.back()} />
+  </View>;
 
   return (
     <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: insets.top }}>
@@ -129,8 +172,9 @@ export default function LoginWeb() {
           session without ever showing a form — so a second account came back
           as the first one, with the address only ever a form pre-fill. A
           private store makes the sign-in ask who is signing in. */}
-      <WebView key={attempt} ref={web} source={{ uri: authorizeUrl }} incognito
+      <WebView key={`${authorizeUrl}:${attempt}`} ref={web} source={{ uri: authorizeUrl }} incognito
         onNavigationStateChange={onNav}
+        onShouldStartLoadWithRequest={({ url }) => url === 'about:blank' || url.startsWith('https://')}
         style={{ flex: 1, backgroundColor: '#fff' }}
         startInLoadingState renderLoading={() => (
           <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff' }]}><Spinner size={18} /></View>

@@ -234,6 +234,7 @@ const STUBS = {
   },
   // The one native import the menus and dialogs reach for: the layer they are
   // drawn on, above everything the navigator owns. Here it is just a box.
+  '@react-navigation/native': { useIsFocused: () => true },
   'react-native-screens': { FullWindowOverlay: host('div', 'FullWindowOverlay') },
   // Zustand's shallow compare. A screen that pulls its actions out in one slice
   // goes through it, and nothing here re-renders, so it is the identity.

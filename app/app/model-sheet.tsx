@@ -136,6 +136,7 @@ function Body() {
     setModel(m); setEffort(e); apply({ model: m, effort: e });
   };
   const onEffort = (e: string) => { setEffort(e); apply({ effort: e }); };
+  const authAvailable = useStore((s) => s.authAvailable);
   async function onPerm(p: string) {
     if (p === 'bypass' && prefs.faceIdBypass) { const ok = await authenticate(T('bypassAuth')); if (!ok) return; }
     setPerm(p); apply({ perm_mode: p });
@@ -198,7 +199,7 @@ function Body() {
             {!(editingDefaults && cat.default_perm_mode) && prefs.faceIdBypass && cat.perm_modes.includes('bypass') && (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 }}>
                 <Icon name="face" size={15} color={t.ink3} />
-                <Text style={{ fontSize: 12, color: t.ink3 }}>{T('faceIdForBypass')}</Text>
+                <Text style={{ fontSize: 12, color: t.ink3 }}>{T(authAvailable ? 'faceIdForBypass' : 'deviceAuthUnavailable')}</Text>
               </View>
             )}
           </View>

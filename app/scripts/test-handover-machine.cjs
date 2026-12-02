@@ -104,7 +104,7 @@ function stand(o = {}) {
     byProvider: { claude: { model: 'opus', effort: 'high', perm_mode: 'default', account_id: '' } } };
   R.store.set({
     hosts: [{ id: 'h1', name: 'studio', host: '100.64.0.1', port: 8790 }, { id: 'h2', name: 'mini', host: '100.64.0.2', port: 8790 }],
-    activeHostId: 'h1', host: { id: 'h1', name: 'studio' }, conn: 'online',
+    ready: true, locked: false, authAvailable: true, activeHostId: 'h1', host: { id: 'h1', name: 'studio' }, conn: 'online',
     divan: { h1: o.studio ?? studio(), h2: mini() }, loadDivan() {}, ustabasi: null, ustabasiOld: false, loadUstabasi() {},
     chats: o.chats ?? { c1: CHAT('c1', { project: 'quire-id', at: NOW - 10 }), c2: CHAT('c2', { title: 'Safari login', at: NOW - 900 }) },
     events: { c1: TURN, c2: [] }, agentActivity: {}, live: {}, thinking: {}, progress: {}, busy: { c1: !!o.busy }, loadedChats: { c1: true, c2: true },
@@ -285,7 +285,14 @@ const ready = (async () => {
       stand();
       R.camera.granted();
       R.render('dark', h(Pair));
-      R.scans()[0]({ data: 'divan://pair?host=100.64.1.2&port=8791&token=tok&name=studio' });
+      const overlay = require('../src/components/overlay');
+      const originalAlert = overlay.alert;
+      let confirmation;
+      overlay.alert = (_title, _body, buttons) => { confirmation = buttons; };
+      try {
+        R.scans()[0]({ data: 'divan://pair?host=100.64.1.2&port=8791&token=tok&name=studio' });
+        confirmation.at(-1).onPress();
+      } finally { overlay.alert = originalAlert; }
       await flush();
       const paired = calls.some(([t, d]) => t === 'addHost' && d.host === '100.64.1.2' && d.token === 'tok')
         && R.nav.replaced().includes('/chat');
