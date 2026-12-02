@@ -306,7 +306,10 @@ Read plainly:
   was said so far and anything pending.
 
 Recognition through the whole call (Opus, the daemon, voice activity, the
-end of turn, the hint, Whisper), 40 FLEURS utterances each: E2E_WER
+end of turn, the hint, Whisper), 40 FLEURS utterances each: 11.4 % of words wrong in the
+phone condition and 17.0 % in the noisy one, against 9.8 % and 14.6 % for the
+recogniser alone on the full sets; three of forty utterances were split in two
+by a pause, and one lost a part to the noise checks.
 
 
 ## Nothing by accident
