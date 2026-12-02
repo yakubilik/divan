@@ -35,6 +35,7 @@ from divan.server import Server  # noqa: E402
 
 TUNNEL_IP = "203.0.113.4"
 BLOB = {"claudeAiOauth": {"accessToken": "sk-test-not-a-real-token"}}
+RENEWED_BLOB = {"claudeAiOauth": {"accessToken": "dummy-renewed-token"}}
 
 
 def ws_call(client: TestClient, token: str, typ: str, data: dict, headers: dict | None = None) -> dict:
@@ -60,24 +61,34 @@ def setup(monkeypatch):
     srv = Server(Config.load())
     account = acct.Account(id="acc1", provider="claude", label="work", home=str(Path(HOME) / "acc1"))
     srv.accounts[account.id] = account
-    calls: list[str] = []
+    acct._write_credentials(account, BLOB)
+    calls: list[tuple[str, str]] = []
+    original_export, original_import = acct.export_credentials, acct.import_credentials
 
     def refresh(a):
         a.logged_in = True
         return a
 
     def export(a):
-        calls.append("export")
-        return BLOB
+        calls.append(("export", a.home))
+        return original_export(a)
 
     def import_(a, blob):
-        calls.append("import")
-        return a
+        calls.append(("import", a.home))
+        return original_import(a, blob)
+
+    def verify(a):
+        calls.append(("verify", a.home))
+        assert a is not account and a.home != account.home
+        assert original_export(account) == BLOB
+        assert original_export(a) == BLOB
+        acct._write_credentials(a, RENEWED_BLOB)
+        return True, ""
 
     monkeypatch.setattr(servermod.acct, "refresh", refresh)
     monkeypatch.setattr(servermod.acct, "export_credentials", export)
     monkeypatch.setattr(servermod.acct, "import_credentials", import_)
-    monkeypatch.setattr(servermod.acct, "verify_signed_in", lambda a: (True, ""))
+    monkeypatch.setattr(servermod.acct, "verify_signed_in", verify)
     monkeypatch.setattr(srv, "_save_accounts", lambda: None)
     # The tunnel's header is believed only from this machine (cloudflared runs
     # here), so the test client speaks from loopback.
@@ -106,7 +117,13 @@ def test_tailnet_device_moves_a_signin_as_before(setup):
     assert out["data"]["credentials"] == BLOB and out["data"]["provider"] == "claude"
     out = ws_call(client, phone_tok, "account.import", {"account_id": "acc1", "credentials": BLOB})
     assert out["type"] == "ok" and out["data"]["verified"] is True, out
-    assert calls == ["export", "import"]
+    active_home = str(Path(HOME) / "acc1")
+    staged_home = calls[1][1]
+    assert staged_home != active_home
+    assert calls == [("export", active_home), ("import", staged_home),
+                     ("verify", staged_home), ("export", staged_home)]
+    assert not Path(staged_home).exists()
+    assert json.loads((Path(active_home) / ".credentials.json").read_text()) == RENEWED_BLOB
 
 
 @pytest.mark.parametrize("typ", ["account.export", "account.import"])

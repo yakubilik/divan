@@ -33,6 +33,7 @@ import { onAnyEvent } from '../lib/fleet';
 import { signIns, signInsWanting, type SignInSource } from '../lib/machine';
 import { useFleet } from '../lib/fleet';
 import { T } from '../lib/theme';
+import { t } from '../lib/i18n';
 import type { View } from '../lib/shell';
 import type { PoolView, Provider } from '../lib/protocol';
 import {
@@ -318,6 +319,14 @@ export function Pool({ hosts, order }: {
                 + 'account may spend past its plan are set on the phone.'
               : 'A chat whose sign-in is spent stops there and says so. Turn this on and the '
                 + 'computer moves it to another sign-in of the same tool instead.'}
+          </div>
+          <Choice label={t('poolApiFallback')}
+            value={view.settings.allow_api_fallback ? 'on' : 'off'}
+            options={[{ key: 'off', label: t('poolApiFallbackOff') },
+                      { key: 'on', label: t('poolApiFallbackOn') }]}
+            onChange={(v) => void set({ allow_api_fallback: v === 'on' })} />
+          <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
+            {t('poolApiFallbackHint')}
           </div>
           {!!blocked.length && (
             <div style={{ ...mono, fontSize: 11.5, color: T.ink3 }}>

@@ -1,0 +1,479 @@
+"""Account selection regressions with dummy credentials and in-memory providers."""
+import asyncio
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from divan import accounts as acct, pool, session as sessions
+from divan.config import Config
+from divan.db import DB
+from divan.providers.base import ProviderConfig, TurnResult
+from divan.providers.codex import CodexError, CodexProvider
+from divan.server import Server
+from divan.session import ChatSession
+
+REFRESH_ACCOUNT = acct.refresh
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch, tmp_path):
+    monkeypatch.setattr(acct.subprocess, 'run', Mock(side_effect=AssertionError('No real CLI')))
+    monkeypatch.setattr(acct, '_keychain_read', Mock(side_effect=AssertionError('No keychain')))
+    monkeypatch.setattr(acct, 'check_api_key', Mock(return_value=(False, 'Dummy rejection')))
+    monkeypatch.setattr(acct, 'verify_signed_in', Mock(return_value=(False, 'Dummy rejection')))
+    monkeypatch.setattr(acct, 'refresh', lambda a: a)
+    monkeypatch.setattr(sessions.preamble, 'build', lambda *args: '')
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+
+
+@pytest.fixture
+def host(tmp_path):
+    s = object.__new__(Server)
+    s.db = DB(tmp_path / 'db.sqlite')
+    s.cfg = SimpleNamespace(demo=False, save=Mock())
+    s.accounts = {a.id: a for a in [
+        acct.Account('default-claude', 'claude', 'Built-in', logged_in=True),
+        acct.Account('a', 'claude', 'First', home=str(tmp_path / 'a'), logged_in=True),
+        acct.Account('b', 'claude', 'Second', home=str(tmp_path / 'b'), logged_in=True),
+    ]}
+    s.limits = {}
+    s._usage_asked = {}
+    s._live_checked = {}
+    s.sessions = SimpleNamespace(sessions={}, peek=lambda cid: s.sessions.sessions.get(cid))
+    s.pool = pool.Pool(pool.Settings(enabled=True, use_overage='never'), lambda: s.accounts, s._limit_rows)
+    s.broadcast = AsyncMock()
+    s._save_accounts = Mock()
+    s.send_to = AsyncMock()
+    s.logins = {}
+    yield s
+    s.db._c.close()
+
+
+def chat_session(host, tmp_path, account='a'):
+    chat = host.db.create_chat(provider='claude', model='dummy', cwd=str(tmp_path),
+                               account_id=account, provider_session_id='dummy-resume', title='Dummy')
+    s = ChatSession(chat, host.db, Config(), host.broadcast, AsyncMock())
+    s._recap_now = Mock()
+    s._rename_if_due = Mock()
+    s._review_if_due = Mock()
+    host.sessions.sessions[chat['id']] = s
+    return chat, s
+
+
+def codex(tmp_path):
+    return CodexProvider(ProviderConfig(model='dummy', effort=None, perm_mode='suggest',
+                         cwd=str(tmp_path), session_id=None), AsyncMock(), AsyncMock())
+
+
+def block(host, aid='a', reset=None):
+    host.limits[aid] = {'five_hour': {'window': 'five_hour', 'utilization': 1.0,
+                                     'status': 'rejected', 'resets_at': reset}}
+
+
+def test_resolved_codex_home_reaches_spawn(monkeypatch, tmp_path):
+    async def go():
+        moved = tmp_path / 'moved'
+        monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'inherited'))
+        monkeypatch.setenv('DIVAN_CODEX_HOME', str(moved))
+        p = codex(tmp_path)
+        p.cfg.account_env = acct.default_accounts()[1].env()
+        p.attach_agent = AsyncMock()
+        p._read_loop = AsyncMock()
+        p._read_stderr = AsyncMock()
+        p._call = AsyncMock(side_effect=[{}, {'thread': {'id': 'dummy-thread'}}])
+        p._send = AsyncMock()
+        spawn = AsyncMock(return_value=SimpleNamespace())
+        monkeypatch.setattr('divan.providers.codex.asyncio.create_subprocess_exec', spawn)
+        monkeypatch.setattr('divan.providers.codex.tools.find_cli', lambda _: '/dummy/codex')
+        await p._ensure()
+        await asyncio.gather(p._reader, p._stderr_reader)
+        assert spawn.call_args.kwargs['env']['CODEX_HOME'] == str(moved)
+        p.cfg.account_home = str(tmp_path / 'explicit')
+        assert p._env()['CODEX_HOME'] == p.cfg.account_home
+        monkeypatch.delenv('DIVAN_CODEX_HOME')
+        p.cfg.account_home = None
+        p.cfg.account_env = acct.default_accounts()[1].env()
+        assert 'CODEX_HOME' not in p._env()
+    asyncio.run(go())
+
+
+def test_block_without_reset_never_runs_provider(host, tmp_path):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        host.accounts = {'a': host.accounts['a']}
+        block(host)
+        s.pool_pick = host._pool_pick
+        p = SimpleNamespace(run=AsyncMock(), close=AsyncMock())
+        s._make_provider = Mock(return_value=p)
+        assert isinstance(await host._pool_pick(chat), pool.Stop)
+        await s.send('Dummy message', None)
+        await s.running
+        p.run.assert_not_awaited()
+        assert host.db.get_chat(chat['id'])['status'] == 'idle'
+        assert any(e['event'] == 'pool.exhausted' for e in host.db.events(chat['id']))
+    asyncio.run(go())
+
+
+def test_wait_limit_and_picker_failure_cannot_bypass_block(host, tmp_path):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        plan = pool.Wait(123, True)
+        s._wait_for_reset = AsyncMock(return_value=True)
+        s.pool_pick = AsyncMock(return_value=plan)
+        s.queued.append(('Queued dummy', []))
+        assert await s._settle(chat, plan, 'limit') is None
+        assert s._wait_for_reset.await_count == sessions.MAX_WAITS
+        assert not s.queued
+        s.pool_pick = AsyncMock(side_effect=RuntimeError('Dummy failure'))
+        await s._pool_before_turn(chat)
+        assert isinstance(s._pending_wait, pool.Stop)
+        assert await s._settle(chat, plan, 'limit') is None
+        s.pool_pick = AsyncMock(return_value=None)
+        assert await s._settle(chat, plan, 'limit') == chat
+        s.pool_pick = AsyncMock(return_value='b')
+        assert (await s._settle(chat, plan, 'limit'))['account_id'] == 'b'
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('outcome', ['stop', 'wait_exhausted', 'wait_reset', 'wait_switch'])
+def test_queued_send_settles_pool_before_running(host, tmp_path, outcome):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        started, finish_first = asyncio.Event(), asyncio.Event()
+        waiting, reset = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def run(account, prompt, attachments):
+            calls.append((account, prompt))
+            if len(calls) == 1:
+                started.set()
+                await finish_first.wait()
+            return TurnResult('dummy-resume', None, None, 1, 1)
+
+        def provider(current):
+            return SimpleNamespace(
+                run=lambda prompt, attachments: run(current['account_id'], prompt, attachments),
+                steer=AsyncMock(return_value=False), has_pending=lambda: False, close=AsyncMock())
+
+        async def wait(until, stay):
+            waiting.set()
+            await reset.wait()
+            if outcome == 'wait_reset':
+                s.pool_pick.return_value = None
+            elif outcome == 'wait_switch':
+                s.pool_pick.return_value = 'b'
+            return True
+
+        s._make_provider = provider
+        s.pool_pick = AsyncMock(return_value=None)
+        s._wait_for_reset = AsyncMock(side_effect=wait)
+        try:
+            assert not await s.send('First dummy message', None)
+            await asyncio.wait_for(started.wait(), 1)
+            assert await s.send('Second dummy message', None)
+            s.pool_pick.return_value = pool.Stop() if outcome == 'stop' else pool.Wait(123, True)
+            finish_first.set()
+            if outcome != 'stop':
+                await asyncio.wait_for(waiting.wait(), 1)
+                assert calls == [('a', 'First dummy message')]
+                assert s.is_busy()
+                reset.set()
+            await asyncio.wait_for(s.running, 1)
+            events = host.db.events(chat['id'])
+            if outcome in {'stop', 'wait_exhausted'}:
+                assert calls == [('a', 'First dummy message')]
+                assert any(e['event'] == 'pool.exhausted' for e in events)
+                assert not s.queued
+                if outcome == 'wait_exhausted':
+                    assert s._wait_for_reset.await_count == sessions.MAX_WAITS
+            else:
+                assert len(calls) == 2
+                assert calls[1][0] == ('b' if outcome == 'wait_switch' else 'a')
+                assert calls[1][1].endswith('Second dummy message')
+                assert not any(e['event'] == 'pool.exhausted' for e in events)
+            started_events = [c.args[0] for c in host.broadcast.await_args_list
+                              if c.args[0]['event'] == 'turn.started']
+            assert len(started_events) == len(calls)
+            assert len([e for e in events if e['event'] == 'message.user']) == 2
+            assert s._pending_wait is None
+            assert host.db.get_chat(chat['id'])['status'] == 'idle'
+        finally:
+            if s.running and not s.running.done():
+                s.running.cancel()
+                await asyncio.gather(s.running, return_exceptions=True)
+            if s.provider:
+                await s.provider.close()
+    asyncio.run(go())
+
+
+def test_quota_follows_provider_after_chat_account_change(host, tmp_path):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        # No CLI starts: only construct the provider and deliver its dummy report.
+        p = s._build_provider(chat)
+        s.provider = p
+        s.is_busy = lambda: True
+        host.db.update_chat(chat['id'], account_id='b', provider='codex')
+        await p.emit('limits', {'window': 'five_hour', 'status': 'rejected', 'utilization': 1.0}, False)
+        event = host.broadcast.call_args.args[0]
+        assert event['data']['account_id'] == 'a'
+        assert event['data']['provider'] == 'claude'
+        assert host._remember_limits(event) == 'a'
+        assert 'a' in host.db.load_limits() and 'b' not in host.db.load_limits()
+        assert host._sessions_on('a') == [s]
+        assert host._sessions_on('b') == []
+        s.handover = AsyncMock()
+        await host._pool_sweep('a')
+        s.handover.assert_awaited_once_with(None, 'limit')
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('flow', ['key', 'import'])
+def test_rejected_credentials_leave_chats_and_account_untouched(host, tmp_path, monkeypatch, flow):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        before = host.db.get_chat(chat['id'])
+        a = host.accounts['a']
+        path = acct._cred_path(a)
+        path.parent.mkdir()
+        path.write_text(json.dumps({'claudeAiOauth': {'accessToken': 'dummy-old'}}))
+        original = path.read_bytes()
+        s.reconfigure = AsyncMock()
+        host._release_chats = AsyncMock(side_effect=AssertionError('Must retain bindings'))
+        if flow == 'key':
+            await host.h_account_login(None, {'account_id': 'a', 'method': 'api_key', 'api_key': 'dummy-invalid'}, None)
+            assert host.send_to.call_args.args[1]['data']['ok'] is False
+        else:
+            result = await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
+                        {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy-invalid'}}})
+            assert result['verified'] is False
+        assert host.accounts['a'] is a
+        assert path.read_bytes() == original
+        assert host.db.get_chat(chat['id']) == before
+        s.reconfigure.assert_not_awaited()
+        host._save_accounts.assert_not_called()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('flow', ['key', 'import'])
+def test_validated_credentials_refresh_without_unbinding(host, tmp_path, monkeypatch, flow):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        before = host.db.get_chat(chat['id'])
+        s.reconfigure = AsyncMock()
+        monkeypatch.setattr(acct, 'check_api_key', Mock(return_value=(True, '')))
+        staged = []
+        def verify(candidate):
+            assert candidate.home != host.accounts['a'].home
+            staged.append(Path(candidate.home))
+            acct._write_credentials(candidate, {'claudeAiOauth': {'accessToken': 'dummy-renewed'}})
+            return True, ''
+        monkeypatch.setattr(acct, 'verify_signed_in', verify)
+        if flow == 'key':
+            await host.h_account_login(None, {'account_id': 'a', 'method': 'api_key', 'api_key': 'dummy-valid'}, None)
+            assert host.accounts['a'].api_key == 'dummy-valid'
+        else:
+            result = await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
+                        {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy-new'}}})
+            assert result['verified'] is True
+            assert acct.export_credentials(host.accounts['a'])['claudeAiOauth']['accessToken'] == 'dummy-renewed'
+            assert not staged[0].exists()
+        assert host.db.get_chat(chat['id']) == before
+        assert host.accounts['a'].home == str(tmp_path / 'a')
+        s.reconfigure.assert_awaited_once()
+    asyncio.run(go())
+
+
+def test_failed_oauth_validation_does_not_mutate_account(monkeypatch, tmp_path):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'), api_key='dummy-old', logged_in=True)
+    seen = []
+    def reject(candidate):
+        seen.append(candidate)
+        assert candidate is not a and candidate.home != a.home
+        assert a.api_key == 'dummy-old'
+        return False, 'Dummy rejection'
+    monkeypatch.setattr(acct, 'verify_signed_in', reject)
+    returned, ok, _ = acct.login_with_key(a, 'sk-ant-oat-x')
+    assert not ok and returned is a and a.api_key == 'dummy-old' and a.logged_in
+    assert not Path(seen[0].home).exists()
+
+
+def test_codex_structured_auth_failures_and_usage_reset(tmp_path):
+    async def go():
+        p = codex(tmp_path)
+        p._ensure = AsyncMock()
+        p.close = AsyncMock()
+        usage = {'last': {'inputTokens': 7, 'outputTokens': 3, 'totalTokens': 10}}
+        async def turn(method, params):
+            assert method == 'turn/start'
+            await p._notification('thread/tokenUsage/updated', {'tokenUsage': usage})
+            await p._notification('turn/completed', {'turn': {'status': 'completed'}})
+            return {'turn': {'id': 'dummy'}}
+        p._call = turn
+        assert (await p.run('First')).usage['total_tokens'] == 10
+        async def no_usage(method, params):
+            await p._notification('turn/completed', {'turn': {'status': 'completed'}})
+            return {'turn': {'id': 'dummy'}}
+        p._call = no_usage
+        assert (await p.run('Second')).usage is None
+        for info, auth in [('unauthorized', True), ('usageLimitExceeded', False),
+                           ('activeTurnNotSteerable', False),
+                           ({'httpConnectionFailed': {'httpStatusCode': 401}}, True),
+                           ({'httpConnectionFailed': {'httpStatusCode': 402}}, False),
+                           ({'httpConnectionFailed': {'httpStatusCode': 429}}, False),
+                           ({'httpConnectionFailed': {'httpStatusCode': 503}}, False)]:
+            err = {'message': 'Dummy error', 'codexErrorInfo': info}
+            p._ensure = AsyncMock(side_effect=CodexError(err))
+            assert (await p.run('Startup')).auth_failed is auth
+            p._ensure = AsyncMock()
+            p._call = AsyncMock(side_effect=CodexError(err))
+            assert (await p.run('Request')).auth_failed is auth
+            async def failed(method, params):
+                await p._notification('error', {'error': err, 'willRetry': False})
+                await p._notification('turn/completed', {'turn': {'status': 'failed', 'error': err}})
+                return {}
+            p._call = failed
+            assert (await p.run('Turn')).auth_failed is auth
+        p._call = no_usage
+        assert not (await p.run('Recovered')).auth_failed
+    asyncio.run(go())
+
+
+def test_rpc_preserves_structured_auth_failure(tmp_path):
+    async def go():
+        p = codex(tmp_path)
+        future = asyncio.get_running_loop().create_future()
+        p._pending[1] = future
+        await p._handle({'id': 1, 'error': {'message': 'Dummy refusal', 'data': {'codexErrorInfo': 'unauthorized'}}})
+        with pytest.raises(CodexError) as caught:
+            await future
+        assert caught.value.auth_failed
+    asyncio.run(go())
+
+
+def test_codex_auth_failure_reaches_session_recovery(host, tmp_path, monkeypatch):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        host.db.update_chat(chat['id'], provider='codex')
+        chat = host.db.get_chat(chat['id'])
+        monkeypatch.setattr(sessions, 'AUTH_RETRY_DELAY_S', 0)
+        p = codex(tmp_path)
+        p._ensure = AsyncMock(side_effect=CodexError({'codexErrorInfo': 'unauthorized'}))
+        s.provider = p
+        failed = await p.run('Dummy')
+        s.live_account = AsyncMock(return_value='b')
+        async def swap(current):
+            s._provider_owner = s._session_owner(current)
+            s.provider = SimpleNamespace(run=AsyncMock(return_value=(
+                TurnResult('dummy', None, None, 1, 1) if current['account_id'] == 'b' else failed)))
+        s._swap_provider = swap
+        result, owner = await s._past_auth_failure(failed, 'codex:a', 'Dummy', 'Dummy', None)
+        assert not result.is_error and owner == 'codex:b'
+        assert host.db.get_chat(chat['id'])['account_id'] == 'b'
+    asyncio.run(go())
+
+
+def test_api_fallback_is_explicit_and_separate_from_overage(host):
+    async def go():
+        a = host.accounts['a']
+        host.accounts = {'a': a, 'b': replace(a, id='b', api_key='dummy-metered', plan='api')}
+        block(host)
+        host._signed_in = AsyncMock(return_value=True)
+        assert host.pool.candidates('claude', {'a'}) == []
+        assert isinstance(await host._pool_plan('claude', 'a'), pool.Stop)
+        assert await host._first_signed_in('claude', {'a'}) is None
+        # Selecting a metered account explicitly is not an automatic fallback.
+        assert await host._pool_pick({'provider': 'claude', 'account_id': 'b'}) is None
+        assert host._account('b', 'claude') is host.accounts['b']
+        await host.h_pool_set(None, {'allow_api_fallback': True})
+        assert host.cfg.pool['allow_api_fallback'] is True
+        assert await host._pool_plan('claude', 'a') == 'b'
+        assert await host._first_signed_in('claude', {'a'}) == 'b'
+        host.pool.settings.allow_api_fallback = False
+        host.accounts['b'] = replace(a, id='b', api_key='sk-ant-oat-x', plan='subscription')
+        assert host.pool.candidates('claude', {'a'}) == ['b']
+        block(host, 'b')
+        assert await host._first_signed_in('claude', {'a'}) is None
+        assert not pool.Settings.from_dict({'allow_api_fallback': 'yes'}).allow_api_fallback
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('success', [False, True])
+def test_codex_key_login_stages_before_replacing_credentials(monkeypatch, tmp_path, success):
+    a = acct.Account('c', 'codex', 'Dummy', home=str(tmp_path / 'active'), logged_in=True)
+    acct._write_credentials(a, {'OPENAI_API_KEY': 'dummy-old'})
+    monkeypatch.setattr(acct, 'check_api_key', Mock(return_value=(True, '')))
+    monkeypatch.setattr(acct.tools, 'find_cli', lambda _: '/dummy/codex')
+    staged = []
+    def run(argv, **kwargs):
+        home = Path(kwargs['env']['CODEX_HOME'])
+        staged.append(home)
+        assert home != Path(a.home)
+        assert acct.export_credentials(a) == {'OPENAI_API_KEY': 'dummy-old'}
+        (home / 'auth.json').write_text(json.dumps({'OPENAI_API_KEY': 'dummy-new'}))
+        return SimpleNamespace(returncode=0 if success else 1, stderr='', stdout='Dummy failure')
+    monkeypatch.setattr(acct.subprocess, 'run', run)
+    result, ok, _ = acct.login_with_key(a, 'dummy-new')
+    assert ok is success
+    assert acct.export_credentials(a)['OPENAI_API_KEY'] == ('dummy-new' if success else 'dummy-old')
+    assert not staged[0].exists()
+    if success:
+        assert result.id == a.id and result.home == a.home and result.plan == 'api'
+    else:
+        assert result is a
+
+
+def test_codex_login_status_identifies_metered_accounts(monkeypatch, tmp_path):
+    a = acct.Account('c', 'codex', 'Dummy', home=str(tmp_path))
+    monkeypatch.setattr(acct.tools, 'find_cli', lambda _: '/dummy/codex')
+    monkeypatch.setattr(acct.subprocess, 'run', Mock(return_value=SimpleNamespace(
+        stdout='', stderr='Logged in using an API key', returncode=0)))
+    REFRESH_ACCOUNT(a)
+    assert a.logged_in and a.plan == 'api'
+    candidates = pool.Pool(pool.Settings(), lambda: {'c': a}, lambda _: [])
+    assert candidates.candidates('codex') == []
+    candidates.settings.allow_api_fallback = True
+    assert candidates.candidates('codex') == ['c']
+
+
+def test_successful_credential_refresh_leaves_running_turn_intact(host, tmp_path):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        provider = SimpleNamespace(close=AsyncMock(), interrupt=AsyncMock())
+        s.provider = provider
+        s.is_busy = lambda: True
+        await host._refresh_account_chats('a')
+        assert s.dirty and s.provider is provider
+        provider.close.assert_not_awaited()
+        provider.interrupt.assert_not_awaited()
+        assert host.db.get_chat(chat['id'])['provider_session_id'] == 'dummy-resume'
+        s.is_busy = lambda: False
+        await host._refresh_account_chats('a')
+        provider.close.assert_awaited_once()
+        assert s.provider is None
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('auth', [False, True])
+def test_retries_obey_pool_blocks_before_reopening_provider(host, tmp_path, monkeypatch, auth):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        host.accounts = {'a': host.accounts['a']}
+        host.limits['a'] = {'five_hour': {'window': 'five_hour', 'status': 'allowed', 'utilization': 0.9}}
+        assert host.pool.state('a', 'claude').blocked
+        s.pool_pick = host._pool_pick
+        s._swap_provider = AsyncMock()
+        monkeypatch.setattr(sessions, 'LIMIT_BLIP_DELAY_S', 0)
+        monkeypatch.setattr(sessions, 'AUTH_RETRY_DELAY_S', 0)
+        result = TurnResult(None, None, None, None, None, True, 'Usage limit', auth_failed=auth)
+        if auth:
+            await s._past_auth_failure(result, 'claude:a', 'Dummy', 'Dummy', None)
+        else:
+            await s._past_limit_blip(result, 'claude:a', 'Dummy', None)
+        s._swap_provider.assert_not_awaited()
+        assert s._handover == (None, 'limit')
+    asyncio.run(go())

@@ -665,7 +665,7 @@ export const useStore = create<State>((set, get) => {
       // second subscription's numbers never show up under the first.
       case 'limits': {
         const chat = ev.chat_id ? get().chats[ev.chat_id] : null;
-        const key = chat?.account_id || `default-${chat?.provider ?? 'claude'}`;
+        const key = ev.data?.account_id || chat?.account_id || `default-${chat?.provider ?? 'claude'}`;
         const at = Date.now() / 1000;
         // `windows` is the whole plan; the fields beside it describe only the
         // window the tool singled out. Take the list when it is there, and fall

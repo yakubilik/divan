@@ -26,6 +26,29 @@ from .base import Provider, ProviderConfig, TurnResult
 
 log = logging.getLogger("rac.codex")
 
+
+def _auth_failed(error) -> bool:
+    """Only a structured authentication refusal triggers account recovery."""
+    if isinstance(error, BaseException):
+        return bool(getattr(error, "auth_failed", False)) or (
+            error.__cause__ is not None and _auth_failed(error.__cause__))
+    if not isinstance(error, dict):
+        return False
+    info = error.get("codexErrorInfo")
+    if info == "unauthorized" or error.get("code") in (401, "unauthorized"):
+        return True
+    data = error.get("data")
+    if isinstance(data, dict) and _auth_failed(data):
+        return True
+    return isinstance(info, dict) and any(
+        isinstance(v, dict) and v.get("httpStatusCode") == 401 for v in info.values())
+
+
+class CodexError(RuntimeError):
+    def __init__(self, error: dict):
+        super().__init__(error.get("message") or "Codex request failed")
+        self.auth_failed = _auth_failed(error)
+
 EFFORTS = ["low", "medium", "high", "xhigh"]
 # perm_mode -> (approvalPolicy, sandbox)
 PERM_MODES: dict[str, tuple[str, str]] = {
@@ -116,6 +139,7 @@ class CodexProvider(Provider):
         self._turn_done: asyncio.Event | None = None
         self._turn_result: dict | None = None
         self._turn_error: str | None = None
+        self._turn_auth_failed = False
         self._usage: dict | None = None
         self._session_allow_cmds = False
         # per-turn streaming state
@@ -145,9 +169,9 @@ class CodexProvider(Provider):
     # ── process / rpc ──────────────────────────────────────────────────────
     def _env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+        env.pop("CODEX_HOME", None)
         env.update({k: v for k, v in self.cfg.account_env.items()
                     if not k.startswith(("CLAUDE", "ANTHROPIC"))})
-        env.pop("CODEX_HOME", None)
         if self.cfg.account_home:
             env["CODEX_HOME"] = self.cfg.account_home
         if self.cfg.chat_id:
@@ -333,7 +357,7 @@ class CodexProvider(Provider):
             fut = self._pending.get(m["id"])
             if fut and not fut.done():
                 if "error" in m:
-                    fut.set_exception(RuntimeError(m["error"].get("message", "codex error")))
+                    fut.set_exception(CodexError(m["error"]))
                 else:
                     fut.set_result(m.get("result"))
             return
@@ -454,11 +478,13 @@ class CodexProvider(Provider):
             err = (p.get("error") or {}).get("message")
             if err and not p.get("willRetry"):
                 self._turn_error = err
+                self._turn_auth_failed = _auth_failed(p.get("error"))
         elif method == "turn/completed":
             turn = p.get("turn") or {}
             self._turn_result = turn
             if turn.get("status") == "failed" and turn.get("error"):
                 self._turn_error = turn["error"].get("message") or self._turn_error
+                self._turn_auth_failed = self._turn_auth_failed or _auth_failed(turn["error"])
             if self._turn_done:
                 self._turn_done.set()
 
@@ -521,11 +547,14 @@ class CodexProvider(Provider):
     # ── Provider API ───────────────────────────────────────────────────────
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         started = time.monotonic()
+        self._usage = None
+        self._turn_auth_failed = False
         try:
             await self._ensure()
         except Exception as exc:
             await self.close()
-            return TurnResult(self._thread_id, None, None, None, None, True, self._error_detail(f"codex could not start: {exc}"))
+            return TurnResult(self._thread_id, None, None, None, None, True,
+                              self._error_detail(f"codex could not start: {exc}"), auth_failed=_auth_failed(exc))
 
         self._segment, self._seg_text, self._streamed = 0, [], 0
         self._started_items = set()
@@ -544,7 +573,8 @@ class CodexProvider(Provider):
             self._turn_id = (r or {}).get("turn", {}).get("id")
         except Exception as exc:
             await self.close()
-            return TurnResult(self._thread_id, None, None, None, None, True, self._error_detail(f"turn/start failed: {exc}"))
+            return TurnResult(self._thread_id, None, None, None, None, True,
+                              self._error_detail(f"turn/start failed: {exc}"), auth_failed=_auth_failed(exc))
 
         return await self._finish_turn(started)
 
@@ -594,7 +624,7 @@ class CodexProvider(Provider):
                      "total_tokens": last.get("totalTokens")}
         return TurnResult(session_id=self._thread_id, cost_usd=None, usage=usage, duration_ms=dur,
                           num_turns=None, is_error=is_err, error=self._error_detail(self._turn_error or "Codex turn failed") if is_err else None,
-                          stop_reason=status)
+                          stop_reason=status, auth_failed=is_err and self._turn_auth_failed)
 
     async def interrupt(self) -> None:
         if self._proc is None or not self._thread_id or not self._turn_id:

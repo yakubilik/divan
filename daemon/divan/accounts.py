@@ -26,10 +26,11 @@ import subprocess
 import sys
 import threading
 import time
+import tempfile
 
 if sys.platform != "win32":
     import pty
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
@@ -238,6 +239,8 @@ class Account:
         """Environment for running this account's CLI."""
         e = dict(os.environ)
         e.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        if self.provider == "codex":
+            e.pop("CODEX_HOME", None)
         # The built-in account uses the tool's own folder, which the tool finds
         # by itself — unless this daemon was pointed at another (`machine_home`).
         home = self.home or machine_home_moved(self.provider)
@@ -366,8 +369,8 @@ def refresh(acc: Account) -> Account:
             acc.detail = out.strip().splitlines()[0][:80] if out.strip() else ""
             m = re.search(r"\(([^)]{1,20})\)", acc.detail)
             if acc.logged_in:
-                acc.plan = (m.group(1).strip().lower() if m
-                            else "api" if acc.api_key else "")
+                acc.plan = ("api" if acc.api_key or "api key" in out.lower()
+                            else m.group(1).strip().lower() if m else "")
     except Exception as exc:
         acc.detail = str(exc)[:80]
     if acc.logged_in and auth_broken(acc):
@@ -967,6 +970,14 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         raise Err("wrong_provider", "that sign-in is not a Claude sign-in")
     if acc.provider == "codex" and "tokens" not in blob and "OPENAI_API_KEY" not in blob:
         raise Err("wrong_provider", "that sign-in is not a Codex sign-in")
+    _write_credentials(acc, blob)
+    acc.api_key = None
+    acc.auth_failed_at = None
+    acc.imported = True
+    return refresh(acc)
+
+
+def _write_credentials(acc: Account, blob: dict) -> None:
     p = _cred_path(acc)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(p.suffix + ".tmp")
@@ -985,8 +996,23 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         # Windows refuses the swap while the CLI holds the file open
         tmp.unlink(missing_ok=True)
         raise Err("credentials_locked", "the tool is using that file — close it and try again")
-    acc.imported = True
-    return refresh(acc)
+
+
+def verified_import(acc: Account, blob: dict) -> tuple[Account, bool, str]:
+    """Validate in a disposable home before replacing the account's sign-in."""
+    if not acc.home:
+        raise Err("default_account", "copy the sign-in into an account you added, not this computer's own")
+    with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
+        candidate = replace(acc, home=home, api_key=None, auth_failed_at=None)
+        import_credentials(candidate, blob)
+        ok, why = verify_signed_in(candidate)
+        if not ok:
+            return acc, False, why
+        # Verification may have renewed the token; install that version.
+        verified = export_credentials(candidate)
+        _write_credentials(acc, verified)
+        candidate.home = acc.home
+        return candidate, True, ""
 
 
 def is_oauth_token(key: str | None) -> bool:
@@ -1032,31 +1058,37 @@ def login_with_key(acc: Account, key: str) -> tuple[Account, bool, str]:
     if acc.provider == "claude" and is_oauth_token(key):
         # The models list takes keys, not this token; a real round-trip through
         # the CLI is the check that means something.
-        before = acc.api_key
-        acc.api_key = key
-        ok, why = verify_signed_in(acc)
-        if not ok:
-            acc.api_key = before
-            return refresh(acc), False, why or "the service did not accept that token"
-        return refresh(acc), True, ""
+        with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
+            candidate = replace(acc, home=home, api_key=key, auth_failed_at=None)
+            ok, why = verify_signed_in(candidate)
+            if not ok:
+                return acc, False, why or "the service did not accept that token"
+            refresh(candidate)
+            candidate.home = acc.home
+            return candidate, True, ""
     ok, why = check_api_key(key, acc.provider)
     if not ok:
-        return refresh(acc), False, why
+        return acc, False, why
     if acc.provider == "claude":
-        return set_api_key(acc, key), True, ""
+        return set_api_key(replace(acc, auth_failed_at=None), key), True, ""
     cli = tools.find_cli("codex")
     if not cli:
         return acc, False, "the codex CLI is not installed"
-    try:
-        r = subprocess.run([cli, "login", "--with-api-key"], input=key + "\n",
-                           capture_output=True, text=True, timeout=60, env=acc.env())
-    except Exception as exc:
-        return acc, False, str(exc)[:160]
-    acc = refresh(acc)
-    if acc.logged_in:
-        return acc, True, ""
-    out = ((r.stderr or "") + (r.stdout or "")).strip()
-    return acc, False, (out.splitlines()[-1][:160] if out else "the tool did not accept that key")
+    with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
+        candidate = replace(acc, home=home, api_key=None, auth_failed_at=None)
+        try:
+            r = subprocess.run([cli, "login", "--with-api-key"], input=key + "\n",
+                               capture_output=True, text=True, timeout=60, env=candidate.env())
+            refresh(candidate)
+            if r.returncode == 0 and candidate.logged_in:
+                _write_credentials(acc, export_credentials(candidate))
+                candidate.home = acc.home
+                candidate.plan = "api"
+                return candidate, True, ""
+        except Exception as exc:
+            return acc, False, str(exc)[:160]
+        out = ((r.stderr or "") + (r.stdout or "")).strip()
+        return acc, False, (out.splitlines()[-1][:160] if out else "the tool did not accept that key")
 
 
 def set_api_key(acc: Account, key: str) -> Account:
