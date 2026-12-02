@@ -86,6 +86,16 @@ the chat's own tool and sign-in.
 A review spends the chat's sign-in like a turn does. The Codex review has not
 been run against a signed-in Codex.
 
+## Skills that change during a chat
+
+A chat keeps the skill index it started with in its system prompt, so that the
+prompt stays cached. When a skill is written, archived or installed after
+that, Hermes tells its own agent on the next turn with a note behind the
+message instead of rebuilding the prompt (`stage_skills_index_note`). The same
+note, made by the same function, goes with the next message here. It is asked
+for after each turn and after each review, off the turn's path, because
+starting Hermes takes a few seconds.
+
 ## Upkeep
 
 Hermes Agent tends its skill library itself: its curator marks skills nobody

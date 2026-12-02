@@ -590,3 +590,48 @@ def test_hermes_curator_runs_by_hermes_own_schedule(monkeypatch, tmp_path, conso
         assert out["ran"] is False and "consolidate" in out["why"]
     else:
         assert out == {"ran": True, "summary": ["curator: idle 7200.0"], "auto": {"checked": 3, "archived": 1}}
+
+
+def test_a_skills_note_goes_with_the_next_message_once(tmp_path):
+    """Hermes's note on skills that changed since the chat's prompt was built
+    rides behind the next message, as Hermes delivers it, and is then what
+    the chat was last told."""
+    import tempfile
+    from divan.config import Config
+    from divan.db import DB
+    from divan.providers.base import Provider, TurnResult
+    from divan.session import ChatSession
+
+    sent = []
+
+    class Fake(Provider):
+        async def run(self, prompt, attachments=None):
+            sent.append(prompt)
+            return TurnResult("sess", None, None, 1, 1)
+
+        async def interrupt(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def catalog(self):
+            return {}
+
+    async def nothing(*a, **k):
+        pass
+
+    db = DB(tmp_path / "db.sqlite")
+    chat = db.create_chat(provider="claude", model="opus", effort="high", perm_mode="bypass",
+                          cwd=tempfile.mkdtemp())
+    s = ChatSession(chat, db, Config(), nothing, nothing)
+    s.provider = Fake(ProviderConfig(model="opus", effort=None, perm_mode="bypass", cwd=chat["cwd"],
+                                     session_id=None), nothing, None)
+    s.provider.skills_note = "[System: The skills available in this conversation changed.]"
+
+    async def go():
+        await s._turn("first", None)
+        await s._turn("second", None)
+    asyncio.run(go())
+    assert sent[0].startswith("first") and sent[0].endswith("changed.]") and sent[1] == "second"
+    assert s.provider.skills_told.endswith("changed.]") and s.provider.skills_note is None

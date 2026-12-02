@@ -30,6 +30,7 @@ Where this differs from a tool called inside Hermes's own loop, and why:
     <hermes launcher> hermes_host.py prompt    # the system-prompt section, as JSON
     <hermes launcher> hermes_host.py summary   # a review's actions, in Hermes's words
     <hermes launcher> hermes_host.py maintain IDLE_S   # Hermes's curator, if it is due
+    <hermes launcher> hermes_host.py skills-note       # skills changed since a prompt
 
 Hermes's review after a turn (`agent/background_review.py`) is a fork of the
 agent, handed the conversation and one of Hermes's review prompts, allowed only
@@ -183,15 +184,45 @@ def prompt_section() -> dict[str, Any]:
         store = load_on_disk_store()
         blocks = [store.format_for_system_prompt(kind)
                   for kind, on in (("memory", memory_on), ("user", profile_on)) if on]
-    skills = ""
-    if names & {"skills_list", "skill_view", "skill_manage"}:
-        skills = pb.build_skills_system_prompt(
-            available_tools=names | host_tools(),
-            available_toolsets={"skills", "memory", *HOST_TOOLSETS})
     return {"tools": sorted(names), "guidance": " ".join(g for g in guidance if g),
-            "memory": [b for b in blocks if b], "skills": skills or "",
+            "memory": [b for b in blocks if b], "skills": skills_index(names),
             "cannot_serve": cannot_serve(),
             "review": review_settings(names, memory_on or profile_on)}
+
+
+def skills_index(names: set[str]) -> str:
+    """The skill index of Hermes's system prompt, as Hermes builds it now."""
+    if not names & {"skills_list", "skill_view", "skill_manage"}:
+        return ""
+    from agent import prompt_builder as pb
+
+    return pb.build_skills_system_prompt(
+        available_tools=names | host_tools(),
+        available_toolsets={"skills", "memory", *HOST_TOOLSETS}) or ""
+
+
+def skills_note(prompt: str, last_note: str | None = None) -> str | None:
+    """Hermes's turn note for skills that came or went since `prompt` was
+    built, or None when the chat already knows (`stage_skills_index_note`).
+    A chat keeps its system prompt for its life, so that it stays cached; a
+    skill written since then reaches it this way, behind the cached part.
+
+    Hermes's function is called as Hermes's gateway calls it for a fresh
+    agent each turn: what the chat was last told comes back to it as the
+    transcript's last note (`last_note`), and the index it compares with is
+    the one Hermes would build now (`skills_index`)."""
+    import types
+
+    from agent import skills_index_delta as delta
+    from agent import system_prompt as sp
+
+    index = skills_index(set(definitions()))
+    sp._skills_prompt = lambda agent: index
+    agent = types.SimpleNamespace()
+    history = [{"role": "user", "content": last_note}] if last_note else []
+    if delta.stage_skills_index_note(agent, prompt, history):
+        return getattr(agent, "_skills_index_note", None)
+    return None
 
 
 def review_settings(names: set[str], memory_on: bool) -> dict[str, Any] | None:
@@ -313,7 +344,7 @@ def main(argv: list[str]) -> int:
     os.environ.setdefault("HERMES_QUIET", "1")
     os.environ.setdefault("HERMES_REDACT_SECRETS", "true")
     command = argv[0] if argv else ""
-    if command in ("prompt", "summary", "maintain"):
+    if command in ("prompt", "summary", "maintain", "skills-note"):
         # Anything written to stdout while Hermes imports must not be read as
         # the answer, a child process's output included: the descriptor itself
         # is pointed at stderr, and the answer goes to a copy kept aside.
@@ -324,6 +355,8 @@ def main(argv: list[str]) -> int:
             result = prompt_section()
         elif command == "summary":
             result = summary(**json.load(sys.stdin))
+        elif command == "skills-note":
+            result = skills_note(**json.load(sys.stdin))
         else:
             result = maintain(float(argv[1]))
         answer.write(json.dumps(result) + "\n")
@@ -334,7 +367,7 @@ def main(argv: list[str]) -> int:
 
         anyio.run(serve)
         return 0
-    sys.stderr.write("usage: hermes_host.py serve | prompt | summary | maintain IDLE_S\n")
+    sys.stderr.write("usage: hermes_host.py serve | prompt | summary | maintain IDLE_S | skills-note\n")
     return 2
 
 
