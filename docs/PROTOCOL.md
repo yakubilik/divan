@@ -424,7 +424,7 @@ computers and relays to them (`daemon/divan/fleet.py`).
 * **ownership.** A peer belongs to the person (`people` in config.toml) whose
   device registered it; other people's devices neither see nor reach it.
 * **the gateway.** `/peer/<id>/ws` and `/peer/<id>/{upload,files,screen.jpg,
-  dictate,dictate/warm}` on the panel's own origin. The browser's token is
+  dictate,dictate/warm,plane/pass}` and the named Office routes on the panel's own origin. The browser's token is
   checked exactly as on `/ws` — same doors, tunnel lock and Access sign-in; a bad
   one is a 4401. The peer is then reached with the gateway's credential, which
   the browser never sees. A peer that is unknown, someone else's, asleep or
@@ -435,6 +435,44 @@ computers and relays to them (`daemon/divan/fleet.py`).
   `account.export` and `account.import` are refused there as well, answered
   `forbidden` by the gateway itself and never forwarded: a sign-in is moved
   from the phone over the tailnet, not by whoever holds the gateway.
+
+The peer Office frame uses `/peer/<id>/office/`. Its JS, WASM, font and
+`/peer/<id>/office-steps.js` are public build assets served by the gateway.
+Only `office/{stream,poll,chat,status,send,archive,report}` are forwarded;
+these require the browser's gateway token and the same peer ownership check.
+The gateway removes that token and authenticates upstream with the registered
+peer's credential. Office sends carry a stable `client_id` across retries.
+
+`GET /plane/pass` includes `forward: true` when the configured Plane can be
+served through this daemon's authenticated `/plane/forward/` mount. This is
+an additive capability field; older direct clients can ignore it.
+`GET /peer/<id>/plane/pass` returns `{base, upstream, forward, ticket, ticket_param}`.
+The gateway issues a peer ticket only when the remote pass explicitly reports
+`forward: true`. An absent or false capability (including a legacy peer or a
+peer without Plane) returns `forward: false`, an empty `base`, and no ticket,
+so clients retain the external-link fallback. Legacy direct passes without
+this field remain usable at their own board origin.
+`base` is the gateway's board origin, `upstream` is the selected peer's Plane
+origin, and `ticket_param` is `divan_peer_pass` (direct board passes continue to
+use `divan_pass`). The short-lived ticket binds the peer to the requesting
+paired device. The board listener on the gateway's port + 1 exchanges it for
+an HttpOnly pass and rechecks device pairing and peer ownership on requests.
+The selected board is remembered at that board origin; each peer document also
+pins its own signed `divan_peer_context` for navigation and subresources, and
+`x-divan-board-pass` for fetch requests. Another tab opening a different peer
+does not retarget that document's API calls or sockets. These fields are removed
+before requests reach Plane. Opening the local board with its own ticket switches back. Peer Plane session cookies are kept apart
+from the local board's and other peers' session cookies.
+
+Plane uses root paths, so the peer board is served on the separate board origin,
+not underneath `/peer/`. HTTP and WebSocket traffic reaches only the registered
+peer's authenticated `/plane/forward/` mount on its daemon port, including for
+link peers. That mount serves only the peer's configured Plane, with the peer's
+normal session, framing and work-item rules. Both daemons need this route.
+Through a public tunnel the gateway still needs a same-site `[plane] public`
+address pointing to its board listener; a missing public address leaves `base`
+empty and clients retain the external Plane link. No private Plane address
+needs to be reachable from the browser when the board gateway is configured.
 
 ## Resident agents
 

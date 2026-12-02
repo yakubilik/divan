@@ -47,7 +47,7 @@ import type {
 import { refusalText } from '../lib/refusal';
 import { signInState, signInWords } from '../lib/machine';
 import { START, inFlight, looksLikeEmailCode, sameSignIn, step } from '../lib/signin';
-import { left as leftWords } from './Accounts';
+import { left as leftWords } from '../lib/account-display';
 
 /** The daemon labels the machine's own account in English ("This computer's
  *  account") because it has no idea who is asking. i18n already carries the
