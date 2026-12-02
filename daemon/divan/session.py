@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from typing import Awaitable, Callable
 
 from .accounts import DEFAULT_ID
@@ -198,7 +199,10 @@ class ChatSession:
         # Messages typed while a turn was still going. The running turn drains
         # them one by one when it finishes, so the phone never has to stop the
         # agent just to get a word in.
-        self.queued: list[tuple[str, list[dict]]] = []
+        self.queued: list[tuple[str, list[dict], int]] = []
+        self._owned_deliveries: set[int] = set()
+        self._turn_id: str | None = None
+        self._stopped = asyncio.Event()
         # When the last message from the phone still owed a push was sent
         # (`_finish`). Read back from disk, so a turn that outlives a daemon
         # restart is still pushed: one newer than the chat's last idle was
@@ -254,7 +258,7 @@ class ChatSession:
         self.keychain = None
 
     # ── events ─────────────────────────────────────────────────────────────
-    async def emit(self, type_: str, payload: dict, persist: bool) -> None:
+    async def emit(self, type_: str, payload: dict, persist: bool) -> dict | None:
         if persist:
             # Something happened here, so an archived chat — archived by hand
             # or for going quiet — is back in the list, and told so before the
@@ -278,15 +282,26 @@ class ChatSession:
             if found:
                 payload = {**payload, "attachments": attachments.with_peaks(attachments.keep_views(found))}
         if persist:
-            ev = self.db.append_event(self.chat_id, type_, payload)
+            if type_ in ("turn.done", "turn.error"):
+                async with self.lock:
+                    ev = self.db.append_event(self.chat_id, type_, payload, turn_id=self._turn_id)
+            else:
+                steered = (type_ == "message.user" and self.is_busy() and not payload.get("queued"))
+                ev = self.db.append_event(self.chat_id, type_, payload,
+                                          turn_id=self._turn_id if steered else None)
+                if steered:
+                    self._owned_deliveries.add(ev["seq"])
             if type_ in ("turn.done", "turn.error"):
                 self._archived_mid_turn = False
         else:
             ev = {"seq": None, "chat_id": self.chat_id, "event": type_,
                   "data": payload, "ts": time.time()}
         await self.broadcast(ev)
+        return ev
 
     async def _set_status(self, status: str, **fields) -> None:
+        if status == "running" and self.pending:
+            status = "awaiting_approval"
         chat = self.db.update_chat(self.chat_id, status=status, **fields)
         await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
                               "data": chat, "ts": time.time()})
@@ -302,50 +317,41 @@ class ChatSession:
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self.pending[req_id] = fut
         self._approval_inputs[req_id] = tool_input
-        preview = _preview(tool, tool_input)
-        request = {"request_id": req_id, "tool": tool, "input": tool_input,
-                   "preview": preview, "danger": reason is not None, "reason": reason}
-        if hazard is not False:
-            request["hazard"] = hazard
-        await self.emit("approval.request", request, True)
-        await self._set_status("awaiting_approval", last_preview=preview)
-        chat = self.db.get_chat(self.chat_id) or {}
-        await self.notify("approval", {**chat, "preview": preview})
-        expired = False
         try:
-            decision = await asyncio.wait_for(fut, timeout=self.cfg.approval_timeout_s)
-        except asyncio.TimeoutError:
-            # Nobody answered. That is not a "no" anyone said: it is told as
-            # what it is, in the chat and to the agent, so neither the chat
-            # nor whatever the agent does next reads as if he had denied it —
-            # or as if the agent went ahead on its own (15 Oct 2026).
-            expired = True
-            structured = tool_input.get("kind") in ("mcp_elicitation", "user_input")
-            decision = "deny" if structured else EXPIRED
-        except asyncio.CancelledError:
-            # The agent stopped waiting: its CLI cancelled the callback, or the
-            # turn died under it. Nothing will ever answer this, and without a
-            # resolution every client keeps offering Allow on it for good and
-            # the chat reads as waiting on him (30 Oct 2026).
-            self.pending.pop(req_id, None)
-            await self.emit("approval.resolved", {"request_id": req_id, "decision": EXPIRED,
-                                                  "why": "cancelled", "note": CANCELLED_NOTE}, True)
+            preview = _preview(tool, tool_input)
+            request = {"request_id": req_id, "tool": tool, "input": tool_input,
+                       "preview": preview, "danger": reason is not None, "reason": reason}
+            if hazard is not False:
+                request["hazard"] = hazard
+            await self.emit("approval.request", request, True)
+            await self._set_status("awaiting_approval", last_preview=preview)
             chat = self.db.get_chat(self.chat_id) or {}
-            if not self.pending and chat.get("status") == "awaiting_approval":
-                await self._set_status("running")
+            await self.notify("approval", {**chat, "preview": preview})
+            try:
+                decision = await asyncio.wait_for(fut, timeout=self.cfg.approval_timeout_s)
+            except asyncio.TimeoutError:
+                structured = tool_input.get("kind") in ("mcp_elicitation", "user_input")
+                decision = "deny" if structured else EXPIRED
+                await self.emit("approval.resolved", {"request_id": req_id, "decision": EXPIRED,
+                                                      "why": "timeout", "note": EXPIRED_NOTE}, True)
+            else:
+                # Structured answers may contain secrets; only record the decision.
+                outcome = decision.get("decision", "deny") if isinstance(decision, dict) else decision
+                await self.emit("approval.resolved", {"request_id": req_id, "decision": outcome}, True)
+            return decision
+        except BaseException:
+            if self.db.approval_outcome(self.chat_id, req_id) is None:
+                await self.emit("approval.resolved", {"request_id": req_id, "decision": EXPIRED,
+                                                      "why": "cancelled", "note": CANCELLED_NOTE}, True)
             raise
         finally:
             self.pending.pop(req_id, None)
             self._approval_inputs.pop(req_id, None)
-        # Answers may contain secrets. Only the decision belongs in history.
-        if expired:
-            await self.emit("approval.resolved", {"request_id": req_id, "decision": EXPIRED,
-                                                  "why": "timeout", "note": EXPIRED_NOTE}, True)
-        else:
-            outcome = decision.get("decision", "deny") if isinstance(decision, dict) else decision
-            await self.emit("approval.resolved", {"request_id": req_id, "decision": outcome}, True)
-        await self._set_status("running")
-        return decision
+            if not fut.done():
+                fut.cancel()
+            chat = self.db.get_chat(self.chat_id) or {}
+            if chat.get("status") == "awaiting_approval":
+                await self._set_status("awaiting_approval" if self.pending else "running")
 
     def respond(self, request_id: str, decision: str, response: object = None) -> bool:
         """Answer a waiting request. False when it is no longer waiting: see `approval_gone`."""
@@ -596,7 +602,7 @@ class ChatSession:
         await self._set_status("running", last_preview=f"Usage limit — carries on at {at}")
         log.info("chat %s: waiting for the limit until %s (%s)", self.chat_id, at,
                  "same account" if stay else "every account is spent")
-        self._wake = asyncio.Event()
+        self._wake = self._stopped
         try:
             await asyncio.wait_for(self._wake.wait(), max(0.0, until - time.time()) + RESET_SLACK_S)
             return False
@@ -642,6 +648,7 @@ class ChatSession:
         if isinstance(plan, (Wait, Stop)):
             async with self.lock:
                 self.queued.clear()
+                self.db.cancel_deliveries(self.chat_id, ("pending", "running"))
             await self.emit("pool.exhausted", {
                 "account_id": chat.get("account_id"), "window": None,
                 "until": plan.until if isinstance(plan, Wait) else None,
@@ -737,6 +744,7 @@ class ChatSession:
             # do not leave messages queued for a chat that cannot run them.
             async with self.lock:
                 self.queued.clear()
+                self.db.cancel_deliveries(self.chat_id, ("pending", "running"))
             await self.emit("pool.exhausted", {
                 "account_id": chat.get("account_id"), "window": None, "until": None,
             }, True)
@@ -783,48 +791,46 @@ class ChatSession:
         said = {"client_id": client_id} if client_id else {}
         if phone:
             said["phone"] = True
-        # A key pasted into the message is taken out before anything else sees
-        # it: the timeline, the queue, the title and the prompt all get the
-        # placeholder, and the value is only in the keychain.
         text = await self._capture_secrets(text)
-        # The queue check and the turn's own drain share this lock, so a message
-        # can never land after the running turn decided the queue was empty.
         async with self.lock:
-            if self.is_busy():
+            busy = self.is_busy()
+            if busy and len(self.queued) >= MAX_QUEUED:
+                raise Err("busy", "too many queued messages")
+            if busy:
                 self.last_active = time.monotonic()
-                # Into the running turn, not behind it. The model picks the
-                # message up at its next step, the way a running Claude Code
-                # session takes what is typed into it — a thought added to a
-                # task should change the task, not wait for it to end.
-                # Nothing is already queued, or order would be lost: a message
-                # steered past one still waiting would arrive first.
-                if (not self.queued and self.provider is not None
-                        and await self.provider.steer(text, attachments or [])):
-                    await self.emit("message.user",
-                                    {"text": text, "attachments": attachments or [], **said}, True)
+                steered = (not self._stopped.is_set() and not self.queued and self.provider is not None
+                           and await self.provider.steer(text, attachments or []))
+                ev = await self.emit("message.user", {"text": text, "attachments": attachments or [],
+                                                     **({} if steered else {"queued": True}), **said}, True)
+                if steered:
                     return False
-                if len(self.queued) >= MAX_QUEUED:
-                    raise Err("busy", "too many queued messages")
-                self.queued.append((text, attachments or []))
-                await self.emit("message.user",
-                                {"text": text, "attachments": attachments or [], "queued": True, **said}, True)
+                self.queued.append((text, attachments or [], ev["seq"]))
+                self._owned_deliveries.add(ev["seq"])
                 return True
-            await self._prepare(text, attachments, announce=not silent, said=said)
+            # A preparation or broadcast failure leaves a retryable delivery,
+            # not a false ack inferred from the presence of a timeline bubble.
+            seq = None
+            if not silent:
+                ev = await self.emit("message.user", {"text": text, "attachments": attachments or [], **said}, True)
+                seq = ev["seq"]
+            self._stopped.clear()
+            await self._prepare(text, attachments, announce=False)
+            self._start_delivery(seq)
             self._unsaid = text if silent else None
             self.running = asyncio.create_task(self._run(text, attachments))
         return False
 
+    def _start_delivery(self, seq: int | None) -> None:
+        if self._stopped.is_set():
+            return
+        self._turn_id = new_id()
+        if seq is not None:
+            self.db.delivery_state(seq, "running", self._turn_id)
+            self._owned_deliveries.add(seq)
+
     async def hold(self, text: str, attachments: list[dict] | None,
                    client_id: str | None = None, phone: bool = False) -> tuple[str, list[dict]]:
-        """Take a message while the daemon is restarting, and start nothing.
-
-        It is written into the timeline at once — so the phone sees it arrive
-        and nobody types it twice — but it joins no queue and starts no turn:
-        either would keep the restart waiting on the very message it is
-        holding. The server keeps it on disk and hands it back to `release`
-        once the restart is over, or called off (`server.py`, held sends).
-        Returns the text as stored, keys already moved to the keychain.
-        """
+        """Accept durably during a restart without opening a provider turn."""
         said = {"client_id": client_id} if client_id else {}
         if phone:
             said["phone"] = True
@@ -833,15 +839,23 @@ class ChatSession:
                                          "queued": True, "held": True, **said}, True)
         return text, attachments or []
 
-    async def release(self, text: str, attachments: list[dict] | None) -> None:
-        """Run a held message now: behind the turn in flight, or as a turn of its
-        own. Already in the timeline, so it is not announced again."""
+    async def release(self, text: str, attachments: list[dict] | None, seq: int) -> bool:
+        """Hand a durable delivery to this session once, without another bubble."""
         async with self.lock:
+            rows = self.db.deliveries(self.chat_id, ("held", "pending", "running"))
+            if seq in self._owned_deliveries or not any(m["seq"] == seq for m in rows):
+                return False
             if self.is_busy():
-                self.queued.append((text, attachments or []))
-                return
+                # The queue itself is durable until its own turn finishes.
+                self.db.delivery_state(seq, "pending")
+                self.queued.append((text, attachments or [], seq))
+                self._owned_deliveries.add(seq)
+                return True
+            self._stopped.clear()
             await self._prepare(text, attachments, announce=False)
+            self._start_delivery(seq)
             self.running = asyncio.create_task(self._run(text, attachments))
+            return True
 
     async def _capture_secrets(self, text: str) -> str:
         if not secrets.find(text):
@@ -852,23 +866,12 @@ class ChatSession:
                  f", {len(got.failed)} refused" if got.failed else "")
         return got.text
 
-    async def resume(self, msgs: list[tuple[str, list[dict]]]) -> None:
-        """Run again a turn the process before this one did not finish.
-
-        The messages are already in the timeline — each was written down as it
-        arrived — so nothing is announced here; this only starts the work that
-        went down with the old process. Whatever had been queued behind the
-        turn goes back into the queue, in the order it was asked.
-        """
-        if not msgs:
-            return
-        async with self.lock:
-            if self.is_busy():
-                return
-            (text, attachments), rest = msgs[0], list(msgs[1:])
-            self.queued.extend(rest)
-            await self._prepare(text, attachments, announce=False)
-            self.running = asyncio.create_task(self._run(text, attachments))
+    async def resume(self, msgs: list[tuple[str, list[dict], int]]) -> int:
+        """Restore deliveries even if a newer request already opened a turn."""
+        adopted = 0
+        for text, attachments, seq in msgs:
+            adopted += await self.release(text, attachments, seq)
+        return adopted
 
     async def _prepare(self, text: str, attachments: list[dict] | None, announce: bool,
                        said: dict | None = None) -> dict:
@@ -1065,6 +1068,9 @@ class ChatSession:
                 return          # the turn in flight reads it; see _run below
             if self.db.get_chat(self.chat_id) is None or self.provider is None:
                 return          # no provider: a settings change just closed the CLI
+            if self._stopped.is_set():
+                return
+            self._turn_id = new_id()
             self.last_active = time.monotonic()
             await self._set_status("running")
             self.running = asyncio.create_task(self._run(None, None, continuation=True))
@@ -1076,6 +1082,8 @@ class ChatSession:
             await self._run_all(text, attachments, continuation)
         finally:
             self._unsaid = None
+            self._owned_deliveries.clear()
+            self.queued.clear()
 
     async def _run_all(self, text: str | None, attachments: list[dict] | None,
                        continuation: bool = False) -> None:
@@ -1095,8 +1103,12 @@ class ChatSession:
                     self._recap = (None if settled.get("provider_session_id")
                                    else self._build_recap(text or ""))
                 await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
-            await self._turn(text, attachments, continuation)
+            if not self._stopped.is_set():
+                await self._turn(text, attachments, continuation)
             continuation = False
+            if self._stopped.is_set():
+                self._handover = None
+                await self._finish(last_preview="Stopped")
             if self._handover is not None:
                 # The turn was stopped, not finished. Same chat, same model,
                 # same effort — another sign-in.
@@ -1122,22 +1134,35 @@ class ChatSession:
                     # itself while this turn ran — a background agent that
                     # finished halfway through it. That belongs to this chat
                     # now, not to whatever gets typed next.
-                    if self.provider is not None and self.provider.has_pending():
+                    if not self._stopped.is_set() and self.provider is not None and self.provider.has_pending():
                         text, attachments, continuation = None, None, True
+                        self._turn_id = new_id()
                         self._unsaid = None
                         continue
                     return
-                text, attachments = self.queued.pop(0)
+                text, attachments, seq = self.queued.pop(0)
+                self._stopped.clear()
                 self._unsaid = None
             # A queued message was already announced when it arrived; it only
             # needs the provider and the status that a fresh send would set up.
             try:
                 await self._prepare(text, attachments, announce=False)
+                self._start_delivery(seq)
             except Exception as exc:
                 log.exception("queued turn could not start")
                 await self.emit("turn.error", {"message": str(exc)}, True)
                 await self._set_status("idle", last_preview=f"Error: {exc}"[:200])
                 return
+
+    async def _run_provider(self, prompt: str, attachments: list[dict] | None):
+        # A retry is a different handoff: a previous refusal's completion must
+        # never acknowledge a new request that has not reached the CLI yet.
+        turn_id = str(uuid.uuid4())
+        self.db.delivery_turn(self.chat_id, self._turn_id, turn_id)
+        self._turn_id = turn_id
+        self.provider.delivery_id = turn_id
+        self.provider.stop_event = self._stopped
+        return await self.provider.run(prompt, attachments)
 
     async def _turn(self, text: str | None, attachments: list[dict] | None,
                     continuation: bool = False) -> None:
@@ -1145,6 +1170,8 @@ class ChatSession:
         owner = self._provider_owner
         self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
+        if self._stopped.is_set():
+            return
         prompt = note = None
         if not continuation:
             # What the agent's routines delivered here since its last turn, so
@@ -1159,8 +1186,8 @@ class ChatSession:
         noted = self.provider
         try:
             res = (await self.provider.run_continuation() if continuation
-                   else await self.provider.run(prompt, attachments))
-            if note:
+                   else await self._run_provider(prompt, attachments))
+            if note and not self._stopped.is_set():
                 # Told once the tool has taken the message, not before; a
                 # newer note asked for meanwhile still goes with the next one.
                 noted.skills_told = note
@@ -1180,7 +1207,8 @@ class ChatSession:
         # turn did. Its session is on disk, so the turn is picked up again in a
         # new process instead of ending as an error the person has to answer.
         revived = 0
-        while res.killed and revived < REVIVE_MAX and self._handover is None:
+        while (res.killed and revived < REVIVE_MAX and self._handover is None
+               and not self._stopped.is_set()):
             revived += 1
             log.warning("chat %s: the CLI was killed mid-turn; picking the turn up again (%d/%d)",
                         self.chat_id, revived, REVIVE_MAX)
@@ -1188,7 +1216,7 @@ class ChatSession:
                 self._remember_session(owner, res.session_id)
             try:
                 # No session yet means nothing to pick up: the message is asked again.
-                res = await self.provider.run(
+                res = await self._run_provider(
                     REVIVE_PROMPT if res.session_id or prompt is None else prompt,
                     None if res.session_id else attachments)
             except Exception as exc:
@@ -1200,7 +1228,7 @@ class ChatSession:
         res, owner = await self._past_limit_blip(res, owner, prompt, attachments)
         self.last_active = time.monotonic()
         chat = self.db.get_chat(self.chat_id) or {}
-        if (self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
+        if (not self._stopped.is_set() and self._handover is None and res.is_error and LIMIT_BLIP_RE.search(res.error or "")
                 and self.pool_next and not chat.get("pool_pinned")
                 and (self.pool_on is None or self.pool_on(chat))
                 and self._limit_moves < LIMIT_MOVES_MAX):
@@ -1262,7 +1290,8 @@ class ChatSession:
         """
         tries = 0
         moved: set[str] = set()
-        while res.is_error and getattr(res, "auth_failed", False) and self._handover is None:
+        while (res.is_error and getattr(res, "auth_failed", False) and self._handover is None
+               and not self._stopped.is_set()):
             chat = self.db.get_chat(self.chat_id)
             if chat is None:
                 break
@@ -1270,7 +1299,8 @@ class ChatSession:
                 tries += 1
                 log.warning("chat %s: account=%s failed to authenticate; trying again on a new process (%d/%d)",
                             self.chat_id, chat.get("account_id"), tries, AUTH_RETRY_MAX)
-                await asyncio.sleep(AUTH_RETRY_DELAY_S * tries)
+                if not await self._retry_delay(AUTH_RETRY_DELAY_S * tries):
+                    break
                 again = prompt if prompt is not None else REVIVE_PROMPT
             else:
                 nxt = None
@@ -1291,11 +1321,15 @@ class ChatSession:
                 again = f"{recap}{body}" if recap else body
             if await self._retry_needs_handover(chat):
                 break
+            if self._stopped.is_set():
+                break
             await self._swap_provider(chat)
+            if self._stopped.is_set():
+                break
             owner = self._provider_owner
             self._recap = None
             try:
-                res = await self.provider.run(again, attachments)
+                res = await self._run_provider(again, attachments)
             except Exception as exc:
                 log.exception("turn crashed while retrying after an authentication failure")
                 from .providers.base import TurnResult
@@ -1306,6 +1340,15 @@ class ChatSession:
                 res = TurnResult(None, None, None, None, None, True, str(exc), auth_failed=True)
         return res, owner
 
+    async def _retry_delay(self, seconds: float) -> bool:
+        if self._stopped.is_set():
+            return False
+        try:
+            await asyncio.wait_for(self._stopped.wait(), seconds)
+            return False
+        except asyncio.TimeoutError:
+            return not self._stopped.is_set()
+
     def _windows_allow(self, account_id: str | None) -> bool:
         """Every window on record for this sign-in reads allowed and below full."""
         rows = (self.db.load_limits().get(account_id or "") or {}).values()
@@ -1314,25 +1357,31 @@ class ChatSession:
 
     async def _past_limit_blip(self, res, owner, prompt, attachments):
         """One quiet retry for a limit refusal the account's windows do not back (A91)."""
-        if not (res.is_error and LIMIT_BLIP_RE.search(res.error or "")) or self._handover is not None:
+        if (self._stopped.is_set() or not (res.is_error and LIMIT_BLIP_RE.search(res.error or ""))
+                or self._handover is not None):
             return res, owner
         chat = self.db.get_chat(self.chat_id)
         if chat is None or not self._windows_allow(chat.get("account_id")):
             return res, owner
         log.warning("chat %s: account=%s refused the turn with a limit its windows do not show; "
                     "trying once more in %gs", self.chat_id, chat.get("account_id"), LIMIT_BLIP_DELAY_S)
-        await asyncio.sleep(LIMIT_BLIP_DELAY_S)
+        if not await self._retry_delay(LIMIT_BLIP_DELAY_S):
+            return res, owner
         if self._handover is not None:
             return res, owner
         # Read again: a settings change made during the wait must not be lost.
         chat = self.db.get_chat(self.chat_id) or chat
         if await self._retry_needs_handover(chat):
             return res, owner
+        if self._stopped.is_set():
+            return res, owner
         await self._swap_provider(chat)
+        if self._stopped.is_set():
+            return res, owner
         owner = self._provider_owner
         self._recap = None
         try:
-            res = await self.provider.run(prompt if prompt is not None else REVIVE_PROMPT, attachments)
+            res = await self._run_provider(prompt if prompt is not None else REVIVE_PROMPT, attachments)
         except Exception as exc:
             log.exception("turn crashed while retrying after a limit refusal")
             from .providers.base import TurnResult
@@ -1360,10 +1409,13 @@ class ChatSession:
             await self.notify("done", self.db.get_chat(self.chat_id) or {})
 
     async def interrupt(self) -> None:
+        self._stopped.set()
+        self._handover = None
         # Stopping means stopping: what was waiting in line never asked to be
         # sent to an agent the user just cut off.
         async with self.lock:
             self.queued.clear()
+            self.db.cancel_deliveries(self.chat_id)
         for fut in self.pending.values():
             if not fut.done():
                 fut.set_result("deny")
@@ -1396,13 +1448,13 @@ class ChatSession:
             return True
         return bool(getattr(self.provider, "survives_restart", False))
 
-    async def detach(self) -> list[tuple[str, list[dict]]]:
+    async def detach(self) -> list[tuple[str, list[dict], int]]:
         """Let go of the CLI without stopping it: the daemon is restarting.
 
         No interrupt, unlike `close`. The turn's task is cancelled — the next
         daemon drains the turn — and the client is closed, which the relay,
-        seeing the detach marker, takes as "keep the CLI". What was queued in
-        memory is handed back, for the server to keep on disk.
+        seeing the detach marker, takes as "keep the CLI". Queued deliveries
+        are already on disk; their execution state is left unfinished.
         """
         queued, self.queued = list(self.queued), []
         self._stop_review()
@@ -1432,7 +1484,25 @@ class ChatSession:
             if self.provider is None:
                 self.provider = self._build_provider(chat)
             await self.provider.attach(in_turn, (state or {}).get("turn_id"))
+            receipts = state or {}
+            active = set(receipts.get("delivery_ids") or [])
+            completed = set(receipts.get("completed_delivery_ids") or [])
+            running = []
+            for m in self.db.deliveries(self.chat_id, ("running",)):
+                legacy = str(m["turn_id"]).startswith("legacy:") and "delivery_ids" not in receipts
+                if m["turn_id"] in completed or (legacy and not in_turn):
+                    self.db.delivery_state(m["seq"], "done")
+                elif in_turn and (m["turn_id"] in active or legacy):
+                    running.append(m)
+                elif "delivery_ids" in receipts:
+                    self.db.delivery_unclaimed(m["seq"])
+                else:
+                    # Older holders offer no receipt. Keep uncertain work
+                    # retryable; idleness alone is never completion evidence.
+                    self.db.delivery_state(m["seq"], "pending")
             if in_turn and not self.is_busy():
+                self._turn_id = running[0]["turn_id"] if running else new_id()
+                self._owned_deliveries.update(m["seq"] for m in running)
                 self.last_active = time.monotonic()
                 await self._set_status("running")
                 self.running = asyncio.create_task(self._run(None, None, continuation=True))
@@ -1460,11 +1530,6 @@ def approval_gone(outcome: dict | None) -> Err:
         return Err("approval_expired", "This request timed out before your answer arrived, "
                                        "so it was not run. Ask the agent to try again.")
     return Err("approval_answered", "This request was already answered.")
-
-
-#: Messages waiting on disk for the daemon to come back: sent during a restart
-#: (`server._hold`) or queued in memory when it stopped (`detach_all`).
-HELD_SENDS = "held_sends"
 
 
 class SessionManager:
@@ -1516,7 +1581,10 @@ class SessionManager:
             if (not s.is_busy() and not s.has_background()
                     and now - s.last_active > self.cfg.idle_disconnect_s):
                 log.info("reaping idle session %s", cid)
-                await self.drop(cid)
+                # Releasing idle resources is not a user Stop. A preparation
+                # failure may still have a durable delivery waiting to retry.
+                await s.detach()
+                self.sessions.pop(cid, None)
 
     def active_count(self) -> int:
         return sum(1 for s in self.sessions.values() if s.is_busy())
@@ -1554,21 +1622,15 @@ class SessionManager:
 
     async def detach_all(self) -> None:
         """The daemon is stopping to come back: let go of every held CLI and
-        close only what cannot be held. Messages queued in memory go to disk,
-        to run once the daemon is back (`server.deliver_held`)."""
+        close only what cannot be held. Unfinished deliveries stay on disk
+        for startup recovery, including messages queued behind a held CLI."""
         from . import held
         held.mark_detaching()
-        keep = list(self.db.meta_get(HELD_SENDS) or [])
         for cid, s in list(self.sessions.items()):
-            if s.survives_restart() and s.provider is not None:
-                for text, attachments in await s.detach():
-                    keep.append({"chat_id": cid, "text": text, "attachments": attachments,
-                                 "at": time.time()})
-                self.sessions.pop(cid, None)
-            else:
-                await self.drop(cid)
-        if keep:
-            self.db.meta_set(HELD_SENDS, keep)
+            # Even a CLI that cannot survive is closed without a user Stop:
+            # its unfinished deliveries belong to the next daemon.
+            await s.detach()
+            self.sessions.pop(cid, None)
 
 
 _MD = re.compile(r"(\*\*|__|`{1,3}|^#{1,6}\s+|^[-*]\s+|^\d+\.\s+)", re.M)

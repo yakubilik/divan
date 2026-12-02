@@ -269,9 +269,14 @@ async def send_path():
         class Host:
             draining = False
 
+            async def resume_interrupted(self, *_a):
+                pass
+
             async def _route_first(self, *_a):
                 pass                          # which agent takes the chat is not this test's business
         host = Host()
+        host.db = db
+        host._send_locks = {}
         host.sessions = type("S", (), {"get": staticmethod(lambda _cid: s)})()
 
         service = secrets.service_for("openai", OPENAI)

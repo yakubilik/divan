@@ -133,7 +133,7 @@ class CodexProvider(Provider):
         self._stderr_tail = ""
         self._requests: set[asyncio.Task] = set()
         self._rid = 0
-        self._pending: dict[int, asyncio.Future] = {}
+        self._pending: dict[int | str, asyncio.Future] = {}
         self._thread_id: str | None = cfg.session_id
         self._turn_id: str | None = None
         self._turn_done: asyncio.Event | None = None
@@ -321,7 +321,7 @@ class CodexProvider(Provider):
 
     async def _call(self, method: str, params: dict, timeout: float = 60) -> Any:
         self._rid += 1
-        rid = self._rid
+        rid = self.delivery_id if method == "turn/start" and self.delivery_id else self._rid
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
         try:
@@ -466,7 +466,12 @@ class CodexProvider(Provider):
         self._streamed = 0
 
     async def _notification(self, method: str, p: dict) -> None:
-        if method == "item/agentMessage/delta":
+        if method == "turn/started":
+            # A restart can attach after the request was written but before
+            # its response arrived. The notification identifies that turn
+            # even when the response belonged to the previous daemon.
+            self._turn_id = (p.get("turn") or {}).get("id")
+        elif method == "item/agentMessage/delta":
             d = p.get("delta") or ""
             if d:
                 self._seg_text.append(d)
@@ -575,6 +580,8 @@ class CodexProvider(Provider):
         params: dict = {"threadId": self._thread_id, "input": inputs}
         if self.cfg.effort in EFFORTS:
             params["effort"] = self.cfg.effort
+        if self.stop_event is not None and self.stop_event.is_set():
+            return TurnResult(self._thread_id, None, None, None, None, stop_reason="interrupted")
         try:
             r = await self._call("turn/start", params)
             self._turn_id = (r or {}).get("turn", {}).get("id")

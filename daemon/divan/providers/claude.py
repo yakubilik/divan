@@ -632,9 +632,9 @@ class ClaudeProvider(Provider):
             await self._tasks_changed()
 
     async def interrupt(self) -> None:
+        self._interrupted = True
         if self._client is None:
             return
-        self._interrupted = True
         try:
             await asyncio.wait_for(self._client.interrupt(), timeout=3)
         except Exception as exc:
@@ -806,21 +806,37 @@ class ClaudeProvider(Provider):
         return self._spoken > 0
 
     # ── the turn ───────────────────────────────────────────────────────────
+    async def _query_delivery(self, client, prompt: str) -> None:
+        if self.delivery_id is None:
+            await client.query(prompt)
+            return
+
+        async def message():
+            yield {"type": "user", "uuid": self.delivery_id,
+                   "message": {"role": "user", "content": prompt},
+                   "parent_tool_use_id": None}
+
+        await client.query(message())
+
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         # Claimed before the client exists: connecting emits hook events and
         # `init` straight away, and a reader that saw those with no turn in
         # flight would report the connection itself as something the model had
         # said unasked.
         self._turn_active = True
+        self._interrupted = False
         client = await self._ensure_client()
         started = time.monotonic()
-        self._interrupted = False
+
+        if self._interrupted or (self.stop_event is not None and self.stop_event.is_set()):
+            self._turn_active = False
+            return TurnResult(self._session_id, None, None, None, None, stop_reason="interrupted")
 
         if attachments:
             prompt = f"{prompt}\n\n{describe_attachments(attachments)}"
 
         try:
-            await client.query(prompt)
+            await self._query_delivery(client, prompt)
         except Exception as first:
             # The CLI died while the chat sat idle — killed from outside, most
             # often. The session is on disk: connect again and ask once more
@@ -829,7 +845,10 @@ class ClaudeProvider(Provider):
             await self.close()
             try:
                 client = await self._ensure_client()
-                await client.query(prompt)
+                if self._interrupted or (self.stop_event is not None and self.stop_event.is_set()):
+                    self._turn_active = False
+                    return TurnResult(self._session_id, None, None, None, None, stop_reason="interrupted")
+                await self._query_delivery(client, prompt)
             except Exception as exc:
                 self._turn_active = False
                 await self.close()
