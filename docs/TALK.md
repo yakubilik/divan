@@ -157,21 +157,38 @@ against a made-up computer:
 
 | Model | right | first token | whole line | memory |
 |---|---|---|---|---|
-| **Gemma 4 E4B 4-bit**, examples as chat turns | 31/32 | 45 ms | 202 ms | 5.0 GB |
-| Qwen3.5 4B 4-bit, examples as chat turns | 31/32 | 65 ms | 192 ms | 3.8 GB |
-| Gemma 4 E4B, rules only | 26/32 (and invented instructions) | 45 ms | 252 ms | |
-| Qwen3.5 4B, rules only | 14/32 (echoes the question) | 59 ms | 181 ms | |
+| **Gemma 4 E4B 4-bit**, examples as chat turns | 28/32 | 44 ms | 227 ms | 5.0 GB |
+| Qwen3.5 4B 4-bit, examples as chat turns | 30/32 | 64 ms | 180 ms | 3.8 GB |
+| Gemma 4 E4B, rules only | invents instructions, answers English in Turkish | 45 ms | 252 ms | |
+| Qwen3.5 4B, rules only | echoes the question back | 59 ms | 181 ms | |
 
 Small models follow examples, not rules, and only when the examples are real
-turns of the conversation: the same examples pasted into the system prompt
-scored 1/32 and 17/32. Gemma was taken over Qwen for its wording.
+turns of the conversation: pasted into the system prompt, the same examples
+were ignored. The two are within the noise of 32 cases. Gemma was kept because
+of *which* cases it missed: an approval marked app-only that it proposed to
+allow, two phrases Whisper writes over silence, and a sentence said to somebody
+else that it took for a goodbye. Each of those is decided by the daemon, not
+the model (below), so none of them reaches the caller; Qwen's miss ("stop the
+chat", answered with a question) does. `DIVAN_TALK_LLM` names another model.
+Upstream Gemma 4 is Apache-2.0 (`google/gemma-4-e4b-it`); the MLX conversion's
+card still carries the old Gemma tag.
 
-The prompt up to the caller's words (rules, examples, the state of the
-computer: about 1300 tokens) is evaluated while the caller is still speaking,
-so when the words arrive only they and the answer are left: 37 ms to the first
-token in isolation, about 110 ms in a call with a full prompt. Generation is
-driven a step at a time: `mlx_lm.stream_generate` re-pins memory on every call
-and cost 80 to 250 ms before the first token when Whisper had just run.
+The prompt up to the caller's words (rules, examples, what was said so far,
+the state of the computer: about 1400 tokens) is evaluated while the caller is
+still speaking, so when the words arrive only they and the answer are left:
+44 ms to the first token in isolation, about 100 ms in a call, right after
+Whisper has had the GPU. Two things about `mlx-lm` cost a day's worth of
+confusion and are worth knowing:
+
+* `stream_generate` re-pins memory on every call: 80 to 250 ms before the
+  first token when another model has just run. Generation here is driven a
+  step at a time (`generate_step`).
+* Gemma keeps twenty of its twenty-four layers in a 512-token *rotating*
+  cache, which cannot be trimmed once it has wrapped; `trim_prompt_cache`
+  then trims nothing and says so only in its return value. Going back to
+  "before the caller's words" is therefore done by restoring a saved state.
+  The first version trimmed, and a forty-turn call stopped making sense after
+  four.
 
 **What the model is not trusted with** is in "Nothing by accident" below.
 
@@ -198,10 +215,10 @@ Not usable: XTTS-v2 and Fish (non-commercial licences), Kokoro, Qwen3-TTS,
 Pocket TTS, Voxtral TTS (no Turkish), Chatterbox multilingual and FreyaTTS
 (several times the size for a voice not measured here).
 
-A first clause is spoken as soon as it exists; one that runs past eight words
-with no comma is started on its first six (`DIVAN_TALK_EARLY_WORDS`, 0 to
-switch off). That is 180 ms on long answers, and a seam the owner should judge
-by ear.
+A first clause is spoken as soon as it exists; one that runs past six words
+with no comma is started on its first five (`DIVAN_TALK_EARLY_WORDS`, 0 to
+switch off). That is about a hundred milliseconds on long answers, and a seam
+in the sentence that has to be judged by ear.
 
 ### Speech to speech: none
 
@@ -268,9 +285,20 @@ guarantee is in code that no model can talk its way past
 
 Measured on 200 short clips (four voices, clean and with noise at 12 and 5 dB,
 through Opus): of 84 spoken yes phrases 66 were heard as one and 65 passed the
-gate; of 48 spoken no phrases and 12 bursts of noise, **none** was heard as a
-yes. Of 56 yes phrases cut off at 40 %, 14 passed, and in each the part that
-was left was itself the whole word for yes.
+gate; of 48 spoken no phrases and 12 bursts of noise, **none** passed.
+
+What this does not do, said plainly: it cannot tell half a yes from a whole
+one. A recogniser completes a word that was cut short, so of 56 yes phrases
+cut off part-way, 14 to 16 were written out whole and passed, in one-word and
+two-word forms alike; asking for a longer phrase would not have helped. A
+proposal is therefore safe from noise, from other words and from a no, and is
+carried out by a yes that was begun and not finished. Two consequences were
+drawn. The yes list of a language must not hold a bare imperative whose
+negative is the same word with a suffix (in Turkish, "send" and "do not send"
+differ only by their ending, and the one clip of a no that was *written* as a
+yes was exactly that; the confidence check refused it). And the phone shows
+every proposal with a yes and a no button, which are not subject to any of
+this.
 
 **Dangerous approvals are never answered by voice.** The server's permission
 code decides what is dangerous (`security.destructive_reason`: it spends
@@ -304,20 +332,57 @@ database for what was actually done. `talk_line.py` puts a lossy mobile path in
 between. `tests/test_talk_policy.py` holds the guarantees above with no model
 at all.
 
-## Running the engine for a whole computer
+## Running it
+
+Before the first call, once per person who runs a daemon (or once for the
+shared engine's user):
 
 ```bash
-divan talk-engine --socket /Users/Shared/divan/talk.sock
+divan talk-engine --fetch
 ```
 
-with `DIVAN_TALK_SOCKET_MODE=660` and a group the daemons' users share, and in
-each person's `config.toml`:
+downloads the models (Whisper 1.6 GB, Gemma 4 GB, Yazgi, Kokoro and the two
+small ones), loads each once and says what it found. Without it the first call
+waits for the download and gives up after three minutes; the download goes on
+and the next call finds it done.
+
+A daemon needs nothing else: the first call starts an engine on a socket in
+the daemon's home, a call after that opens at once, and the engine leaves
+fifteen minutes after the last call. `talk = false` in `config.toml` switches
+calls off and hides the button; `talk_voice_tr` is one of Yazgi's eight voices
+(`female-01` … `female-04`, `male-01` … `male-04`), `talk_voice_en` one of
+Kokoro's.
+
+### One engine for a whole computer
+
+Where several people run daemons on one machine, each engine of their own
+would hold seven gigabytes. One engine for all of them:
+
+```bash
+DIVAN_TALK_SOCKET_MODE=660 divan talk-engine --socket /Users/Shared/divan/talk.sock
+```
+
+run by one user under launchd (`KeepAlive`, `ProcessType` `Interactive`), with
+the socket's group one the daemons' users share, and in each person's
+`config.toml`:
 
 ```toml
 talk_engine = "/Users/Shared/divan/talk.sock"
 ```
 
-`DIVAN_TALK_VOICES` (default 2) is how many callers can be spoken to at the
-same instant in Turkish; a third waits for a free voice. The models (Whisper
-1.6 GB, Gemma 5 GB, Yazgi, Kokoro, the two small ones) come from Hugging Face
-on first start and are read from its cache afterwards.
+The engine reads no language pack and no daemon state: each call brings its
+own prompt, examples and word lists. It hears every caller's audio, so it
+belongs to somebody all of them trust. `DIVAN_TALK_VOICES` (default 2) is how
+many callers can be spoken to at the same instant in Turkish; a third waits
+for a free voice. A daemon and an engine from different versions of the code
+refuse each other (`build`), and an engine a daemon started itself is replaced.
+
+## Language packs
+
+Everything said and listened for in a language other than English comes from
+`<lang dir>/<lang>/daemon/talk.json` (`daemon/divan/talk/phrases.py` lists the
+keys and holds the English): the examples the answering model learns the
+format from, the sentences of every read-back, the yes and no phrases, the
+farewells, what the recogniser writes over silence, the words a sentence does
+not end on, and how to pronounce words the Turkish voice would spell out. A
+language without a pack is answered in English.

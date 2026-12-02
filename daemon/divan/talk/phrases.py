@@ -83,9 +83,11 @@ ENGLISH = {
         "note_reply": "{title} says: {text}",
         "note_approval": "{title} is asking for approval: {what}.",
     },
-    "yes": ["yes", "yes please", "yes send it", "send it", "send", "go ahead", "do it", "confirm", "okay", "ok",
-            "yeah", "yep", "sure", "allow", "allow it", "yes allow it", "yes do it", "yes stop it", "start it",
-            "yes start it", "correct", "that's right"],
+    # No bare imperative ("send it", "allow it"): "don't send it" with its
+    # first word lost to noise is the same phrase, and means the opposite.
+    "yes": ["yes", "yes please", "yes send it", "yes go ahead", "go ahead", "confirm", "okay", "ok", "yeah", "yep",
+            "sure", "yes allow it", "yes do it", "yes stop it", "yes start it", "correct", "that's right",
+            "yes that's right"],
     "no": ["no", "no thanks", "cancel", "cancel it", "don't", "do not", "don't send", "don't send it", "stop",
            "never mind", "nope", "no don't", "wrong", "that's wrong", "forget it"],
     # A call is ended by voice only when one of these was heard in the sentence.

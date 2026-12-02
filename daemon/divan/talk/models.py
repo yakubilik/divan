@@ -270,17 +270,17 @@ class Brain:
 _CLAUSE = re.compile(r"(?<=[.!?…])(?:\s+|$)|(?<=[,;:])\s+(?=\S)")
 
 
-EARLY_AFTER = int(os.environ.get("DIVAN_TALK_EARLY_WORDS", "8"))   # 0: never start mid-clause
-EARLY_WORDS = 6
+EARLY_AFTER = int(os.environ.get("DIVAN_TALK_EARLY_WORDS", "6"))   # 0: never start mid-clause
+EARLY_WORDS = 5
 
 
 def first_clause(text: str, min_words: int = 3) -> int:
     """Where the first speakable clause of a growing answer ends, or 0: speech
     starts on it while the rest is still being written.
 
-    A clause is the natural place. A first clause that runs past eight words
-    with no comma in sight is started on its first six instead: waiting for
-    its end was measured at 380 ms of silence against 200."""
+    A clause is the natural place. A first clause that runs past six words
+    with no comma in sight is started on its first five instead: waiting for
+    the end of a long sentence was measured at 330 to 400 ms of silence."""
     for m in _CLAUSE.finditer(text):
         if len(text[: m.start()].split()) >= min_words:
             return m.end()

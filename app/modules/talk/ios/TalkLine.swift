@@ -688,7 +688,9 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   /// How much of an answer to hold before playing it: the spread of the
   /// recent round trips, plus what running dry has taught.
   private func retune() {
-    let spread = (rtts.max() ?? 0) - (rtts.min() ?? 0)
+    // The two worst are left out: one lost packet is not the line.
+    let r = rtts.sorted()
+    let spread = r.isEmpty ? 0 : r[max(0, r.count - 3)] - r[0]
     playout.setPrebuffer(ms: minPrebufferMs + spread + bumpMs)
   }
 

@@ -89,7 +89,9 @@ class Phone:
             await asyncio.sleep(0.3 if time.monotonic() - began < 4 else 2.0)
 
     def prebuffer_ms(self) -> int:
-        spread = max(self.rtts) - min(self.rtts) if self.rtts else 0
+        # the spread of the recent round trips, the two worst left out: one lost packet is not the line
+        r = sorted(self.rtts)
+        spread = r[max(0, len(r) - 3)] - r[0] if r else 0
         return max(PREBUFFER_MS, min(PREBUFFER_MAX_MS, PREBUFFER_MS + spread + self.bump_ms))
 
     async def _read(self) -> None:
