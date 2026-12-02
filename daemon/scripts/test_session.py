@@ -216,7 +216,7 @@ async def scenario_queue(db):
     queued = await s.send("first", None)
     check(not queued and s.is_busy(), "the first message starts a turn")
     check(await s.send("second", None), "one sent mid-turn is queued, not refused")
-    await s.send("third", None)
+    await s.send("third", None, phone=True)
     check(len(s.queued) == 2, "both wait in line", f"queued={len(s.queued)}")
     check(sum(e["event"] == "message.user" for e in seen) == 3,
           "and all three show up on the phone right away")
@@ -266,7 +266,10 @@ async def scenario_done_push(db):
     s, _ = make_session(db, chat)
     dones = []
     s.notify = lambda kind, c: _noop(dones.append(kind))
-    await s.send("quick one", None)
+    await s.send("from an agent", None)
+    await s.running
+    check(s._asked_at is None, "a message no phone sent owes no push")
+    await s.send("quick one", None, phone=True)
     await s.running
     check(dones == [], "an answer within the minute is not pushed", f"notifies={dones}")
     s._asked_at -= 120
@@ -276,7 +279,7 @@ async def scenario_done_push(db):
     check(dones == ["done"], "and the turns the agent starts after it are not", f"notifies={dones}")
     again, _ = make_session(db, db.get_chat(chat["id"]))
     check(again._asked_at is None, "a session built anew owes nothing for an answered chat")
-    await s.emit("message.user", {"text": "long one", "attachments": []}, True)
+    await s.emit("message.user", {"text": "long one", "attachments": [], "phone": True}, True)
     again, _ = make_session(db, db.get_chat(chat["id"]))
     check(again._asked_at is not None, "but still owes a push across a restart mid-turn")
 

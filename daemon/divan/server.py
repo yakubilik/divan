@@ -3501,8 +3501,11 @@ class Server:
         # chat was ten minutes in which no chat on the computer could be
         # written to (7 Nov 2026). The queue is memory and this process is
         # leaving, so the message goes to disk as well as into the timeline.
+        # Written from a phone that takes pushes, not by an agent, a routine,
+        # another computer or the panel: only that is worth a push at the end.
+        phone = dev is not None and bool(dev.push_token)
         if self.draining:
-            return await self._hold(s, chat_id, text, d.get("attachments"), client_id)
+            return await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone)
         # A person writing into a chat has read it: whatever it had finished
         # is seen. Not a message the daemon sends itself (no device) — a
         # notice dropped into a chat is not somebody looking at it. The status
@@ -3513,14 +3516,14 @@ class Server:
         if not client_id:
             # `silent`: a script opening a chat (the morning coach) starts the
             # turn without a user bubble; the chat opens on the agent's answer.
-            queued = await s.send(text, d.get("attachments"), silent=bool(d.get("silent")))
+            queued = await s.send(text, d.get("attachments"), silent=bool(d.get("silent")), phone=phone)
             return {"accepted": True, "queued": queued}
         answer: asyncio.Future = asyncio.get_running_loop().create_future()
         self._sent[key] = answer
         while len(self._sent) > self.SENT_KEEP:
             self._sent.pop(next(iter(self._sent)))
         try:
-            queued = await s.send(text, d.get("attachments"), client_id=client_id)
+            queued = await s.send(text, d.get("attachments"), client_id=client_id, phone=phone)
         except BaseException as exc:
             # Not accepted, so not a message to remember: the next copy is a
             # fresh attempt, and one waiting on this one hears the same refusal.
@@ -3568,8 +3571,9 @@ class Server:
     #: memory, and the process holding it is the one about to stop.
     HELD_KEY = HELD_SENDS
 
-    async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None) -> dict:
-        text, attachments = await s.hold(text, attachments, client_id=client_id)
+    async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None,
+                    phone: bool = False) -> dict:
+        text, attachments = await s.hold(text, attachments, client_id=client_id, phone=phone)
         held = list(self.db.meta_get(self.HELD_KEY) or [])
         held.append({"chat_id": chat_id, "text": text, "attachments": attachments, "at": time.time()})
         self.db.meta_set(self.HELD_KEY, held)
