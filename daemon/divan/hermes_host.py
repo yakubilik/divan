@@ -36,10 +36,10 @@ the skill tools (and memory, when the memory review is due). Here the fork is
 the chat's own tool, resumed as a copy of the chat (`hermes.py`). What this
 file adds for it is what the fork would have had inside Hermes: the prompt and
 the cadence from `prompt`, and, under `serve` with `DIVAN_HERMES_REVIEW` set,
-only the tools the review may use, called as Hermes's review calls them (its
-write origin), so that Hermes's own guards for a review apply: read a skill
-before changing it, and delete one only by archiving a skill it made into
-another.
+the tools the review may use (the others listed, as in the chat, but
+refused), called as Hermes's review calls them (its write origin), so that
+Hermes's own guards for a review apply: read a skill before changing it, and
+delete one only by archiving a skill it made into another.
 
 `prompt` prints what Hermes would have put in its own system prompt for these
 tools: its guidance, the memory and user-profile blocks, the skill index. It is
@@ -86,16 +86,17 @@ def review_scopes() -> set[str]:
 
 def definitions() -> dict[str, dict[str, Any]]:
     """Hermes's own definition of each tool, as its model would be shown it.
-    For a review, only the toolsets Hermes's review allows
-    (`_review_tool_whitelist`): skills, and memory when memory is reviewed."""
+    The same for a review: Hermes keeps its review fork's tools those of the
+    conversation it reviews, which is what lets the conversation be read from
+    the prompt cache, and refuses the ones the review may not use where they
+    are called (`call`)."""
     from model_tools import get_tool_definitions
 
     # Only the two toolsets these tools belong to: asking for all of them has
     # Hermes check every provider it could talk to, which is slow and noisy.
-    scopes = review_scopes()
-    toolsets = (["skills", "memory"] if not scopes or "memory" in scopes else ["skills"])
     found = {d["function"]["name"]: d["function"]
-             for d in (get_tool_definitions(enabled_toolsets=toolsets, quiet_mode=True) or [])
+             for d in (get_tool_definitions(enabled_toolsets=["skills", "memory"],
+                                            quiet_mode=True) or [])
              if isinstance(d, dict) and d.get("type") == "function"}
     return {name: found[name] for name in TOOLS if name in found}
 

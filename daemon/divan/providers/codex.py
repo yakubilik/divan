@@ -172,7 +172,7 @@ class CodexProvider(Provider):
                 names |= {str(n) for n in servers}
         return names
 
-    async def review(self, prompt: str, server: dict, system: str) -> list[dict] | None:
+    async def review(self, prompt: str, server: dict) -> list[dict] | None:
         """The chat's thread forked and not saved (`codex exec fork
         --ephemeral`), asked `prompt` once with `server` beside it, in a
         read-only sandbox that asks nothing: what Hermes's review fork is, on
@@ -202,7 +202,9 @@ class CodexProvider(Provider):
                 "-m", self.cfg.model,
                 "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', *theirs,
                 "-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"',
-                "-c", f"developer_instructions={json.dumps(system, ensure_ascii=False)}",
+                "-c", "developer_instructions=" + json.dumps(
+                    "\n\n".join(p for p in (self.cfg.preamble, self.cfg.agent_prompt) if p),
+                    ensure_ascii=False),
                 *hermes.codex_overrides(hermes.SERVER, server), self._thread_id, prompt]
         out = await hermes.run_review_cli(argv, self.cfg.cwd, self._env())
         if out is None:

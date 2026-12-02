@@ -411,10 +411,10 @@ async def review(provider, brain: Brain, scopes: set[str]) -> list[str]:
     # of its own (Codex) needs it more than Hermes's fork did.
     prompt = (brain.review["prompts"][key] + "\n\nYou can only call "
               + ("memory and skill " if "memory" in scopes else "skill ")
-              + "management tools. Do not use any other tool.")
+              + "management tools and read files. Other tools will be refused.")
     try:
         async with _reviews:
-            messages = await provider.review(prompt, srv, brain.prompt)
+            messages = await provider.review(prompt, srv)
         if not messages:
             return []
         return await asyncio.to_thread(summary, messages, brain.review.get("notify", "on"))

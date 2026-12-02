@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import logging
 import time
@@ -44,6 +43,11 @@ _STREAM_BROKEN = object()
 #: the key or `claude setup-token` token it was signed in with. Never taken from
 #: the daemon's own environment, and always taken from the account's.
 ACCOUNT_ENV = ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+#: What Hermes's review may use besides Hermes's own tools: reading files
+#: (`read_file`, `search_files` in Hermes), and loading the definition of a
+#: tool the chat had not loaded yet, which is how Claude Code reaches an MCP
+#: tool it holds back, Hermes's `memory` and `skill_manage` among them.
+REVIEW_READS = frozenset({"Read", "Grep", "Glob", "ToolSearch"})
 
 
 class _StreamEnded(Exception):
@@ -420,48 +424,98 @@ class ClaudeProvider(Provider):
             kw["can_use_tool"] = self._can_use_tool
         return ClaudeAgentOptions(**kw)
 
-    async def review(self, prompt: str, server: dict, system: str) -> list[dict] | None:
-        """The chat's session resumed as a copy (`--fork-session`, not saved),
-        asked `prompt` once, with no tool of its own and `server` as its only
-        server: what Hermes's review fork is, on Claude Code."""
+    def _review_options(self, server: dict) -> ClaudeAgentOptions:
+        """The chat's own options, for a review of it (`review`)."""
+        from .. import hermes
+        opts = self._options()
+        # Its own CLI, not the chat's held one, and none of the relay's environment.
+        opts.cli_path, opts.env = _real_cli(), self._env()
+        opts.resume, opts.fork_session = self._session_id, True
+        opts.max_turns = hermes.REVIEW_MAX_STEPS
+        opts.extra_args = {**(opts.extra_args or {}), "no-session-persistence": None}
+        opts.mcp_servers = {**(opts.mcp_servers or {}), hermes.SERVER: {"type": "stdio", **server}}
+        opts.include_partial_messages = False
+
+        def allowed(tool: str) -> bool:
+            return tool.startswith(f"mcp__{hermes.SERVER}__") or tool in REVIEW_READS
+
+        refusal = ("Hermes's review may only read files and call Hermes's skill and memory "
+                   "tools. Do not retry {tool}.")
+
+        async def gate(input_data: dict, tool_use_id: str | None, context: Any) -> dict:
+            tool = str(input_data.get("tool_name") or "")
+            if allowed(tool):
+                return {}
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": refusal.format(tool=tool)}}
+
+        async def ask(tool: str, tool_input: dict, context: Any):
+            return PermissionResultAllow() if allowed(tool) else PermissionResultDeny(
+                message=refusal.format(tool=tool))
+
+        # A hook, because it is asked in every permission mode and before any
+        # rule of the person's own settings that would let a tool through.
+        opts.hooks = {"PreToolUse": [HookMatcher(matcher=None, hooks=[gate])]}
+        if opts.can_use_tool is not None:
+            opts.can_use_tool = ask
+        return opts
+
+    async def review(self, prompt: str, server: dict) -> list[dict] | None:
+        """Hermes's review fork, on Claude Code: the chat's session resumed as
+        a copy that is not saved (`fork_session`), asked `prompt`.
+
+        Started with the chat's own options, so that everything before the
+        prompt is what the chat's last turn sent and is read from the prompt
+        cache rather than paid for again; Hermes keeps its fork's tools the
+        same for the same reason (`build_cache_parity_fork`). What the review
+        may call is decided where a call is made, as Hermes does it
+        (`_review_tool_whitelist`): Hermes's own tools, from `server`, and
+        reading files. Everything else is refused, in every permission mode.
+        """
         from .. import hermes
         if not self._session_id:
             return None
-        argv = [_real_cli(), "-p", prompt, "--resume", self._session_id, "--fork-session",
-                "--no-session-persistence", "--model", self._model(),
-                "--output-format", "stream-json", "--verbose",
-                "--setting-sources", "", "--tools", "", "--disable-slash-commands",
-                "--strict-mcp-config", "--mcp-config",
-                json.dumps({"mcpServers": {hermes.SERVER: {"type": "stdio", **server}}}),
-                "--allowedTools", f"mcp__{hermes.SERVER}", "--append-system-prompt", system,
-                "--max-turns", str(hermes.REVIEW_MAX_STEPS)]
-        if self.cfg.effort:
-            argv += ["--effort", self.cfg.effort]
-        # Claude Code's own memory instructions would have it write Hermes's
-        # memory in the shape of Claude Code's memory files.
-        env = {**self._env(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-        out = await hermes.run_review_cli(argv, self.cfg.cwd, env)
-        if out is None:
-            return None
+        opts = self._review_options(server)
         calls: dict[str, tuple[str, Any]] = {}
         messages: list[dict] = []
-        for line in out.decode("utf-8", "replace").splitlines():
-            try:
-                ev = json.loads(line)
-                blocks = ev["message"]["content"] if ev.get("type") in ("assistant", "user") else []
-            except (ValueError, KeyError, TypeError):
-                continue
-            for b in blocks if isinstance(blocks, list) else []:
-                if not isinstance(b, dict):
+        client = ClaudeSDKClient(options=opts)
+
+        async def run() -> None:
+            await client.connect()
+            await client.query(prompt)
+            async for msg in client.receive_response():
+                if isinstance(msg, ResultMessage):
+                    u = msg.usage or {}
+                    log.info("hermes review of chat %s: %s cached, %s written, %s new input tokens",
+                             self.cfg.chat_id, u.get("cache_read_input_tokens"),
+                             u.get("cache_creation_input_tokens"), u.get("input_tokens"))
                     continue
-                if b.get("type") == "tool_use":
-                    calls[b.get("id")] = (b.get("name"), b.get("input"))
-                elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
-                    content = b.get("content")
-                    text = content if isinstance(content, str) else "".join(
-                        x.get("text", "") for x in content or [] if isinstance(x, dict))
-                    name, args = calls[b["tool_use_id"]]
-                    messages += hermes.message_pair(b["tool_use_id"], name, args, text)
+                for b in getattr(msg, "content", None) or []:
+                    if isinstance(b, ToolUseBlock):
+                        calls[b.id] = (b.name, b.input)
+                    elif isinstance(b, ToolResultBlock) and b.tool_use_id in calls:
+                        text = b.content if isinstance(b.content, str) else "".join(
+                            x.get("text", "") for x in b.content or [] if isinstance(x, dict))
+                        name, args = calls[b.tool_use_id]
+                        messages.extend(hermes.message_pair(b.tool_use_id, name, args, text))
+
+        try:
+            await asyncio.wait_for(run(), hermes.REVIEW_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            log.warning("hermes review of chat %s ran out of time", self.cfg.chat_id)
+            return None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("hermes review of chat %s failed: %s", self.cfg.chat_id, exc)
+            return None
+        finally:
+            try:
+                # The SDK's own shutdown takes up to about twenty seconds
+                # before its last resort, a kill: not cut short.
+                await asyncio.wait_for(client.disconnect(), timeout=30)
+            except Exception:
+                pass
         return messages
 
     async def _ensure_client(self, retry: bool = True) -> ClaudeSDKClient:
