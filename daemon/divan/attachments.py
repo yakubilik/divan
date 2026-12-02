@@ -26,10 +26,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from .config import UPLOAD_DIR
@@ -203,6 +205,7 @@ def keep_views(atts: list[dict]) -> list[dict]:
 # is copied as it is. A screenshot of an interface is mostly text, and text is
 # the one thing JPEG is bad at — it is not worth blurring a 200 KB PNG.
 KEEP_AS_IS = 800 * 1024
+VIEW_VERSION = "v1"
 
 
 def _keep(src: Path) -> Path | None:
@@ -211,24 +214,72 @@ def _keep(src: Path) -> Path | None:
     try:
         if UPLOAD_DIR.resolve() in src.resolve().parents:
             return None                      # already somewhere /files will find it
-        digest = hashlib.sha1(str(src.resolve()).encode()).hexdigest()[:10]
-        stem = "".join(c for c in src.stem if c.isalnum() or c in "-_")[:40] or "image"
         VIEW_DIR.mkdir(parents=True, exist_ok=True)
-        plain = VIEW_DIR / f"{stem}-{digest}{src.suffix.lower()}"
-        shrunk = VIEW_DIR / f"{stem}-{digest}.jpg"
-        for out in (plain, shrunk):
-            if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
-                return out
-        if src.stat().st_size <= KEEP_AS_IS:
-            shutil.copy2(src, plain)
-            return plain
-        if _shrink(src, shrunk):
-            return shrunk
-        shutil.copy2(src, plain)
-        return plain
+        # Hash and convert the same snapshot: the original may be replaced by
+        # the next screenshot while the converter is reading it.
+        with tempfile.TemporaryDirectory(prefix=".view-", dir=VIEW_DIR) as tmp:
+            snapshot = Path(tmp) / ("source" + src.suffix.lower())
+            shutil.copyfile(src, snapshot)
+            with snapshot.open("rb") as f:
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+            key = f"{digest}-{VIEW_VERSION}"
+            plain = VIEW_DIR / f"{key}-original{src.suffix.lower()}"
+            shrunk = VIEW_DIR / f"{key}-resized.jpg"
+            for out in (plain, shrunk):
+                if out.is_file():
+                    return out
+            ready, out = snapshot, plain
+            converted = Path(tmp) / "resized.jpg"
+            if snapshot.stat().st_size > KEEP_AS_IS and _shrink(snapshot, converted):
+                ready, out = converted, shrunk
+            # A complete file becomes visible at once, without ever replacing
+            # an existing view (including one published by another writer).
+            try:
+                os.link(ready, out)
+            except FileExistsError:
+                pass
+            return out
     except Exception as exc:
         log.warning("keeping a copy of %s failed: %s", src.name, exc)
         return None
+
+
+def view_paths(payload: dict) -> set[Path]:
+    """Generated copies referenced by an event, including pre-versioned views.
+
+    A copy can itself be attached as `path`, so both fields own it. Resolve
+    aliases before counting owners; old events may use a different spelling
+    of the same uploads directory.
+    """
+    root = VIEW_DIR.resolve()
+    if VIEW_DIR.is_symlink() or root.parent != UPLOAD_DIR.resolve():
+        return set()
+    paths = set()
+    for att in payload.get("attachments") or []:
+        if not isinstance(att, dict):
+            continue
+        for field in ("view", "path"):
+            raw = att.get(field)
+            if not isinstance(raw, str) or not Path(raw).is_absolute():
+                continue
+            try:
+                p = Path(raw).resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if p.parent == root:
+                paths.add(p)
+    return paths
+
+
+def discard_views(paths: set[Path]) -> None:
+    for path in paths:
+        # Recheck containment at removal as well as when reading references.
+        if path not in view_paths({"attachments": [{"view": str(path)}]}):
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("removing attachment view %s failed: %s", path.name, exc)
 
 
 def normalize_image(path: Path) -> Path:
