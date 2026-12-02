@@ -65,9 +65,11 @@ the chat's own tool and sign-in.
   what is due, as Hermes's install has it. Its only tools are the ones
   Hermes's review may use (the skill tools, and memory when memory is
   reviewed), served by `hermes_host.py` under Hermes's review origin, so
-  Hermes's own guards for an unattended review answer: a skill is read before
-  it is changed, and a memory entry is not removed without approval (Hermes
-  stages it; approving is done in Hermes).
+  Hermes's own guards for a review answer: a skill is read before it is
+  changed, and none is deleted. The review is marked attended, as Hermes marks
+  one a person asked for, so it replaces and removes memory entries itself
+  instead of staging them for an approval nobody here would give; that is
+  also what lets it tidy a store that is full.
 - **What shows.** What it changed, in Hermes's words ("User profile
   updated"), as one line on the chat's timeline (`hermes.review`). A review
   that changed nothing shows nothing.
