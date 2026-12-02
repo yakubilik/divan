@@ -5137,9 +5137,8 @@ class ResidentHost(residentsmod.Host):
         # out (`_live_account`), so only having none at all stops a run.
         if self.s.cfg.demo:
             return True
-        provider, now = resident.get("provider") or "claude", time.time()
-        return any(a.provider == provider and a.logged_in and not acct.auth_broken(a, now)
-                   for a in self.s.accounts.values())
+        provider = resident.get("provider") or "claude"
+        return any(a.provider == provider and a.logged_in for a in self.s.accounts.values())
 
     async def recheck(self, providers: set[str]) -> None:
         now = time.time()
@@ -5149,7 +5148,13 @@ class ResidentHost(residentsmod.Host):
                 await self.s._first_signed_in(provider, set())
 
     async def discard(self, chat_id: str) -> None:
-        if self.s.db.get_chat(chat_id) is not None:
+        # Only one nobody touched: still archived (an approval or a person's
+        # word brings a run's chat forward) and nothing written but the prompt.
+        chat = self.s.db.get_chat(chat_id)
+        if chat is None or not chat.get("archived"):
+            return
+        said = [e for e in self.s.db.recent_events(chat_id, 200) if e.get("type") == "message.user"]
+        if len(said) <= 1:
             await self.s.h_chat_delete(None, {"chat_id": chat_id})
 
     async def start(self, resident: dict, routine: dict, prompt: str, opened) -> str:

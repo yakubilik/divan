@@ -818,6 +818,7 @@ class Scheduler:
         self.host = host
         self.clock = clock
         self.tasks: dict[int, asyncio.Task] = {}
+        self._rechecking: asyncio.Task | None = None
 
     # routines, as the protocol and the CLI write them
     def add(self, agent_id: str, title: str, prompt: str, schedule: str,
@@ -921,22 +922,25 @@ class Scheduler:
         await self.recover()
         while True:
             try:
-                await self._recheck()
+                self._recheck()
                 self.tick()
             except Exception:
                 log.exception("routine tick failed")
             await asyncio.sleep(self.TICK_S)
 
-    async def _recheck(self) -> None:
+    def _recheck(self) -> None:
         """Before a tick: the tools whose due runs are held for want of a
-        sign-in are asked again, so one made since is seen."""
+        sign-in are asked again, so one made since is seen. In a task of its
+        own: asking a CLI can take seconds, and the other runs do not wait."""
+        if self._rechecking is not None and not self._rechecking.done():
+            return
         waiting = set()
         for r in self.store.due(self.clock()):
             res = self.store.resident(r["agent_id"]) or {}
             if not self.host.can_run(res):
                 waiting.add(res.get("provider") or "claude")
         if waiting:
-            await self.host.recheck(waiting)
+            self._rechecking = asyncio.create_task(self.host.recheck(waiting))
 
     def tick(self) -> list[int]:
         """Claim and start every occurrence that is due. The run ids started."""
@@ -958,6 +962,14 @@ class Scheduler:
                 continue
             nxt = sched.next_after(max(now, slot))
             advance = {"next_run_at": nxt, **({"enabled": 0} if nxt is None else {})}
+            if not self.host.can_run(res):
+                # Nobody is signed in to run it: it would only open a chat that
+                # says so. A repeating one lets this occurrence go by unsaid; a
+                # one-shot (settling in too) stays due, kept fresh so that it is
+                # not "too late" once somebody signs in.
+                self.store.set_routine(r["id"], next_run_at=nxt if nxt is not None and r["created_by"] != "settle"
+                                       else now)
+                continue
             if r["created_by"] == "settle":
                 # Waits for as long as it has to: there is only the one.
                 if (res.get("paused") or res.get("proactivity") == "off" or self._night(res, now)
@@ -979,10 +991,6 @@ class Scheduler:
                     # A one-shot has no next time: say why it did not run.
                     self.store.claim(r, slot, status="skipped", note=held)
                 self.store.set_routine(r["id"], **advance)
-                continue
-            if not self.host.can_run(res):
-                # Nobody is signed in to run it: it would only open a chat that
-                # says so. Still due; a later tick takes it once somebody is.
                 continue
             if r["id"] in busy:
                 self.store.claim(r, slot, status="skipped", note="the last run was still going")
@@ -1107,15 +1115,15 @@ class Scheduler:
                 # It comes back by itself; a word only when it is over. The
                 # attempt's chat goes: each one left a failed chat behind.
                 self._arm_again(fresh, SETTLE_RETRY_S[min(streak, len(SETTLE_RETRY_S)) - 1])
-                run = self.store.run(run_id)
-                if run and run.get("chat_id"):
-                    try:
-                        await self.host.discard(run["chat_id"])
-                    except Exception:
-                        log.exception("routine %s run %s: its chat could not be deleted", routine["id"], run_id)
             elif streak == 1:
                 text = f"\"{fresh['title']}\" did not run: {str(failed)[:300]}"
             self.store.set_routine(routine["id"], **fields)
+            run = self.store.run(run_id)
+            if settling and streak < FAIL_LIMIT and run and run.get("chat_id"):
+                try:
+                    await self.host.discard(run["chat_id"])
+                except Exception:
+                    log.exception("routine %s run %s: its chat could not be deleted", routine["id"], run_id)
             if text:
                 await self._deliver(res, fresh, run_id, text, "failed")
             self.host.changed(agent_id)

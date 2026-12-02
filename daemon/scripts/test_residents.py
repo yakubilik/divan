@@ -361,12 +361,15 @@ async def main() -> None:
     db, host, sched = newcomer()
     host.signed_in = False
     await turn(sched)
-    await sched._recheck()
+    sched._recheck()
+    await asyncio.sleep(0)
     check(host.started == [] and db.residents.runs() == [] and host.rechecked == [{"claude"}],
           "13. with nobody signed in it opens no chat and claims no run, and the sign-ins are asked again")
+    sched.clock.t += 3 * 3600
+    await turn(sched)
     host.signed_in = True
     await turn(sched)
-    check(len(host.started) == 1, "13. and it runs once somebody is")
+    check(len(host.started) == 1, "13. and it runs once somebody is, hours later too")
 
     db, host, sched = newcomer()
     host.script = [R.Outcome(error="plan limit"), R.Outcome(error="plan limit"), said]
