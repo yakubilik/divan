@@ -143,14 +143,13 @@ class ClaudeProvider(Provider):
         self._attached_turn = False
 
     # The list as of Claude Code 2.1, for when the CLI's catalog cannot be read.
+    # Opus first: the first row is the default a new chat opens on.
     # Each model carries its own effort list, because they differ: Haiku takes no
     # effort setting at all and errors when sent one, so an inherited five-way
     # control was offering a choice that could only break the turn. The hint is
     # what a person needs to choose between them — how much it holds and what it
     # costs — rather than an adjective.
     FALLBACK_MODELS = [
-        {"id": "fable", "label": "Fable 5.1", "model_id": "claude-fable-5-1",
-         "hint": "most capable · 1M context · $10/$50 per 1M", "efforts": EFFORTS},
         {"id": "opus", "label": "Opus 5", "model_id": "claude-opus-5",
          "hint": "1M context · $5/$25 per 1M", "efforts": EFFORTS},
         {"id": "sonnet", "label": "Sonnet 5", "model_id": "claude-sonnet-5",
@@ -340,7 +339,10 @@ class ClaudeProvider(Provider):
     # ── lifecycle ──────────────────────────────────────────────────────────
     def _options(self, fresh: bool = True) -> ClaudeAgentOptions:
         c = self.cfg
-        model = claude_models.resolved(c.model) or MODEL_ALIASES.get(c.model, c.model)
+        # A chat saved on Fable, or moved to it by an older client, runs on
+        # Opus: no chat runs on Fable (owner, 2 Dec 2026).
+        alias = "opus" if c.model == "fable" else c.model
+        model = claude_models.resolved(alias) or MODEL_ALIASES.get(alias, alias)
         # The account decides the environment: its config dir, and its key when
         # it was signed in with one. Anything inherited from the daemon's own
         # shell would quietly sign in as somebody else.

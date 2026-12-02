@@ -3217,6 +3217,10 @@ class Server:
         cat = PROVIDERS[provider].catalog()
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
+        # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
+        # 2026); the catalog no longer offers it either.
+        if provider == "claude" and model == "fable":
+            model = "opus"
         effort = d.get("effort") or ("high" if cat["efforts"] else None)
         # A chat nobody gave a mode opens in the tool's declared default, which
         # is `bypass` for both tools: a chat run from a phone is work handed
