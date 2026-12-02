@@ -30,6 +30,10 @@ after you have rewritten its opening, is left as written.
 - **One home.** Skills and memory live in Hermes's home (`~/.hermes`), so they
   are the same on Claude Code and on Codex, and the same ones a `hermes` in a
   terminal reads and writes.
+- **One memory.** Where the install gives Hermes's memory, it is the chat's
+  only one: Claude Code's own memory is turned off for the chat
+  (`CLAUDE_CODE_DISABLE_AUTO_MEMORY`), so nothing is remembered on one tool
+  that the other cannot see, and Hermes's review keeps all of it in order.
 
 Nothing of Hermes is copied into this repository. The daemon asks the launcher
 for its runtime command (`hermes --print-runtime-command`) and starts the host

@@ -113,8 +113,8 @@ asks what you can do.
 
 
 #: Said only when the install offers its memory tool.
-MEMORY_NOTE = (" A memory folder the tool you run in keeps for itself is seen only by that "
-               "tool: what has to hold whichever model answers goes into Hermes's memory.")
+MEMORY_NOTE = (" Hermes's memory is the only one here: the memory the tool you run in "
+               "keeps for itself is turned off, so what is to be remembered goes into Hermes's.")
 
 
 #: Hermes reviews a turn on two counters (`hermes_host.review_settings`). The
@@ -140,6 +140,9 @@ class Brain:
     server: dict
     #: When Hermes would review a turn and with which prompts; None: never.
     review: dict | None = None
+    #: Whether the install gives the chat Hermes's memory. When it does, it is
+    #: the chat's only memory: the tool's own is turned off (`providers`).
+    memory: bool = False
 
 
 def is_agent(agent_id: str | None) -> bool:
@@ -284,7 +287,7 @@ def attach(chat_id: str | None, cwd: str | None = None) -> Brain | None:
             _broken = (time.monotonic(), cmd)
             return None
         return Brain(prompt=compose(data), server=server(chat_id, cmd),
-                     review=_settings(data.get("review")))
+                     review=_settings(data.get("review")), memory="memory" in data["tools"])
     except Exception:
         log.exception("hermes: could not attach the install")
         return None

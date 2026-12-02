@@ -177,6 +177,8 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     # only the listing is never asked about: opening a skill can fetch what it
     # needs, and writing is writing
     assert p._session_allow == {f"mcp__{hermes.SERVER}__skills_list"}
+    # one memory, Hermes's: Claude Code's own is off for the chat
+    assert o.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
 
 
 def test_a_store_hermes_has_turned_off_is_not_in_the_prompt(monkeypatch, tmp_path):
@@ -204,8 +206,9 @@ def test_without_an_install_it_knows_the_chat_is_what_it_was(monkeypatch, tmp_pa
     o = p._options()
     assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
     assert "divan:arxiv" in o.system_prompt["append"]
-    # and nothing is allowed unasked on the strength of an install that is not there
-    assert not p._session_allow
+    # and nothing is allowed unasked on the strength of an install that is not there,
+    # nor Claude Code's memory taken away for a memory that is not there
+    assert not p._session_allow and "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in o.env
 
 
 def test_a_broken_install_is_not_started_for_every_chat(monkeypatch, tmp_path):
@@ -294,6 +297,8 @@ def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
     assert given[f"{key}.command"] == want["command"]
     assert given[f"{key}.args"] == want["args"]
     assert given[f"{key}.env.DIVAN_CHAT_ID"] == "hermes-codex"
+    # Hermes's memory is the only one on Codex too
+    assert given["features.memories"] is False
     start = next(l["obj"] for l in lines if l["obj"].get("method") == "thread/start")
     assert "<available_skills>" in start["params"]["developerInstructions"]
 
