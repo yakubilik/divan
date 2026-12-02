@@ -90,16 +90,21 @@ class EngineLink:
         try:
             return await self._open(cfg, wait_s)
         except RuntimeError as exc:
-            if str(exc) != "build" or self.shared:
+            if str(exc) != "build":
                 raise
-        # An engine of our own from before an update: it is leaving; start anew.
-        for _ in range(50):
-            if not os.path.exists(self.own):
-                break
-            await asyncio.sleep(0.2)
-        return await self._open(cfg, wait_s)
+        if not self.shared:
+            # An engine of our own from before an update: it is leaving; start anew.
+            for _ in range(50):
+                if not os.path.exists(self.own):
+                    break
+                await asyncio.sleep(0.2)
+        # Still not the same code: this daemon is the older of the two (the
+        # files changed under it and it has not restarted yet), or the engine
+        # is somebody else's. A call on mismatched code beats no call at all.
+        log.warning("the talk engine runs other code than this daemon; calling anyway")
+        return await self._open(cfg, wait_s, force=True)
 
-    async def _open(self, cfg: dict, wait_s: float) -> EngineCall:
+    async def _open(self, cfg: dict, wait_s: float, force: bool = False) -> EngineCall:
         async with self._lock:
             call = await self._connect()
             starts, deadline = 0, time.monotonic() + 25
@@ -113,7 +118,7 @@ class EngineLink:
                 call = await self._connect()
             if call is None:
                 raise RuntimeError("the talk engine is not running")
-        call.op("open", build=wire.build(), **cfg)
+        call.op("open", build=None if force else wire.build(), **cfg)
         try:
             async def first():
                 async for kind, ev in call.events():

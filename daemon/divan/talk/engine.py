@@ -127,10 +127,20 @@ class Engine:
             self.stt = models.Stt()
             self.stt.hear(np.zeros(models.RATE, np.float32), ("en",), "en", None)
             self.brain = models.Brain()
+            # Once through each, on something of a real size: the first use of
+            # a model compiles its kernels, and that is a second nobody on a
+            # call should be the one to wait for.
+            mind = self.brain.mind()
+            ids = self.brain.render([{"role": "system", "content": "Reply with one line: SAY and a short answer. " * 40},
+                                     {"role": "user", "content": "SAID: are you there"}])
+            self.brain.warm(mind, ids[:-12], ids[:-6])
+            self.brain.answer(mind, ids[:-12], ids, lambda text: None, lambda: False, max_tokens=24)
+            self.stt.hear(np.zeros(3 * models.RATE, np.float32), ("en", "tr"), "en", {"en": "A call about the chats."})
             try:
                 self.english = models.EnglishVoice()
-                for _ in self.english.speak("Ready.", "af_heart"):
-                    pass
+                for text in ("Ready.", "Three chats are running right now, and one of them is waiting for you."):
+                    for _ in self.english.speak(text, "af_heart"):
+                        pass
             except Exception as exc:  # English speech is the lesser half: a call can live without it
                 log.warning("no English voice: %s", exc)
 
@@ -141,7 +151,7 @@ class Engine:
                 for _ in range(self._turkish_n):
                     v = models.TurkishVoice()
                     with v.lock:
-                        for _ in v.speak("Test.", "female-01"):
+                        for _ in v.speak("One, two, three: this is only a test of the voice.", "female-01"):
                             pass
                     self.turkish.put(v)
                     self.turkish_loaded += 1

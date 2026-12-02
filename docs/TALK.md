@@ -257,7 +257,57 @@ log; the phone's own measurement is the last line):
 | + one round trip | the network, there and back |
 | + 40 ms | the phone's playout buffer |
 
-MEASURED_SUMMARY
+### What was measured
+
+With `talk_phone.py` (the phone's protocol, buffer and clock, fed recordings
+of a synthetic Turkish caller), against a throwaway daemon, the models warm.
+"ms" is what the phone reports: the caller's last word to the first sound at
+the speaker. The old call, on the installed build, reported a median of
+2183 ms on one real call.
+
+| Condition | answers | median | p90 | worst | gaps heard |
+|---|---|---|---|---|---|
+| loopback, one 40-turn call | 30 | **841 ms** | 856 | 884 | none |
+| loopback, eight scenarios | 10 | 877 ms | 895 | 895 | none |
+| 110 ms round trip, ±15 ms jitter, 1 % loss (last night's kind of line) | 11 | **1055 ms** | 1086 | 1299 | 140 ms in all |
+| 240 ms, ±60 ms, 5 % loss (late November's) | 11 | 1282 ms | 1504 | 1515 | 760 ms in all |
+| 380 ms, ±80 ms, 6 % loss (its worst) | 10 | 1720 ms | 2630 | 2630 | 2.2 s in all |
+| three callers speaking at once | 8 | 1321 ms | 1682 | 1682 | none |
+| another process decoding Whisper back to back on the same GPU | 12 | 2042 ms | 3120 | 4326 | none |
+| a Blender render started by somebody else on the same GPU | 8 | 4-6 s | | 6110 | |
+| Release build in the simulator, real microphone, through the air | 3 | 776 ms | | | |
+
+Read plainly:
+
+* **The target, well under a second on that kind of path, was missed.** On
+  this machine the chain takes about 0.85 s before the network is added; a
+  110 ms line makes it about 1.05 s. That is half the old 2.2 s, and it is
+  not "well under 1 s". After these runs the first words of a long answer
+  were made to start sooner (about 0.80 s on loopback in the few turns
+  measured before the GPU was taken by another job); it does not change the
+  conclusion.
+* **Where the second goes** is the table above it: recognition is 40 % of
+  it, and nothing measured that is faster is accurate enough. The honest
+  ways to get under a second are a faster recogniser of the same accuracy,
+  a faster or shorter-winded answering model, or the smaller Turkish voice
+  (about 70 ms); none is free.
+* **The GPU is shared and the call has no priority on it.** Three people
+  talking at the same instant cost each of them half a second; a render on
+  the same GPU makes a call unusable while it runs.
+* **A bad line is heard as late, and at 5 % loss also as gaps**: three
+  quarters of a second of silence spread over twenty utterances, after the
+  playout buffer was made to follow the line (it was 1.4 s with a fixed
+  one). This is the cost of TCP that WebRTC would not have paid.
+* Hanging up and calling again: the line is open 6 to 11 ms after dialling
+  and the greeting's first sound is at 130 to 195 ms, as long as the engine
+  is still up (fifteen minutes); a cold engine takes about ten seconds, and
+  the phone says so.
+* A socket dropped mid-call is taken up again by the same call, with what
+  was said so far and anything pending.
+
+Recognition through the whole call (Opus, the daemon, voice activity, the
+end of turn, the hint, Whisper), 40 FLEURS utterances each: E2E_WER
+
 
 ## Nothing by accident
 
