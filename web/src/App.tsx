@@ -42,6 +42,7 @@ import { POLL_MS, announce, useInbox, type Notice } from './lib/inbox';
 import { createGroup, deleteChat, interrupt, markSeen, respond, send, updateChat, upload } from './lib/actions';
 import { unseen } from './lib/light';
 import { idOfTold, tell, useTold, whereFor, type Scoped, type ToldPicks } from './lib/tell';
+import type { SendFile } from './lib/delivery';
 import type { Agent, Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
@@ -489,9 +490,9 @@ export function App() {
    *  product's other chats beside it. The product is the one the Project chip
    *  named, failing that the one the computer filed the chat under; a chat
    *  that belongs to none has only the Chat place to be read in. */
-  const ask = useCallback(async (text: string, key: string | null, picks: ToldPicks, files: File[] = []) => {
+  const ask = useCallback(async (text: string, key: string | null, picks: ToldPicks, files: SendFile[] = [], clientId?: string) => {
     const p = projectIn(divan, key);
-    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null, picks, files);
+    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null, picks, files, clientId);
     // It is read where chats are read, not as a window on the Dashboard.
     useTold.getState().close(idOfTold(told));
     const home = p ?? (told.projectId
@@ -658,11 +659,10 @@ export function App() {
     return () => window.removeEventListener('keydown', onEsc);
   }, [peek, palette, field, blocking]);
 
-  const doSend = async (text: string, attachments: any[] = []) => {
-    if (!sel) return;
+  const doSend = async (text: string, attachments: any[] = [], clientId?: string) => {
+    if (!sel) throw new Error('No chat open');
     setSending(true);
-    try { await send(sel.hostKey, sel.chatId, text, attachments); }
-    catch (e) { console.error(e); }
+    try { await send(sel.hostKey, sel.chatId, text, attachments, clientId); }
     finally { setSending(false); }
   };
 
@@ -969,8 +969,8 @@ export function App() {
             // in the middle of the product's page, with the list beside it.
             projectComposer={scopedTo ? (
               <Composer view={divan} lock={scopedTo.key} inputRef={projectComposerRef}
-                onAsk={async (text, _key, picks, files) => {
-                  const told = await tell(text, scope, picks, files);
+                onAsk={async (text, _key, picks, files, clientId) => {
+                  const told = await tell(text, scope, picks, files, clientId);
                   useTold.getState().close(idOfTold(told));
                   openHere(told.host, told.chatId);
                 }}
@@ -1045,8 +1045,8 @@ export function App() {
                       chat={null} hostKey={fleet.focus ?? ''} busy={false} sending={false}
                       placeholder="Talk to Hermes" autoFocus={fresh} fieldRef={firstWordRef}
                       onInterrupt={() => {}}
-                      onSend={async (text, held) => {
-                        const told = await tell(text, null, draftPicks, held.map((a) => a.file));
+                      onSend={async (text, held, clientId) => {
+                        const told = await tell(text, null, draftPicks, held.map((a) => a.file ?? a), clientId);
                         setDraftPicks({});
                         useTold.getState().close(idOfTold(told));
                         // The chat takes over the empty composer's entry: Back

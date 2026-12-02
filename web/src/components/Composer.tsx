@@ -14,6 +14,8 @@
  *  microphone, the way they are in a chat's own box. They are held here and go
  *  up with the send: the chat they belong to does not exist until then.
  */
+import { beginDelivery, finishDelivery, sendsOnEnter, type SendFile } from '../lib/delivery';
+import { appendAttachments, draftAttached, draftKey, draftText, useDrafts } from '../lib/drafts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DivanView } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
@@ -40,7 +42,7 @@ const CROSS = <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18
 export interface ComposerProps {
   view: DivanView;
   /** Open a chat with these words in it and go to it. */
-  onAsk: (text: string, project: string | null, picks: ToldPicks, files: File[]) => Promise<unknown>;
+  onAsk: (text: string, project: string | null, picks: ToldPicks, files: SendFile[], clientId: string) => Promise<unknown>;
   /** Every other choice a new chat has (effort, permissions, a folder, caps):
    *  the full dialog, for the times a default is not the answer. */
   onOptions?: () => void;
@@ -56,13 +58,19 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
   const prefs = usePrefs((s) => s.defaults);
   const warn = useThresholds((s) => s.thresholds.warn);
 
-  const [text, setText] = useState('');
+  const key = draftKey(host ?? '', `compose:${lock ?? 'home'}`);
+  const text = useDrafts((s) => draftText(s, key));
+  const setText = (next: string | ((was: string) => string)) => useDrafts.getState().setText(key, next);
   const [picks, setPicks] = useState<Picks>({});
   const [menu, setMenu] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; error?: boolean } | null>(null);
   const [agents, setAgents] = useState<Agent[] | null>(null);
-  const [files, setFiles] = useState<File[]>([]);
+  const files = useDrafts((s) => draftAttached(s, key)) as SendFile[];
+  const setFiles = (next: SendFile[] | ((was: SendFile[]) => SendFile[])) => useDrafts.getState().setAttached(key, next);
+  const submitting = useRef(false);
+  const latestPicks = useRef(picks);
+  latestPicks.current = picks;
   const [dragging, setDragging] = useState(false);
   // dragenter/dragleave also fire crossing between children, so the highlight
   // follows a depth count rather than the first leave it sees.
@@ -71,7 +79,7 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
   const own = useRef<HTMLTextAreaElement>(null);
   const field = inputRef ?? own;
   const box = useRef<HTMLDivElement>(null);
-  const mic = useMic({ hostKey: host, onCommit: (chunk) => setText((prev) => appendSpeech(prev, chunk)) });
+  const mic = useMic({ hostKey: host, scopeKey: key, onCommit: (chunk) => setText((prev) => appendSpeech(prev, chunk)) });
   const shown = mic.interim ? appendSpeech(text, mic.interim) : text;
 
   // The field is as tall as what is written in it; past the stylesheet's
@@ -147,7 +155,7 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
   };
 
   const addFiles = (list: FileList) => {
-    setFiles((was) => [...was, ...Array.from(list)]);
+    setFiles((was) => appendAttachments(was, Array.from(list)));
     if (said?.error) setSaid(null);
   };
 
@@ -166,7 +174,9 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
     const scope = lock ?? m.project ?? (picks.project === undefined ? home : picks.project);
     const words = m.text.trim();
     if (m.project) { setPicks((p) => ({ ...p, project: m.project })); setText(m.text); }
-    if ((!words && !files.length) || busy) return;
+    if ((!words && !files.length) || submitting.current) return;
+    submitting.current = true;
+    const clientId = beginDelivery(key, m.text, files);
     setBusy(true);
     setSaid(null);
     try {
@@ -175,14 +185,15 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
         ...(m2 ? { provider: m2.provider, model: m2.model } : {}),
         ...(picks.account !== undefined ? { account_id: picks.account } : {}),
         ...(picks.agent !== undefined ? { agent: picks.agent } : {}),
-      }, files);
-      setText('');
-      setFiles([]);
+      }, files, clientId);
+      useDrafts.getState().acknowledge(key, m.text, files);
+      finishDelivery(clientId);
       // A changed chip was for that one send.
-      setPicks({});
+      if (latestPicks.current === picks) setPicks({});
     } catch (e: any) {
       setSaid({ text: e?.message ?? 'That did not reach the computer', error: true });
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -220,7 +231,7 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
         <ul className="dv-attached" aria-label="Attached files">
           {files.map((f, i) => (
             <li key={`${f.name}-${f.lastModified}-${i}`}>
-              {f.type.startsWith('image/') ? <Thumb file={f} /> : <span className="name">{f.name}</span>}
+              {!('missingFile' in f) && f.type.startsWith('image/') ? <Thumb file={f} /> : <span className="name">{f.name}</span>}
               <button type="button" className="dv-icon-btn dv-hit" aria-label={`Remove ${f.name}`}
                 onClick={() => setFiles((was) => was.filter((_, at) => at !== i))}>{CROSS}</button>
             </li>
@@ -236,7 +247,7 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
         onChange={(e) => change(e.target.value)}
         onPaste={onPaste}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
+          if (sendsOnEnter(e.nativeEvent)) { e.preventDefault(); void send(); }
         }}
       />
       <div className="dv-composer-foot">

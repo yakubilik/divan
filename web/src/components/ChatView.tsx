@@ -315,7 +315,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
   liveContext: number | null;
   sending: boolean;
   onPopOut: () => void;
-  onSend: (text: string, attachments: any[]) => void;
+  onSend: (text: string, attachments: any[], clientId: string) => Promise<unknown>;
   onInterrupt: () => void;
   onRespond: (requestId: string, d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => unknown;
   onEdit: (f: Field) => void;
