@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import secrets
+from .processes import owned
 
 # Both are overridable so a second install, or a test, can point elsewhere.
 STATE_DIR = Path(os.environ.get("USTABASI_STATE_DIR") or (Path.home() / "projects" / ".ustabasi")).expanduser()
@@ -352,23 +353,21 @@ async def _cli(*args: str, stdin: str | None = None) -> str:
     """Run the queue's CLI and hand back what it said, or raise what it said."""
     if not CLI.exists():
         raise ValueError("ustabasi is not installed on this machine")
-    proc = await asyncio.create_subprocess_exec(
+    async with owned(
         str(CLI), *args,
         stdin=asyncio.subprocess.PIPE if stdin is not None else None,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-    )
-    try:
-        out, _ = await asyncio.wait_for(
-            proc.communicate((stdin or "").encode() if stdin is not None else None),
-            timeout=CLI_TIMEOUT)
-    except asyncio.TimeoutError:
-        proc.kill()
-        raise ValueError("ustabasi did not answer")
-    msg = (out or b"").decode(errors="replace").strip()
-    if proc.returncode != 0:
-        raise ValueError(msg or "ustabasi refused")
-    return msg
-
+    ) as proc:
+        try:
+            out, _ = await asyncio.wait_for(
+                proc.communicate((stdin or "").encode() if stdin is not None else None),
+                timeout=CLI_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise ValueError("ustabasi did not answer")
+        msg = (out or b"").decode(errors="replace").strip()
+        if proc.returncode != 0:
+            raise ValueError(msg or "ustabasi refused")
+        return msg
 
 # What `add` prints when it has queued something: `#41 queued: the title …`.
 QUEUED = re.compile(r"#(\d+)\s+queued\b")

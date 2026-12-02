@@ -7,13 +7,14 @@ import logging
 import re
 import time
 import uuid
+from contextlib import nullcontext
 from typing import Awaitable, Callable
 
 from .accounts import DEFAULT_ID
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
-from . import attachments, hermes, naming, preamble, recap, residents, secrets, structured_approval
+from . import attachments, hermes, naming, preamble, recap, residents, secrets, structured_approval, workers
 from .pool import Stop, Wait
 from .security import PathPolicy
 from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, ProviderConfig
@@ -275,29 +276,45 @@ class ChatSession:
                 if chat is not None:
                     await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
                                           "data": chat, "ts": time.time()})
-        # Publish a copy and record its owner without yielding in between:
-        # deleting another chat must not collect a copy this event will reuse.
-        if persist and self.db.get_chat(self.chat_id) is None:
-            return  # The chat may have been deleted during the broadcast above.
+        found = []
         if type_ == "message.assistant" and payload.get("text"):
-            found = attachments.extract(payload["text"], self.policy)
+            def prepare():
+                return attachments.with_peaks(attachments.extract(payload["text"], self.policy))
+            found = await workers.run(prepare)
+        # Only shared image publication needs the deletion lock. Audio decoding
+        # and ordinary stream events must not wait on another chat's pictures.
+        views = any(a.get("kind") == "image" for a in found)
+        async with self.db.view_lock if views else nullcontext():
+            if persist and self.db.get_chat(self.chat_id) is None:
+                return
             if found:
-                payload = {**payload, "attachments": attachments.with_peaks(attachments.keep_views(found))}
-        if persist:
-            if type_ in ("turn.done", "turn.error"):
-                async with self.lock:
-                    ev = self.db.append_event(self.chat_id, type_, payload, turn_id=self._turn_id)
+                if views:
+                    prepared = []
+                    def publish():
+                        prepared.extend(attachments.keep_views(found))
+                        return prepared
+                    try:
+                        found = await workers.run(publish)
+                    except BaseException:
+                        unused = attachments.view_paths({"attachments": prepared}) - self.db._view_paths()
+                        await workers.run(attachments.discard_views, unused)
+                        raise
+                payload = {**payload, "attachments": found}
+            if persist:
+                if type_ in ("turn.done", "turn.error"):
+                    async with self.lock:
+                        ev = self.db.append_event(self.chat_id, type_, payload, turn_id=self._turn_id)
+                else:
+                    steered = (type_ == "message.user" and self.is_busy() and not payload.get("queued"))
+                    ev = self.db.append_event(self.chat_id, type_, payload,
+                                              turn_id=self._turn_id if steered else None)
+                    if steered:
+                        self._owned_deliveries.add(ev["seq"])
+                if type_ in ("turn.done", "turn.error"):
+                    self._archived_mid_turn = False
             else:
-                steered = (type_ == "message.user" and self.is_busy() and not payload.get("queued"))
-                ev = self.db.append_event(self.chat_id, type_, payload,
-                                          turn_id=self._turn_id if steered else None)
-                if steered:
-                    self._owned_deliveries.add(ev["seq"])
-            if type_ in ("turn.done", "turn.error"):
-                self._archived_mid_turn = False
-        else:
-            ev = {"seq": None, "chat_id": self.chat_id, "event": type_,
-                  "data": payload, "ts": time.time()}
+                ev = {"seq": None, "chat_id": self.chat_id, "event": type_,
+                      "data": payload, "ts": time.time()}
         await self.broadcast(ev)
         return ev
 

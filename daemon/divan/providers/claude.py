@@ -134,7 +134,7 @@ class ClaudeProvider(Provider):
         self._interrupted = False
         # One reader for the life of the client, and the queue it fills.
         self._reader: asyncio.Task | None = None
-        self._inbox: asyncio.Queue = asyncio.Queue()
+        self._inbox: asyncio.Queue = asyncio.Queue(maxsize=256)
         self._reader_error: Exception | None = None
         self._turn_active = False
         self._idle_notified = False
@@ -544,7 +544,7 @@ class ClaudeProvider(Provider):
                 log.warning("held CLI of %s did not answer; starting a fresh one", self.cfg.chat_id)
                 client = await self._connect()
             self._client = client
-            self._inbox = asyncio.Queue()
+            self._inbox = asyncio.Queue(maxsize=256)
             self._reader_error = None
             self._idle_notified = False
             self._spoken = 0
@@ -637,6 +637,10 @@ class ClaudeProvider(Provider):
         # A turn waiting on the reader must be told the reader is gone. Without
         # this it waits on a queue nobody will fill again and the chat stays
         # "running" for good.
+        # Closing discards buffered output; the waiter must always see EOF.
+        while not self._inbox.empty():
+            self._inbox.get_nowait()
+        self._spoken = 0
         self._inbox.put_nowait(_STREAM_BROKEN)
         # What ran in the background ran inside the CLI, and the CLI is gone.
         if self._tasks:
@@ -676,19 +680,21 @@ class ClaudeProvider(Provider):
                 if isinstance(msg, SystemMessage):
                     await self._track_task(msg)
                 speech = self._starts_a_turn(msg)
+                if not self._turn_active and not self._idle_notified and not speech:
+                    # Preserve account/session state without retaining idle
+                    # housekeeping until somebody opens another turn.
+                    if isinstance(msg, RateLimitEvent):
+                        await self.emit("limits", self._limits(msg.rate_limit_info), False)
+                    elif isinstance(msg, SystemMessage) and msg.subtype == "init":
+                        self._session_id = (msg.data or {}).get("session_id") or self._session_id
+                    continue
                 if speech:
                     self._spoken += 1
+                if speech and not self._turn_active and not self._idle_notified and self.on_idle_output:
+                    # Start the consumer before a full queue can suspend us.
+                    self._idle_notified = True
+                    self._pending_notify = asyncio.create_task(self.on_idle_output())
                 await self._inbox.put(msg)
-                if self._turn_active or self._idle_notified:
-                    continue
-                cb = self.on_idle_output
-                if cb is None or not speech:
-                    continue
-                # Told once per idle spell, and never awaited here: the handler
-                # only starts the turn, and a reader that waited for a turn it
-                # started would be a reader that stopped reading.
-                self._idle_notified = True
-                self._pending_notify = asyncio.create_task(cb())
             # The stream ended with no error: the CLI is gone all the same. A
             # turn waiting on the inbox must hear it, or it waits for good —
             # a chat sat "running" 19 h with its messages queued (24 Nov 2026).

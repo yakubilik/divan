@@ -208,9 +208,18 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 await carrier.close()
             if door is not None:
                 await door.close()
+            # Wait for helper owners to reap their children before the loop
+            # can cancel the cleanup tasks themselves during final teardown.
+            await asyncio.gather(*(t for t in (planer, routines) if t is not None), return_exceptions=True)
+            requests = list(srv._dispatches)
+            for task in requests:
+                task.cancel()
+            await asyncio.gather(*requests, return_exceptions=True)
             # Held CLIs are let go of, not stopped: the next daemon takes them
             # back with their turns still running (`held.py`).
             await srv.sessions.detach_all()
+            from . import screen
+            await screen.close_inputs()
             await srv.terms.close_all()
             await srv.talk.stop()
 

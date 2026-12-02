@@ -228,7 +228,9 @@ class PlaneSync:
                 await self._comment(c, pid, it["id"], "This product has no repository to work in, so the queue could not start it.")
                 continue
             try:
-                n = await self._add(spec_for(it, repos[0]))
+                spec = spec_for(it, repos[0])
+                spec["idempotency_key"] = f"plane:{pid}:{it['id']}"
+                n = await self._add(spec)
             except (ValueError, OSError) as e:
                 await self._comment(c, pid, it["id"], f"The queue did not take it: {e}")
                 continue

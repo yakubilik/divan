@@ -42,6 +42,8 @@ import shutil
 import sys
 import time
 
+from . import workers
+
 log = logging.getLogger("rac.screen")
 
 if sys.platform == "darwin" and shutil.which("screencapture") is None:
@@ -862,15 +864,85 @@ def control_state() -> tuple[bool, str | None]:
     return _control_state()
 
 
-async def act(action: dict, display: str | None = None) -> None:
-    """Perform one pointer or keyboard action. Blocking, so it goes to a thread.
+INPUT_HOLD_S = 15.0
+_input_lock = asyncio.Lock()
+_held_inputs: dict[str, tuple[object, dict, dict | None, float]] = {}
+_input_timer: asyncio.TimerHandle | None = None
+_releases: set[asyncio.Task] = set()
 
-    Coordinates are 0..1 across the display the client is looking at, which is
-    why the display travels with them: the same 0.5, 0.5 is the middle of one
-    monitor or the middle of another, and a click on the wrong one is worse
-    than no click at all.
-    """
-    await asyncio.to_thread(_do, action, _pick(display))
+
+def release_soon(owner=None, *, expired: bool = False) -> None:
+    if not any(owner is None or value[0] == owner for value in _held_inputs.values()):
+        return
+    task = asyncio.create_task(release_inputs(owner, expired=expired))
+    _releases.add(task)
+    task.add_done_callback(_releases.discard)
+
+
+async def close_inputs() -> None:
+    await asyncio.gather(*_releases, return_exceptions=True)
+    await release_inputs()
+
+
+def _arm_release() -> None:
+    global _input_timer
+    if _input_timer:
+        _input_timer.cancel()
+        _input_timer = None
+    if _held_inputs:
+        delay = max(0, min(v[3] for v in _held_inputs.values()) - time.monotonic())
+        _input_timer = asyncio.get_running_loop().call_later(
+            delay, lambda: release_soon(expired=True))
+
+
+async def _release(owner=None, expired: bool = False) -> None:
+    for button, (who, action, display, until) in list(_held_inputs.items()):
+        if (owner is not None and who != owner) or (expired and until > time.monotonic()):
+            continue
+        try:
+            await workers.thread(_do, {**action, "kind": "up", "button": button}, display)
+        except Exception:
+            log.exception("could not release remote screen button %s", button)
+        finally:
+            _held_inputs.pop(button, None)
+            if "_pressed" in globals():
+                _pressed.discard(button)
+    _arm_release()
+
+
+async def release_inputs(owner=None, *, expired: bool = False) -> None:
+    """Release owned buttons even when remote control has been disabled."""
+    async with _input_lock:
+        await _release(owner, expired)
+
+
+async def act(action: dict, display: str | None = None, *, owner=None, allowed=None) -> None:
+    """Serialize pointer state and retain its owner until release or expiry."""
+    async with _input_lock:
+        if allowed is not None and not allowed():
+            return
+        if any(who != owner for who, *_ in _held_inputs.values()):
+            await _release()
+        chosen = _pick(display)
+        kind = action.get("kind")
+        button = action.get("button", "left")
+        if button not in ("left", "right", "middle"):
+            button = "left"
+        if kind == "down":
+            # Register before awaiting: cancellation still has a release owner.
+            _held_inputs[button] = (owner, {**action, "button": button}, chosen,
+                                    time.monotonic() + INPUT_HOLD_S)
+        try:
+            await workers.thread(_do, action, chosen)
+        finally:
+            if kind == "up":
+                _held_inputs.pop(button, None)
+            if kind == "move":
+                for key, (who, held, at, _) in list(_held_inputs.items()):
+                    if who == owner:
+                        _held_inputs[key] = (who, {**held, **action}, chosen,
+                                             time.monotonic() + INPUT_HOLD_S)
+            _arm_release()
 
 
 # ── clipboard ────────────────────────────────────────────────────────────────

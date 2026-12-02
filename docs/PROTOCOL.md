@@ -631,7 +631,7 @@ Phone to daemon:
 |---|---|---|
 | `hello` | `{v: 1, kind: "general" \| "chat", chat_id?, lang, codecs, resume?}` | first frame. `lang` is the language the caller is expected to speak (`tr`, `en`); English is always understood too. `resume` is a call id from an earlier `ready`: the same call is taken up again if it is still alive (25 s after a socket is lost) |
 | `first` | `{utt, ms}` | the first sound of utterance `utt` reached the speaker `ms` after the caller's last word (`eos_t` of that `utt`), on the phone's clock. Logged per call by the daemon |
-| `played` | `{utt}` | utterance `utt` was played to its end. A proposal can be confirmed only after the phone has said this of its read-back |
+| `played` | `{utt, t_ms?}` | utterance `utt` finished playing at `t_ms` on the microphone capture clock, including output latency. Voice confirmation must start after that time and belong to the same proposal. Older clients without the timestamp use a conservative 500 ms capture margin and may need to repeat an immediate answer |
 | `confirm` | `{yes, id}` | the caller tapped yes or no on what is `pending`. `id` is that proposal's; a tap that names another, or none, is ignored |
 | `stats` | `{...}` | the phone's own numbers for the call, sent before `bye` and written into the call log as they are |
 | `ping` | `{n}` | answered with `pong {n}` |
@@ -949,3 +949,39 @@ secret masker. Text limits apply after masking.
 or null) and its `steps` shape: `{stage, round, at, ended_at?, outcome?, pid?,
 model?, account?, note?}`. Verdict text leaves are limited to 4,000 characters;
 step notes are masked before the queue shortens them to 120 characters.
+
+### Runtime admission and cleanup
+
+Each normal socket accepts at most 32 concurrent requests. Further requests receive
+`busy` and can be retried after outstanding requests finish. Pings still answer;
+normal and priority replies share the 1024-message outbox cap. Disconnect cancels
+unfinished request handlers; work already handed to a chat keeps its own lifetime.
+
+Uploads admit four concurrent requests before multipart parsing; additional
+requests receive HTTP 503 and may retry. The complete multipart body is limited
+to 100 MiB plus 1 MiB overhead, including when Content-Length is absent or wrong.
+The form accepts one `file` and an optional `chat_id`. Files are copied in bounded
+chunks (100 MiB per file); dictation rejects an oversized body while reading it.
+Peer HTTP uploads stream through the gateway
+with a cap of 100 MiB plus 1 MiB multipart overhead; peer dictation uses the
+same ten-minute PCM cap as local dictation.
+
+Remote screen buttons belong to their connection. Disconnect, revocation, control
+disable and shutdown release them. A held button also expires after 15 seconds
+without pointer activity. Cleanup releases do not require control to remain enabled.
+
+Manual and scheduled routine starts share three execution slots; a manual start
+returns `busy` when they are occupied. Pending report deliveries survive restart
+and retry on scheduler ticks with backoff from 20 seconds to 15 minutes. At most
+three deliveries run together, and retrying a run reuses its persisted chat event.
+Conversation notifications use the fixed title `Divan` with generic status text.
+
+The local Talk engine's `ready` handshake advertises `capabilities`, including
+`confirmation-timeline-v1` for proposal IDs and capture-clock speech onset.
+Engines missing this capability are refused with an update/restart error,
+including after a build mismatch. Compatible builds may still share an engine.
+
+Short-lived CLI helpers own a process group on POSIX and a kill-on-close Job
+Object on Windows. The Windows bootstrap joins its job before launching the CLI;
+cleanup retains descendants even after the initial process exits. Pipe drainage
+and process waits have deadlines, including when a pipe never closes.

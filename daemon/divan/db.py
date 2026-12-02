@@ -8,6 +8,7 @@ file and on the same connection, but its tables, its reads and its writes are
 from __future__ import annotations
 
 import json
+import asyncio
 import sqlite3
 import threading
 import time
@@ -98,6 +99,7 @@ def _chat_row(r: sqlite3.Row) -> dict:
 
 class DB:
     def __init__(self, path: Path):
+        self.view_lock = asyncio.Lock()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._c = sqlite3.connect(str(path), check_same_thread=False)
         self._c.row_factory = sqlite3.Row
@@ -706,6 +708,14 @@ class DB:
                      turn_id: str | None = None) -> dict:
         ts = time.time()
         with self._lock, self._c:
+            origin = payload.get("origin") or {}
+            if type_ == "message.assistant" and origin.get("kind") == "routine" and origin.get("run_id"):
+                previous = self._c.execute(
+                    "SELECT * FROM events WHERE type='message.assistant' "
+                    "AND json_extract(payload,'$.origin.kind')='routine' "
+                    "AND json_extract(payload,'$.origin.run_id')=? LIMIT 1", (origin["run_id"],)).fetchone()
+                if previous:
+                    return self._event_row(previous)
             cur = self._c.execute(
                 "INSERT INTO events (chat_id,type,payload,ts) VALUES (?,?,?,?)",
                 (chat_id, type_, json.dumps(payload, ensure_ascii=False), ts),
