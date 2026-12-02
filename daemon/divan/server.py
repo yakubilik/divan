@@ -1702,15 +1702,24 @@ class Server:
             except BaseException:      # teardown: a cancel here must not hide the exit
                 pass
 
+    def _phones(self) -> list[Device]:
+        """The devices a push goes to, each phone once. A phone paired twice
+        with this computer (2 Dec 2026: the same iPhone under two pairings)
+        carries one push token in both rows, and was sent every banner twice;
+        the pairing it used last is the one kept."""
+        by_token: dict[str, Device] = {}
+        for d in sorted(self.cfg.devices.values(), key=lambda d: d.last_seen or 0, reverse=True):
+            if d.push_token:
+                by_token.setdefault(d.push_token, d)
+        return list(by_token.values())
+
     async def notify(self, kind: str, chat: dict) -> None:
         title = chat.get("title", "Chat")
         if kind == "done" and chat.get("archived"):
             # Put out of the list while it worked (the publication repairs, 20 Nov 2026:
             # a chat that does not need the owner should not message them): its end is not news.
             return
-        for d in self.cfg.devices.values():
-            if not d.push_token:
-                continue
+        for d in self._phones():
             if kind == "approval" and d.push_approval:
                 body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["approval"]
             elif kind == "report" and d.push_done:
@@ -1744,9 +1753,7 @@ class Server:
         task.add_done_callback(self._alerts.discard)
 
     async def _tunnel_push(self, kind: str, **words) -> None:
-        for d in list(self.cfg.devices.values()):
-            if not d.push_token:
-                continue
+        for d in self._phones():
             text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])[kind]
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
@@ -1755,8 +1762,8 @@ class Server:
     def link_paired(self, new: Device) -> None:
         """Tell the phones already paired that another one just was (link.py)."""
         async def push() -> None:
-            for d in list(self.cfg.devices.values()):
-                if d.id == new.id or not d.push_token:
+            for d in self._phones():
+                if d.id == new.id:
                     continue
                 text = LINK_PUSH_TEXT.get(d.lang, LINK_PUSH_TEXT["en"])
                 await send_push([d.push_token], self.cfg.host_name, text.format(name=new.name), {
@@ -2216,9 +2223,7 @@ class Server:
         if what != "open":
             return
         where = (c.title or c.url or "browser")[:80]
-        for d in list(self.cfg.devices.values()):
-            if not d.push_token:
-                continue
+        for d in self._phones():
             text = CAPTCHA_PUSH_TEXT.get(d.lang, CAPTCHA_PUSH_TEXT["en"])
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
                 "kind": "captcha", "captcha_id": c.id, "chat_id": c.chat_id,
