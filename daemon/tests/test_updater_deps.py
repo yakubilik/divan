@@ -7,10 +7,13 @@ network, no real pip or uv, and never the checkout the tests run from.
 from __future__ import annotations
 
 import asyncio
+import io
+import json
 import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -337,6 +340,231 @@ def test_environment_activation_keeps_old_runtime_and_stable_entrypoint(tmp_path
     u._activate_environment(next_env)
     assert env.resolve() == next_env
     assert value(python) == "next"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("linked_parent", [False, True])
+def test_dependency_generations_are_bounded_across_process_restarts(env, repos, linked, linked_parent):
+    original = env.tmp / "runtime"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(original)], check=True)
+    python = original / "bin" / "python"
+    site = Path(subprocess.check_output(
+        [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        text=True).strip()).relative_to(original)
+    (original / site / "dummy_package.py").write_text("VALUE = 'initial'\n")
+    selected = env.tmp / "user-selected"
+    if linked:
+        original.rename(selected)
+        original.symlink_to(selected, target_is_directory=True)
+    parent = env.tmp
+    if linked_parent:
+        parent = env.tmp / "alias"
+        parent.symlink_to(env.tmp, target_is_directory=True)
+        python = parent / original.name / "bin" / "python"
+    # Prefix matches and linked contents do not grant the updater ownership.
+    unrelated = [env.tmp / "unrelated.txt",
+                 env.tmp / ".venv-update-user" / "keep.txt",
+                 env.tmp / ".venv-previous-user" / "keep.txt"]
+    for path in unrelated:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"user data")
+    (original / "linked-data").symlink_to(unrelated[0])
+    worker = env.tmp / "upgrade.py"
+    worker.write_text('''import asyncio, json, pathlib, sys
+from types import SimpleNamespace
+from divan import updater
+root, python, site, version, failure = sys.argv[1:]
+async def announce(event): pass
+u = updater.Updater(SimpleNamespace(auto_update=True), lambda: True, announce, lambda: None)
+u.root, u.python = pathlib.Path(root), python
+assert u._runtime_environment == pathlib.Path(python).parent.parent.resolve()
+updater.panel_needs_build = lambda panel: False
+async def install(root=None, python=None, no_deps=False):
+    staged = pathlib.Path(python).parent.parent
+    if no_deps:
+        return failure != "fail", "dummy editable install failure"
+    (staged / site / "dummy_package.py").write_text("VALUE = " + repr(version) + "\\n")
+    # This dependency entrypoint is installed only once, then copied forward.
+    entry = staged / "bin" / "dummy-command"
+    if not entry.exists():
+        entry.write_text("#!" + python + "\\nimport dummy_package; print(dummy_package.VALUE)\\n")
+        entry.chmod(0o755)
+    return True, ""
+async def smoke(root=None, python=None):
+    rc, out = await updater._run_child(python, "-B", "-c",
+        "import dummy_package; print(dummy_package.VALUE)", timeout=10)
+    return rc == 0 and out == version, out
+u._install_deps, u._smoke = install, smoke
+async def apply():
+    await u.check()
+    print(json.dumps(await u.apply()), flush=True)
+asyncio.run(apply())
+for line in sys.stdin:
+    if line.strip() == "exit": break
+    asyncio.run(apply())
+''')
+    children = []
+
+    def start(version, failure="ok", executable=python):
+        child = subprocess.Popen(
+            [str(executable), str(worker), str(repos.work), str(executable),
+             str(site), version, failure], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        children.append(child)
+        return child, json.loads(child.stdout.readline())
+
+    def stop(child):
+        _, error = child.communicate("exit\n", timeout=10)
+        assert child.returncode == 0, error
+
+    def value(executable):
+        return subprocess.check_output(
+            [str(executable), "-B", "-c", "import dummy_package; print(dummy_package.VALUE)"],
+            text=True).strip()
+
+    def owned():
+        return {p for p in env.tmp.glob(".venv-update-*")
+                if (p / ".divan-update-retention").is_file()}
+
+    try:
+        last, last_value = None, "initial"
+        for version in ("one", "two-two", "three-three", "four-four-four"):
+            target = _commit_dep(repos.other, version)
+            # Also exercise a console launcher using a versioned interpreter.
+            executable = python if last is None else parent / last.name / "bin" / "python"
+            if version == "three-three":
+                before, generations = _git(repos.work, "rev-parse", "HEAD"), owned()
+                failed, result = start(version, "fail", executable)
+                assert not result["ok"] and "dummy editable" in result["error"]
+                assert _git(repos.work, "rev-parse", "HEAD") == before
+                assert owned() == generations and value(python) == last_value
+                stop(failed)
+            child, result = start(version, executable=executable)
+            assert result["ok"] and result["restarting"], result
+            current = original.resolve()
+            assert value(python) == version
+            assert subprocess.check_output([str(original / "bin" / "dummy-command")],
+                                           text=True).strip() == version
+            assert owned() == ({current, last} if last else {current})
+            if last:
+                assert value(last / "bin" / "python") == last_value
+            # A second process cannot retire environments while the old updater
+            # is still alive, even if its requested restart has not completed.
+            next_target = _commit_dep(repos.other, version + "-pending")
+            contender, blocked = start(version + "-pending")
+            assert not blocked["ok"] and "environment update unavailable" in blocked["error"]
+            stop(contender)
+            for _ in range(2):
+                child.stdin.write("update\n")
+                child.stdin.flush()
+                blocked = json.loads(child.stdout.readline())
+                assert not blocked["ok"] and "restart" in blocked["error"]
+            assert _git(repos.work, "rev-parse", "HEAD") == target != next_target
+            assert len(owned()) <= 2
+            stop(child)
+            last, last_value = current, version
+            for path in unrelated:
+                assert path.read_bytes() == b"user data"
+        backups = [p for p in env.tmp.glob(".venv-previous-*")
+                   if p.name != ".venv-previous-user"]
+        assert len(backups) == 1 and value(backups[0] / "bin" / "python") == "initial"
+        assert len([p for p in env.tmp.glob(".venv-update-*") if p.is_dir()]) == 3
+        if linked:
+            assert value(selected / "bin" / "python") == "initial"
+        if linked_parent:
+            assert parent.is_symlink() and parent.resolve() == env.tmp
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.communicate(timeout=10)
+
+
+def test_pruning_preserves_replaced_paths_and_selected_environments(tmp_path, monkeypatch):
+    py = _fake_python(tmp_path, tmp_path / "calls", pip=True)
+    u = _updater(tmp_path, py, [])
+    active = u._active_environment()
+    old = tmp_path / ".venv-update-owned"
+    shutil.copytree(active, old, symlinks=True)
+    (old / ".divan-update-retention").write_text(json.dumps({
+        "origin": str(active), "environment": old.name}))
+    monkeypatch.setenv("VIRTUAL_ENV", str(old))
+    u._prune_environment(old.name, active)
+    assert old.exists()
+    monkeypatch.delenv("VIRTUAL_ENV")
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "prefix", str(old))
+        running = _updater(tmp_path, py, [])
+    assert not running._prune_environment(old.name, active)
+    assert old.exists()
+    selected = tmp_path / "user-selected"
+    old.rename(selected)
+    old.symlink_to(selected, target_is_directory=True)
+    u._prune_environment(old.name, active)
+    assert old.is_symlink() and (selected / "pyvenv.cfg").is_file()
+    # A user selecting a previous generation must not redirect the active one.
+    (selected / ".divan-update-origin").write_text(str(active))
+    u.python = str(selected / "bin" / "python")
+    with pytest.raises(RuntimeError, match="no longer active"):
+        u._lock_environment()
+    assert active.is_dir() and not active.is_symlink()
+
+
+def test_entrypoints_use_the_stable_path_without_touching_link_targets(tmp_path):
+    active, current, staged = (tmp_path / name for name in ("runtime", "old", "new"))
+    scripts = staged / "bin"
+    scripts.mkdir(parents=True)
+    activate = scripts / "activate"
+    activate.write_text(f'VIRTUAL_ENV="{current}"\n')
+    outside = tmp_path / "user-script"
+    outside.write_text(f"#!{current}/bin/python\n")
+    (scripts / "linked-command").symlink_to(outside)
+    # A dummy Windows launcher: only its embedded shebang may change.
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as payload:
+        payload.writestr("__main__.py", "print('dummy')\n")
+    launcher = scripts / "dummy.exe"
+    launcher.write_bytes(b"MZ\0dummy" + f"#!{staged}/Scripts/python.exe\n".encode() + archive.getvalue())
+    upd.Updater._stable_entrypoints(staged, current, active)
+    assert activate.read_text() == f'VIRTUAL_ENV="{active}"\n'
+    assert outside.read_text() == f"#!{current}/bin/python\n"
+    assert launcher.read_bytes() == (
+        b"MZ\0dummy" + f"#!{active}/Scripts/python.exe\n".encode() + archive.getvalue())
+    with zipfile.ZipFile(launcher) as payload:
+        assert payload.read("__main__.py") == b"print('dummy')\n"
+
+
+def test_cleanup_failure_keeps_activation_and_blocks_more_copies(tmp_path, monkeypatch):
+    py = _fake_python(tmp_path, tmp_path / "calls", pip=True)
+    u = _updater(tmp_path, py, [])
+    active = u._active_environment()
+    generations = []
+    for version in range(3):
+        staged = tmp_path / f".venv-update-{version}"
+        shutil.copytree(active, staged, symlinks=True)
+        generations.append(staged)
+        if version == 2:
+            def fail_cleanup(path, *args, **kwargs):
+                assert path == generations[0]
+                raise OSError("dummy cleanup failure")
+            with monkeypatch.context() as patch:
+                patch.setattr(shutil, "rmtree", fail_cleanup)
+                u._activate_environment(staged)
+                assert active.resolve() == staged
+                with pytest.raises(OSError, match="dummy cleanup failure"):
+                    u._lock_environment()
+                assert u._environment_lock is None
+                assert all(p.exists() for p in generations)
+        else:
+            u._activate_environment(staged)
+    # Recovery removes only the retired generation, retaining current/rollback.
+    u._lock_environment()
+    try:
+        assert not generations[0].exists()
+        assert generations[1].exists() and generations[2].exists()
+    finally:
+        os.close(u._environment_lock)
+        u._environment_lock = None
 
 
 @pytest.mark.parametrize("cancel", [False, True])
