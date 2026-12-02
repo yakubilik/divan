@@ -1,39 +1,57 @@
 #!/bin/sh
-# Every daemon script test that spends no model turns and touches no network,
-# run one after another. A failure does not stop the run: every script runs,
-# the ones that failed are named at the end, and the exit status is non-zero
-# if any did. scripts/e2e.py and scripts/smoke.py need a running daemon and a
-# real sign-in, so they stay a human's job.
+# Offline daemon tests, shared by local checks, CI and release. Loopback peers
+# and fake CLIs are fixtures; no signed-in daemon or model turn is needed.
+# scripts/e2e.py and scripts/smoke.py are manual live checks, outside discovery.
 #
-#     sh scripts/ci.sh                         # with `python`
-#     PYTHON=.venv/bin/python sh scripts/ci.sh
-#
-# A script that cannot pass on some platform or Python skips itself, inside
-# the script, and says why; it is never dropped from this list.
+#     PYTHON=.venv312/bin/python sh scripts/ci.sh
+#     sh scripts/ci.sh --list                 # discover without executing
 
 cd "$(dirname "$0")/.." || exit 2
 PYTHON="${PYTHON:-python}"
+case "${1:-}" in ""|--list) ;; *) echo "usage: ci.sh [--list]" >&2; exit 2 ;; esac
 
-TESTS="test_pool test_preamble test_replay test_session test_stream test_fanout
-test_attachments test_agents test_titles test_push test_link test_link_relay test_link_tunnel test_link_peer test_ustabasi
-test_ustabasi_run test_ustabasi_usage test_divan test_model_catalog
-test_dictation test_filing test_tunnel test_security test_secrets test_scrub
-test_demo test_peaks test_panel_paths test_uninstall
-test_rename test_migrate_to_divan test_term test_residents"
+# Tests requiring a real account or desktop stay manual, by name.
+# test_ask_for_live.py is an offline config fixture despite its name.
+TESTS=""
+for t in scripts/test_*.py; do
+  [ -f "$t" ] || continue
+  case "$t" in
+    scripts/test_live.py) continue ;; # Real Claude CLI, real account, paid turns.
+    scripts/test_screen.py) continue ;; # Reads/writes the real OS clipboard; needs a desktop.
+  esac
+  TESTS="$TESTS $t"
+done
+[ -n "$TESTS" ] || { echo "no standalone daemon tests found" >&2; exit 1; }
+if [ "${1:-}" = --list ]; then
+  for t in $TESTS; do echo "$t"; done
+  echo "pytest: tests/"
+  exit 0
+fi
+
+# Direct invocations get the same isolation as scripts/check.sh. Keep socket
+# paths short on macOS, and make subprocess imports use this checkout too.
+SCRATCH="$(mktemp -d /tmp/divan-ci.XXXXXX)" || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+trap 'exit 130' INT TERM
+export DIVAN_HOME="$SCRATCH/home" TMPDIR="$SCRATCH/tmp"
+export DIVAN_LANG_DIR="$SCRATCH/lang" DIVAN_SHARED_LANG_DIR="$SCRATCH/shared-lang"
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+mkdir -p "$DIVAN_HOME" "$TMPDIR"
 
 failed=""
 for t in $TESTS; do
   echo "── $t"
-  if ! "$PYTHON" "scripts/$t.py"; then
+  if ! "$PYTHON" "$t"; then
     echo "── $t FAILED"
     failed="$failed $t"
   fi
 done
+if ! "$PYTHON" -m pytest -q tests; then
+  failed="$failed pytest"
+fi
 
 if [ -n "$failed" ]; then
-  echo
   echo "failed:$failed"
   exit 1
 fi
-echo
 echo "all passed"
