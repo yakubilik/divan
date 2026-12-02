@@ -383,7 +383,12 @@ async def add(spec: dict) -> int:
     the other side of a program this daemon does not own would be a change to
     that program for the convenience of this one.
     """
-    out = await _cli("add", "--json", "-", stdin=json.dumps(spec, ensure_ascii=False))
+    # Older CLIs silently ignore unknown JSON fields. A required command-line
+    # option makes them refuse before filing, rather than duplicate a ticket
+    # when Plane retries after losing the reply or its local checkpoint.
+    required = ("--require-idempotency",) if spec.get("idempotency_key") else ()
+    out = await _cli("add", "--json", "-", *required,
+                     stdin=json.dumps(spec, ensure_ascii=False))
     m = QUEUED.search(out)
     if not m:
         raise ValueError(out or "ustabasi queued nothing")
