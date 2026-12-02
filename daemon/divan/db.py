@@ -532,15 +532,19 @@ class DB:
         """Archive every chat that has not moved since `before`, and return them.
 
         Pinned chats and busy ones (`BUSY_STATUSES`, or an id in `skip`) are
-        left alone. Written without touching `updated_at`, for the reason
-        `file_chat` gives: going quiet is not moving, and the archive should
-        still say when the chat last did.
+        left alone, and so is one whose last turn nobody has looked at yet
+        (`done_at` after `seen_at`): an unread result waits in the list for
+        its reader (2 Dec 2026); a job's own chat is out of sight and exempt.
+        Written without touching `updated_at`, for the reason `file_chat`
+        gives: going quiet is not moving, and the archive should still say
+        when the chat last did.
         """
         busy = ",".join("?" for _ in self.BUSY_STATUSES)
         with self._lock:
             ids = [r["id"] for r in self._c.execute(
                 f"SELECT id FROM chats WHERE archived=0 AND pinned=0 AND status NOT IN ({busy}) "
-                "AND updated_at IS NOT NULL AND updated_at < ?",
+                "AND updated_at IS NOT NULL AND updated_at < ? "
+                "AND (background=1 OR COALESCE(done_at, 0) <= COALESCE(seen_at, 0))",
                 (*self.BUSY_STATUSES, before)).fetchall() if r["id"] not in skip]
             for cid in ids:
                 self._c.execute("UPDATE chats SET archived=1 WHERE id=?", (cid,))
