@@ -88,6 +88,26 @@ def test_upload_streams_off_loop_and_removes_partial_files(tmp_path, monkeypatch
     assert len(list((tmp_path / "chat").iterdir())) == 1
 
 
+def test_upload_keeps_names_and_sniffed_types_without_overwriting(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "UPLOAD_DIR", tmp_path)
+    srv = SimpleNamespace(_device=lambda *args: None)
+    bodies = [b"first document", b"second document", b"\x00\x00\x00\x18ftypisom" + b"dummy video"]
+    async def run():
+        files = [UploadFile(file=io.BytesIO(body), filename="notes%20draft.txt") for body in bodies]
+        try:
+            results = await asyncio.gather(*(
+                server.Server.upload(srv, file, "chat", "dummy", None) for file in files))
+        finally:
+            for file in files:
+                file.file.close()
+        assert len({result["path"] for result in results}) == 3
+        for result, body, ext, kind in zip(results, bodies, (".txt", ".txt", ".mp4"), ("file", "file", "video")):
+            assert result["name"].endswith(f"-notes-draft{ext}")
+            assert result["kind"] == kind and result["size"] == len(body)
+            assert Path(result["path"]).read_bytes() == body
+    asyncio.run(run())
+
+
 def test_worker_cancellation_keeps_its_slot_until_work_exits(monkeypatch):
     monkeypatch.setattr(workers, "LIMIT", 1)
     entered, finish = threading.Event(), threading.Event()
@@ -402,6 +422,12 @@ def test_socket_requests_are_bounded_and_ping_still_answers(monkeypatch):
         async def writer(*args):
             await asyncio.Event().wait()
         srv._writer = writer
+        ping = srv.h_ping
+        async def tracked_ping(dev, data, ws):
+            assert asyncio.current_task() in srv._dispatches
+            assert len(srv._dispatches) == server.REQUESTS_MAX + 1
+            return await ping(dev, data, ws)
+        srv.h_ping = tracked_ping
         async def handler(dev, data):
             task = asyncio.current_task()
             active.add(task)

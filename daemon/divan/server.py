@@ -1907,12 +1907,12 @@ class Server:
         def save():
             target_dir = UPLOAD_DIR / safe_chat
             target_dir.mkdir(parents=True, exist_ok=True)
-            head = file.file.read(64)
-            found = sniff(head)
+            head = file.file.read(UPLOAD_CHUNK)
+            found = sniff(head[:64])
             kind, real_ext = found or (KINDS.get(ext, "file"), ext)
             suffix = real_ext if found and KINDS.get(ext) != kind else ext
             # Exclusive creation also covers concurrent uploads of the same name.
-            with tempfile.NamedTemporaryFile(prefix=f"{stem}-", suffix=suffix,
+            with tempfile.NamedTemporaryFile(prefix="", suffix=f"-{stem}{suffix}",
                                              dir=target_dir, delete=False) as out:
                 target = Path(out.name)
                 created.append(target)
@@ -3012,14 +3012,15 @@ class Server:
                     await self.send_to(ws, {"id": req.get("id"), "type": "error", "data": {
                         "code": "busy", "message": "too many requests in progress; try again"}})
                     continue
-                if req["type"] in URGENT_TYPES:
-                    await self._dispatch(ws, dev, req)
-                    continue
                 task = asyncio.create_task(self._dispatch(ws, dev, req))
                 pending.add(task)
                 task.add_done_callback(pending.discard)
                 self._dispatches.add(task)
                 task.add_done_callback(self._dispatches.discard)
+                if req["type"] in URGENT_TYPES:
+                    # Keep heartbeats tracked, with at most one beyond the
+                    # normal request limit while this receive loop waits.
+                    await task
         except WebSocketDisconnect as exc:
             code, reason = exc.code, exc.reason or ""
         except Exception as exc:
