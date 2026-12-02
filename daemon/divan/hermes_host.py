@@ -29,6 +29,7 @@ Where this differs from a tool called inside Hermes's own loop, and why:
     <hermes launcher> hermes_host.py serve     # MCP over stdio
     <hermes launcher> hermes_host.py prompt    # the system-prompt section, as JSON
     <hermes launcher> hermes_host.py summary   # a review's actions, in Hermes's words
+    <hermes launcher> hermes_host.py maintain IDLE_S   # Hermes's curator, if it is due
 
 Hermes's review after a turn (`agent/background_review.py`) is a fork of the
 agent, handed the conversation and one of Hermes's review prompts, allowed only
@@ -235,6 +236,24 @@ def summary(messages: list[dict], notify: str = "on") -> list[str]:
     return summarize_background_review_actions(messages, [], notify)
 
 
+def maintain(idle_s: float) -> dict[str, Any]:
+    """Hermes's own upkeep where no Hermes process of its own would run it:
+    the curator, through the entry point Hermes's maintenance timers use
+    (`maybe_run_curator`), which decides by Hermes's interval and idle time
+    whether a pass is due. Its consolidation is a model pass Hermes runs on a
+    model of its own, which nothing here has; with it switched on in Hermes's
+    config, nothing is run."""
+    from agent import curator
+
+    if curator.get_consolidate():
+        return {"ran": False, "why": "curator.consolidate is on, and it needs a model Hermes calls itself"}
+    said: list[str] = []
+    result = curator.maybe_run_curator(idle_for_seconds=idle_s, on_summary=lambda x: said.append(str(x)))
+    auto = (result or {}).get("auto_transitions")
+    return {"ran": result is not None, "summary": said,
+            "auto": {k: v for k, v in auto.items() if isinstance(v, (int, str))} if isinstance(auto, dict) else None}
+
+
 async def serve() -> None:
     import anyio
     import mcp.types as types
@@ -294,14 +313,19 @@ def main(argv: list[str]) -> int:
     os.environ.setdefault("HERMES_QUIET", "1")
     os.environ.setdefault("HERMES_REDACT_SECRETS", "true")
     command = argv[0] if argv else ""
-    if command in ("prompt", "summary"):
+    if command in ("prompt", "summary", "maintain"):
         # Anything written to stdout while Hermes imports must not be read as
         # the answer, a child process's output included: the descriptor itself
         # is pointed at stderr, and the answer goes to a copy kept aside.
         sys.stdout.flush()
         answer = os.fdopen(os.dup(1), "w", encoding="utf-8")
         os.dup2(2, 1)
-        result = prompt_section() if command == "prompt" else summary(**json.load(sys.stdin))
+        if command == "prompt":
+            result = prompt_section()
+        elif command == "summary":
+            result = summary(**json.load(sys.stdin))
+        else:
+            result = maintain(float(argv[1]))
         answer.write(json.dumps(result) + "\n")
         answer.close()
         return 0
@@ -310,7 +334,7 @@ def main(argv: list[str]) -> int:
 
         anyio.run(serve)
         return 0
-    sys.stderr.write("usage: hermes_host.py serve | prompt | summary\n")
+    sys.stderr.write("usage: hermes_host.py serve | prompt | summary | maintain IDLE_S\n")
     return 2
 
 

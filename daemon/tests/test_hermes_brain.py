@@ -565,3 +565,28 @@ def test_a_codex_review_runs_beside_none_of_the_persons_servers(monkeypatch, tmp
     seen.unlink()
     (home / "config.toml").write_text('[mcp_servers."my.server"]\ncommand = "x"\n', encoding="utf-8")
     assert asyncio.run(p.review("PROMPT", srv)) is None and not seen.exists()
+
+
+CURATOR = '''
+import json
+CONSOLIDATE = %s
+def get_consolidate():
+    return CONSOLIDATE
+def maybe_run_curator(idle_for_seconds=None, on_summary=None):
+    on_summary("curator: idle " + str(idle_for_seconds))
+    return {"auto_transitions": {"checked": 3, "archived": 1}}
+'''
+
+
+@pytest.mark.parametrize("consolidate", [False, True])
+def test_hermes_curator_runs_by_hermes_own_schedule(monkeypatch, tmp_path, consolidate):
+    """The curator is asked for through Hermes's own scheduled entry point,
+    which decides by Hermes's interval and idle time; its model pass, which
+    nothing here can run, keeps it from being started at all."""
+    tree = _install(tmp_path, monkeypatch)
+    (tree / "agent" / "curator.py").write_text(CURATOR % consolidate, encoding="utf-8")
+    out = hermes.upkeep(7200.4)
+    if consolidate:
+        assert out["ran"] is False and "consolidate" in out["why"]
+    else:
+        assert out == {"ran": True, "summary": ["curator: idle 7200.0"], "auto": {"checked": 3, "archived": 1}}

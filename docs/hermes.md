@@ -86,13 +86,26 @@ the chat's own tool and sign-in.
 A review spends the chat's sign-in like a turn does. The Codex review has not
 been run against a signed-in Codex.
 
+## Upkeep
+
+Hermes Agent tends its skill library itself: its curator marks skills nobody
+uses as stale and archives them (recoverable, never deleted). It runs from
+Hermes's own maintenance timers, which do not run here, so the daemon asks
+once an hour the way `hermes serve` does: not while a turn runs, with the time
+since the last chat activity as the idle time, through Hermes's own entry
+point (`maybe_run_curator`), which decides by Hermes's interval (a week by
+default) whether a pass is due. Skills used from a chat here count as used:
+the tools are Hermes's, and so is the usage record they keep. The curator's
+consolidation pass needs a model Hermes calls itself; with
+`curator.consolidate` on, the curator is not run here at all.
+
 ## What is not there
 
 The loop is Claude Code's or Codex's. These parts of Hermes Agent are not part
 of a chat here:
 
 - its session search (the chats of this app are not in Hermes's session store);
-- its curator, which runs when Hermes itself runs.
+- its curator's consolidation pass (see Upkeep).
 
 A chat's CLI that was already running when Hermes Agent was installed keeps
 what it was started with until it is started again.

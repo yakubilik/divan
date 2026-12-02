@@ -718,6 +718,11 @@ class DB:
         ).fetchall()
         return [self._event_row(r) for r in rows]
 
+    def last_event_ts(self) -> float | None:
+        """When anything last happened in any chat."""
+        r = self._c.execute("SELECT ts FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        return float(r[0]) if r else None
+
     def last_seq(self, chat_id: str) -> int:
         r = self._c.execute("SELECT MAX(seq) FROM events WHERE chat_id=?", (chat_id,)).fetchone()
         return int(r[0] or 0)

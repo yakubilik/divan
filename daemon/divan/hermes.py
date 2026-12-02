@@ -131,6 +131,10 @@ REVIEWS_AT_ONCE = 2
 #: Hermes stops its review after sixteen model calls; this is the wall clock.
 REVIEW_TIMEOUT_S = 600
 SUMMARY_TIMEOUT_S = 45
+#: How often Hermes is asked whether its curator is due: the period of the
+#: maintenance timer `hermes serve` keeps for the same question.
+UPKEEP_EVERY_S = 3600
+UPKEEP_TIMEOUT_S = 600
 
 
 @dataclass(frozen=True)
@@ -482,3 +486,20 @@ def message_pair(call_id: str, tool: str, args, result: str) -> list[dict]:
                 {"id": call_id, "type": "function",
                  "function": {"name": _bare(tool), "arguments": args}}]},
             {"role": "tool", "tool_call_id": call_id, "content": result}]
+
+
+def upkeep(idle_s: float) -> dict | None:
+    """Ask Hermes to do its own upkeep (`hermes_host.maintain`), the chats
+    having been quiet for `idle_s`. None without an install, or when it did
+    not answer. Blocking."""
+    cmd = runtime()
+    if cmd is None:
+        return None
+    try:
+        r = subprocess.run([*cmd, "maintain", str(int(idle_s))], capture_output=True, text=True,
+                           timeout=UPKEEP_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        out = json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        log.warning("hermes: upkeep did not answer: %s", exc)
+        return None
+    return out if isinstance(out, dict) else None
