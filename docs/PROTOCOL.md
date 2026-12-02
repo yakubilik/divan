@@ -140,6 +140,17 @@ both "which commit" and "which version".
 the process that did it has since been restarted. `null` on a computer that has
 never updated itself.
 
+Updates validate an isolated source checkout before fast-forwarding. Dependency
+changes are installed and imported in a separate copy of the virtual environment;
+the previous environment is retained beside it as `.venv-previous-*` for recovery.
+The checkout's branch, commit and working tree are checked again before activation.
+An activation failure uses a non-destructive rollback; if concurrent edits prevent
+that rollback, the error says so and those edits are kept.
+
+`daemon.status.supervisor` describes restart after a clean exit. For systemd,
+only `Restart=always` and `Restart=on-success` satisfy that contract. Other modes
+return `supervised: false` with an explanation in `detail`, shown by the panel.
+
 `host.info` carries three more that describe the process rather than the code:
 `started_at` (when this daemon came up), `restarts` (how many times it ever
 has — a restart is the one event a daemon cannot watch itself have, so it is
