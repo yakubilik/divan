@@ -34,7 +34,7 @@ for (const ext of ['.ts', '.tsx']) {
   require.extensions[ext] = (mod, filename) => {
     const code = transform(fs.readFileSync(filename, 'utf8'),
       { transforms: ['typescript', 'jsx', 'imports'], jsxRuntime: 'automatic', filePath: filename }).code;
-    mod._compile(code, filename);
+    mod._compile(code, filename, 'commonjs');
   };
 }
 for (const ext of ['.ttf', '.png', '.wav', '.jpg']) {
