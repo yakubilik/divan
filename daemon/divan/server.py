@@ -877,6 +877,13 @@ class Server:
         return sorted(self.limits.get(key, {}).values(), key=lambda x: str(x.get("window")))
 
     async def h_limits_get(self, dev: Device, d: dict) -> dict:
+        """What is known of every sign-in's plan. `fresh` asks the service
+        about each of them first: the stored figure is only as new as the last
+        turn that ran on that sign-in, and the account picker showed a
+        five-hour window from the day before as `104% used`."""
+        if d.get("fresh"):
+            keys = [k for k, a in self.accounts.items() if a.provider == "claude"]
+            await asyncio.gather(*(self._fresh_usage(k) for k in keys), return_exceptions=True)
         return {"accounts": {k: sorted(v.values(), key=lambda x: str(x.get("window")))
                              for k, v in self.limits.items()}}
 
