@@ -1284,10 +1284,11 @@ group('every carried screen asks its computer for exactly what it did');
   /** …and the requests gained on purpose. The folder a new chat opens in
    *  became the computer's (ustabasi #299): Settings sets it with
    *  `host.default_cwd`, and the fleet hands it the folder this browser used
-   *  to remember, once. */
+   *  to remember, once. The fleet also takes `limits.changed`, the computer
+   *  saying a sign-in's plan moved without a turn on it. */
   const ASKS = {
     'src/lib/actions.ts': ['host.default_cwd'],
-    'src/lib/fleet.ts': ['host.default_cwd'],
+    'src/lib/fleet.ts': ['host.default_cwd', 'limits.changed'],
   };
   const allow = (f, before) => {
     const [reqs, drives] = JSON.parse(before);

@@ -158,6 +158,7 @@ interface FleetState {
   setAllHosts: (on: boolean) => void;
   refresh: (key: string) => Promise<void>;
   refreshAccounts: (key: string) => Promise<void>;
+  refreshLimits: (key: string) => Promise<void>;
   call: <T = any>(key: string, type: string, data?: Record<string, any>) => Promise<T>;
 }
 
@@ -399,6 +400,15 @@ export const useFleet = create<FleetState>((set, get) => ({
     accountsInFlight.set(key, run);
     return run;
   },
+
+  /** Every sign-in's plan, asked of the service rather than remembered: what
+   *  is on record is only as new as the last turn each one ran, which for a
+   *  sign-in nobody used since yesterday is yesterday's figure. */
+  refreshLimits: async (key) => {
+    const lim = await get().call<{ accounts?: Record<string, LimitWindow[]> }>(
+      key, 'limits.get', { fresh: true });
+    patch(set, key, (s) => ({ ...s, limits: lim?.accounts ?? s.limits }));
+  },
 }));
 
 /** Hand the folder this browser used to remember for new chats to the
@@ -520,6 +530,10 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
     if (ev.event === 'routines.changed') void loadResidents(key, c, set);
     const line = activityText(ev);
     if (line) pushActivity(set, key, name, ev, line);
+    // The computer asked the service and a sign-in's plan moved.
+    if (ev.event === 'limits.changed' && ev.data?.accounts) {
+      patch(set, key, (slot) => ({ ...slot, limits: ev.data.accounts }));
+    }
     // A finished turn is when spend and plan usage actually moved.
     if (ev.event === 'turn.done') {
       c.call('limits.get', {})

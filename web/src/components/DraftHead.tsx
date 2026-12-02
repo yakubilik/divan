@@ -54,6 +54,13 @@ export function DraftHead({ hostKey, picks, onPicks }: {
     }
   }, [hostKey, slot?.status]);
 
+  // The figure beside each sign-in is asked for when the list is opened.
+  useEffect(() => {
+    if (menu === 'account_id' && slot?.status === 'online') {
+      useFleet.getState().refreshLimits(hostKey).catch(() => {});
+    }
+  }, [menu, hostKey]);
+
   // Which agents exist depends on the sign-in, the folder and the tool.
   useEffect(() => {
     if (!draft || slot?.status !== 'online') { setAgents(null); return; }

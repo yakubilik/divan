@@ -50,8 +50,11 @@ export function accountRoom(windows: LimitWindow[] | undefined, now: number): st
   const refused = (windows ?? []).some((w) => w.status === 'rejected'
     && (w.resets_at == null || w.resets_at > now));
   if (refused) return 'used up';
+  // A window whose reset time has passed has refilled; its last figure is a
+  // window that no longer exists (`104% used` from yesterday's five hours).
   const top = (windows ?? [])
-    .filter((w) => typeof w.utilization === 'number')
+    .filter((w) => typeof w.utilization === 'number'
+      && (w.resets_at == null || w.resets_at > now))
     .sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0))[0];
   return top ? `${Math.round((top.utilization ?? 0) * 100)}% used` : '';
 }

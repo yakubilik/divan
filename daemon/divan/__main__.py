@@ -154,6 +154,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
         updater = asyncio.create_task(srv.updater.loop())
         resumer = asyncio.create_task(srv.resume_interrupted())
         follower = asyncio.create_task(srv.follow_tickets())
+        usage = asyncio.create_task(srv.usage_loop())
         # Resident agents' routines, and what each agent is doing now.
         routines = asyncio.create_task(srv.residents_loop())
         # Plane's board and the queue: a queue-labelled item moved to In Progress
@@ -189,6 +190,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             updater.cancel()
             resumer.cancel()
             follower.cancel()
+            usage.cancel()
             routines.cancel()
             if planer is not None:
                 planer.cancel()
