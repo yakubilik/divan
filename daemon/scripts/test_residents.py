@@ -52,6 +52,18 @@ class FakeHost(R.Host):
         self.started: list[str] = []
         self.n = 0
         self.during = None
+        self.signed_in = True
+        self.rechecked: list[set] = []
+        self.discarded: list[str] = []
+
+    def can_run(self, resident):
+        return self.signed_in
+
+    async def recheck(self, providers):
+        self.rechecked.append(set(providers))
+
+    async def discard(self, chat_id):
+        self.discarded.append(chat_id)
 
     def describe(self, resident):
         return "Ada", "watches the mail", "/w"
@@ -347,11 +359,22 @@ async def main() -> None:
     check(len(host.started) == 1, "13. one made just now is")
 
     db, host, sched = newcomer()
+    host.signed_in = False
+    await turn(sched)
+    await sched._recheck()
+    check(host.started == [] and db.residents.runs() == [] and host.rechecked == [{"claude"}],
+          "13. with nobody signed in it opens no chat and claims no run, and the sign-ins are asked again")
+    host.signed_in = True
+    await turn(sched)
+    check(len(host.started) == 1, "13. and it runs once somebody is")
+
+    db, host, sched = newcomer()
     host.script = [R.Outcome(error="plan limit"), R.Outcome(error="plan limit"), said]
     await turn(sched)
     sched.clock.t += 60
     await turn(sched)
     check(len(host.started) == 1 and host.delivered == [], "13. a failed one is not tried again at once")
+    check(host.discarded == ["run1"], f"13. and the failed attempt's chat is deleted (got {host.discarded})")
     sched.clock.t += R.SETTLE_RETRY_S[0]
     await turn(sched)
     sched.clock.t += R.SETTLE_RETRY_S[1] + 86400
@@ -367,6 +390,7 @@ async def main() -> None:
         sched.clock.t += 86400
     check(len(host.started) == R.FAIL_LIMIT and len(host.delivered) == 1,
           "13. not for ever, and giving up is said")
+    check(f"run{R.FAIL_LIMIT}" not in host.discarded, "13. the chat of the attempt that gives up is kept")
 
     db, host, sched = newcomer()
     host.script = [R.Outcome(error="x"), said]

@@ -790,6 +790,18 @@ class Host:
     def changed(self, agent_id: str) -> None:
         """Something about this agent's routines or presence moved."""
 
+    def can_run(self, resident: dict) -> bool:
+        """Whether a run for this agent could start now: its tool has a sign-in
+        that is signed in. Asked on every tick, so it answers from what is
+        already known; `recheck` is what asks the CLI."""
+        return True
+
+    async def recheck(self, providers: set[str]) -> None:
+        """Ask again, now and then, whether these tools have a sign-in."""
+
+    async def discard(self, chat_id: str) -> None:
+        """Delete a run's chat that nobody needs to see."""
+
 
 def start_of_day(t: float) -> float:
     lt = time.localtime(t)
@@ -909,10 +921,22 @@ class Scheduler:
         await self.recover()
         while True:
             try:
+                await self._recheck()
                 self.tick()
             except Exception:
                 log.exception("routine tick failed")
             await asyncio.sleep(self.TICK_S)
+
+    async def _recheck(self) -> None:
+        """Before a tick: the tools whose due runs are held for want of a
+        sign-in are asked again, so one made since is seen."""
+        waiting = set()
+        for r in self.store.due(self.clock()):
+            res = self.store.resident(r["agent_id"]) or {}
+            if not self.host.can_run(res):
+                waiting.add(res.get("provider") or "claude")
+        if waiting:
+            await self.host.recheck(waiting)
 
     def tick(self) -> list[int]:
         """Claim and start every occurrence that is due. The run ids started."""
@@ -955,6 +979,10 @@ class Scheduler:
                     # A one-shot has no next time: say why it did not run.
                     self.store.claim(r, slot, status="skipped", note=held)
                 self.store.set_routine(r["id"], **advance)
+                continue
+            if not self.host.can_run(res):
+                # Nobody is signed in to run it: it would only open a chat that
+                # says so. Still due; a later tick takes it once somebody is.
                 continue
             if r["id"] in busy:
                 self.store.claim(r, slot, status="skipped", note="the last run was still going")
@@ -1076,8 +1104,15 @@ class Scheduler:
                 text = (f"\"{fresh['title']}\" failed {streak} times in a row, so it is switched off. "
                         f"Last error: {str(failed)[:300]}")
             elif settling:
-                # It comes back by itself; a word only when it is over.
+                # It comes back by itself; a word only when it is over. The
+                # attempt's chat goes: each one left a failed chat behind.
                 self._arm_again(fresh, SETTLE_RETRY_S[min(streak, len(SETTLE_RETRY_S)) - 1])
+                run = self.store.run(run_id)
+                if run and run.get("chat_id"):
+                    try:
+                        await self.host.discard(run["chat_id"])
+                    except Exception:
+                        log.exception("routine %s run %s: its chat could not be deleted", routine["id"], run_id)
             elif streak == 1:
                 text = f"\"{fresh['title']}\" did not run: {str(failed)[:300]}"
             self.store.set_routine(routine["id"], **fields)
