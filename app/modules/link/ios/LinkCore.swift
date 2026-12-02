@@ -722,10 +722,24 @@ public final class LinkTunnel {
   /// when it can be had: addresses built from it are already on screen.
   public func open(_ done: @escaping (Result<UInt16, LinkError>) -> Void) {
     if let listener, listener.state == .ready, port != 0, !suspended { return done(.success(port)) }
-    listener?.cancel()
-    listener = nil
     suspended = false
-    listen(on: port, fallback: port != 0, done)
+    guard let old = listener else { return listen(on: port, fallback: port != 0, done) }
+    listener = nil
+    // The same port once the old listener has let go of it, not before:
+    // asked for at once it is still taken, and a new port would strand the
+    // addresses on screen and make the app redial a socket that works.
+    var waited = false
+    old.stateUpdateHandler = { [weak self] state in
+      guard let self, !waited else { return }
+      switch state {
+      case .cancelled, .failed:
+        waited = true
+        self.listen(on: self.port, fallback: self.port != 0, done)
+      default:
+        break
+      }
+    }
+    old.cancel()
   }
 
   private func listen(on wanted: UInt16, fallback: Bool, _ done: @escaping (Result<UInt16, LinkError>) -> Void) {
