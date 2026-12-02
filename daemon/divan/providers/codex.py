@@ -201,6 +201,8 @@ class CodexProvider(Provider):
         argv = [cli, "exec", "fork", "--ephemeral", "--json", "--skip-git-repo-check",
                 "-m", self.cfg.model,
                 "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', *theirs,
+                # as the chat runs (`_ensure`): one memory, and the same prompt
+                *(["-c", "features.memories=false"] if self.brain is not None and self.brain.memory else []),
                 "-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"',
                 "-c", "developer_instructions=" + json.dumps(
                     "\n\n".join(p for p in (self.cfg.preamble, self.cfg.agent_prompt) if p),

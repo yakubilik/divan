@@ -278,8 +278,16 @@ def maintain(idle_s: float) -> dict[str, Any]:
 
     if curator.get_consolidate():
         return {"ran": False, "why": "curator.consolidate is on, and it needs a model Hermes calls itself"}
+    import threading
+
     said: list[str] = []
     result = curator.maybe_run_curator(idle_for_seconds=idle_s, on_summary=lambda x: said.append(str(x)))
+    # A pass finishes on a thread of Hermes's own (its report, its state, its
+    # summary), which a process that answers and exits would cut short: in
+    # Hermes's own processes that thread outlives the call.
+    for t in threading.enumerate():
+        if t.name == "curator-review":
+            t.join(timeout=540)
     auto = (result or {}).get("auto_transitions")
     return {"ran": result is not None, "summary": said,
             "auto": {k: v for k, v in auto.items() if isinstance(v, (int, str))} if isinstance(auto, dict) else None}

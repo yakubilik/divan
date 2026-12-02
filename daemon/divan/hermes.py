@@ -505,16 +505,18 @@ def upkeep(idle_s: float) -> dict | None:
     return out if isinstance(out, dict) else None
 
 
-def skills_note(brain: Brain, told: str | None) -> str | None:
+def skills_note(brain: Brain, told: str | None, cwd: str | None) -> str | None:
     """Hermes's note for a chat on skills that came or went since its prompt
     was built (`hermes_host.skills_note`), None when there is nothing new to
-    say or it could not be had. Blocking."""
+    say or it could not be had. Asked in the chat's folder, as the prompt was
+    (`section`): Hermes counts a project's own skills. Blocking."""
     cmd = runtime()
     if cmd is None:
         return None
     try:
         r = subprocess.run([*cmd, "skills-note"], input=json.dumps({"prompt": brain.prompt, "last_note": told}),
-                           capture_output=True, text=True, timeout=SUMMARY_TIMEOUT_S)
+                           capture_output=True, text=True, timeout=SUMMARY_TIMEOUT_S,
+                           cwd=cwd if cwd and os.path.isdir(cwd) else None)
         note = json.loads(r.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         log.warning("hermes: no skills note: %s", exc)
