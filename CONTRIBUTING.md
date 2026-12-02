@@ -95,7 +95,7 @@ python scripts/smoke.py --token TOKEN          # 18 protocol checks, no model tu
 .venv312/bin/python scripts/test_ustabasi_run.py  # a run's log, read a page at a time
 .venv312/bin/python scripts/test_divan.py      # the board, the mirror, and one answer per machine
 .venv312/bin/python scripts/test_residents.py  # routines: silence, the scheduler contract, presence
-python scripts/test_voice_bench.py             # the live-voice bench's WER and turn-end judgements
+.venv312/bin/python -m pytest tests/test_talk_policy.py  # what a voice on a call may and may not do
 
 cd app && npx tsc --noEmit
 npm test                                       # every app/scripts/test-*.cjs: the wall's judgements,
@@ -227,9 +227,9 @@ on a release and `v0.2.0+7` seven commits past one, so a machine following
 
 **Language.** Everything is English — code, comments, commit messages,
 documentation and every string either client shows. `python scripts/audit.py`
-fails on anything else, so this is checked rather than asked for. The one place
-another language is allowed is `daemon/divan/call.py`, where it is data
-a language detector cannot work without; that exception is listed in the script.
+fails on anything else, so this is checked rather than asked for. Words a
+feature needs in another language (what a call says and listens for) are data
+in a language pack on the computer, outside the repository (`daemon/divan/lang.py`).
 No Turkish word and no Turkish-only letter (dotless i, soft g, cedilla s and
 c) goes into a tracked file anywhere else, comments, tests and fixtures
 included: a test that needs non-English text uses a marked data block. The scan also runs before every push
