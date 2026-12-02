@@ -125,6 +125,10 @@ class Provider(ABC):
         # What Hermes Agent gave the chat at its last start, when it did
         # (`hermes.Brain`): what its review after a turn is run with.
         self.brain = None
+        # Hermes's note on skills that came or went since that start, waiting
+        # for the next message; and the last one the chat was given.
+        self.skills_note: str | None = None
+        self.skills_told: str | None = None
 
     async def attach_agent(self) -> list[tuple[str, str]]:
         """Give the chat what its agent brings from outside this app, before
@@ -153,6 +157,8 @@ class Provider(ABC):
             brain = await asyncio.to_thread(hermes.attach, self.cfg.chat_id, self.cfg.cwd)
             servers = {k: v for k, v in self.cfg.mcp_servers.items() if k != hermes.SERVER}
             self.brain = brain
+            # a new start has a new skill index in its prompt: nothing told yet
+            self.skills_note = self.skills_told = None
             if brain is None:
                 self.cfg.agent_prompt, self.cfg.skill_plugin = self._pack_prompt, True
             else:

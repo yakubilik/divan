@@ -30,6 +30,10 @@ after you have rewritten its opening, is left as written.
 - **One home.** Skills and memory live in Hermes's home (`~/.hermes`), so they
   are the same on Claude Code and on Codex, and the same ones a `hermes` in a
   terminal reads and writes.
+- **One memory.** Where the install gives Hermes's memory, it is the chat's
+  only one: Claude Code's own memory is turned off for the chat
+  (`CLAUDE_CODE_DISABLE_AUTO_MEMORY`), so nothing is remembered on one tool
+  that the other cannot see, and Hermes's review keeps all of it in order.
 
 Nothing of Hermes is copied into this repository. The daemon asks the launcher
 for its runtime command (`hermes --print-runtime-command`) and starts the host
@@ -82,13 +86,36 @@ the chat's own tool and sign-in.
 A review spends the chat's sign-in like a turn does. The Codex review has not
 been run against a signed-in Codex.
 
+## Skills that change during a chat
+
+A chat keeps the skill index it started with in its system prompt, so that the
+prompt stays cached. When a skill is written, archived or installed after
+that, Hermes tells its own agent on the next turn with a note behind the
+message instead of rebuilding the prompt (`stage_skills_index_note`). The same
+note, made by the same function, goes with the next message here. It is asked
+for after each turn and after each review, off the turn's path, because
+starting Hermes takes a few seconds.
+
+## Upkeep
+
+Hermes Agent tends its skill library itself: its curator marks skills nobody
+uses as stale and archives them (recoverable, never deleted). It runs from
+Hermes's own maintenance timers, which do not run here, so the daemon asks
+once an hour the way `hermes serve` does: not while a turn runs, with the time
+since the last chat activity as the idle time, through Hermes's own entry
+point (`maybe_run_curator`), which decides by Hermes's interval (a week by
+default) whether a pass is due. Skills used from a chat here count as used:
+the tools are Hermes's, and so is the usage record they keep. The curator's
+consolidation pass needs a model Hermes calls itself; with
+`curator.consolidate` on, the curator is not run here at all.
+
 ## What is not there
 
 The loop is Claude Code's or Codex's. These parts of Hermes Agent are not part
 of a chat here:
 
 - its session search (the chats of this app are not in Hermes's session store);
-- its curator, which runs when Hermes itself runs.
+- its curator's consolidation pass (see Upkeep).
 
 A chat's CLI that was already running when Hermes Agent was installed keeps
 what it was started with until it is started again.

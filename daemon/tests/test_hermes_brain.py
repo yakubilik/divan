@@ -177,6 +177,8 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     # only the listing is never asked about: opening a skill can fetch what it
     # needs, and writing is writing
     assert p._session_allow == {f"mcp__{hermes.SERVER}__skills_list"}
+    # one memory, Hermes's: Claude Code's own is off for the chat
+    assert o.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
 
 
 def test_a_store_hermes_has_turned_off_is_not_in_the_prompt(monkeypatch, tmp_path):
@@ -204,8 +206,9 @@ def test_without_an_install_it_knows_the_chat_is_what_it_was(monkeypatch, tmp_pa
     o = p._options()
     assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
     assert "divan:arxiv" in o.system_prompt["append"]
-    # and nothing is allowed unasked on the strength of an install that is not there
-    assert not p._session_allow
+    # and nothing is allowed unasked on the strength of an install that is not there,
+    # nor Claude Code's memory taken away for a memory that is not there
+    assert not p._session_allow and "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in o.env
 
 
 def test_a_broken_install_is_not_started_for_every_chat(monkeypatch, tmp_path):
@@ -294,6 +297,8 @@ def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
     assert given[f"{key}.command"] == want["command"]
     assert given[f"{key}.args"] == want["args"]
     assert given[f"{key}.env.DIVAN_CHAT_ID"] == "hermes-codex"
+    # Hermes's memory is the only one on Codex too
+    assert given["features.memories"] is False
     start = next(l["obj"] for l in lines if l["obj"].get("method") == "thread/start")
     assert "<available_skills>" in start["params"]["developerInstructions"]
 
@@ -560,3 +565,73 @@ def test_a_codex_review_runs_beside_none_of_the_persons_servers(monkeypatch, tmp
     seen.unlink()
     (home / "config.toml").write_text('[mcp_servers."my.server"]\ncommand = "x"\n', encoding="utf-8")
     assert asyncio.run(p.review("PROMPT", srv)) is None and not seen.exists()
+
+
+CURATOR = '''
+import json
+CONSOLIDATE = %s
+def get_consolidate():
+    return CONSOLIDATE
+def maybe_run_curator(idle_for_seconds=None, on_summary=None):
+    on_summary("curator: idle " + str(idle_for_seconds))
+    return {"auto_transitions": {"checked": 3, "archived": 1}}
+'''
+
+
+@pytest.mark.parametrize("consolidate", [False, True])
+def test_hermes_curator_runs_by_hermes_own_schedule(monkeypatch, tmp_path, consolidate):
+    """The curator is asked for through Hermes's own scheduled entry point,
+    which decides by Hermes's interval and idle time; its model pass, which
+    nothing here can run, keeps it from being started at all."""
+    tree = _install(tmp_path, monkeypatch)
+    (tree / "agent" / "curator.py").write_text(CURATOR % consolidate, encoding="utf-8")
+    out = hermes.upkeep(7200.4)
+    if consolidate:
+        assert out["ran"] is False and "consolidate" in out["why"]
+    else:
+        assert out == {"ran": True, "summary": ["curator: idle 7200.0"], "auto": {"checked": 3, "archived": 1}}
+
+
+def test_a_skills_note_goes_with_the_next_message_once(tmp_path):
+    """Hermes's note on skills that changed since the chat's prompt was built
+    rides behind the next message, as Hermes delivers it, and is then what
+    the chat was last told."""
+    import tempfile
+    from divan.config import Config
+    from divan.db import DB
+    from divan.providers.base import Provider, TurnResult
+    from divan.session import ChatSession
+
+    sent = []
+
+    class Fake(Provider):
+        async def run(self, prompt, attachments=None):
+            sent.append(prompt)
+            return TurnResult("sess", None, None, 1, 1)
+
+        async def interrupt(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def catalog(self):
+            return {}
+
+    async def nothing(*a, **k):
+        pass
+
+    db = DB(tmp_path / "db.sqlite")
+    chat = db.create_chat(provider="claude", model="opus", effort="high", perm_mode="bypass",
+                          cwd=tempfile.mkdtemp())
+    s = ChatSession(chat, db, Config(), nothing, nothing)
+    s.provider = Fake(ProviderConfig(model="opus", effort=None, perm_mode="bypass", cwd=chat["cwd"],
+                                     session_id=None), nothing, None)
+    s.provider.skills_note = "[System: The skills available in this conversation changed.]"
+
+    async def go():
+        await s._turn("first", None)
+        await s._turn("second", None)
+    asyncio.run(go())
+    assert sent[0].startswith("first") and sent[0].endswith("changed.]") and sent[1] == "second"
+    assert s.provider.skills_told.endswith("changed.]") and s.provider.skills_note is None

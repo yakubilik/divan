@@ -113,8 +113,8 @@ asks what you can do.
 
 
 #: Said only when the install offers its memory tool.
-MEMORY_NOTE = (" A memory folder the tool you run in keeps for itself is seen only by that "
-               "tool: what has to hold whichever model answers goes into Hermes's memory.")
+MEMORY_NOTE = (" Hermes's memory is the only one here: the memory the tool you run in "
+               "keeps for itself is turned off, so what is to be remembered goes into Hermes's.")
 
 
 #: Hermes reviews a turn on two counters (`hermes_host.review_settings`). The
@@ -131,6 +131,10 @@ REVIEWS_AT_ONCE = 2
 #: Hermes stops its review after sixteen model calls; this is the wall clock.
 REVIEW_TIMEOUT_S = 600
 SUMMARY_TIMEOUT_S = 45
+#: How often Hermes is asked whether its curator is due: the period of the
+#: maintenance timer `hermes serve` keeps for the same question.
+UPKEEP_EVERY_S = 3600
+UPKEEP_TIMEOUT_S = 600
 
 
 @dataclass(frozen=True)
@@ -140,6 +144,9 @@ class Brain:
     server: dict
     #: When Hermes would review a turn and with which prompts; None: never.
     review: dict | None = None
+    #: Whether the install gives the chat Hermes's memory. When it does, it is
+    #: the chat's only memory: the tool's own is turned off (`providers`).
+    memory: bool = False
 
 
 def is_agent(agent_id: str | None) -> bool:
@@ -284,7 +291,7 @@ def attach(chat_id: str | None, cwd: str | None = None) -> Brain | None:
             _broken = (time.monotonic(), cmd)
             return None
         return Brain(prompt=compose(data), server=server(chat_id, cmd),
-                     review=_settings(data.get("review")))
+                     review=_settings(data.get("review")), memory="memory" in data["tools"])
     except Exception:
         log.exception("hermes: could not attach the install")
         return None
@@ -479,3 +486,39 @@ def message_pair(call_id: str, tool: str, args, result: str) -> list[dict]:
                 {"id": call_id, "type": "function",
                  "function": {"name": _bare(tool), "arguments": args}}]},
             {"role": "tool", "tool_call_id": call_id, "content": result}]
+
+
+def upkeep(idle_s: float) -> dict | None:
+    """Ask Hermes to do its own upkeep (`hermes_host.maintain`), the chats
+    having been quiet for `idle_s`. None without an install, or when it did
+    not answer. Blocking."""
+    cmd = runtime()
+    if cmd is None:
+        return None
+    try:
+        r = subprocess.run([*cmd, "maintain", str(int(idle_s))], capture_output=True, text=True,
+                           timeout=UPKEEP_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        out = json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        log.warning("hermes: upkeep did not answer: %s", exc)
+        return None
+    return out if isinstance(out, dict) else None
+
+
+def skills_note(brain: Brain, told: str | None, cwd: str | None) -> str | None:
+    """Hermes's note for a chat on skills that came or went since its prompt
+    was built (`hermes_host.skills_note`), None when there is nothing new to
+    say or it could not be had. Asked in the chat's folder, as the prompt was
+    (`section`): Hermes counts a project's own skills. Blocking."""
+    cmd = runtime()
+    if cmd is None:
+        return None
+    try:
+        r = subprocess.run([*cmd, "skills-note"], input=json.dumps({"prompt": brain.prompt, "last_note": told}),
+                           capture_output=True, text=True, timeout=SUMMARY_TIMEOUT_S,
+                           cwd=cwd if cwd and os.path.isdir(cwd) else None)
+        note = json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        log.warning("hermes: no skills note: %s", exc)
+        return None
+    return note if isinstance(note, str) and note else None

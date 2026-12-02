@@ -362,6 +362,11 @@ class ClaudeProvider(Provider):
             env.update(legacy.chat_env(c.chat_id))
             # its own scratch folder: mktemp, tempfile and the tools land there, not in /tmp
             env["TMPDIR"] = self.scratch_dir()
+        if getattr(getattr(self, "brain", None), "memory", False):
+            # Hermes's memory is the chat's memory, on either tool (owner,
+            # 2 Dec 2026). Claude Code's own would be a second one that Codex
+            # never sees and Hermes's review never tidies.
+            env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         return env
 
     def _options(self, fresh: bool = True) -> ClaudeAgentOptions:

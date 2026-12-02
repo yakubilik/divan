@@ -201,6 +201,8 @@ class CodexProvider(Provider):
         argv = [cli, "exec", "fork", "--ephemeral", "--json", "--skip-git-repo-check",
                 "-m", self.cfg.model,
                 "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', *theirs,
+                # as the chat runs (`_ensure`): one memory, and the same prompt
+                *(["-c", "features.memories=false"] if getattr(getattr(self, "brain", None), "memory", False) else []),
                 "-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"',
                 "-c", "developer_instructions=" + json.dumps(
                     "\n\n".join(p for p in (self.cfg.preamble, self.cfg.agent_prompt) if p),
@@ -238,6 +240,9 @@ class CodexProvider(Provider):
         await self.attach_agent()
         extra = [a for name, srv in self.cfg.mcp_servers.items()
                  for a in hermes.codex_overrides(name, srv)]
+        if getattr(getattr(self, "brain", None), "memory", False):
+            # Hermes's memory is the chat's only one, as on Claude Code.
+            extra += ["-c", "features.memories=false"]
         argv = [cli, "app-server", *extra]
         # Held outside the daemon (`held.py`): the relay stands in for
         # `codex app-server`, and the app-server outlives a daemon restart.
