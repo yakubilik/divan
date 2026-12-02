@@ -1,0 +1,217 @@
+import React from 'react';
+import { ScrollView, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useStore, useT } from '../src/store';
+import { reach } from '../src/reach';
+import { wsUrl } from '../src/ws';
+import { hasLang } from '../src/lang';
+import { useTokens } from '../src/theme';
+import { Button, Pill } from '../src/components/divan';
+import { Text } from '../src/components/text';
+import type { Key } from '../src/i18n';
+import { talkClock, talkMs, talkUrl, withCaption, type TalkLineOfText } from '../src/talk';
+import {
+  confirmTalk, onTalk, setTalkMuted, setTalkSpeaker, setTalkUrl, startTalk, stopTalk, talkAvailable,
+  type TalkNumbers, type TalkPhase,
+} from '../modules/talk';
+
+const PHASE_KEY: Record<TalkPhase, Key> = {
+  connecting: 'talkConnecting', preparing: 'talkPreparing', listening: 'talkListening', hearing: 'talkHearing',
+  thinking: 'talkThinking', speaking: 'talkSpeaking', reconnecting: 'talkReconnecting', ended: 'talkEnded',
+};
+const PENDING_KEY: Record<string, Key> = {
+  send: 'talkPendingSend', start: 'talkPendingStart', approve: 'talkPendingApprove', deny: 'talkPendingDeny',
+  stop: 'talkPendingStop',
+};
+
+interface Pending { verb: string; title: string; text: string; id: string }
+
+/** The call (docs/TALK.md): talk to the computer about every chat on it, or,
+ *  opened from a chat, about that one.
+ *
+ *  The screen is deliberately small. The audio is in the native module and
+ *  does not wait for anything drawn here; this is the phase, the last lines
+ *  said, what the computer proposes to do (with the same yes and no as
+ *  buttons), and three controls. When the call ends it says what the phone
+ *  measured: the time from the caller's last word to the first sound back. */
+export default function Talk() {
+  const router = useRouter();
+  const T = useT();
+  const t = useTokens();
+  const insets = useSafeAreaInsets();
+  const params = useLocalSearchParams<{ chat?: string; lang?: string; file?: string }>();
+  const chatId = typeof params.chat === 'string' && params.chat ? params.chat : null;
+  const host = useStore((s) => s.host);
+  const title = useStore((s) => (chatId ? s.chats[chatId]?.title : null));
+
+  const [phase, setPhase] = React.useState<TalkPhase>('connecting');
+  const [lines, setLines] = React.useState<TalkLineOfText[]>([]);
+  const [pending, setPending] = React.useState<Pending | null>(null);
+  const [appChat, setAppChat] = React.useState<string | null>(null);
+  const [muted, setMuted] = React.useState(false);
+  const [speaker, setSpeaker] = React.useState(true);
+  const [level, setLevel] = React.useState({ mic: 0, out: 0 });
+  const [numbers, setNumbers] = React.useState<TalkNumbers | null>(null);
+  const [problem, setProblem] = React.useState<string | null>(null);
+  const [seconds, setSeconds] = React.useState(0);
+  const [round, setRound] = React.useState(0);
+  const lineRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    if (!host) return;
+    if (!talkAvailable) { setPhase('ended'); setProblem('talkUnavailable'); return; }
+    let live = true;
+    setPhase('connecting'); setLines([]); setPending(null); setProblem(null); setNumbers(null); setSeconds(0);
+    const began = Date.now();
+    const clock = setInterval(() => live && setSeconds((Date.now() - began) / 1000), 1000);
+    const address = async () => {
+      const at = await reach(host);
+      return talkUrl(wsUrl(at.host, at.port, host.token));
+    };
+    // Which line this visit's call is; until the native side says, none of
+    // the events are ours. A call that is still ending must not end this one.
+    let mine: number | null = null;
+    const sub = onTalk((e) => {
+      if (!live || mine === null || e.line !== mine) return;
+      if (e.type === 'phase') {
+        setPhase(e.phase);
+        // The link door's local port can change while the phone is away from it.
+        if (e.phase === 'reconnecting') address().then(setTalkUrl).catch(() => {});
+      } else if (e.type === 'caption') {
+        // Noise the computer heard and set aside is shown only when it had words in it.
+        if (!e.dropped || /\p{L}{2}/u.test(e.text)) setLines((had) => withCaption(had, e));
+      }
+      else if (e.type === 'pending') {
+        setPending(e.verb ? { verb: e.verb, title: e.title || '', text: e.text || '', id: e.id || '' } : null);
+      }
+      else if (e.type === 'open') setAppChat(e.chatId);
+      else if (e.type === 'level') setLevel({ mic: e.mic, out: e.out });
+      else if (e.type === 'numbers') setNumbers(e.numbers);
+      else if (e.type === 'ended') {
+        setPhase('ended'); setPending(null); setNumbers(e.numbers); clearInterval(clock);
+        if (e.reason === 'lost') setProblem('talkLost');
+        else if (e.reason === 'error' || e.reason === 'engine' || e.reason === 'audio') setProblem(e.message || 'error');
+        console.log('[talk] call ended', e.reason, JSON.stringify(e.numbers));
+      }
+    });
+    address()
+      .then((url) => startTalk({
+        url, kind: chatId ? 'chat' : 'general', chatId,
+        lang: typeof params.lang === 'string' && params.lang ? params.lang : hasLang('tr') ? 'tr' : 'en',
+        audioFile: __DEV__ && typeof params.file === 'string' ? params.file : null,
+      }))
+      .then((line) => {
+        mine = line;
+        lineRef.current = line;
+        if (!live) void stopTalk(line);
+      })
+      .catch((err) => {
+        if (!live) return;
+        setPhase('ended');
+        setProblem(err?.code === 'microphone' ? 'talkNoMic' : String(err?.message || err));
+      });
+    return () => {
+      live = false;
+      clearInterval(clock);
+      sub.remove();
+      if (mine !== null) void stopTalk(mine);
+    };
+    // One call per visit; `round` starts another.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [host?.id, chatId, round]);
+
+  const close = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/chat');
+  };
+  const ended = phase === 'ended';
+  /** A problem is one of this screen's own strings, or the computer's words as they came. */
+  const say = (k: string) => (/^talk[A-Z]\w+$/.test(k) ? T(k as Key) : k);
+  const big = 96 + 56 * Math.max(level.mic, level.out);
+  const ring = phase === 'speaking' ? t.amber : phase === 'hearing' ? t.run : t.ink3;
+
+  return (
+    <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: insets.top + 18, paddingBottom: insets.bottom + 18,
+                   paddingHorizontal: 22 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 22, fontWeight: '600', color: t.ink, flexShrink: 1 }} numberOfLines={1}>
+          {chatId ? title || T('talkTitleChat') : T('talkTitle')}
+        </Text>
+        <Text mono style={{ fontSize: 13, color: t.ink3 }}>{talkClock(seconds)}</Text>
+      </View>
+      <Text style={{ fontSize: 14, color: t.ink3, marginTop: 4 }}>{host?.name ?? ''}</Text>
+
+      <View style={{ height: 190, alignItems: 'center', justifyContent: 'center' }}>
+        <View style={{ width: big, height: big, borderRadius: big / 2, borderWidth: 2, borderColor: ring,
+                       opacity: ended ? 0.35 : 1, alignItems: 'center', justifyContent: 'center' }}>
+          <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: ended ? t.s2 : ring }} />
+        </View>
+      </View>
+      <Text style={{ fontSize: 15, fontWeight: '500', color: t.ink2, textAlign: 'center' }}>
+        {T(PHASE_KEY[phase])}
+      </Text>
+      {problem ? (
+        <Text style={{ fontSize: 14, color: t.red, textAlign: 'center', marginTop: 8 }}>{say(problem)}</Text>
+      ) : null}
+
+      <ScrollView style={{ flex: 1, marginTop: 18 }} contentContainerStyle={{ gap: 10, justifyContent: 'flex-end', flexGrow: 1 }}>
+        {lines.map((l, i) => (
+          <View key={i} style={{ alignSelf: l.who === 'you' ? 'flex-end' : 'flex-start', maxWidth: '88%' }}>
+            <Text style={{ fontSize: 16, lineHeight: 22, color: l.dropped ? t.ink3 : l.who === 'you' ? t.ink2 : t.ink,
+                           textAlign: l.who === 'you' ? 'right' : 'left', opacity: i < lines.length - 3 ? 0.55 : 1 }}>
+              {l.text}
+            </Text>
+            {l.dropped ? (
+              <Text mono style={{ fontSize: 11, color: t.ink3, textAlign: 'right' }}>{T('talkNotHeard')}</Text>
+            ) : null}
+          </View>
+        ))}
+      </ScrollView>
+
+      {pending ? (
+        <View style={{ backgroundColor: t.amberBg, borderRadius: 16, padding: 14, gap: 8, marginTop: 12 }}>
+          <Text style={{ fontSize: 13, fontWeight: '600', color: t.amber }}>
+            {T(PENDING_KEY[pending.verb] ?? 'talkPendingSend', { title: pending.title })}
+          </Text>
+          {pending.text ? <Text style={{ fontSize: 16, lineHeight: 22, color: t.ink }}>{pending.text}</Text> : null}
+          <Text style={{ fontSize: 12, color: t.ink3 }}>{T('talkPendingHint')}</Text>
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <Button label={T('talkYes')} face="amber" onPress={() => confirmTalk(true, pending.id)} style={{ flex: 1 }} />
+            <Button label={T('talkNo')} face="outline" onPress={() => confirmTalk(false, pending.id)} style={{ flex: 1 }} />
+          </View>
+        </View>
+      ) : null}
+      {appChat && !pending ? (
+        <View style={{ backgroundColor: t.s1, borderRadius: 16, padding: 14, gap: 8, marginTop: 12 }}>
+          <Text style={{ fontSize: 14, color: t.ink2 }}>{T('talkAppOnly')}</Text>
+          <Button label={T('talkOpenApp')} face="ink"
+            onPress={() => { const id = appChat; setAppChat(null); router.replace(`/chat/${id}`); }} />
+        </View>
+      ) : null}
+
+      {numbers && numbers.turns > 0 ? (
+        <Text mono style={{ fontSize: 11, color: t.ink3, textAlign: 'center', marginTop: 12 }}>
+          {T('talkNumbers', { median: talkMs(numbers.msMedian), turns: numbers.turns })}
+        </Text>
+      ) : null}
+
+      {ended ? (
+        <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+          <Button label={T('talkAgain')} face="outline" tall onPress={() => setRound((n) => n + 1)} style={{ flex: 1 }} />
+          <Button label={T('talkClose')} face="ink" tall onPress={close} style={{ flex: 1 }} />
+        </View>
+      ) : (
+        <View style={{ gap: 12, marginTop: 14 }}>
+          <View style={{ flexDirection: 'row', gap: 10, justifyContent: 'center' }}>
+            <Pill label={T(muted ? 'talkMuted' : 'talkMute')} face={muted ? 'ink' : 'surface'}
+              onPress={() => { setTalkMuted(!muted); setMuted(!muted); }} />
+            <Pill label={T(speaker ? 'talkSpeaker' : 'talkEarpiece')} face={speaker ? 'ink' : 'surface'}
+              onPress={() => { setTalkSpeaker(!speaker); setSpeaker(!speaker); }} />
+          </View>
+          <Button label={T('talkEnd')} face="ink" tall onPress={() => void stopTalk(lineRef.current)} />
+        </View>
+      )}
+    </View>
+  );
+}

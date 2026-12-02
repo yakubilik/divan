@@ -168,7 +168,7 @@ export function machineRows(m: { machines: number; unreachable: number; executor
     { key: 'screen', icon: 'screen_share', route: '/screen', title: 'mScreen', note: 'mScreenNote' },
     { key: 'accounts', icon: 'key', route: '/accounts', title: 'mAccounts', note: 'mAccountsNote' },
     { key: 'pool', icon: 'swap_horiz', route: '/pool', title: 'mPool', note: 'mPoolNote' },
-    { key: 'call', icon: 'call', route: '/call', title: 'mCall', note: 'mCallNote' },
+    { key: 'call', icon: 'call', route: '/talk', title: 'mCall', note: 'mCallNote' },
     { key: 'settings', icon: 'settings', route: '/settings', title: 'mSettings', note: 'mSettingsNote' },
   ];
 }
@@ -206,7 +206,7 @@ export const MACHINE_TABS: MachineTab[] = [
     { key: 'queue', route: '/ustabasi', icon: 'terminal', title: 'mQueue', note: 'mQueueNote' },
     { key: 'inbox', route: '/inbox', icon: 'view_agenda', title: 'inboxTitle', note: 'inboxNote' },
     { key: 'office', route: '/office', icon: 'group', title: 'office', note: 'dashOfficeNote' },
-    { key: 'call', route: '/call', icon: 'call', title: 'mCall', note: 'mCallNote' },
+    { key: 'call', route: '/talk', icon: 'call', title: 'mCall', note: 'mCallNote' },
   ] },
 ];
 

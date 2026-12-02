@@ -60,12 +60,35 @@ Labs' own permission.
   `app/scripts/gen-xterm.cjs`, so the phone's Terminal draws without fetching
   anything. The web panel installs the same packages from npm.
 
-## Code ported from other projects
+## Models and libraries a call uses
 
-- **normalizer-tr** by Erdem Tuna (<https://github.com/erdemtuna/normalizer-tr>,
-  version 0.4.0) and the text frontend and chunker of **EMA Lightning** by
-  canberk7 (<https://github.com/canberk7/ema-lightning>) are licensed under the
-  Apache License 2.0. `app/src/tts/` is a TypeScript translation of their rules
-  and word lists (numbers, dates, times, money, units, abbreviations, symbols,
-  the model's alphabet and the chunker), so that part of the app stays under
-  their licence; the files say which source each part comes from.
+The call (`docs/TALK.md`) runs on the computer with models it downloads on
+first use; none is in this repository. Each is used under its own licence:
+
+- **Whisper large-v3-turbo** by OpenAI (MIT), as converted for MLX by the
+  mlx-community; run with **mlx-whisper** (MIT).
+- **Gemma 4 E4B** by Google (Apache License 2.0), 4-bit, as converted by the
+  mlx-community; run with **mlx-lm** (MIT).
+- **Yazgi-TTS-1** by Erkam K. (<https://huggingface.co/erkamk/yazgi-tts-1>,
+  Apache License 2.0, code and weights), the Turkish voice; it brings
+  **normalizer-tr** by Erdem Tuna (Apache License 2.0) for numbers and dates.
+- **Kokoro-82M** by hexgrad (Apache License 2.0), the English voice, run with
+  **mlx-audio** (MIT) and **misaki** (Apache License 2.0), which uses spaCy's
+  `en_core_web_sm` (MIT).
+- **Silero VAD** by the Silero team (MIT) and **Smart Turn v3** by Daily
+  (BSD 2-Clause), for where speech is and whether a sentence is finished.
+- **libopus** (BSD 3-Clause), for the Opus codec, called directly from
+  wherever the system has it (`brew install opus`). It is not bundled and
+  nothing else is loaded for a codec: PyAV was used first and was taken out,
+  because its wheels carry an FFmpeg built LGPL-3.0-or-later that links
+  libx264 and libx265, which are GPL-2.0-or-later.
+- **num2words** (LGPL-2.1), which misaki uses to read numbers.
+
+Deliberately not installed: **phonemizer-fork** and **espeakng-loader** with
+the **espeak-ng** library it bundles, all GPL-3.0-or-later. misaki's `[en]`
+extra would bring them in to pronounce English words outside its dictionary;
+this project depends on misaki without that extra and runs without them
+(`daemon/divan/talk/models.py`, `_without_espeak`). Whoever wants them
+installs the `talk-espeak` extra themselves, and takes on that licence for
+their own installation.
+

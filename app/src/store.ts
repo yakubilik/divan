@@ -107,13 +107,6 @@ export interface Prefs {
   // then the lock is the default's to decide, not a stored `false` from a build
   // whose default was off (see `init`).
   faceIdLaunchChosen?: boolean;
-  // Which voice reads the concierge's answers, per language. Chosen on the call
-  // screen; empty means "whatever the phone has that sounds best".
-  /** Keyed by language tag, e.g. 'tr-TR'. */
-  voiceIds?: Record<string, string>;
-  /** Turkish is read by the system voice even where EMA, the voice made on the
-   *  phone, could read it. Off (EMA) by default. */
-  emaOff?: boolean;
   /** Whose chats the list shows, per computer id: a person's name, or `''`
    *  for everyone. Absent means this phone's own person. */
   chatPerson?: Record<string, string>;
@@ -437,7 +430,7 @@ export function agentAccountOf(d: Defaults): string | null {
   return d.agentAccountId !== undefined ? d.agentAccountId : (d.byProvider?.claude?.account_id ?? null);
 }
 const NOBODY: { names: string[]; me: string | null } = { names: [], me: null };
-const PREFS: Prefs = { faceIdLaunch: true, faceIdBypass: true, chatView: 'grouped', voiceIds: {} };
+const PREFS: Prefs = { faceIdLaunch: true, faceIdBypass: true, chatView: 'grouped' };
 
 async function loadJSON<T>(key: string, fallback: T): Promise<T> {
   try {
