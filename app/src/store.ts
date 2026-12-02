@@ -1651,7 +1651,8 @@ export const useStore = create<State>((set, get) => {
       // never kept in the store or on disk.
       const r = await client.call<CliAccount & { verified: boolean; verify_error: string | null }>(
         'account.import', { account_id: accountId, credentials });
-      await get().loadAccounts();
+      // The import result owns transfer progress; a list refresh cannot undo it.
+      void get().loadAccounts().catch(() => {});
       return r;
     },
 

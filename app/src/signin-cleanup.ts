@@ -1,0 +1,62 @@
+import * as SecureStore from 'expo-secure-store';
+import type { HostConfig } from './protocol';
+import { callHost } from './reach';
+
+/** Only bookkeeping is persisted; exported credentials never leave memory. */
+export type SignInCleanup = {
+  sourceHostId: string;
+  sourceComputer?: SourceComputer;
+  sourceHostName: string;
+  sourceAccountId: string;
+  targetAccountId: string;
+};
+
+type SourceComputer = { fp: string } | { host: string; port: number };
+
+export function cleanupComputer(source: HostConfig): SourceComputer {
+  return source.link ? { fp: source.link.fp } : { host: source.host, port: source.port };
+}
+
+export function cleanupSource(pending: SignInCleanup, hosts: (HostConfig & { id: string })[]): HostConfig | undefined {
+  const identity = pending.sourceComputer;
+  // Old records can only be upgraded while their original pairing is present.
+  if (!identity) return hosts.find((h) => h.id === pending.sourceHostId);
+  return hosts.find((h) => 'fp' in identity
+    ? h.link?.fp === identity.fp
+    : !h.link && h.host === identity.host && h.port === identity.port);
+}
+
+// Fixed-width UTF-16 encoding is reversible and collision-free, including for
+// manual host:port IDs. The separate namespace preserves old valid keys.
+const key = (id: string) => `rac.signin-cleanup-v2.${id.split('').map((c) => c.charCodeAt(0).toString(16).padStart(4, '0')).join('')}`;
+const legacyKey = (id: string) => /^[\w.-]+$/.test(id) ? `rac.signin-cleanup.${id}` : null;
+
+async function saveCleanup(targetHostId: string, pending: SignInCleanup): Promise<void> {
+  await SecureStore.setItemAsync(key(targetHostId), JSON.stringify(pending));
+  const old = legacyKey(targetHostId);
+  if (old) await SecureStore.deleteItemAsync(old);
+}
+
+export async function readCleanup(targetHostId: string, hosts: (HostConfig & { id: string })[] = []): Promise<SignInCleanup | null> {
+  let raw = await SecureStore.getItemAsync(key(targetHostId));
+  const old = legacyKey(targetHostId);
+  if (!raw && old) {
+    raw = await SecureStore.getItemAsync(old);
+    if (raw) await saveCleanup(targetHostId, JSON.parse(raw));
+  }
+  if (!raw) return null;
+  const pending: SignInCleanup = JSON.parse(raw);
+  const source = !pending.sourceComputer && cleanupSource(pending, hosts);
+  if (source) {
+    pending.sourceComputer = cleanupComputer(source);
+    await saveCleanup(targetHostId, pending);
+  }
+  return pending;
+}
+
+export async function finishCleanup(targetHostId: string, pending: SignInCleanup, source: HostConfig): Promise<void> {
+  // Save before asking the source: a lost reply must be retryable after restart.
+  await saveCleanup(targetHostId, { ...pending, sourceComputer: cleanupComputer(source) });
+  await callHost(source, 'account.forget', { account_id: pending.sourceAccountId });
+  await SecureStore.deleteItemAsync(key(targetHostId));
+}

@@ -895,10 +895,14 @@ def _keychain_delete(service: str) -> None:
     if sys.platform != "darwin":
         return
     try:
-        subprocess.run(["security", "delete-generic-password", "-s", service],
-                       capture_output=True, text=True, timeout=15)
-    except Exception:
-        pass
+        result = subprocess.run(["security", "delete-generic-password", "-s", service],
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup") from exc
+    # security maps errSecItemNotFound (-25300) to exit status 44. An already
+    # absent item is success too, so a lost response can be retried safely.
+    if result.returncode not in (0, 44):
+        raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup")
 
 
 def forget_credentials(acc: Account) -> Account:
@@ -907,9 +911,9 @@ def forget_credentials(acc: Account) -> Account:
     the destination is now using."""
     try:
         _cred_path(acc).unlink(missing_ok=True)
-    except OSError:
-        pass
-    if acc.provider == "claude" and not acc.home:
+    except OSError as exc:
+        raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup") from exc
+    if acc.provider == "claude":
         _keychain_delete(keychain_service(acc))
     acc.logged_in, acc.detail, acc.plan = False, "", ""
     return acc
