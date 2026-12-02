@@ -4518,9 +4518,10 @@ class Server:
             if any(s.is_busy() for s in self.sessions.sessions.values()):
                 return
             self._hermes_upkeep_at = mono
-            # Only where this app's Hermes is in use: a person with Hermes
-            # Agent of their own and no Hermes chat here keeps their curator.
-            if not any(hermes.is_agent(c.get("agent_id")) for c in self.db.list_chats()):
+            # Only where this app's Hermes is in use (archived chats count: a
+            # long quiet spell is when the curator is due): a person with
+            # Hermes Agent of their own and no Hermes chat here keeps theirs.
+            if not any(hermes.is_agent(c.get("agent_id")) for c in self.db.list_chats(include_archived=True)):
                 return
             last = self.db.last_event_ts()
             idle = time.time() - last if last else 10 ** 9
