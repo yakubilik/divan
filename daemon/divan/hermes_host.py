@@ -127,7 +127,8 @@ def own_sessions() -> list[str]:
     path, chat = os.environ.get("DIVAN_HERMES_SESSIONS"), os.environ.get("DIVAN_CHAT_ID")
     try:
         copies = json.loads(open(path, encoding="utf-8").read()).get(chat) if path and chat else None
-        return [c["hermes_id"] for c in copies.values() if c.get("hermes_id")] if copies else []
+        return [c["hermes_id"] for c in sorted(copies.values(), key=lambda c: c.get("mtime") or 0)
+                if c.get("hermes_id")] if copies else []
     except (OSError, ValueError, AttributeError, TypeError):
         return []
 
@@ -147,8 +148,10 @@ def call(name: str, args: dict[str, Any]) -> str:
             return json.dumps({"success": False, "error": "Hermes's session store is not there yet"})
         own = own_sessions()
         if own:
-            args = {**args, "exclude_session_ids": [*(args.get("exclude_session_ids") or []), *own]}
-        return entry.handler(args)
+            # The chat's own first (Hermes keeps a bounded number), and the
+            # newest as the current one, which a browse leaves out too.
+            args = {**args, "exclude_session_ids": [*own, *(args.get("exclude_session_ids") or [])]}
+        return entry.handler(args, current_session_id=own[-1] if own else None)
     if name == "memory":
         from tools.memory_tool import load_on_disk_store, memory_tool
 

@@ -658,11 +658,17 @@ def test_chats_are_kept_in_hermes_session_store(monkeypatch, tmp_path):
     first, second = transcript(homes[None], "s1"), transcript(homes["claude-b"], "s2")
     calls, n = [], iter(range(1, 100))
 
-    def fake(*args, gone_ok=False):
+    down = []
+
+    def fake(*args):
         calls.append(args[1:2] + args[-1:])
-        if args[1] == "import":
-            return "" if args[-1].endswith("bad.jsonl") else f"Imported Claude Code session as h{next(n)}"
-        return ""
+        if args[1] != "import":
+            return 0, "Deleted."
+        if down:
+            return None                     # the importer could not run: not a refusal
+        if args[-1].endswith("bad.jsonl"):
+            return 1, "Error: No user/assistant conversation turns found in it"
+        return 0, f"Imported Claude Code session as h{next(n)}"
     monkeypatch.setattr(hermes, "_hermes", fake)
 
     def home_of(provider, account):
@@ -686,10 +692,18 @@ def test_chats_are_kept_in_hermes_session_store(monkeypatch, tmp_path):
     hid = json.loads((tmp_path / "map.json").read_text())["c1"]["s2"]["hermes_id"]
     assert calls[2:] == [("delete", "--yes"), ("import", str(second))] and hid == "h3"
 
+    # a failure to run is tried again next hour, not taken for a refusal
+    down.append(1)
+    os.utime(first, (first.stat().st_mtime + 5,) * 2)
+    assert sync([chat]) == 0 and "s1" not in json.loads((tmp_path / "map.json").read_text())["c1"]
+    down.clear()
+    assert sync([chat]) == 1
+    calls.clear()
+
     bad = transcript(homes[None], "bad")
     refused = {**chat, "id": "c4", "provider_session_id": "bad", "session_ids": "{}", "account_id": None}
     assert sync([chat, refused]) == 0 and sync([chat, refused]) == 0
     assert calls.count(("import", str(bad))) == 1                   # refused once, not every hour
 
     assert sync([]) == 0 and json.loads((tmp_path / "map.json").read_text()) == {}
-    assert calls.count(("delete", "--yes")) == 3                    # h1, h3; nothing for the refused one
+    assert calls.count(("delete", "--yes")) == 2                    # both of c1's; nothing for the refused one

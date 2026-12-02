@@ -547,7 +547,8 @@ def session_file(chat: dict, sid: str, home: str | None) -> Path | None:
     if not sid:
         return None
     if chat.get("provider") == "codex":
-        root = Path(home or os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+        from .config import machine_home
+        root = Path(home or machine_home("codex")) / "sessions"
         found = sorted(root.glob(f"**/rollout-*{sid}.jsonl")) if root.is_dir() else []
         return found[-1] if found else None
     from . import claude_memory
@@ -584,13 +585,27 @@ def _forget(hermes_id: str) -> bool:
     Never with an empty id: Hermes reads an id as a prefix."""
     if not hermes_id:
         return False
-    out = _hermes("sessions", "delete", hermes_id, "--yes", gone_ok=True)
-    return out is not None
+    out = _hermes("sessions", "delete", hermes_id, "--yes")
+    return out is not None and (out[0] == 0 or "No session" in out[1])
 
 
-def _hermes(*args: str, gone_ok: bool = False) -> str | None:
-    """One `hermes` command, and what it printed; None when it failed. With
-    `gone_ok`, Hermes saying there is no such session is not a failure."""
+#: Hermes's importer refusing what is in a file (`import_foreign_session`),
+#: as against failing to run: only this is not offered again unchanged.
+_NOTHING_TO_IMPORT = "No user/assistant conversation turns"
+
+
+def _import(provider: str, f: Path) -> tuple[str | None, bool]:
+    """Take one session file into Hermes's store: (its Hermes id, refused)."""
+    out = _hermes("sessions", "import", "--from", provider, str(f))
+    if out is None:
+        return None, False
+    m = _IMPORTED.search(out[1]) if out[0] == 0 else None
+    return (m.group(1) if m else None), (out[0] != 0 and _NOTHING_TO_IMPORT in out[1])
+
+
+def _hermes(*args: str) -> tuple[int, str] | None:
+    """One `hermes` command: its exit code and what it printed; None when it
+    could not be run or ran out of time."""
     exe = launcher()
     if not exe:
         return None
@@ -601,11 +616,8 @@ def _hermes(*args: str, gone_ok: bool = False) -> str | None:
         log.warning("hermes %s: %s", args[:2], exc)
         return None
     if r.returncode != 0:
-        if gone_ok and "No session" in r.stdout + r.stderr:
-            return ""
-        log.warning("hermes %s: %s", args[:2], (r.stdout + r.stderr).strip()[-300:])
-        return None
-    return r.stdout
+        log.info("hermes %s: %s", args[:2], (r.stdout + r.stderr).strip()[-300:])
+    return r.returncode, r.stdout + r.stderr
 
 
 def _write_known(path: Path, known: dict) -> None:
@@ -660,10 +672,14 @@ def sync_sessions(chats: list[dict], home_of, busy: set[str]) -> int:
             # first line, and a title is one session's only.
             if was.get("hermes_id") and not _forget(was["hermes_id"]):
                 continue
-            m = _IMPORTED.search(_hermes("sessions", "import", "--from", provider, str(f)) or "")
-            # Taken in or not, it is not offered again until it changes.
-            copies[sid] = {"hermes_id": m.group(1) if m else None, "path": str(f), "mtime": mtime}
-            imported += bool(m)
+            hermes_id, refused = _import(provider, f)
+            if hermes_id or refused:
+                # A session Hermes says has nothing to take is not offered
+                # again until it changes; one that failed to go in is, next hour.
+                copies[sid] = {"hermes_id": hermes_id, "path": str(f), "mtime": mtime}
+            else:
+                copies.pop(sid, None)
+            imported += bool(hermes_id)
             _write_known(path, known)
         if not copies:
             known.pop(cid, None)
