@@ -9,6 +9,7 @@
 // knows which computers that is true of.
 import { forgetLink, openLink } from '../modules/link';
 import type { HostConfig } from './protocol';
+import { callOnce } from './ws';
 
 export interface Address { host: string; port: number }
 
@@ -41,6 +42,12 @@ export async function reach(h: Reachable): Promise<Address> {
   const port = await going;
   ports.set(fp, port);
   return { host: '127.0.0.1', port };
+}
+
+/** One authenticated request to a paired computer, including its pinned link. */
+export async function callHost<T = any>(h: HostConfig, type: string, data: Record<string, unknown>): Promise<T> {
+  const at = await reach(h);
+  return callOnce<T>(at.host, at.port, h.token, type, data);
 }
 
 /** `reach` for what is about to draw this computer's pictures: their URLs are

@@ -1,16 +1,17 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, FlatList, Image, Linking, Modal, PanResponder, Platform, Pressable, ScrollView, Share, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Animated, FlatList, Image, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import * as VideoThumbnails from 'expo-video-thumbnails';
-import { File, Paths } from 'expo-file-system';
 import { StatusBar } from 'expo-status-bar';
 import { useColors } from '../theme';
 import { fileUrl, useStore, useT, type Attachment } from '../store';
 import { Icon, Text } from './ui';
 import { claim, fmt, nextSpeed, phase, playedBars, release, rememberSpeed, rememberedSpeed, seekFor, speedLabel, timeLabel, waveform } from '../voicenote';
 import { bubbleSize, isVideo, viewerSources } from '../media-size';
+import { openFile } from '../open-file';
+import { alert } from './overlay';
 
 function srcOf(a: Attachment): string | null {
   const remote = a.view || a.path;
@@ -66,6 +67,7 @@ function useViewer(group: Attachment[]) {
  *  plays in the system player (AVPlayerViewController under expo-video), with
  *  its own scrubber, full screen and picture-in-picture. */
 export function Gallery({ items, start, onClose }: { items: Attachment[]; start: number; onClose: () => void }) {
+  const T = useT();
   const insets = useSafeAreaInsets();
   const win = useWindowDimensions();
   const [index, setIndex] = useState(start);
@@ -95,14 +97,8 @@ export function Gallery({ items, start, onClose }: { items: Attachment[]; start:
   async function share() {
     if (!current) return;
     try {
-      let uri = current.localUri ?? null;
-      const remote = viewerSources(current, fileUrl)[0] ?? null;
-      if (!uri && remote && Platform.OS !== 'web') {
-        const f = await File.downloadFileAsync(remote, new File(Paths.cache, current.name || (isVideo(current) ? 'video' : 'image')), { idempotent: true });
-        uri = f.uri;
-      }
-      await Share.share(Platform.OS === 'ios' ? { url: uri ?? remote ?? '' } : { message: uri ?? remote ?? '' });
-    } catch {}
+      await openFile(current, useStore.getState().host, true);
+    } catch (e: any) { alert(T('fileOpenFailed'), e?.message ?? ''); }
   }
 
   return (
@@ -522,15 +518,21 @@ function fmtSize(n?: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** A file by name. `openable` chips (the agent's) open in the system viewer
- *  on tap — Safari shows a PDF and offers the share sheet, which is download,
- *  AirDrop and Files in one place, with no native module of our own. */
+/** A file by name. Download inside the app before offering it to a viewer. */
 export function FileChip({ item, openable }: { item: Attachment; openable?: boolean }) {
   const c = useColors();
-  const uri = openable ? srcOf(item) : null;
+  const T = useT();
+  const [opening, setOpening] = useState(false);
+  async function open() {
+    if (opening) return;
+    setOpening(true);
+    try { await openFile(item, useStore.getState().host); }
+    catch (e: any) { alert(T('fileOpenFailed'), e?.message ?? ''); }
+    finally { setOpening(false); }
+  }
   const size = fmtSize(item.size);
   return (
-    <Pressable disabled={!uri} onPress={() => uri && Linking.openURL(uri).catch(() => {})}
+    <Pressable disabled={!openable || opening} onPress={() => void open()}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 10,
                paddingVertical: 6, paddingHorizontal: 10, maxWidth: 260 }}>
       <Icon name="description" size={16} color={c.muted} />
