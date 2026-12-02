@@ -184,7 +184,7 @@ code left its sheet busy, so Verify could never be pressed (`Preferences.tsx`, t
 No press sends these; the daemon pushes them and the screens above redraw from them:
 `account.login.done`, `account.login.prompt`, `account.switched`, `agent.activity`,
 `approval.request`, `approval.resolved`, `chat.created`, `chat.deleted`, `chat.updated`,
-`daemon.restarting`, `pool.exhausted`, `pool.updated`, `tool.install.output`,
+`daemon.restarting`, `limits.changed`, `pool.exhausted`, `pool.updated`, `tool.install.output`,
 `tool.result`, `tool.use`, `update.applied`, `update.available`. The reads a screen makes on
 its own when it opens — `chat.get`, `chat.list`, `host.info`, `host.projects`,
 `host.status`, `limits.get`, `call.hello`, `device.prefs`, `account.list`, `agent.list` — are
