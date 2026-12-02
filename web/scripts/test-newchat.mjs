@@ -15,6 +15,7 @@
  *  computer until the send, and the send opens the chat, uploads to it and
  *  sends — once. A draft left in it is there when New chat is pressed again.
  */
+import { historyPage } from './chat-history-fixture.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -82,15 +83,17 @@ for (const name of ['ResizeObserver', 'IntersectionObserver']) {
   }
 }
 if (!w.Element.prototype.scrollIntoView) w.Element.prototype.scrollIntoView = function scrollIntoView() {};
-// Nothing here reaches a network: a poll that finds no socket is left to fail.
-process.on('unhandledRejection', () => {});
+// All transport is in memory; an accidental real connection fails the test.
+globalThis.WebSocket = class { constructor() { throw new Error('Network forbidden in this test'); } };
 
 // ── the panel ───────────────────────────────────────────────────────────────
 
 const load = (p) => import(pathToFileURL(join(out, p)).href);
 const { App } = await load('src/App.js');
-const { useFleet } = await load('src/lib/fleet.js');
+const { useFleet, clientFor, hostKey } = await load('src/lib/fleet.js');
 const { useDivanStore, answered } = await load('src/lib/divan.js');
+const { RacClient } = await load('src/lib/ws.js');
+RacClient.prototype.connect = function () {};
 const { useLogs, logKey } = await load('src/lib/timeline.js');
 const { setThemeChoice } = await load('src/lib/theme.js');
 const fixture = await import(pathToFileURL(join(web, 'scripts', 'divan-fixture.js')).href);
@@ -108,8 +111,13 @@ const fakeHost = () => {
     info: { ...host.info, default_cwd: HOME, default_cwd_chosen: true },
     projects: [{ path: '/Users/x/projects/DevTrace-main', name: 'DevTrace-main', is_git: true }, ...host.projects] };
 };
+const host = fakeHost();
+const HOST = hostKey(host.cfg);
+useFleet.getState().addHost(host.cfg);
+const client = clientFor(HOST);
+const emit = (event) => { for (const listener of client.listeners) listener(event); };
 // A folder this browser remembered before the computer decided: not read.
-w.localStorage.setItem('rac.defaults', JSON.stringify({ studio: { provider: 'claude',
+w.localStorage.setItem('rac.defaults', JSON.stringify({ [HOST]: { provider: 'claude',
   cwd: '/Users/x/projects/DevTrace-main', byProvider: {} } }));
 
 const React = await import('react');
@@ -120,43 +128,54 @@ const seed = (store, patch) => { Object.assign(store.getInitialState(), patch); 
 const asked = [];
 let made_n = 0;
 seed(useFleet, {
-  hosts: { studio: fakeHost() }, order: ['studio'], focus: 'studio', ready: true,
-  call: async (key, type, data) => {
-    asked.push({ key, type, data });
-    if (type === 'divan.snapshot') throw new Error('That computer did not answer');
-    if (type === 'agent.list') {
-      return { agents: [{ id: 'hermes', name: 'hermes', label: 'Hermes', installed: true, scope: 'account' }] };
-    }
-    if (type === 'chat.send') {
-      // What the daemon broadcasts for a message it took: the chat's log is
-      // moved by hand, as the list is below, because there is no socket.
-      const k = logKey(key, data.chat_id);
-      const was = useLogs.getState().logs[k] ?? { items: [], seq: 0, busy: false, pending: [], loading: false, error: null, truncated: false };
-      useLogs.setState({ logs: { ...useLogs.getState().logs, [k]: was } });
-      useLogs.getState().feed(key, { event: 'message.user', chat_id: data.chat_id, seq: was.seq + 1,
-                                     ts: Date.now() / 1000, data: { text: data.text, attachments: data.attachments ?? [] } });
-      return { accepted: true, queued: false };
-    }
-    if (type === 'chat.create') {
-      const made = fakeChat({ id: `told${++made_n}`, title: data.title ?? 'New chat', status: 'idle',
-                              cwd: data.cwd ?? '/Users/x', account_id: data.account_id ?? '',
-                              updated_at: Date.now() / 1000 });
-      // The daemon broadcasts `chat.created`; with no socket the list is moved by hand.
-      const slot = useFleet.getState().hosts[key];
-      useFleet.setState({ hosts: { ...useFleet.getState().hosts,
-                                   [key]: { ...slot, chats: [made, ...slot.chats] } } });
-      return made;
-    }
-    return {};
-  },
+  hosts: { [HOST]: host }, order: [HOST], focus: HOST, ready: true,
 });
-seed(useDivanStore, { snaps: { studio: answered(fixture.studio(), Date.now() / 1000) } });
+const histories = new Map();
+const acknowledgements = new Map();
+let nextSeq = 0;
+let holdAck = null;
+client.call = async (type, data = {}) => {
+  asked.push({ key: HOST, type, data });
+  if (type === 'divan.snapshot') throw new Error('That computer did not answer');
+  if (type === 'agent.list') {
+    return { agents: [{ id: 'hermes', name: 'hermes', label: 'Hermes', installed: true, scope: 'account' }] };
+  }
+  if (type === 'chat.get') {
+    return { chat: useFleet.getState().hosts[HOST].chats.find((c) => c.id === data.chat_id),
+      ...historyPage(histories.get(data.chat_id) ?? [], data) };
+  }
+  if (type === 'chat.send') {
+    const delivery = `${data.chat_id}/${data.client_id}`;
+    if (acknowledgements.has(delivery)) return acknowledgements.get(delivery);
+    const event = { event: 'message.user', chat_id: data.chat_id, seq: ++nextSeq,
+      ts: Date.now() / 1000, data: { text: data.text, attachments: data.attachments ?? [], client_id: data.client_id } };
+    const events = histories.get(data.chat_id) ?? [];
+    histories.set(data.chat_id, [...events, event]);
+    // The durable event may arrive before the send acknowledgement or the
+    // mounted reader. A later chat.get must still recover that same message.
+    emit(event);
+    const ack = { accepted: true, queued: false, client_id: data.client_id };
+    acknowledgements.set(delivery, ack);
+    if (holdAck) await holdAck;
+    return ack;
+  }
+  if (type === 'chat.create') {
+    const made = fakeChat({ id: `told${++made_n}`, title: data.title ?? 'New chat', status: 'idle',
+      cwd: data.cwd ?? '/Users/x', account_id: data.account_id ?? '', updated_at: Date.now() / 1000 });
+    histories.set(made.id, []);
+    emit({ event: 'chat.created', data: made, seq: null, chat_id: made.id, ts: Date.now() / 1000 });
+    return made;
+  }
+  return {};
+};
+seed(useDivanStore, { snaps: { [HOST]: answered(fixture.studio(), Date.now() / 1000) } });
 setThemeChoice('dark');
 
 /** `/upload`, the one thing the panel asks a computer over plain HTTP. An audio
  *  file comes back with what was said in it, the way the daemon transcribes. */
 const uploads = [];
 globalThis.fetch = w.fetch = async (url, init) => {
+  if (!String(url).endsWith('/upload')) throw new Error(`Unexpected fetch: ${url}`);
   const body = init?.body;
   const file = body?.get?.('file');
   uploads.push({ url: String(url), chat: body?.get?.('chat_id'), name: file?.name });
@@ -168,6 +187,7 @@ globalThis.fetch = w.fetch = async (url, init) => {
 };
 
 const root = createRoot(w.document.getElementById('root'));
+try {
 await act(async () => { root.render(React.createElement(App)); });
 
 // ── what is on screen ───────────────────────────────────────────────────────
@@ -366,7 +386,39 @@ ok('one chat made, the note uploaded to it, and sent as an audio attachment capt
   `${creates.length} · ${JSON.stringify(uploads)} · ${JSON.stringify(sends.map((x) => x.data))}`);
 ok('the voice note’s chat is open',
   place() === 'Chat' && w.location.pathname === `/chats/${newId}` && chatOpen()
-    && openText().includes('remind me to call the bank'), w.location.pathname);
+    && openText().includes('remind me to call the bank') && !!pane()?.querySelector('audio'), w.location.pathname);
+
+group('a delayed acknowledgement preserves the next draft and recovers the accepted message');
+await press('n');
+await settle();
+asked.length = 0; uploads.length = 0;
+await type(firstWord(), 'Accepted before the reply');
+await attach([new File(['first'], 'first.txt', { type: 'text/plain' })]);
+let acknowledge;
+holdAck = new Promise((resolve) => { acknowledge = resolve; });
+await click(sendButton());
+await settle();
+const delayedSend = asked.find((a) => a.type === 'chat.send');
+const delayedId = delayedSend?.data.chat_id;
+ok('the submitted words and file stay in the composer until acceptance is acknowledged',
+  !!delayedId && firstWord()?.value === 'Accepted before the reply' && tray().length === 1
+    && sendButton()?.disabled && !!delayedSend.data.client_id);
+await type(firstWord(), 'The next draft');
+await attach([new File(['next'], 'next.txt', { type: 'text/plain' })]);
+await act(async () => { acknowledge(); });
+holdAck = null;
+await settle();
+ok('the late reply opens the accepted chat with exactly one message and its file',
+  w.location.pathname === `/chats/${delayedId}` && openText().includes('Accepted before the reply')
+    && openText().includes('first.txt')
+    && useLogs.getState().logs[logKey(HOST, delayedId)]?.items.filter((i) => i.kind === 'user').length === 1
+    && asked.filter((a) => a.type === 'chat.create').length === 1
+    && asked.filter((a) => a.type === 'chat.send').length === 1);
+await press('n');
+await settle();
+ok('returning to New chat restores only the words and file added while waiting',
+  firstWord()?.value === 'The next draft' && tray().length === 1 && tray()[0].includes('next.txt')
+    && uploads.length === 1);
 
 // ── 5 · the Dashboard keeps its own ─────────────────────────────────────────
 
@@ -396,7 +448,7 @@ await settle();
 ok('the dialog opens on the computer’s default folder and starts the chat there', lastCreate()?.cwd === HOME,
   JSON.stringify(lastCreate()));
 ok('…and starting it leaves no folder of its own behind in this browser',
-  JSON.parse(w.localStorage.getItem('rac.defaults') ?? '{}').studio?.cwd !== HOME);
+  JSON.parse(w.localStorage.getItem('rac.defaults') ?? '{}')[HOST]?.cwd !== HOME);
 await click(nav('Dashboard'));
 await settle();
 await click(moreOptions());
@@ -418,8 +470,12 @@ await settle();
 ok('entering the Chat place again opens on the newest chat, not the empty composer',
   place() === 'Chat' && chatOpen() && !firstWord(), `${place()} · ${w.location.pathname}`);
 
-await act(async () => { root.unmount(); });
-rmSync(out, { recursive: true, force: true });
+} finally {
+  await act(async () => { root.unmount(); });
+  client.disconnect();
+  dom.window.close();
+  rmSync(out, { recursive: true, force: true });
+}
 if (failures) {
   console.error(`\n${failures} check(s) failed`);
   process.exit(1);

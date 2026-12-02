@@ -1,6 +1,7 @@
 // Dummy sockets and deferred replies exercise the same stores and mounted readers
 // as the panel. No daemon, provider, browser notification or network is started.
 import assert from 'node:assert/strict';
+import { historyPage } from './chat-history-fixture.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -73,9 +74,8 @@ try {
   client.call = async (type, data) => {
     if (type !== 'chat.get') return {};
     requests++;
-    const page = history.filter((e) => e.seq > data.since_seq).slice(0, 500);
     if (data.since_seq === 1) emit(event('long', 6003));
-    return { events: page, more: history.some((e) => e.seq > page.at(-1)?.seq), busy: false };
+    return historyPage(history, data);
   };
   const releaseLong = logs().retain(host, 'long'); releases.push(releaseLong);
   await logs().open(host, 'long');
@@ -98,6 +98,36 @@ try {
     await logs().open(host, `cached-${n}`);
   }
   assert.ok(Object.keys(logs().logs).length <= 8, 'inactive cache is bounded');
+
+  // Cold opens use the tail, not the first forward page. Fetch all older
+  // pages through the mounted control, with gaps belonging to other chats.
+  const coldHistory = Array.from({ length: 1003 }, (_, n) => event('cold', (n + 1) * 3));
+  const coldReads = [];
+  client.call = async (type, data) => {
+    assert.equal(type, 'chat.get');
+    coldReads.push(data);
+    return historyPage(coldHistory, data);
+  };
+  const releaseCold = logs().retain(host, 'cold'); releases.push(releaseCold);
+  await logs().open(host, 'cold');
+  assert.equal(current('cold').items.length, 500);
+  assert.equal(current('cold').firstSeq, coldHistory[503].seq);
+  assert.equal(current('cold').seq, coldHistory.at(-1).seq);
+  function ColdReader() {
+    const log = useLogs((s) => s.logs[logKey(host, 'cold')]);
+    return React.createElement(OlderHistory, { hostKey: host, chatId: 'cold', log });
+  }
+  await act(async () => root.render(React.createElement(ColdReader)));
+  for (let page = 0; page < 2; page++) {
+    const button = document.querySelector('button');
+    assert.ok(button, 'older history remains reachable until the first message');
+    await act(async () => button.click());
+  }
+  assert.deepEqual(coldReads.map((r) => r.before_seq ?? r.since_seq), [0, 1512, 12]);
+  assert.deepEqual(current('cold').items.map((i) => i.id), coldHistory.map((e) => `s${e.seq}`));
+  assert.equal(current('cold').truncated, false);
+  assert.equal(document.querySelector('button'), null);
+  await act(async () => root.render(null)); releaseCold();
 
   client.call = async () => ({ events: [event('tokens', 1)] });
   const releaseTokens = logs().retain(host, 'tokens'); releases.push(releaseTokens);
