@@ -333,6 +333,16 @@ def test_only_whole_phrases_are_answers():
         assert p.answer(text) == "other", text
 
 
+def test_words_are_compared_as_a_speaker_of_the_language_would():
+    from divan.talk import engine, phrases
+    dotted = "\u0130zle"                       # a capital dotted I, as Turkish writes it
+    assert engine._norm(dotted) == "izle" and phrases._norm(dotted + "!") == "izle"
+    assert engine._echo_of("Notis?", "Notes project is there.")           # the answer, come back through the microphone
+    assert engine._echo_of("there are two chats running", "Right now there are two chats running, and one waits.")
+    assert not engine._echo_of("stop", "Right now there are two chats running.")
+    assert not engine._echo_of("no, the other one", "Shall I send it?")
+
+
 def test_frames_and_codecs_round_trip():
     assert wire.unpack_up(wire.pack_up(7, 123456, b"abc")) == (7, 123456, b"abc")
     assert wire.unpack_down(wire.pack_down(9, 513, b"xyz")) == (9, 513, b"xyz")

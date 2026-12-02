@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import difflib
 import heapq
 import itertools
 import json
@@ -165,7 +166,27 @@ class Engine:
 
 
 def _norm(text: str) -> str:
-    return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
+    # The dotted capital I of Turkish casefolds to an i and a combining dot,
+    # which then matches nothing: a phrase from the noise list was let through.
+    text = text.replace("\u0130", "i").casefold().replace("\u0307", "")
+    return " ".join(re.sub(r"[^\w\s]", " ", text).split())
+
+
+def _echo_of(heard: str, spoken: str) -> bool:
+    """Whether what was heard over an answer is the answer itself, come back
+    through the microphone. Recognised from a loudspeaker it is rarely word
+    for word, so it is compared by letters with every stretch of what was
+    said that is about as long."""
+    a, b = _norm(heard), _norm(spoken)
+    if not a or not b:
+        return False
+    if a in b:
+        return True
+    n = len(a)
+    best = 0.0
+    for i in range(0, max(1, len(b) - n + 1), max(1, n // 4)):
+        best = max(best, difflib.SequenceMatcher(None, a, b[i:i + n + n // 4]).ratio())
+    return best >= 0.7
 
 
 class Line:
@@ -409,10 +430,8 @@ class Line:
         if text in self.noise:
             return "noise_phrase"
         s = self.speaking
-        if self.held and s:
-            said, mine = set(text.split()), set(_norm(s["text"]).split())
-            if said and len(said & mine) / len(said) >= 0.7:
-                return "echo"
+        if self.held and s and _echo_of(h.text, s["text"]):
+            return "echo"
         return None
 
     def _maybe_commit(self) -> None:

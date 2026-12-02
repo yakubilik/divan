@@ -122,7 +122,9 @@ def faithful(text: str, said: str) -> str:
 
 
 def _norm(text: str) -> str:
-    return " ".join(re.sub(r"[^\w\s']", " ", text.casefold()).replace("'", "").split())
+    # See engine._norm for the dotted capital I.
+    text = text.replace("\u0130", "i").casefold().replace("\u0307", "")
+    return " ".join(re.sub(r"[^\w\s']", " ", text).replace("'", "").split())
 
 
 class Phrases:
