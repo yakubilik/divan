@@ -70,12 +70,14 @@ not its owner's.
   interpreter and dependencies; memory, skills, sessions, config and gateway
   are each person's.
 - **What the install's owner owes them.** The install readable by every
-  person, `facts.json` included (the installer writes it readable by its
-  owner only); `python -m hermes_cli.post_update --scope home` run as each
-  person after an update, and their daemons restarted after it;
-  `cli.expose_on_path: false` in each person's config, since a `hermes` shim
-  in their own `~/.local/bin` would be one that cannot prepare its
-  dependencies.
+  person: its folder, the checkout, `tools/` and `installs/`, records
+  included (the installer leaves its HERMES_HOME and its records to its
+  owner alone); `python -m hermes_cli.post_update --scope home` run as each
+  person after an update, and their daemons restarted after it; and in each
+  person's config `cli.expose_on_path: false`, since a `hermes` shim in
+  their own `~/.local/bin` would be one that cannot prepare its
+  dependencies, with a `_config_version` stamp, since Hermes never migrates
+  a config that has none.
 - **After an update.** A chat's CLI that was already running keeps its
   server on the previous environment until the CLI is started again. The
   install's collector removes that environment when no process of the owner
