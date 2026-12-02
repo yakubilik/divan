@@ -357,12 +357,41 @@ class TurkishVoice:
                     yield np.zeros(int(self.RATE * synth.pause_after(chunk)), np.float32)
 
 
+def _without_espeak() -> bool:
+    """Let Kokoro load where espeak is not installed; True when it is.
+
+    Kokoro's text front end (misaki) reads words from its own dictionary and
+    asks espeak-ng only for a word that is not in it. espeak-ng and the
+    package that wraps it are GPL-3.0, so this project does not install them:
+    without them a word outside the dictionary (an unusual project name) is
+    left out of what is said. `pip install phonemizer-fork espeakng-loader`
+    (the `talk-espeak` extra) is each installer's own choice, and is used when
+    present. The loader imports `misaki.espeak` before it looks for a way to
+    do without, so a stand-in with nothing in it is put in its place."""
+    import importlib
+    import sys
+    import types
+    try:
+        importlib.import_module("misaki.espeak")
+        return True
+    except Exception:
+        shim = types.ModuleType("misaki.espeak")
+
+        class EspeakFallback:
+            def __init__(self, *args, **kwargs):
+                raise RuntimeError("espeak-ng is not installed")
+        shim.EspeakFallback = shim.EspeakG2P = EspeakFallback
+        sys.modules["misaki.espeak"] = shim
+        return False
+
+
 class EnglishVoice:
     """Kokoro on MLX. Runs on the engine's GPU thread."""
 
     RATE = 24000
 
     def __init__(self):
+        self.espeak = _without_espeak()
         from mlx_audio.tts.utils import load_model
         self.model = load_model(KOKORO_REPO)
 

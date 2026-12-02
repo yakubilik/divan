@@ -285,10 +285,13 @@ class Config:
     # otherwise keeps for its whole life. A file without the key is on. The
     # call has a switch and models of its own (`talk`).
     voice: bool = True
-    # The realtime call (divan/talk, docs/TALK.md). `talk = false` refuses it
-    # and hides the button. `talk_engine` is the socket of an engine somebody
-    # else runs for the whole computer; empty, the daemon starts its own.
-    talk: bool = True
+    # The realtime call (divan/talk, docs/TALK.md). Off unless the file says
+    # `talk = true` or names an engine: a call loads gigabytes of models, and
+    # nobody should find that out by pressing a button. `voice = false` (no
+    # speech at all) and the old `voice_call = false` still mean off.
+    # `talk_engine` is the socket of an engine somebody else runs for the
+    # whole computer; empty, the daemon starts its own on the first call.
+    talk: bool = False
     talk_engine: str = ""
     talk_voice_tr: str = "female-01"
     talk_voice_en: str = "af_heart"
@@ -364,8 +367,8 @@ class Config:
         if not isinstance(cfg.link_tunnel, str):
             cfg.link_tunnel = ""
         cfg.voice = raw.get("voice") is not False
-        cfg.talk = raw.get("talk") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
+        cfg.talk = cls._talk_on(raw)
         for key in ("talk_voice_tr", "talk_voice_en"):
             if isinstance(raw.get(key), str) and raw[key]:
                 setattr(cfg, key, raw[key])
@@ -551,6 +554,12 @@ class Config:
         self._disk_ids = set(raw)
         return True
 
+    @staticmethod
+    def _talk_on(raw: dict) -> bool:
+        """Calls are on when the file asks for them and nothing older says no."""
+        asked = raw.get("talk") is True or (raw.get("talk") is None and bool(raw.get("talk_engine")))
+        return asked and raw.get("voice") is not False and raw.get("voice_call") is not False
+
     def _keep_hand_switches(self) -> None:
         """`voice` and `talk` are only ever set by hand, so an edit in the file wins
         over this process's copy. 23 Nov 2026: dictation was switched back on
@@ -568,7 +577,7 @@ class Config:
         seen = getattr(self, "_hand_seen", {})
         for key in ("voice", "talk"):
             if key in raw:
-                on = raw[key] is not False
+                on = raw[key] is not False if key == "voice" else self._talk_on(raw)
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
         self._hand_seen = {"voice": self.voice, "talk": self.talk}

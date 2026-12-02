@@ -15,8 +15,11 @@ Three rules, none of them left to a model:
 """
 from __future__ import annotations
 
+import os
 import time
+import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .. import security
 
@@ -37,21 +40,66 @@ VOICE_TOOLS = frozenset({"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "
 STRUCTURED = ("mcp_elicitation", "user_input")
 
 
-def voice_refusal(tool: str, tool_input: dict, danger: bool, reason: str | None, cwd: str | None) -> str | None:
-    """Why this approval must be answered in the app, or None if a voice may."""
+SAY_LIMIT = 200          # a command longer than this is not read out, so it is not approved by voice
+UNKNOWN = object()
+
+
+def spoken(tool: str, tool_input: dict, cwd: str | None) -> str | None:
+    """An approval as it is read out and shown, in full: the whole command, or
+    the tool and the file with its folders inside the chat's project. None
+    when that cannot be done honestly: a command too long to say, a file
+    outside the project, a tool with nothing to name."""
+    tool_input = tool_input or {}
+    cmd = tool_input.get("command")
+    if isinstance(cmd, str) and cmd.strip():
+        cmd = " ".join(cmd.split())
+        return cmd if len(cmd) <= SAY_LIMIT else None
+    path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
+    if isinstance(path, str) and path and cwd:
+        try:
+            root = Path(os.path.realpath(os.path.expanduser(cwd)))
+            full = Path(os.path.realpath(os.path.expanduser(path if os.path.isabs(path) else str(root / path))))
+            rel = full.relative_to(root)
+        except (ValueError, OSError):
+            return None
+        return f"{tool} {rel}" if len(str(rel)) <= SAY_LIMIT else None
+    if tool in ("WebSearch", "WebFetch", "Glob", "Grep", "TodoWrite"):
+        what = tool_input.get("query") or tool_input.get("url") or tool_input.get("pattern") or ""
+        what = " ".join(str(what).split())
+        return f"{tool} {what}".strip() if len(what) <= SAY_LIMIT else None
+    return None
+
+
+def voice_refusal(tool: str, tool_input: dict, danger: bool, reason: str | None, cwd: str | None,
+                  hazard: object = UNKNOWN) -> str | None:
+    """Why this approval must be answered in the app, or None if a voice may.
+
+    `hazard` is what the provider's own command guard found, in the folder
+    the shell stood in and before the machine's `ask_for` was applied (the
+    `hazard` of the approval). Without it the command is judged again here,
+    in the shell's folder if the approval names one (`input.cwd`, as Codex
+    sends), and refused if nobody knows where it would run: the chat's folder
+    alone is not where a shell that ran `cd` is.
+    """
+    tool_input = tool_input or {}
     if danger or reason:
         return reason or "dangerous"
-    if (tool_input or {}).get("kind") in STRUCTURED:
+    if hazard is not UNKNOWN and hazard:
+        return str(hazard)
+    if tool_input.get("kind") in STRUCTURED:
         return "a form"
     if tool not in VOICE_TOOLS:
         return "an unknown tool"
     if tool == "Bash":
-        cmd = str((tool_input or {}).get("command") or "")
-        # Asked again here, without `ask_for`: a machine set to be asked only
-        # about money still does not get its deletions approved by voice.
-        why = security.destructive_reason(cmd, cwd) or security.prints_secret(cmd)
+        cmd = str(tool_input.get("command") or "")
+        at = tool_input.get("cwd")
+        if hazard is UNKNOWN and not at:
+            return "a command whose folder is not known"
+        why = security.destructive_reason(cmd, cwd, at if isinstance(at, str) else None) or security.prints_secret(cmd)
         if why:
             return why
+    if spoken(tool, tool_input, cwd) is None:
+        return "too long or too far from the project to be read out"
     return None
 
 
@@ -64,7 +112,10 @@ class Pending:
     text: str = ""
     project: dict | None = None
     request_id: str | None = None
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])   # what a tap on the screen must name
+    readback: tuple | None = None   # the read-back, to say again if it was cut: (key, ask key, words)
     readback_utt: int | None = None
+    cut: bool = False               # the caller spoke over the read-back
     played: bool = False            # the phone finished playing the read-back
     asked_again: int = 0
     at: float = field(default_factory=time.monotonic)

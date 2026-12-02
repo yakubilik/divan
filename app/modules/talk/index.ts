@@ -34,22 +34,25 @@ export interface TalkNumbers {
   seconds: number;
 }
 
-export type TalkEvent =
+/** Every event names the line (the call) it is about: `startTalk` resolves
+ *  with that id, and a screen ignores events of any other line. A call that
+ *  is still ending while the next begins would otherwise end the next. */
+export type TalkEvent = { line: number } & (
   | { type: 'phase'; phase: TalkPhase }
   | { type: 'caption'; who: 'you' | 'divan'; text: string; final?: boolean; dropped?: string | null }
-  | { type: 'pending'; verb: string | null; title?: string; text?: string; chatId?: string | null }
+  | { type: 'pending'; verb: string | null; title?: string; text?: string; chatId?: string | null; id?: string }
   | { type: 'open'; chatId: string; requestId?: string | null }
   | { type: 'level'; mic: number; out: number }
   | { type: 'numbers'; numbers: TalkNumbers }
-  | { type: 'ended'; reason: string; message?: string | null; numbers: TalkNumbers };
+  | { type: 'ended'; reason: string; message?: string | null; numbers: TalkNumbers });
 
 interface Native {
-  start(options: TalkStart): Promise<void>;
-  stop(): Promise<void>;
+  start(options: TalkStart): Promise<number>;
+  stop(line: number | null): Promise<void>;
   setMuted(on: boolean): void;
   setSpeaker(on: boolean): void;
   setUrl(url: string): void;
-  confirm(yes: boolean): void;
+  confirm(yes: boolean, id: string): void;
   addListener(name: 'talk', fn: (e: TalkEvent) => void): { remove(): void };
 }
 
@@ -66,17 +69,20 @@ const native: Native | null = (() => {
 /** Whether this build can make a call at all. */
 export const talkAvailable = native !== null;
 
-export function startTalk(options: TalkStart): Promise<void> {
+/** Start a call; resolves with its line id. A call already up is ended first. */
+export function startTalk(options: TalkStart): Promise<number> {
   return native ? native.start(options) : Promise.reject(new Error('calls are not in this build'));
 }
-export function stopTalk(): Promise<void> {
-  return native ? native.stop() : Promise.resolve();
+/** End line `line`; with none, whichever call is up. */
+export function stopTalk(line: number | null = null): Promise<void> {
+  return native ? native.stop(line) : Promise.resolve();
 }
 export function setTalkMuted(on: boolean): void { native?.setMuted(on); }
 export function setTalkSpeaker(on: boolean): void { native?.setSpeaker(on); }
 export function setTalkUrl(url: string): void { native?.setUrl(url); }
-/** Answer what the computer proposed with a tap instead of a word. */
-export function confirmTalk(yes: boolean): void { native?.confirm(yes); }
+/** Answer what the computer proposed with a tap instead of a word. `id` is
+ *  the proposal on the screen: a tap for one that has gone does nothing. */
+export function confirmTalk(yes: boolean, id: string): void { native?.confirm(yes, id); }
 export function onTalk(fn: (e: TalkEvent) => void): { remove(): void } {
   return native ? native.addListener('talk', fn) : { remove() {} };
 }

@@ -17,7 +17,7 @@ Module._load = function load(request, parent, isMain) {
   if (request.endsWith('/modules/talk') || request === '../modules/talk') {
     return {
       talkAvailable: true, onTalk: () => ({ remove() {} }),
-      startTalk: async (o) => { TALK.started.push(o); }, stopTalk: async () => {},
+      startTalk: async (o) => { TALK.started.push(o); return 1; }, stopTalk: async () => {},
       setTalkMuted() {}, setTalkSpeaker() {}, setTalkUrl() {}, confirmTalk() {},
     };
   }

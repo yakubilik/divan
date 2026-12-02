@@ -25,7 +25,7 @@ const PENDING_KEY: Record<string, Key> = {
   stop: 'talkPendingStop',
 };
 
-interface Pending { verb: string; title: string; text: string }
+interface Pending { verb: string; title: string; text: string; id: string }
 
 /** The call (docs/TALK.md): talk to the computer about every chat on it, or,
  *  opened from a chat, about that one.
@@ -56,6 +56,7 @@ export default function Talk() {
   const [problem, setProblem] = React.useState<string | null>(null);
   const [seconds, setSeconds] = React.useState(0);
   const [round, setRound] = React.useState(0);
+  const lineRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     if (!host) return;
@@ -68,8 +69,11 @@ export default function Talk() {
       const at = await reach(host);
       return talkUrl(wsUrl(at.host, at.port, host.token));
     };
+    // Which line this visit's call is; until the native side says, none of
+    // the events are ours. A call that is still ending must not end this one.
+    let mine: number | null = null;
     const sub = onTalk((e) => {
-      if (!live) return;
+      if (!live || mine === null || e.line !== mine) return;
       if (e.type === 'phase') {
         setPhase(e.phase);
         // The link door's local port can change while the phone is away from it.
@@ -78,7 +82,9 @@ export default function Talk() {
         // Noise the computer heard and set aside is shown only when it had words in it.
         if (!e.dropped || /\p{L}{2}/u.test(e.text)) setLines((had) => withCaption(had, e));
       }
-      else if (e.type === 'pending') setPending(e.verb ? { verb: e.verb, title: e.title || '', text: e.text || '' } : null);
+      else if (e.type === 'pending') {
+        setPending(e.verb ? { verb: e.verb, title: e.title || '', text: e.text || '', id: e.id || '' } : null);
+      }
       else if (e.type === 'open') setAppChat(e.chatId);
       else if (e.type === 'level') setLevel({ mic: e.mic, out: e.out });
       else if (e.type === 'numbers') setNumbers(e.numbers);
@@ -95,6 +101,11 @@ export default function Talk() {
         lang: typeof params.lang === 'string' && params.lang ? params.lang : hasLang('tr') ? 'tr' : 'en',
         audioFile: __DEV__ && typeof params.file === 'string' ? params.file : null,
       }))
+      .then((line) => {
+        mine = line;
+        lineRef.current = line;
+        if (!live) void stopTalk(line);
+      })
       .catch((err) => {
         if (!live) return;
         setPhase('ended');
@@ -104,7 +115,7 @@ export default function Talk() {
       live = false;
       clearInterval(clock);
       sub.remove();
-      void stopTalk();
+      if (mine !== null) void stopTalk(mine);
     };
     // One call per visit; `round` starts another.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -166,8 +177,8 @@ export default function Talk() {
           {pending.text ? <Text style={{ fontSize: 16, lineHeight: 22, color: t.ink }}>{pending.text}</Text> : null}
           <Text style={{ fontSize: 12, color: t.ink3 }}>{T('talkPendingHint')}</Text>
           <View style={{ flexDirection: 'row', gap: 10 }}>
-            <Button label={T('talkYes')} face="amber" onPress={() => confirmTalk(true)} style={{ flex: 1 }} />
-            <Button label={T('talkNo')} face="outline" onPress={() => confirmTalk(false)} style={{ flex: 1 }} />
+            <Button label={T('talkYes')} face="amber" onPress={() => confirmTalk(true, pending.id)} style={{ flex: 1 }} />
+            <Button label={T('talkNo')} face="outline" onPress={() => confirmTalk(false, pending.id)} style={{ flex: 1 }} />
           </View>
         </View>
       ) : null}
@@ -198,7 +209,7 @@ export default function Talk() {
             <Pill label={T(speaker ? 'talkSpeaker' : 'talkEarpiece')} face={speaker ? 'ink' : 'surface'}
               onPress={() => { setTalkSpeaker(!speaker); setSpeaker(!speaker); }} />
           </View>
-          <Button label={T('talkEnd')} face="ink" tall onPress={() => void stopTalk()} />
+          <Button label={T('talkEnd')} face="ink" tall onPress={() => void stopTalk(lineRef.current)} />
         </View>
       )}
     </View>

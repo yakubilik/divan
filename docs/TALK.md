@@ -355,14 +355,33 @@ this.
 
 **Dangerous approvals are never answered by voice.** The server's permission
 code decides what is dangerous (`security.destructive_reason`: it spends
-money, exposes the machine or a secret, can destroy data). A voice may answer
-an approval only when the request carries no danger and no reason, is not a
-form, comes from a tool on a short list, and, for a shell command, when
-`destructive_reason` asked *again and without the machine's `ask_for` filter*
-finds nothing (a computer set to be asked only about money still does not get
-its deletions approved by voice). Otherwise the caller is told it must be
-answered in the app, and the phone is sent there. The same check runs again at
-the moment of the yes, against what is waiting then.
+money, exposes the machine or a secret, can destroy data). What it found is
+carried on the approval itself (`hazard`), judged where the permission hook
+judges it, in the folder the shell stands in, and before the machine's
+`ask_for` is applied: a computer set to be asked only about money still does
+not get `rm -rf build` approved by voice from a shell that has moved to the
+home folder. An approval without that finding is judged again in the shell's
+folder if it names one, and refused if it does not. A voice may answer only
+when there is no danger, no reason and no hazard, the request is not a form,
+and the tool is on a short list.
+
+**What is approved is heard and shown in full, or it is not approved by
+voice.** A command is read out whole (up to 200 characters; a longer one goes
+to the app). A file is named with its folders inside the chat's project; a
+file outside the project (`~/.ssh/authorized_keys`, `~/.zshrc`) is not
+something a voice approves. The same words are on the phone's card, so a tap
+is a tap on what was read.
+
+**A read-back that was cut was not heard.** The phone reports an utterance as
+played when it finishes it; one the caller spoke over is known to the daemon
+as cut, its report is ignored, and it is read out again before a yes counts.
+A tap names the proposal it was made on, and one that arrives for another is
+ignored. A call whose phone is revoked is closed with the phone's other
+sockets, and pairing is asked again at the moment anything is carried out.
+
+Otherwise the caller is told it must be answered in the app, and the phone is
+sent there. All of it is checked again at the moment of the yes, against what
+is waiting then.
 
 ## What each call writes down
 
@@ -387,24 +406,35 @@ at all.
 
 ## Running it
 
-Before the first call, once per person who runs a daemon (or once for the
-shared engine's user):
+Calls are off until somebody turns them on, and can run only on Apple silicon
+(or anywhere with unix sockets, against an engine somebody else runs). A
+daemon that cannot hold a call says so in `host.status` and the apps draw no
+button. Two steps, both deliberate:
 
 ```bash
-divan talk-engine --fetch
+divan talk-engine --fetch          # the models: about 7 GB, into this user's Hugging Face cache
 ```
 
-downloads the models (Whisper 1.6 GB, Gemma 4 GB, Yazgi, Kokoro and the two
-small ones), loads each once and says what it found. Without it the first call
-waits for the download and gives up after three minutes; the download goes on
-and the next call finds it done.
+```toml
+talk = true                        # in config.toml
+```
 
-A daemon needs nothing else: the first call starts an engine on a socket in
-the daemon's home, a call after that opens at once, and the engine leaves
-fifteen minutes after the last call. `talk = false` in `config.toml` switches
-calls off and hides the button; `talk_voice_tr` is one of Yazgi's eight voices
-(`female-01` … `female-04`, `male-01` … `male-04`), `talk_voice_en` one of
-Kokoro's.
+`--fetch` is the only thing that downloads. An engine the daemon starts runs
+offline: where the models are missing it says so, the caller is told to run
+the line above, and nothing is fetched behind anybody's back. `voice = false`
+(no speech recognition at all) switches calls off too, and so does a
+`voice_call = false` left over from the old call.
+
+With that, the first call starts an engine on a socket in the daemon's home
+(about 7 GB of memory while it is up), a call after that opens at once, and
+the engine leaves fifteen minutes after the last call. `talk_voice_tr` is one
+of Yazgi's eight voices (`female-01` … `female-04`, `male-01` … `male-04`),
+`talk_voice_en` one of Kokoro's.
+
+English words that are not in Kokoro's dictionary (an unusual project name)
+are left out of what is said: pronouncing them needs espeak-ng, which is
+GPL-3.0 and so is not installed by this project. `pip install
+"divan[talk-espeak]"` adds it for whoever chooses to.
 
 ### One engine for a whole computer
 
@@ -423,12 +453,24 @@ the socket's group one the daemons' users share, and in each person's
 talk_engine = "/Users/Shared/divan/talk.sock"
 ```
 
+A daemon uses that socket only if it could not have been put there by just
+anybody: the socket and its folder must belong to this user, root or an
+administrator, and neither may be writable by everybody. (`/Users/Shared`
+itself is; a folder inside it that is not, is fine.)
+
 The engine reads no language pack and no daemon state: each call brings its
 own prompt, examples and word lists. It hears every caller's audio, so it
 belongs to somebody all of them trust. `DIVAN_TALK_VOICES` (default 2) is how
 many callers can be spoken to at the same instant in Turkish; a third waits
-for a free voice. A daemon and an engine from different versions of the code
-refuse each other (`build`), and an engine a daemon started itself is replaced.
+for a free voice.
+
+A daemon and an engine can be of different versions of the code (the daemon
+updates itself; a shared engine is restarted by whoever runs it). The engine
+says so, the daemon logs it and calls anyway: the two are a version apart and
+a call on mismatched code beats none. Nothing a client sends stops an engine.
+The one engine a daemon does replace is its own: the one it started, known by
+the pid it wrote beside the socket in its own home, and only when no call is
+on it.
 
 ## Language packs
 

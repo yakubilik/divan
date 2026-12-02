@@ -77,6 +77,16 @@ first use; none is in this repository. Each is used under its own licence:
   `en_core_web_sm` (MIT).
 - **Silero VAD** by the Silero team (MIT) and **Smart Turn v3** by Daily
   (BSD 2-Clause), for where speech is and whether a sentence is finished.
-- **PyAV** (BSD 3-Clause) with the FFmpeg libraries and **libopus** (BSD
-  3-Clause) it bundles, for the Opus codec.
+- **PyAV** (BSD 3-Clause), for the Opus codec. Its wheels bundle the
+  **FFmpeg** libraries, built as LGPL-2.1-or-later, and **libopus** (BSD
+  3-Clause); they are installed as PyAV ships them and are not modified here.
+- **num2words** (LGPL-2.1), which misaki uses to read numbers.
+
+Deliberately not installed: **phonemizer-fork** and **espeakng-loader** with
+the **espeak-ng** library it bundles, all GPL-3.0-or-later. misaki's `[en]`
+extra would bring them in to pronounce English words outside its dictionary;
+this project depends on misaki without that extra and runs without them
+(`daemon/divan/talk/models.py`, `_without_espeak`). Whoever wants them
+installs the `talk-espeak` extra themselves, and takes on that licence for
+their own installation.
 

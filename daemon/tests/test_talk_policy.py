@@ -41,7 +41,9 @@ class FakeServer:
     """What a call touches of the daemon: chats, approvals, and the four handlers."""
 
     def __init__(self, tmp: Path, approval: dict | None = None):
-        self.cfg = SimpleNamespace(talk_voice_tr="female-01", talk_voice_en="af_heart", talk=True, talk_engine="")
+        self.cfg = SimpleNamespace(talk_voice_tr="female-01", talk_voice_en="af_heart", talk=True, talk_engine="",
+                                   devices={"dev1": object()})
+        self.paired = True
         self.sent: list[dict] = []
         self.created: list[dict] = []
         self.answered: list[dict] = []
@@ -60,6 +62,9 @@ class FakeServer:
         self.policy = SimpleNamespace(list_projects=lambda: [{"name": "shop", "path": str(tmp / "shop")},
                                                              {"name": "blog", "path": str(tmp / "blog")}],
                                       project_for=lambda cwd: Path(cwd).name)
+
+    def _still_paired(self, device_id):
+        return self.paired
 
     async def h_chat_send(self, dev, d):
         self.sent.append(d)
@@ -97,12 +102,25 @@ def do(verb: str, target: str = "c1", text: str = "", said: str | None = None) -
     return {"ev": "line", "kind": "do", "verb": verb, "target": target, "text": text, "lang": "en", "said": said}
 
 
-async def propose_send(call: TalkCall, played: bool = True) -> None:
+_utt = [100]
+
+
+async def read_back(call: TalkCall, played: bool = True) -> int:
+    """The engine starts the read-back, and the phone says it played it out.
+    Nothing here sets the flag by hand: it is the phone's report or nothing."""
+    _utt[0] += 1
+    n = _utt[0]
+    await call._event({"ev": "utt", "utt": n, "tag": "readback", "text": "..."})
+    await call._event({"ev": "utt_end", "utt": n, "tag": "readback", "text": "..."})
+    if played:
+        await call.from_phone_message({"t": "played", "utt": n})
+    return n
+
+
+async def propose_send(call: TalkCall, played: bool = True) -> int:
     await call._event(do("send", "c1", "Also update the changelog."))
     assert call.pending and call.pending.verb == "send"
-    await call._event({"ev": "utt", "utt": 7, "tag": "readback", "text": "..."})
-    if played:
-        call.pending.played = True
+    return await read_back(call, played)
 
 
 def run(coro):
@@ -151,12 +169,12 @@ def test_anything_less_than_a_clear_yes_sends_nothing(tmp_path, text, conf, drop
 def test_a_yes_before_the_read_back_was_heard_sends_nothing(tmp_path):
     async def go():
         call, server, engine = make_call(tmp_path)
-        await propose_send(call, played=False)
+        utt = await propose_send(call, played=False)
         await call._event(heard("Yes."))
         assert server.sent == [] and call.pending is not None
         assert engine.said()[-1] == "yes_or_no"
         # the phone reports the read-back played; the same word now counts
-        await call.from_phone_message({"t": "played", "utt": 7})
+        await call.from_phone_message({"t": "played", "utt": utt})
         await call._event(heard("Yes."))
         assert len(server.sent) == 1
     run(go())
@@ -198,7 +216,7 @@ def test_an_ordinary_approval_can_be_allowed_and_denied_by_voice(tmp_path):
             call, server, _ = make_call(tmp_path, ap)
             await call._event(do(verb))
             assert server.answered == []
-            call.pending.played = True
+            await read_back(call)
             await call._event(heard("Yes."))
             assert server.answered == [{"chat_id": "chat1", "request_id": "r1", "decision": decision}]
     run(go())
@@ -239,11 +257,12 @@ def test_a_dangerous_approval_is_never_answered_by_voice(tmp_path, approval):
 
 def test_an_approval_that_changed_since_it_was_read_out_is_not_answered(tmp_path):
     async def go():
-        ap = {"request_id": "r1", "tool": "Edit", "input": {}, "preview": "Edit a.py", "danger": False, "reason": None}
+        ap = {"request_id": "r1", "tool": "Edit", "input": {"file_path": "a.py"}, "preview": "Edit a.py",
+              "danger": False, "reason": None}
         call, server, engine = make_call(tmp_path, ap)
         await call._event(do("approve"))
-        call.pending.played = True
-        server._approval = {**ap, "request_id": "r2", "preview": "Edit b.py"}
+        await read_back(call)
+        server._approval = {**ap, "request_id": "r2", "input": {"file_path": "b.py"}, "preview": "Edit b.py"}
         await call._event(heard("Yes."))
         assert server.answered == [] and engine.said()[-1] == "no_approval"
     run(go())
@@ -254,13 +273,13 @@ def test_start_and_stop_need_the_same_yes(tmp_path):
         call, server, engine = make_call(tmp_path)
         await call._event(do("start", "blog", "Add an RSS feed."))
         assert server.created == []
-        call.pending.played = True
+        await read_back(call)
         await call._event(heard("go ahead", {**GOOD, "words": 2}))
         assert server.created == [{"cwd": str(tmp_path / "blog")}]
         assert server.sent == [{"chat_id": "new1", "text": "Add an RSS feed."}]
         await call._event(do("stop"))
         assert server.stopped == []
-        call.pending.played = True
+        await read_back(call)
         await call._event(heard("yes"))
         assert server.stopped == ["chat1"]
         # things the model may get wrong are refused in words, not guessed at
@@ -278,6 +297,10 @@ def test_a_tap_on_the_screen_is_a_yes(tmp_path):
         call, server, _ = make_call(tmp_path)
         await propose_send(call, played=False)
         await call.from_phone_message({"t": "confirm", "yes": True})
+        assert server.sent == [], "a tap that does not name the proposal it saw is not a yes"
+        await call.from_phone_message({"t": "confirm", "yes": True, "id": "not-this-one"})
+        assert server.sent == []
+        await call.from_phone_message({"t": "confirm", "yes": True, "id": call.pending.id})
         assert len(server.sent) == 1
     run(go())
 
@@ -319,7 +342,7 @@ def test_a_chat_the_call_started_work_in_is_announced_when_it_finishes(tmp_path)
         await propose_send(call)
         call.notice({"event": "turn.done", "chat_id": "chat1"})
         assert "notice" not in engine.said()              # never over a pending question
-        call.pending.played = True
+        await read_back(call)
         await call._event(heard("Yes."))
         call.notice({"event": "turn.done", "chat_id": "chat1"})
         assert engine.said()[-1] == "notice"

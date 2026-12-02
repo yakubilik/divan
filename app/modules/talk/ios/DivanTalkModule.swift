@@ -7,12 +7,20 @@ import Foundation
 /// One call at a time. `start` asks for the microphone if it has not been
 /// asked, and every later thing the screen needs arrives as a `talk` event.
 public class DivanTalkModule: Module {
+  /// `line` is read and written from JavaScript's thread, the permission
+  /// callback's and the module's teardown: all of it goes through this queue.
+  private let q = DispatchQueue(label: "dev.divan.talk.module")
   private var line: TalkLine?
+  private var lines = 0
+
+  private func current() -> TalkLine? { q.sync { line } }
 
   public func definition() -> ModuleDefinition {
     Name("DivanTalk")
     Events("talk")
 
+    /// Resolves with the new line's id; every `talk` event carries the id of
+    /// the line it is about.
     AsyncFunction("start") { (options: [String: Any], promise: Promise) in
       guard let url = options["url"] as? String else {
         promise.reject("bad_options", "a url is needed")
@@ -23,13 +31,20 @@ public class DivanTalkModule: Module {
         lang: (options["lang"] as? String) ?? "en", audioFile: options["audioFile"] as? String)
       let begin = { [weak self] in
         guard let self else { return }
-        self.line?.stop()
-        let line = TalkLine(options: opt) { [weak self] event in
-          self?.sendEvent("talk", event)
+        let (old, new): (TalkLine?, TalkLine) = self.q.sync {
+          self.lines += 1
+          let fresh = TalkLine(id: self.lines, options: opt) { [weak self] event in
+            self?.sendEvent("talk", event)
+          }
+          let before = self.line
+          self.line = fresh
+          return (before, fresh)
         }
-        self.line = line
-        line.start()
-        promise.resolve(nil)
+        // The line before this one ends first, and does not take the audio
+        // session down with it: its late goodbye used to land on the new call.
+        old?.replaced()
+        new.start()
+        promise.resolve(new.id)
       }
       if opt.audioFile != nil {
         begin()
@@ -44,19 +59,25 @@ public class DivanTalkModule: Module {
       }
     }
 
-    AsyncFunction("stop") {
-      self.line?.stop()
-      self.line = nil
+    /// Ends line `id`, or whichever is up when no id is given. A stop meant
+    /// for a line that has already been replaced does nothing.
+    AsyncFunction("stop") { (id: Int?) in
+      let target: TalkLine? = self.q.sync {
+        guard let l = self.line, id == nil || l.id == id else { return nil }
+        self.line = nil
+        return l
+      }
+      target?.stop()
     }
 
-    Function("setMuted") { (on: Bool) in self.line?.setMuted(on) }
-    Function("setSpeaker") { (on: Bool) in self.line?.setSpeaker(on) }
-    Function("setUrl") { (url: String) in self.line?.setUrl(url) }
-    Function("confirm") { (yes: Bool) in self.line?.confirm(yes) }
+    Function("setMuted") { (on: Bool) in self.current()?.setMuted(on) }
+    Function("setSpeaker") { (on: Bool) in self.current()?.setSpeaker(on) }
+    Function("setUrl") { (url: String) in self.current()?.setUrl(url) }
+    Function("confirm") { (yes: Bool, id: String) in self.current()?.confirm(yes, id) }
 
     OnDestroy {
-      self.line?.stop()
-      self.line = nil
+      let l: TalkLine? = self.q.sync { let x = self.line; self.line = nil; return x }
+      l?.stop()
     }
   }
 }

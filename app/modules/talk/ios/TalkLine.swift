@@ -131,6 +131,10 @@ final class Playout {
   private var held = false
   private var report = Report()
   private var prebufferSamples = Int(downRate) * minPrebufferMs / 1000
+  /// Utterances thrown away because the caller spoke over them. The computer
+  /// counts a read-back as heard only when the phone says it played to its
+  /// end, so one that was dropped must never be reported as played.
+  private var dropped = Set<Int>()
 
   func setPrebuffer(ms: Int) {
     os_unfair_lock_lock(&lock)
@@ -151,8 +155,8 @@ final class Playout {
     os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
     if let i = queue.firstIndex(where: { $0.id == utt }) {
       queue[i].ended = true
-    } else {
-      // Nothing of it ever arrived: it is played, in the sense that matters.
+    } else if !dropped.contains(utt) {
+      // Nothing of it ever arrived, and it was not thrown away: it is over.
       report.played.append(utt)
     }
   }
@@ -160,11 +164,15 @@ final class Playout {
   /// Drop everything up to and including `utt`.
   func flush(_ utt: Int) {
     os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+    dropped.insert(utt)
     if let i = queue.firstIndex(where: { $0.id == utt }) {
+      for u in queue[0...i] { dropped.insert(u.id) }
       queue.removeSubrange(0...i)
     } else {
+      for u in queue { dropped.insert(u.id) }
       queue.removeAll()
     }
+    if dropped.count > 256 { dropped.removeAll() }
     held = false
   }
 
@@ -223,13 +231,13 @@ final class Playout {
       queue[0].read += n
       done += n
     }
+    var peak: Float = 0
+    for i in stride(from: 0, to: done, by: 8) { peak = max(peak, abs(out[i])) }
+    if peak > report.peak { report.peak = peak }
     os_unfair_lock_unlock(&lock)
     if done < count {
       (out + done).update(repeating: 0, count: count - done)
     }
-    var peak: Float = 0
-    for i in stride(from: 0, to: done, by: 8) { peak = max(peak, abs(out[i])) }
-    if peak > report.peak { report.peak = peak }
   }
 }
 
@@ -244,8 +252,14 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     var audioFile: String?
   }
 
-  private let emit: ([String: Any]) -> Void
+  /// Which call this is. Every event carries it: a line that is ending while
+  /// the next one starts must not be taken for the next one.
+  let id: Int
+  private let emitRaw: ([String: Any]) -> Void
   private var opt: Options
+  /// False once another line has taken over the audio session: this one then
+  /// ends without switching the session off under its successor.
+  private var ownsSession = true
   private let q = DispatchQueue(label: "dev.divan.talk", qos: .userInteractive)
   private let engine = AVAudioEngine()
   private var sink: AVAudioSinkNode?
@@ -286,9 +300,10 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private var fileSamples: [Int16] = []
   private var filePos = 0
 
-  init(options: Options, emit: @escaping ([String: Any]) -> Void) {
+  init(id: Int, options: Options, emit: @escaping ([String: Any]) -> Void) {
+    self.id = id
     self.opt = options
-    self.emit = emit
+    self.emitRaw = emit
     super.init()
     session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
   }
@@ -328,6 +343,22 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
+  private func emit(_ event: [String: Any]) {
+    var e = event
+    e["line"] = id
+    emitRaw(e)
+  }
+
+  /// Another call is starting: end now, and leave the audio session to it.
+  func replaced() {
+    q.sync {
+      guard !self.ended else { return }
+      self.ownsSession = false
+      self.sendJSON(["t": "bye"])
+      self.finish("replaced", nil)
+    }
+  }
+
   func setMuted(_ on: Bool) { q.async { self.muted = on } }
 
   func setSpeaker(_ on: Bool) {
@@ -338,7 +369,8 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
 
   func setUrl(_ url: String) { q.async { self.opt.url = url } }
 
-  func confirm(_ yes: Bool) { q.async { self.sendJSON(["t": "confirm", "yes": yes]) } }
+  /// `id` is the proposal that was on the screen when it was tapped.
+  func confirm(_ yes: Bool, _ id: String) { q.async { self.sendJSON(["t": "confirm", "yes": yes, "id": id]) } }
 
   private func finish(_ reason: String, _ message: String?) {
     guard !ended else { return }
@@ -351,7 +383,9 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     NotificationCenter.default.removeObserver(self)
     engine.stop()
     playout.reset()
-    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    if ownsSession {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
     let n = numbers()
     log.notice("call \(self.callId ?? "-", privacy: .public) ended (\(reason, privacy: .public)): \(String(describing: n), privacy: .public)")
     NSLog("[talk] call %@ ended (%@): %@", callId ?? "-", reason, String(describing: n))
@@ -665,7 +699,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       emit(e)
     case "pending":
       emit(["type": "pending", "verb": m["verb"] ?? NSNull(), "title": m["title"] ?? "", "text": m["text"] ?? "",
-            "chatId": m["chat_id"] ?? NSNull()])
+            "chatId": m["chat_id"] ?? NSNull(), "id": m["id"] ?? ""])
     case "open":
       emit(["type": "open", "chatId": m["chat_id"] ?? "", "requestId": m["request_id"] ?? NSNull()])
     case "pong":

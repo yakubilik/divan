@@ -12,6 +12,8 @@ import asyncio
 import json
 import logging
 import os
+import signal
+import stat
 import struct
 import sys
 import time
@@ -21,6 +23,27 @@ from . import wire
 
 log = logging.getLogger("divan.talk.link")
 KEEP_S = 900
+
+
+def safe_socket(path: str) -> str | None:
+    """Why the socket at `path` is not one to send a caller's voice to, or
+    None. A shared engine hears every call and answers for the computer, so
+    the socket has to be one only its owner could have put there: owned by
+    this user, root or an administrator, in a folder the same is true of, and
+    neither writable by everybody."""
+    from .. import lang
+    try:
+        st, parent = os.stat(path), os.stat(os.path.dirname(path) or ".")
+    except OSError:
+        return "it is not there"
+    if not stat.S_ISSOCK(st.st_mode):
+        return "it is not a socket"
+    for what, x in (("the socket", st), ("its folder", parent)):
+        if not lang._trusted(x.st_uid):
+            return f"{what} belongs to somebody this computer does not trust"
+        if x.st_mode & 0o002:
+            return f"{what} can be written by anybody"
+    return None
 
 
 class EngineCall:
@@ -64,12 +87,19 @@ class EngineLink:
         self.proc: asyncio.subprocess.Process | None = None
         self.calls = 0
         self._lock = asyncio.Lock()
+        self._retired = False
 
     @property
     def path(self) -> str:
         return self.shared or self.own
 
     async def _connect(self) -> EngineCall | None:
+        if not hasattr(asyncio, "open_unix_connection"):
+            raise RuntimeError("calls need unix sockets, which this system does not have")
+        if self.shared:
+            why = safe_socket(self.shared)
+            if why:
+                raise RuntimeError(f"the engine socket {self.shared} is not used: {why}")
         try:
             r, w = await asyncio.open_unix_connection(self.path)
             return EngineCall(r, w)
@@ -78,11 +108,30 @@ class EngineLink:
 
     async def _start(self) -> None:
         Path(self.own).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        logf = open(Path(self.own).parent / "engine.log", "ab")
-        self.proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "divan.talk.engine", "--socket", self.own, "--idle-exit", str(KEEP_S),
-            stdout=logf, stderr=logf, stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
+        # The engine a daemon starts never downloads: models come from
+        # `divan talk-engine --fetch`, which somebody ran on purpose. Without
+        # them it says so and the caller is told.
+        env = {**os.environ, "HF_HUB_OFFLINE": "1"}
+        with open(Path(self.own).parent / "engine.log", "ab") as logf:
+            self.proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "divan.talk.engine", "--socket", self.own, "--idle-exit", str(KEEP_S),
+                stdout=logf, stderr=logf, stdin=asyncio.subprocess.DEVNULL, start_new_session=True, env=env)
+        self._pidfile().write_text(str(self.proc.pid))
         log.info("started a talk engine, pid %s", self.proc.pid)
+
+    def _pidfile(self) -> Path:
+        return Path(self.own).parent / "engine.pid"
+
+    def _retire_own(self) -> bool:
+        """Stop the engine an earlier run of this daemon started, by the pid
+        written beside its socket in this daemon's own home: the one engine
+        this daemon has the right to stop. A shared engine is never touched."""
+        try:
+            pid = int(self._pidfile().read_text().strip())
+            os.kill(pid, signal.SIGTERM)
+            return True
+        except (OSError, ValueError):
+            return False
 
     async def open(self, cfg: dict, wait_s: float = 180.0) -> EngineCall:
         """A call on the engine, ready to hear. Raises RuntimeError when no
@@ -92,15 +141,23 @@ class EngineLink:
         except RuntimeError as exc:
             if str(exc) != "build":
                 raise
-        if not self.shared:
-            # An engine of our own from before an update: it is leaving; start anew.
+        if not self.shared and self.calls == 0 and not self._retired and self._retire_own():
+            # An engine of our own from another version of the code, and
+            # nobody on it: it is stopped and one of this version started.
+            self._retired = True
             for _ in range(50):
                 if not os.path.exists(self.own):
                     break
                 await asyncio.sleep(0.2)
-        # Still not the same code: this daemon is the older of the two (the
-        # files changed under it and it has not restarted yet), or the engine
-        # is somebody else's. A call on mismatched code beats no call at all.
+            try:
+                return await self._open(cfg, wait_s)
+            except RuntimeError as exc:
+                if str(exc) != "build":
+                    raise
+        # Still other code: the files changed under this daemon and it has not
+        # restarted yet, or the engine is the computer's shared one. Neither
+        # is stopped; the two are close enough to talk, and a call on
+        # mismatched code beats no call. It is logged, for whoever restarts things.
         log.warning("the talk engine runs other code than this daemon; calling anyway")
         return await self._open(cfg, wait_s, force=True)
 

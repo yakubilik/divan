@@ -284,8 +284,8 @@ class CodexProvider(Provider):
                 cmd = params.get("command") or ""
                 if isinstance(cmd, (list, tuple)):
                     cmd = shlex.join(str(c) for c in cmd)
-                reason = asked(destructive_reason(cmd, self.cfg.cwd, params.get("cwd"),
-                                                 self.scratch_dir()), self.cfg.ask_for)
+                hazard = destructive_reason(cmd, self.cfg.cwd, params.get("cwd"), self.scratch_dir())
+                reason = asked(hazard, self.cfg.ask_for)
                 if self.cfg.perm_mode == "bypass" and not self.cfg.bypass_asks:
                     reason = None
                 # Bypass answers everything itself except the destructive list,
@@ -295,7 +295,7 @@ class CodexProvider(Provider):
                 elif reason is None and (self.cfg.perm_mode == "bypass" or self._session_allow_cmds):
                     decision = "allow"
                 else:
-                    decision = await self.approval("Bash", {"command": cmd, "cwd": params.get("cwd")}, reason)
+                    decision = await self.approve("Bash", {"command": cmd, "cwd": params.get("cwd")}, reason, hazard)
                 if decision == "allow_session" and reason is None:
                     self._session_allow_cmds = True
                 result = {"decision": {"allow": "accept", "allow_session": "acceptForSession"}.get(decision, "decline")}

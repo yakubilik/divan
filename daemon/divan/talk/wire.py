@@ -22,6 +22,7 @@ UP, DOWN = 0x01, 0x02
 J, A_UP, A_DOWN = 0, 1, 2
 UP_RATE, DOWN_RATE, FRAME_MS = 16000, 24000, 20
 MAX_FRAME = 1 << 20
+MAX_PACKET = 4000          # one 20 ms packet: PCM at 24 kHz is 960 bytes, Opus far less
 
 
 def pack_up(seq: int, t_ms: int, packet: bytes) -> bytes:
@@ -29,7 +30,7 @@ def pack_up(seq: int, t_ms: int, packet: bytes) -> bytes:
 
 
 def unpack_up(frame: bytes) -> tuple[int, int, bytes] | None:
-    if len(frame) < 10 or frame[0] != UP:
+    if len(frame) < 10 or frame[0] != UP or len(frame) > 9 + MAX_PACKET:
         return None
     _, seq, t_ms = struct.unpack_from(">BII", frame)
     return seq, t_ms, frame[9:]

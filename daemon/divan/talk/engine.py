@@ -74,11 +74,14 @@ class Gpu:
         self._thread = threading.Thread(target=self._run, name="talk-gpu", daemon=True)
         self._thread.start()
 
-    def submit(self, prio: int, fn, *args) -> asyncio.Future:
+    def submit(self, prio: int, fn, *args, alive=None) -> asyncio.Future:
+        """Queue `fn`. `alive`, asked when its turn comes, lets a job nobody
+        wants any more (the caller spoke on, the call ended) fall out of the
+        queue without running: its future is then None."""
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
         with self._cv:
-            heapq.heappush(self._heap, (prio, next(self._n), fn, args, fut, loop))
+            heapq.heappush(self._heap, (prio, next(self._n), fn, args, fut, loop, alive))
             self._cv.notify()
         return fut
 
@@ -90,9 +93,9 @@ class Gpu:
             with self._cv:
                 while not self._heap:
                     self._cv.wait()
-                _, _, fn, args, fut, loop = heapq.heappop(self._heap)
+                _, _, fn, args, fut, loop, alive = heapq.heappop(self._heap)
             try:
-                res, err = fn(*args), None
+                res, err = (fn(*args) if alive is None or alive() else None), None
             except BaseException as exc:  # noqa: BLE001 - handed to the caller
                 res, err = None, exc
 
@@ -100,7 +103,10 @@ class Gpu:
                 if fut.cancelled():
                     return
                 fut.set_exception(err) if err else fut.set_result(res)
-            loop.call_soon_threadsafe(done)
+            try:
+                loop.call_soon_threadsafe(done)
+            except RuntimeError:
+                pass                    # the loop that asked is gone, and so is whoever waited
 
 
 class Engine:
@@ -165,7 +171,8 @@ class Engine:
             await asyncio.gather(self.gpu.submit(0, gpu_models), loop.run_in_executor(self.cpu, cpu_models))
             log.info("models ready in %.1f s", time.perf_counter() - t0)
         except Exception as exc:
-            self.error = f"{type(exc).__name__}: {exc}"
+            self.error = (f"the call's models could not be loaded ({type(exc).__name__}). If they were never "
+                          f"fetched, run `divan talk-engine --fetch` on the computer")
             log.exception("models did not load")
         self.ready.set()
 
@@ -311,12 +318,12 @@ class Line:
             while k < min(len(a), len(b)) and a[k] == b[k]:
                 k += 1
             brain.warm(mind, static, a[:max(k, len(static))])
-        fut = self.e.gpu.submit(2, job)
+        fut = self.e.gpu.submit(2, job, alive=lambda: not self.closed)
         fut.add_done_callback(lambda f: f.exception() and log.warning("warm failed: %s", f.exception()))
 
     # ── hearing ───────────────────────────────────────────────────────────
     def feed(self, t_ms: int, packet: bytes) -> None:
-        pcm = self.dec.decode(packet)
+        pcm = self.dec.decode(packet[:wire.MAX_PACKET])[:wire.DOWN_RATE // 10]   # one packet is 20 ms; never more than 100
         if not len(pcm):
             return
         self.t_end = t_ms + len(pcm) * 1000 // models.RATE
@@ -349,6 +356,12 @@ class Line:
                     self.emit("hold", utt=self.speaking["utt"] if self.speaking else self.utt_n)
                 self._warm()
             return
+        if self.phase == "full":
+            # The clip is as long as the recogniser takes and is being read.
+            # What comes meanwhile waits in the pre-roll for the next one;
+            # nothing more is queued until this one is committed.
+            self.preroll.append(w)
+            return
         self.utt.append(w)
         if self.phase == "speech":
             if p >= OFF:
@@ -358,7 +371,10 @@ class Line:
                 self.sil += 1
             long = len(self.utt) * WIN_MS >= MAX_UTT_S * 1000
             if self.sil >= KICK_WINDOWS or long:
-                self.phase, self.resume = "pause", 0
+                # An utterance that reaches the cap is closed there, once: it
+                # used to flip between pause and speech on every window, each
+                # flip a recognition of the whole clip (324 queued in a minute).
+                self.phase, self.resume = ("full" if long else "pause"), 0
                 self.eos_t = self._now_t() - self.sil * WIN_MS
                 self.eos_wall = time.monotonic() - self.sil * WIN_MS / 1000
                 self._speculate(force=long)
@@ -392,7 +408,10 @@ class Line:
         # A word or two is too little to change language on: the Turkish for
         # "okay" was heard as "come on" whenever the other language could win.
         langs = self.langs if self.speech_windows * WIN_MS >= 1500 else (self.lang,)
-        heard = await e.gpu.submit(0, e.stt.hear, audio, langs, self.lang, self.hints)
+        heard = await e.gpu.submit(0, e.stt.hear, audio, langs, self.lang, self.hints,
+                                   alive=lambda: sid == self.spec and not self.closed)
+        if heard is None:
+            return
         if turn is not None:
             p = await turn
             if sid == self.spec:
@@ -420,7 +439,7 @@ class Line:
             def job():
                 return brain.answer(mind, self._static(), brain.render(self._messages(*ids_for)), on_text,
                                     lambda: sid != self.spec)
-            self.answer = e.gpu.submit(1, job)
+            self.answer = e.gpu.submit(1, job, alive=lambda: sid == self.spec and not self.closed)
         self._maybe_commit()
 
     def _screen(self, h: models.Heard) -> str | None:
@@ -445,8 +464,10 @@ class Line:
         return None
 
     def _maybe_commit(self) -> None:
-        if self.phase != "pause" or self.heard is None:
+        if self.phase not in ("pause", "full") or self.heard is None:
             return
+        if self.phase == "full":
+            return self._commit()
         words = _norm(self.heard.text).split()
         done = (self.turn_p or 0.0) >= 0.5 and not (words and words[-1] in self.trailing)
         if self.sil >= (SHORT_WINDOWS if done else LONG_WINDOWS):
@@ -512,6 +533,8 @@ class Line:
         if sid != self.spec:
             if pieces:
                 pieces.put_nowait(None)
+            return
+        if answer.result() is None:
             return
         line, first, fed = answer.result()
         turn.update(llm_first_ms=first, llm_fed=fed, llm_ms=int((time.monotonic() - t0) * 1000))
@@ -733,10 +756,10 @@ async def serve(path: str, idle_exit: float = 0.0) -> None:
                     send(wire.jframe({"ev": "stats", **engine.stats()}))
                 elif op == "open" and line is None:
                     if m.get("build") not in (None, build):
-                        # The code changed under this process: leave, once nobody is talking.
-                        send(wire.jframe({"ev": "error", "message": "build"}))
-                        if not engine.calls:
-                            stop.set()
+                        # Other code than ours on the other end. It is told, and
+                        # decides for itself; nothing a client says stops an
+                        # engine, which may be serving everybody on the computer.
+                        send(wire.jframe({"ev": "error", "message": "build", "build": build}))
                         break
                     await engine.ready.wait()
                     if engine.error or not engine.stt:

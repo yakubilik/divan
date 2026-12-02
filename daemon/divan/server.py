@@ -31,7 +31,7 @@ from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
 from . import secret_share
-from .talk.service import TalkService
+from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import plane_gateway as plane_gw
 from . import accounts as acct
@@ -1594,6 +1594,8 @@ class Server:
             if dev.id not in self.cfg.devices:
                 await self._shut_revoked(ws, dev)
                 gone += 1
+        # A call has a socket of its own, in neither list.
+        gone += await self.talk.close_revoked()
         return gone
 
     async def _shut_revoked(self, ws: WebSocket, dev: Device) -> None:
@@ -4411,8 +4413,9 @@ class Server:
             # Never the import itself: host_info runs on the loop on every
             # connect. False until learn_transcription has the answer.
             "transcription": bool(transcribe_known()),
-            # The realtime call (`/talk`); false hides its button (`talk = false`).
-            "talk": self.cfg.talk,
+            # The realtime call (`/talk`): true only where it was switched on
+            # (`talk = true`) and can run; anything else hides its button.
+            "talk": self.cfg.talk and talk_can_run(self.cfg.talk_engine),
             # For a phone from before it: that app draws its old call button
             # unless told `call: false`, and the old call is gone.
             "call": False,

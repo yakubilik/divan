@@ -527,7 +527,7 @@ than on the list.
 | `message.assistant` | ✓ | `{segment, text, attachments?}` — the segment's final form; replace the live text with this. `attachments` lists the files the text names by local path (see below) |
 | `tool.use` | ✓ | `{id, tool, input}` |
 | `tool.result` | ✓ | `{id, output, is_error}` |
-| `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason}` |
+| `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason, hazard?}`. `hazard` is on a shell command's request: what the command guard found in the folder the shell stood in, before the machine's `ask_for` was applied (null: nothing). `reason` and `danger` say what a person is asked about; `hazard` is what a voice on a call must not approve |
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
 | `turn.done` | ✓ | `{cost_usd, usage, duration_ms, num_turns, stop_reason}` |
 | `turn.error` | ✓ | `{message, code?}` — `code: "daemon_stopped"` is written on the way *back up*, for a turn that was running when the process ended. Nothing else could write it: `text.delta` is not durable and the answer only lands as `message.assistant` once it is whole, so without this line an interrupted turn is a question with silence after it and a chat that reads as idle |
@@ -568,7 +568,9 @@ its measurements are `docs/TALK.md`). It has a socket of its own,
 authenticated exactly as `/ws` is: the same token, the same doors (a tailnet
 address, the link door's local port, the tunnel with its own devices), the same
 `4401` for a token that is refused. `host.status` carries `talk: true` on a
-computer that answers calls; a client draws no call button without it.
+computer where calls were switched on and can run; a client draws no call
+button without it. A third call from one device is refused (`4429`), and a
+call whose device is revoked is closed like any other socket of that device.
 
 Text frames are JSON objects with a `t`; binary frames are audio, one codec
 packet of 20 ms each:
@@ -589,7 +591,7 @@ Phone to daemon:
 | `hello` | `{v: 1, kind: "general" \| "chat", chat_id?, lang, codecs, resume?}` | first frame. `lang` is the language the caller is expected to speak (`tr`, `en`); English is always understood too. `resume` is a call id from an earlier `ready`: the same call is taken up again if it is still alive (25 s after a socket is lost) |
 | `first` | `{utt, ms}` | the first sound of utterance `utt` reached the speaker `ms` after the caller's last word (`eos_t` of that `utt`), on the phone's clock. Logged per call by the daemon |
 | `played` | `{utt}` | utterance `utt` was played to its end. A proposal can be confirmed only after the phone has said this of its read-back |
-| `confirm` | `{yes}` | the caller tapped yes or no on what is `pending` |
+| `confirm` | `{yes, id}` | the caller tapped yes or no on what is `pending`. `id` is that proposal's; a tap that names another, or none, is ignored |
 | `stats` | `{...}` | the phone's own numbers for the call, sent before `bye` and written into the call log as they are |
 | `ping` | `{n}` | answered with `pong {n}` |
 | `bye` | | hang up |
@@ -606,11 +608,11 @@ Daemon to phone:
 | `utt_end` | `{utt, cut}` | no more frames for `utt` |
 | `hold` / `resume` | `{utt}` | the caller may be speaking over `utt`: stop playing but keep what is buffered; play on |
 | `flush` | `{utt}` | the caller did speak: drop every buffered frame up to and including `utt` |
-| `pending` | `{verb, title, text, chat_id}` | what the computer proposes to do and is waiting to hear yes or no to; `verb: null` when nothing is pending any more |
+| `pending` | `{verb, title, text, chat_id, id}` | what the computer proposes to do and is waiting to hear yes or no to, in full: `text` is the instruction, or the whole command or the tool and file an approval is for. `verb: null` when nothing is pending any more |
 | `open` | `{chat_id, request_id}` | an approval that cannot be answered by voice: show it in the app |
 | `pong` | `{n}` | |
 | `error` | `{message}` | the call cannot go on; `bye` follows |
-| `bye` | `{reason}` | `hangup`, `bye` (the caller said goodbye), `lost`, `engine`, `shutdown` |
+| `bye` | `{reason}` | `hangup`, `bye` (the caller said goodbye), `lost`, `engine`, `shutdown`, `revoked` (the device is no longer paired; the socket closes `4401`) |
 
 Rules for a client:
 
@@ -621,7 +623,8 @@ Rules for a client:
   makes a voice feel deaf.
 * **Report honestly.** `first` and `played` are what the call's numbers and its
   safety rest on: `first` when a sample is at the speaker, `played` when the
-  last one was.
+  last one was. An utterance dropped by `flush` was not played and is not
+  reported; the daemon ignores `played` for one it knows was cut.
 * **Come back.** A socket that closes without `bye` is a network that blinked:
   dial again with `resume`, and keep the microphone open meanwhile.
 

@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import platform
 import re
 import statistics
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -35,16 +37,15 @@ def _clip(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
-def _spoken(tool: str, tool_input: dict, preview: str) -> str:
-    """An approval, the way it is said aloud: the command itself, or the tool
-    and the file's name. Nobody wants a path read out to them."""
-    cmd = tool_input.get("command")
-    if isinstance(cmd, str) and cmd.strip():
-        return _clip(cmd, 90)
-    path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
-    if isinstance(path, str) and path:
-        return f"{tool} {Path(path).name}"
-    return _clip(preview or tool, 90)
+def can_run(talk_engine: str = "") -> bool:
+    """Whether a call can be held on this computer at all: the models need
+    Apple silicon, unless somebody else's engine does the work, and either
+    way the engine is reached over a unix socket."""
+    if not hasattr(asyncio, "open_unix_connection") or sys.platform == "win32":
+        return False
+    if talk_engine:
+        return True
+    return sys.platform == "darwin" and platform.machine() == "arm64"
 
 
 _FENCE = re.compile(r"```.*?```", re.S)
@@ -82,10 +83,11 @@ class Snapshot:
         for ev in self.server.db.tail_events(chat["id"], ("approval.request",), limit=8):
             d = ev.get("data") or {}
             if d.get("request_id") in waiting:
-                refusal = policy.voice_refusal(d.get("tool") or "", d.get("input") or {}, bool(d.get("danger")),
-                                               d.get("reason"), chat.get("cwd"))
-                return {"request_id": d["request_id"], "tool": d.get("tool") or "", "refusal": refusal,
-                        "what": _spoken(d.get("tool") or "", d.get("input") or {}, d.get("preview") or "")}
+                tool, tool_input = d.get("tool") or "", d.get("input") or {}
+                refusal = policy.voice_refusal(tool, tool_input, bool(d.get("danger")), d.get("reason"),
+                                               chat.get("cwd"), d["hazard"] if "hazard" in d else policy.UNKNOWN)
+                return {"request_id": d["request_id"], "tool": tool, "refusal": refusal,
+                        "what": policy.spoken(tool, tool_input, chat.get("cwd")) or _clip(d.get("preview") or tool, 90)}
         return None
 
     def build(self) -> tuple[str, str]:
@@ -171,6 +173,8 @@ class TalkCall:
         self.bye_utt: int | None = None
         self.last_state = ""
         self.unclear_run = 0
+        self.cut: set[int] = set()           # utterances the caller spoke over: never "played"
+        self.whole: set[int] = set()         # utterances the engine sent to their end
         self.touched: set[str] = set()       # chats this call sent to or started
         self.notices: list[tuple] = []       # what to say once nothing is pending
 
@@ -231,7 +235,7 @@ class TalkCall:
         ws, self.ws = self.ws, None
         if ws is not None:
             try:
-                await ws.close()
+                await ws.close(code=4401 if reason == "revoked" else 1000)
             except Exception:
                 pass
         self._record(reason)
@@ -314,13 +318,22 @@ class TalkCall:
                 row["phone_ms"] = int(m["ms"])
         elif t == "played":
             self.engine.op("played", utt=m.get("utt"))
-            if self.pending and self.pending.readback_utt == m.get("utt"):
+            # Only an utterance that was sent whole and not cut can have been
+            # heard out; a phone reports a dropped one as finished too.
+            if (self.pending and self.pending.readback_utt == m.get("utt") and m.get("utt") in self.whole
+                    and m.get("utt") not in self.cut):
                 self.pending.played = True
             if self.bye_utt is not None and m.get("utt") == self.bye_utt:
                 await self.end("bye")
                 return True
         elif t == "confirm" and self.pending:
-            # A tap on the screen: as explicit as an answer gets.
+            # A tap on the screen: as explicit as an answer gets, for the
+            # proposal that was on the screen. A tap that names another one
+            # (or none) arrived late, for something that is no longer there.
+            if m.get("id") != self.pending.id:
+                return False
+            if not await self._paired():
+                return True
             if m.get("yes") is True:
                 await self._run()
             else:
@@ -361,6 +374,7 @@ class TalkCall:
         elif name in ("hold", "resume", "flush"):
             if name == "flush":
                 self.counts["barge_ins"] += 1
+                self._was_cut(ev.get("utt"))
             elif name == "resume":
                 self.counts["false_holds"] += 1
             await self.tell(name, utt=ev.get("utt"))
@@ -382,12 +396,33 @@ class TalkCall:
         elif name == "utt_end":
             if ev.get("text"):
                 await self.tell("caption", who="divan", text=ev["text"], final=True)
+            if ev.get("cut"):
+                self._was_cut(ev.get("utt"))
+            elif ev.get("utt") not in self.cut:
+                self.whole.add(ev.get("utt"))
             await self.tell("utt_end", utt=ev.get("utt"), cut=bool(ev.get("cut")))
             if ev.get("tag") == "bye":
                 self.bye_utt = ev.get("utt")
                 # the phone says when it has played it; do not wait for ever
                 asyncio.get_running_loop().call_later(4.0, lambda: asyncio.ensure_future(self.end("bye")))
             await self.state("listening")
+
+    def _was_cut(self, utt) -> None:
+        self.cut.add(utt)
+        self.whole.discard(utt)
+        p = self.pending
+        if p is not None and p.readback_utt == utt:
+            p.cut, p.played = True, False
+
+    async def _paired(self) -> bool:
+        """Whether this phone is still paired, as the file says now. A call
+        opened before a revoke must not go on acting for a device that is gone."""
+        if self.server._still_paired(self.dev.id):
+            return True
+        log.warning("call %s: its device was revoked; closing", self.id)
+        self.pending = None
+        await self.end("revoked")
+        return False
 
     async def _heard(self, ev: dict) -> None:
         drop = ev.get("dropped")
@@ -407,12 +442,21 @@ class TalkCall:
         log.info("call %s: %s pending, heard an answer -> %s (played=%s conf=%s dropped=%s)", self.id, p.verb, what,
                  p.played, ev.get("conf"), drop)
         if what == "run":
-            await self._run()
+            if await self._paired():
+                await self._run()
         elif what == "cancel":
             await self._cancel("cancelled")
         elif what == "again":
             p.asked_again += 1
-            self.say("yes_or_no")
+            if p.cut and p.readback:
+                # The read-back was spoken over, so it was not heard: say it again.
+                p.cut, p.readback_utt = False, None
+                key, ask, kw = p.readback
+                self.say(key, tag="readback", **kw)
+                if ask:
+                    self.say(ask, tag="ask")
+            else:
+                self.say("yes_or_no")
         elif what == "other":
             # Not an answer: the proposal is gone, and what was said is heard afresh.
             self.pending = None
@@ -491,7 +535,7 @@ class TalkCall:
                     log.info("call %s: approval in %s is not for a voice (%s)", self.id, chat["id"], ap["refusal"])
                     await self.tell("open", chat_id=chat["id"], request_id=ap["request_id"])
                     return self.say("app_only")
-                p.request_id = ap["request_id"]
+                p.request_id, p.text = ap["request_id"], ap["what"]
                 self._stage(p, f"readback_{verb}", None, title=p.title, what=ap["what"])
         else:
             self.say("unclear")
@@ -500,6 +544,7 @@ class TalkCall:
 
     def _stage(self, p: policy.Pending, readback: str, ask: str | None, **kw) -> None:
         self.pending = p
+        p.readback = (readback, ask, kw)
         self.engine.op("mode", mode="confirm")
         self.say(readback, tag="readback", **kw)
         if ask:
@@ -519,7 +564,7 @@ class TalkCall:
             await self.tell("pending", verb=None)
         else:
             await self.tell("pending", verb=p.verb, title=p.title or (p.project or {}).get("name") or "",
-                            text=p.text, chat_id=p.chat_id)
+                            text=p.text, chat_id=p.chat_id, id=p.id)
 
     async def _cancel(self, key: str) -> None:
         self.pending = None
@@ -591,8 +636,8 @@ class TalkCall:
                                 else ("note_done", {"title": title}))
         elif kind == "approval.request":
             d = event.get("data") or {}
-            self.notices.append(("note_approval", {"title": title, "what": _spoken(
-                d.get("tool") or "", d.get("input") or {}, d.get("preview") or "")}))
+            what = policy.spoken(d.get("tool") or "", d.get("input") or {}, chat.get("cwd"))
+            self.notices.append(("note_approval", {"title": title, "what": what or d.get("tool") or ""}))
         else:
             return
         self._tell_notices()
@@ -619,6 +664,20 @@ class TalkService:
             self._link = EngineLink(self.home, getattr(self.server.cfg, "talk_engine", "") or "")
         return self._link
 
+    PER_DEVICE = 2          # a call and one being redialled; more is a phone gone wrong
+
+    def room_for(self, dev) -> bool:
+        return sum(1 for c in self.calls.values() if c.dev.id == dev.id and not c.closing) < self.PER_DEVICE
+
+    async def close_revoked(self) -> int:
+        """End every call whose device is no longer paired (`server.close_revoked`)."""
+        gone = 0
+        for call in list(self.calls.values()):
+            if call.dev.id not in self.server.cfg.devices:
+                await call.end("revoked")
+                gone += 1
+        return gone
+
     def observe(self, event: dict) -> None:
         """Every event the daemon broadcasts passes here; a call is told of the
         two that matter to somebody on the phone."""
@@ -639,7 +698,7 @@ class TalkService:
         if dev is None:
             await ws.close(code=4401, reason=why)
             return
-        if not getattr(srv.cfg, "talk", True):
+        if not getattr(srv.cfg, "talk", False) or not can_run(getattr(srv.cfg, "talk_engine", "") or ""):
             await ws.send_text(json.dumps({"t": "error", "message": "calls are switched off on this computer"}))
             await ws.close(code=4403)
             return
@@ -652,6 +711,10 @@ class TalkService:
             if call is not None and (call.closing or call.dev.id != dev.id):
                 call = None
             if call is None:
+                if not self.room_for(dev):
+                    await ws.send_text(json.dumps({"t": "error", "message": "this phone already has calls open"}))
+                    await ws.close(code=4429)
+                    return
                 call = TalkCall(self, dev, hello)
                 self.calls[call.id] = call
                 call.ws = ws
