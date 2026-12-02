@@ -101,8 +101,8 @@ group('the language is the person’s');
 group('a title under its project’s heading');
 {
   ok('leaves the project out', bareTitle('acme · Design gaps', '/Users/x/projects/acme') === 'Design gaps');
-  // A product name with a letter outside ASCII (c with cedilla).
-  ok('by the name the product goes by too', bareTitle('Acm\u00e7 · Design', '/Users/x/projects', 'Acm\u00e7') === 'Design');
+  // A product name with a letter outside ASCII (e with acute).
+  ok('by the name the product goes by too', bareTitle('Acm\u00e9 · Design', '/Users/x/projects', 'Acm\u00e9') === 'Design');
   ok('and keeps a dot that is the person’s own', bareTitle('Fix · the thing', '/Users/x/projects/grikoc') === 'Fix · the thing');
 }
 

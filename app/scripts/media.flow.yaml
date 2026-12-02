@@ -24,11 +24,13 @@ name: photo and video bubbles, opened full screen
 # 1 · a phone video: an upright bubble, then full screen, whole and letterboxed.
 - openLink: divan://media-fixtures?only=portrait.mp4
 # A custom-scheme link asks "Open in Divan?" first, in the simulator's language.
+# audit: language-data — the Turkish label of the system Open button, matched on a Turkish simulator
 - runFlow:
     when:
       visible: "A\u00e7|Open"
     commands:
       - tapOn: "A\u00e7|Open"
+# audit: end-language-data
 - extendedWaitUntil:
     visible: "video portrait.mp4"
     # The first open of a Debug build waits for Metro to bundle the app.
@@ -61,11 +63,13 @@ name: photo and video bubbles, opened full screen
 # 2 · a landscape video: a wide bubble, and full screen with bars above and below.
 - openLink: divan://media-fixtures?only=landscape.mp4
 # A custom-scheme link asks "Open in Divan?" first, in the simulator's language.
+# audit: language-data — the Turkish label of the system Open button, matched on a Turkish simulator
 - runFlow:
     when:
       visible: "A\u00e7|Open"
     commands:
       - tapOn: "A\u00e7|Open"
+# audit: end-language-data
 - extendedWaitUntil:
     visible: "video landscape.mp4"
     timeout: 15000
@@ -79,11 +83,13 @@ name: photo and video bubbles, opened full screen
 # 3 · a portrait photo: its own shape in the bubble, whole full screen.
 - openLink: divan://media-fixtures?only=portrait.jpg
 # A custom-scheme link asks "Open in Divan?" first, in the simulator's language.
+# audit: language-data — the Turkish label of the system Open button, matched on a Turkish simulator
 - runFlow:
     when:
       visible: "A\u00e7|Open"
     commands:
       - tapOn: "A\u00e7|Open"
+# audit: end-language-data
 - extendedWaitUntil:
     visible: "photo portrait.jpg"
     timeout: 15000
@@ -106,11 +112,13 @@ name: photo and video bubbles, opened full screen
 #     swipe at zoom 1 moves to the next item and back.
 - openLink: divan://media-fixtures?only=landscape.jpg
 # A custom-scheme link asks "Open in Divan?" first, in the simulator's language.
+# audit: language-data — the Turkish label of the system Open button, matched on a Turkish simulator
 - runFlow:
     when:
       visible: "A\u00e7|Open"
     commands:
       - tapOn: "A\u00e7|Open"
+# audit: end-language-data
 - extendedWaitUntil:
     visible: "photo landscape.jpg"
     timeout: 15000

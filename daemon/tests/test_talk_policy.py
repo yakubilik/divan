@@ -359,8 +359,10 @@ def test_only_whole_phrases_are_answers():
 
 def test_words_are_compared_as_a_speaker_of_the_language_would():
     from divan.talk import engine, phrases
+    # audit: language-data — a Turkish word spelled with a dotted capital I
     dotted = "\u0130zle"                       # a capital dotted I, as Turkish writes it
     assert engine._norm(dotted) == "izle" and phrases._norm(dotted + "!") == "izle"
+    # audit: end-language-data
     assert engine._echo_of("Notis?", "Notes project is there.")           # the answer, come back through the microphone
     assert engine._echo_of("there are two chats running", "Right now there are two chats running, and one waits.")
     assert not engine._echo_of("stop", "Right now there are two chats running.")

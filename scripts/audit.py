@@ -132,8 +132,39 @@ TURKISH_WORDS = (
     r"kuyrukta|lutfen|mesaj|modu|moruk|nasil|neden|oglum|oluyor|onay|oturum|panele|"
     r"parola|reddet|reddedildi|saniye|secim|secildi|sifre|simdi|sistem|silindi|"
     r"sohbet|sonuc|soru|sunucu|tamam|tamamlandi|tekrar|telefon|temiz|uyari|verildi|"
-    r"yardim|yeni|yeniden|yokla|yukle|yukleniyor)\b"
+    r"yardim|yeni|yeniden|yokla|yukle|yukleniyor|"
+    # Everyday words a chat or a note carries, written without the letters.
+    r"evet|yok|ile|gibi|daha|cok|sonra|simdi|bugun|yarin|gece|sabah|aksam|hafta|saat|"
+    r"sadece|hepsi|herkes|bunu|bunlar|onu|bence|sence|tabii|belki|lazim|gerek|gerekli|"
+    r"olur|olmaz|oldu|olsun|istiyor|istedi|istersen|dedi|diyor|soyle|boyle|nerede|"
+    r"nereye|niye|hangi|kadar|artik|hala|henuz|zaten|sanki|cunku|eger|yani|merhaba|"
+    r"selam|tesekkur|tesekkurler|sagol|hocam|kuyruk|dosyasi|klasoru|calisiyor|"
+    r"calismiyor|acik|dogru|yanlis|guzel|kotu|buyuk|kucuk|yeterli|hemen|bekle|duzelt|"
+    r"duzeltildi|eklendi|ekle|kaldir|kaldirildi|haber|bildirim|hatirlatma|gorev|sorun|"
+    r"cozum|bilgi|ornek|ozet|baslik|metin|yazi|resim|gorsel|kayit|giris|uygulama|"
+    r"ayarla|guncellendi|indir|indirildi|paylas|paylasildi|bir|iki|dort|bes|alti|yedi|"
+    r"sekiz|dokuz|yirmi|otuz|degilse|yapildi|yaptim|yapalim|bakalim|bakiyorum|geliyor|"
+    r"gelecek|gitti|kisi|sey|seyi|sayfa|liste|listesi|tarih)\b"
 )
+# The same letters written as escapes (`Giri\\u015f`, `&#351;`) slip past both
+# patterns above, so a line with an escape is read again decoded. A decoded
+# word that mixes plain letters with a letter only Turkish (or, for the cedilla,
+# French) uses is a finding; a lone escaped letter is not, because code that
+# folds a dotted capital I has to name it. German umlauts are left alone.
+ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})|&#(\d+);|&#x([0-9a-fA-F]+);")
+TURKISH_IN_WORD = re.compile(
+    r"[A-Za-z]+[\u015f\u011f\u0131\u0130\u015e\u011e\u00e7\u00c7]"
+    r"|[\u015f\u011f\u0131\u0130\u015e\u011e\u00e7\u00c7][A-Za-z]+")
+
+
+def decode_escapes(line: str) -> str:
+    def one(m: re.Match) -> str:
+        u, x, d, h = m.groups()
+        try:
+            return chr(int(u, 16) if u else int(x, 16) if x else int(d) if d else int(h, 16))
+        except (ValueError, OverflowError):
+            return m.group(0)
+    return ESCAPE.sub(one, line)
 LANGUAGE = {"turkish-letter": TURKISH_LETTERS, "turkish-word": TURKISH_WORDS}
 
 # Where a word of another language is data the code cannot do without. Each
@@ -274,6 +305,13 @@ def scan_text(path: str, text: str, where: str) -> list[dict]:
             out.append({"kind": kind, "rule": name, "where": where, "path": path,
                         "line": i, "match": m.group(0)[:80],
                         "pending": kind == "language" and path in PENDING})
+        if allowed or i in inside or not ESCAPE.search(line):
+            continue
+        plain = decode_escapes(line)
+        m = TURKISH_IN_WORD.search(plain) or COMPILED["turkish-word"][0].search(plain)
+        if m and not COMPILED["turkish-word"][0].search(line):
+            out.append({"kind": "language", "rule": "turkish-escaped", "where": where, "path": path,
+                        "line": i, "match": m.group(0)[:80], "pending": path in PENDING})
     return out
 
 

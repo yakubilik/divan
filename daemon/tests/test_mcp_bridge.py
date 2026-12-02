@@ -30,8 +30,8 @@ def home(tmp_path, monkeypatch):
     ev("abcd1111", "message.user", "first question", 1)
     ev("abcd1111", "message.assistant", "old answer", 2)
     ev("abcd1111", "message.user", "key sk-ant-api03-" + "A" * 90 + " use this", 3)
-    ev("abcd1111", "message.assistant", "bir", 4)
-    ev("abcd1111", "message.assistant", "iki", 5)
+    ev("abcd1111", "message.assistant", "alpha", 4)
+    ev("abcd1111", "message.assistant", "bravo", 5)
     db.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES ('abcd1111','turn.done','{}',6)")
     db.commit()
     db.close()
@@ -48,13 +48,13 @@ def test_list_newest_first_and_search(home):
 def test_result_is_the_newest_turn_only_and_masked(home):
     r = mb.chat_result("abcd11")
     assert r["state"] == "finished"
-    assert r["answer"] == "bir\n\niki"
+    assert r["answer"] == "alpha\n\nbravo"
     assert "sk-ant-api03" not in json.dumps(r)
 
 
 def test_read_chat_oldest_first(home):
     msgs = mb.read_chat("abcd1111", last=2)["messages"]
-    assert [m["text"] for m in msgs] == ["bir", "iki"]
+    assert [m["text"] for m in msgs] == ["alpha", "bravo"]
 
 
 def test_running_chat_says_so(home):

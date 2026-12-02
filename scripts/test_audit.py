@@ -73,6 +73,9 @@ FIRES = [
     ("personal-attribution", "# Dana Scully preferred a banner here"),
     ("turkish-letter", "Bir \u015fey yok"),
     ("turkish-word", "onay bekliyor"),
+    ("turkish-word", 'answer = "Evet"'),
+    ("turkish-escaped", 'name = "Giri\\u015f"'),
+    ("turkish-escaped", "<b>Giri&#351;</b>"),
 ]
 
 # Strings that look like a finding and are not. Each one is in the repository.
@@ -343,6 +346,14 @@ def main() -> int:
     check("an HTML comment closes a reason in Markdown",
           audit.data_blocks(f"<!-- {reason} -->\nonay\n<!-- audit: end-language-data -->\n")[0][0]["reason"]
           == "the words the detector compares against")
+
+    print("\nan escaped letter is read decoded, a lone one is not a word")
+    for text in ('fold = s.replace("\\u0130", "i")', 'title = "Chat \\u00fcber caf\\u00e9"',
+                 '_TR = "\\u00c7\\u011e\\u0130\\u00f6"'):
+        check(f"quiet: {text}", not audit.scan_text("daemon/divan/new.py", text, "test"))
+    check("a decoded word is excused inside a marked block",
+          not audit.scan_text("daemon/divan/new.py",
+                              f"# {reason}\nx = 'Giri\\u015f'\n# audit: end-language-data\n", "test"))
 
     print("\na new client file still fails on each kind of thing")
     for rule, sample in (("turkish-word", "const label = 'onay bekliyor';"),
