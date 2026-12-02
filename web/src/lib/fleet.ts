@@ -204,19 +204,23 @@ function loadAllHosts(): boolean {
 }
 
 /** A pairing handed over in the address bar: the `web` command opens the panel
- *  at …/#t=<token>&h=<host>&p=<port>&n=<name>. Consumed once, then wiped from
- *  the URL so the token does not sit in the address bar or in history. */
+ *  at …/#t=<token>&d=<device>, and the computer is the one that served the
+ *  page (`h`, `p` and `n` say otherwise, for a link from before). Consumed
+ *  once, then wiped from the URL so the token does not sit in the address bar
+ *  or in history. */
 function hostFromHash(): HostConfig | null {
   const hash = location.hash.replace(/^#/, '');
   if (!hash) return null;
   const q = new URLSearchParams(hash);
   const token = q.get('t');
   if (!token) return null;
+  const host = q.get('h') || location.hostname || '127.0.0.1';
   const cfg: HostConfig = {
     token,
-    host: q.get('h') || location.hostname || '127.0.0.1',
-    port: Number(q.get('p') || location.port || 8790),
-    name: q.get('n') || 'This computer',
+    host,
+    port: Number(q.get('p') || location.port || (location.protocol === 'https:' ? 443 : 80)),
+    // Its address, until it has said what it is called (see the greeting).
+    name: q.get('n') || host,
     device_id: q.get('d') || undefined,
   };
   history.replaceState(null, '', location.pathname + location.search);
@@ -476,10 +480,21 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
       set(() => ({ pending: null }));
     }
     if (status === 'online') {
-      c.call('hello', { device_name: cfg.name || 'Panel' })
-        .then((r: any) => patch(set, key, (slot) => ({
-          ...slot, info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
-        })))
+      // No `device_name`: `cfg.name` is the computer's, and sending it renamed
+      // this browser's device there, over the name it was paired under.
+      c.call('hello', {})
+        .then((r: any) => {
+          // Paired from a link that named nothing: the computer's own name is
+          // kept from here on, so a page address with that name in it resolves
+          // before the next greeting. A name somebody gave is left alone.
+          const now = get().hosts[key]?.cfg;
+          const named = now && !now.via && now.name === now.host && r.host?.name ? String(r.host.name) : null;
+          if (named) saveHosts(loadHosts().map((h) => (hostKey(h) === key ? { ...h, name: named } : h)));
+          patch(set, key, (slot) => ({
+            ...slot, cfg: named ? { ...slot.cfg, name: named } : slot.cfg,
+            info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
+          }));
+        })
         .then(() => get().refresh(key))
         .then(() => loadDirectory(key, set, get))
         .catch((e) => {
