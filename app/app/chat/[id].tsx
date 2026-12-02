@@ -12,7 +12,7 @@ import type { CliAccount } from '../../src/protocol';
 import { useNavGuard } from '../../src/nav';
 import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
 import { getOpenChat, isProtectedChat, setChatOnScreen, setOpenChat } from '../../src/push';
-import { HOME, PLACE_ROUTE } from '../../src/shell';
+import { PLACE_ROUTE } from '../../src/shell';
 import { LimitsRing } from '../../src/components/limits';
 import { em, useColors } from '../../src/theme';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
@@ -277,18 +277,6 @@ export function Conversation({ id }: { id: string }) {
   }, [id]);
 
   const items = useMemo(() => buildTimeline(events || []), [events]);
-  // Every picture in the chat, oldest first: what the gallery pages through
-  // when one of them is tapped (see GalleryProvider).
-  const pictures = useMemo(() => {
-    const out: Attachment[] = [];
-    for (const it of items) {
-      if (it.kind !== 'user' && it.kind !== 'assistant') continue;
-      for (const a of (it.data?.attachments as Attachment[] | undefined) ?? []) {
-        if (a.kind === 'image' || (!a.kind && /\.(png|jpe?g|gif|webp|heic)$/i.test(a.name || a.path || ''))) out.push(a);
-      }
-    }
-    return out;
-  }, [items]);
   const typed = useTypewriter(live?.text ?? '', live ? live.segment : null);
   useEffect(() => {
     if (live?.final && typed.length >= live.text.length) settleLive(id!);

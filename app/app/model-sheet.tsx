@@ -1,5 +1,5 @@
 import { modelEffort, modelEfforts } from '../src/model-settings';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { permissionFor } from '../src/permissions';
 import { ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -105,17 +105,16 @@ function Body() {
     }
     updateChat(id!, { account_id: accountId } as any).catch((e) => alert(T('couldNotSave'), e.message));
   }
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   function remember(p: Provider, d: ProviderDefaults) {
-    void setDefaults({ provider: p, model: d.model, effort: d.effort ?? 'high', perm_mode: d.perm_mode, byProvider: { ...(defaults.byProvider ?? {}), [p]: d } });
+    const current = useStore.getState().defaults;
+    void setDefaults({ provider: p, model: d.model, effort: d.effort ?? 'high', perm_mode: d.perm_mode, byProvider: { ...(current.byProvider ?? {}), [p]: { ...current.byProvider?.[p], ...d } } });
   }
   function apply(next: Partial<{ provider: Provider; model: string; effort: string | null; perm_mode: string }>) {
     const p = { provider, model, effort, perm_mode: perm, ...next };
     remember(p.provider, { model: p.model, effort: p.effort, perm_mode: p.perm_mode });
     if (editingDefaults) return;
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => updateChat(id!, p as any).catch((e) => alert(T('couldNotSave'), e.message)), 250);
+    void updateChat(id!, p).catch((e) => alert(T('couldNotSave'), e.message));
   }
 
   /** Switching tool restores what was last used with that tool (or a sane catalog default). */
@@ -139,7 +138,6 @@ function Body() {
     if (p === 'bypass' && prefs.faceIdBypass) { const ok = await authenticate(T('bypassAuth')); if (!ok) return; }
     setPerm(p); apply({ perm_mode: p });
   }
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   // Deleted from another device while this was open: get out of the way rather
   // than sit there editing a chat that is gone.
   useEffect(() => { if (!editingDefaults && !chat) close(); }, [editingDefaults, chat]); // eslint-disable-line react-hooks/exhaustive-deps

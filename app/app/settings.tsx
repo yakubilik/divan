@@ -23,7 +23,18 @@ export default function Settings() {
   const router = useRouter();
   const T = useT();
   const t = useTokens();
-  const { accounts, hosts, activeHostId, defaults, prefs, device, setPrefs, setDevicePrefs, authenticate, authAvailable, pushToken, catalog } = useStore();
+  const accounts = useStore((s) => s.accounts);
+  const hosts = useStore((s) => s.hosts);
+  const activeHostId = useStore((s) => s.activeHostId);
+  const defaults = useStore((s) => s.defaults);
+  const prefs = useStore((s) => s.prefs);
+  const device = useStore((s) => s.device);
+  const setPrefs = useStore((s) => s.setPrefs);
+  const setDevicePrefs = useStore((s) => s.setDevicePrefs);
+  const authenticate = useStore((s) => s.authenticate);
+  const authAvailable = useStore((s) => s.authAvailable);
+  const pushToken = useStore((s) => s.pushToken);
+  const catalog = useStore((s) => s.catalog);
   const setDefaults = useStore((s) => s.setDefaults);
 
   async function toggleFaceId(key: 'faceIdLaunch' | 'faceIdBypass', v: boolean) {

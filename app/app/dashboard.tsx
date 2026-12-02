@@ -152,7 +152,7 @@ export function Dashboard() {
                 : String(view.projects.length)} />
             {pairs.map((pair) => (
               <View key={pair.map((p) => p.key).join('+')} style={{ flexDirection: 'row', gap: 12 }}>
-                {pair.map((p) => <ProductTile key={p.key} project={p} index={index(p.key)} now={now} ago={ago}
+                {pair.map((p) => <ProductTile key={p.key} project={p} index={index(p.key)} now={now}
                   onPress={() => enter(p.key)} />)}
                 {pair.length === 1 && <View style={{ flex: 1 }} />}
               </View>
@@ -302,8 +302,8 @@ const KIND_WORD: Record<WaitItem['kind'], Key> = {
 };
 
 /** One product's tile: its name, what it is doing now, and the counts under it. */
-function ProductTile({ project: p, index, now, ago, onPress }: {
-  project: MergedProject; index: number; now: number; ago: Ago; onPress: () => void;
+function ProductTile({ project: p, index, now, onPress }: {
+  project: MergedProject; index: number; now: number; onPress: () => void;
 }) {
   const T = useT();
   const fell = p.cards.filter(stuck).length;
@@ -556,8 +556,6 @@ function Overview({ project: p, view, now, ago, onBoard, onOpen }: {
 }) {
   const T = useT();
   const t = useTokens();
-  const router = useRouter();
-  const go = useNavGuard();
   const asleep = quiet(p, now, ago);
   const body = blankBody();
   const rows = inProgress(p, now);
