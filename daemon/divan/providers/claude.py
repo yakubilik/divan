@@ -30,6 +30,7 @@ from ..config import UPLOAD_DIR
 from ..security import MONEY, asked, destructive_reason, prints_secret, redact
 from .. import accounts, agents, held, legacy
 from . import claude_models
+from .settings import model_effort
 from .base import EXPIRED, EXPIRED_TO_AGENT, Provider, ProviderConfig, TurnResult, is_auth_failure
 
 log = logging.getLogger("rac.claude")
@@ -410,8 +411,9 @@ class ClaudeProvider(Provider):
                 kw["plugins"] = [{"type": "local", "path": plugin}]
         if c.mcp_servers:
             kw["mcp_servers"] = {name: {"type": "stdio", **srv} for name, srv in c.mcp_servers.items()}
-        if c.effort:
-            kw["effort"] = c.effort
+        effort = model_effort(self.catalog(), c.model, c.effort)
+        if effort:
+            kw["effort"] = effort
         if c.max_turns:
             kw["max_turns"] = c.max_turns
         if c.max_budget_usd:

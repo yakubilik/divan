@@ -20,6 +20,7 @@
  *  `scripts/test-drive.mjs` types into the bar in one.
  */
 import { delivery, saveDelivery, newDeliveryId, requireFile, type SendFile } from './delivery';
+import { modelEffort } from './model-settings';
 import { create } from 'zustand';
 import { createChat, listAgents, send, upload } from './actions';
 import type { Provider } from './protocol';
@@ -240,7 +241,7 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
   const chat = await createChat(host, {
     provider: open.provider,
     model: picks.model ?? open.model!,
-    effort: picks.effort ?? open.effort,
+    effort: modelEffort(slot.catalog?.[open.provider], picks.model ?? open.model, picks.effort ?? open.effort),
     perm_mode: picks.perm_mode ?? open.perm_mode ?? undefined,
     account_id: account || undefined,
     cwd: cwd ?? undefined,

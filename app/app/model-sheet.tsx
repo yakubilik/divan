@@ -1,3 +1,4 @@
+import { modelEffort, modelEfforts } from '../src/model-settings';
 import React, { useEffect, useRef, useState } from 'react';
 import { permissionFor } from '../src/permissions';
 import { ScrollView, View } from 'react-native';
@@ -91,7 +92,7 @@ function Body() {
   // effort setting at all, and the control is not offered. A daemon older than
   // this app sends no per-model list, so fall back to the provider's rather
   // than letting the control vanish against an older computer.
-  const efforts: string[] = (cat?.models?.find((m: any) => m.id === model) as any)?.efforts ?? cat?.efforts ?? [];
+  const efforts = modelEfforts(cat, model);
   // Only a sign-in that is actually signed in can run a turn, so only those are
   // listed — the computer's own login included, when it is signed in.
   const accountsFor = accounts.filter((a) => a.provider === provider && a.logged_in);
@@ -123,16 +124,13 @@ function Body() {
     if (!cc) return;
     const last = defaults.byProvider?.[pv];
     const m = last && cc.models.some((x) => x.id === last.model) ? last.model : (cc.models.find((x: any) => x.hint?.startsWith('default')) ?? cc.models[0]).id;
-    const e = last && (last.effort == null || cc.efforts.includes(last.effort)) ? last.effort : (cc.efforts.includes('high') ? 'high' : cc.efforts.includes('medium') ? 'medium' : cc.efforts[0] ?? null);
+    const e = modelEffort(cc, m, last?.effort);
     const pm = permissionFor(pv, cc, defaults);
     setProvider(pv); setModel(m); setEffort(e); setPerm(pm);
     apply({ provider: pv, model: m, effort: e, perm_mode: pm });
   }
   const onModel = (m: string) => {
-    const next: string[] = (cat?.models?.find((x: any) => x.id === m)?.efforts) ?? cat?.efforts ?? [];
-    // Carrying "max" onto a model that has no effort setting is what sent an
-    // unsupported parameter and failed the turn.
-    const e = next.length === 0 ? null : (effort && next.includes(effort) ? effort : (next.includes('high') ? 'high' : next[0]));
+    const e = modelEffort(cat, m, effort);
     setModel(m); setEffort(e); apply({ model: m, effort: e });
   };
   const onEffort = (e: string) => { setEffort(e); apply({ effort: e }); };

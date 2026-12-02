@@ -23,6 +23,7 @@ from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
 from .. import held, hermes, legacy, tools, structured_approval
 from .base import Provider, ProviderConfig, TurnResult
+from .settings import model_effort
 
 log = logging.getLogger("rac.codex")
 
@@ -66,6 +67,7 @@ FALLBACK_MODELS = [
     {"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "hint": "default"},
     {"id": "gpt-6-luna", "label": "GPT-6-Luna", "hint": "fast"},
 ]
+_live_models: list[dict] | None = None
 
 
 def _default_model() -> str:
@@ -78,6 +80,7 @@ def _default_model() -> str:
 
 async def live_models(timeout: float = 12) -> list[dict] | None:
     """Ask `codex app-server` for model/list. Returns None if codex is missing or slow."""
+    global _live_models
     cli = tools.find_cli("codex")
     if not cli:
         return None
@@ -111,15 +114,30 @@ async def live_models(timeout: float = 12) -> list[dict] | None:
                                 "default_effort": md.get("defaultReasoningEffort")})
                 return out or None
     try:
-        return await asyncio.wait_for(go(), timeout=timeout)
+        models = await asyncio.wait_for(go(), timeout=timeout)
+        if models:
+            _live_models = models
+        return models
     except Exception as exc:
         log.warning("codex model/list failed: %s", exc)
         return None
     finally:
+        await stop_process(proc)
+
+
+async def stop_process(proc) -> None:
+    """Reap even a helper that ignores termination, including cancellation."""
+    if proc.returncode is None:
         try:
             proc.terminate()
-        except Exception:
-            pass
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except (ProcessLookupError, asyncio.TimeoutError):
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+    await proc.wait()
 
 
 class CodexProvider(Provider):
@@ -158,10 +176,11 @@ class CodexProvider(Provider):
 
     @staticmethod
     def catalog() -> dict:
-        models = list(FALLBACK_MODELS)
-        d = _default_model()
-        if not any(m["id"] == d for m in models):
-            models.insert(0, {"id": d, "label": d, "hint": "from config.toml"})
+        models = list(_live_models or FALLBACK_MODELS)
+        if not _live_models:
+            d = _default_model()
+            if not any(m["id"] == d for m in models):
+                models.insert(0, {"id": d, "label": d, "hint": "from config.toml"})
         # Bypass by default, the same as Claude: a chat opened from a phone is
         # meant to run on its own, and the picker is there for the exceptions.
         return {"models": models, "efforts": EFFORTS, "perm_modes": list(PERM_MODES.keys()),
@@ -223,8 +242,10 @@ class CodexProvider(Provider):
             log.warning("hermes review: a Codex MCP server name cannot be turned off; no review")
             return None
         theirs = [a for name in sorted(names) for a in ("-c", f"mcp_servers.{name}.enabled=false")]
+        effort = model_effort(self.catalog(), self.cfg.model, self.cfg.effort)
         argv = [cli, "exec", "fork", "--ephemeral", "--json", "--skip-git-repo-check",
                 "-m", self.cfg.model,
+                *(["-c", "model_reasoning_effort=" + json.dumps(effort)] if effort else []),
                 "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', *theirs,
                 # as the chat runs (`_ensure`): one memory, and the same prompt
                 *(["-c", "features.memories=false"] if getattr(getattr(self, "brain", None), "memory", False) else []),
@@ -581,11 +602,22 @@ class CodexProvider(Provider):
 
         inputs: list[dict] = [{"type": "text", "text": prompt, "text_elements": []}]
         for a in attachments or []:
-            if a.get("path"):
-                inputs.append({"type": "localImage", "path": a["path"]})
+            if not a.get("path"):
+                continue
+            path = Path(a["path"]).expanduser().resolve()
+            if not path.is_file():
+                raise ValueError("An attachment is no longer available.")
+            if a.get("kind") == "image":
+                inputs.append({"type": "localImage", "path": str(path)})
+            else:
+                text = f"Attachment [{a.get('kind') or 'file'}]: {path}"
+                if a.get("transcript"):
+                    text += "\nTranscript: " + a["transcript"]
+                inputs.append({"type": "text", "text": text, "text_elements": []})
         params: dict = {"threadId": self._thread_id, "input": inputs}
-        if self.cfg.effort in EFFORTS:
-            params["effort"] = self.cfg.effort
+        effort = model_effort(self.catalog(), self.cfg.model, self.cfg.effort)
+        if effort:
+            params["effort"] = effort
         if self.stop_event is not None and self.stop_event.is_set():
             return TurnResult(self._thread_id, None, None, None, None, stop_reason="interrupted")
         try:

@@ -48,7 +48,7 @@ const en = {
   startChat: 'Start chat', couldNotStart: "Couldn't start", noFolders: 'No folders under the allowed roots.',
   ncAgent: 'Agent', ncNoAgent: 'No agent', ncNoAgentHint: "A plain chat, with this computer's usual instructions",
   ncReadingAgents: 'Reading agents…', ncChatWith: 'Chat with {name}', ncProjectAgent: 'project',
-  ncSearchFolders: 'Search folders…', ncRecent: 'Recent', ncAdvanced: 'Advanced', ncChooseSettings: 'Choose settings', ncCapsPerChat: 'caps are per chat',
+  ncSearchFolders: 'Search folders…', ncRecent: 'Recent', ncAdvanced: 'Advanced', ncChooseSettings: 'Choose settings', ncCapsPerChat: 'caps apply to each request',
   ncUnlimited: 'unlimited', ncBypassWarn: 'bypass skips the permission questions. The dangerous-command list still asks, even here.',
   ncNoModels: 'Could not fetch the model list — the computer may be offline',
   bypassAuth: 'Authenticate for bypass mode',
@@ -207,6 +207,10 @@ const en = {
   // lock
   locked: 'Locked', unlockBtn: 'Unlock', unlockReason: 'Unlock Divan',
   // errors from the computer, keyed by the daemon's error code
+  errUnknownModel: 'That model is not in this tool’s catalog.',
+  errUnknownEffort: 'That model does not support this effort level.',
+  errUnsupportedLimits: 'This tool cannot enforce turn or budget limits.',
+  errInvalidLimit: 'Limits must be positive finite numbers; turns must be an integer.',
   errUnknownTool: 'Unknown tool', errUnknownProvider: 'Unknown tool', errUnknownPermMode: 'Unknown permission mode',
   errInstallRunning: 'An installation is already running', errNpmMissing: 'Node.js (npm) is not installed on the computer',
   errInstallTimeout: 'The installation timed out', errInstallFailed: 'The installation failed',
@@ -789,6 +793,8 @@ export function t(key: Key, params?: Record<string, string | number>): string {
 /** Daemon error code -> translation key. The daemon always sends English text
  *  next to the code, which is what we fall back to for a code we don't know. */
 const ERR_KEYS: Record<string, Key> = {
+  unknown_model: 'errUnknownModel', unknown_effort: 'errUnknownEffort',
+  unsupported_limits: 'errUnsupportedLimits', invalid_limit: 'errInvalidLimit',
   unknown_tool: 'errUnknownTool', unknown_provider: 'errUnknownProvider', unknown_perm_mode: 'errUnknownPermMode',
   install_running: 'errInstallRunning', npm_missing: 'errNpmMissing', install_timeout: 'errInstallTimeout',
   install_failed: 'errInstallFailed', install_no_cli: 'errInstallNoCli',

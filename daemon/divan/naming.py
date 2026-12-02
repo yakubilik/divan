@@ -10,8 +10,8 @@ and at a few later points in case the purpose only showed up then, or moved.
 Not every turn — a name that keeps changing is as hard to find as one that
 says nothing. A title a person typed is theirs and is never touched.
 
-The asking is one short call to the smallest model, on the account the chat
-already runs on, with nothing loaded: no settings, no hooks, no tools.
+The asking is one short call on the chat's provider and account: Haiku for
+Claude, the selected model for Codex. Project instructions and tools are left out.
 """
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ import json
 import logging
 import re
 import tempfile
+from pathlib import Path
+import tomllib
 
 from . import tools
 
@@ -101,29 +103,52 @@ def parse(answer: str) -> str | None:
     return None
 
 
-async def ask(text: str, env: dict[str, str]) -> str | None:
+async def ask(text: str, env: dict[str, str], *, provider: str = "claude", model: str | None = None) -> str | None:
     """Ask the model for a title. None on any failure: a chat keeps the name
     it has, and nothing about a turn depends on this."""
-    answer = await call(text, SYSTEM, env)
+    answer = await call(text, SYSTEM, env, provider=provider, model=model)
     return parse(answer) if answer is not None else None
 
 
-async def call(text: str, system: str, env: dict[str, str]) -> str | None:
-    """One short question to the smallest model with nothing loaded, and what
-    it said. None on any failure. `recap` asks through here too."""
-    cli = tools.find_cli("claude")
+async def call(text: str, system: str, env: dict[str, str], *,
+               provider: str = "claude", model: str | None = None) -> str | None:
+    """One short question on the selected provider. None on any failure,
+    never a fallback to another provider. `recap` asks through here too."""
+    if provider not in ("claude", "codex"):
+        return None
+    cli = tools.find_cli(provider)
     if not cli:
         return None
     # An empty folder to run in: a project's CLAUDE.md is no part of the question.
     with tempfile.TemporaryDirectory(prefix="rac-name-") as cwd:
+        if provider == "codex":
+            # Keep the selected login, but load neither project instructions
+            # nor any of its MCP servers for a sidebar label. Config overrides
+            # merge tables, so disable each account server explicitly.
+            home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
+            try:
+                servers = tomllib.loads((home / "config.toml").read_text()).get("mcp_servers", {})
+            except (OSError, ValueError):
+                servers = {}
+            if any(not re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in servers):
+                return None
+            argv = [cli, "exec", "--ephemeral", "--json", "--skip-git-repo-check",
+                    "--sandbox", "read-only", "-c", 'approval_policy="never"',
+                    "-c", "features.shell_tool=false", "-c", "features.memories=false",
+                    "-c", "developer_instructions=" + json.dumps(system),
+                    *[arg for name in servers for arg in ("-c", f"mcp_servers.{name}.enabled=false")],
+                    *(["--model", model] if model else []), text]
+        else:
+            argv = [cli, "-p", text, "--model", MODEL, "--output-format", "json",
+                    "--system-prompt", system, "--setting-sources", "", "--strict-mcp-config",
+                    "--tools", "", "--disable-slash-commands", "--no-session-persistence"]
         try:
             proc = await asyncio.create_subprocess_exec(
-                cli, "-p", text, "--model", MODEL, "--output-format", "json",
-                "--system-prompt", system, "--setting-sources", "", "--strict-mcp-config",
-                "--tools", "", "--disable-slash-commands", "--no-session-persistence",
+                *argv,
                 # No thinking: it is a one-line answer, and thought about it
                 # takes eighteen seconds instead of two.
-                cwd=cwd, env={**env, "MAX_THINKING_TOKENS": "0"},
+                cwd=cwd, env=({**env, "MAX_THINKING_TOKENS": "0"} if provider == "claude"
+                              else {k: v for k, v in env.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         except OSError as exc:
@@ -132,9 +157,25 @@ async def call(text: str, system: str, env: dict[str, str]) -> str | None:
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), TIMEOUT_S)
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
             return None
+        finally:
+            from .providers.codex import stop_process
+            await stop_process(proc)
+    if proc.returncode != 0:
+        return None
+    if provider == "codex":
+        replies = []
+        for line in out.decode("utf-8", "replace").splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") in ("error", "turn.failed"):
+                return None
+            item = event.get("item") or {}
+            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+                replies.append(item.get("text") or "")
+        return replies[-1] if replies else None
     try:
         reply = json.loads(out.decode("utf-8", "replace"))
     except ValueError:

@@ -112,7 +112,7 @@ export interface ProviderCatalog {
   /** `efforts` is per model — they differ, and a model with an empty list takes
    *  no effort setting at all. Absent from a daemon older than this app, which
    *  is why the provider-level list below is still read. */
-  models: { id: string; label: string; hint: string; model_id?: string; efforts?: string[] }[];
+  models: { id: string; label: string; hint: string; model_id?: string; efforts?: string[]; default_effort?: string }[];
   efforts: string[];
   perm_modes: string[];
   default_perm_mode?: string;

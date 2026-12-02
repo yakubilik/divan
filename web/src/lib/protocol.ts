@@ -230,7 +230,7 @@ export interface UpdateResult {
 }
 
 export interface ProviderCatalog {
-  models: { id: string; label: string; hint: string }[];
+  models: { id: string; label: string; hint: string; model_id?: string; efforts?: string[]; default_effort?: string }[];
   efforts: string[];
   perm_modes: string[];
   default_perm_mode?: string;
