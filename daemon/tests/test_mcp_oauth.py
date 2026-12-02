@@ -90,7 +90,7 @@ def test_full_flow_reads_and_refreshes(client):
     r = _call(client, tok["access_token"], "tools/call",
               {"name": "divan_chat_result", "arguments": {"chat_id": "abcd1111"}})
     assert r.status_code == 200, r.text
-    assert "bir" in r.text and "sk-ant-api03" not in r.text
+    assert "alpha" in r.text and "sk-ant-api03" not in r.text
     r = client.post("/token", data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
                                     "client_id": cid})
     assert r.status_code == 200, r.text

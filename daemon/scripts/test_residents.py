@@ -479,7 +479,9 @@ async def main() -> None:
     except Err:
         ok = True
     check(ok and not Path("/nonexistent/elsewhere.md").exists(), "a dangling link is not written through")
+    # audit: language-data — a Turkish personal name whose letters the slug must fold
     check(A._slug("\u00c7a\u011fr\u0131 Kaya") == "cagri-kaya", "a Turkish name keeps its letters in the file name")
+    # audit: end-language-data
     other = A.ACCOUNTS_DIR / "claude-other" / "agents"
     other.mkdir(parents=True, exist_ok=True)
     (other / "scout.md").write_text("---\nname: scout\ndescription: x\n---\nx\n")

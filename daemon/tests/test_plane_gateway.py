@@ -144,7 +144,9 @@ def test_each_person_is_signed_in_as_themselves_and_nobody_else():
 def test_session_names_are_keychain_safe():
     assert gw.session_name("Yakup") == "plane-session-yakup"
     # The dotted capital I, the dotless small i and the s cedilla fold to ASCII.
+    # audit: language-data — Turkish letters the session name must fold to plain ASCII
     assert gw.session_name("\u0130la \u0131\u015f") == "plane-session-ila-is"
+    # audit: end-language-data
 
 
 def test_only_an_email_reaches_planes_shell():
