@@ -282,7 +282,10 @@ def cmd_routine(args: argparse.Namespace) -> None:
             if getattr(args, k, None):
                 data[k] = getattr(args, k)
         if args.prompt:
-            data["prompt"] = " ".join(args.prompt)
+            prompt = " ".join(args.prompt).strip()
+            data["prompt"] = sys.stdin.read().strip() if prompt == "-" else prompt
+            if not data["prompt"]:
+                raise SystemExit("empty instructions; the routine was not changed")
         print(_routine_line(call("routine.update", data)))
 
 
