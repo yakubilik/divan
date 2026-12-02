@@ -466,6 +466,7 @@ async def scenario_mid_turn(db) -> None:
     await s.send("and this too", None)
     check(len(s.queued) == 1, "the second message is queued behind the turn")
 
+    s._asked_at -= 120  # long enough that the end of the work is pushed
     moved = await s.handover("acct-3")
     check(moved, "the pool can take a running turn off the account")
     await s.running

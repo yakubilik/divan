@@ -607,6 +607,11 @@ class DB:
         ).fetchall()
         return [self._event_row(r) for r in rows]
 
+    def last_event_ts(self, chat_id: str, type_: str) -> float | None:
+        row = self._c.execute("SELECT MAX(ts) FROM events WHERE chat_id=? AND type=?",
+                              (chat_id, type_)).fetchone()
+        return row[0] if row else None
+
     def recent_events(self, chat_id: str, limit: int = 500) -> list[dict]:
         """The last `limit` events of a chat, oldest first.
 
