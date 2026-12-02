@@ -77,9 +77,12 @@ LOOK_JS = r"""((captchaSel) => {
   const solved = [...document.querySelectorAll(
     'input[name="cf-turnstile-response"], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]')]
     .some(e => (e.value || '').length > 20);
+  // hCaptcha parks its hidden challenge at top:-9999 until it is needed; only
+  // a box inside the window counts, as in captcha.py's boxes().
   const captcha = !solved && [...document.querySelectorAll(captchaSel)].some(e => {
     const r = e.getBoundingClientRect();
-    return r.width >= 20 && r.height >= 20;
+    return r.width >= 20 && r.height >= 20 && r.right > 0 && r.bottom > 0
+      && r.left < innerWidth && r.top < innerHeight && getComputedStyle(e).visibility !== 'hidden';
   });
   return JSON.stringify({
     href: location.href, title: document.title,
