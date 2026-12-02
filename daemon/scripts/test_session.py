@@ -221,6 +221,7 @@ async def scenario_queue(db):
     check(sum(e["event"] == "message.user" for e in seen) == 3,
           "and all three show up on the phone right away")
 
+    s._asked_at -= 120  # an answer slow enough to be pushed
     gate.set()
     await s.running
     check(built[0].prompts == ["first", "second", "third"],
@@ -256,6 +257,28 @@ async def scenario_queue_interrupt(db):
 def _gated(p, gate):
     p.gate = gate
     return p
+
+
+async def scenario_done_push(db):
+    print("\na finished turn is pushed once per message, and only when it was slow")
+    chat = db.create_chat(title="t", provider="claude", model="sonnet", effort=None,
+                          perm_mode="ask", cwd="/tmp")
+    s, _ = make_session(db, chat)
+    dones = []
+    s.notify = lambda kind, c: _noop(dones.append(kind))
+    await s.send("quick one", None)
+    await s.running
+    check(dones == [], "an answer within the minute is not pushed", f"notifies={dones}")
+    s._asked_at -= 120
+    await s._finish()
+    check(dones == ["done"], "the first turn to end past the minute is", f"notifies={dones}")
+    await s._finish()
+    check(dones == ["done"], "and the turns the agent starts after it are not", f"notifies={dones}")
+    again, _ = make_session(db, db.get_chat(chat["id"]))
+    check(again._asked_at is None, "a session built anew owes nothing for an answered chat")
+    await s.emit("message.user", {"text": "long one", "attachments": []}, True)
+    again, _ = make_session(db, db.get_chat(chat["id"]))
+    check(again._asked_at is not None, "but still owes a push across a restart mid-turn")
 
 
 async def _noop(_=None):
@@ -620,6 +643,7 @@ async def main() -> int:
         await scenario_recap_reaches_back(db)
         await scenario_queue(db)
         await scenario_queue_interrupt(db)
+        await scenario_done_push(db)
         await scenario_list_lights(db)
         await scenario_limit_blip(db)
         await scenario_perm_modes()

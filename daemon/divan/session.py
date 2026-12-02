@@ -61,6 +61,11 @@ MAX_QUEUED = 20
 # person wrote to it, or it needs the person.
 WAKES_ARCHIVED = frozenset({"message.user", "approval.request"})
 
+# A finished turn is pushed to the phone only once per message the person
+# sent, and only when the answer took longer than this: a reply that came while
+# they were still holding the phone is not news, and neither are the turns an
+# agent starts on its own afterwards (2 Dec 2026, "everything sends a push").
+DONE_PUSH_AFTER_S = 60
 # A turn whose CLI was killed from outside is picked up again this many times
 # before it is reported as failed.
 REVIVE_MAX = 2
@@ -192,6 +197,11 @@ class ChatSession:
         # them one by one when it finishes, so the phone never has to stop the
         # agent just to get a word in.
         self.queued: list[tuple[str, list[dict]]] = []
+        # When the last message still owed a push was sent (`_finish`). Read
+        # back from disk, so a turn that outlives a daemon restart is still
+        # pushed: a message newer than the chat's last idle was never answered.
+        asked = db.last_event_ts(self.chat_id, "message.user")
+        self._asked_at: float | None = asked if asked and asked > (chat.get("done_at") or 0) else None
         self.pending: dict[str, asyncio.Future] = {}
         self._approval_inputs: dict[str, dict] = {}
         self.last_active = time.monotonic()
@@ -250,6 +260,7 @@ class ChatSession:
             # event itself so the list has the chat the event belongs to.
             if type_ == "message.user":
                 self._job = False
+                self._asked_at = time.time()
             if type_ in WAKES_ARCHIVED or not (self._archived_mid_turn or self._job):
                 self._archived_mid_turn = False
                 chat = self.db.unarchive(self.chat_id)
@@ -1212,7 +1223,9 @@ class ChatSession:
         failed = str(fields.get("last_preview") or "").startswith("Error")
         self.db.mark_chat(self.chat_id, done_at=time.time(), done_failed=int(failed))
         await self._set_status("idle", **fields)
-        await self.notify("done", self.db.get_chat(self.chat_id) or {})
+        if self._asked_at is not None and time.time() - self._asked_at >= DONE_PUSH_AFTER_S:
+            self._asked_at = None
+            await self.notify("done", self.db.get_chat(self.chat_id) or {})
 
     async def interrupt(self) -> None:
         # Stopping means stopping: what was waiting in line never asked to be
