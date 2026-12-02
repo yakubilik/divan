@@ -189,6 +189,7 @@ const en = {
   errApprovalAnswered: 'That request was already answered.',
   errTerminalDisabled: 'The terminal is turned off on this computer. Set terminal = true in its config.toml to use it.',
   wsNotConnected: 'not connected to the computer', wsDropped: 'connection lost', wsTimeout: 'timed out',
+  errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
 };
 export type Key = keyof typeof en;
 
@@ -201,6 +202,7 @@ export function t(key: Key, params?: Record<string, string | number>): string {
 /** Daemon error code -> translation key. The daemon always sends English text
  *  next to the code, which is what we fall back to for a code we don't know. */
 const ERR_KEYS: Record<string, Key> = {
+  stale_frame: 'errStaleFrame',
   unknown_model: 'errUnknownModel', unknown_effort: 'errUnknownEffort',
   unsupported_limits: 'errUnsupportedLimits', invalid_limit: 'errInvalidLimit',
   unknown_tool: 'errUnknownTool', unknown_provider: 'errUnknownProvider', unknown_perm_mode: 'errUnknownPermMode',
