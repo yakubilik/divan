@@ -55,6 +55,9 @@ _NUM = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 # a running daemon is picked up without a restart.
 _cache: tuple[tuple, list[dict]] | None = None
 
+# The alias a chat opens on when nobody picks; it heads the list.
+DEFAULT = "opus"
+
 
 def cli_path() -> str | None:
     """The binary a chat will run: the SDK's bundled CLI first, then PATH.
@@ -227,7 +230,10 @@ def _shape(cat: dict) -> list[dict] | None:
         # advisor_rank runs weakest-first in the catalog, which is the reverse of
         # how a picker reads; the fallback keeps an unranked model last.
         out.append((row.get("advisor_rank") or 0, model))
-    out.sort(key=lambda pair: -pair[0])
+    # The first row is what a chat opens on when nobody picks, on the daemon and
+    # on every client. That is the latest Opus, not the most capable model: the
+    # owner wants Opus everywhere by default (2 Dec 2026).
+    out.sort(key=lambda pair: (pair[1]["id"] != DEFAULT, -pair[0]))
     return [m for _, m in out] or None
 
 
