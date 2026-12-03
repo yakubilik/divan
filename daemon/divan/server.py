@@ -2145,7 +2145,7 @@ class Server:
             return await self.h_chat_send(dev, {"chat_id": chat_id, "text": text,
                                                 "client_id": str(body.get("client_id") or "")[:100] or None})
         except Err as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            return JSONResponse({"code": exc.code, "detail": str(exc)}, status_code=409)
 
     async def office_archive(self, request: Request, authorization: str = Header(default=""),
                              token: str = Query(default=""),

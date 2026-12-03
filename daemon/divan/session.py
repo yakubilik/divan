@@ -262,6 +262,10 @@ class ChatSession:
     # ── events ─────────────────────────────────────────────────────────────
     async def emit(self, type_: str, payload: dict, persist: bool) -> dict | None:
         if persist:
+            # This decision belongs to the queue as it stood before any
+            # broadcast can yield and admit a newer request.
+            if type_ == "pool.exhausted":
+                self.db.cancel_deliveries(self.chat_id, ("pending", "running"))
             # Something happened here, so an archived chat — archived by hand
             # or for going quiet — is back in the list, and told so before the
             # event itself so the list has the chat the event belongs to.
@@ -300,8 +304,6 @@ class ChatSession:
                         raise
                 payload = {**payload, "attachments": found}
             if persist:
-                if type_ == "pool.exhausted":
-                    self.db.cancel_deliveries(self.chat_id, ("pending", "running"))
                 if type_ in ("turn.done", "turn.error"):
                     async with self.lock:
                         ev = self.db.append_event(self.chat_id, type_, payload, turn_id=self._turn_id)
@@ -557,6 +559,8 @@ class ChatSession:
     async def _swap_provider(self, chat: dict) -> None:
         """Put a provider built from `chat` in place, then close the old one:
         `provider` is never None while a turn is under way."""
+        if self._stopped.is_set():
+            return
         old, self.provider = self.provider, self._build_provider(chat)
         self.dirty = False
         if old:

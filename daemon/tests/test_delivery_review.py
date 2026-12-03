@@ -1,5 +1,6 @@
 """Durable chat handoff and cancellation, using only dummy in-memory providers."""
 import asyncio
+import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -1125,4 +1126,72 @@ def test_uncertain_holder_stop_blocks_replay_until_reconciliation_succeeds(rig, 
         await send(host, cid, 'Fresh dummy', 'fresh')
         await host.sessions.get(cid).running
         assert [c[0] for c in rig[1][cid].calls] == ['Earlier dummy', 'Fresh dummy']
+    asyncio.run(go())
+
+
+def test_pool_exhaustion_cancels_before_an_archived_chat_broadcast_can_wait(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.db.append_event(cid, 'message.user', {'text': 'Earlier dummy', 'client_id': 'old'})
+        host.db.update_chat(cid, archived=1)
+        session = host.sessions.get(cid)
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def broadcast(event):
+            if event['event'] == 'chat.updated':
+                entered.set()
+                await release.wait()
+        session.broadcast = broadcast
+        task = asyncio.create_task(session.emit('pool.exhausted', {}, True))
+        try:
+            await entered.wait()
+            assert host.db.delivery(cid, 'old')['state'] == 'cancelled'
+            host.db.append_event(cid, 'message.user', {'text': 'Fresh dummy', 'client_id': 'fresh'})
+            release.set()
+            await task
+            assert host.db.delivery(cid, 'fresh')['state'] == 'pending'
+        finally:
+            release.set()
+            await task
+    asyncio.run(go())
+
+
+def test_stop_before_provider_swap_does_not_replace_or_close_it(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        provider = Provider()
+        provider.close = AsyncMock()
+        session.provider = provider
+        session._build_provider = Mock(side_effect=AssertionError('Stopped retry must not rebuild'))
+        session._stopped.set()
+        await session._swap_provider(host.db.get_chat(cid))
+        assert session.provider is provider
+        provider.close.assert_not_awaited()
+    asyncio.run(go())
+
+
+def test_office_reports_durable_failure_code_and_never_restarts_that_identity(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.cfg.office = True
+        host._device = Mock(return_value=None)
+        session = host.sessions.get(cid)
+        prepare = session._prepare
+        session._prepare = AsyncMock(side_effect=OSError('Dummy preparation failure'))
+        request = SimpleNamespace(json=AsyncMock(return_value={
+            'chat': cid, 'text': 'Office dummy', 'client_id': 'office-failed'}))
+        first = await host.office_send(request)
+        assert first.status_code == 409
+        assert json.loads(first.body)['code'] == 'delivery_failed'
+        session._prepare = prepare
+        duplicate = await host.office_send(request)
+        assert json.loads(duplicate.body)['code'] == 'delivery_failed'
+        assert rig[1] == {}
+        request.json.return_value['client_id'] = 'office-manual-retry'
+        assert (await host.office_send(request))['accepted']
+        await session.running
+        assert [c[0] for c in rig[1][cid].calls] == ['Office dummy']
     asyncio.run(go())

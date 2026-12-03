@@ -402,7 +402,7 @@ The peer Office frame uses `/peer/<id>/office/`. Its JS, WASM, font and
 Only `office/{stream,poll,chat,status,send,archive,report}` are forwarded;
 these require the browser's gateway token and the same peer ownership check.
 The gateway removes that token and authenticates upstream with the registered
-peer's credential. Office sends carry a stable `client_id` across retries.
+peer's credential. Office sends carry a stable `client_id` across retries. A send refused with HTTP 409 includes `{code, detail}`; `delivery_failed` permanently refuses that identity. An explicit retry after this response uses a new id, while transport failures keep the same id.
 
 `GET /plane/pass` includes `forward: true` when the configured Plane can be
 served through this daemon's authenticated `/plane/forward/` mount. This is
