@@ -19,6 +19,7 @@ import tempfile
 from collections import deque
 from urllib.parse import unquote, urlsplit
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -47,7 +48,7 @@ from . import link_peer
 from .push import send_push
 from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available
 from .transcribe import known as transcribe_known, disable as transcribe_disable
-from .attachments import KINDS, media_type_of, normalize_image, peaks, served_inert, sniff
+from .attachments import KINDS, discard_views, media_type_of, normalize_image, peaks, served_inert, sniff
 from .security import (ACCESS_EMAIL, SOCKET_PEER, ForgedTunnel, PathPolicy, TunnelAccess, TunnelGate,
                        TunnelLock, tunnel_via)
 from . import workers
@@ -58,7 +59,6 @@ from . import term as termmod
 from . import ustabasi as ustabasimod
 from . import residents as residentsmod
 from . import divan as divanmod
-from .session import HELD_SENDS
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
                       approval_gone, plain,
                       with_project)
@@ -349,8 +349,11 @@ class Server:
         # (chat id, client id) -> the answer `chat.send` gave, or will give, for
         # that message: a resend of one the phone never heard the answer to is
         # answered from here instead of being run again (#292). Oldest first,
-        # bounded; the timeline itself is asked past that (see h_chat_send).
+        # bounded; the delivery ledger is asked past that (see h_chat_send).
         self._sent: dict[tuple[str, str], asyncio.Future] = {}
+        self._recovery: asyncio.Task | None = None
+        self._recovery_chats: dict[str, asyncio.Task] = {}
+        self._send_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.accounts: dict[str, acct.Account] = {}
         self._notice_state: dict | None = None
         self._notice_lock = asyncio.Lock()
@@ -1346,27 +1349,48 @@ class Server:
                                      (brief or {}).get("repo") or "")
         return {"chat_id": cid}
 
-    async def resume_interrupted(self) -> None:
-        """Carry on with the turns the process before this one was running.
+    async def resume_interrupted(self, chat_id: str | None = None) -> None:
+        """Handoff precedes fresh sends in that chat, without blocking other chats."""
+        if self._recovery is None:
+            from . import held
+            if held.enabled():
+                held.clear_detaching()
+            ids = {p["chat_id"] for p in self.db.to_resume}
+            ids.update(self.db.live_at_start)
+            ids.update(self.db.held_at_start)
+            ids.update(m["chat_id"] for m in self.db.deliveries())
+            self._recovery_chats = {cid: asyncio.create_task(self._recover_chat(cid)) for cid in ids}
+            self._recovery = asyncio.create_task(self._recover())
+        task = self._recovery if chat_id is None else self._recovery_chats.get(chat_id)
+        if chat_id is not None and task is not None and task.done() and (
+                task.cancelled() or task.exception() is not None):
+            # An ownership lookup can fail temporarily. Retry reconciliation,
+            # never bypass it: the old holder may still be executing the turn.
+            task = self._recovery_chats[chat_id] = asyncio.create_task(self._recover_chat(chat_id))
+        if task is not None:
+            await asyncio.shield(task)
 
-        A restart used to end every turn in flight with a line telling the
-        phone to send its message again. The message is already on disk and the
-        session it was asked in can be resumed, so nobody needs telling: the
-        work starts itself.
-        """
-        # First the chats whose CLI never stopped: a holder kept it through the
-        # restart (`held.py`), and the turn it was in carries on here.
-        lost = await self.attach_held()
-        plans = list(getattr(self.db, "to_resume", None) or []) + lost
-        if not plans and not self.db.meta_get(self.HELD_KEY):
-            return
-        await asyncio.sleep(self.RESUME_DELAY_S)
-        try:
-            await self._resume_plans(plans)
-        finally:
-            await self.deliver_held()
+    async def _recover(self) -> None:
+        tasks = list(self._recovery_chats.items())
+        results = await asyncio.gather(*(task for _, task in tasks), return_exceptions=True)
+        for (cid, _), result in zip(tasks, results):
+            if isinstance(result, BaseException):
+                log.warning("recovery of %s is waiting for another attempt: %s", cid, result)
 
-    async def attach_held(self) -> list[dict]:
+    async def _recover_chat(self, chat_id: str) -> None:
+        lost = await self.attach_held(chat_id)
+        messages = {}
+        for plan in self.db.to_resume + lost:
+            if plan["chat_id"] == chat_id:
+                messages.update({m[2]: m for m in plan["messages"]})
+        # attach() reconciles running rows against the holder's receipts. A
+        # request it never saw is now pending, even if it had no startup plan.
+        for m in self.db.deliveries(chat_id, ("held", "pending")):
+            messages[m["seq"]] = (m["text"], m["attachments"], m["seq"])
+        if messages:
+            await self._resume_plans([{"chat_id": chat_id, "messages": [messages[k] for k in sorted(messages, key=lambda seq: seq or 0)]}])
+
+    async def attach_held(self, chat_id: str | None = None) -> list[dict]:
         """Take back every CLI a holder kept; resume plans for the ones that failed.
 
         All at once: one CLI that does not answer used to hold up every chat
@@ -1391,15 +1415,20 @@ class Server:
                 return None
             except Exception:
                 log.warning("could not take back the held CLI of %s; stopping it", cid, exc_info=True)
-            await held.stop(cid)
-            return cid if state and state.get("in_turn") else None
+            if not await held.stop(cid):
+                raise RuntimeError("Could not confirm that the previous provider stopped; retry this send.")
+            return cid if (state or {}).get("in_turn") or self.db.deliveries(cid, ("running", "pending")) else None
 
-        live = held.live_keys()
+        live = [c for c in held.live_keys() if chat_id is None or c == chat_id]
         lost = [c for c in await asyncio.gather(*(one(c) for c in live)) if c]
         # Running when the last daemon stopped, held when this one opened the
         # database, and gone by now: its CLI died in the restart, and only a
         # resume will finish its turn.
-        lost += [c for c in getattr(self.db, "held_at_start", []) if c not in live and c not in lost]
+        lost += [c for c in getattr(self.db, "held_at_start", [])
+                 if (chat_id is None or c == chat_id) and c not in live and c not in lost]
+        lost += [c for c in self.db.live_at_start
+                 if (chat_id is None or c == chat_id) and c not in live and c not in lost
+                 and self.db.deliveries(c, ("running", "pending"))]
         return self.db._plan_resumes(lost) if lost else []
 
     async def _resume_plans(self, plans: list[dict]) -> None:
@@ -1409,15 +1438,15 @@ class Server:
                 sess = self.sessions.get(cid)
             except KeyError:
                 continue                      # the chat was deleted meanwhile
-            try:
-                await sess.resume(plan["messages"])
-                log.info("picked up the interrupted turn in %s (%d message(s))",
-                         cid, len(plan["messages"]))
-            except Exception:
-                # The note the old process could not write. Better a chat that
-                # says what happened than one that silently never answers.
-                log.warning("could not pick up %s again", cid, exc_info=True)
-                self.db.close_interrupted_turn(cid)
+            for message in plan["messages"]:
+                try:
+                    await sess.resume([message])
+                except Err as exc:
+                    # Only a recorded preparation failure is safe to skip.
+                    # Storage/ownership failures must still stop this handoff.
+                    if exc.code != "delivery_failed":
+                        raise
+                    log.warning("could not prepare a message in %s", cid, exc_info=True)
 
     DRAIN_TIMEOUT_S = 180
     DRAIN_POLL_S = 1.0
@@ -3563,7 +3592,11 @@ class Server:
         return chat
 
     async def h_chat_delete(self, dev: Device, d: dict) -> dict:
-        cid = d["chat_id"]
+        requested = d.get("chat_id")
+        chat = self.db.get_chat(requested) if isinstance(requested, str) and requested else None
+        if chat is None:
+            raise Err("no_chat", "no such chat")
+        cid = chat["id"]
         # A chat with no agent that had routines was their agent: they go with it.
         if self.db.residents.resident(f"chat:{cid}"):
             for r in self.db.residents.routines(f"chat:{cid}"):
@@ -3572,79 +3605,94 @@ class Server:
             self._presence.pop(f"chat:{cid}", None)
             self.resident_changed(f"chat:{cid}")
         await self.sessions.drop(cid)
-        self.db.delete_chat(cid)
-        shutil.rmtree(UPLOAD_DIR / "".join(c for c in cid if c.isalnum())[:32], ignore_errors=True)
+        async with self.db.view_lock:
+            unused = self.db.delete_chat(cid)
+            # Only the canonical row's own direct directory can be removed. Never
+            # normalize an id into another chat's directory or a shared namespace.
+            target = UPLOAD_DIR / cid
+            if (cid.isascii() and cid.isalnum() and len(cid) <= 32 and cid not in {"shown", "misc"}
+                    and not target.is_symlink() and target.resolve().parent == UPLOAD_DIR.resolve()):
+                await workers.run(shutil.rmtree, target, True)
+            await workers.run(discard_views, unused)
         await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.deleted",
                               "data": {"id": cid}, "ts": time.time()})
         return {}
 
     # How many accepted client ids are remembered in memory. A phone resends
-    # within seconds or minutes; anything older is found in the timeline.
+    # within seconds or minutes; anything older is found in the delivery ledger.
     SENT_KEEP = 2000
-    # …and how far back the timeline is searched for one, in user messages.
-    SENT_LOOKBACK = 200
 
     async def h_chat_send(self, dev: Device, d: dict) -> dict:
         text = str(d.get("text") or "").strip()
         if not text:
             raise Err("empty_message", "empty message")
         chat_id = d["chat_id"]
-        # The phone names every message it sends and sends it again until it
-        # hears this answer (#292). The socket can die after the message got
-        # here and before the answer got back; the second copy is that same
-        # message, and is answered as the first was rather than run again. A
-        # client that names nothing — an older phone, the panel — sends as ever.
         client_id = str(d.get("client_id") or "")[:100] or None
+        key = (chat_id, client_id)
+        answer = None
         if client_id:
-            key = (chat_id, client_id)
             first = self._sent.get(key)
-            if first is not None:
-                log.info("chat.send %s: %s already accepted, not run again", chat_id, client_id)
+            failed = self.db.delivery(chat_id, client_id)
+            if first is not None and (not first.done() or not failed or failed["state"] != "failed"):
                 return dict(await asyncio.shield(first))
-            for ev in self.db.tail_events(chat_id, ("message.user",), limit=self.SENT_LOOKBACK):
-                if (ev["data"] or {}).get("client_id") == client_id:
-                    log.info("chat.send %s: %s already in the timeline, not run again", chat_id, client_id)
-                    return {"accepted": True, "queued": bool(ev["data"].get("queued")), "client_id": client_id}
-        await self._route_first(chat_id, text)
-        s = self.sessions.get(chat_id)
-        # Restarting: taken, written down, and run once the restart is over. It
-        # used to be refused, and a restart that waited ten minutes on a busy
-        # chat was ten minutes in which no chat on the computer could be
-        # written to (7 Nov 2026). The queue is memory and this process is
-        # leaving, so the message goes to disk as well as into the timeline.
-        # Written from a phone that takes pushes, not by an agent, a routine,
-        # another computer or the panel: only that is worth a push at the end.
-        phone = dev is not None and bool(dev.push_token)
-        if self.draining:
-            return await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone)
-        # A person writing into a chat has read it: whatever it had finished
-        # is seen. Not a message the daemon sends itself (no device) — a
-        # notice dropped into a chat is not somebody looking at it. The status
-        # the send is about to set carries this out to the lists.
-        if dev is not None and (prev := self.db.get_chat(chat_id)) \
-                and (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
-            self.db.mark_chat(chat_id, seen_at=time.time())
-        if not client_id:
-            # `silent`: a script opening a chat (the morning coach) starts the
-            # turn without a user bubble; the chat opens on the agent's answer.
-            queued = await s.send(text, d.get("attachments"), silent=bool(d.get("silent")), phone=phone)
-            return {"accepted": True, "queued": queued}
-        answer: asyncio.Future = asyncio.get_running_loop().create_future()
-        self._sent[key] = answer
-        while len(self._sent) > self.SENT_KEEP:
-            self._sent.pop(next(iter(self._sent)))
+            # Claim before routing, recovery or any other await. Pending
+            # claims are never evicted by the bounded completed-answer cache.
+            answer = asyncio.get_running_loop().create_future()
+            self._sent[key] = answer
         try:
-            queued = await s.send(text, d.get("attachments"), client_id=client_id, phone=phone)
+            await self.resume_interrupted(chat_id)
+            async with self._send_locks.setdefault(chat_id, asyncio.Lock()):
+                s = self.sessions.get(chat_id)
+                phone = dev is not None and bool(dev.push_token)
+                existing = self.db.delivery(chat_id, client_id) if client_id else None
+                if existing:
+                    if existing["state"] == "failed":
+                        raise Err("delivery_failed", "This message could not start. Send it again to retry.")
+                    if existing["state"] in ("pending", "running", "held") and not self.draining:
+                        older = [(m["text"], m.get("attachments") or [], m["seq"])
+                                 for m in self.db.deliveries(chat_id, ("pending", "held", "running"))
+                                 if m["seq"] < existing["seq"]]
+                        if older:
+                            await self._resume_plans([{"chat_id": chat_id, "messages": older}])
+                        await s.release(existing["text"], existing.get("attachments") or [], existing["seq"])
+                    ack = {"accepted": True, "queued": bool(existing.get("queued")), "client_id": client_id}
+                    if existing.get("held"):
+                        ack["held"] = True
+                    if existing.get("ack"):
+                        ack = json.loads(existing["ack"])
+                else:
+                    await self._route_first(chat_id, text)
+                    if self.draining:
+                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone)
+                    else:
+                        # Older unstarted work keeps its order, but a failed
+                        # preparation must not block or revive on a fresh send.
+                        older = [(m["text"], m.get("attachments") or [], m["seq"])
+                                 for m in self.db.deliveries(chat_id, ("pending", "held", "running"))]
+                        if older:
+                            await self._resume_plans([{"chat_id": chat_id, "messages": older}])
+                        if dev is not None and (prev := self.db.get_chat(chat_id)) and \
+                                (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
+                            self.db.mark_chat(chat_id, seen_at=time.time())
+                        queued = await s.send(text, d.get("attachments"), client_id=client_id,
+                                              silent=bool(d.get("silent")) and not client_id, phone=phone)
+                        ack = {"accepted": True, "queued": queued,
+                               **({"client_id": client_id} if client_id else {})}
+            if answer is not None:
+                self.db.delivery_ack(chat_id, client_id, ack)
         except BaseException as exc:
-            # Not accepted, so not a message to remember: the next copy is a
-            # fresh attempt, and one waiting on this one hears the same refusal.
-            self._sent.pop(key, None)
-            if not answer.done():
+            if answer is not None:
+                self._sent.pop(key, None)
                 answer.set_exception(exc if isinstance(exc, Exception) else Err("cancelled", "cancelled"))
-                answer.exception()                      # retrieved: no "never retrieved" warning
+                answer.exception()
             raise
-        ack = {"accepted": True, "queued": queued, "client_id": client_id}
-        answer.set_result(ack)
+        if answer is not None:
+            answer.set_result(ack)
+            for old in list(self._sent):
+                if len(self._sent) <= self.SENT_KEEP:
+                    break
+                if self._sent[old].done():
+                    self._sent.pop(old)
         return dict(ack)
 
     #: The agents a chat's first message may be handed over from: none, or
@@ -3678,37 +3726,29 @@ class Server:
         await self.broadcast({"seq": None, "chat_id": chat_id, "event": "chat.updated",
                               "data": chat, "ts": time.time()})
 
-    #: Where the messages taken during a restart wait, on disk: the queue is
-    #: memory, and the process holding it is the one about to stop.
-    HELD_KEY = HELD_SENDS
-
     async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None,
                     phone: bool = False) -> dict:
-        text, attachments = await s.hold(text, attachments, client_id=client_id, phone=phone)
-        held = list(self.db.meta_get(self.HELD_KEY) or [])
-        held.append({"chat_id": chat_id, "text": text, "attachments": attachments, "at": time.time()})
-        self.db.meta_set(self.HELD_KEY, held)
-        log.info("chat.send %s: held until the restart is over (%d held)", chat_id, len(held))
+        await s.hold(text, attachments, client_id=client_id, phone=phone)
         return {"accepted": True, "queued": True, "held": True,
                 **({"client_id": client_id} if client_id else {})}
 
     async def deliver_held(self) -> None:
-        """Run the messages taken while this computer was restarting, in the
-        order they came: after the restart, or as soon as it was called off."""
-        held = list(self.db.meta_get(self.HELD_KEY) or [])
-        if not held:
-            return
-        self.db.meta_set(self.HELD_KEY, [])
-        for m in held:
+        """Transfer each held delivery separately; failed transfers stay durable."""
+        delivered = 0
+        failed = set()
+        for m in self.db.deliveries():
+            if m["chat_id"] in failed:
+                continue
             try:
                 sess = self.sessions.get(m["chat_id"])
             except KeyError:
-                continue                      # the chat was deleted meanwhile
+                continue
             try:
-                await sess.release(m["text"], m.get("attachments") or [])
+                delivered += await sess.release(m["text"], m.get("attachments") or [], m["seq"])
             except Exception:
+                failed.add(m["chat_id"])
                 log.exception("could not deliver a held message to %s", m["chat_id"])
-        log.info("delivered %d message(s) held during the restart", len(held))
+        log.info("adopted %d message(s) held during the restart", delivered)
 
     async def h_chat_seen(self, dev: Device, d: dict) -> dict:
         """Somebody has looked at the chat, on whichever screen.

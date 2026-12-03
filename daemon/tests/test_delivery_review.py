@@ -1,0 +1,1128 @@
+"""Durable chat handoff and cancellation, using only dummy in-memory providers."""
+import asyncio
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from divan import held, session as sessionmod
+from divan.config import Config
+from divan.db import DB
+from divan.errors import Err
+from divan.providers.base import ProviderConfig, TurnResult
+from divan.providers.claude import ClaudeProvider
+from divan.providers.codex import CodexProvider
+from divan.server import Server
+from divan.session import ChatSession, SessionManager
+
+
+async def nothing(*args, **kwargs):
+    pass
+
+
+class Provider:
+    def __init__(self):
+        self.calls = []
+        self.gates = []
+        self.results = []
+        self.steered = []
+        self.can_steer = False
+
+    async def run(self, prompt, attachments=None):
+        self.calls.append((prompt, attachments))
+        if self.gates:
+            await self.gates.pop(0).wait()
+        return self.results.pop(0) if self.results else TurnResult(None, None, {}, 1, 1)
+
+    async def run_continuation(self):
+        return await self.run(None)
+
+    async def steer(self, prompt, attachments=None):
+        if self.can_steer:
+            self.steered.append(prompt)
+        return self.can_steer
+
+    def has_pending(self):
+        return False
+
+    interrupt = nothing
+    close = nothing
+    attach = nothing
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    monkeypatch.setenv(held.ENV_DIR, str(tmp_path / 'held'))
+    monkeypatch.setattr(held, 'enabled', lambda: False)
+    monkeypatch.setattr(ChatSession, '_recap_now', Mock())
+    monkeypatch.setattr(ChatSession, '_rename_if_due', Mock())
+    monkeypatch.setattr(ChatSession, '_review_if_due', Mock())
+    monkeypatch.setattr(ChatSession, '_build_recap', lambda *args, **kwargs: None)
+    providers = {}
+    monkeypatch.setattr(ChatSession, '_build_provider', lambda self, chat: providers.setdefault(chat['id'], Provider()))
+    opened = []
+
+    def make(db=None):
+        host = object.__new__(Server)
+        host.db = db or DB(tmp_path / 'db.sqlite')
+        opened.append(host.db)
+        host.cfg = Config()
+        host.cfg.demo = True
+        host.broadcast = AsyncMock()
+        host.sessions = SessionManager(host.db, host.cfg, host.broadcast, AsyncMock())
+        host._sent = {}
+        host._send_locks = {}
+        host._recovery = None
+        host.draining = None
+        host.attach_held = AsyncMock(return_value=[])
+        return host
+
+    yield make, providers
+    for db in opened:
+        db._c.close()
+
+
+def chat(host):
+    return host.db.create_chat(cwd='/tmp', title='Dummy')['id']
+
+
+async def send(host, cid, text='Dummy request', mid='dummy-id'):
+    return await host.h_chat_send(None, {'chat_id': cid, 'text': text, 'client_id': mid})
+
+
+async def until(check):
+    for _ in range(100):
+        if check():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError('Dummy task did not reach its checkpoint')
+
+
+def test_concurrent_first_message_claims_before_routing(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def route(*args):
+            entered.set()
+            await release.wait()
+        host._route_first = AsyncMock(side_effect=route)
+        first = asyncio.create_task(send(host, cid))
+        await entered.wait()
+        second = asyncio.create_task(send(host, cid))
+        await asyncio.sleep(0)
+        release.set()
+        a, b = await asyncio.gather(first, second)
+        await host.sessions.get(cid).running
+        assert a == b
+        assert host._route_first.await_count == 1
+        assert len(rig[1][cid].calls) == 1
+        assert len(host.db.tail_events(cid, ('message.user',))) == 1
+    asyncio.run(go())
+
+
+def test_failed_preparation_requires_a_new_delivery_identity(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        prepare = session._prepare
+        session._prepare = AsyncMock(side_effect=RuntimeError('Dummy preparation failure'))
+        with pytest.raises(Err) as failure:
+            await send(host, cid)
+        assert failure.value.code == 'delivery_failed'
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'failed'
+        session._prepare = prepare
+        with pytest.raises(Err) as failure:
+            await send(host, cid)
+        assert failure.value.code == 'delivery_failed'
+        assert (await send(host, cid, mid='manual-retry'))['accepted']
+        await session.running
+        assert len(rig[1][cid].calls) == 1
+        assert len(host.db.tail_events(cid, ('message.user',))) == 2
+    asyncio.run(go())
+
+
+def test_held_delivery_failure_survives_and_transfers_once(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.draining = {'reason': 'dummy'}
+        a, b = await asyncio.gather(send(host, cid), send(host, cid))
+        assert a == b and a['held']
+        await send(host, cid, 'Second dummy', 'second')
+        session = host.sessions.get(cid)
+        prepare = session._prepare
+        session._prepare = AsyncMock(side_effect=RuntimeError('Dummy preparation failure'))
+        host.draining = None
+        await host.deliver_held()
+        assert len(host.db.deliveries()) == 1
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'failed'
+        assert session._prepare.await_count == 1
+        session._prepare = prepare
+        restarted = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+        await restarted.resume_interrupted()
+        await restarted.sessions.get(cid).running
+        await asyncio.gather(restarted.deliver_held(), restarted.deliver_held())
+        assert [c[0] for c in rig[1][cid].calls] == ['Second dummy']
+        with pytest.raises(Err) as failure:
+            await send(restarted, cid)
+        assert failure.value.code == 'delivery_failed'
+        assert [c[0] for c in rig[1][cid].calls] == ['Second dummy']
+        assert (await send(restarted, cid, mid='manual-retry'))['accepted']
+        await restarted.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['Second dummy', 'Dummy request']
+        assert restarted.db.deliveries(cid, ('held', 'pending', 'running')) == []
+    asyncio.run(go())
+
+
+def test_second_restart_keeps_transferred_queue_and_long_turn(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.draining = {'reason': 'dummy'}
+        await send(host, cid, 'First dummy', 'first')
+        await send(host, cid, 'Second dummy', 'second')
+        provider = rig[1].setdefault(cid, Provider())
+        provider.gates = [asyncio.Event()]
+        host.draining = None
+        await host.deliver_held()
+        session = host.sessions.get(cid)
+        await until(lambda: len(provider.calls) == 1)
+        for i in range(450):
+            host.db.append_event(cid, 'tool.result', {'id': f'dummy-{i}', 'output': 'ok'})
+        await session.detach()
+        restarted = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+        assert [m[0] for m in restarted.db.to_resume[0]['messages']] == ['First dummy', 'Second dummy']
+        await restarted.resume_interrupted()
+        await restarted.sessions.get(cid).running
+        assert [c[0] for c in provider.calls] == ['First dummy', 'First dummy', 'Second dummy']
+        assert len(restarted.db.tail_events(cid, ('message.user',))) == 2
+    asyncio.run(go())
+
+
+def test_completed_turn_does_not_consume_queued_delivery(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        first, second = asyncio.Event(), asyncio.Event()
+        provider.gates = [first, second]
+        await send(host, cid, 'First dummy', 'first')
+        await until(lambda: len(provider.calls) == 1)
+        await send(host, cid, 'Second dummy', 'second')
+        first.set()
+        await until(lambda: len(provider.calls) == 2)
+        assert host.db.delivery(cid, 'first')['state'] == 'done'
+        assert host.db.delivery(cid, 'second')['state'] == 'running'
+        await host.sessions.get(cid).detach()
+        restarted = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+        assert [m[0] for m in restarted.db.to_resume[0]['messages']] == ['Second dummy']
+        await restarted.resume_interrupted()
+        await restarted.sessions.get(cid).running
+        assert [c[0] for c in provider.calls] == ['First dummy', 'Second dummy', 'Second dummy']
+    asyncio.run(go())
+
+
+def test_restart_deduplication_has_no_timeline_lookback(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        ack = await send(host, cid)
+        await host.sessions.get(cid).running
+        for i in range(220):
+            event = host.db.append_event(cid, 'message.user', {'text': f'Dummy history {i}'})
+            host.db.delivery_state(event['seq'], 'done')
+        restarted = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+        assert await send(restarted, cid) == ack
+        assert len(rig[1][cid].calls) == 1
+        # The unique key also protects persistence outside the RPC cache.
+        with pytest.raises(sqlite3.IntegrityError):
+            restarted.db.append_event(cid, 'message.user', {'text': 'Duplicate', 'client_id': 'dummy-id'})
+        assert len([e for e in restarted.db.events(cid) if e['data'].get('client_id') == 'dummy-id']) == 1
+    asyncio.run(go())
+
+
+def test_new_request_waits_for_startup_handoff(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        ev = host.db.append_event(cid, 'message.user', {'text': 'Old dummy', 'attachments': []})
+        host.db.to_resume = host.db._plan_resumes([cid])
+        entered, ready = asyncio.Event(), asyncio.Event()
+        async def attach(*args):
+            entered.set()
+            await ready.wait()
+            return []
+        host.attach_held = AsyncMock(side_effect=attach)
+        recovery = asyncio.create_task(host.resume_interrupted())
+        await entered.wait()
+        fresh = asyncio.create_task(send(host, cid, 'New dummy'))
+        await asyncio.sleep(0)
+        assert cid not in rig[1]
+        ready.set()
+        await asyncio.gather(recovery, fresh)
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['Old dummy', 'New dummy']
+        assert host.db.deliveries(cid, ('pending', 'running')) == []
+        assert ev['seq'] > 0
+    asyncio.run(go())
+
+
+def test_busy_recovery_reports_adopted_messages(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        gate = asyncio.Event()
+        provider.gates = [gate]
+        await send(host, cid)
+        session = host.sessions.get(cid)
+        ev = host.db.append_event(cid, 'message.user', {'text': 'Recovered dummy'})
+        messages = [('Recovered dummy', [], ev['seq'])]
+        assert await session.resume(messages) == 1
+        assert await session.resume(messages) == 0
+        gate.set()
+        await session.running
+        assert [c[0] for c in provider.calls] == ['Dummy request', 'Recovered dummy']
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('auth', [False, True])
+def test_stop_wakes_retry_and_prevents_another_provider_call(rig, auth):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        provider.results = [TurnResult(None, None, None, None, None, True,
+                                      'Dummy authentication failure' if auth else 'usage limit', auth_failed=auth)]
+        session = host.sessions.get(cid)
+        waiting = asyncio.Event()
+        delay = session._retry_delay
+        async def observed_delay(seconds):
+            waiting.set()
+            return await delay(60)
+        session._retry_delay = observed_delay
+        await send(host, cid)
+        await waiting.wait()
+        await session.interrupt()
+        await asyncio.wait_for(session.running, 1)
+        assert len(provider.calls) == 1
+        assert host.db.get_chat(cid)['status'] == 'idle'
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'cancelled'
+        # Stop is scoped to the old turn; a fresh user request still works.
+        await send(host, cid, 'After stop', 'after')
+        await session.running
+        assert len(provider.calls) == 2
+    asyncio.run(go())
+
+
+def test_steered_message_finishes_with_its_owning_turn(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        gate = asyncio.Event()
+        provider.gates = [gate]
+        provider.can_steer = True
+        await send(host, cid)
+        await until(lambda: len(provider.calls) == 1)
+        ack = await send(host, cid, 'A dummy addition', 'addition')
+        assert not ack['queued'] and provider.steered == ['A dummy addition']
+        assert not host.db.delivery(cid, 'addition').get('queued')
+        gate.set()
+        await host.sessions.get(cid).running
+        assert len(provider.calls) == 1
+        assert host.db.delivery(cid, 'addition')['state'] == 'done'
+    asyncio.run(go())
+
+
+def test_multiple_approvals_keep_waiting_until_last_response(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        tasks = [asyncio.create_task(session._approval('Read', {'path': f'dummy-{i}'}, None)) for i in range(2)]
+        await until(lambda: len(session.pending) == 2)
+        first, second = list(session.pending)
+        session.respond(first, 'allow')
+        assert await tasks[0] == 'allow'
+        assert host.db.get_chat(cid)['status'] == 'awaiting_approval'
+        session.respond(second, 'deny')
+        assert await tasks[1] == 'deny'
+        assert host.db.get_chat(cid)['status'] == 'running'
+        assert not session.pending and not session._approval_inputs
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('failure', ['notify', 'broadcast', 'cancel'])
+def test_approval_setup_and_cancellation_always_clean_up(rig, failure):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        if failure == 'notify':
+            session.notify = AsyncMock(side_effect=RuntimeError('Dummy notification failure'))
+        elif failure == 'broadcast':
+            session.broadcast = AsyncMock(side_effect=RuntimeError('Dummy broadcast failure'))
+        task = asyncio.create_task(session._approval('Read', {'path': 'dummy'}, None))
+        if failure == 'cancel':
+            await until(lambda: bool(session.pending))
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if failure == 'cancel' else RuntimeError):
+            await task
+        assert not session.pending and not session._approval_inputs
+        assert host.db.get_chat(cid)['status'] != 'awaiting_approval'
+    asyncio.run(go())
+
+
+def test_legacy_migration_retains_only_unfinished_work(rig):
+    host = rig[0]()
+    cid = chat(host)
+    done = host.db.append_event(cid, 'message.user', {'text': 'Completed held dummy', 'held': True, 'queued': True})
+    host.db.append_event(cid, 'turn.done', {})
+    first = host.db.append_event(cid, 'message.user', {'text': 'Active dummy'})
+    second = host.db.append_event(cid, 'message.user', {'text': 'Queued dummy', 'queued': True})
+    host.db.append_event(cid, 'turn.done', {})
+    held_event = host.db.append_event(cid, 'message.user', {'text': 'Held dummy', 'held': True, 'queued': True})
+    host.db.meta_set('held_sends', [{'chat_id': cid, 'text': 'Held dummy', 'attachments': []}])
+    host.db.update_chat(cid, status='running')
+    with host.db._c:
+        host.db._c.execute('DELETE FROM deliveries')
+        host.db._c.execute("DELETE FROM meta WHERE key='deliveries_migrated'")
+    restarted = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+    assert [m[2] for m in restarted.db.to_resume[0]['messages']] == [second['seq']]
+    assert [m['seq'] for m in restarted.db.deliveries()] == [held_event['seq']]
+    completed = restarted.db.deliveries(cid, ('done',))
+    assert [m['seq'] for m in completed] == [done['seq'], first['seq']]
+    assert restarted.db.meta_get('held_sends') is None
+
+
+def test_preparation_failure_does_not_spend_restart_attempts(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        ev = host.db.append_event(cid, 'message.user', {'text': 'Pending dummy'})
+        for _ in range(3):
+            host = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+            session = host.sessions.get(cid)
+            session._prepare = AsyncMock(side_effect=RuntimeError('Dummy preparation failure'))
+            await host.resume_interrupted()
+            assert host.db.deliveries(cid, ('failed',))[0]['seq'] == ev['seq']
+            assert host.db.deliveries(cid, ('failed',))[0]['attempts'] == 0
+    asyncio.run(go())
+
+
+def test_repeated_crash_is_capped_without_discarding_unstarted_messages(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        provider.gates = [asyncio.Event(), asyncio.Event()]
+        await send(host, cid)
+        await until(lambda: len(provider.calls) == 1)
+        await send(host, cid, 'Queued dummy', 'queued')
+        await host.sessions.detach_all()
+        for count in (2, 3):
+            host = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+            await host.resume_interrupted()
+            await until(lambda: len(provider.calls) == count)
+            if count == 2:
+                await host.sessions.detach_all()
+            else:
+                await host.sessions.get(cid).running
+        assert [c[0] for c in provider.calls] == ['Dummy request', 'Dummy request', 'Queued dummy']
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'cancelled'
+        assert host.db.delivery(cid, 'queued')['state'] == 'done'
+    asyncio.run(go())
+
+
+def test_attached_cli_keeps_its_delivery_and_drains_queued_work(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        gate = asyncio.Event()
+        provider.gates = [gate]
+        await send(host, cid)
+        await until(lambda: len(provider.calls) == 1)
+        await send(host, cid, 'Queued dummy', 'queued')
+        await host.sessions.get(cid).detach()
+        # A new manager adopts the old turn without sending its prompt again.
+        manager = SessionManager(host.db, host.cfg, host.broadcast, AsyncMock())
+        session = manager.get(cid)
+        assert await session.attach({'in_turn': True, 'turn_id': 'dummy-provider-turn',
+                                     'delivery_ids': [host.db.delivery(cid, 'dummy-id')['turn_id']]})
+        assert await session.resume([(m['text'], m['attachments'], m['seq'])
+                                     for m in host.db.deliveries(cid, ('running', 'pending'))]) == 1
+        await session.running
+        assert [c[0] for c in provider.calls] == ['Dummy request', None, 'Queued dummy']
+        assert host.db.deliveries(cid, ('running', 'pending')) == []
+    asyncio.run(go())
+
+
+def test_stop_cancels_queue_durably_but_accepts_a_later_message(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        gate = asyncio.Event()
+        provider.gates = [gate]
+        await send(host, cid)
+        await until(lambda: len(provider.calls) == 1)
+        await send(host, cid, 'Cancelled dummy', 'cancelled')
+        await host.sessions.get(cid).interrupt()
+        await send(host, cid, 'New dummy', 'new')
+        gate.set()
+        await host.sessions.get(cid).running
+        assert [c[0] for c in provider.calls] == ['Dummy request', 'New dummy']
+        assert host.db.delivery(cid, 'cancelled')['state'] == 'cancelled'
+        restarted = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+        assert restarted.db.to_resume == []
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('auth', [False, True])
+def test_stop_during_provider_rebuild_prevents_retry(rig, auth):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        provider.results = [TurnResult(None, None, None, None, None, True,
+                                      'Dummy authentication failure' if auth else 'usage limit', auth_failed=auth)]
+        session = host.sessions.get(cid)
+        entered, release = asyncio.Event(), asyncio.Event()
+        session._retry_delay = AsyncMock(return_value=True)
+        async def swap(*args):
+            entered.set()
+            await release.wait()
+        session._swap_provider = swap
+        await send(host, cid)
+        await entered.wait()
+        await session.interrupt()
+        release.set()
+        await session.running
+        assert len(provider.calls) == 1
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('dialect', ['claude', 'codex'])
+@pytest.mark.parametrize('refusal', ['auth', 'limit', 'initial'])
+def test_stop_during_real_provider_connection_prevents_submission(rig, dialect, refusal):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        entered, release = asyncio.Event(), asyncio.Event()
+        submissions, built = [], []
+        session._retry_delay = AsyncMock(return_value=True)
+
+        def build(row):
+            attempt = len(built)
+            cfg = ProviderConfig('dummy', None, 'ask', '/tmp', None)
+            cls = ClaudeProvider if dialect == 'claude' else CodexProvider
+            provider = cls(cfg, nothing, nothing)
+            built.append(provider)
+            result = TurnResult(None, None, {}, 1, 1)
+            if attempt == 0 and refusal != 'initial':
+                result = TurnResult(None, None, None, None, None, True,
+                                    'Dummy authentication failure' if refusal == 'auth' else 'usage limit',
+                                    auth_failed=refusal == 'auth')
+
+            async def connect():
+                if attempt == (0 if refusal == 'initial' else 1):
+                    entered.set()
+                    await release.wait()
+                if dialect == 'claude':
+                    provider._client = client
+                    return client
+                provider._thread_id = 'dummy-thread'
+
+            if dialect == 'claude':
+                async def query(messages):
+                    async for message in messages:
+                        submissions.append(message['message']['content'])
+                client = SimpleNamespace(query=query, disconnect=AsyncMock(), interrupt=AsyncMock())
+                provider._ensure_client = connect
+                provider._drain = AsyncMock(return_value=result)
+            else:
+                async def write(message):
+                    assert message['method'] == 'turn/start'
+                    submissions.append(message['params']['input'][0]['text'])
+                    await provider._handle({'id': message['id'], 'result': {'turn': {'id': 'dummy-turn'}}})
+                provider._ensure = connect
+                provider._send = write
+                provider._finish_turn = AsyncMock(return_value=result)
+            return provider
+
+        session._build_provider = build
+        try:
+            await send(host, cid)
+            await asyncio.wait_for(entered.wait(), 2)
+            expected = [] if refusal == 'initial' else ['Dummy request']
+            assert submissions == expected
+            await send(host, cid, 'Queued dummy', 'queued')
+            assert await host.h_chat_interrupt(None, {'chat_id': cid}) == {}
+            assert host.db.delivery(cid, 'dummy-id')['state'] == 'cancelled'
+            assert host.db.delivery(cid, 'queued')['state'] == 'cancelled'
+            release.set()
+            await asyncio.wait_for(session.running, 2)
+            assert submissions == expected
+            assert host.db.get_chat(cid)['status'] == 'idle'
+            done = host.db.tail_events(cid, ('turn.done',))
+            assert done[-1]['data']['stop_reason'] == 'interrupted'
+            if dialect == 'claude':
+                assert not built[-1]._turn_active
+            else:
+                assert built[-1]._pending == {}
+
+            # Retrying the cancelled identity stays cancelled; fresh work can run.
+            await send(host, cid)
+            assert submissions == expected
+            await send(host, cid, 'Fresh dummy', 'fresh')
+            await asyncio.wait_for(session.running, 2)
+            assert submissions == [*expected, 'Fresh dummy']
+            assert host.db.delivery(cid, 'fresh')['state'] == 'done'
+            assert host.db.delivery(cid, 'dummy-id')['state'] == 'cancelled'
+            assert host.db.delivery(cid, 'queued')['state'] == 'cancelled'
+        finally:
+            release.set()
+            await session.close()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('session_signal', [False, True])
+def test_claude_stop_survives_internal_reconnect(session_signal):
+    async def go():
+        provider = ClaudeProvider(ProviderConfig('dummy', None, 'ask', '/tmp', None), nothing, nothing)
+        provider.stop_event = asyncio.Event() if session_signal else None
+        entered, release = asyncio.Event(), asyncio.Event()
+        first = SimpleNamespace(query=AsyncMock(side_effect=RuntimeError('Dummy disconnected pipe')),
+                                disconnect=AsyncMock(), interrupt=AsyncMock())
+        second = SimpleNamespace(query=AsyncMock(), disconnect=AsyncMock(), interrupt=AsyncMock())
+        connections = 0
+
+        async def connect():
+            nonlocal connections
+            connections += 1
+            if connections == 2:
+                entered.set()
+                await release.wait()
+            provider._client = first if connections == 1 else second
+            return provider._client
+
+        provider._ensure_client = connect
+        provider._drain = AsyncMock(return_value=TurnResult(None, None, {}, 1, 1))
+        task = asyncio.create_task(provider.run('Dummy request'))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            if session_signal:
+                provider.stop_event.set()
+            else:
+                await provider.interrupt()
+            release.set()
+            result = await asyncio.wait_for(task, 2)
+            assert result.stop_reason == 'interrupted' and not result.is_error
+            first.query.assert_awaited_once()
+            second.query.assert_not_awaited()
+            provider._drain.assert_not_awaited()
+            assert not provider._turn_active
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await provider.close()
+    asyncio.run(go())
+
+
+def test_approval_timeout_does_not_clear_another_waiting_request(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        session.cfg.approval_timeout_s = 0.02
+        first = asyncio.create_task(session._approval('Read', {'path': 'dummy-first'}, None))
+        await until(lambda: len(session.pending) == 1)
+        session.cfg.approval_timeout_s = 10
+        second = asyncio.create_task(session._approval('Read', {'path': 'dummy-second'}, None))
+        await until(lambda: len(session.pending) == 2)
+        assert await first == sessionmod.EXPIRED
+        assert host.db.get_chat(cid)['status'] == 'awaiting_approval'
+        session.respond(next(iter(session.pending)), 'allow')
+        assert await second == 'allow'
+        assert host.db.get_chat(cid)['status'] == 'running'
+    asyncio.run(go())
+
+
+def test_failed_running_recovery_is_retained_without_automatic_restart(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        provider.gates = [asyncio.Event()]
+        await send(host, cid)
+        await until(lambda: len(provider.calls) == 1)
+        await host.sessions.get(cid).detach()
+        for attempt in range(2):
+            host = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+            assert bool(host.db.to_resume) == (attempt == 0)
+            host.sessions.get(cid)._prepare = AsyncMock(side_effect=RuntimeError('Dummy preparation failure'))
+            await host.resume_interrupted()
+            assert host.db.get_chat(cid)['status'] == 'idle'
+            assert host.db.delivery(cid, 'dummy-id')['attempts'] == 1
+    asyncio.run(go())
+
+
+def test_lost_holder_and_pending_plan_are_merged_in_message_order(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        a = host.db.append_event(cid, 'message.user', {'text': 'First dummy'})
+        b = host.db.append_event(cid, 'message.user', {'text': 'Second dummy', 'queued': True})
+        host.db.to_resume = [{'chat_id': cid, 'messages': [('Second dummy', [], b['seq'])]}]
+        host.attach_held = AsyncMock(return_value=[{'chat_id': cid, 'messages': [
+            ('First dummy', [], a['seq']), ('Second dummy', [], b['seq'])]}])
+        await host.resume_interrupted()
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['First dummy', 'Second dummy']
+    asyncio.run(go())
+
+
+def test_cancelled_rpc_can_retry_and_does_not_cancel_its_shared_waiter(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def route(*args):
+            entered.set()
+            await release.wait()
+        host._route_first = route
+        first = asyncio.create_task(send(host, cid))
+        await entered.wait()
+        waiter = asyncio.create_task(send(host, cid))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        assert (await first)['accepted']
+        assert (await send(host, cid))['accepted']
+        await host.sessions.get(cid).running
+        assert len(rig[1][cid].calls) == 1
+    asyncio.run(go())
+
+
+def test_idle_resource_cleanup_does_not_cancel_pending_delivery(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        session._prepare = AsyncMock(side_effect=RuntimeError('Dummy preparation failure'))
+        with pytest.raises(Err) as failure:
+            await send(host, cid)
+        assert failure.value.code == 'delivery_failed'
+        session.last_active -= 100000
+        await host.sessions.reap_idle()
+        assert host.sessions.peek(cid) is None
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'failed'
+        assert (await send(host, cid, mid='manual-retry'))['accepted']
+        await host.sessions.get(cid).running
+        assert len(rig[1][cid].calls) == 1
+    asyncio.run(go())
+
+
+def test_stop_before_turn_started_broadcast_returns_does_not_call_provider(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def broadcast(event):
+            if event['event'] == 'turn.started':
+                entered.set()
+                await release.wait()
+        session = host.sessions.get(cid)
+        session.broadcast = broadcast
+        await send(host, cid)
+        await entered.wait()
+        await session.interrupt()
+        release.set()
+        await session.running
+        assert rig[1][cid].calls == []
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'cancelled'
+    asyncio.run(go())
+
+
+def test_legacy_idle_chat_does_not_restart_a_previously_cancelled_queue(rig):
+    host = rig[0]()
+    cid = chat(host)
+    host.db.append_event(cid, 'message.user', {'text': 'Old dummy'})
+    host.db.append_event(cid, 'message.user', {'text': 'Old queued dummy', 'queued': True})
+    host.db.append_event(cid, 'pool.exhausted', {})
+    with host.db._c:
+        host.db._c.execute('DELETE FROM deliveries')
+        host.db._c.execute("DELETE FROM meta WHERE key='deliveries_migrated'")
+    restarted = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+    assert restarted.db.to_resume == []
+    assert len(restarted.db.deliveries(cid, ('done',))) == 2
+
+
+def test_pool_exhaustion_does_not_consume_restart_held_messages(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.db.append_event(cid, 'message.user', {'text': 'Queued dummy', 'queued': True})
+        event = host.db.append_event(cid, 'message.user', {'text': 'Held dummy', 'queued': True, 'held': True})
+        session = host.sessions.get(cid)
+        session._handover = (None, 'limit')
+        session.pool_next = None
+        assert await session._apply_handover() is None
+        assert [m['seq'] for m in host.db.deliveries()] == [event['seq']]
+    asyncio.run(go())
+
+
+def test_a_slow_recovery_does_not_block_an_unrelated_chat(rig):
+    async def go():
+        host = rig[0]()
+        old, fresh = chat(host), chat(host)
+        host.db.append_event(old, 'message.user', {'text': 'Old dummy'})
+        host.db.to_resume = host.db._plan_resumes([old])
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def attach(cid):
+            assert cid == old
+            entered.set()
+            await release.wait()
+            return []
+        host.attach_held = attach
+        recovery = asyncio.create_task(host.resume_interrupted())
+        await entered.wait()
+        assert (await asyncio.wait_for(send(host, fresh), 1))['accepted']
+        await host.sessions.get(fresh).running
+        release.set()
+        await recovery
+        await host.sessions.get(old).running
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('phase', ['before_run', 'provider_setup'])
+def test_idle_holder_cannot_complete_an_unclaimed_delivery_across_restarts(rig, monkeypatch, phase):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        await send(host, cid, 'Previous dummy', 'previous')
+        await host.sessions.get(cid).running
+        provider = rig[1][cid]
+        run = provider.run
+        previous = host.db.delivery(cid, 'previous')['turn_id']
+        host.draining = {'reason': 'dummy'}
+        ack = await send(host, cid)
+        host.draining = None
+        state = {'in_turn': False, 'delivery_ids': [], 'completed_delivery_ids': [previous]}
+        monkeypatch.setattr(held, 'enabled', lambda: True)
+        monkeypatch.setattr(held, 'clear_detaching', lambda: None)
+        monkeypatch.setattr(held, 'live_keys', lambda: [cid])
+        monkeypatch.setattr(held, 'read_state', lambda key: state)
+
+        async def hold_before_provider(session):
+            entered = asyncio.Event()
+            if phase == 'provider_setup':
+                async def preparing(*args):
+                    entered.set()
+                    await asyncio.Event().wait()
+                provider.run = preparing
+                return entered
+            async def broadcast(event):
+                if event['event'] == 'turn.started':
+                    entered.set()
+                    await asyncio.Event().wait()
+            session.broadcast = broadcast
+            return entered
+
+        # Repeatedly stop after the durable handoff but before the provider
+        # call. The old CLI is idle, with proof only for the previous message.
+        entered = await hold_before_provider(host.sessions.get(cid))
+        await host.deliver_held()
+        await entered.wait()
+        for _ in range(3):
+            await host.sessions.get(cid).detach()
+            host = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+            host.attach_held = Server.attach_held.__get__(host)
+            entered = await hold_before_provider(host.sessions.get(cid))
+            await host.resume_interrupted()
+            await entered.wait()
+            assert host.db.delivery(cid, 'dummy-id')['state'] == 'running'
+            assert host.db.delivery(cid, 'dummy-id')['attempts'] == 1
+            assert await send(host, cid) == ack
+            assert [c[0] for c in rig[1][cid].calls] == ['Previous dummy']
+        await host.sessions.get(cid).detach()
+        provider.run = run
+        host = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+        host.attach_held = Server.attach_held.__get__(host)
+        await host.resume_interrupted()
+        await host.sessions.get(cid).running
+        assert await send(host, cid) == ack
+        assert [c[0] for c in rig[1][cid].calls] == ['Previous dummy', 'Dummy request']
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'done'
+        assert len(host.db.tail_events(cid, ('message.user',))) == 2
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('active', [False, True])
+def test_restart_reattaches_a_receipted_delivery_without_resending(rig, monkeypatch, active):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        provider.gates = [asyncio.Event()]
+        ack = await send(host, cid)
+        await until(lambda: len(provider.calls) == 1)
+        turn_id = host.db.delivery(cid, 'dummy-id')['turn_id']
+        await host.sessions.get(cid).detach()
+        monkeypatch.setattr(held, 'enabled', lambda: True)
+        monkeypatch.setattr(held, 'clear_detaching', lambda: None)
+        monkeypatch.setattr(held, 'live_keys', lambda: [cid])
+        monkeypatch.setattr(held, 'read_state', lambda key: {
+            'in_turn': active, 'delivery_ids': [turn_id] if active else [],
+            'completed_delivery_ids': [] if active else [turn_id]})
+        host = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+        host.attach_held = Server.attach_held.__get__(host)
+        assert await send(host, cid) == ack
+        session = host.sessions.get(cid)
+        if session.running:
+            await session.running
+        assert [c[0] for c in provider.calls] == ['Dummy request'] + ([None] if active else [])
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'done'
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('active', [False, True])
+def test_holder_receipt_owns_only_its_matching_delivery(rig, active):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        first = host.db.append_event(cid, 'message.user', {'text': 'Received dummy'}, turn_id='received')
+        second = host.db.append_event(cid, 'message.user', {'text': 'Unclaimed dummy'}, turn_id='unclaimed')
+        session = host.sessions.get(cid)
+        state = {'in_turn': active, 'delivery_ids': ['received'] if active else [],
+                 'completed_delivery_ids': [] if active else ['received']}
+        assert await session.attach(state) == active
+        assert [m['seq'] for m in host.db.deliveries(cid, ('pending',))] == [second['seq']]
+        await session.resume([('Received dummy', [], first['seq']), ('Unclaimed dummy', [], second['seq'])])
+        await session.running
+        assert [c[0] for c in rig[1][cid].calls] == ([None] if active else []) + ['Unclaimed dummy']
+        assert len(host.db.deliveries(cid, ('done',))) == 2
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('missing', [False, True])
+def test_idle_holder_loss_or_failed_attach_preserves_unfinished_work(rig, monkeypatch, missing):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        ev = host.db.append_event(cid, 'message.user', {'text': 'Unclaimed dummy'}, turn_id='unclaimed')
+        host.db.live_at_start = {cid}
+        monkeypatch.setattr(held, 'enabled', lambda: True)
+        monkeypatch.setattr(held, 'clear_detaching', lambda: None)
+        monkeypatch.setattr(held, 'live_keys', lambda: [] if missing else [cid])
+        monkeypatch.setattr(held, 'read_state', lambda key: {'in_turn': False})
+        monkeypatch.setattr(held, 'stop', AsyncMock())
+        host.sessions.get(cid).attach = AsyncMock(side_effect=RuntimeError('Dummy attach failure'))
+        plans = await Server.attach_held(host, cid)
+        assert plans == [{'chat_id': cid, 'messages': [('Unclaimed dummy', [], ev['seq'])]}]
+        await host._resume_plans(plans)
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['Unclaimed dummy']
+    asyncio.run(go())
+
+
+def test_old_holder_does_not_claim_a_new_unproven_delivery(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        ev = host.db.append_event(cid, 'message.user', {'text': 'Unclaimed dummy'}, turn_id='unclaimed')
+        session = host.sessions.get(cid)
+        await session.attach({'in_turn': False})
+        assert host.db.deliveries(cid, ('pending',))[0]['seq'] == ev['seq']
+        await session.resume([('Unclaimed dummy', [], ev['seq'])])
+        await session.running
+        assert [c[0] for c in rig[1][cid].calls] == ['Unclaimed dummy']
+    asyncio.run(go())
+
+
+def test_self_started_restart_reaches_provider_without_a_user_delivery(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.db.update_chat(cid, provider_session_id='dummy-session', status='running',
+                            last_preview='Previous answer')
+        host.db.append_event(cid, 'tool.use', {'id': 'background-tool', 'tool': 'Read'})
+        host.db.to_resume = host.db._plan_resumes([cid])
+        await host.resume_interrupted()
+        session = host.sessions.get(cid)
+        await session.running
+        assert [c[0] for c in rig[1][cid].calls] == [DB.CARRY_ON]
+        assert host.db.last_spoken(cid, 10) == []
+        assert host.db.get_chat(cid)['title'] == 'Dummy'
+        assert DB.CARRY_ON not in host.db.get_chat(cid)['last_preview']
+    asyncio.run(go())
+
+
+def test_failed_startup_recovery_retries_without_duplicating_uncertain_work(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.db.append_event(cid, 'message.user', {'text': 'Earlier dummy'})
+        host.db.to_resume = host.db._plan_resumes([cid])
+        host.attach_held = AsyncMock(side_effect=OSError('Dummy ownership lookup unavailable'))
+        with pytest.raises(OSError):
+            await send(host, cid, 'Fresh dummy', 'fresh')
+        assert rig[1] == {}
+        host.attach_held = AsyncMock(return_value=[])
+        assert (await send(host, cid, 'Fresh dummy', 'fresh'))['accepted']
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['Earlier dummy', 'Fresh dummy']
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('phase', ['fresh', 'startup', 'pending', 'retry'])
+def test_a_failed_message_does_not_block_or_revive_on_an_independent_send(rig, phase):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        prepare = session._prepare
+        async def fail_old(text, *args, **kwargs):
+            if text == 'Broken dummy':
+                raise ValueError('Dummy permanent preparation rejection')
+            return await prepare(text, *args, **kwargs)
+        session._prepare = fail_old
+        if phase != 'fresh':
+            host.db.append_event(cid, 'message.user', {'text': 'Broken dummy', 'client_id': 'old'})
+            if phase == 'startup':
+                host.db.to_resume = host.db._plan_resumes([cid])
+                await host.resume_interrupted()
+            if phase == 'retry':
+                host.db.append_event(cid, 'message.user', {'text': 'Fresh dummy', 'client_id': 'fresh'})
+        else:
+            with pytest.raises(ValueError):
+                await send(host, cid, 'Broken dummy', 'old')
+        assert (await send(host, cid, 'Fresh dummy', 'fresh'))['accepted']
+        await session.running
+        assert [c[0] for c in rig[1][cid].calls] == ['Fresh dummy']
+        session._prepare = prepare
+        assert (await send(host, cid, 'Another dummy', 'another'))['accepted']
+        await session.running
+        assert [c[0] for c in rig[1][cid].calls] == ['Fresh dummy', 'Another dummy']
+        assert host.db.delivery(cid, 'old')['state'] == 'failed'
+        with pytest.raises(Err) as failure:
+            await send(host, cid, 'Broken dummy', 'old')
+        assert failure.value.code == 'delivery_failed'
+        assert (await send(host, cid, 'Broken dummy', 'manual-retry'))['accepted']
+        await session.running
+        assert [c[0] for c in rig[1][cid].calls] == ['Fresh dummy', 'Another dummy', 'Broken dummy']
+        assert len(host.db.tail_events(cid, ('message.user',))) == 4
+    asyncio.run(go())
+
+
+def test_queued_preparation_failure_requires_an_explicit_retry_even_with_cached_ack(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        provider = rig[1].setdefault(cid, Provider())
+        gate = asyncio.Event()
+        provider.gates = [gate]
+        await send(host, cid)
+        await until(lambda: len(provider.calls) == 1)
+        session = host.sessions.get(cid)
+        prepare = session._prepare
+        async def fail_queued(text, *args, **kwargs):
+            if text == 'Queued dummy':
+                raise OSError('Dummy temporary preparation failure')
+            return await prepare(text, *args, **kwargs)
+        session._prepare = fail_queued
+        queued_ack = await send(host, cid, 'Queued dummy', 'queued')
+        assert queued_ack['queued']
+        await send(host, cid, 'Following dummy', 'following')
+        gate.set()
+        await session.running
+        session._prepare = prepare
+        await send(host, cid, 'Fresh dummy', 'fresh')
+        await session.running
+        assert [c[0] for c in provider.calls] == ['Dummy request', 'Following dummy', 'Fresh dummy']
+        with pytest.raises(Err) as failure:
+            await send(host, cid, 'Queued dummy', 'queued')
+        assert failure.value.code == 'delivery_failed'
+        assert [c[0] for c in provider.calls] == ['Dummy request', 'Following dummy', 'Fresh dummy']
+        assert (await send(host, cid, 'Queued dummy', 'manual-retry'))['accepted']
+        await session.running
+        assert [c[0] for c in provider.calls] == ['Dummy request', 'Following dummy', 'Fresh dummy', 'Queued dummy']
+    asyncio.run(go())
+
+
+
+def test_failed_holder_attachment_still_resumes_a_self_started_turn(rig, monkeypatch):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.db.update_chat(cid, provider_session_id='dummy-session')
+        host.db.append_event(cid, 'tool.use', {'id': 'background-tool', 'tool': 'Read'})
+        monkeypatch.setattr(held, 'enabled', lambda: True)
+        monkeypatch.setattr(held, 'clear_detaching', lambda: None)
+        monkeypatch.setattr(held, 'live_keys', lambda: [cid])
+        monkeypatch.setattr(held, 'read_state', lambda key: {'in_turn': True})
+        monkeypatch.setattr(held, 'stop', AsyncMock())
+        host.sessions.get(cid).attach = AsyncMock(side_effect=OSError('Dummy attach failure'))
+        plans = await Server.attach_held(host, cid)
+        assert plans == [{'chat_id': cid, 'messages': [(DB.CARRY_ON, [], None)]}]
+        await host._resume_plans(plans)
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == [DB.CARRY_ON]
+    asyncio.run(go())
+
+
+def test_explicit_failed_retry_during_restart_is_held(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        prepare = session._prepare
+        session._prepare = AsyncMock(side_effect=OSError('Dummy temporary failure'))
+        with pytest.raises(Err):
+            await send(host, cid)
+        session._prepare = prepare
+        host.draining = {'reason': 'dummy'}
+        with pytest.raises(Err):
+            await send(host, cid)
+        ack = await send(host, cid, mid='manual-retry')
+        assert ack['held'] and ack['queued']
+        assert host.db.delivery(cid, 'manual-retry')['state'] == 'held'
+        host.draining = None
+        await host.deliver_held()
+        await session.running
+        assert [c[0] for c in rig[1][cid].calls] == ['Dummy request']
+    asyncio.run(go())
+
+
+def test_uncertain_holder_stop_blocks_replay_until_reconciliation_succeeds(rig, monkeypatch):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.db.append_event(cid, 'message.user', {'text': 'Earlier dummy'}, turn_id='old-turn')
+        host.db.live_at_start = {cid}
+        host.attach_held = Server.attach_held.__get__(host)
+        monkeypatch.setattr(held, 'enabled', lambda: True)
+        monkeypatch.setattr(held, 'clear_detaching', lambda: None)
+        monkeypatch.setattr(held, 'live_keys', lambda: [cid])
+        monkeypatch.setattr(held, 'read_state', lambda key: {'in_turn': True})
+        monkeypatch.setattr(held, 'stop', AsyncMock(return_value=False))
+        host.sessions.get(cid).attach = AsyncMock(side_effect=OSError('Dummy attach failure'))
+        with pytest.raises(RuntimeError, match='previous provider stopped'):
+            await send(host, cid, 'Fresh dummy', 'fresh')
+        assert rig[1] == {}
+        assert len(host.db.deliveries(cid, ('running',))) == 1
+        monkeypatch.setattr(held, 'stop', AsyncMock(return_value=True))
+        await send(host, cid, 'Fresh dummy', 'fresh')
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['Earlier dummy', 'Fresh dummy']
+    asyncio.run(go())

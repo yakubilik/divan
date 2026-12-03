@@ -243,6 +243,7 @@ async def scenario_queue_interrupt(db):
     s._make_provider = lambda c: _gated(orig(c), gate)
 
     await s.send("first", None)
+    await asyncio.sleep(0)  # The first provider call is already in flight when Stop arrives.
     await s.send("second", None)
     check(len(s.queued) == 1, "the second one is waiting")
     await s.interrupt()

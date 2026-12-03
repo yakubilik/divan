@@ -80,14 +80,18 @@ def test_a_turn_runs_through_the_holder(fake):
     async def go():
         ev: list = []
         p = provider("held-plain", ev)
-        res = await asyncio.wait_for(p.run("hello"), 30)
-        assert not res.is_error, res.error
-        assert text_of(ev).strip() == "w0 w1 w2 w3"
-        st = held.read_state("held-plain")
-        assert st and not st["in_turn"]
-        assert "held-plain" in held.live_keys()
-        await p.close()                                   # closed on purpose: the CLI stops
-        assert await wait_for(lambda: "held-plain" not in held.live_keys())
+        try:
+            res = await asyncio.wait_for(p.run("hello"), 30)
+            assert not res.is_error, res.error
+            assert text_of(ev).strip() == "w0 w1 w2 w3"
+            st = held.read_state("held-plain")
+            assert st and not st["in_turn"]
+            assert "held-plain" in held.live_keys()
+            await p.close()                               # closed on purpose: the CLI stops
+            assert await wait_for(lambda: "held-plain" not in held.live_keys())
+        finally:
+            await p.close()
+            await held.stop("held-plain")
     asyncio.run(go())
 
 

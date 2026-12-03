@@ -116,7 +116,7 @@ def test_the_server_resumes_a_turn_it_could_not_take_back(monkeypatch, config_ke
         monkeypatch.setattr(srv.sessions.get(cid), "attach", attach)
         plans = await srv.attach_held()
         assert stopped == [cid]
-        assert plans == [{"chat_id": cid, "messages": [("apply the plan", [])]}]
+        assert plans == [{"chat_id": cid, "messages": [("apply the plan", [], srv.db.deliveries(cid, ("pending",))[0]["seq"])]}]
     asyncio.run(go())
 
 
@@ -134,5 +134,5 @@ def test_a_turn_whose_holder_went_during_the_restart_is_resumed(monkeypatch, con
         monkeypatch.setattr(held, "enabled", lambda: True)
         monkeypatch.setattr(held, "live_keys", lambda: [])
         plans = await srv.attach_held()
-        assert plans == [{"chat_id": cid, "messages": [("ship it", [])]}]
+        assert plans == [{"chat_id": cid, "messages": [("ship it", [], srv.db.deliveries(cid, ("pending",))[0]["seq"])]}]
     asyncio.run(go())
