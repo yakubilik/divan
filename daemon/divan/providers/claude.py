@@ -844,7 +844,14 @@ class ClaudeProvider(Provider):
         # flight would report the connection itself as something the model had
         # said unasked.
         self._turn_active = True
+        interrupted = self._interrupted
         self._interrupted = False
+        if interrupted:
+            # Stop leaves background replies on the old stream. They carry no
+            # query identity and may arrive even after the next query, so an
+            # inbox flush cannot separate them. Resume on a fresh connection
+            # after the interrupted turn has finished draining.
+            await self.close()
         client = await self._ensure_client()
         started = time.monotonic()
 
