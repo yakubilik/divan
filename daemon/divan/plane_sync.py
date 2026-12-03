@@ -257,9 +257,9 @@ class PlaneSync:
             batch = {"items": items, "watermark": watermark}
             self.state["pending"][pid] = batch
             self._save()
-        elif any(item.get("queue_retry") for item in batch["items"]):
-            # The prior batch contains a rejected or uncertain queue add. Poll
-            # beyond its downloaded watermark, including edits to that card.
+        elif any(item.get("queue_retry") or item.get("http_retry") for item in batch["items"]):
+            # Retry one card without stopping intake for its project. Keep HTTP
+            # progress (such as a completed return PATCH) when newer edits arrive.
             fresh, watermark = await self._changed(c, pid, batch["watermark"])
             if fresh:
                 fresh_ids = {item["id"] for item in fresh}
@@ -271,10 +271,21 @@ class PlaneSync:
             await self._meta(c, pid)
         for _ in range(len(batch["items"])):
             item = batch["items"][0]
-            complete = await self._item(c, slug, pid, item, done)
+            try:
+                complete = await self._item(c, slug, pid, item, done)
+                if not complete:
+                    item["queue_retry"] = True
+            except httpx.HTTPError as error:
+                # Missing items cannot be delivered; access, transport and server
+                # failures remain durable retries, never successful operations.
+                complete = (isinstance(error, httpx.HTTPStatusError)
+                            and error.response.status_code in (404, 410))
+                log.warning("plane item %s %s: %s", item["id"],
+                            "removed" if complete else "retry", error)
+                if not complete:
+                    item["http_retry"] = True
             batch["items"].pop(0)
             if not complete:
-                item["queue_retry"] = True
                 batch["items"].append(item)
             self._save()
         if batch["items"]:

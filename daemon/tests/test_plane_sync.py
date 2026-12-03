@@ -317,6 +317,64 @@ def test_return_comment_retries_after_the_item_has_moved_to_todo(tmp_path):
     assert len(plane.notes["projects/p1/issues/a/comments/"]) == 1
 
 
+@pytest.mark.parametrize("code", [404, 410])
+@pytest.mark.parametrize("method,suffix", [("PATCH", ""), ("GET", "comments/"), ("POST", "comments/")])
+def test_deleted_item_does_not_block_current_or_later_intake(tmp_path, code, method, suffix):
+    plane, sync, filed = start_item(tmp_path)
+    plane.put("deleted", state="s-prog")
+    path = "projects/p1/issues/deleted/" + suffix
+    plane.failures.extend([(method, path, code)] * 4)
+    result = asyncio.run(sync.run_once())
+    assert [s["title"] for s in filed] == ["item a"]
+    assert result["returned"] == 0 and not sync.state["pending"]
+    del plane.items["deleted"]
+    sync = restart(sync)
+    plane.put("later", state="s-prog", labels=["l-bot"])
+    asyncio.run(sync.run_once())
+    asyncio.run(sync.run_once())
+    assert [s["title"] for s in filed] == ["item a", "item later"]
+    assert sum(m == method and p == path for m, p, _ in plane.calls) == 1
+
+
+@pytest.mark.parametrize("code", [401, 403, 429, 500])
+@pytest.mark.parametrize("method,suffix", [("PATCH", ""), ("POST", "comments/")])
+def test_http_retry_survives_restart_without_blocking_new_intake(tmp_path, code, method, suffix):
+    plane, sync, filed = start_item(tmp_path)
+    plane.put("retry", state="s-prog")
+    path = "projects/p1/issues/retry/" + suffix
+    plane.failures.extend([(method, path, code)] * 2)
+    asyncio.run(sync.run_once())
+    assert [s["title"] for s in filed] == ["item a"]
+    sync = restart(sync)
+    plane.put("later", state="s-prog", labels=["l-bot"])
+    asyncio.run(sync.run_once())
+    assert [s["title"] for s in filed] == ["item a", "item later"]
+    saved = json.loads(sync.state_path.read_text())
+    assert [i["id"] for i in saved["pending"][PID]["items"]] == ["retry"]
+    assert saved["seen"][PID] == ""
+    sync = restart(sync)
+    asyncio.run(sync.run_once())
+    asyncio.run(sync.run_once())
+    assert not sync.state["pending"] and len(filed) == 2
+    assert len(plane.notes["projects/p1/issues/retry/comments/"]) == 1
+    assert sum(m == "PATCH" and p == "projects/p1/issues/retry/"
+               for m, p, _ in plane.calls) == (3 if method == "PATCH" else 1)
+
+
+def test_return_comment_with_lost_response_is_not_posted_again_after_restart(tmp_path):
+    plane, sync, filed = start_item(tmp_path)
+    plane.put("retry", state="s-prog")
+    plane.lose_comment_response = True
+    asyncio.run(sync.run_once())
+    assert len(filed) == 1
+    assert sync.state["pending"][PID]["items"][0]["returned"]
+    sync = restart(sync)
+    plane.put("later", state="s-prog", labels=["l-bot"])
+    asyncio.run(sync.run_once())
+    assert not sync.state["pending"] and len(filed) == 2
+    assert len(plane.notes["projects/p1/issues/retry/comments/"]) == 1
+
+
 def test_checkpoint_write_failure_restores_memory_before_retry(tmp_path, monkeypatch):
     plane, sync, filed = start_item(tmp_path)
     original = type(sync.state_path).replace
