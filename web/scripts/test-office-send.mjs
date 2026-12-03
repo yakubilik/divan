@@ -102,7 +102,70 @@ try {
   const uncertain = pending.at(-1);
   assert.equal(uncertain.body.client_id, retry.body.client_id, 'unclassified HTTP failure retains the uncertain identity');
   uncertain.resolve({ ok: true }); await tick();
-  console.log('Office keyboard focus, composition, single-flight send, retry identity and chat ownership passed');
+  input.value = 'Repeat the command';
+  send.click();
+  const original = pending.at(-1);
+  original.reject(new Error('Lost acknowledgement')); await tick();
+  for (const text of ['Changed draft', 'Repeat the command']) {
+    input.value = text;
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  }
+  send.click();
+  const edited = pending.at(-1);
+  assert.notEqual(edited.body.client_id, original.body.client_id,
+    'Editing back to identical text after an uncertain send starts a new command');
+  edited.resolve({ ok: true }); await tick();
+  const edit = text => {
+    input.value = text;
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  };
+  const uncertainByChat = new Map();
+  for (const id of ['a', 'b']) {
+    dom.window.openChat({ id, title: `Chat ${id}` });
+    edit('Shared command');
+    send.click();
+    uncertainByChat.set(id, pending.at(-1));
+    pending.at(-1).reject(new Error('Lost acknowledgement')); await tick();
+    send.click();
+    assert.equal(pending.at(-1).body.client_id, uncertainByChat.get(id).body.client_id,
+      'An unchanged retry retains its identity in each chat');
+    pending.at(-1).reject(new Error('Still uncertain')); await tick();
+  }
+  assert.notEqual(uncertainByChat.get('a').body.client_id, uncertainByChat.get('b').body.client_id,
+    'Equal text in different chats has distinct command identities');
+  for (const id of ['a', 'b']) {
+    dom.window.openChat({ id, title: `Chat ${id}` });
+    edit('Shared command');
+    send.click();
+    assert.notEqual(pending.at(-1).body.client_id, uncertainByChat.get(id).body.client_id,
+      'Typing a new draft after reopening a chat cannot revive its uncertain command');
+    pending.at(-1).resolve({ ok: true }); await tick();
+  }
+  for (const outcome of ['success', 'terminal', 'lost']) {
+    dom.window.openChat({ id: 'a', title: 'Chat A' });
+    edit('Shared command');
+    send.click();
+    const late = pending.at(-1), count = pending.length;
+    dom.window.openChat({ id: 'b', title: 'Chat B' });
+    dom.window.openChat({ id: 'a', title: 'Chat A' });
+    edit('Shared command');
+    keydown(input);
+    send.click();
+    assert.equal(pending.length, count, 'Switching bubbles cannot bypass the in-flight send guard');
+    if (outcome === 'success') late.resolve({ ok: true });
+    else if (outcome === 'terminal') {
+      late.resolve({ ok: false, status: 409, json: async () => ({ code: 'delivery_failed' }) });
+    } else late.reject(new Error('Lost acknowledgement'));
+    await tick();
+    assert.equal(input.value, 'Shared command', 'A stale completion cannot clear the reopened draft');
+    assert.equal(state.textContent, '', 'A stale completion cannot overwrite the reopened status');
+    assert.ok(!input.disabled && !send.disabled);
+    send.click();
+    assert.notEqual(pending.at(-1).body.client_id, late.body.client_id,
+      'A reopened and edited draft keeps its new intent after a stale completion');
+    pending.at(-1).resolve({ ok: true }); await tick();
+  }
+  console.log('Office keyboard focus, composition, single-flight send, draft intent and stale callbacks passed');
 } finally {
   dom.window.close();
 }
