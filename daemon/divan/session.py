@@ -631,13 +631,13 @@ class ChatSession:
         in its preview, so the list says why nothing is happening and when it
         will. Whatever is queued behind the turn waits with it.
         """
-        at = time.strftime("%H:%M", time.localtime(until))
-        await self.emit("pool.waiting", {"until": until, "same_account": stay}, True)
-        await self._set_status("running", last_preview=f"Usage limit — carries on at {at}")
-        log.info("chat %s: waiting for the limit until %s (%s)", self.chat_id, at,
-                 "same account" if stay else "every account is spent")
-        self._wake = self._stopped
+        self._wake = asyncio.Event()
         try:
+            at = time.strftime("%H:%M", time.localtime(until))
+            await self.emit("pool.waiting", {"until": until, "same_account": stay}, True)
+            await self._set_status("running", last_preview=f"Usage limit — carries on at {at}")
+            log.info("chat %s: waiting for the limit until %s (%s)", self.chat_id, at,
+                     "same account" if stay else "every account is spent")
             await asyncio.wait_for(self._wake.wait(), max(0.0, until - time.time()) + RESET_SLACK_S)
             return False
         except asyncio.TimeoutError:
@@ -655,7 +655,7 @@ class ChatSession:
         for _ in range(MAX_WAITS):
             if not isinstance(plan, Wait):
                 break
-            if not await self._wait_for_reset(plan.until, plan.stay):
+            if self._stopped.is_set() or not await self._wait_for_reset(plan.until, plan.stay):
                 return None
             chat = self.db.get_chat(self.chat_id) or chat
             # A CLI process that sat through a long sleep is not one to trust.
