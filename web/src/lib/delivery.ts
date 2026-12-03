@@ -197,6 +197,7 @@ export function supersedeDraftDelivery(key: string) {
 export function supersedeDeliveries(key: string) {
   // Explicit global retirement also revokes snapshots in other panels.
   localStorage.setItem(REVOCATION + key, newDeliveryId());
+  try { remember(key, null); } catch { /* Other tabs still observe the durable revocation. */ }
   for (const d of Object.values(read()).filter((d) => d.key === key)) finishDelivery(d.id, true);
   compactLegacy();
 }

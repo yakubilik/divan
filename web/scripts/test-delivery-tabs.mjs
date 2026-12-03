@@ -101,6 +101,8 @@ try {
   reloaded = await tab();
   assert.equal(reloaded.beginDelivery('studio/pending', 'Still uncertain', []), pending);
   assert.ok(localStorage.length < 20, 'abandoned records do not accumulate');
+  assert.ok(first.page.sessionStorage.getItem('rac.delivery.recovery.v1/studio/abandoned').length < 100,
+    "explicit retirement also releases this tab's snapshot payload");
   const fresh = first.beginDelivery('studio/fresh', 'A new durable request', []);
   assert.equal((await tab()).beginDelivery('studio/fresh', 'A new durable request', []), fresh);
 
