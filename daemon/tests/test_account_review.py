@@ -786,20 +786,22 @@ def test_environment_key_validation_does_not_access_keychain(monkeypatch, tmp_pa
     assert all(not home.exists() for home in staged)
 
 
-@pytest.mark.parametrize('auth', [False, True])
+@pytest.mark.parametrize('refusal', ['auth', 'unconfirmed_limit', 'confirmed_limit'])
 @pytest.mark.parametrize('switch', [False, True])
 @pytest.mark.parametrize('silent', [False, True])
-def test_rejected_retry_delivers_original_message_and_attachments(host, tmp_path, monkeypatch, auth, switch, silent):
+def test_rejected_retry_delivers_original_message_and_attachments(host, tmp_path, monkeypatch, refusal, switch, silent):
     async def go():
         chat, s = chat_session(host, tmp_path)
         host.db.append_event(chat['id'], 'message.assistant', {'text': 'Earlier context.'})
         plan = 'b' if switch else pool.Wait(123, True)
-        s.pool_pick = AsyncMock(side_effect=[None, plan, None])
+        s.pool_pick = AsyncMock(side_effect=[None, None] if refusal == 'confirmed_limit' else [None, plan, None])
+        if refusal == 'confirmed_limit':
+            s._windows_allow = lambda _account: False
         s.pool_next = AsyncMock(return_value=plan)
         s._wait_for_reset = AsyncMock(return_value=True)
         monkeypatch.setattr(sessions, 'LIMIT_BLIP_DELAY_S', 0)
         monkeypatch.setattr(sessions, 'AUTH_RETRY_DELAY_S', 0)
-        failed = TurnResult(None, None, None, None, None, True, 'Usage limit', auth_failed=auth)
+        failed = TurnResult(None, None, None, None, None, True, 'Usage limit', auth_failed=refusal == 'auth')
         provider = SimpleNamespace(run=AsyncMock(side_effect=[failed,
             TurnResult('dummy-new', None, None, None, None, False)]),
             close=AsyncMock(), has_pending=lambda: False, interrupt=AsyncMock())
@@ -815,6 +817,53 @@ def test_rejected_retry_delivers_original_message_and_attachments(host, tmp_path
         if switch:
             assert 'Earlier context.' in prompt
         assert host.db.get_chat(chat['id'])['account_id'] == ('b' if switch else 'a')
+        await s.close()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('confirmed', [False, True])
+@pytest.mark.parametrize('switch', [False, True])
+@pytest.mark.parametrize('output', ['text.delta', 'message.assistant', 'tool.use', 'continuation', 'interrupt'])
+def test_limit_after_work_resumes_without_replaying_request(host, tmp_path, monkeypatch, confirmed, switch, output):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        plan = 'b' if switch else pool.Wait(123, True)
+        s.pool_pick = AsyncMock(return_value=None)
+        s.pool_next = AsyncMock(return_value=plan)
+        s._wait_for_reset = AsyncMock(return_value=True)
+        s._windows_allow = lambda _account: not confirmed
+        monkeypatch.setattr(sessions, 'LIMIT_BLIP_DELAY_S', 0)
+        failed = TurnResult('dummy-resume', None, None, None, None, True, 'Usage limit')
+        ok = TurnResult('dummy-new', None, None, None, None, False)
+
+        async def run(prompt, attachments):
+            if provider.run.await_count > 1:
+                return ok
+            if output == 'continuation':
+                return ok
+            if output == 'interrupt':
+                await s.handover()
+            else:
+                await s.emit(output, {'text': 'First step completed.', 'id': 'dummy-tool',
+                                      'tool': 'Bash', 'input': {'command': 'dummy-action'}}, True)
+            return failed
+
+        provider = SimpleNamespace(run=AsyncMock(side_effect=run),
+            run_continuation=AsyncMock(return_value=failed), close=AsyncMock(),
+            has_pending=lambda: output == 'continuation' and not provider.run_continuation.await_count,
+            interrupt=AsyncMock())
+        s._make_provider = Mock(return_value=provider)
+        await s.send('Perform the action once.', [{'path': '/dummy/image.png', 'kind': 'image'}])
+        await s.running
+        assert provider.run.await_count == 2
+        prompt, sent = provider.run.call_args.args
+        blip = output == 'continuation' and not confirmed
+        expected = sessions.REVIVE_PROMPT if blip else sessions.HANDOVER_NOTE if switch else sessions.RESUME_NOTE
+        assert prompt.endswith(expected)
+        assert sent is None
+        assert s.pool_next.await_count == (0 if blip else 1)
+        if output == 'continuation':
+            provider.run_continuation.assert_awaited_once()
         await s.close()
     asyncio.run(go())
 

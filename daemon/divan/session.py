@@ -244,6 +244,7 @@ class ChatSession:
         # underneath a coroutine that is still draining it.
         self._handover: tuple[str | None, str] | None = None
         self._retry_handover = False
+        self._turn_has_output = False
         #: What a silent turn was asked: on no timeline, so a move to another
         #: sign-in has to carry it along itself.
         self._unsaid: str | None = None
@@ -263,6 +264,8 @@ class ChatSession:
     # ── events ─────────────────────────────────────────────────────────────
     async def emit(self, type_: str, payload: dict, persist: bool, *,
                    quota_generation: int | None = None) -> None:
+        if type_ in ("text.delta", "thinking.delta", "message.assistant", "tool.use", "tool.result"):
+            self._turn_has_output = True
         # A finished assistant message may name files it wants seen; they ride
         # along as `attachments` (see attachments.py). Done here, not in the
         # providers, so every provider's messages carry them the same way.
@@ -1207,6 +1210,7 @@ class ChatSession:
                     continuation: bool = False) -> None:
         assert self.provider is not None
         owner = self._provider_owner
+        self._turn_has_output = False
         self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
         prompt = note = None
@@ -1274,6 +1278,9 @@ class ChatSession:
             if res.session_id and owner:
                 self._remember_session(owner, res.session_id)
             self._handover = (None, "limit")
+            # A refusal before any work needs the original words and files;
+            # after output, resume instead of asking for the same actions again.
+            self._retry_handover = not continuation and not self._turn_has_output
         if self._handover is not None:
             # Stopped mid-sentence on purpose. Nothing goes idle, nothing is
             # reported as done, and no notification is sent for work that is
@@ -1382,7 +1389,8 @@ class ChatSession:
 
     async def _past_limit_blip(self, res, owner, prompt, attachments):
         """One quiet retry for a limit refusal the account's windows do not back (A91)."""
-        if not (res.is_error and LIMIT_BLIP_RE.search(res.error or "")) or self._handover is not None:
+        if (not (res.is_error and LIMIT_BLIP_RE.search(res.error or ""))
+                or self._handover is not None or self._turn_has_output):
             return res, owner
         chat = self.db.get_chat(self.chat_id)
         if chat is None or not self._windows_allow(chat.get("account_id")):
