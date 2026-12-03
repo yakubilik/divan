@@ -207,7 +207,7 @@ const ready = (async () => {
       checks.push(['phone: the Chat place is the list of chats, a chat opened cold goes back to it, /chat/<id> draws one cold, and with none there is a box to talk into',
         eq(landed, []) && rows && eq(back, ['/chat'])
         // an empty chat opens on a greeting, not its title
-        && /(What's up|What are we building today|Where were we|What's on your mind|Ready when you are|Where do we start)/.test(cold)
+        && /(What(?:'|&#x27;|&#39;)s up|What are we building today|Where were we|What(?:'|&#x27;|&#39;)s on your mind|Ready when you are|Where do we start)/.test(cold)
         && none.includes('Talk to Hermes')]);
     }
 
