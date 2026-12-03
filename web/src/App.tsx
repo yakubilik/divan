@@ -1,5 +1,6 @@
 import type { ApprovalResponse } from './lib/approval-input';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t, type Key } from './lib/i18n';
 import { useLangPacks } from './lib/lang';
 import { RADIUS, SHADOW, T, setThemeChoice, themeCss, useTheme } from './lib/theme';
 import { KEYFRAMES, P, mono } from './ui/kit';
@@ -1037,8 +1038,7 @@ export function App() {
                 // is made on the computer until it is sent.
                 <div data-first-word style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
                   {!!fleet.focus && <DraftHead hostKey={fleet.focus} picks={draftPicks} onPicks={setDraftPicks} />}
-                  <div style={{ flex: 1 }} />
-                  <p className="dv-meta" style={{ margin: '0 0 4px', textAlign: 'center' }}>No conversation yet.</p>
+                  <Hello name={fleet.focus ? fleet.hosts[fleet.focus]?.info?.owner_name : undefined} />
                   <div style={{ width: '100%', maxWidth: 800, margin: '0 auto', flexShrink: 0 }}>
                     <ChatComposer
                       chat={null} hostKey={fleet.focus ?? ''} busy={false} sending={false}
@@ -1212,4 +1212,20 @@ function placeName(p: Place, view: ReturnType<typeof useDivanView>): string {
   if (p.card) return name;
   if (p.tab === 'board') return `${name} · Board`;
   return name;
+}
+
+const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
+
+/** The empty chat's opener, picked once, with the person's name when the
+ *  computer knows it. */
+function Hello({ name }: { name?: string }) {
+  const [key] = useState(() => HELLOS[Math.floor(Math.random() * HELLOS.length)]);
+  const who = name?.trim();
+  return (
+    <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+      <p style={{ margin: 0, fontSize: 28, lineHeight: '34px', fontWeight: 600, letterSpacing: '-0.025em', textAlign: 'center' }}>
+        {t(key, { name: who ? `, ${who}` : '' })}
+      </p>
+    </div>
+  );
 }
