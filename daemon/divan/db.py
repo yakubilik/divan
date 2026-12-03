@@ -169,11 +169,16 @@ class DB:
                 # work, so it is told to carry on. 3 Dec 2026: such a turn was cut
                 # by a restart and the chat only said "send again", which nobody
                 # could, having sent nothing.
+                # Only one that had begun: a queued question's turn cut before
+                # its CLI had it has nothing yet, and is not the model's to guess.
                 chat = self.get_chat(cid) or {}
-                if not chat.get("provider_session_id"):
+                end = self._last_turn_end(cid)
+                if not chat.get("provider_session_id") or not self._c.execute(
+                        "SELECT 1 FROM events WHERE chat_id=? AND seq>? AND type IN "
+                        "('tool.use', 'message.assistant') LIMIT 1", (cid, end)).fetchone():
                     self.close_interrupted_turn(cid)
                     continue
-                seq = -self._last_turn_end(cid)   # apart from any message's seq
+                seq = -end                        # apart from any message's seq
                 run = [(self.CARRY_ON, [])]
             prev = tries.get(cid) or {}
             n = int(prev.get("tries", 0)) if prev.get("seq") == seq else 0

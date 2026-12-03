@@ -860,6 +860,10 @@ class ChatSession:
             # No resume id means a session with no memory of this chat.
             self._recap = (None if chat.get("provider_session_id")
                            else self._build_recap(text))
+        # Divan's own nudge to carry on is nobody's words: not a name, not a preview.
+        if text == getattr(self.db, "CARRY_ON", None):
+            await self._set_status("running")
+            return chat
         if is_untitled(chat["title"]) or self._named_for_agent(chat):
             self.db.update_chat(self.chat_id, title=with_project(
                 secrets.shown(text).strip().split("\n")[0], self.policy.project_for(chat["cwd"])))
