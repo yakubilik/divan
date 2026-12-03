@@ -343,6 +343,7 @@ class Server:
         self.outbox: dict[WebSocket, Outbox] = {}
         self.writers: dict[WebSocket, asyncio.Task] = {}
         self._dispatches: set[asyncio.Task] = set()   # requests being answered
+        self._send_dispatches: dict[str, set[asyncio.Task]] = {}  # survives socket reconnects
         self.conns: dict[WebSocket, Conn] = {}
         # device id -> when each of its recent `client.note`s arrived (monotonic).
         self._notes: dict[str, list[float]] = {}
@@ -3002,6 +3003,15 @@ class Server:
         code, reason = None, ""
         pending: set[asyncio.Task] = set()
         sends: set[asyncio.Task] = set()
+
+        def sent(task):
+            sends.discard(task)
+            owned = self._send_dispatches.get(dev.id)
+            if owned is not None:
+                owned.discard(task)
+                if not owned:
+                    self._send_dispatches.pop(dev.id, None)
+
         try:
             while True:
                 raw = await ws.receive_text()
@@ -3013,7 +3023,7 @@ class Server:
                 # that is not a string used to raise inside the task, outside its
                 # try, and the phone got no answer while the log got "Task
                 # exception was never retrieved".
-                if not isinstance(req, dict) or not isinstance(req.get("type", ""), str):
+                if not isinstance(req, dict) or not isinstance(req.get("type"), str):
                     rid = req.get("id") if isinstance(req, dict) else None
                     await self.send_to(ws, {"id": rid, "type": "error", "data": {
                         "message": "a request is an object with a string type", "code": "bad_request"}})
@@ -3024,7 +3034,9 @@ class Server:
                     break
                 # Held until done: the loop keeps only a weak reference to a
                 # task, so one nobody holds can be collected mid-flight.
-                if len(pending) >= REQUESTS_MAX and req["type"] not in URGENT_TYPES:
+                if ((len(pending) >= REQUESTS_MAX and req["type"] not in URGENT_TYPES)
+                        or (req["type"] == "chat.send"
+                            and len(self._send_dispatches.get(dev.id, ())) >= REQUESTS_MAX)):
                     await self.send_to(ws, {"id": req.get("id"), "type": "error", "data": {
                         "code": "busy", "message": "too many requests in progress; try again"}})
                     continue
@@ -3035,7 +3047,8 @@ class Server:
                 task.add_done_callback(self._dispatches.discard)
                 if req["type"] == "chat.send":
                     sends.add(task)
-                    task.add_done_callback(sends.discard)
+                    self._send_dispatches.setdefault(dev.id, set()).add(task)
+                    task.add_done_callback(sent)
                 if req["type"] in URGENT_TYPES:
                     # Keep heartbeats tracked, with at most one beyond the
                     # normal request limit while this receive loop waits.

@@ -74,6 +74,7 @@ def rig(tmp_path, monkeypatch):
         host.broadcast = AsyncMock()
         host.sessions = SessionManager(host.db, host.cfg, host.broadcast, AsyncMock())
         host._sent = {}
+        host._send_dispatches = {}
         host._send_locks = {}
         host._recovery = None
         host.draining = None
@@ -1329,6 +1330,7 @@ def test_disconnected_chat_send_stays_owned_but_shutdown_can_cancel(rig, checkpo
                     task.cancel()
                 await asyncio.wait_for(asyncio.gather(*requests, return_exceptions=True), 1)
                 assert not host._dispatches
+                assert not host._send_dispatches
                 release.set()
                 await asyncio.sleep(0)
                 assert not host._sent.get((cid, 'disconnected'))
@@ -1342,6 +1344,7 @@ def test_disconnected_chat_send_stays_owned_but_shutdown_can_cancel(rig, checkpo
                 first_done.set()
                 await session.running
                 assert not host._dispatches
+                assert not host._send_dispatches
                 assert host.db.delivery(cid, 'disconnected')['state'] == 'done'
                 assert len(host.db.tail_events(cid, ('message.user',))) == (2 if checkpoint == 'steering' else 1)
                 assert len(rig[1][cid].calls) == 1
@@ -1351,4 +1354,115 @@ def test_disconnected_chat_send_stays_owned_but_shutdown_can_cancel(rig, checkpo
             await asyncio.gather(*host._dispatches, return_exceptions=True)
             if session.running and not session.running.done():
                 await session.detach()
+    asyncio.run(go())
+
+
+def test_reconnecting_send_limit_is_per_device_and_reclaims_finished_requests(rig, monkeypatch):
+    from divan import server as servermod
+    monkeypatch.setattr(servermod, 'REQUESTS_MAX', 2)
+
+    async def go():
+        host = rig[0]()
+        cid, other = chat(host), chat(host)
+        release = asyncio.Event()
+        async def route(chat_id, text):
+            if chat_id == cid:
+                await release.wait()
+        host._route_first = route
+        host.clients, host.conns, host.outbox, host.writers, host._dispatches = {}, {}, {}, {}, set()
+        host.cfg.record = Mock()
+        host.terms = SimpleNamespace(detach=Mock())
+        dev = SimpleNamespace(id='first-phone', name='Dummy', last_seen=0, push_token=None)
+        host._auth = lambda ws: (dev, '')
+        host._still_paired, host.host_info = lambda did: True, lambda: {}
+        replies = []
+        host.send_to = AsyncMock(side_effect=lambda ws, payload, **kw: replies.append(payload))
+        async def writer(*args):
+            await asyncio.Event().wait()
+        host._writer = writer
+        host.h_ping = AsyncMock(return_value={})
+
+        class Socket:
+            headers, query_params = {}, {}
+            client = SimpleNamespace(host='127.0.0.1')
+            accept = AsyncMock()
+            def __init__(self, requests):
+                self.requests = iter(requests)
+            async def receive_text(self):
+                await asyncio.sleep(0)
+                try:
+                    return json.dumps(next(self.requests))
+                except StopIteration:
+                    raise servermod.WebSocketDisconnect(1000)
+
+        async def connect(mid, chat_id=cid):
+            await asyncio.wait_for(host.ws_endpoint(Socket([{'id': mid, 'type': 'chat.send', 'data': {
+                'chat_id': chat_id, 'text': 'Dummy request', 'client_id': mid}}])), 1)
+
+        try:
+            await connect('first')
+            await connect('second')
+            await connect('refused')
+            assert len(host._dispatches) == 2
+            assert len(host._send_dispatches[dev.id]) == 2
+            assert any(r.get('id') == 'refused' and r['data'].get('code') == 'busy' for r in replies)
+            # Neither heartbeats nor another paired device share that send cap.
+            await host.ws_endpoint(Socket([{'id': 'ping', 'type': 'ping'}]))
+            assert any(r.get('id') == 'ping' and r['type'] == 'ok' for r in replies)
+            dev = SimpleNamespace(id='other-phone', name='Other', last_seen=0, push_token=None)
+            await connect('other', other)
+            await until(lambda: host.db.delivery(other, 'other')['state'] == 'done')
+            assert 'other-phone' not in host._send_dispatches
+            assert len(host._dispatches) == 2
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*host._dispatches), 1)
+            await host.sessions.get(cid).running
+            assert not host._send_dispatches
+            dev.id = 'first-phone'
+            await connect('after')
+            if host._dispatches:
+                await asyncio.wait_for(asyncio.gather(*host._dispatches), 1)
+            await host.sessions.get(cid).running
+            assert host.db.delivery(cid, 'after')['state'] == 'done'
+            assert not host._send_dispatches
+        finally:
+            for task in list(host._dispatches):
+                task.cancel()
+            await asyncio.gather(*host._dispatches, return_exceptions=True)
+            await host.sessions.detach_all()
+    asyncio.run(go())
+
+
+def test_missing_or_malformed_request_type_does_not_close_the_socket(rig):
+    from divan import server as servermod
+
+    async def go():
+        host = rig[0]()
+        dev = SimpleNamespace(id='dummy-phone', name='Dummy', last_seen=0)
+        host.clients, host.conns, host.outbox, host.writers, host._dispatches = {}, {}, {}, {}, set()
+        host.cfg.record = Mock()
+        host.terms = SimpleNamespace(detach=Mock())
+        host._auth = lambda ws: (dev, '')
+        host._still_paired, host.host_info = lambda did: True, lambda: {}
+        replies = []
+        host.send_to = AsyncMock(side_effect=lambda ws, payload, **kw: replies.append(payload))
+        async def writer(*args):
+            await asyncio.Event().wait()
+        host._writer = writer
+        host.h_ping = AsyncMock(return_value={})
+        bad = [{'id': 'missing'}, {'id': 'null', 'type': None}, {'id': 'list', 'type': []}]
+        class Socket:
+            headers, query_params = {}, {}
+            client = SimpleNamespace(host='127.0.0.1')
+            accept = AsyncMock()
+            requests = iter(bad + [{'id': 'alive', 'type': 'ping'}])
+            async def receive_text(self):
+                try:
+                    return json.dumps(next(self.requests))
+                except StopIteration:
+                    raise servermod.WebSocketDisconnect(1000)
+        await host.ws_endpoint(Socket())
+        assert [r['id'] for r in replies if r.get('data', {}).get('code') == 'bad_request'] == [r['id'] for r in bad]
+        assert any(r.get('id') == 'alive' and r['type'] == 'ok' for r in replies)
+        assert not host._dispatches
     asyncio.run(go())
