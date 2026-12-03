@@ -75,7 +75,7 @@ const HISTORY = [
   said(2, 'Filed it.'),
   ev(3, { text: F.DONE_157, attachments: [] }),
   ev(4, { text: F.BLOCKED_139, attachments: [] }),
-  ev(5, { text: F.FAILED, attachments: [], queued: true }),
+  ev(5, { text: F.FAILED, attachments: [], queued: true, delivery_state: 'pending' }),
   ev(6, { text: F.STEERED_152, attachments: [] }),
   ev(7, { text: F.QUOTED, attachments: [] }),
   ev(8, { text: F.DONE_157, attachments: [{ path: '/tmp/shot.png', name: 'shot.png', kind: 'image' }] }),
