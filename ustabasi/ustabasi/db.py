@@ -109,6 +109,7 @@ CREATE INDEX IF NOT EXISTS notifications_ticket ON notifications (ticket_id, ts)
 # columns added after the first databases were created; CREATE TABLE IF NOT EXISTS
 # leaves an existing table alone, so they have to be added by hand.
 MIGRATIONS = [
+    ("tickets", "idempotency_key", "TEXT"),
     ("tickets", "triage", "TEXT"),
     ("tickets", "triage_round", "INTEGER NOT NULL DEFAULT 0"),
     ("tickets", "session_id", "TEXT"),
@@ -191,6 +192,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         if column not in have:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_ticket_request ON tickets(idempotency_key) "
+                 "WHERE idempotency_key IS NOT NULL")
 
 
 #: The version of the state this code writes, stamped into the database as
@@ -262,15 +265,22 @@ def slugify(text: str) -> str:
 
 def add_ticket(conn, *, title: str, repo: str, card: dict, base_branch: str = "main",
                priority: int = 5, deadline_hours: float | None = None,
-               lane: str | None = None, depends_on: int | None = None) -> int:
+               lane: str | None = None, depends_on: int | None = None,
+               idempotency_key: str | None = None) -> int:
+    if idempotency_key:
+        previous = conn.execute("SELECT id FROM tickets WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+        if previous:
+            return previous["id"]
     t = now()
     cur = conn.execute(
-        "INSERT INTO tickets (slug,title,card,repo,base_branch,priority,lane,depends_on,created_at,updated_at,deadline_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO tickets (slug,title,card,repo,base_branch,priority,lane,depends_on,created_at,updated_at,deadline_at,idempotency_key)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
         (slugify(title), title, json.dumps(card, ensure_ascii=False), str(Path(repo).expanduser()),
          base_branch, priority, lane or None, depends_on, t, t,
-         (t + deadline_hours * 3600) if deadline_hours else None),
+         (t + deadline_hours * 3600) if deadline_hours else None, idempotency_key or None),
     )
+    if cur.rowcount == 0 and idempotency_key:
+        return conn.execute("SELECT id FROM tickets WHERE idempotency_key=?", (idempotency_key,)).fetchone()["id"]
     tid = cur.lastrowid
     event(conn, tid, "created", title)
     if lane:
