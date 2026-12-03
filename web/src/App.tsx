@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import type { ApprovalResponse } from './lib/approval-input';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t, type Key } from './lib/i18n';
@@ -43,6 +44,7 @@ import { POLL_MS, announce, useInbox, type Notice } from './lib/inbox';
 import { createGroup, deleteChat, interrupt, markSeen, respond, send, updateChat, upload } from './lib/actions';
 import { unseen } from './lib/light';
 import { idOfTold, tell, useTold, whereFor, type Scoped, type ToldPicks } from './lib/tell';
+import type { SendFile } from './lib/delivery';
 import type { Agent, Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
@@ -50,14 +52,18 @@ interface Selection { hostKey: string; chatId: string }
 export function App() {
   // A language pack arriving for the first time re-renders the panel in it.
   useLangPacks();
-  const fleet = useFleet();
+  const fleet = useFleet(useShallow((s) => ({
+    hosts: s.hosts, order: s.order, focus: s.focus, pending: s.pending,
+    ready: s.ready, allHosts: s.allHosts, removalNotice: s.removalNotice,
+    boot: s.boot, setFocus: s.setFocus, setAllHosts: s.setAllHosts,
+    refreshAccounts: s.refreshAccounts, refreshLimits: s.refreshLimits,
+  })));
   /** The computer the Board and the Office are about: the one picked. */
   const picked = pickedKey(fleet);
   // Read for one reason: the palette has to offer the theme that is not on
   // screen. Nothing else in the panel re-renders on a theme change — the
   // colours are custom properties and the switch is one attribute on <html>.
   const theme = useTheme();
-  const logs = useLogs();
   // Every product on every machine, merged here and read by both the bar and
   // the page under it. `now` comes back on the view, so the bar's clock and a
   // machine's age are the same moment.
@@ -358,13 +364,13 @@ export function App() {
     return fleet.hosts[sel.hostKey]?.chats.find((c) => c.id === sel.chatId) ?? null;
   }, [sel, fleet.hosts]);
 
-  const log = sel ? (logs.logs[logKey(sel.hostKey, sel.chatId)] ?? emptyLog()) : emptyLog();
+  const showingChat = view === 'chats' || (view === 'overview' && tab === 'chat') || (view === 'terminal' && peek);
+  const log = useLogs((s) => showingChat && sel ? s.logs[logKey(sel.hostKey, sel.chatId)] ?? emptyLog() : emptyLog());
 
   const select = useCallback((hostKey: string, chatId: string) => {
     setSel({ hostKey, chatId });
     setFresh(false);
     fleet.setFocus(hostKey);
-    logs.open(hostKey, chatId);
   }, []);
 
   // …and the other direction: the browser hands an entry back, and the panel
@@ -490,9 +496,9 @@ export function App() {
    *  product's other chats beside it. The product is the one the Project chip
    *  named, failing that the one the computer filed the chat under; a chat
    *  that belongs to none has only the Chat place to be read in. */
-  const ask = useCallback(async (text: string, key: string | null, picks: ToldPicks, files: File[] = []) => {
+  const ask = useCallback(async (text: string, key: string | null, picks: ToldPicks, files: SendFile[] = [], clientId?: string) => {
     const p = projectIn(divan, key);
-    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null, picks, files);
+    const told = await tell(text, p ? { name: p.name, repos: p.repos, hosts: p.hosts } : null, picks, files, clientId);
     // It is read where chats are read, not as a window on the Dashboard.
     useTold.getState().close(idOfTold(told));
     const home = p ?? (told.projectId
@@ -530,17 +536,6 @@ export function App() {
     const t = setInterval(() => { void tick(); }, POLL_MS);
     return () => { alive = false; clearInterval(t); };
   }, []);
-
-  // The chat on screen catches itself up the moment its computer answers
-  // again. Without this a panel that was asleep, or whose socket died quietly
-  // under a long turn, goes on drawing the timeline it had when the connection
-  // went — and every event it missed is a hole no later event fills, because
-  // the live feed only ever appends.
-  const selStatus = sel ? (fleet.hosts[sel.hostKey]?.status ?? null) : null;
-  useEffect(() => {
-    if (!sel || selStatus !== 'online') return;
-    void useLogs.getState().open(sel.hostKey, sel.chatId);
-  }, [sel?.hostKey, sel?.chatId, selStatus]);
 
   // The chat being read is seen: its light goes out here and on the phone.
   // Asked again whenever a turn ends in it while it is on screen, and when the
@@ -621,15 +616,22 @@ export function App() {
       .filter((c) => c.status === 'awaiting_approval')
       .map((c) => `${k}/${c.id}`)), [fleet.hosts, fleet.order]);
 
+  const waitingLogs = useLogs(useShallow((s) => waiting.map((id) => s.logs[id])));
   useEffect(() => {
-    for (const id of waiting) {
+    const releases = waiting.map((id) => {
+      const split = id.lastIndexOf('/');
+      return useLogs.getState().retain(id.slice(0, split), id.slice(split + 1));
+    });
+    return () => { for (const release of releases) release(); };
+  }, [waiting.join('\n')]);
+
+  useEffect(() => {
+    for (let i = 0; i < waiting.length; i++) {
+      const id = waiting[i];
       const [hostKey, chatId] = [id.slice(0, id.lastIndexOf('/')), id.slice(id.lastIndexOf('/') + 1)];
-      if (pending.some((p) => p.hostKey === hostKey && p.chatId === chatId)) continue;
-      const existing = useLogs.getState().logs[logKey(hostKey, chatId)];
-      if (!existing) { useLogs.getState().open(hostKey, chatId); continue; }
+      const existing = waitingLogs[i];
+      if (!existing || pending.some((p) => p.hostKey === hostKey && p.chatId === chatId)) continue;
       const slot = useFleet.getState().hosts[hostKey];
-      // Only what the daemon says it still holds. An unanswered card in the log
-      // is not enough: one that died unresolved can never be answered.
       const open = existing.items.filter((it: any) => it.kind === 'approval' && it.decision == null
         && existing.pending.includes(it.requestId) && !dismissed.current.has(it.requestId));
       if (!open.length) continue;
@@ -644,7 +646,7 @@ export function App() {
         return add.length ? [...q, ...add] : q;
       });
     }
-  }, [waiting, logs.logs, pending]);
+  }, [waiting, waitingLogs, pending]);
 
   const blocking = pending.find((p) => p.danger) ?? null;
 
@@ -659,11 +661,10 @@ export function App() {
     return () => window.removeEventListener('keydown', onEsc);
   }, [peek, palette, field, blocking]);
 
-  const doSend = async (text: string, attachments: any[] = []) => {
-    if (!sel) return;
+  const doSend = async (text: string, attachments: any[] = [], clientId?: string) => {
+    if (!sel) throw new Error('No chat open');
     setSending(true);
-    try { await send(sel.hostKey, sel.chatId, text, attachments); }
-    catch (e) { console.error(e); }
+    try { await send(sel.hostKey, sel.chatId, text, attachments, clientId); }
     finally { setSending(false); }
   };
 
@@ -910,6 +911,7 @@ export function App() {
       <>
         <style>{themeCss()}</style>
         <style>{KEYFRAMES}</style>
+        {fleet.removalNotice && <div role="status" style={{ padding: 16 }}>{fleet.removalNotice}</div>}
         <Onboarding onPaired={() => go(HOME)} />
       </>
     );
@@ -969,8 +971,8 @@ export function App() {
             // in the middle of the product's page, with the list beside it.
             projectComposer={scopedTo ? (
               <Composer view={divan} lock={scopedTo.key} inputRef={projectComposerRef}
-                onAsk={async (text, _key, picks, files) => {
-                  const told = await tell(text, scope, picks, files);
+                onAsk={async (text, _key, picks, files, clientId) => {
+                  const told = await tell(text, scope, picks, files, clientId);
                   useTold.getState().close(idOfTold(told));
                   openHere(told.host, told.chatId);
                 }}
@@ -1044,8 +1046,8 @@ export function App() {
                       chat={null} hostKey={fleet.focus ?? ''} busy={false} sending={false}
                       placeholder="Talk to Hermes" autoFocus={fresh} fieldRef={firstWordRef}
                       onInterrupt={() => {}}
-                      onSend={async (text, held) => {
-                        const told = await tell(text, null, draftPicks, held.map((a) => a.file));
+                      onSend={async (text, held, clientId) => {
+                        const told = await tell(text, null, draftPicks, held.map((a) => a.file ?? a), clientId);
                         setDraftPicks({});
                         useTold.getState().close(idOfTold(told));
                         // The chat takes over the empty composer's entry: Back

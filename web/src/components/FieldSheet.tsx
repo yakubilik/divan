@@ -31,7 +31,7 @@ export function FieldSheet({ field, chat, catalog, projects, accounts, accountsL
 
   const rows = useMemo(
     () => fieldRows(field, { chat, catalog, projects, accounts, limits, query }),
-    [field, catalog, projects, accounts, limits, chat.provider, query],
+    [field, catalog, projects, accounts, limits, chat.provider, chat.model, query],
   );
 
   const current = fieldValue(field, chat);

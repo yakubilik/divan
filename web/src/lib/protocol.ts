@@ -233,7 +233,7 @@ export interface UpdateResult {
 }
 
 export interface ProviderCatalog {
-  models: { id: string; label: string; hint: string }[];
+  models: { id: string; label: string; hint: string; model_id?: string; efforts?: string[]; default_effort?: string }[];
   efforts: string[];
   perm_modes: string[];
   default_perm_mode?: string;
@@ -413,6 +413,8 @@ export interface PoolSettings {
    *  'account' leaves a sign-in with pay-as-you-go on in play past its plan;
    *  'never' treats the plan's limit as the limit whatever billing allows. */
   use_overage: 'account' | 'never';
+  /** Automatic fallback to metered API accounts; false unless explicitly enabled. */
+  allow_api_fallback?: boolean;
   /** Per sign-in, overriding the default above. One account spending past its
    *  plan while another never touches it is the ordinary case. */
   overage_by_account: Record<string, 'account' | 'never'>;

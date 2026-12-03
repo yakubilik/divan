@@ -25,6 +25,7 @@ import { emptyLog, logKey, useLogs } from '../lib/timeline';
 import { ExecutorBadge, HeadGlyph, Panel, PanelHead } from '../ui/divan';
 import { mono } from '../ui/kit';
 import { ChatComposer } from './ChatComposer';
+import { OlderHistory } from './OlderHistory';
 import { Timeline } from './Timeline';
 
 /** What the head says the chat is doing, in the words the other windows use. */
@@ -62,6 +63,8 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState<Field | null>(null);
+  const following = useRef(true);
+  const previousFirst = useRef(log.firstSeq);
   const foot = useRef<HTMLDivElement | null>(null);
   /** The screen, for the window that is standing in the middle of it. */
   const [view, setView] = useState(() => ({
@@ -76,17 +79,27 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
     return () => window.removeEventListener('resize', measure);
   }, [big]);
 
-  // The timeline is asked for on the way in, and again the moment that
-  // computer answers after a silence: the live feed only ever appends, so an
-  // event missed while the socket was down is a hole no later event fills.
+  useEffect(() => useLogs.getState().retain(told.host, told.chatId), [told.host, told.chatId]);
+
   useEffect(() => {
-    if (slot?.status !== 'online') return;
-    void useLogs.getState().open(told.host, told.chatId);
-  }, [told.host, told.chatId, slot?.status]);
+    let el = foot.current?.parentElement;
+    while (el && !/auto|scroll/.test(getComputedStyle(el).overflowY)) el = el.parentElement;
+    if (!el) return;
+    following.current = true;
+    previousFirst.current = log.firstSeq;
+    const box = el;
+    const scroll = () => { following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 80; };
+    box.addEventListener('scroll', scroll);
+    return () => box.removeEventListener('scroll', scroll);
+  }, [told.host, told.chatId]);
 
   // A window 500 pt tall holds a few turns; what is being read is the end of
   // the conversation, so it is kept there as the turn writes itself.
   useEffect(() => {
+    const prepended = !!log.firstSeq && !!previousFirst.current && log.firstSeq < previousFirst.current;
+    previousFirst.current = log.firstSeq;
+    if (prepended) following.current = false;
+    if (log.loadingOlder || !following.current) return;
     foot.current?.scrollIntoView({ block: 'nearest' });
   }, [log.items.length, log.busy]);
 
@@ -171,14 +184,11 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
     }
   };
 
-  const say = async (words: string, attachments: any[] = []) => {
-    if (sending) return;
+  const say = async (words: string, attachments: any[] = [], clientId?: string) => {
     setSending(true);
     setError(null);
     try {
-      await send(told.host, told.chatId, words, attachments);
-    } catch (e: any) {
-      setError(e?.message ?? 'That did not reach the computer');
+      await send(told.host, told.chatId, words, attachments, clientId);
     } finally {
       setSending(false);
     }
@@ -302,7 +312,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
         // composer could do less than the screen's was two chats.
         <ChatComposer
           chat={chat} hostKey={told.host} busy={!!busy} sending={sending} compact={!big}
-          onSend={(words, attachments) => { void say(words, attachments); }}
+          onSend={say}
           onInterrupt={() => { interrupt(told.host, told.chatId).catch(() => {}); }}
           onUpload={(f) => upload(told.host, told.chatId, f)}
         />
@@ -320,6 +330,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
       {log.loading && !log.items.length && (
         <div style={{ ...mono, fontSize: 11, color: T.ink3 }}>opening…</div>
       )}
+      <OlderHistory hostKey={told.host} chatId={told.chatId} log={log} />
       <Timeline
         items={log.items} hostKey={told.host} chatId={told.chatId} busy={busy}
         onRespond={(rid, d, response) => respond(told.host, told.chatId, rid, d, response)}

@@ -272,6 +272,9 @@ function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, on
   const [hot, setHot] = useState(false);
   const [lifted, setLifted] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);   // non-null while renaming
+  // Only tiles actually drawn on the chat wall own a live reader. Filtering,
+  // dismissing or switching walls releases it without disturbing other readers.
+  useEffect(() => useLogs.getState().retain(hostKey, chat.id), [hostKey, chat.id]);
 
   const commit = () => {
     const next = (draft ?? '').trim();
@@ -623,25 +626,6 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
     () => entries.filter((e) => !wall.includes(tileKey(e))),
     [entries, wall],
   );
-
-  // A tile draws the last few lines of a conversation, and those only exist
-  // once the chat has been read. The chat screen loads one at a time; this
-  // screen needs all of them, so it asks for the ones it is about to draw and
-  // lets the live feed keep them current from there.
-  const wanted = tiles.map((r) => `${r.hostKey}/${r.chat.id}`).join('|');
-  useEffect(() => {
-    const state = useLogs.getState();
-    const fleet = useFleet.getState();
-    for (const r of tiles) {
-      if (fleet.hosts[r.hostKey]?.status !== 'online') continue;
-      // A read that failed is worth asking for again — the usual reason it
-      // failed is the computer having been away, and it is back now. `open`
-      // shares one request per chat, so asking twice costs one.
-      const have = state.logs[logKey(r.hostKey, r.chat.id)];
-      if (have && !have.error) continue;
-      void state.open(r.hostKey, r.chat.id);
-    }
-  }, [wanted, order.map((k) => hosts[k]?.status).join('|')]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setConfirm(null); };

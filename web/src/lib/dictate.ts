@@ -38,6 +38,14 @@
  *  `scripts/test-dictate.mjs` is about those.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { t } from './i18n';
+
+export function cloudSpeechAllowed(): boolean {
+  try { return localStorage.getItem('rac.cloud-speech') === 'allowed'; } catch { return false; }
+}
+export function setCloudSpeechAllowed(allowed: boolean) {
+  try { localStorage.setItem('rac.cloud-speech', allowed ? 'allowed' : 'denied'); } catch { /* fail closed */ }
+}
 
 export type Engine = 'local' | 'cloud' | 'whisper';
 
@@ -554,12 +562,15 @@ export interface Dictation {
   /** `none` means there is nothing to press, and the composer draws no
    *  microphone at all rather than one that cannot work. */
   availability: Availability | null;
+  needsConsent: boolean;
+  allowCloud: () => void;
   start: () => void;
   stop: () => void;
   cancel: () => void;
 }
 
 export interface DictationOptions {
+  scopeKey?: string;
   /** A finished phrase, to be put in the box. */
   onCommit: (chunk: string) => void;
   /** The names to bias towards: this person's products and machines. */
@@ -574,7 +585,8 @@ export interface DictationOptions {
   };
 }
 
-export function useDictation({ onCommit, names = [], whisper }: DictationOptions): Dictation {
+export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: DictationOptions): Dictation {
+  const [needsConsent, setNeedsConsent] = useState(false);
   const [state, setState] = useState<DictateState>('idle');
   const [engine, setEngine] = useState<Engine | null>(null);
   const [seconds, setSeconds] = useState(0);
@@ -586,8 +598,9 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
   const lang = dictateLang();
   const phrases = phrasesFor(names);
   // The handler reads these on an event, long after the render that made them.
-  const latest = useRef({ onCommit, phrases, whisper });
-  latest.current = { onCommit, phrases, whisper };
+  const latest = useRef({ onCommit, phrases, whisper, scopeKey });
+  latest.current = { onCommit, phrases, whisper, scopeKey };
+  const active = useRef(latest.current);
 
   const rec = useRef<any>(null);
   const cap = useRef<Capture | null>(null);
@@ -641,7 +654,8 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
 
   /** One phrase to the computer, behind the ones already on their way. */
   const sendPhrase = useCallback((pcm: Int16Array) => {
-    const w = latest.current.whisper;
+    const target = active.current;
+    const w = target.whisper;
     if (!w) return;
     const mine = run.current;
     waiting.current += 1;
@@ -650,7 +664,7 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
       // Queued, so by the time a phrase is sent every phrase before it has
       // answered and `heard` holds them all.
       .then(() => (mine === run.current
-        ? w.send(pcm, promptFor(latest.current.phrases), lang, heard.current.slice(-300))
+        ? w.send(pcm, promptFor(target.phrases), lang, heard.current.slice(-300))
         : ''))
       .then((text) => {
         if (mine !== run.current) return;
@@ -661,7 +675,7 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
         setInterim('');
         if (text) {
           heard.current = appendSpeech(heard.current, text);
-          latest.current.onCommit(text);
+          target.onCommit(text);
         }
       })
       .catch((e: any) => {
@@ -675,13 +689,18 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
   /** The computer's engine: a phrase goes up each time the speaker pauses and
    *  its words come back while they are saying the next one. */
   const startWhisper = useCallback(async () => {
-    const w = latest.current.whisper;
+    const mine = run.current;
+    const w = active.current.whisper;
+    if (!wanted.current) return;
     if (!w) { setError('No way to turn speech into text here.'); finish(); return; }
     setEngine('whisper');
     w.warm();
     try {
-      cap.current = await capture(sendPhrase);
+      const opened = await capture((pcm) => { if (mine === run.current) sendPhrase(pcm); });
+      if (mine !== run.current || !wanted.current) { opened.cancel(); return; }
+      cap.current = opened;
     } catch (e: any) {
+      if (mine !== run.current) return;
       setError(e?.name === 'NotAllowedError'
         ? errorText('not-allowed')
         : 'No microphone answered.');
@@ -701,7 +720,7 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
     let last = { phrase: -1, length: 0 };
     const t = setInterval(() => {
       const c = cap.current;
-      const w = latest.current.whisper;
+      const w = active.current.whisper;
       if (!c || !w || peeking.current || waiting.current) return;
       const look = c.peek();
       if (!look) return;
@@ -710,7 +729,7 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
       last = { phrase: look.phrase, length: look.pcm.length };
       const mine = run.current;
       peeking.current = true;
-      w.send(look.pcm, promptFor(latest.current.phrases), lang, heard.current.slice(-300), true)
+      w.send(look.pcm, promptFor(active.current.phrases), lang, heard.current.slice(-300), true)
         .then((text) => {
           if (mine !== run.current) return;
           // The phrase ended while this was out: its own answer is coming.
@@ -725,14 +744,19 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
   }, [state, engine, lang]);
 
   const startSpeech = useCallback(async (local: boolean) => {
+    const mine = run.current;
+    const target = active.current;
+    if (!wanted.current) return;
     const SR = speechClass();
     if (!SR) return startWhisper();
     if (local) {
-      const a = await availability(lang, !!latest.current.whisper);
+      const a = await availability(lang, !!target.whisper);
+      if (mine !== run.current || !wanted.current) return;
       setAvail(a);
       if (a === 'downloadable') {
         setState('installing');
         const ok = await install(lang);
+        if (mine !== run.current || !wanted.current) return;
         setAvail(ok ? 'local' : 'cloud');
         if (!wanted.current) { finish(); return; }
         if (!ok) return startSpeech(false);
@@ -742,38 +766,48 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
         return startSpeech(false);
       }
     }
+    if (!local && !cloudSpeechAllowed()) {
+      finish();
+      setNeedsConsent(true);
+      return;
+    }
     const r = new SR();
     r.lang = lang;
     r.continuous = true;
     r.interimResults = true;
     r.maxAlternatives = 1;
-    if (local) { try { r.processLocally = true; } catch { /* cloud only */ } }
+    if (local) {
+      try { r.processLocally = true; } catch { return startSpeech(false); }
+      if (r.processLocally !== true) return startSpeech(false);
+    }
     // The phrase list is a Chromium extra and refusing it must not cost us the
     // engine, so it is set on its own and the failure is dropped.
     try {
       const Phrase = (window as any).SpeechRecognitionPhrase;
-      if (Phrase && latest.current.phrases.length) {
-        r.phrases = latest.current.phrases.map((p: string) => new Phrase(p, 2.0));
+      if (Phrase && active.current.phrases.length) {
+        r.phrases = active.current.phrases.map((p: string) => new Phrase(p, 2.0));
       }
     } catch { /* not supported here */ }
 
     rec.current = r;
     setEngine(local ? 'local' : 'cloud');
 
-    r.onstart = () => { if (wanted.current) setState('listening'); };
+    r.onstart = () => { if (mine === run.current && wanted.current) setState('listening'); };
     r.onresult = (e: any) => {
+      if (mine !== run.current) return;
       let live = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const text = e.results[i][0]?.transcript ?? '';
-        if (e.results[i].isFinal) latest.current.onCommit(text);
+        if (e.results[i].isFinal) target.onCommit(text);
         else live += text;
       }
       setInterim(live);
     };
     r.onerror = (e: any) => {
+      if (mine !== run.current) return;
       const code = e?.error ?? 'unknown';
       if (code === 'aborted' || code === 'no-speech') return;
-      if (fallsBackToWhisper(code) && latest.current.whisper) {
+      if (fallsBackToWhisper(code) && active.current.whisper) {
         // Permanent for this browser, so remember it: Brave would otherwise
         // spend a second failing at the cloud every single time.
         setDictateEngine('computer');
@@ -786,8 +820,10 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
       finish();
     };
     r.onend = () => {
+      if (mine !== run.current) return;
       setInterim('');
-      if (!wanted.current || rec.current !== r) return;
+      if (!wanted.current) { finish(); return; }
+      if (rec.current !== r) return;
       // Chromium ends a continuous session by itself after a long pause. Start
       // another — unless it is ending immediately and repeatedly, which is a
       // loop and not a pause.
@@ -809,7 +845,10 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
   }, [lang, finish, startWhisper]);
 
   const start = useCallback(() => {
-    if (state !== 'idle') return;
+    if (state !== 'idle' || wanted.current) return;
+    run.current += 1;
+    active.current = latest.current;
+    setNeedsConsent(false);
     const s = support();
     setError(null);
     setInterim('');
@@ -820,7 +859,7 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
     }
     wanted.current = true;
     setState('opening');
-    const computer = !!latest.current.whisper && s.capture;
+    const computer = !!active.current.whisper && s.capture;
     if (computer && (dictateEngine() === 'computer' || !s.speech)) void startWhisper();
     else if (s.speech) void startSpeech(s.onDevice);
     else void startWhisper();
@@ -832,10 +871,9 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
     if (rec.current) {
       // `stop` rather than `abort`: it hands back whatever it had not called
       // final yet, which is the last few words of every sentence.
-      try { rec.current.stop(); } catch { /* already gone */ }
-      rec.current = null;
+      setState('thinking');
+      try { rec.current.stop(); } catch { finish(); }
       setInterim('');
-      setState('idle');
       setSeconds(0);
       return;
     }
@@ -853,13 +891,25 @@ export function useDictation({ onCommit, names = [], whisper }: DictationOptions
   }, [finish, sendPhrase]);
 
   const cancel = useCallback(() => {
+    setNeedsConsent(false);
     wanted.current = false;
     try { rec.current?.abort(); } catch { /* already gone */ }
     cap.current?.cancel();
     finish();
   }, [finish]);
 
-  useEffect(() => cancel, [cancel]);
+  useEffect(() => {
+    if (active.current.scopeKey !== scopeKey) { setNeedsConsent(false); stop(); }
+  }, [scopeKey, stop]);
+  // Leaving a box closes its microphone but lets its final words reach the
+  // captured draft. Escape explicitly discards them through cancel instead.
+  useEffect(() => stop, [stop]);
 
-  return { state, engine, seconds, interim, writing, error, availability: avail, start, stop, cancel };
+  const allowCloud = () => {
+    setCloudSpeechAllowed(true);
+    if (!cloudSpeechAllowed()) { setNeedsConsent(false); setError(t('cloudSpeechBlocked')); return; }
+    start();
+  };
+  return { state, engine, seconds, interim: active.current.scopeKey === scopeKey ? interim : '',
+    writing, error, availability: avail, needsConsent, allowCloud, start, stop, cancel };
 }
