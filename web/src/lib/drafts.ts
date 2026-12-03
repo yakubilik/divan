@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { t } from './i18n';
-import { attachmentIdentity, storedAttachment, supersedeDeliveries } from './delivery';
+import { attachmentIdentity, storedAttachment, supersedeDraftDelivery } from './delivery';
 
 /** What has been typed into a chat and not sent, kept with the chat it was
  *  typed into.
@@ -19,6 +19,8 @@ import { attachmentIdentity, storedAttachment, supersedeDeliveries } from './del
 const KEY = 'rac.drafts.v1';
 const ATTACHED_KEY = 'rac.draft-attachments.v1';
 const CHOICES_KEY = 'rac.draft-choices.v1/';
+const TAB_CHOICES_KEY = 'rac.draft-choices.v1';
+const tabStorage = (() => { try { return window.sessionStorage; } catch { return undefined; } })();
 
 /** Enough for every chat a person has half a thought in, and a ceiling so that
  *  a year of abandoned sentences does not live in the browser for ever. */
@@ -26,7 +28,7 @@ const MAX_DRAFTS = 60;
 
 function read(): Record<string, string> {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || '{}');
+    const raw = JSON.parse(tabStorage?.getItem(KEY) ?? localStorage.getItem(KEY) ?? '{}');
     return raw && typeof raw === 'object' ? raw : {};
   } catch {
     return {};
@@ -34,12 +36,15 @@ function read(): Record<string, string> {
 }
 
 function write(drafts: Record<string, string>): void {
-  try { localStorage.setItem(KEY, JSON.stringify(drafts)); } catch { /* private mode: memory only */ }
+  try {
+    tabStorage?.setItem(KEY, JSON.stringify(drafts));
+    localStorage.setItem(KEY, JSON.stringify(drafts));
+  } catch { /* private mode: memory only */ }
 }
 
 function readAttached(): Record<string, any[]> {
   try {
-    const raw = JSON.parse(localStorage.getItem(ATTACHED_KEY) || '{}');
+    const raw = JSON.parse(tabStorage?.getItem(ATTACHED_KEY) ?? localStorage.getItem(ATTACHED_KEY) ?? '{}');
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     return Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, any[]] => Array.isArray(entry[1])));
   } catch { return {}; }
@@ -48,6 +53,7 @@ function readAttached(): Record<string, any[]> {
 function writeAttached(attached: Record<string, any[]>): void {
   try {
     const stored = Object.fromEntries(Object.entries(attached).map(([key, list]) => [key, list.map(storedAttachment)]));
+    tabStorage?.setItem(ATTACHED_KEY, JSON.stringify(stored));
     localStorage.setItem(ATTACHED_KEY, JSON.stringify(stored));
   } catch { /* private mode: memory only */ }
 }
@@ -70,6 +76,11 @@ export function appendAttachments(current: any[], additions: any[]): any[] {
 function readChoices(): Record<string, Record<string, any>> {
   const choices: Record<string, Record<string, any>> = {};
   try {
+    const saved = tabStorage?.getItem(TAB_CHOICES_KEY);
+    if (saved) {
+      const value = JSON.parse(saved);
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    }
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key?.startsWith(CHOICES_KEY)) continue;
@@ -81,6 +92,15 @@ function readChoices(): Record<string, Record<string, any>> {
   } catch { /* Storage is unavailable. */ }
   return choices;
 }
+
+// Capture the initial draft too, so another panel cannot change its settings
+// or attachments underneath a same-tab reload after a lost acknowledgement.
+const initialText = read(), initialAttached = readAttached(), initialChoices = readChoices();
+try {
+  tabStorage?.setItem(KEY, JSON.stringify(initialText));
+  tabStorage?.setItem(ATTACHED_KEY, JSON.stringify(initialAttached));
+  tabStorage?.setItem(TAB_CHOICES_KEY, JSON.stringify(initialChoices));
+} catch { /* A send still requires a durable recovery snapshot. */ }
 
 interface DraftState {
   text: Record<string, string>;
@@ -99,8 +119,8 @@ interface DraftState {
 const NONE: any[] = [];
 
 export const useDrafts = create<DraftState>((set, get) => ({
-  text: read(),
-  choices: readChoices(),
+  text: initialText,
+  choices: initialChoices,
   choiceErrors: {},
   setChoices: (key, next) => {
     const was = draftChoices(get(), key);
@@ -114,8 +134,10 @@ export const useDrafts = create<DraftState>((set, get) => ({
     try {
       if (Object.keys(picked).length) localStorage.setItem(CHOICES_KEY + key, JSON.stringify(picked));
       else localStorage.removeItem(CHOICES_KEY + key);
-      supersedeDeliveries(key);
+      tabStorage?.setItem(TAB_CHOICES_KEY, JSON.stringify({ ...get().choices, [key]: picked }));
+      supersedeDraftDelivery(key);
     } catch (e: any) {
+      try { tabStorage?.setItem(TAB_CHOICES_KEY, JSON.stringify(get().choices)); } catch { /* Keep the error visible. */ }
       set({ choiceErrors: { ...get().choiceErrors, [key]: e?.message || t('couldNotSave') } });
       return false;
     }
@@ -125,12 +147,13 @@ export const useDrafts = create<DraftState>((set, get) => ({
       choiceErrors: { ...get().choiceErrors, [key]: undefined } });
     return true;
   },
-  attached: readAttached(),
+  attached: initialAttached,
   setText: (key, next) => {
     const was = get().text[key] ?? '';
     const said = typeof next === 'function' ? next(was) : next;
     if (said === was) return;
-    supersedeDeliveries(key);
+    let error: string | undefined;
+    try { supersedeDraftDelivery(key); } catch (e: any) { error = e?.message || t('couldNotSave'); }
     const text = { ...get().text };
     // An empty box is not a draft. Dropping it rather than storing '' is what
     // keeps the map the size of what is actually half-written.
@@ -139,18 +162,19 @@ export const useDrafts = create<DraftState>((set, get) => ({
     // Insertion order is age: the oldest go first when there are too many.
     for (const old of keys.slice(0, Math.max(0, keys.length - MAX_DRAFTS))) delete text[old];
     write(text);
-    set({ text });
+    set({ text, choiceErrors: { ...get().choiceErrors, [key]: error } });
   },
   setAttached: (key, next) => {
     const was = get().attached[key] ?? NONE;
     const list = typeof next === 'function' ? next(was) : next;
+    let error = get().choiceErrors[key];
     if (JSON.stringify(list.map(attachmentIdentity)) !== JSON.stringify(was.map(attachmentIdentity))) {
-      supersedeDeliveries(key);
+      try { supersedeDraftDelivery(key); error = undefined; } catch (e: any) { error = e?.message || t('couldNotSave'); }
     }
     const attached = { ...get().attached };
     if (list.length) attached[key] = list; else delete attached[key];
     writeAttached(attached);
-    set({ attached });
+    set({ attached, choiceErrors: { ...get().choiceErrors, [key]: error } });
   },
   acknowledge: (key, text, attached) => {
     // Only the version acknowledged by the computer has left the box.
@@ -159,14 +183,15 @@ export const useDrafts = create<DraftState>((set, get) => ({
   },
   clear: (key) => {
     get().setChoices(key, {});
-    supersedeDeliveries(key);
+    let error: string | undefined;
+    try { supersedeDraftDelivery(key); } catch (e: any) { error = e?.message || t('couldNotSave'); }
     const text = { ...get().text };
     const attached = { ...get().attached };
     delete text[key];
     delete attached[key];
     write(text);
     writeAttached(attached);
-    set({ text, attached });
+    set({ text, attached, choiceErrors: { ...get().choiceErrors, [key]: error } });
   },
 }));
 

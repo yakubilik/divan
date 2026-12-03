@@ -11,12 +11,37 @@ const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build/delivery-tabs');
 const dom = new JSDOM('', { url: 'https://panel.invalid/', storageQuota: 5 * 1024 * 1024 });
 globalThis.localStorage = dom.window.localStorage;
+const windows = [];
+globalThis.window = dom.window;
 let generation = 0;
-const tab = () => import(`${pathToFileURL(join(out, 'delivery.mjs')).href}?tab=${++generation}`);
+async function tab(previous) {
+  const page = previous ?? new JSDOM('', { url: 'https://panel.invalid/' }).window;
+  if (!previous) windows.push(page);
+  globalThis.window = page;
+  const module = await import(`${pathToFileURL(join(out, 'delivery.mjs')).href}?tab=${++generation}`);
+  return { ...module, page };
+}
 mkdirSync(out, { recursive: true });
 try {
-  await build({ entryPoints: [join(web, 'src/lib/delivery.ts')], bundle: true,
+  await build({ stdin: { contents: "export * from './src/lib/delivery'; export * from './src/lib/drafts';",
+      resolveDir: web }, bundle: true,
     format: 'esm', platform: 'browser', outfile: join(out, 'delivery.mjs') });
+  console.log("same-chat edits and sends cannot erase another tab's uncertain request");
+  const a = await tab(), b = await tab();
+  a.useDrafts.getState().setText('studio/shared', 'Accepted X');
+  const accepted = a.beginDelivery('studio/shared', 'Accepted X', []);
+  a.saveDelivery(accepted, { uploaded: [{ path: '/dummy/shared.txt' }] });
+  a.releaseDelivery(accepted);
+  b.useDrafts.getState().setText('studio/shared', 'Different Y');
+  b.useDrafts.getState().setChoices('studio/shared', { effort: 'high' });
+  assert.equal(a.beginDelivery('studio/shared', 'Accepted X', []), accepted, 'editing alone preserves the other intent');
+  b.beginDelivery('studio/shared', 'Different Y', []);
+  assert.equal(a.beginDelivery('studio/shared', 'Accepted X', []), accepted);
+  const restored = await tab(a.page);
+  assert.equal(restored.useDrafts.getState().text['studio/shared'], 'Accepted X');
+  assert.deepEqual(restored.draftChoices(restored.useDrafts.getState(), 'studio/shared'), {});
+  assert.equal(restored.beginDelivery('studio/shared', 'Accepted X', []), accepted);
+
   const first = await tab();
   const second = await tab();
   const lost = first.beginDelivery('studio/first', 'Lost acknowledgement', []);
@@ -152,8 +177,112 @@ try {
   first.saveDelivery(checkpoint, { told });
   assert.deepEqual((await tab()).delivery(checkpoint).told, told);
 
+  console.log('duplicated tab snapshots survive sibling edits, callbacks and reloads');
+  const original = await tab();
+  const sharedKey = 'studio/duplicated';
+  const file = { name: 'photo.png', size: 12, type: 'image/png', lastModified: 1, missingFile: true };
+  original.useDrafts.getState().setText(sharedKey, 'Copied draft');
+  original.useDrafts.getState().setAttached(sharedKey, [file]);
+  const copiedId = original.beginDelivery(sharedKey, 'Copied draft', [file]);
+  original.saveDelivery(copiedId, { told, uploaded: [{ path: '/dummy/copied.png' }] });
+  const clonePage = new JSDOM('', { url: 'https://panel.invalid/' }).window;
+  windows.push(clonePage);
+  for (let i = 0; i < original.page.sessionStorage.length; i++) {
+    const key = original.page.sessionStorage.key(i);
+    clonePage.sessionStorage.setItem(key, original.page.sessionStorage.getItem(key));
+  }
+  const clone = await tab(clonePage);
+  clone.useDrafts.getState().setAttached(sharedKey, []);
+  clone.useDrafts.getState().setAttached(sharedKey, [file]);
+  const cloneId = clone.beginDelivery(sharedKey, 'Copied draft', [file]);
+  assert.notEqual(cloneId, copiedId, 'an attachment edit away and back starts a new intent');
+  original.saveDelivery(copiedId, { project: 'Completed while its sibling edited' });
+  original.releaseDelivery(copiedId);
+  const originalReload = await tab(original.page);
+  assert.deepEqual(originalReload.useDrafts.getState().attached[sharedKey], [file]);
+  assert.equal(originalReload.beginDelivery(sharedKey, 'Copied draft', [file]), copiedId);
+  assert.equal(originalReload.delivery(copiedId).project, 'Completed while its sibling edited');
+  assert.deepEqual(originalReload.delivery(copiedId).uploaded, [{ path: '/dummy/copied.png' }]);
+  originalReload.releaseDelivery(copiedId);
+  clone.supersedeDeliveries(sharedKey);
+  assert.notEqual((await tab(original.page)).beginDelivery(sharedKey, 'Copied draft', [file]), copiedId,
+    'explicit global retirement revokes all tab snapshots');
+
+  console.log('same-tab text and choice edits remain new after reload');
+  const edited = await tab();
+  for (const kind of ['text', 'choices']) {
+    const key = `studio/edit-${kind}`;
+    edited.useDrafts.getState().setText(key, 'Original');
+    const id = edited.beginDelivery(key, 'Original', []);
+    edited.releaseDelivery(id);
+    if (kind === 'text') {
+      edited.useDrafts.getState().setText(key, 'Changed');
+      edited.useDrafts.getState().setText(key, 'Original');
+    } else {
+      edited.useDrafts.getState().setChoices(key, { effort: 'high' });
+      edited.useDrafts.getState().setChoices(key, {});
+    }
+    assert.notEqual((await tab(edited.page)).beginDelivery(key, 'Original', []), id);
+  }
+
+  console.log('legacy identities survive another tab adopting then editing them');
+  const unscoped = { id: 'unscoped-v2', key: 'studio/unscoped', signature: JSON.stringify(['Uncertain', []]) };
+  localStorage.setItem('rac.delivery.v2/' + unscoped.id, JSON.stringify(unscoped));
+  const adopting = await tab();
+  assert.equal(adopting.beginDelivery(unscoped.key, 'Uncertain', []), unscoped.id);
+  adopting.releaseDelivery(unscoped.id);
+  adopting.useDrafts.getState().setText(unscoped.key, 'Changed');
+  assert.equal((await tab()).beginDelivery(unscoped.key, 'Uncertain', []), unscoped.id);
+  assert.notEqual(adopting.beginDelivery(unscoped.key, 'Uncertain', []), unscoped.id);
+
+  console.log('session quota and corrupt snapshots fail closed without breaking startup');
+  const limited = await tab();
+  const session = limited.page.sessionStorage;
+  const sessionUsed = Array.from({ length: session.length }, (_, i) => session.key(i))
+    .reduce((n, key) => n + key.length + session.getItem(key).length, 0);
+  session.setItem('filler', 'z'.repeat(5_000_000 - sessionUsed - 'filler'.length));
+  assert.throws(() => limited.beginDelivery('studio/session-full', 'Never sent', []), { name: 'QuotaExceededError' });
+  assert.equal(Array.from({ length: localStorage.length }, (_, i) => localStorage.getItem(localStorage.key(i)))
+    .some((value) => value.includes('Never sent')), false, 'failed snapshots do not leave sendable registrations');
+  session.removeItem('filler');
+  session.setItem('rac.delivery.recovery.v1/studio/corrupt', '{bad');
+  const corrupt = await tab(limited.page);
+  assert.throws(() => corrupt.beginDelivery('studio/corrupt', 'Unknown', []), /unconfirmed target/);
+  corrupt.useDrafts.getState().setText('studio/corrupt', 'Deliberately changed');
+  assert.ok(corrupt.beginDelivery('studio/corrupt', 'Deliberately changed', []));
+  const restrictedPage = new JSDOM('', { url: 'https://panel.invalid/' }).window;
+  windows.push(restrictedPage);
+  Object.defineProperty(restrictedPage, 'sessionStorage', { get() { throw new DOMException('Denied', 'SecurityError'); } });
+  const restricted = await tab(restrictedPage);
+  assert.doesNotThrow(() => restricted.useDrafts.getState().setText('studio/restricted', 'Still editable'));
+  assert.equal(restricted.useDrafts.getState().text['studio/restricted'], 'Still editable');
+  assert.match(restricted.useDrafts.getState().choiceErrors['studio/restricted'], /save/);
+  assert.doesNotThrow(() => restricted.useDrafts.getState().setAttached('studio/restricted', [file]));
+  assert.equal(restricted.useDrafts.getState().attached['studio/restricted'].length, 1);
+  assert.throws(() => restricted.beginDelivery('studio/restricted', 'Never send ambiguously', []), /save/);
+
+  const temporary = await tab();
+  temporary.useDrafts.getState().setText('studio/temporary', 'Original');
+  const beforeFailure = temporary.beginDelivery('studio/temporary', 'Original', []);
+  temporary.releaseDelivery(beforeFailure);
+  const sessionSet = temporary.page.Storage.prototype.setItem;
+  try {
+    temporary.page.Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith('rac.delivery.recovery.')) throw new Error('Temporary session failure');
+      return sessionSet.call(this, key, value);
+    };
+    temporary.useDrafts.getState().setText('studio/temporary', 'Changed');
+    temporary.useDrafts.getState().setText('studio/temporary', 'Original');
+    assert.equal(temporary.useDrafts.getState().text['studio/temporary'], 'Original');
+    assert.match(temporary.useDrafts.getState().choiceErrors['studio/temporary'], /Temporary session failure/);
+    assert.throws(() => temporary.beginDelivery('studio/temporary', 'Original', []), /Temporary session failure/);
+  } finally { temporary.page.Storage.prototype.setItem = sessionSet; }
+  assert.notEqual(temporary.beginDelivery('studio/temporary', 'Original', []), beforeFailure,
+    'recovering storage does not forget an edit away and back');
+
   console.log('independent tabs preserve retry identities, acknowledgements and v1 records');
 } finally {
+  for (const page of windows) page.close();
   dom.window.close();
   rmSync(out, { recursive: true, force: true });
 }

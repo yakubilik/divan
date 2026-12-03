@@ -585,6 +585,8 @@ try {
         told: { host: savedTarget === 'other-machine' ? 'mini' : 'studio', chatId: 'old-chat', title: 'Old chat', at: 1 },
         project: savedTarget === 'unknown-project' ? 'Old project' : null };
       localStorage.setItem('rac.deliveries.v1', JSON.stringify({ [oldId]: old }));
+      // An older build had no tab-local recovery fence.
+      w.sessionStorage.removeItem('rac.delivery.recovery.v1/' + key);
       const creates = [], requests = [];
       transport = async (target, method, data) => {
         if (method === 'agent.list') return { agents: [] };
@@ -650,7 +652,7 @@ try {
       assert.equal(creates.length, 1, 'a deliberate saved choice starts a new command');
       assert.equal(creates[0].account_id, 'a2');
       assert.notEqual(requests.at(-1).client_id, oldId);
-      assert.equal(panel.delivery(oldId), undefined);
+      assert.equal(panel.delivery(oldId).told.chatId, 'old-chat', 'pre-upgrade tabs can still recover their uncertain send');
       await render(null);
     }
   }
