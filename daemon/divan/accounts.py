@@ -142,6 +142,14 @@ class _PosixPty:
                 os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
             except Exception:
                 self.proc.terminate()
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                self.proc.wait(timeout=2)
 
     def close(self) -> None:
         try:
@@ -400,6 +408,29 @@ def _iso_epoch(value) -> float | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
+
+
+async def complete_on_cancel(operation):
+    """Keep ownership until blocking credential work really stops.
+
+    Cancelling to_thread only cancels its waiter, not a CLI or a file write.
+    Repeated request cancellations must not release the account.
+    """
+    task = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        # Retrieve failures even when the caller can no longer receive them.
+        if not task.cancelled():
+            task.exception()
+        raise
 
 
 class LoginSession:
@@ -685,10 +716,10 @@ class LoginSession:
         self.done = True
         await self._stop_mail()
         if force:
-            self._kill()
+            await complete_on_cancel(asyncio.to_thread(self._kill))
         # refresh() shells out; keep it off the event loop.
         candidate = replace(self.account, expected_email=None)
-        await asyncio.to_thread(refresh, candidate)
+        await complete_on_cancel(asyncio.to_thread(refresh, candidate))
         self.ok = candidate.logged_in
         expected = self.email or self.account.expected_email
         # The address is only a pre-fill on the sign-in form. A browser that is
@@ -757,8 +788,12 @@ class LoginSession:
         await self._stop_mail()
         if self._task:
             self._task.cancel()
-        self._kill()
+        await complete_on_cancel(asyncio.to_thread(self._kill))
         self._close()
+        if self._task:
+            # The pump may still be waiting for auth status in a worker thread.
+            # Do not let a subsequent import/delete race that CLI's writes.
+            await asyncio.gather(self._task, return_exceptions=True)
 
 
 # Everything here is configuration, never credentials: linking it means a second

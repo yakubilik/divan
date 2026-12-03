@@ -16,6 +16,8 @@ import subprocess
 import sys
 import time
 from collections import deque
+from functools import wraps
+from weakref import WeakValueDictionary
 from urllib.parse import unquote, urlsplit
 from pathlib import Path
 
@@ -295,6 +297,24 @@ def _git_info(path: str) -> dict:
         }
     _git_cache[path] = (now, info)
     return info
+
+
+def account_operation(handler):
+    """Serialize credential requests through thread completion and persistence."""
+    @wraps(handler)
+    async def serialized(self, dev, d, *args, **kwargs):
+        account_id = d.get("account_id", "")
+        if not isinstance(account_id, str):
+            raise Err("account_gone", "that account was removed")
+        if account_id not in self.accounts:
+            return await handler(self, dev, d, *args, **kwargs)
+        # A waiter keeps a strong reference, but arbitrary/deleted IDs must not
+        # leave permanent entries in this request-controlled map.
+        locks = self.__dict__.setdefault("_account_locks", WeakValueDictionary())
+        lock = locks.setdefault(account_id, asyncio.Lock())
+        async with lock:
+            return await acct.complete_on_cancel(handler(self, dev, d, *args, **kwargs))
+    return serialized
 
 
 class Server:
@@ -3680,6 +3700,7 @@ class Server:
             if a.provider == provider and a.id != skip and a.label.strip().casefold() == want:
                 raise Err("duplicate_label", "an account with that name already exists")
 
+    @account_operation
     async def h_account_rename(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
@@ -3702,13 +3723,12 @@ class Server:
         self._save_accounts()
         return a.public()
 
+    @account_operation
     async def h_account_login(self, dev: Device, d: dict, ws: WebSocket) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
-        old = self.logins.pop(a.id, None)
-        if old:
-            await old.cancel()                      # one live login per account
+        await self._cancel_account_login(a.id)
         live = [s for s in self.logins.values() if not s.done]
         if len(live) >= acct.MAX_LOGINS:
             raise Err("too_many_logins", "too many sign-ins are already in progress")
@@ -3752,6 +3772,7 @@ class Server:
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
 
+    @account_operation
     async def h_account_login_submit(self, dev: Device, d: dict) -> dict:
         s = self.logins.get(d.get("account_id", ""))
         if s is None or s.done:
@@ -3759,17 +3780,22 @@ class Server:
         await s.submit_code(str(d.get("code") or ""))
         return {}
 
+    @account_operation
     async def h_account_login_cancel(self, dev: Device, d: dict) -> dict:
-        s = self.logins.pop(d.get("account_id", ""), None)
+        await self._cancel_account_login(d.get("account_id", ""))
+        return {}
+
+    async def _cancel_account_login(self, account_id: str) -> None:
+        s = self.logins.pop(account_id, None)
         if s:
             await s.cancel()
-        return {}
 
     @staticmethod
     def _signin_gate(dev: Device) -> None:
         if dev.tunnel:
             raise Err("forbidden", "a sign-in is moved from the phone, not through the tunnel")
 
+    @account_operation
     async def h_account_export(self, dev: Device, d: dict) -> dict:
         """Hand this account's stored sign-in to the phone so it can be moved to
         another computer. The blob is a bearer credential: the app keeps it in
@@ -3793,11 +3819,13 @@ class Server:
                     a.id, a.provider, dev.name)
         return {"provider": a.provider, "label": a.label, "detail": a.detail, "credentials": blob}
 
+    @account_operation
     async def h_account_import(self, dev: Device, d: dict) -> dict:
         self._signin_gate(dev)
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        await self._cancel_account_login(a.id)
         blob = d.get("credentials")
         a, ok, why = await asyncio.to_thread(acct.verified_import, a, blob)
         if ok:
@@ -3808,6 +3836,7 @@ class Server:
                         a.id, a.provider, dev.name)
         return {**a.public(), "verified": ok, "verify_error": None if ok else why}
 
+    @account_operation
     async def h_account_forget(self, dev: Device, d: dict) -> dict:
         """Clear this computer's copy of a sign-in that was moved elsewhere.
         Local only: a real sign-out would revoke the token the other computer
@@ -3815,31 +3844,33 @@ class Server:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
         await asyncio.to_thread(acct.forget_credentials, a)
         log.warning("sign-in moved away: account=%s provider=%s device=%s",
                     a.id, a.provider, dev.name)
         return a.public()
 
+    @account_operation
     async def h_account_logout(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
         await asyncio.to_thread(acct.logout, a)
         self._save_accounts()          # a key signed out stays signed out after a restart
         return a.public()
 
+    @account_operation
     async def h_account_delete(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
         if not a.home:
             raise Err("default_account", "this computer's own account cannot be removed")
+        await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
-        s = self.logins.pop(a.id, None)
-        if s:
-            await s.cancel()
         await asyncio.to_thread(acct.delete_account_dir, a)
         self.accounts.pop(a.id, None)
         self._save_accounts()
