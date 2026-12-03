@@ -27,9 +27,11 @@ import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
 import { filedBy, filedUnder, ticketRoute } from '../../src/filed';
 import { COLUMN_LABEL } from '../../src/board';
-import { errText } from '../../src/i18n';
+import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
+
+const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
 /** What the tools call a tier, written the way the billing page writes it.
  *  Anything unrecognised is title-cased rather than dropped: a plan we have
@@ -547,6 +549,9 @@ export function Conversation({ id }: { id: string }) {
   // the moment a second one was paired, and it is nowhere in the transcript.
   // The live name when connected; the paired one is all that is left offline.
   const hostName = hostInfo?.name?.replace('.local', '') || host?.name || T('computer');
+  // One opener per chat screen, so it does not change under a re-render.
+  const helloKey = useMemo(() => HELLOS[Math.floor(Math.random() * HELLOS.length)], [id]);
+  const ownerName = hostInfo?.owner_name?.trim();
 
   const accountLabel = (accId?: string | null) => {
     const a = accounts.find((x) => x.id === accId);
@@ -720,7 +725,9 @@ export function Conversation({ id }: { id: string }) {
               )
             ) : (
               <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 8, transform: [{ scaleY: -1 }] }}>
-                <Text style={{ fontSize: 22, fontWeight: '600', letterSpacing: em(22, -0.01), textAlign: 'center' }}>{chat?.title}</Text>
+                <Text style={{ fontSize: 22, fontWeight: '600', letterSpacing: em(22, -0.01), textAlign: 'center' }}>
+                  {T(helloKey, { name: ownerName ? `, ${ownerName}` : '' })}
+                </Text>
                 {chat && (
                   <Text style={{ fontSize: 13, color: c.muted, textAlign: 'center' }}>
                     {T('worksInLabel')}<Text mono style={{ color: c.text2 }}>{tilde(chat.cwd)}</Text>

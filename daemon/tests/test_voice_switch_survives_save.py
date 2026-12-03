@@ -42,3 +42,12 @@ def test_hand_edit_of_voice_is_not_undone_by_a_save():
     again = Config.load()
     assert again.voice is True
     assert again.talk is True
+
+
+def test_owner_name_set_by_hand_survives_a_save():
+    Config.load()
+    running = Config.load()              # started before the name was written
+    _set("owner_name", '"Ada"')
+    running.save()
+    assert running.owner_name == "Ada"   # host_info sends it without a restart
+    assert Config.load().owner_name == "Ada"
