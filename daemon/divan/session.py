@@ -615,9 +615,6 @@ class ChatSession:
         in its preview, so the list says why nothing is happening and when it
         will. Whatever is queued behind the turn waits with it.
         """
-        if self._pool_recheck:
-            self._pool_recheck = False
-            return True
         self._wake = asyncio.Event()
         try:
             at = time.strftime("%H:%M", time.localtime(until))
@@ -625,7 +622,8 @@ class ChatSession:
             await self._set_status("running", last_preview=f"Usage limit — carries on at {at}")
             log.info("chat %s: waiting for the limit until %s (%s)", self.chat_id, at,
                      "same account" if stay else "every account is spent")
-            await asyncio.wait_for(self._wake.wait(), max(0.0, until - time.time()) + RESET_SLACK_S)
+            if not self._pool_recheck:
+                await asyncio.wait_for(self._wake.wait(), max(0.0, until - time.time()) + RESET_SLACK_S)
             return self._pool_recheck
         except asyncio.TimeoutError:
             return True
