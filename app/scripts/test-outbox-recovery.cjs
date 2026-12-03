@@ -49,6 +49,13 @@ async function main() {
   assert(restarted.items.slice(0, 2).every((m) => m.state === 'failed'));
   restarted.stop();
 
+  reset();
+  const invalidBytes = Buffer.from([0xff, 0x7b, 0x00]);
+  put('1.json', invalidBytes);
+  const byteRecovery = box(); await byteRecovery.load(); byteRecovery.stop();
+  assert(fs.readdirSync(queue).some((n) => n.endsWith('.corrupt')
+    && fs.readFileSync(path.join(queue, n)).equals(invalidBytes)), 'archive preserves undecodable bytes');
+
   for (const raw of ['{broken', '{}', 'null', '', JSON.stringify([message('good'), { ...message('bad'), text: 7 }, null])]) {
     reset(); fs.writeFileSync(path.join(dir, 'outbox.json'), raw);
     const recovered = box(); await recovered.load();
@@ -111,8 +118,10 @@ async function main() {
     R.store.set({ ...fixture, outboxError: useStore.getState().outboxError });
     assert(page().includes('Could not save or restore pending messages: background disk failure'));
     files.File.prototype.write = write;
+    await client.__outbox.add('other', 'chat', 'keep the other computer');
     await client.__outbox.forgetHost('fixture');
-    assert.deepEqual(client.__outbox.items, []);
+    assert.deepEqual(client.__outbox.items.map((m) => m.host), ['other']);
+    assert.deepEqual(JSON.parse(await storage.read()).map((m) => m.text), ['keep the other computer']);
     assert.equal(fs.readdirSync(queue).length, 1, 'forget removes prior snapshots and unclassifiable diagnostics');
     assert(!fs.existsSync(path.join(dir, 'outbox.json')));
   } finally {
