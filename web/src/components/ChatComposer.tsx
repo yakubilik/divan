@@ -239,10 +239,10 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     if (mic.state !== 'idle') { mic.stop(); return; }
     const words = text.trim();
     if (!words && !pending.length) return;
-    const clientId = beginDelivery(key, text, pending);
     submitting.current = true;
     setStarting(true); setError(null);
     try {
+      const clientId = beginDelivery(key, text, pending);
       const attached = chat ? [...(delivery(clientId)?.uploaded ?? [])] : [];
       for (const a of pending.slice(attached.length)) {
         if (chat && (a.file || a.missingFile)) {

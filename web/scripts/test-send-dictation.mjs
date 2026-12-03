@@ -102,6 +102,27 @@ try {
       value: { getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto) } });
     assert.match(D.newDeliveryId(), /^[0-9a-f]{32}$/);
   } finally { Object.defineProperty(globalThis, 'crypto', { configurable: true, value: originalCrypto }); }
+  console.log('both composers retain the draft when a new identity cannot be persisted');
+  for (const kind of ['chat', 'home']) {
+    let sends = 0;
+    await render(kind === 'chat'
+      ? h(ChatComposer, { ...base, onSend: async () => { sends++; } })
+      : h(Composer, { view: { projects: [] }, onAsk: async () => { sends++; } }));
+    await type(field(), `Persist before sending from ${kind}`);
+    const setItem = w.Storage.prototype.setItem;
+    try {
+      w.Storage.prototype.setItem = () => { throw new Error('Storage unavailable'); };
+      await click(sendButton());
+      await click(sendButton());
+      assert.equal(sends, 0, 'neither submit may send an unpersisted identity');
+      assert.equal(field().value, `Persist before sending from ${kind}`);
+      assert.match(doc.body.textContent, /Storage unavailable/);
+    } finally { w.Storage.prototype.setItem = setItem; }
+    await click(sendButton());
+    assert.equal(sends, 1, 'a storage failure must not leave the submit guard stuck');
+    assert.equal(field().value, '');
+    await render(null);
+  }
   console.log('send failure, stable retry and durable acknowledgement');
   const attached = { path: '/dummy/note.txt', name: 'note.txt', kind: 'file' };
   const sent = [];
@@ -447,8 +468,8 @@ try {
   await mountPartial();
   await click(sendButton());
   assert.match(doc.body.textContent, /Upload interrupted/);
-  const partialId = Object.values(JSON.parse(localStorage.getItem('rac.deliveries.v1')))
-    .find((d) => d.key === partialKey && d.told?.chatId === 'partial').id;
+  const partialId = panel.beginDelivery(partialKey, 'Both files', partialFiles);
+  assert.equal(panel.delivery(partialId).told.chatId, 'partial');
   panel = await reloadPanel();
   await mountPartial();
   await click(sendButton());

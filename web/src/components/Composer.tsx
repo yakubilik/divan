@@ -176,10 +176,10 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
     if (m.project) { setPicks((p) => ({ ...p, project: m.project })); setText(m.text); }
     if ((!words && !files.length) || submitting.current) return;
     submitting.current = true;
-    const clientId = beginDelivery(key, m.text, files);
     setBusy(true);
     setSaid(null);
     try {
+      const clientId = beginDelivery(key, m.text, files);
       const m2 = readModel(picks.model);
       await onAsk(words, scope, {
         ...(m2 ? { provider: m2.provider, model: m2.model } : {}),
