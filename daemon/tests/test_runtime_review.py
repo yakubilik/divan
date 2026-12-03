@@ -656,3 +656,31 @@ def test_cancelled_upload_waits_for_writer_then_removes_its_file(tmp_path, monke
         asyncio.run(run())
     finally:
         upload.file.close()
+
+
+def test_voice_work_does_not_occupy_chat_workers(tmp_path, monkeypatch):
+    finish = threading.Event()
+    entered = threading.Event()
+
+    def slow(*args):
+        entered.set()
+        assert finish.wait(5)
+
+    monkeypatch.setattr(transcribe, "available", lambda: True)
+    monkeypatch.setattr(transcribe, "_backend", lambda: "mlx")
+    monkeypatch.setattr(transcribe, "_transcribe_sync", slow)
+    monkeypatch.setattr(transcribe, "pcm", slow)
+
+    async def run():
+        jobs = [asyncio.create_task(transcribe.transcribe(tmp_path / "voice"))
+                for _ in range(workers.LIMIT)]
+        jobs.append(asyncio.create_task(transcribe.dictate(b"audio")))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            # Let all of the other requests finish their probes and queue up.
+            await asyncio.sleep(.05)
+            assert await asyncio.wait_for(workers.run(lambda: True), timeout=.5)
+        finally:
+            finish.set()
+            await asyncio.gather(*jobs)
+    asyncio.run(run())

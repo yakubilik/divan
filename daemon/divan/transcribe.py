@@ -33,6 +33,7 @@ import threading
 import tempfile
 import wave
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from . import lang, workers
 
@@ -49,6 +50,18 @@ _fw_lock = threading.Lock()
 # in the air at once. Queueing them is both correct and faster than letting
 # them fight over the GPU.
 _run_lock = threading.Lock()
+# Wait on the event loop before taking a thread. Long voice notes share one
+# model and must leave the general file workers available for chat replies.
+_audio_gates: WeakValueDictionary = WeakValueDictionary()
+
+
+async def _audio_work(fn, *args, peek=False):
+    loop = asyncio.get_running_loop()
+    gate = _audio_gates.setdefault(loop, asyncio.Lock())
+    if peek and gate.locked():
+        return None
+    async with gate:
+        return await workers.thread(fn, *args)
 
 
 def _backend() -> str | None:
@@ -173,12 +186,12 @@ def _transcribe_sync(path: Path, prompt: str | None = None) -> dict | None:
 
 
 async def transcribe(path: Path, prompt: str | None = None) -> dict | None:
-    if not await workers.run(available):
+    if not await _audio_work(available):
         return None
     # The very first call may have to download the model; give it longer.
-    timeout = 240 if (await workers.run(_backend) == "mlx" or _fw_model is not None) else 900
+    timeout = 240 if (await _audio_work(_backend) == "mlx" or _fw_model is not None) else 900
     try:
-        return await asyncio.wait_for(workers.run(_transcribe_sync, path, prompt),
+        return await asyncio.wait_for(_audio_work(_transcribe_sync, path, prompt),
                                       timeout=timeout)
     except Exception as exc:
         log.warning("transcription failed: %s", exc)
@@ -284,11 +297,11 @@ async def dictate(data: bytes, prompt: str | None = None, language: str | None =
                   peek: bool = False) -> dict | None:
     """`peek` is a look at a phrase still being spoken: the small model, and
     nothing at all rather than a wait when whisper is busy."""
-    if not await workers.run(available):
+    if not await _audio_work(available, peek=peek):
         return None
     try:
-        return await asyncio.wait_for(workers.run(
-            pcm, data, prompt, language, PEEK_MODEL if peek else None, not peek), timeout=300)
+        return await asyncio.wait_for(_audio_work(
+            pcm, data, prompt, language, PEEK_MODEL if peek else None, not peek, peek=peek), timeout=300)
     except Exception as exc:
         log.warning("dictation failed: %s", exc)
         return None
