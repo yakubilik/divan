@@ -622,8 +622,7 @@ class ChatSession:
             await self._set_status("running", last_preview=f"Usage limit — carries on at {at}")
             log.info("chat %s: waiting for the limit until %s (%s)", self.chat_id, at,
                      "same account" if stay else "every account is spent")
-            if not self._pool_recheck:
-                await asyncio.wait_for(self._wake.wait(), max(0.0, until - time.time()) + RESET_SLACK_S)
+            await asyncio.wait_for(self._wake.wait(), max(0.0, until - time.time()) + RESET_SLACK_S)
             return self._pool_recheck
         except asyncio.TimeoutError:
             return True
@@ -663,7 +662,9 @@ class ChatSession:
         for _ in range(MAX_WAITS):
             if not isinstance(plan, Wait):
                 break
-            if not await self._wait_for_reset(plan.until, plan.stay):
+            if self._pool_recheck:
+                self._pool_recheck = False
+            elif not await self._wait_for_reset(plan.until, plan.stay):
                 return None
             chat = self.db.get_chat(self.chat_id) or chat
             # A CLI process that sat through a long sleep is not one to trust.
