@@ -140,6 +140,51 @@ try {
   transport = async () => ({ accepted: true, queued: false });
   assert.equal((await send('studio', 'c1', 'legacy acknowledgement')).accepted, true);
 
+  console.log('identical text is new intent after success or a deliberate draft edit');
+  const repeated = [];
+  let loseReply = false;
+  transport = async (_host, method, data) => {
+    assert.equal(method, 'chat.send');
+    repeated.push(data);
+    if (loseReply) throw new Error('Lost reply');
+    return { accepted: true, client_id: data.client_id };
+  };
+  const sameComposer = (chatId = 'c1') => h(ChatComposer, { ...base, chat: chat({ id: chatId }),
+    onSend: (text, files, id) => send('studio', chatId, text, files, id) });
+  await setDraft('yes');
+  await render(sameComposer());
+  await click(sendButton());
+  assert.equal(field().value, '');
+  await type(field(), 'yes');
+  await click(sendButton());
+  assert.equal(repeated.length, 2);
+  assert.notEqual(repeated[0].client_id, repeated[1].client_id, 'successive successful submits are distinct');
+  // The other chat tab owns its own unresolved request.
+  loseReply = true;
+  await render(sameComposer('c2'));
+  await type(field(), 'yes'); await click(sendButton());
+  const otherChatId = repeated.at(-1).client_id;
+  await render(sameComposer());
+  await type(field(), 'yes'); await click(sendButton());
+  const lostId = repeated.at(-1).client_id;
+  assert.notEqual(lostId, otherChatId);
+  await click(sendButton());
+  assert.equal(repeated.at(-1).client_id, lostId, 'unchanged lost-ACK retry retains identity');
+  await type(field(), '');
+  await type(field(), 'yes');
+  await click(sendButton());
+  const freshId = repeated.at(-1).client_id;
+  assert.notEqual(freshId, lostId, 'clearing and retyping starts a new intent');
+  await type(field(), 'another request'); await click(sendButton());
+  await type(field(), 'yes'); await click(sendButton());
+  assert.notEqual(repeated.at(-1).client_id, freshId, 'returning to older text does not revive its request');
+  loseReply = false;
+  await click(sendButton());
+  await render(sameComposer('c2'));
+  assert.equal(field().value, 'yes');
+  await click(sendButton());
+  assert.equal(repeated.at(-1).client_id, otherChatId, 'another chat keeps its own lost-ACK retry');
+
   console.log('a durable refusal gets a new identity only on the next submit');
   const refused = [];
   transport = async (_host, method, data) => {

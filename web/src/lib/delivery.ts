@@ -12,6 +12,7 @@ export interface Delivery {
   project?: string | null;
   uploaded?: any[];
   failed?: boolean;
+  superseded?: boolean;
   ack?: { accepted: boolean; queued: boolean; client_id?: string };
 }
 /** A reload cannot restore a browser File. Keep its identity so an unresolved
@@ -64,15 +65,24 @@ export const newDeliveryId = (): string => Array.from(crypto.getRandomValues(new
 
 export function beginDelivery(key: string, text: string, attached: any[]): string {
   const signature = JSON.stringify([text, attached.map(attachmentIdentity)]);
-  const previous = Object.values(deliveries).find((d) => d.key === key && d.signature === signature);
+  const previous = Object.values(deliveries).find((d) => d.key === key && d.signature === signature && !d.superseded);
   if (previous && !previous.failed) return previous.id;
   const id = newDeliveryId();
-  // Only a new submit after a durable refusal creates another request. Lost
-  // acknowledgements retain their identity, along with completed setup steps.
+  // Retrying a durable refusal creates another request. Lost acknowledgements
+  // retain their identity, along with completed setup steps.
   deliveries[id] = { ...previous, id, key, signature, failed: false, ack: undefined };
   if (previous) delete deliveries[previous.id];
   persist();
   return id;
+}
+/** Editing a draft starts a separate intent even if its text later matches.
+ * Keep old records available to in-flight callbacks, but never retry them from
+ * the changed composer. An unchanged draft still retries across reloads. */
+export function supersedeDeliveries(key: string) {
+  const current = Object.values(deliveries).filter((d) => d.key === key && !d.superseded);
+  if (!current.length) return;
+  for (const d of current) d.superseded = true;
+  persist();
 }
 export const delivery = (id: string) => deliveries[id];
 export function saveDelivery(id: string, patch: Partial<Delivery>) {

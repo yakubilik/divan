@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { attachmentIdentity, storedAttachment } from './delivery';
+import { attachmentIdentity, storedAttachment, supersedeDeliveries } from './delivery';
 
 /** What has been typed into a chat and not sent, kept with the chat it was
  *  typed into.
@@ -85,6 +85,7 @@ export const useDrafts = create<DraftState>((set, get) => ({
     const was = get().text[key] ?? '';
     const said = typeof next === 'function' ? next(was) : next;
     if (said === was) return;
+    supersedeDeliveries(key);
     const text = { ...get().text };
     // An empty box is not a draft. Dropping it rather than storing '' is what
     // keeps the map the size of what is actually half-written.
@@ -98,6 +99,9 @@ export const useDrafts = create<DraftState>((set, get) => ({
   setAttached: (key, next) => {
     const was = get().attached[key] ?? NONE;
     const list = typeof next === 'function' ? next(was) : next;
+    if (JSON.stringify(list.map(attachmentIdentity)) !== JSON.stringify(was.map(attachmentIdentity))) {
+      supersedeDeliveries(key);
+    }
     const attached = { ...get().attached };
     if (list.length) attached[key] = list; else delete attached[key];
     writeAttached(attached);
@@ -109,6 +113,7 @@ export const useDrafts = create<DraftState>((set, get) => ({
     get().setAttached(key, (current) => current.filter((a) => !attached.includes(a)));
   },
   clear: (key) => {
+    supersedeDeliveries(key);
     const text = { ...get().text };
     const attached = { ...get().attached };
     delete text[key];
