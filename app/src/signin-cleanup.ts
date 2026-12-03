@@ -1,6 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import type { HostConfig } from './protocol';
 import { callHost } from './reach';
+import { t } from './i18n';
 
 /** Only bookkeeping is persisted; exported credentials never leave memory. */
 export type SignInCleanup = {
@@ -9,6 +10,7 @@ export type SignInCleanup = {
   sourceHostName: string;
   sourceAccountId: string;
   targetAccountId: string;
+  cleanupToken?: string;
 };
 
 type SourceComputer = { fp: string } | { host: string; port: number };
@@ -57,6 +59,18 @@ export async function readCleanup(targetHostId: string, hosts: (HostConfig & { i
 export async function finishCleanup(targetHostId: string, pending: SignInCleanup, source: HostConfig): Promise<void> {
   // Save before asking the source: a lost reply must be retryable after restart.
   await saveCleanup(targetHostId, { ...pending, sourceComputer: cleanupComputer(source) });
-  await callHost(source, 'account.forget', { account_id: pending.sourceAccountId });
+  if (typeof pending.cleanupToken !== 'string' || !/^[0-9a-f]{64}$/.test(pending.cleanupToken)) {
+    throw new Error(t('moveCleanupLegacy'));
+  }
+  try {
+    // Never use account.forget: old daemons silently ignore unknown guard fields.
+    const result = await callHost<{ cleaned?: boolean }>(source, 'account.transfer_cleanup', {
+      account_id: pending.sourceAccountId, cleanup_token: pending.cleanupToken,
+    });
+    if (result?.cleaned !== true) throw new Error(t('moveCleanupUpgrade'));
+  } catch (e: any) {
+    if (/unknown (type|method)/i.test(e?.message ?? '')) throw new Error(t('moveCleanupUpgrade'));
+    throw e;
+  }
   await SecureStore.deleteItemAsync(key(targetHostId));
 }

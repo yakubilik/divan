@@ -7,6 +7,9 @@ const TR = require('react-test-renderer');
 global.IS_REACT_ACT_ENVIRONMENT = true;
 const saved = new Map(), calls = [], notices = [];
 let forgetFails = false, verified = true, bridgeFails = false, port = 43210;
+let guardedExport = true, oldDaemon = false, loseAck = false, receiptDone = false, invalidAck = false;
+let sourceCredential = 'original';
+const cleanupToken = 'a'.repeat(64);
 const source = { id: 'source', name: 'Source', host: 'relay.example.invalid', port: 443,
   token: 'dummy-device-token', link: { fp: 'dummy-pin' } };
 const target = { id: 'target', name: 'Target', host: '192.0.2.2', port: 8790, token: 'dummy-target' };
@@ -27,8 +30,24 @@ Module._load = function (name, parent, main) {
   if (name === './ws') return { callOnce: async (host, at, token, type, data) => {
     calls.push({ host, port: at, token, type, data });
     if (type === 'account.list') return { accounts: [account] };
-    if (type === 'account.export') return { credentials: { dummy: 'fixture' } };
-    if (type === 'account.forget' && forgetFails) throw Error('Source offline');
+    if (type === 'account.export') {
+      receiptDone = false;
+      return { credentials: { dummy: 'fixture' },
+        ...(guardedExport ? { cleanup_protocol: 1, cleanup_token: cleanupToken } : {}) };
+    }
+    if (type === 'account.forget') {
+      sourceCredential = null;
+      throw Error('Unguarded cleanup must never be sent');
+    }
+    if (type === 'account.transfer_cleanup') {
+      if (oldDaemon) throw Error('unknown type: account.transfer_cleanup');
+      if (invalidAck) return {};
+      assert.equal(data.cleanup_token, cleanupToken);
+      if (forgetFails) throw Error('Source offline');
+      if (!receiptDone) { sourceCredential = null; receiptDone = true; }
+      if (loseAck) throw Error('Lost cleanup ACK');
+      return { cleaned: true };
+    }
     return {};
   } };
   if (name === '../src/components/overlay') return { alert: (...args) => notices.push(args) };
@@ -66,9 +85,10 @@ const move = async () => {
   assert.equal(notices.at(-1)[0], 'moveCleanupPending');
   assert.deepEqual(JSON.parse([...saved.values()][0]), { sourceHostId: 'source', sourceHostName: 'Source',
     sourceComputer: { fp: 'dummy-pin' },
-    sourceAccountId: 'source-account', targetAccountId: 'target-account' });
+    sourceAccountId: 'source-account', targetAccountId: 'target-account', cleanupToken });
   assert(calls.every((c) => c.host === '127.0.0.1' && c.port === 43210 && c.token === source.token));
-  assert.deepEqual(calls.map((c) => c.type), ['account.list', 'account.export', 'account.forget']);
+  assert.deepEqual(calls.map((c) => c.type), ['account.list', 'account.export', 'account.transfer_cleanup']);
+  assert.equal(calls.find(c => c.type === 'account.export').data.cleanup_protocol, 1);
   await unmount();
   const replacement = { ...source, id: 'source-repaired', device_id: 'source-repaired', token: 'dummy-new-token',
     host: 'different-relay.example.invalid' };
@@ -79,7 +99,7 @@ const move = async () => {
   forgetFails = false;
   await TR.act(async () => { button().props.onPress(); await new Promise(setImmediate); });
   assert.equal(calls.at(-1).port, 43211);
-  assert.equal(calls.at(-1).type, 'account.forget');
+  assert.equal(calls.at(-1).type, 'account.transfer_cleanup');
   assert.equal(calls.at(-1).token, replacement.token);
   assert.equal(imports, 1);
   assert.equal(creates, 1);
@@ -87,16 +107,16 @@ const move = async () => {
   assert.equal(notices.at(-1)[0], 'moveDone');
   await unmount();
   verified = false;
-  const before = calls.filter((c) => c.type === 'account.forget').length;
+  const before = calls.filter((c) => c.type === 'account.transfer_cleanup').length;
   await mount();
   await move();
-  assert.equal(calls.filter((c) => c.type === 'account.forget').length, before);
+  assert.equal(calls.filter((c) => c.type === 'account.transfer_cleanup').length, before);
   assert.equal(saved.size, 0);
   assert.equal(button().props.title, 'moveButton');
   await unmount();
 
   const pending = { sourceHostId: source.id, sourceHostName: source.name,
-    sourceComputer: cleanupComputer(source), sourceAccountId: account.id, targetAccountId: 'target-account' };
+    sourceComputer: cleanupComputer(source), sourceAccountId: account.id, targetAccountId: 'target-account', cleanupToken };
   assert.equal(cleanupSource(pending, [{ ...source, link: { fp: 'different-pin' } }]), undefined);
   assert.equal(cleanupSource(pending, [{ ...source, link: null }]), undefined);
   assert.equal(cleanupSource(pending, [replacement]), replacement);
@@ -136,18 +156,63 @@ const move = async () => {
   saved.clear();
   const legacy = { ...pending };
   delete legacy.sourceComputer;
+  delete legacy.cleanupToken;
   saved.set('rac.signin-cleanup.target', JSON.stringify(legacy));
   assert.deepEqual(await readCleanup('target'), legacy);
   assert(!saved.has('rac.signin-cleanup.target'));
   const upgraded = await readCleanup('target', [source]);
   assert.deepEqual(upgraded.sourceComputer, { fp: 'dummy-pin' });
   assert.equal(cleanupSource(upgraded, [replacement]), replacement);
-  await assert.rejects(finishCleanup('target', legacy, source), /Source offline/);
-  assert.deepEqual((await readCleanup('target')).sourceComputer, { fp: 'dummy-pin' });
+  const beforeLegacy = calls.length;
+  await assert.rejects(finishCleanup('target', legacy, source), /no safety proof/);
+  assert.equal(calls.length, beforeLegacy, 'Legacy cleanup must not contact the source');
+  assert.equal((await readCleanup('target')).cleanupToken, undefined);
+  saved.clear();
   forgetFails = false;
-  await finishCleanup('target', await readCleanup('target'), replacement);
+
+  // Cleanup applies, its ACK is lost, and the same slot signs in again.
+  sourceCredential = 'original';
+  receiptDone = false;
+  loseAck = true;
+  await assert.rejects(finishCleanup('target', pending, source), /Lost cleanup ACK/);
+  assert.equal(sourceCredential, null);
+  const restartedPending = await readCleanup('target');
+  assert.equal(restartedPending.cleanupToken, cleanupToken);
+  assert(![...saved.values()].join('').includes('fixture'));
+  sourceCredential = 'new sign-in';
+  loseAck = false;
+  await finishCleanup('target', restartedPending, source);
+  assert.equal(sourceCredential, 'new sign-in');
   assert.equal(await readCleanup('target'), null);
+
+  // A downgrade cannot ignore a guard added to the old destructive method.
+  oldDaemon = true;
+  const beforeOld = calls.length;
+  await assert.rejects(finishCleanup('target', pending, source), /Update the source daemon/);
+  assert.deepEqual(calls.slice(beforeOld).map(c => c.type), ['account.transfer_cleanup']);
+  assert.equal(sourceCredential, 'new sign-in');
+  assert(await readCleanup('target'));
+  saved.clear();
+  oldDaemon = false;
+  invalidAck = true;
+  await assert.rejects(finishCleanup('target', pending, source), /Update the source daemon/);
+  assert(await readCleanup('target'), 'An unrecognized success response cannot erase the receipt');
+  saved.clear();
+  invalidAck = false;
+
+  // Old export ignores request fields: detect missing response capability
+  // before creating or importing anything on the destination.
+  guardedExport = false;
+  R.store.set({ hosts: [source, target], activeHostId: target.id, host: target });
+  const beforeImports = imports, beforeCreates = creates;
+  await mount();
+  await move();
+  assert.equal(imports, beforeImports);
+  assert.equal(creates, beforeCreates);
+  assert.equal(notices.at(-1)[1], 'moveCleanupUpgrade');
   assert.equal(saved.size, 0);
+  await unmount();
+  guardedExport = true;
   await callHost(target, 'account.list', {});
   assert.equal(calls.at(-1).host, target.host);
   assert.equal(calls.at(-1).port, target.port);
@@ -155,5 +220,5 @@ const move = async () => {
   const count = calls.length;
   await assert.rejects(callHost(source, 'account.export', {}), /Bridge unavailable/);
   assert.equal(calls.length, count);
-  console.log('PASS transfer routing, re-pair cleanup, manual/migrated targets, key migration/isolation, and failed verification');
+  console.log('PASS guarded transfer, lost ACK/relogin/retry, legacy and mixed-version refusal, routing, storage migration, and failed verification');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

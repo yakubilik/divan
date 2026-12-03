@@ -128,6 +128,8 @@ const en = {
   moveCleanupBody: 'The sign-in was verified here. Removal of the stored sign-in on {host} is not confirmed. Retry cleanup without importing again.',
   moveRetryCleanup: 'Retry source cleanup',
   moveSourceUnavailable: 'Pair the source computer again to finish cleanup.',
+  moveCleanupUpgrade: 'Update the source daemon and phone app before moving this sign-in. Safe source cleanup is not supported. Keep any current source login; review an older transfer on that computer manually.',
+  moveCleanupLegacy: 'This saved transfer has no safety proof. Keep the current source login and review the old transfer on that computer manually. Do not sign out a newly signed-in account. Update the app and daemon before moving again.',
   fileOpenFailed: 'The file could not be opened',
   moveFailed: 'The sign-in did not work here', moveKeptSource: 'Nothing was changed on {host}.',
   moveConfirm: 'Move this sign-in?', moveConfirmBody: '{host} will be signed out of {label}.',

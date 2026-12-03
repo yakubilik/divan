@@ -91,8 +91,12 @@ export default function MoveSignIn() {
     const prov = src.account.provider;
     setStep('export');
     try {
-      const exported = await callHost<{ credentials: Record<string, unknown>; label: string }>(
-        srcHost, 'account.export', { account_id: src.account.id });
+      const exported = await callHost<{ credentials: Record<string, unknown>; label: string; cleanup_protocol?: number; cleanup_token?: string }>(
+        srcHost, 'account.export', { account_id: src.account.id, cleanup_protocol: 1 });
+      // Older daemons may ignore the request field. Require an explicit proof
+      // before creating or importing anything on the destination.
+      if (exported.cleanup_protocol !== 1 || typeof exported.cleanup_token !== 'string'
+          || !/^[0-9a-f]{64}$/.test(exported.cleanup_token)) throw new Error(T('moveCleanupUpgrade'));
 
       // Into the account this screen was opened from, or a new one named after
       // the source. Never into the computer's own built-in account.
@@ -114,7 +118,7 @@ export default function MoveSignIn() {
         return;
       }
       const saved = { sourceHostId: src.hostId, sourceHostName: src.hostName, sourceComputer: cleanupComputer(srcHost),
-        sourceAccountId: src.account.id, targetAccountId: targetId };
+        sourceAccountId: src.account.id, targetAccountId: targetId, cleanupToken: exported.cleanup_token };
       setPending(saved);
       await cleanup(saved);
     } catch (e: any) {
