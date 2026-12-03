@@ -152,7 +152,7 @@ The quoted words are the check's own name.
 | Accounts: add, rename, sign out, delete | Accounts | Machine › Executors › Accounts | `account.create`, `account.rename`, `account.logout`, `account.delete` | phone: "Accounts adds (createAccount), renames, signs out and deletes an account from its menu" |
 | Sign in | Account login | Same | `account.login` | phone: "signing in still sends account.login" |
 | Enter the sign-in code, cancel a sign-in | Account login | Same | `account.login.submit`, `account.login.cancel` | phone: "signing in still sends account.login" — proven up to the code field: the harness draws a screen once and cannot hold typed text, so the press that sends the code is not driven on the phone (the screen and its store call are unchanged from `main`; the same request is driven on the web) |
-| Move a sign-in from another computer | Accounts | Same (one press) | `account.export`, `account.import`, `account.forget` | phone: "Move a sign-in is one press from Accounts" |
+| Move a sign-in from another computer | Accounts | Same (one press) | `account.export`, `account.import`, `account.transfer_cleanup` | phone: "Move a sign-in is one press from Accounts" |
 | Sign-in pool | Pool | Machine › Executors › pool | `pool.set` | phone: "the pool switch writes setPool" |
 | Software update | Settings | Machine › Settings | `update.apply` | phone: "Update now sends applyUpdate" |
 | Notifications, default model | Settings | Machine › Settings | `device.prefs` | phone: "Settings writes setDevicePrefs, the default model through setDefaults" |
@@ -169,8 +169,8 @@ Nothing on `main` is missing on `divan-ui`; `test-inventory.mjs` also fails if a
 or event type the clients name is absent from this file. Two phone rows are proven less
 far than the rest, and say so in their row: entering a sign-in code (the harness cannot hold
 typed text) and moving a sign-in (it needs two live computers, so the check proves the
-screen is one press from Accounts but cannot send `account.export` / `account.import` / `account.forget`).
-Both screens are byte-for-byte the ones on `main`.
+screen is one press from Accounts). The transfer tests cover guarded source cleanup and retry
+after a lost acknowledgement with simulated computers.
 
 Fixed on the way, because it blocked a `main` action: on the web, a sign-in that asked for a
 code left its sheet busy, so Verify could never be pressed (`Preferences.tsx`, the same on
