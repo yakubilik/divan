@@ -77,13 +77,13 @@ socket, not as the device connecting and disconnecting.
 | `chat.get` | `{chat_id, since_seq?, before_seq?, limit?}` | `{chat, events, pending_approvals, busy, more, truncated}` — `events` are shaped like the envelope's events (`{event, chat_id, seq, data, ts}`). At most `limit` (500) at a time, and **which end** depends on the ask: `since_seq: 0` is a cold open and is answered from the *tail*, with `truncated: true` when there is older history above it; a `since_seq` is a catch-up and is answered forward, with `more: true` while events remain. A client that stops on `more` leaves a hole in its own timeline — the live feed only ever appends — so it asks again from the last seq it got until `more` is false. `before_seq` reads back instead: the `limit` events just above that seq, oldest first, with `truncated: true` while older history remains — how a client that opened on a short tail gets the rest. A daemon from before this ignores the field and answers with the tail again, so a client takes from the page only what is above what it holds |
 | `chat.update` | `{chat_id, ...fields}` | chat (changing model/perm/cwd rebuilds the provider; the resume id survives) |
 | `chat.delete` | `{chat_id}` | – |
-| `chat.send` | `{chat_id, text, attachments?: [{path}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — remembered in memory, and found in the timeline's last 200 user messages after a restart. Without one, every send is a new message, as before |
+| `chat.send` | `{chat_id, text, attachments?: [{path, kind?, transcript?}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — remembered in memory, and found in the timeline's last 200 user messages after a restart. Without one, every send is a new message, as before |
 | `chat.interrupt` | `{chat_id}` | – |
 | `chat.seen` | `{chat_id}` | `{chat}` — somebody is looking at the chat, on any screen: `seen_at` is stamped and every screen gets a `chat.updated`, so the list's "finished, not seen" light goes out on the phone and the panel alike. Nothing is stamped or broadcast when nothing has ended since the last look. `updated_at` does not move. A `chat.send` from a device counts as a look too |
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
 | `limits.get` | `{fresh?}` | `{accounts: {<account_id>: [window, …]}}` — the last word on every plan. With `fresh`, every Claude sign-in is asked of the service first (at most once per three minutes each) |
 | `pool.get` | `{provider?}` | `{settings, accounts}` — see *The account pool* |
-| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
+| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, allow_api_fallback, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
 | `ustabasi.list` | – | `{available, tickets, queue}` — a snapshot of the ustabasi ticket queue, if this computer runs one. `available: false` is the ordinary answer: most computers have no queue, which is not an error and not an empty one. A ticket carries `{id, title, status, stage, round, repo, branch, goal, done_criteria, escalation, verdict, notes, note_count, last_event, …timestamps}`; `status` is one of `queued running done blocked failed cancelled`, and `escalation` is what a stopped worker is waiting to be told (on a finished ticket, its closing report). `queue` is `{last_tick, paused_until}` — the supervisor stamps `last_tick` at the start of every tick, and a stale one means the queue is not running whatever the tickets say. Read-only, and read straight from that queue's own database |
 | `ustabasi.note` | `{id, text}` | `{ok, message}` — answer a ticket that stopped to ask. Runs the queue's own CLI: the note is appended, the escalation cleared and a blocked or failed ticket put back in front of the worker, which is that program's sequence to define rather than this one's to copy. The only write this daemon makes to that queue — starting work, cancelling it and editing a card all stay on the other side of that CLI. `error: ustabasi_refused` with the CLI's own words when it says no |
 | `ustabasi.run` | `{id, cursor?}` | `{available, reason, run, events, cursor, reset, live, caught_up, size}` — what the agent on that ticket has printed, a page at a time. Every run writes the model's stream-json to a file that is hundreds of kilobytes long by the time a worker is done, so a first open (no cursor, or one naming another run) answers with the **end** of it and `reset: true`; every later call with the cursor it gave back answers with what has been appended since, and a poll that finds nothing is a couple of hundred bytes and an empty `events`. A page is capped in records **and** in bytes, and a reader that has fallen further behind than one page is moved up to the end with `reset: true` rather than made to read its way there. `cursor` is `<run directory name>:<byte offset>` and carries no path. `live` is a run that is still being written — the ticket is running and the queue has not written its exit code. `reason` is the silence, where there is one: `no_queue`, `no_ticket`, `never_run` (nobody has been handed this ticket yet), `no_log`; each answers the same shape, with no events, no cursor and `caught_up: true`. Read-only |
@@ -159,6 +159,34 @@ The panel is build output and is not in git, while the daemon is an editable
 install and therefore updates with a pull. Left alone they come apart, invisibly,
 on exactly the machine nobody sits in front of — hence the stamp, and hence one
 button for both.
+
+### Chat model settings and limits
+
+Each model row in `host.models` can include `efforts` and `default_effort`.
+An empty `efforts` list means no effort parameter. A missing list falls back
+to the provider's list for older catalogs. On create, or a model/provider
+change, omitted effort uses the model's declared default, then `high` if
+supported, then its first level. A valid existing effort survives a model
+change. Explicit unsupported levels return `unknown_effort`; unknown models
+return `unknown_model`. Unrelated updates do not revalidate old stored models
+or efforts, including full settings payloads that repeat the saved selection.
+Changing provider, model or effort validates the resulting selection against
+the current catalog before saving any fields.
+
+`max_turns` and `max_budget_usd` are Claude-only limits for each provider
+request, not cumulative chat limits. Turns must be a positive integer and the
+budget a positive finite number (`invalid_limit` otherwise). `null` clears a
+limit. Setting a non-null limit for Codex returns `unsupported_limits` before
+any changes are saved. Switching tools clears inherited caps unless new,
+supported caps are explicitly supplied. Existing
+Codex rows may retain old caps on unrelated updates; these are not enforced or
+shown as active limits. Both clients omit Codex caps when saving settings.
+
+Automatic titles and recaps use the chat's provider and account (Haiku for
+Claude, the selected model for Codex), with no cross-provider fallback. New
+auxiliary calls are skipped when that account is blocked. At most two title
+or recap jobs run concurrently. They read bounded opening/latest message
+samples and the prior recap, not the complete conversation.
 
 ## The Divan board
 
@@ -531,7 +559,7 @@ than on the list.
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
 | `turn.done` | ✓ | `{cost_usd, usage, duration_ms, num_turns, stop_reason}` |
 | `turn.error` | ✓ | `{message, code?}` — `code: "daemon_stopped"` is written on the way *back up*, for a turn that was running when the process ended. Nothing else could write it: `text.delta` is not durable and the answer only lands as `message.assistant` once it is whole, so without this line an interrupted turn is a question with silence after it and a chat that reads as idle |
-| `limits` | – | `{window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Only Claude sends it, only while a turn is running, and the account it describes is the one that chat is on. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
+| `limits` | – | `{account_id, provider, window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Only Claude sends it, only while a turn is running, and the account it describes is the provider's fixed `account_id`, even if the chat settings changed during the turn. Older daemons omit that identity; clients then fall back to the chat row. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
 | `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
 | `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
@@ -730,7 +758,7 @@ to stay on one sign-in.
 `pool.get` answers with both halves:
 
 ```
-settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
+settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", allow_api_fallback: false, overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
 accounts  [{account_id, provider, label, blocked, window, until, utilization, on_overage, spending, step, margin, strict, unknown}, …]
 ```
 
@@ -745,6 +773,12 @@ same 5% would be most of a working day. Pay-as-you-go rescues it — a sign-in t
 is reported `on_overage`, not blocked — unless `use_overage` is `"never"`. An
 account nobody has run is `unknown`: it is tried, not assumed full.
 
+`allow_api_fallback` defaults to `false`: automatic account selection and
+authentication recovery exclude metered API accounts unless explicitly enabled.
+This is separate from subscription overage policy, even when the pool is off.
+OAuth setup tokens remain subscription sign-ins. Explicitly selecting an API
+account for a chat is still supported; this switch governs automatic fallback.
+
 `"never"` is the setting with money behind it, and it is decided **per sign-in**:
 `overage_by_account` overrides `use_overage` for one account, so one can spend
 past its plan while another never touches it. A sign-in under it reports
@@ -753,7 +787,8 @@ past its plan while another never touches it. A sign-in under it reports
 There is no flag that makes the CLI refuse overage — extra usage is an
 account-level setting on Anthropic's side — so when an account *can* bill past
 its plan and the user has said not to, the daemon is the only guard. Three
-things make it one:
+things make it one. This is a guard based on provider reports, not a hard
+billing cap or a guarantee of zero overage between reports:
 
 * `spending` (the tool's own `isUsingOverage`, read together with
   `overage_status`, as the CLI's own note says to) blocks the account on its
@@ -796,10 +831,14 @@ clears `provider_session_id`, as any account change does. When every sign-in is
 spent the turn stops where it was interrupted, anything queued behind it is
 dropped, and `pool.exhausted` says so on the timeline. Resuming on the spent
 account would either be refused or — on a sign-in that bills past its plan — be
-exactly the spending the pool was turned on to prevent.
+exactly the spending the pool was turned on to prevent. A blocked account with
+no eligible alternative and no known reset also stops before a new turn starts.
+After a bounded number of reset waits, a still-blocked account stops instead
+of being retried through the block.
 
 Only Claude reports plan windows, so only Claude can be moved before it hits a
-limit; a Codex chat in the pool is never handed over.
+limit; Codex cannot be proactively moved on a plan-window report. Authentication
+failures and explicit limit refusals can still trigger account recovery.
 
 ### Moving a sign-in to another computer
 
@@ -814,12 +853,24 @@ already used`). So the order is:
    is answered `forbidden` for both `account.export` and `account.import`, and
    the gateway refuses both without relaying them. The panel never moves a
    sign-in.
-2. `account.import` on the target writes the file with mode 0600 and then makes
-   the CLI issue **a real request**. `auth status` only reads the local file and
+2. `account.import` on the target writes a candidate file with mode 0600 in a
+   temporary home and makes the CLI issue **a real request**. Only a verified
+   candidate replaces the stored credentials; failure preserves the old sign-in
+   and every chat binding. A successful import or API-key login refreshes
+   provider processes between turns, preserving account bindings and clearing
+   that account's active and cached resume IDs. The next session receives the
+   chat's own recent transcript; a finishing old turn cannot restore its resume
+   ID. Successful key and browser sign-ins use the same identity-change path.
+   Candidate homes and their macOS Keychain items are removed on every exit.
+   `auth status` only reads the local file and
    will call a revoked token "signed in"; `verified` is what tells them apart.
 3. If verification passes, the phone calls `account.forget` on the source. That
    does not make the CLI log out: a real logout would revoke the token the
-   target is now using.
+   target is now using. Success confirms removal from the local credential file
+   and, for Claude on macOS, the account's Keychain item, including custom profiles.
+   Failure returns `cleanup_failed`; it does not claim that cleanup completed.
+   An already absent credential is a successful cleanup retry. Pending cleanup
+   says nothing about whether the provider still accepts either copy of the sign-in.
 
 `account.import` refuses to write into the computer's own (built-in) account: on
 macOS that sign-in is read from the keychain, and the `imported` flag is not

@@ -29,6 +29,12 @@ Two exceptions, both of which happen on your computer and not in the app:
   messages reach that vendor's service under your own agreement with them, in
   exactly the way they would if you typed at your own keyboard. Their privacy
   policy applies to that traffic.
+  Automatic titles and task summaries send masked, shortened conversation
+  excerpts to that same provider and account. Claude chats use Haiku for these
+  helpers; Codex chats use their selected Codex model, with no Claude fallback.
+  These calls consume that account's allowance. A blocked account gets no new
+  helper calls. Hermes background reviews also use the chat's own provider and
+  account, with a copy of its conversation and Hermes's memory/skill tools.
 - **Voice messages.** If you record one, the daemon transcribes it on the
   computer itself, with a local Whisper model — nothing is uploaded to a
   transcription service. The model is downloaded once, from Hugging Face, the

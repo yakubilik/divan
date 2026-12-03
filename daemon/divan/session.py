@@ -13,7 +13,7 @@ from .config import Config
 from .db import DB, new_id
 from .errors import Err
 from . import attachments, hermes, naming, preamble, recap, residents, secrets, structured_approval
-from .pool import Wait
+from .pool import Stop, Wait
 from .security import PathPolicy
 from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, ProviderConfig
 from .providers.claude import ClaudeProvider
@@ -21,6 +21,8 @@ from .providers.codex import CodexProvider
 from .providers.demo import DemoProvider
 
 log = logging.getLogger("rac.session")
+
+_summaries = asyncio.Semaphore(2)
 
 PROVIDERS: dict[str, type[Provider]] = {"claude": ClaudeProvider, "codex": CodexProvider}
 NEW_CHAT_TITLE = "New chat"
@@ -125,7 +127,7 @@ RESUME_NOTE = (
 # plan's, and the first request on the dot can still be refused.
 RESET_SLACK_S = 30.0
 # A wait that ends on another full account waits again; this many times, then
-# it gives the turn a try rather than sleep on a loop.
+# it stops rather than opening a turn on a still-blocked account.
 MAX_WAITS = 4
 
 HANDOVER_NOTE = (
@@ -159,12 +161,12 @@ class ChatSession:
     resolve_account = None
     agent_prompt = None
     agent_installed = None
-    # set by SessionManager: chat -> an account id to move to, or None to stay.
+    # set by SessionManager: chat -> account id to move, Wait, Stop, or None to stay.
     # The pool's whole decision lives behind this; a pinned chat, or a daemon
     # with the pool off, simply always gets None back.
     pool_pick = None
-    # set by SessionManager: chat -> the next sign-in to try, or None when
-    # there is not one. Asked *after* the turn has already been stopped, never
+    # set by SessionManager: chat -> next sign-in, Wait, or Stop. None when
+    # the pool is disabled. Asked *after* the turn has already been stopped, never
     # before: it costs a subprocess, and a turn that is over its plan must not
     # keep generating through it.
     pool_next = None
@@ -220,7 +222,7 @@ class ChatSession:
         self.dirty = False
         # transcript to hand a freshly opened CLI session, built once per provider
         self._recap: str | None = None
-        # The environment of a Claude account to ask for a title on, set by the
+        # The environment of the chat's own account for auxiliary calls, set by the
         # manager; and the asking itself, while one is in the air.
         self.naming_env = None
         self._renaming: asyncio.Task | None = None
@@ -245,7 +247,7 @@ class ChatSession:
         self._limit_moves = 0
         # A wait the pool asked for before the turn opened, done by `_run`
         # rather than under the lock `_prepare` is called with.
-        self._pending_wait: Wait | None = None
+        self._pending_wait: Wait | Stop | None = None
         # Set while the chat is waiting for a limit to reset; `interrupt` sets
         # it to wake the wait up and stop.
         self._wake: asyncio.Event | None = None
@@ -371,6 +373,11 @@ class ChatSession:
         return provider
 
     def _remember_session(self, owner: str, session_id: str) -> None:
+        # Replacing credentials invalidates the old provider even when the
+        # account row keeps its id. Its late completion cannot restore a
+        # resume handle belonging to the previous sign-in.
+        if owner != self._provider_owner:
+            return
         chat = self.db.get_chat(self.chat_id)
         if chat is None:
             return
@@ -398,7 +405,16 @@ class ChatSession:
             ask_for=self.cfg.ask_for, approval_timeout_s=self.cfg.approval_timeout_s,
         )
         pc.preamble = preamble.build(self.cfg, pc, chat["provider"])
-        provider = cls(pc, self.emit, self._approval)
+        # A settings edit can change the chat row while this provider is still
+        # finishing its turn. Its quota reports always belong to its own login.
+        provider_name, account_key = self._session_owner(chat).split(":", 1)
+
+        async def emit(kind, data, persist):
+            if kind == "limits":
+                data = {**data, "account_id": account_key, "provider": provider_name}
+            await self.emit(kind, data, persist)
+
+        provider = cls(pc, emit, self._approval)
         provider.on_idle_output = self._on_idle_output
         provider.on_tasks = self._on_tasks
         return provider
@@ -507,7 +523,7 @@ class ChatSession:
             + ("What to do now:\n\n" if handover else "The user's new message:\n\n")
         )
 
-    async def reconfigure(self) -> None:
+    async def reconfigure(self, *, invalidated_owner: str | None = None) -> None:
         """Called after chat settings change: drop the provider so the next turn
         picks up the new model/perm/account/cwd (resume id keeps the context).
 
@@ -518,6 +534,8 @@ class ChatSession:
         floor and the chat kept the old settings until the idle reaper got to it.
         """
         self.dirty = True
+        if invalidated_owner == self._provider_owner:
+            self._provider_owner = None
         # Under the send lock: a message being prepared either finishes first
         # (and the flag rebuilds the next turn) or waits for the close, so a
         # turn never opens on, or loses, the provider being closed.
@@ -565,8 +583,8 @@ class ChatSession:
             account_id = await self.pool_pick(chat)
         except Exception:
             log.exception("the pool could not choose an account")
-            return chat
-        if isinstance(account_id, Wait):
+            account_id = Stop()
+        if isinstance(account_id, (Wait, Stop)):
             self._pending_wait = account_id
             return chat
         if not account_id or account_id == chat.get("account_id"):
@@ -594,11 +612,25 @@ class ChatSession:
         finally:
             self._wake = None
 
+    async def _retry_needs_handover(self, chat: dict) -> bool:
+        """Retries must honor the same quota decision as a new user turn."""
+        if not self.pool_pick:
+            return False
+        try:
+            plan = await self.pool_pick(chat)
+        except Exception:
+            log.exception("the pool could not check an account before retrying")
+            plan = Stop()
+        if plan is None:
+            return False
+        self._handover = (plan if isinstance(plan, str) else None, "limit")
+        return True
+
     async def _settle(self, chat: dict, plan, reason: str) -> dict | None:
         """Follow the pool's answer until there is an account to run on.
 
         Returns the chat — moved, or where it was once its limit reset — or
-        None when the user stopped the wait. After a wait the pool is asked
+        None when the user stopped the wait or the pool remains blocked. After a wait the pool is asked
         again: the account that came back may not be the one the chat is on.
         """
         for _ in range(MAX_WAITS):
@@ -613,7 +645,15 @@ class ChatSession:
                 plan = await self.pool_pick(chat) if self.pool_pick else None
             except Exception:
                 log.exception("the pool could not choose an account after the wait")
-                plan = None
+                plan = Stop()
+        if isinstance(plan, (Wait, Stop)):
+            async with self.lock:
+                self.queued.clear()
+            await self.emit("pool.exhausted", {
+                "account_id": chat.get("account_id"), "window": None,
+                "until": plan.until if isinstance(plan, Wait) else None,
+            }, True)
+            return None
         if isinstance(plan, str) and plan != chat.get("account_id"):
             chat = await self._rebind(chat, plan, reason)
         return chat
@@ -683,11 +723,11 @@ class ChatSession:
             except Exception:
                 log.exception("the pool could not find another account")
                 account_id = None
-        if isinstance(account_id, Wait):
+        if isinstance(account_id, (Wait, Stop)):
             was = chat.get("account_id")
             settled = await self._settle(chat, account_id, reason)
             if settled is None:
-                await self._finish(last_preview="Stopped while waiting for the usage limit")
+                await self._finish(last_preview="Stopped at the usage limit")
                 return None
             chat = settled
             await self._swap_provider(chat)
@@ -889,19 +929,21 @@ class ChatSession:
         try:
             while True:
                 self._recap_again = False
-                chat = self.db.get_chat(self.chat_id)
-                env = self.naming_env(chat) if chat else None
-                if env is None:
-                    return
-                events = self.db.spoken(self.chat_id)
-                for e in events:
-                    e["data"]["text"] = secrets.shown(e["data"].get("text") or "")
-                had = recap.Recap(chat.get("task") or "", recap.lines(chat.get("done")))
-                got = await recap.ask(recap.brief(events, had), env)
-                if got and got != had and self.db.get_chat(self.chat_id) is not None:
-                    chat = self.db.recap_chat(self.chat_id, got.task, got.done)
-                    await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
-                                          "data": chat, "ts": time.time()})
+                async with _summaries:
+                    chat = self.db.get_chat(self.chat_id)
+                    env = self.naming_env(chat) if chat else None
+                    if env is None:
+                        return
+                    events = self.db.brief_spoken(self.chat_id, recap._FIRST, recap._LAST, recap._REPLIES)
+                    for e in events:
+                        e["data"]["text"] = secrets.shown(e["data"].get("text") or "")
+                    had = recap.Recap(chat.get("task") or "", recap.lines(chat.get("done")))
+                    got = await recap.ask(recap.brief(events, had), env,
+                                          provider=chat["provider"], model=chat["model"])
+                    if got and got != had and self.db.get_chat(self.chat_id) is not None:
+                        chat = self.db.recap_chat(self.chat_id, got.task, got.done)
+                        await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
+                                              "data": chat, "ts": time.time()})
                 if not self._recap_again:
                     return
         except Exception:
@@ -958,6 +1000,9 @@ class ChatSession:
 
     async def _review(self, provider, brain, scopes: set[str]) -> None:
         try:
+            if self.naming_env is not None and self.naming_env({
+                    "provider": provider.name, "account_id": provider.cfg.account_id}) is None:
+                return
             actions = await hermes.review(provider, brain, scopes)
             # Not through `emit`: a note about the chat is not something
             # happening in it, and does not bring an archived chat back.
@@ -992,33 +1037,39 @@ class ChatSession:
                 or chat.get("title_by") == "user"
                 or (self._renaming and not self._renaming.done())):
             return
-        events = self.db.spoken(self.chat_id)
-        said = sum(1 for e in events if e["event"] == "message.user")
+        said = self.db.said_count(self.chat_id)
         if not naming.due(said, int(chat.get("named_at") or 0)):
             return
-        self._renaming = asyncio.create_task(self._rename(chat, events, said))
+        self._renaming = asyncio.create_task(self._rename(chat, said))
 
-    async def _rename(self, chat: dict, events: list[dict], said: int) -> None:
+    async def _rename(self, chat: dict, said: int) -> None:
         try:
-            env = self.naming_env(chat)
-            if env is None:
-                return
-            project = self.policy.project_for(chat["cwd"])
-            head = f"{project}{TITLE_SEP}" if project else ""
-            current = chat["title"][len(head):] if head and chat["title"].startswith(head) else chat["title"]
-            for e in events:
-                e["data"]["text"] = secrets.shown(e["data"].get("text") or "")
-            title = await naming.ask(naming.brief(events, current, project), env)
-            now = self.db.get_chat(self.chat_id)
-            if now is None or now.get("title_by") == "user":
-                return          # deleted, or renamed by hand while the model was thinking
-            fields: dict = {"named_at": said}
-            if title and title != current:
-                fields["title"] = with_project(title, project)
-            chat = self.db.update_chat(self.chat_id, **fields)
-            if "title" in fields:
-                await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
-                                      "data": chat, "ts": time.time()})
+            async with _summaries:
+                # The account/tool may have changed while this job waited.
+                chat = self.db.get_chat(self.chat_id)
+                if chat is None or chat.get("title_by") == "user":
+                    return
+                env = self.naming_env(chat)
+                if env is None:
+                    return
+                project = self.policy.project_for(chat["cwd"])
+                head = f"{project}{TITLE_SEP}" if project else ""
+                current = chat["title"][len(head):] if head and chat["title"].startswith(head) else chat["title"]
+                events = self.db.brief_spoken(self.chat_id, naming._FIRST, naming._LAST, 1)
+                for e in events:
+                    e["data"]["text"] = secrets.shown(e["data"].get("text") or "")
+                title = await naming.ask(naming.brief(events, current, project), env,
+                                         provider=chat["provider"], model=chat["model"])
+                now = self.db.get_chat(self.chat_id)
+                if now is None or now.get("title_by") == "user":
+                    return          # deleted, or renamed by hand while the model was thinking
+                fields: dict = {"named_at": said}
+                if title and title != current:
+                    fields["title"] = with_project(title, project)
+                chat = self.db.update_chat(self.chat_id, **fields)
+                if "title" in fields:
+                    await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": "chat.updated",
+                                          "data": chat, "ts": time.time()})
         except Exception:
             log.exception("naming chat %s failed", self.chat_id)
 
@@ -1051,24 +1102,24 @@ class ChatSession:
     async def _run_all(self, text: str | None, attachments: list[dict] | None,
                        continuation: bool = False) -> None:
         self._limit_moves = 0
-        if self._pending_wait is not None:
-            # The account was spent before the turn opened. Wait here, in the
-            # turn's own task, rather than in `_prepare` under the send lock.
-            plan, self._pending_wait = self._pending_wait, None
-            chat = self.db.get_chat(self.chat_id) or {}
-            settled = await self._settle(chat, plan, "limit")
-            if settled is None:
-                await self._finish(last_preview="Stopped while waiting for the usage limit")
-                return
-            if self.dirty:
-                await self._swap_provider(settled)
-                self._recap = (None if settled.get("provider_session_id")
-                               else self._build_recap(text or ""))
-            if text == getattr(self.db, "CARRY_ON", None):
-                await self._set_status("running")
-            else:
-                await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
         while True:
+            if self._pending_wait is not None:
+                # Each preparation, including a queued message, can block the
+                # account. Settle here in the turn task, outside the send lock.
+                plan, self._pending_wait = self._pending_wait, None
+                chat = self.db.get_chat(self.chat_id) or {}
+                settled = await self._settle(chat, plan, "limit")
+                if settled is None:
+                    await self._finish(last_preview="Stopped at the usage limit")
+                    return
+                if self.dirty:
+                    await self._swap_provider(settled)
+                    self._recap = (None if settled.get("provider_session_id")
+                                   else self._build_recap(text or ""))
+                if text == getattr(self.db, "CARRY_ON", None):
+                    await self._set_status("running")
+                else:
+                    await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
             await self._turn(text, attachments, continuation)
             continuation = False
             if self._handover is not None:
@@ -1245,7 +1296,11 @@ class ChatSession:
                 log.warning("chat %s: account=%s failed to authenticate; trying again on a new process (%d/%d)",
                             self.chat_id, chat.get("account_id"), tries, AUTH_RETRY_MAX)
                 await asyncio.sleep(AUTH_RETRY_DELAY_S * tries)
+                chat = self.db.get_chat(self.chat_id) or chat
                 again = prompt if prompt is not None else REVIVE_PROMPT
+                if owner != self._provider_owner and not chat.get("provider_session_id"):
+                    recap = self._build_recap(text or "", handover=text is None)
+                    again = f"{recap or ''}{text if text is not None else REVIVE_PROMPT}"
             else:
                 nxt = None
                 if self.live_account:
@@ -1263,6 +1318,8 @@ class ChatSession:
                 recap = self._build_recap(text or "", handover=text is None)
                 body = text if text is not None else REVIVE_PROMPT
                 again = f"{recap}{body}" if recap else body
+            if await self._retry_needs_handover(chat):
+                break
             await self._swap_provider(chat)
             owner = self._provider_owner
             self._recap = None
@@ -1298,6 +1355,11 @@ class ChatSession:
             return res, owner
         # Read again: a settings change made during the wait must not be lost.
         chat = self.db.get_chat(self.chat_id) or chat
+        if owner != self._provider_owner and not chat.get("provider_session_id"):
+            recap = self._build_recap(prompt or "", handover=prompt is None)
+            prompt = f"{recap or ''}{prompt if prompt is not None else REVIVE_PROMPT}"
+        if await self._retry_needs_handover(chat):
+            return res, owner
         await self._swap_provider(chat)
         owner = self._provider_owner
         self._recap = None

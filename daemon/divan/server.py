@@ -61,6 +61,7 @@ from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TIT
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
 from .providers.demo import DemoProvider
+from .providers.settings import model_effort, validate_limits
 
 log = logging.getLogger("rac.server")
 
@@ -623,10 +624,10 @@ class Server:
             a.id: {k: v for k, v in
                    {"provider": a.provider, "label": a.label, "home": a.home,
                     "created_at": a.created_at, "imported": a.imported,
-                    "api_key": a.api_key}.items() if v is not None}
-            # the built-in account has no folder of its own, but a key it was
-            # signed in with has to outlive a restart all the same
-            for a in self.accounts.values() if a.home or a.api_key
+                    "api_key": a.api_key, "expected_email": a.expected_email}.items() if v is not None}
+            # The built-in account has no folder of its own, but its key or
+            # rejected login identity must outlive a restart all the same.
+            for a in self.accounts.values() if a.home or a.api_key or a.expected_email
         }
         self.cfg.save()
 
@@ -698,14 +699,15 @@ class Server:
         return a.home, a.env()
 
     def _naming_env(self, chat: dict) -> dict[str, str] | None:
-        """The Claude account a chat's title is asked for on: its own, or the
-        computer's where the chat runs on another tool. None where there is
-        no such account, and the chat keeps the name it has."""
+        """Auxiliary work stays on the chat's provider and account. A blocked
+        account gets no background calls and never falls back to another tool."""
         if self.cfg.demo:
             return None
         try:
-            return self._account(chat.get("account_id") if chat["provider"] == "claude" else None,
-                                 "claude").env()
+            account = self._account(chat.get("account_id"), chat["provider"])
+            if self.pool.state(account.id, account.provider).blocked:
+                return None
+            return account.env()
         except (Err, KeyError):
             return None
 
@@ -732,6 +734,8 @@ class Server:
         `key` names the account outright, for a report that came from a turn no
         chat owns — the call's."""
         d = event.get("data") or {}
+        if key is None:
+            key = d.get("account_id")
         if key is None:
             chat = self.db.get_chat(event.get("chat_id") or "") or {}
             key = chat.get("account_id") or acct.DEFAULT_ID + "-" + (chat.get("provider") or "claude")
@@ -919,7 +923,7 @@ class Server:
         flip the switch without having to know the rest of the settings."""
         raw = {**self.pool.settings.to_dict(),
                **{k: v for k, v in d.items()
-                  if k in ("enabled", "threshold", "thresholds", "use_overage",
+                  if k in ("enabled", "threshold", "thresholds", "use_overage", "allow_api_fallback",
                            "overage_by_account", "reserve", "order", "max_hops",
                            "wait_under_s")}}
         self.pool.settings = poolmod.Settings.from_dict(raw)
@@ -933,7 +937,7 @@ class Server:
     def _pool_on(self, chat: dict) -> bool:
         return self.pool.settings.enabled and not chat.get("pool_pinned")
 
-    async def _pool_pick(self, chat: dict) -> str | None:
+    async def _pool_pick(self, chat: dict) -> str | poolmod.Wait | poolmod.Stop | None:
         """Which sign-in should this chat's next turn open on?
 
         None means "the one it is already on" — the answer for every chat while
@@ -971,15 +975,16 @@ class Server:
         if blocked:
             await asyncio.gather(*(self._fresh_usage(k) for k in blocked), return_exceptions=True)
 
-    async def _pool_plan(self, provider: str, current: str) -> "str | poolmod.Wait | None":
+    async def _pool_plan(self, provider: str, current: str) -> "str | poolmod.Wait | poolmod.Stop":
         """What a chat on a spent sign-in does next.
 
-        Three answers, in this order. A limit that comes back within
+        Prefer a short wait, then another sign-in, then the earliest reset.
+        A limit that comes back within
         `wait_under_s` is waited out where it is — the session keeps its memory,
         which a move would throw away. Otherwise the next sign-in with room.
         With none left, the earliest moment any of them comes back, so the chat
-        picks itself up then instead of stopping for good. None only when no
-        account says when it will be back.
+        picks itself up then instead of stopping for good. Stop when no
+        eligible account says when it will be back.
         """
         now = time.time()
         st = self.pool.state(current, provider, now)
@@ -988,9 +993,10 @@ class Server:
         nxt = await self._pool_next(provider, {current})
         if nxt:
             return nxt
-        back = [s.until for s in (self.pool.state(a, provider, now) for a in self.pool.order(provider))
+        back = [s.until for s in (self.pool.state(a, provider, now) for a in self.pool.order(provider)
+                                 if a == current or self.pool.allows_fallback(a))
                 if s.blocked and s.until and s.until > now]
-        return poolmod.Wait(min(back), False) if back else None
+        return poolmod.Wait(min(back), False) if back else poolmod.Stop()
 
     # How long a "signed in" answer from the CLI is trusted before a turn asks
     # again. Asking costs a subprocess (~0.2 s), which a turn can afford once
@@ -1020,7 +1026,9 @@ class Server:
                 continue
             seen.add(aid)
             a = self.accounts.get(aid)
-            if a is not None and a.provider == provider and await self._signed_in(a):
+            if (a is not None and a.provider == provider and self.pool.allows_fallback(aid)
+                    and await self._signed_in(a) and self.pool.allows_fallback(aid)
+                    and (not self.pool.settings.enabled or not self.pool.state(aid, provider).blocked)):
                 return aid
         return None
 
@@ -1051,7 +1059,7 @@ class Server:
                         chat.get("id"), current, provider)
         return nxt
 
-    async def _pool_next_for(self, chat: dict) -> "str | poolmod.Wait | None":
+    async def _pool_next_for(self, chat: dict) -> "str | poolmod.Wait | poolmod.Stop | None":
         """Where a chat whose turn has just been stopped should carry on.
 
         Split from `_pool_pick` because it is asked at a different moment and
@@ -1083,7 +1091,7 @@ class Server:
                 await asyncio.to_thread(acct.refresh, a)
             except Exception:
                 continue
-            if a.logged_in:
+            if a.logged_in and self.pool.allows_fallback(aid) and not self.pool.state(aid, provider).blocked:
                 return aid
         return None
 
@@ -1096,8 +1104,8 @@ class Server:
             chat = self.db.get_chat(cid) or {}
             if chat.get("pool_pinned"):
                 continue
-            provider = chat.get("provider") or "claude"
-            if self.pool.key(chat.get("account_id"), provider) == account_key:
+            owner = s._provider_owner
+            if owner and owner.split(":", 1)[1] == account_key:
                 out.append(s)
         return out
 
@@ -3257,14 +3265,15 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
-        cat = PROVIDERS[provider].catalog()
+        cat = self.catalog()[provider]
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
         # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
         # 2026); the catalog no longer offers it either.
         if provider == "claude" and model == "fable":
             model = "opus"
-        effort = d.get("effort") or ("high" if cat["efforts"] else None)
+        effort = model_effort(cat, model, d.get("effort"), strict=True)
+        validate_limits(provider, d)
         # A chat nobody gave a mode opens in the tool's declared default, which
         # is `bypass` for both tools: a chat run from a phone is work handed
         # over, and a turn that stops on its first prompt has been stopped, not
@@ -3393,6 +3402,24 @@ class Server:
         switching_provider = provider != prev["provider"]
         if switching_provider and provider not in PROVIDERS:
             raise Err("unknown_provider", "unknown tool")
+        validate_limits(provider, fields)
+        if switching_provider:
+            # Caps from the old tool have no meaning on the destination.
+            # Unrelated edits to legacy rows leave their stored values alone.
+            fields.setdefault("max_turns", None)
+            fields.setdefault("max_budget_usd", None)
+        # Mobile settings submit the whole selection even for a permission or
+        # title edit. A catalog refresh must not make saved chats uneditable.
+        # Only a new selection opts into today's catalog validation.
+        selection_changed = switching_provider or any(
+            key in fields and fields[key] != prev.get(key) for key in ("model", "effort"))
+        if selection_changed:
+            cat = self.catalog()[provider]
+            model = fields.get("model", cat["models"][0]["id"] if switching_provider else prev["model"])
+            fields["model"] = model
+            effort = (fields["effort"] if "effort" in fields else
+                      model_effort(cat, model, None if switching_provider else prev.get("effort")))
+            fields["effort"] = model_effort(cat, model, effort, strict=True)
         if switching_provider or "account_id" in fields:
             # Resolve against the destination tool before mutating anything.
             # An omitted account on a tool switch means that tool's default.
@@ -3687,11 +3714,13 @@ class Server:
             raise Err("too_many_logins", "too many sign-ins are already in progress")
 
         async def emit(kind: str, payload: dict) -> None:
+            if kind == "account.login.done" and method != "api_key":
+                self._save_accounts()
+                if payload.get("ok"):
+                    await self._refresh_account_chats(a.id)
             # Only the phone that asked; never written to the event table.
             await self.send_to(ws, {"type": "event", "event": kind, "chat_id": None,
                                     "seq": None, "data": payload, "ts": time.time()})
-            if kind == "account.login.done":
-                self._save_accounts()
 
         email = str(d.get("email") or "").strip()[:200]
         method = str(d.get("method") or "").strip() or acct.default_method(a.provider)
@@ -3704,10 +3733,11 @@ class Server:
         if method == "api_key":
             if not key:
                 raise Err("key_required", "paste the key for that sign-in method")
-            await self._release_chats(a.id)
             a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
-            self.accounts[a.id] = a
-            self._save_accounts()
+            if ok:
+                self.accounts[a.id] = a
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -3769,14 +3799,13 @@ class Server:
         if a is None:
             raise Err("account_gone", "that account was removed")
         blob = d.get("credentials")
-        await self._release_chats(a.id)
-        a = await asyncio.to_thread(acct.import_credentials, a, blob)
-        self._save_accounts()
-        log.warning("sign-in imported: account=%s provider=%s device=%s",
-                    a.id, a.provider, dev.name)
-        # `auth status` reads a local file, so it would call a revoked token
-        # healthy. Ask the tool to actually reach the service before saying yes.
-        ok, why = await asyncio.to_thread(acct.verify_signed_in, a)
+        a, ok, why = await asyncio.to_thread(acct.verified_import, a, blob)
+        if ok:
+            self.accounts[a.id] = a
+            self._save_accounts()
+            await self._refresh_account_chats(a.id)
+            log.warning("sign-in imported: account=%s provider=%s device=%s",
+                        a.id, a.provider, dev.name)
         return {**a.public(), "verified": ok, "verify_error": None if ok else why}
 
     async def h_account_forget(self, dev: Device, d: dict) -> dict:
@@ -4355,6 +4384,28 @@ class Server:
             out["usage"] = await asyncio.to_thread(
                 ustabasimod.telemetry, card["ustabasi_id"])
         return out
+
+    async def _refresh_account_chats(self, account_id: str) -> None:
+        """Keep bindings and replay each chat's own history under a fresh identity."""
+        self._live_checked.pop(account_id, None)
+        owner = f"{self.accounts[account_id].provider}:{account_id}"
+        for chat in self.db.list_chats(include_archived=True):
+            provider = chat.get("provider") or "claude"
+            active = self.pool.key(chat.get("account_id"), provider) == account_id
+            ids = json.loads(chat.get("session_ids") or "{}")
+            cached = owner in ids
+            if active or cached:
+                ids.pop(owner, None)
+                fields = {"session_ids": json.dumps(ids)}
+                if active:
+                    fields["provider_session_id"] = None
+                chat = self.db.update_chat(chat["id"], **fields)
+            live = self.sessions.peek(chat["id"])
+            if live and (active or live._provider_owner == owner):
+                await live.reconfigure(invalidated_owner=owner)
+            if active or cached:
+                await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
+                                      "data": chat, "ts": time.time()})
 
     async def _release_chats(self, account_id: str) -> None:
         """Free every chat bound to this account: a running turn is interrupted,

@@ -126,6 +126,9 @@ class Settings:
     # "account" — a sign-in with pay-as-you-go on stays in play past its plan.
     # "never"   — the plan's limit is the limit, whatever billing allows.
     use_overage: str = "account"
+    # Automatic moves to metered API accounts require a separate opt-in.
+    # Explicitly selecting one for a chat remains supported.
+    allow_api_fallback: bool = False
     # account id -> "account" | "never". One sign-in spending past its plan and
     # another never touching it is the ordinary case, not the exotic one.
     overage_by_account: dict[str, str] = field(default_factory=dict)
@@ -156,6 +159,8 @@ class Settings:
         s = cls()
         if isinstance(raw.get("enabled"), bool):
             s.enabled = raw["enabled"]
+        if isinstance(raw.get("allow_api_fallback"), bool):
+            s.allow_api_fallback = raw["allow_api_fallback"]
         if isinstance(raw.get("threshold"), (int, float)):
             s.threshold = min(1.0, max(0.5, float(raw["threshold"])))
         per = raw.get("thresholds")
@@ -182,6 +187,11 @@ class Settings:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class Stop:
+    """No eligible account or known reset: do not open a provider turn."""
 
 
 @dataclass(frozen=True)
@@ -280,6 +290,14 @@ class Pool:
         """The user said this account's plan limit is the limit. Everything
         strict in here hangs off it, and nothing strict applies without it."""
         return self.policy(account_id) == "never"
+
+    def allows_fallback(self, account_id: str) -> bool:
+        from .accounts import is_oauth_token
+        a = self._accounts().get(account_id)
+        if a is None:
+            return False
+        metered = a.plan == "api" or bool(a.api_key and not is_oauth_token(a.api_key))
+        return not metered or self.settings.allow_api_fallback
 
     def state(self, account_id: str, provider: str, now: float | None = None) -> State:
         """Where an account stands.
@@ -411,7 +429,7 @@ class Pool:
         free: list[str] = []
         unknown: list[str] = []
         for aid in self.order(provider):
-            if aid in exclude:
+            if aid in exclude or not self.allows_fallback(aid):
                 continue
             st = self.state(aid, provider, now)
             if st.unknown:
