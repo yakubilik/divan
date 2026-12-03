@@ -31,6 +31,10 @@ const en = {
   budgetClaudeOnly: 'Budget is Claude-only', sessionInfo: 'Session: {id} · Total ${cost} · The session is kept when model/mode change.',
   notYet: 'not yet', couldNotSave: "Couldn't save",
   // chat
+  // An empty chat opens on one of these, picked at random; `{name}` is
+  // ", <name>" or nothing.
+  hello1: "What's up{name}?", hello2: 'What are we building today{name}?', hello3: 'Where were we{name}?',
+  hello4: "What's on your mind{name}?", hello5: 'Ready when you are{name}.', hello6: 'Where do we start{name}?',
   message: 'Message', noConnection: 'No connection', worksIn: 'Will work in {cwd}.\nTap the title to change model and mode.',
   notSent: "Couldn't send", noPermission: 'No permission', photosDenied: 'Photo access was not granted.', uploadFailed: 'Upload failed',
   lookAtFile: 'Look at the attached file.', allow: 'Allow', deny: 'Deny', allowSession: 'Always allow {tool} this session',
