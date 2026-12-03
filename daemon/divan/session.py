@@ -7,7 +7,7 @@ import logging
 import re
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from typing import Awaitable, Callable
 
 from . import workers
@@ -261,8 +261,18 @@ class ChatSession:
         self.keychain = None
 
     # ── events ─────────────────────────────────────────────────────────────
+    @asynccontextmanager
+    async def _view_ownership(self, payload: dict, *, locked: bool = False, publish: bool = False):
+        paths = attachments.view_paths(payload) if payload.get("attachments") else set()
+        async with self.db.view_lock if (paths or publish) and not locked else nullcontext():
+            # A prebuilt attachment may have waited behind the deletion of its
+            # last owner. Serializing the write alone would preserve a dead path.
+            if paths and not await workers.run(lambda: all(p.is_file() for p in paths)):
+                raise Err("delivery_failed", "This image is no longer available. Attach it again and resend.")
+            yield bool(paths or publish or locked)
+
     async def emit(self, type_: str, payload: dict, persist: bool,
-                   require_broadcast: bool = True) -> dict | None:
+                   require_broadcast: bool = True, *, views_locked: bool = False) -> dict | None:
         if persist:
             # This decision belongs to the queue as it stood before any
             # broadcast can yield and admit a newer request.
@@ -289,7 +299,8 @@ class ChatSession:
         # Only shared image publication needs the deletion lock. Audio decoding
         # and ordinary stream events must not wait on another chat's pictures.
         views = any(a.get("kind") == "image" for a in found)
-        async with self.db.view_lock if views else nullcontext():
+        async with self._view_ownership({"attachments": found} if found else payload,
+                                       locked=views_locked, publish=views):
             if persist and self.db.get_chat(self.chat_id) is None:
                 return
             if found:
@@ -791,7 +802,7 @@ class ChatSession:
         if phone:
             said["phone"] = True
         text = await self._capture_secrets(text)
-        async with self.lock:
+        async with self.lock, self._view_ownership({"attachments": attachments}) as views_locked:
             busy = self.is_busy()
             if busy and len(self.queued) >= MAX_QUEUED:
                 raise Err("busy", "too many queued messages")
@@ -806,7 +817,8 @@ class ChatSession:
                     self.db.delivery_turn(self.chat_id, self._turn_id, steered)
                     self._turn_id = steered
                 ev = await self.emit("message.user", {"text": text, "attachments": attachments or [],
-                                                     **({} if steered else {"queued": True}), **said}, True)
+                                                     **({} if steered else {"queued": True}), **said}, True,
+                                     views_locked=views_locked)
                 if steered:
                     return False
                 self.queued.append((text, attachments or [], ev["seq"]))
@@ -817,13 +829,14 @@ class ChatSession:
             # and outbox bubble usable, without granting automatic recovery.
             self._stopped.clear()
             await self._prepare_delivery(text, attachments, None,
-                                         announce=None if silent else said)
+                                         announce=None if silent else said, views_locked=views_locked)
             self._unsaid = text if silent else None
             self.running = asyncio.create_task(self._run(text, attachments))
         return False
 
     async def _prepare_delivery(self, text: str, attachments: list[dict] | None,
-                                seq: int | None, announce: dict | None = None) -> None:
+                                seq: int | None, announce: dict | None = None, *,
+                                views_locked: bool = False) -> None:
         try:
             await self._prepare(text, attachments)
             chat = self.db.get_chat(self.chat_id)
@@ -853,7 +866,8 @@ class ChatSession:
         # revoke acceptance or hide a legacy phone's only retry behind a bubble.
         if announce is not None:
             ev = await self.emit("message.user", {"text": text, "attachments": attachments or [],
-                                                 **announce}, True, require_broadcast=False)
+                                                 **announce}, True, require_broadcast=False,
+                                 views_locked=views_locked)
             seq = ev["seq"]
         # A failed publication must not install a recap for an unaccepted
         # prompt. Recompute it on retry, even with an adapter already built.

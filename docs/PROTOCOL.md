@@ -731,6 +731,9 @@ and published atomically. Replacing a source image creates a new view; existing
 messages keep their copy. Stored attachments own views through either `view` or
 `path`, including older stored references. Deleting the last referring chat removes
 the copy; deleting one of several referring chats leaves it available to the others.
+New references and deletion share an ownership lock. If the last owner was already
+deleted, a send referring to the missing view returns `delivery_failed` and asks
+the sender to attach the image again, before recording or submitting the message.
 
 ## Codex mapping
 
