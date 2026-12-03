@@ -529,7 +529,13 @@ async function send() {
     if (res.ok) {
       retries.delete(key);
       if (bubbleVersion === version) { bInput.value = ''; setTimeout(refresh, 400); }
-    } else if (bubbleVersion === version) bState.textContent = 'not sent (' + res.status + ')';
+    } else {
+      const failure = await res.json().catch(() => null);
+      // A definitive preparation refusal closes that identity. Only the next
+      // deliberate send creates a new one; unknown failures retain it.
+      if (failure?.code === 'delivery_failed') retries.delete(key);
+      if (bubbleVersion === version) bState.textContent = 'not sent (' + res.status + ')';
+    }
   } catch (e) {
     if (bubbleVersion === version) bState.textContent = 'not sent';
   } finally {

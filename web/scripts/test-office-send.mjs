@@ -84,6 +84,24 @@ try {
   assert.equal(escape.defaultPrevented, false);
   assert.equal(dom.window.document.querySelector('#bubble').hidden, true);
   assert.equal(pending.length, 4, 'Escape closes without sending');
+  dom.window.openChat({ id: 'b', title: 'Chat B' });
+  input.value = 'Retry a terminal failure';
+  send.click();
+  const terminal = pending.at(-1);
+  terminal.resolve({ ok: false, status: 409, json: async () => ({ code: 'delivery_failed' }) });
+  await tick();
+  assert.equal(pending.length, 5, 'a refusal never resubmits automatically');
+  assert.equal(input.value, 'Retry a terminal failure');
+  send.click();
+  const retry = pending.at(-1);
+  assert.notEqual(retry.body.client_id, terminal.body.client_id, 'explicit terminal retry starts a new delivery');
+  assert.deepEqual({ ...retry.body, client_id: terminal.body.client_id }, terminal.body);
+  retry.resolve({ ok: false, status: 503, json: async () => ({ detail: 'unavailable' }) });
+  await tick();
+  send.click();
+  const uncertain = pending.at(-1);
+  assert.equal(uncertain.body.client_id, retry.body.client_id, 'unclassified HTTP failure retains the uncertain identity');
+  uncertain.resolve({ ok: true }); await tick();
   console.log('Office keyboard focus, composition, single-flight send, retry identity and chat ownership passed');
 } finally {
   dom.window.close();
