@@ -74,11 +74,19 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
   const ts = ev.ts || Date.now() / 1000;
   const id = ev.seq != null ? `s${ev.seq}` : `l${ev.event}-${ts}-${items.length}`;
 
+  if (['message.delivery', 'turn.done', 'turn.error'].includes(ev.event) && Array.isArray(d.deliveries)) {
+    const states = new Map<number, string>(d.deliveries.map((row: any) => [row.seq, row.state]));
+    items = items.map((item) => {
+      if (item.kind !== 'user' || !states.has(Number(item.id.slice(1)))) return item;
+      const state = states.get(Number(item.id.slice(1)));
+      return { ...item, queued: state === 'pending' || state === 'held' };
+    });
+  }
   switch (ev.event) {
     case 'message.user':
       return [...items, {
         kind: 'user', id, ts, text: d.text ?? '',
-        attachments: d.attachments ?? [], queued: !!d.queued,
+        attachments: d.attachments ?? [], queued: d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held'),
       }];
 
     case 'text.delta': {

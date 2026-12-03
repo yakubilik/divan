@@ -1,0 +1,91 @@
+/** Render the actual web Timeline through live and replayed delivery changes. */
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { mkdirSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { JSDOM } from 'jsdom';
+const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const out = join(web, '.test-build', 'queue-lifecycle');
+mkdirSync(out, { recursive: true });
+const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
+Object.assign(globalThis, { window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
+  HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
+let root;
+try {
+  await build({ stdin: { contents: "export { apply, useLogs, logKey } from './src/lib/timeline'; export { Timeline } from './src/components/Timeline'; export { useFleet, clientFor, hostKey } from './src/lib/fleet'; export { RacClient } from './src/lib/ws';", resolveDir: web },
+    outfile: join(out, 'bundle.mjs'), bundle: true, packages: 'external', platform: 'node', format: 'esm', jsx: 'automatic',
+    loader: { '.png': 'dataurl' }, define: { 'import.meta.env.DEV': 'false' }, logLevel: 'silent' });
+  const { apply, Timeline, useLogs, logKey, useFleet, clientFor, hostKey, RacClient } = await import(pathToFileURL(join(out, 'bundle.mjs')));
+  const { createElement: h, act } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  root = createRoot(document.getElementById('root'));
+  const notice = '🔔 ustabasi #157 is done: Dummy task\n\nDummy result.\n\nYou filed this ticket from this chat and `ustabasi show 157` has the details.';
+  const event = (seq, event, data) => ({ seq, chat_id: 'dummy', event, data, ts: 1 });
+  const user = (seq, text, state) => event(seq, 'message.user', { text, queued: true, ...(state ? { delivery_state: state } : {}) });
+  const change = (seq, target, state) => event(seq, 'message.delivery', { deliveries: [{ seq: target, state }] });
+  let items = [];
+  const feed = (e) => { items = apply(items, e); };
+  async function badges(expected) {
+    assert.deepEqual(items.filter((i) => i.kind === 'user').map((i) => i.queued), expected);
+    await act(async () => root.render(h(Timeline, { items, hostKey: 'dummy', onRespond() {} })));
+    const labels = [...document.querySelectorAll('span,div')].filter((el) => el.childNodes.length === 1 && el.textContent === 'queued');
+    assert.equal(labels.length, expected.filter(Boolean).length, 'actual ordinary and notice queue labels');
+  }
+  feed(event(9, 'message.user', { text: 'Idle dummy', delivery_state: 'pending', queued: false }));
+  await badges([false]);
+  items = [];
+  [user(1, 'First dummy', 'running'), user(2, 'Second dummy', 'pending'), user(3, notice, 'held')].forEach(feed);
+  await badges([false, true, true]);
+  feed(event(4, 'message.assistant', { text: 'First answer', deliveries: [{ seq: 2, state: 'done' }] }));
+  feed(event(5, 'turn.done', { deliveries: [{ seq: 1, state: 'done' }] }));
+  await badges([false, true, true]);
+  feed(change(6, 2, 'running'));
+  await badges([false, false, true]);
+  feed(event(7, 'turn.error', { message: 'Dummy error', deliveries: [{ seq: 2, state: 'done' }] }));
+  await badges([false, false, true]);
+  feed(change(8, 3, 'running'));
+  await badges([false, false, false]);
+  for (const state of ['cancelled', 'failed', 'done', 'unknown']) {
+    items = []; feed(user(1, notice, 'held')); feed(change(2, 1, state)); await badges([false]);
+  }
+  items = []; [user(1, 'Legacy dummy'), user(2, notice)].forEach(feed); await badges([false, false]);
+  items = []; [user(1, 'Completed dummy', 'done'), user(2, notice, 'done')].forEach(feed); await badges([false, false]);
+  // Exercise the real log store's reconnect paging and buffered live dispatch.
+  RacClient.prototype.connect = function () {};
+  const cfg = { host: 'fixture.invalid', port: 9, token: 'dummy', name: 'Fixture' };
+  useFleet.getState().addHost(cfg);
+  const host = hostKey(cfg);
+  const key = logKey(host, 'dummy');
+  let responses = [
+    { events: [user(10, 'Reconnect dummy', 'pending'), user(11, notice, 'held')], more: false },
+    { events: [change(12, 10, 'running')], more: true },
+    { events: [event(13, 'turn.done', { deliveries: [{ seq: 10, state: 'done' }] })], more: false },
+  ];
+  const requests = [];
+  clientFor(host).call = async (_type, data) => { requests.push(data.since_seq); return responses.shift(); };
+  const release = useLogs.getState().retain(host, 'dummy');
+  await useLogs.getState().open(host, 'dummy');
+  items = useLogs.getState().logs[key].items; await badges([true, true]);
+  await useLogs.getState().open(host, 'dummy');
+  items = useLogs.getState().logs[key].items; await badges([false, true]);
+  assert.deepEqual(requests, [0, 11, 12]);
+  useLogs.getState().feed(host, change(14, 11, 'running'));
+  items = useLogs.getState().logs[key].items; await badges([false, false]);
+  // Backward pagination refolds newer transitions over the old page, and a
+  // lifecycle event arriving during that fetch is applied after the snapshot.
+  useLogs.setState((s) => ({ logs: { ...s.logs, [key]: { ...s.logs[key], truncated: true } } }));
+  clientFor(host).call = async (_type, data) => {
+    assert.equal(data.before_seq, 10);
+    useLogs.getState().feed(host, change(15, 11, 'cancelled'));
+    return { events: [user(9, 'Historic dummy', 'done')], truncated: false };
+  };
+  await useLogs.getState().older(host, 'dummy');
+  items = useLogs.getState().logs[key].items; await badges([false, false, false]);
+  release();
+  console.log('Queue lifecycle: rendered web Timeline, notices, cold history and reconnect passed');
+} finally {
+  if (root) { const { act } = await import('react'); await act(async () => root.unmount()); }
+  dom.window.close();
+  rmSync(out, { recursive: true, force: true });
+}

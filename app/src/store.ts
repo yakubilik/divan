@@ -1986,10 +1986,23 @@ export interface TimelineItem {
 export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const toolIdx = new Map<string, number>();
+  const userIdx = new Map<number, number>();
   const apprIdx = new Map<string, number>();
   for (const ev of events) {
+    if (['message.delivery', 'turn.done', 'turn.error'].includes(ev.event) && Array.isArray(ev.data?.deliveries)) {
+      for (const row of ev.data.deliveries) {
+        const i = userIdx.get(row.seq);
+        if (i == null) continue;
+        const item = items[i];
+        items[i] = { ...item, data: { ...item.data, delivery_state: row.state,
+          queued: row.state === 'pending' || row.state === 'held' } };
+      }
+    }
     switch (ev.event) {
-      case 'message.user': items.push({ key: `u${ev.seq}`, kind: 'user', data: ev.data }); break;
+      case 'message.user':
+        if (ev.seq != null) userIdx.set(ev.seq, items.length);
+        items.push({ key: `u${ev.seq}`, kind: 'user', data: { ...ev.data,
+          queued: ev.data?.queued !== false && (ev.data?.delivery_state === 'pending' || ev.data?.delivery_state === 'held') } }); break;
       case 'message.assistant': items.push({ key: `a${ev.seq}`, kind: 'assistant', data: ev.data, ts: ev.ts }); break;
       case 'tool.use': toolIdx.set(ev.data.id, items.length); items.push({ key: `t${ev.seq}`, kind: 'tool', data: ev.data }); break;
       case 'tool.result': { const i = toolIdx.get(ev.data.id); if (i != null) items[i] = { ...items[i], result: ev.data }; break; }
