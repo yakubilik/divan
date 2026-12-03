@@ -18,6 +18,7 @@ from divan.session import ChatSession
 
 REFRESH_ACCOUNT = acct.refresh
 KEYCHAIN_DELETE = acct._keychain_delete
+KEYCHAIN_EXISTS = acct._keychain_exists
 
 
 @pytest.fixture(autouse=True)
@@ -25,6 +26,7 @@ def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(acct.subprocess, 'run', Mock(side_effect=AssertionError('No real CLI')))
     monkeypatch.setattr(acct, '_keychain_read', Mock(return_value=None))
     monkeypatch.setattr(acct, '_keychain_delete', Mock())
+    monkeypatch.setattr(acct, '_keychain_exists', Mock(return_value=False))
     monkeypatch.setattr(acct, 'check_api_key', Mock(return_value=(False, 'Dummy rejection')))
     monkeypatch.setattr(acct, 'verify_signed_in', Mock(return_value=(False, 'Dummy rejection')))
     monkeypatch.setattr(acct, 'refresh', lambda a: a)
@@ -326,9 +328,8 @@ def test_failed_oauth_validation_does_not_mutate_account(monkeypatch, tmp_path):
     assert not Path(seen[0].home).exists()
 
 
-@pytest.mark.parametrize('flow', ['import', 'oauth'])
 @pytest.mark.parametrize('outcome', ['success', 'rejected', 'error', 'cancelled'])
-def test_candidate_keychain_item_is_removed_on_every_exit(monkeypatch, tmp_path, flow, outcome):
+def test_candidate_keychain_item_is_removed_on_every_exit(monkeypatch, tmp_path, outcome):
     a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'), api_key='dummy-old')
     kept = {acct.keychain_service(a): 'dummy-active', acct.KEYCHAIN_SERVICE: 'dummy-default',
             acct.keychain_service(replace(a, home=str(tmp_path / 'other'))): 'dummy-other'}
@@ -346,27 +347,30 @@ def test_candidate_keychain_item_is_removed_on_every_exit(monkeypatch, tmp_path,
         return outcome == 'success', 'Dummy rejection'
 
     def security(argv, **kwargs):
-        assert argv[:3] == ['security', 'delete-generic-password', '-s']
         service = argv[3]
-        assert service not in kept
+        if argv[1] == 'find-generic-password':
+            return SimpleNamespace(returncode=0 if service in keychain else 44)
+        assert argv[:3] == ['security', 'delete-generic-password', '-s']
+        assert service not in kept or (outcome == 'success' and service == acct.keychain_service(a))
         return SimpleNamespace(returncode=0 if keychain.pop(service, None) else 44)
 
     monkeypatch.setattr(acct.sys, 'platform', 'darwin')
     monkeypatch.setattr(acct, '_keychain_read', keychain.get)
     monkeypatch.setattr(acct, '_keychain_delete', KEYCHAIN_DELETE)
+    monkeypatch.setattr(acct, '_keychain_exists', KEYCHAIN_EXISTS)
     monkeypatch.setattr(acct.subprocess, 'run', security)
     monkeypatch.setattr(acct, 'verify_signed_in', verify)
     if outcome in ('error', 'cancelled'):
         with pytest.raises(RuntimeError if outcome == 'error' else asyncio.CancelledError):
-            (acct.verified_import(a, renewed) if flow == 'import'
-             else acct.login_with_key(a, 'sk-ant-oat-dummy'))
+            acct.verified_import(a, renewed)
     else:
-        result, ok, _ = (acct.verified_import(a, renewed) if flow == 'import'
-                         else acct.login_with_key(a, 'sk-ant-oat-dummy'))
+        result, ok, _ = acct.verified_import(a, renewed)
         assert ok is (outcome == 'success')
         assert result.home == a.home
-        if ok and flow == 'import':
+        if ok:
             assert json.loads(acct._cred_path(a).read_text()) == renewed
+    if outcome == 'success':
+        kept.pop(acct.keychain_service(a))
     assert keychain == kept
     assert not staged[0].exists()
 
@@ -375,7 +379,12 @@ def test_candidate_cleanup_failure_prevents_install(monkeypatch, tmp_path):
     a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'))
     original = {'claudeAiOauth': {'accessToken': 'dummy-old'}}
     acct._write_credentials(a, original)
-    monkeypatch.setattr(acct, 'verify_signed_in', Mock(return_value=(True, '')))
+    present = set()
+    def verify(candidate):
+        present.add(acct.keychain_service(candidate))
+        return True, ''
+    monkeypatch.setattr(acct, 'verify_signed_in', verify)
+    monkeypatch.setattr(acct, '_keychain_exists', lambda service: service in present)
     monkeypatch.setattr(acct, '_keychain_delete', KEYCHAIN_DELETE)
     monkeypatch.setattr(acct.sys, 'platform', 'darwin')
     monkeypatch.setattr(acct.subprocess, 'run', Mock(return_value=SimpleNamespace(returncode=1)))
@@ -653,3 +662,120 @@ def test_retries_obey_pool_blocks_before_reopening_provider(host, tmp_path, monk
         s._swap_provider.assert_not_awaited()
         assert s._handover == (None, 'limit')
     asyncio.run(go())
+
+
+@pytest.mark.parametrize('flow', ['direct', 'verified'])
+@pytest.mark.parametrize('failure', [None, 'file', 'keychain'])
+@pytest.mark.parametrize('old_file', [False, True])
+def test_import_replaces_cli_preferred_identity_safely(monkeypatch, tmp_path, flow, failure, old_file):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'))
+    old = {'claudeAiOauth': {'accessToken': 'dummy-old', 'expiresAt': 999}}
+    new = {'claudeAiOauth': {'accessToken': 'dummy-new', 'expiresAt': 1}}
+    if old_file:
+        acct._write_credentials(a, old)
+    target = acct.keychain_service(a)
+    keychain = {target: json.dumps(old), acct.KEYCHAIN_SERVICE: 'dummy-unrelated'}
+
+    def security(argv, **kwargs):
+        assert argv[0] == 'security' and '-w' not in argv
+        assert not any('dummy-' in arg for arg in argv)
+        service = argv[3]
+        if argv[1] == 'find-generic-password':
+            return SimpleNamespace(returncode=0 if service in keychain else 44)
+        assert argv[1] == 'delete-generic-password'
+        if service == target and failure == 'keychain':
+            return SimpleNamespace(returncode=1)
+        return SimpleNamespace(returncode=0 if keychain.pop(service, None) else 44)
+
+    monkeypatch.setattr(acct.sys, 'platform', 'darwin')
+    monkeypatch.setattr(acct, '_keychain_delete', KEYCHAIN_DELETE)
+    monkeypatch.setattr(acct, '_keychain_read', keychain.get)
+    monkeypatch.setattr(acct, '_keychain_exists', KEYCHAIN_EXISTS)
+    monkeypatch.setattr(acct.subprocess, 'run', security)
+    monkeypatch.setattr(acct, 'verify_signed_in', Mock(return_value=(True, '')))
+    real_replace = acct.os.replace
+
+    def install(src, dst):
+        if failure == 'file' and Path(dst) == acct._cred_path(a):
+            raise PermissionError('Dummy file lock')
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(acct.os, 'replace', install)
+    operation = acct.import_credentials if flow == 'direct' else acct.verified_import
+    if failure:
+        with pytest.raises(acct.Err):
+            operation(a, new)
+        assert json.loads(keychain[target]) == old
+        assert acct._cred_path(a).exists() is old_file
+        if old_file:
+            assert json.loads(acct._cred_path(a).read_text()) == old
+        failure = None
+        operation(a, new)  # A retry after unlocking succeeds.
+    else:
+        operation(a, new)
+    effective = keychain.get(target) or acct._cred_path(a).read_text()
+    assert json.loads(effective) == new
+    assert keychain == {acct.KEYCHAIN_SERVICE: 'dummy-unrelated'}
+    assert list(Path(a.home).iterdir()) == [acct._cred_path(a)]
+
+
+@pytest.mark.parametrize('key', ['sk-ant-oat-dummy', 'dummy-api-key'])
+@pytest.mark.parametrize('outcome', ['success', 'rejected', 'error', 'cancelled'])
+def test_environment_key_validation_does_not_access_keychain(monkeypatch, tmp_path, key, outcome):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'))
+    staged = []
+
+    def validate(candidate):
+        if isinstance(candidate, acct.Account):
+            staged.append(Path(candidate.home))
+        if outcome == 'error':
+            raise RuntimeError('Dummy failure')
+        if outcome == 'cancelled':
+            raise asyncio.CancelledError()
+        return outcome == 'success', 'Dummy rejection'
+
+    monkeypatch.setattr(acct.sys, 'platform', 'darwin')
+    monkeypatch.setattr(acct, '_keychain_delete', KEYCHAIN_DELETE)
+    security = Mock(return_value=SimpleNamespace(returncode=1))  # Locked Keychain.
+    monkeypatch.setattr(acct.subprocess, 'run', security)
+    monkeypatch.setattr(acct, 'verify_signed_in', validate)
+    monkeypatch.setattr(acct, 'check_api_key', lambda value, provider: validate(value))
+    if outcome in ('error', 'cancelled'):
+        with pytest.raises(RuntimeError if outcome == 'error' else asyncio.CancelledError):
+            acct.login_with_key(a, key)
+    else:
+        result, ok, _ = acct.login_with_key(a, key)
+        assert ok is (outcome == 'success')
+        assert result.api_key == (key if ok else None)
+    security.assert_not_called()
+    assert all(not home.exists() for home in staged)
+
+
+@pytest.mark.parametrize('failure', ['locked', 'timeout'])
+def test_import_does_not_mutate_stores_when_keychain_metadata_is_unavailable(monkeypatch, tmp_path, failure):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'))
+    old = {'claudeAiOauth': {'accessToken': 'dummy-old'}}
+    acct._write_credentials(a, old)
+    monkeypatch.setattr(acct.sys, 'platform', 'darwin')
+    monkeypatch.setattr(acct, '_keychain_exists', KEYCHAIN_EXISTS)
+    security = Mock(return_value=SimpleNamespace(returncode=1))
+    if failure == 'timeout':
+        security.side_effect = acct.subprocess.TimeoutExpired('security', 15)
+    monkeypatch.setattr(acct.subprocess, 'run', security)
+    with pytest.raises(acct.Err, match='could not be checked'):
+        acct.import_credentials(a, {'claudeAiOauth': {'accessToken': 'dummy-new'}})
+    assert json.loads(acct._cred_path(a).read_text()) == old
+    acct._keychain_delete.assert_not_called()
+    assert security.call_args.args[0][:2] == ['security', 'find-generic-password']
+
+
+def test_absent_native_candidate_does_not_need_keychain_deletion(monkeypatch, tmp_path):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'))
+    monkeypatch.setattr(acct.sys, 'platform', 'darwin')
+    monkeypatch.setattr(acct, '_keychain_exists', KEYCHAIN_EXISTS)
+    security = Mock(return_value=SimpleNamespace(returncode=44))
+    monkeypatch.setattr(acct.subprocess, 'run', security)
+    with acct._signin_home(a) as home:
+        assert Path(home).is_dir()
+    assert not Path(home).exists()
+    acct._keychain_delete.assert_not_called()

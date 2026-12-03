@@ -924,6 +924,20 @@ def _keychain_delete(service: str) -> None:
         raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup")
 
 
+def _keychain_exists(service: str) -> bool:
+    """Look up item metadata without unlocking or reading its secret."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        result = subprocess.run(["security", "find-generic-password", "-s", service],
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Err("cleanup_failed", "the stored sign-in could not be checked; unlock the Keychain and retry") from exc
+    if result.returncode not in (0, 44):
+        raise Err("cleanup_failed", "the stored sign-in could not be checked; unlock the Keychain and retry")
+    return result.returncode == 0
+
+
 def forget_credentials(acc: Account) -> Account:
     """Drop the stored sign-in locally without telling the service. Used on the
     computer a sign-in was moved AWAY from: a real logout would revoke the token
@@ -1000,7 +1014,7 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         raise Err("wrong_provider", "that sign-in is not a Claude sign-in")
     if acc.provider == "codex" and "tokens" not in blob and "OPENAI_API_KEY" not in blob:
         raise Err("wrong_provider", "that sign-in is not a Codex sign-in")
-    _write_credentials(acc, blob)
+    _install_credentials(acc, blob)
     acc.api_key = None
     acc.expected_email = None
     acc.auth_failed_at = None
@@ -1029,6 +1043,31 @@ def _write_credentials(acc: Account, blob: dict) -> None:
         raise Err("credentials_locked", "the tool is using that file — close it and try again")
 
 
+def _install_credentials(acc: Account, blob: dict) -> None:
+    # Claude prefers Keychain to the file, even when it names another login.
+    # Install the file before removing that item; a failed write must leave
+    # the active login alone. If removal fails, restore the previous file too.
+    service = keychain_service(acc)
+    if acc.provider != "claude" or not _keychain_exists(service):
+        _write_credentials(acc, blob)
+        return
+    path = _cred_path(acc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".divan-signin-", dir=path.parent) as backup_home:
+        backup = Path(backup_home) / path.name
+        if path.exists():
+            shutil.copy2(path, backup)
+        _write_credentials(acc, blob)
+        try:
+            _keychain_delete(service)
+        except BaseException:
+            if backup.exists():
+                os.replace(backup, path)
+            else:
+                path.unlink(missing_ok=True)
+            raise
+
+
 @contextmanager
 def _signin_home(acc: Account):
     with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
@@ -1039,7 +1078,7 @@ def _signin_home(acc: Account):
         try:
             yield home
         finally:
-            if acc.provider == "claude":
+            if acc.provider == "claude" and _keychain_exists(service):
                 _keychain_delete(service)
 
 
@@ -1055,7 +1094,7 @@ def verified_import(acc: Account, blob: dict) -> tuple[Account, bool, str]:
             return acc, False, why
         # Verification may have renewed the token; install that version.
         verified = export_credentials(candidate)
-    _write_credentials(acc, verified)
+    _install_credentials(acc, verified)
     candidate.home = acc.home
     return candidate, True, ""
 
@@ -1103,7 +1142,9 @@ def login_with_key(acc: Account, key: str) -> tuple[Account, bool, str]:
     if acc.provider == "claude" and is_oauth_token(key):
         # The models list takes keys, not this token; a real round-trip through
         # the CLI is the check that means something.
-        with _signin_home(acc) as home:
+        # This token is supplied through CLAUDE_CODE_OAUTH_TOKEN, not saved
+        # as a native OAuth login. No Keychain item belongs to this attempt.
+        with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
             candidate = replace(acc, home=home, api_key=key, auth_failed_at=None, expected_email=None)
             ok, why = verify_signed_in(candidate)
             if not ok:
