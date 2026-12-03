@@ -262,8 +262,7 @@ class ChatSession:
         self.keychain = None
 
     # ── events ─────────────────────────────────────────────────────────────
-    async def emit(self, type_: str, payload: dict, persist: bool, *,
-                   quota_generation: int | None = None) -> None:
+    async def emit(self, type_: str, payload: dict, persist: bool) -> None:
         # A finished assistant message may name files it wants seen; they ride
         # along as `attachments` (see attachments.py). Done here, not in the
         # providers, so every provider's messages carry them the same way.
@@ -291,9 +290,6 @@ class ChatSession:
         else:
             ev = {"seq": None, "chat_id": self.chat_id, "event": type_,
                   "data": payload, "ts": time.time()}
-        if quota_generation is not None:
-            # Internal routing metadata, never part of the persisted or wire payload.
-            ev["_quota_generation"] = quota_generation
         await self.broadcast(ev)
 
     async def _set_status(self, status: str, **fields) -> None:
@@ -427,7 +423,10 @@ class ChatSession:
                 self._turn_has_output = True
             if kind == "limits":
                 data = {**data, "account_id": account_key, "provider": provider_name}
-                await self.emit(kind, data, persist, quota_generation=generation)
+                # Limits are a live provider reading. The generation belongs to the
+                # local quota observer and is omitted from the wire envelope.
+                await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": kind,
+                                      "data": data, "ts": time.time(), "_quota_generation": generation})
             else:
                 await self.emit(kind, data, persist)
 
