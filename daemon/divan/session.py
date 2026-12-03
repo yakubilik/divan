@@ -1103,8 +1103,8 @@ class ChatSession:
         try:
             await self._run_all(text, attachments, continuation)
         finally:
-            self._unsaid = None
             self._retry_handover = False
+            self._unsaid = None
 
     async def _run_all(self, text: str | None, attachments: list[dict] | None,
                        continuation: bool = False) -> None:
