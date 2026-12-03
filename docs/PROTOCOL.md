@@ -865,6 +865,12 @@ already used`). So the order is:
    chat's own recent transcript; a finishing old turn cannot restore its resume
    ID. Successful key and browser sign-ins use the same identity-change path.
    Candidate homes and their macOS Keychain items are removed on every exit.
+   Installing a copied Claude sign-in also removes the target account's old
+   Keychain item so it cannot override the new file. A failed removal restores
+   the previous file and reports `cleanup_failed`. A locked or unavailable
+   Keychain is not treated as an absent item. Setup tokens supplied through
+   the environment do not create native OAuth credentials and do not require
+   Keychain cleanup.
    `auth status` only reads the local file and
    will call a revoked token "signed in"; `verified` is what tells them apart.
 3. If verification passes, the phone calls `account.forget` on the source. That

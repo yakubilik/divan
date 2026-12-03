@@ -1044,7 +1044,7 @@ def _write_credentials(acc: Account, blob: dict) -> None:
 
 
 def _install_credentials(acc: Account, blob: dict) -> None:
-    # Claude prefers Keychain to the file, even when it names another login.
+    # The CLI prefers Keychain to the file, even when it names another login.
     # Install the file before removing that item; a failed write must leave
     # the active login alone. If removal fails, restore the previous file too.
     service = keychain_service(acc)
