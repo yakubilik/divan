@@ -311,10 +311,12 @@ async function load(hostKey: string, chatId: string, older = false): Promise<voi
     } catch (e: any) {
       if (!current()) return;
       if (e?.code === 'no_chat') { useLogs.getState().forget(hostKey, chatId); return; }
-      // Keep the durable cursor and hold future events until a successful retry.
-      // Advancing it after a failed catch-up would hide the missing pages forever.
-      r.held = [];
+      // Only a failed forward catch-up leaves a gap after the durable cursor.
+      // Backward pagination must release live events even when the page fails.
+      const buffered = older ? r.held ?? [] : [];
+      r.held = older ? null : [];
       publish({ ...have, loading: false, loadingOlder: false, error: e?.message ?? t('couldNotLoadHistory') });
+      for (const ev of buffered) useLogs.getState().feed(hostKey, ev);
     } finally {
       if (current()) { r.request = undefined; cache(); }
     }
