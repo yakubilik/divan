@@ -361,6 +361,17 @@ def test_http_retry_survives_restart_without_blocking_new_intake(tmp_path, code,
                for m, p, _ in plane.calls) == (3 if method == "PATCH" else 1)
 
 
+def test_http_retry_cannot_undo_a_new_owner_assignment(tmp_path):
+    plane, sync, filed = start_item(tmp_path)
+    plane.put("claimed", state="s-prog")
+    plane.failures.append(("PATCH", "projects/p1/issues/claimed/", 503))
+    asyncio.run(sync.run_once())
+    plane.put("claimed", state="s-prog", labels=["l-hum"])
+    asyncio.run(restart(sync).run_once())
+    assert plane.items["claimed"]["state"] == "s-prog"
+    assert not plane.notes.get("projects/p1/issues/claimed/comments/")
+
+
 def test_return_comment_with_lost_response_is_not_posted_again_after_restart(tmp_path):
     plane, sync, filed = start_item(tmp_path)
     plane.put("retry", state="s-prog")

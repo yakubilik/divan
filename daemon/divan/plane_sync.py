@@ -263,8 +263,10 @@ class PlaneSync:
             fresh, watermark = await self._changed(c, pid, batch["watermark"])
             if fresh:
                 fresh_ids = {item["id"] for item in fresh}
+                # Only a completed return PATCH still owes a comment for the
+                # earlier version. Other retries must use the current owner/state.
                 batch["items"] = [item for item in batch["items"]
-                                  if not (item.get("queue_retry") and item["id"] in fresh_ids)] + fresh
+                                  if item["id"] not in fresh_ids or item.get("returned")] + fresh
                 batch["watermark"] = watermark
                 self._save()
         if batch["items"]:
