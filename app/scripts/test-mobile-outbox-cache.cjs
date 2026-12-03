@@ -7,8 +7,12 @@ const { File, Directory, Paths, reset } = require('./memory-files.cjs');
 const C = require('../src/render-cache.ts');
 const Secure = require('expo-secure-store');
 Secure.__esModule = true;
+const keys = new Map();
+Secure.getItemAsync = async (key) => keys.get(key) ?? null;
+Secure.setItemAsync = async (key, value) => { keys.set(key, value); };
+Secure.deleteItemAsync = async (key) => { keys.delete(key); };
 delete require.cache[require.resolve('../src/store.ts')];
-const { useStore, history } = require('../src/store.ts');
+let { useStore, history } = require('../src/store.ts');
 const { client } = require('../src/ws.ts');
 const tick = () => new Promise((r) => setImmediate(r));
 const offline = () => Object.assign(Error('dummy offline'), { code: 'offline' });
@@ -107,7 +111,7 @@ async function main() {
   C.mediaSizes.set('dummy-photo', { w: 3, h: 4 });
 
   // The actual host-removal action owns both cache and queue cleanup.
-  const host = { id: 'a', host: 'dummy.invalid', port: 8790, token: 'dummy', name: 'Fixture' };
+  const host = { id: 'a', device_id: 'a', host: 'dummy.invalid', port: 8790, token: 'dummy', name: 'Fixture' };
   useStore.setState({ ready: true, host, hosts: [host], activeHostId: 'a' });
   client.call = async (type) => { if (type === 'chat.send') throw offline(); return {}; };
   client.connect = () => {};
@@ -132,14 +136,77 @@ async function main() {
   Secure.setItemAsync = secureWrite;
   await useStore.getState().send('chat', 'send after failed removal', []);
   assert(useStore.getState().outbox.some((m) => m.text === 'send after failed removal'));
+  history.touch('a', 'chat', () => ({ v: 1, chat: { id: 'chat' },
+    events: [{ event: 'message', chat_id: 'chat', seq: 1 }], at: Date.now(), truncated: false }));
+  await history.flush();
+  OUTBOX_STORAGE.write = async () => { throw Error('dummy cleanup disk full'); };
+  await assert.rejects(useStore.getState().removeHost('a', true), /cleanup disk full/);
+  assert.equal(useStore.getState().hosts.length, 0, 'pairing removal was saved before cleanup failed');
+  assert(useStore.getState().outbox.some((m) => m.host === 'a'));
+  assert(await history.load('a', 'chat'), 'interrupted cleanup still has a transcript copy');
+  OUTBOX_STORAGE.write = save;
   await useStore.getState().removeHost('a', true);
   assert(!useStore.getState().outbox.some((m) => m.host === 'a'));
   assert(!JSON.parse(await OUTBOX_STORAGE.read()).some((m) => m.host === 'a'));
+  assert.equal(await history.load('a', 'chat'), null, 'retry finishes transcript cleanup too');
   assert.equal(C.diagramSizes.size + C.mediaSizes.size + C.mediaPosters.size, 0);
   assert.equal(disposed, 1);
   C.diagramSizes.set('account fixture', { w: 1, h: 1 });
   await useStore.getState().deleteAccount('dummy-account');
   assert.equal(C.diagramSizes.size, 0);
+
+  for (const recovery of ['relaunch', 're-pair']) {
+    await useStore.getState().addHost(host);
+    await useStore.getState().send('chat', `old pending ${recovery}`, []);
+    history.touch('a', 'chat', () => ({ v: 1, chat: { id: 'chat' },
+      events: [{ event: 'message', chat_id: 'chat', seq: 1 }], at: Date.now(), truncated: false }));
+    await history.flush();
+    OUTBOX_STORAGE.write = async () => { throw Error('dummy cleanup disk full'); };
+    await assert.rejects(useStore.getState().removeHost('a', true), /cleanup disk full/);
+    assert(!JSON.stringify(JSON.parse(keys.get('rac.hosts'))).includes('dummy'), 'cleanup keeps no pairing credentials');
+    if (recovery === 're-pair') {
+      await assert.rejects(useStore.getState().addHost({ ...host, token: 'dummy-new' }), /cleanup disk full/);
+      assert.equal(useStore.getState().hosts.length, 0, 're-pair waits for old content to be erased');
+    }
+    OUTBOX_STORAGE.write = save;
+    if (recovery === 'relaunch') {
+      client.disconnect();
+      delete require.cache[require.resolve('../src/store.ts')];
+      ({ useStore, history } = require('../src/store.ts'));
+      await useStore.getState().init();
+    } else await useStore.getState().addHost({ ...host, token: 'dummy-new' });
+    assert(!useStore.getState().outbox.some((m) => m.host === 'a'), `${recovery} discards the old queue`);
+    assert(!JSON.parse(await OUTBOX_STORAGE.read()).some((m) => m.host === 'a'));
+    assert.equal(await history.load('a', 'chat'), null, `${recovery} finishes transcript cleanup`);
+    if (recovery === 'relaunch') await useStore.getState().addHost({ ...host, token: 'dummy-new' });
+    await useStore.getState().send('chat', 'fresh pairing message', []);
+    assert.deepEqual(useStore.getState().outbox.filter((m) => m.host === 'a').map((m) => m.text), ['fresh pairing message']);
+    await useStore.getState().removeHost('a', true);
+  }
+
+  await useStore.getState().addHost(host);
+  history.touch('a', 'chat', () => ({ v: 1, chat: { id: 'chat' },
+    events: [{ event: 'message', chat_id: 'chat', seq: 1 }], at: Date.now(), truncated: false }));
+  await history.flush();
+  const deleteFile = File.prototype.delete;
+  File.prototype.delete = function () {
+    if (this.uri.startsWith('/dummy/cache/chats/')) throw Error('dummy transcript deletion unavailable');
+    return deleteFile.call(this);
+  };
+  try {
+    await assert.rejects(useStore.getState().removeHost('a', true), /transcript deletion unavailable/);
+    assert.equal(useStore.getState().hosts.length, 0);
+    assert(await history.load('a', 'chat'));
+    client.disconnect();
+    delete require.cache[require.resolve('../src/store.ts')];
+    ({ useStore, history } = require('../src/store.ts'));
+    await useStore.getState().init();
+    await assert.rejects(useStore.getState().addHost(host), /transcript deletion unavailable/);
+    assert.equal(useStore.getState().hosts.length, 0, 'unfinished transcript cleanup blocks re-pair after relaunch');
+  } finally { File.prototype.delete = deleteFile; }
+  await useStore.getState().removeHost('a', true);
+  assert.equal(await history.load('a', 'chat'), null);
+  assert.deepEqual(JSON.parse(keys.get('rac.hosts')), [], 'completed cleanup removes its durable intent');
   console.log('Outbox/cache: atomic revision recovery, persistence-before-send, draft rejection, serialized writes, removal/late-ack, restart, timer ownership, LRU/TTL and cleanup passed');
 }
 main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(async () => {

@@ -75,9 +75,10 @@ export interface SavedList {
 export interface HistoryStorage {
   read(key: string): Promise<string | null>;
   write(key: string, text: string): Promise<void>;
-  remove(key: string): Promise<void>;
+  /** Permanent removal must report failures; ordinary cache eviction is best effort. */
+  remove(key: string, strict?: boolean): Promise<void>;
   /** Every key held, with when it was last written (ms). */
-  list(): Promise<{ key: string; at: number }[]>;
+  list(strict?: boolean): Promise<{ key: string; at: number }[]>;
 }
 
 /** The name a chat's copy is kept under. A chat id is only unique on its own
@@ -234,14 +235,14 @@ export class History {
   }
 
   /** A computer was unpaired: every copy of its chats goes. */
-  async forgetHost(host: string): Promise<void> {
+  async forgetHost(host: string, strict = false): Promise<void> {
     const prefix = keyOf(host, '').replace(/\.$/, '') + '.';
     for (const [key, w] of this.waiting) if (key.startsWith(prefix)) { this.clearTimer(w.timer); this.waiting.delete(key); }
     try {
       await this.serialize(async () => {
-        for (const f of await this.deps.storage.list()) if (f.key.startsWith(prefix)) await this.deps.storage.remove(f.key);
+        for (const f of await this.deps.storage.list(strict)) if (f.key.startsWith(prefix)) await this.deps.storage.remove(f.key, strict);
       });
-    } catch {}
+    } catch (e) { if (strict) throw e; }
   }
 
   /** Keep the `MAX_CHATS` most recently written copies. Enforced after writes as well as at launch. */

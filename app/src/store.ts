@@ -54,16 +54,16 @@ export const HISTORY_STORAGE: HistoryStorage = {
     if (!f.exists) f.create();
     f.write(text);
   },
-  remove: async (key) => {
-    try { const f = historyFile(key); if (f.exists) f.delete(); } catch {}
+  remove: async (key, strict) => {
+    try { const f = historyFile(key); if (f.exists) f.delete(); } catch (e) { if (strict) throw e; }
   },
-  list: async () => {
+  list: async (strict) => {
     try {
       const d = historyDir();
       if (!d.exists) return [];
       return d.list().filter((x): x is File => x instanceof File && x.name.endsWith('.json'))
         .map((f) => ({ key: f.name.slice(0, -5), at: f.modificationTime ?? 0 }));
-    } catch { return []; }
+    } catch (e) { if (strict) throw e; return []; }
   },
 };
 /** The transcripts on this phone's disk. Module-level, like the requests in
@@ -83,6 +83,7 @@ export interface TurnProgress { output_tokens: number; open_tools: number }
 /** How long until a linked computer's local port is asked for again. */
 const REDIAL_MS = 5000;
 export interface StoredHost extends HostConfig { id: string; historyDenied?: boolean }
+type RemovedHost = { id: string; removed: true };
 /** How the chat list is laid out. `grouped` keeps the project/group sections;
  *  `flat` is one list, newest first. A preference, not a computed thing — the
  *  same list can be read either way and only the person reading it knows which. */
@@ -540,6 +541,10 @@ const polls = new Polls();
 let cardPoll: string | null = null;
 
 export const useStore = create<State>((set, get) => {
+  // Saved with the host list itself: a removed pairing cannot outlive its
+  // cleanup intent, even if the app stops between the two disk writes.
+  const pendingRemovals = new Set<string>();
+  const removals = new Map<string, Promise<void>>();
   // Fast Refresh can re-evaluate this module; make sure only the newest store listens.
   const anyClient = client as any;
   if (anyClient.__unbind) anyClient.__unbind();
@@ -592,7 +597,7 @@ export const useStore = create<State>((set, get) => {
       const hosts = get().hosts.map((h) => h.id === id ? { ...h, historyDenied: true } : h);
       const divan = { ...get().divan }; delete divan[id];
       set({ hosts, host: hosts.find((h) => h.id === id)!, ...perHost(), switching: false, divan });
-      void SecureStore.setItemAsync(HOSTS_KEY, JSON.stringify(hosts)).catch(() => {});
+      void SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts)).catch(() => {});
       void history.forgetHost(id);
     }
   }));
@@ -1029,8 +1034,34 @@ export const useStore = create<State>((set, get) => {
     }
   }
 
+  function storedHosts(hosts: StoredHost[], completed?: string): string {
+    const removed: RemovedHost[] = [...pendingRemovals]
+      .filter((id) => id !== completed && !hosts.some((h) => h.id === id))
+      .map((id) => ({ id, removed: true }));
+    return JSON.stringify([...hosts, ...removed]);
+  }
+
+  function finishRemoval(id: string): Promise<void> {
+    if (!pendingRemovals.has(id)) return Promise.resolve();
+    const running = removals.get(id);
+    if (running) return running;
+    const work = (async () => {
+      try {
+        await outbox.forgetHost(id);
+        await history.forgetHost(id, true);
+        await SecureStore.setItemAsync(HOSTS_KEY, storedHosts(get().hosts, id));
+        pendingRemovals.delete(id);
+      } catch (e) {
+        outbox.blockHost(id);
+        throw e;
+      } finally { removals.delete(id); }
+    })();
+    removals.set(id, work);
+    return work;
+  }
+
   async function persistHosts(hosts: StoredHost[], active: string | null) {
-    await SecureStore.setItemAsync(HOSTS_KEY, JSON.stringify(hosts));
+    await SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts));
     // The host list owns the pairing. A failed last-selection write must not
     // turn a completed revocation or pairing into a reported failure.
     await SecureStore.setItemAsync(ACTIVE_KEY, active ?? '').catch(() => {});
@@ -1088,12 +1119,15 @@ export const useStore = create<State>((set, get) => {
 
     init: async () => {
       void history.prune();
-      let hosts = await loadJSON<StoredHost[]>(HOSTS_KEY, []);
-      if (!Array.isArray(hosts)) hosts = [];
+      const saved = await loadJSON<(StoredHost | RemovedHost)[]>(HOSTS_KEY, []);
+      let hosts = Array.isArray(saved) ? saved.filter((h): h is StoredHost => !('removed' in h)) : [];
+      if (Array.isArray(saved)) for (const h of saved) {
+        if ('removed' in h && h.removed && !hosts.some((paired) => paired.id === h.id)) pendingRemovals.add(h.id);
+      }
       // migrate the single-host key from the first build
       try {
         const legacy = await SecureStore.getItemAsync('rac.host');
-        if (legacy && hosts.length === 0) {
+        if (legacy && hosts.length === 0 && !pendingRemovals.size) {
           const h = JSON.parse(legacy);
           hosts = [{ ...h, id: h.device_id || `${h.host}:${h.port}` }];
           await SecureStore.setItemAsync(HOSTS_KEY, JSON.stringify(hosts));
@@ -1123,13 +1157,17 @@ export const useStore = create<State>((set, get) => {
             defaults: defaultsFor(byHost, active), prefs, authAvailable,
             // Before a computer is paired there is nothing behind the lock, and a
             // first launch that opens on a Face ID prompt explains nothing.
-            locked: authAvailable && prefs.faceIdLaunch && hosts.length > 0, ready: true });
+            locked: authAvailable && prefs.faceIdLaunch && hosts.length > 0 });
       // The chats as this phone last saw them, on screen while the socket is
       // still being dialled (history.ts).
       if (host) void listFromDisk(host.id);
       // What the last run left unsent, before the socket that will send it.
       await outbox.load().catch((e) => console.warn('outbox: could not read', e));
+      for (const id of pendingRemovals) {
+        await finishRemoval(id).catch((e) => console.warn('host cleanup: could not finish', e));
+      }
       for (const h of get().hosts) outbox.allowHost(h.id);
+      set({ ready: true });
       // A pairing link may have put another computer in its place meanwhile.
       if (host && get().host?.id === host.id) dial(host);
     },
@@ -1159,6 +1197,7 @@ export const useStore = create<State>((set, get) => {
       await reachable(cfg);
       if (get().locked) throw new Error(tt('pairUnlockFirst'));
       const id = cfg.device_id || `${cfg.host}:${cfg.port}`;
+      await finishRemoval(id);
       for (const old of get().hosts) {
         if ((old.id === id || sameComputer(old, cfg)) && old.historyDenied) await history.forgetHost(old.id);
       }
@@ -1188,7 +1227,7 @@ export const useStore = create<State>((set, get) => {
 
     removeHost: async (id, localOnly = false) => {
       const gone = get().hosts.find((h) => h.id === id);
-      if (!gone) return;
+      if (!gone) return finishRemoval(id);
       if (!localOnly) {
         try {
           // The live socket may be using the confirmed LAN shortcut while the
@@ -1220,14 +1259,14 @@ export const useStore = create<State>((set, get) => {
       delete divan[id];
       try {
         await persistDefaults(byHost);
+        pendingRemovals.add(id);
         await persistHosts(hosts, active);
-      } catch (e) { outbox.allowHost(id); throw e; }
+      } catch (e) { pendingRemovals.delete(id); outbox.allowHost(id); throw e; }
       set({ divan });
       clearRenderCaches();
       unreach(gone, hosts);
       if (wasActive) connectTo(hosts.find((h) => h.id === active) ?? null);
-      await outbox.forgetHost(id);
-      await history.forgetHost(id);       // after the old connection can no longer write copies
+      await finishRemoval(id);           // after the old connection can no longer write copies
     },
 
     setDefaults: async (d) => {
