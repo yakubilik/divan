@@ -48,7 +48,7 @@ function parse(raw: string): { items: OutMsg[]; valid: boolean } {
     return { items: parts.filter(isMessage), valid: false };
   }
   return Array.isArray(value)
-    ? { items: value.filter(isMessage), valid: value.every(isMessage) && new Set(value.map((m) => m.client_id)).size === value.length }
+    ? { items: value.filter(isMessage), valid: value.every((m) => isMessage(m) && m.state !== 'sent') && new Set(value.map((m) => m.client_id)).size === value.length }
     : { items: [], valid: false };
 }
 

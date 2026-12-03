@@ -56,10 +56,11 @@ async function main() {
   assert(fs.readdirSync(queue).some((n) => n.endsWith('.corrupt')
     && fs.readFileSync(path.join(queue, n)).equals(invalidBytes)), 'archive preserves undecodable bytes');
 
-  for (const raw of ['{broken', '{}', 'null', '', JSON.stringify([message('good'), { ...message('bad'), text: 7 }, null])]) {
+  for (const raw of ['{broken', '{}', 'null', '', JSON.stringify([message('good'), { ...message('bad'), text: 7 }, null]), JSON.stringify([{ ...message('good'), state: 'sent' }])]) {
     reset(); fs.writeFileSync(path.join(dir, 'outbox.json'), raw);
     const recovered = box(); await recovered.load();
     assert.deepEqual(recovered.items.map((m) => m.client_id), raw.includes('good') ? ['good'] : []);
+    assert(recovered.items.every((m) => m.state === 'failed'), 'a persisted acknowledgement cannot be replayed automatically');
     await recovered.add('fixture', 'chat', 'after legacy corruption'); await settle(); recovered.stop();
     assert(fs.readdirSync(queue).some((n) => n.endsWith('.corrupt') && fs.readFileSync(path.join(queue, n), 'utf8') === raw));
   }
