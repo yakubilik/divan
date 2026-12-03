@@ -699,6 +699,124 @@ def test_retries_obey_pool_blocks_before_reopening_provider(host, tmp_path, monk
     asyncio.run(go())
 
 
+@pytest.mark.parametrize('refresh', [False, True])
+@pytest.mark.parametrize('progress', ['none', 'partial', 'continuation'])
+@pytest.mark.parametrize('resumable', [False, True])
+def test_killed_turn_recovery_keeps_identity_and_progress(host, tmp_path, monkeypatch,
+                                                        refresh, progress, resumable):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        host.accounts['a'].provider = 'codex'
+        s.resolve_account = lambda current: (host.accounts[current['account_id']].home, {})
+        host.db.update_chat(chat['id'], provider='codex',
+                            provider_session_id='dummy-resume' if resumable else None)
+        host.db.append_event(chat['id'], 'message.assistant', {'text': 'Earlier result.'})
+        other = host.db.create_chat(provider='codex', model='dummy', cwd=str(tmp_path))
+        host.db.append_event(other['id'], 'message.assistant', {'text': 'Unrelated secret context.'})
+        files = [{'path': str(tmp_path / 'input.png'), 'type': 'image'}]
+        calls, builds = [], []
+
+        async def run(text, attachments):
+            calls.append((len(builds), text, attachments))
+            if len(calls) == 1:
+                if progress == 'partial':
+                    await s.provider.emit('message.assistant', {'text': 'First action completed.'}, True)
+                if refresh:
+                    host.accounts['a'].home = str(tmp_path / 'replacement')
+                    await host._refresh_account_chats('a')
+                return TurnResult('old-session' if resumable else None,
+                                  None, None, None, None, True, killed=True)
+            if refresh:
+                saved = host.db.get_chat(chat['id'])
+                assert saved['provider_session_id'] is None
+                assert 'old-session' not in saved['session_ids']
+            return TurnResult('new-session', None, None, None, None)
+
+        def build(config, emit, approval):
+            builds.append(config)
+            return SimpleNamespace(run=run, run_continuation=lambda: run(None, None),
+                                   emit=emit, close=AsyncMock(), interrupt=AsyncMock(), has_pending=lambda: False)
+
+        monkeypatch.setitem(sessions.PROVIDERS, 'codex', build)
+        if progress == 'continuation':
+            s.provider = s._build_provider(host.db.get_chat(chat['id']))
+            await s._on_idle_output()
+        else:
+            await s.send('Complete the requested action.', files)
+        await s.running
+        assert len(calls) == 2
+        assert len(builds) == (2 if refresh else 1)
+        _, prompt, attachments = calls[1]
+        if refresh:
+            assert builds[1].session_id is None
+            assert builds[1].account_home == str(tmp_path / 'replacement')
+        if refresh or not resumable:
+            assert 'Earlier result.' in prompt
+            assert 'Unrelated secret context.' not in prompt
+            if progress == 'none':
+                assert prompt.endswith('Complete the requested action.')
+                assert prompt.count('Complete the requested action.') == 1
+                assert attachments == files
+            else:
+                assert prompt.endswith(sessions.REVIVE_PROMPT)
+                assert attachments is None
+                if progress == 'partial':
+                    assert 'First action completed.' in prompt
+                    assert 'Complete the requested action.' in prompt
+        else:
+            assert prompt == sessions.REVIVE_PROMPT
+            assert attachments is None
+        saved = host.db.get_chat(chat['id'])
+        assert saved['provider_session_id'] == 'new-session'
+        assert json.loads(saved['session_ids']) == {'codex:a': 'new-session'}
+        await s.close()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('policy', ['blocked', 'pinned', 'move'])
+@pytest.mark.parametrize('progress', [False, True])
+def test_killed_turn_recovery_obeys_pool(host, tmp_path, monkeypatch, policy, progress):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        host.accounts = {k: replace(v, provider='codex') for k, v in host.accounts.items()
+                         if k == 'a' or (policy == 'move' and k == 'b')}
+        host.db.update_chat(chat['id'], provider='codex', pool_pinned=int(policy == 'pinned'))
+        host._fresh_usage = AsyncMock()
+        s.pool_pick, s.pool_next = host._pool_pick, host._pool_next
+        files = [{'path': str(tmp_path / 'input.png'), 'type': 'image'}]
+        calls = []
+
+        async def run(text, attachments):
+            calls.append((s._provider_owner, text, attachments))
+            if len(calls) == 1:
+                if progress:
+                    await s.provider.emit('message.assistant', {'text': 'First action completed.'}, True)
+                block(host)
+                return TurnResult('old-session', None, None, None, None, True, killed=True)
+            return TurnResult('new-session', None, None, None, None)
+
+        monkeypatch.setitem(sessions.PROVIDERS, 'codex', lambda config, emit, approval: SimpleNamespace(
+            run=run, emit=emit, close=AsyncMock(), interrupt=AsyncMock(), has_pending=lambda: False))
+        await s.send('Complete the requested action.', files)
+        await s.running
+        assert len(calls) == (1 if policy == 'blocked' else 2)
+        if policy == 'move':
+            assert calls[1][0] == 'codex:b'
+            if progress:
+                assert calls[1][1].endswith(sessions.HANDOVER_NOTE)
+                assert 'First action completed.' in calls[1][1]
+                assert calls[1][2] is None
+            else:
+                assert calls[1][1].endswith('Complete the requested action.')
+                assert calls[1][2] == files
+        elif policy == 'pinned':
+            assert calls[1] == ('codex:a', sessions.REVIVE_PROMPT, None)
+        else:
+            assert any(e['event'] == 'pool.exhausted' for e in host.db.events(chat['id']))
+        await s.close()
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize('flow', ['direct', 'verified'])
 @pytest.mark.parametrize('failure', [None, 'file', 'keychain'])
 @pytest.mark.parametrize('old_file', [False, True])

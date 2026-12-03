@@ -1253,10 +1253,27 @@ class ChatSession:
             if res.session_id and owner:
                 self._remember_session(owner, res.session_id)
             try:
-                # No session yet means nothing to pick up: the message is asked again.
-                res = await self.provider.run(
-                    REVIVE_PROMPT if res.session_id or prompt is None else prompt,
-                    None if res.session_id else attachments)
+                chat = self.db.get_chat(self.chat_id) or {}
+                replay = not continuation and not self._turn_has_output
+                if await self._retry_needs_handover(chat):
+                    self._retry_handover = replay
+                    break
+                # The pool check can yield while credentials or settings change.
+                # Only the current identity may resume the killed CLI's session.
+                chat = self.db.get_chat(self.chat_id) or chat
+                rebuild = self.dirty or owner != self._provider_owner or owner != self._session_owner(chat)
+                resumable = chat.get("provider_session_id") if rebuild else res.session_id
+                again = REVIVE_PROMPT if resumable or not replay else prompt
+                files = None if resumable or not replay else attachments
+                if not resumable and (rebuild or not replay):
+                    again = text if replay else REVIVE_PROMPT
+                    recap = self._build_recap((text or "") if replay else "", handover=not replay)
+                    again = f"{recap or ''}{again}"
+                if rebuild:
+                    await self._swap_provider(chat)
+                    owner = self._provider_owner
+                    self._recap = None
+                res = await self.provider.run(again, files)
             except Exception as exc:
                 log.exception("turn crashed while being picked up again")
                 await self.emit("turn.error", {"message": str(exc)}, True)
