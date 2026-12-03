@@ -3755,7 +3755,7 @@ class Server:
                 **({"client_id": client_id} if client_id else {})}
 
     async def deliver_held(self) -> None:
-        """Transfer each held delivery separately; failed transfers stay durable."""
+        """Release held work in order, skipping only terminal preparation failures."""
         delivered = 0
         failed = set()
         for m in self.db.deliveries():
@@ -3767,8 +3767,11 @@ class Server:
                 continue
             try:
                 delivered += await sess.release(m["text"], m.get("attachments") or [], m["seq"])
-            except Exception:
-                failed.add(m["chat_id"])
+            except Exception as exc:
+                # Only a recorded preparation failure leaves no execution
+                # owner to reconcile before the next message can start.
+                if not isinstance(exc, Err) or exc.code != "delivery_failed":
+                    failed.add(m["chat_id"])
                 log.exception("could not deliver a held message to %s", m["chat_id"])
         log.info("adopted %d message(s) held during the restart", delivered)
 

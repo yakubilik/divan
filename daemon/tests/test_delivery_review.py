@@ -274,36 +274,80 @@ def test_accepted_failed_preparation_requires_a_new_delivery_identity(rig):
     asyncio.run(go())
 
 
-def test_held_delivery_failure_survives_and_transfers_once(rig):
+@pytest.mark.parametrize('mid', ['dummy-id', None])
+@pytest.mark.parametrize('concurrent', [False, True])
+def test_held_delivery_failure_survives_and_transfers_once(rig, mid, concurrent):
     async def go():
         host = rig[0]()
         cid = chat(host)
         host.draining = {'reason': 'dummy'}
-        a, b = await asyncio.gather(send(host, cid), send(host, cid))
-        assert a == b and a['held']
+        a = await send(host, cid, mid=mid)
+        assert a['held']
+        if mid:
+            assert await send(host, cid, mid=mid) == a
         await send(host, cid, 'Second dummy', 'second')
+        await send(host, cid, 'Third dummy', 'third')
+        first_seq = host.db.deliveries(cid)[0]['seq']
         session = host.sessions.get(cid)
         prepare = session._prepare
-        session._prepare = AsyncMock(side_effect=RuntimeError('Dummy preparation failure'))
-        host.draining = None
-        await host.deliver_held()
-        assert len(host.db.deliveries()) == 1
-        assert host.db.delivery(cid, 'dummy-id')['state'] == 'failed'
-        assert session._prepare.await_count == 1
+        async def fail_first(text, attachments):
+            if text == 'Dummy request':
+                await asyncio.sleep(0)
+                raise RuntimeError('Dummy preparation failure')
+            return await prepare(text, attachments)
+        session._prepare = AsyncMock(side_effect=fail_first)
+        host.restart_requested = asyncio.Event()
+        host._drain = None
+        release = [host.h_daemon_restart_cancel(None, {})]
+        if concurrent:
+            release.append(host.deliver_held())
+        await asyncio.gather(*release)
+        assert host.draining is None and not host.restart_requested.is_set()
+        assert host.db.deliveries() == []
+        await session.running
+        assert [m['seq'] for m in host.db.deliveries(cid, ('failed',))] == [first_seq]
+        assert session._prepare.await_count == 3
         session._prepare = prepare
-        restarted = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
-        await restarted.resume_interrupted()
-        await restarted.sessions.get(cid).running
-        await asyncio.gather(restarted.deliver_held(), restarted.deliver_held())
-        assert [c[0] for c in rig[1][cid].calls] == ['Second dummy']
-        with pytest.raises(Err) as failure:
-            await send(restarted, cid)
-        assert failure.value.code == 'delivery_failed'
-        assert [c[0] for c in rig[1][cid].calls] == ['Second dummy']
-        assert (await send(restarted, cid, mid='manual-retry'))['accepted']
-        await restarted.sessions.get(cid).running
-        assert [c[0] for c in rig[1][cid].calls] == ['Second dummy', 'Dummy request']
-        assert restarted.db.deliveries(cid, ('held', 'pending', 'running')) == []
+        await asyncio.gather(host.deliver_held(), host.deliver_held())
+        assert [c[0] for c in rig[1][cid].calls] == ['Second dummy', 'Third dummy']
+        if mid:
+            with pytest.raises(Err) as failure:
+                await send(host, cid, mid=mid)
+            assert failure.value.code == 'delivery_failed'
+        assert (await send(host, cid, mid='manual-retry'))['accepted']
+        await session.running
+        assert [c[0] for c in rig[1][cid].calls] == ['Second dummy', 'Third dummy', 'Dummy request']
+        assert host.db.deliveries(cid, ('held', 'pending', 'running')) == []
+        assert len(host.db.tail_events(cid, ('message.user',))) == 4
+    asyncio.run(go())
+
+
+def test_held_delivery_ambiguous_handoff_blocks_only_its_chat(rig, monkeypatch):
+    async def go():
+        host = rig[0]()
+        cid, other = chat(host), chat(host)
+        host.draining = {'reason': 'dummy'}
+        await send(host, cid)
+        await send(host, cid, 'Second dummy', 'second')
+        await send(host, other, 'Independent dummy', 'independent')
+        state = host.db.delivery_state
+        first_seq = host.db.delivery(cid, 'dummy-id')['seq']
+        def fail_claim(seq, status, *args):
+            if seq == first_seq and status == 'running':
+                raise OSError('Dummy ownership write failure')
+            return state(seq, status, *args)
+        monkeypatch.setattr(host.db, 'delivery_state', fail_claim)
+        host.draining = None
+        await asyncio.gather(host.deliver_held(), host.deliver_held())
+        await host.sessions.get(other).running
+        assert [m['text'] for m in host.db.deliveries(cid)] == ['Dummy request', 'Second dummy']
+        assert rig[1][cid].calls == []
+        assert [c[0] for c in rig[1][other].calls] == ['Independent dummy']
+        monkeypatch.setattr(host.db, 'delivery_state', state)
+        await asyncio.gather(host.deliver_held(), host.deliver_held())
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['Dummy request', 'Second dummy']
+        assert host.db.deliveries(cid, ('held', 'pending', 'running')) == []
     asyncio.run(go())
 
 
