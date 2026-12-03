@@ -586,11 +586,11 @@ class Config:
                 on = raw[key] is not False if key == "voice" else self._talk_on(raw)
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
-        # The name is never set from the app, so a new one in the file wins.
+        # The name is only ever set by hand, so the file wins outright: a line
+        # deleted to clear it is a cleared name, not one to write back.
         name = raw.get("owner_name")
-        if isinstance(name, str) and name != seen.get("owner_name", self.owner_name):
-            self.owner_name = name
-        self._hand_seen = {"voice": self.voice, "talk": self.talk, "owner_name": self.owner_name}
+        self.owner_name = name if isinstance(name, str) else ""
+        self._hand_seen = {"voice": self.voice, "talk": self.talk}
 
     def _keep_link(self) -> None:
         """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and

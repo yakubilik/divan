@@ -51,3 +51,8 @@ def test_owner_name_set_by_hand_survives_a_save():
     running.save()
     assert running.owner_name == "Ada"   # host_info sends it without a restart
     assert Config.load().owner_name == "Ada"
+
+    lines = [l for l in cfgmod.CONFIG_PATH.read_text().splitlines() if not l.startswith("owner_name =")]
+    cfgmod.CONFIG_PATH.write_text("\n".join(lines) + "\n")
+    running.save()                       # the line deleted by hand clears it
+    assert Config.load().owner_name == ""
