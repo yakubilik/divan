@@ -1113,6 +1113,9 @@ class ChatSession:
                 await self._set_status("idle", last_preview=f"Error: {exc}"[:200])
                 return
 
+    async def _run_provider(self, prompt: str, attachments: list[dict] | None):
+        return await self.provider.run(prompt, attachments)
+
     async def _turn(self, text: str | None, attachments: list[dict] | None,
                     continuation: bool = False) -> None:
         assert self.provider is not None
@@ -1133,7 +1136,7 @@ class ChatSession:
         noted = self.provider
         try:
             res = (await self.provider.run_continuation() if continuation
-                   else await self.provider.run(prompt, attachments))
+                   else await self._run_provider(prompt, attachments))
             if note:
                 # Told once the tool has taken the message, not before; a
                 # newer note asked for meanwhile still goes with the next one.
@@ -1162,7 +1165,7 @@ class ChatSession:
                 self._remember_session(owner, res.session_id)
             try:
                 # No session yet means nothing to pick up: the message is asked again.
-                res = await self.provider.run(
+                res = await self._run_provider(
                     REVIVE_PROMPT if res.session_id or prompt is None else prompt,
                     None if res.session_id else attachments)
             except Exception as exc:
@@ -1267,7 +1270,7 @@ class ChatSession:
             owner = self._provider_owner
             self._recap = None
             try:
-                res = await self.provider.run(again, attachments)
+                res = await self._run_provider(again, attachments)
             except Exception as exc:
                 log.exception("turn crashed while retrying after an authentication failure")
                 from .providers.base import TurnResult
@@ -1302,7 +1305,7 @@ class ChatSession:
         owner = self._provider_owner
         self._recap = None
         try:
-            res = await self.provider.run(prompt if prompt is not None else REVIVE_PROMPT, attachments)
+            res = await self._run_provider(prompt if prompt is not None else REVIVE_PROMPT, attachments)
         except Exception as exc:
             log.exception("turn crashed while retrying after a limit refusal")
             from .providers.base import TurnResult
