@@ -28,6 +28,7 @@ def host(monkeypatch, tmp_path):
     s.logins = {}
     s.captchas = None
     s._save_accounts = Mock()
+    s._replace_account_quota = Mock()
     s._refresh_account_chats = AsyncMock()
     s._release_chats = AsyncMock()
     s.send_to = AsyncMock()

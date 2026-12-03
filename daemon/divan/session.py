@@ -190,6 +190,7 @@ class ChatSession:
         self._provider_owner: str | None = None
         # Resume permission can be revoked while the old provider still runs.
         self._provider_quota_owner: str | None = None
+        self._provider_quota_generation = 0
         self.running: asyncio.Task | None = None
         # Set when somebody archives the chat while a turn is running: that
         # turn's own tool calls and reply are not "something happened here",
@@ -254,12 +255,14 @@ class ChatSession:
         # Set while the chat is waiting for a limit to reset; `interrupt` sets
         # it to wake the wait up and stop.
         self._wake: asyncio.Event | None = None
+        self._pool_recheck = False
         # Where a key pasted into a message is kept; None is the login keychain.
         # A test hands in its own so it never writes to the real one.
         self.keychain = None
 
     # ── events ─────────────────────────────────────────────────────────────
-    async def emit(self, type_: str, payload: dict, persist: bool) -> None:
+    async def emit(self, type_: str, payload: dict, persist: bool, *,
+                   quota_generation: int | None = None) -> None:
         # A finished assistant message may name files it wants seen; they ride
         # along as `attachments` (see attachments.py). Done here, not in the
         # providers, so every provider's messages carry them the same way.
@@ -287,6 +290,9 @@ class ChatSession:
         else:
             ev = {"seq": None, "chat_id": self.chat_id, "event": type_,
                   "data": payload, "ts": time.time()}
+        if quota_generation is not None:
+            # Internal routing metadata, never part of the persisted or wire payload.
+            ev["_quota_generation"] = quota_generation
         await self.broadcast(ev)
 
     async def _set_status(self, status: str, **fields) -> None:
@@ -371,6 +377,7 @@ class ChatSession:
         return f"{provider}:{chat.get('account_id') or DEFAULT_ID + '-' + provider}"
 
     def _build_provider(self, chat: dict) -> Provider:
+        self._provider_quota_generation = self.db.quota_generation(self._session_owner(chat).split(":", 1)[1])
         provider = self._make_provider(chat)
         self._provider_owner = self._session_owner(chat)
         self._provider_quota_owner = self._provider_owner
@@ -412,11 +419,14 @@ class ChatSession:
         # A settings edit can change the chat row while this provider is still
         # finishing its turn. Its quota reports always belong to its own login.
         provider_name, account_key = self._session_owner(chat).split(":", 1)
+        generation = self.db.quota_generation(account_key)
 
         async def emit(kind, data, persist):
             if kind == "limits":
                 data = {**data, "account_id": account_key, "provider": provider_name}
-            await self.emit(kind, data, persist)
+                await self.emit(kind, data, persist, quota_generation=generation)
+            else:
+                await self.emit(kind, data, persist)
 
         provider = cls(pc, emit, self._approval)
         provider.on_idle_output = self._on_idle_output
@@ -603,19 +613,30 @@ class ChatSession:
         in its preview, so the list says why nothing is happening and when it
         will. Whatever is queued behind the turn waits with it.
         """
-        at = time.strftime("%H:%M", time.localtime(until))
-        await self.emit("pool.waiting", {"until": until, "same_account": stay}, True)
-        await self._set_status("running", last_preview=f"Usage limit — carries on at {at}")
-        log.info("chat %s: waiting for the limit until %s (%s)", self.chat_id, at,
-                 "same account" if stay else "every account is spent")
+        if self._pool_recheck:
+            self._pool_recheck = False
+            return True
         self._wake = asyncio.Event()
         try:
+            at = time.strftime("%H:%M", time.localtime(until))
+            await self.emit("pool.waiting", {"until": until, "same_account": stay}, True)
+            await self._set_status("running", last_preview=f"Usage limit — carries on at {at}")
+            log.info("chat %s: waiting for the limit until %s (%s)", self.chat_id, at,
+                     "same account" if stay else "every account is spent")
             await asyncio.wait_for(self._wake.wait(), max(0.0, until - time.time()) + RESET_SLACK_S)
-            return False
+            return self._pool_recheck
         except asyncio.TimeoutError:
             return True
         finally:
             self._wake = None
+            self._pool_recheck = False
+
+    def recheck_pool(self) -> None:
+        if self._wake is not None and self._wake.is_set() and not self._pool_recheck:
+            return  # A user stop already won this wait.
+        self._pool_recheck = True
+        if self._wake is not None:
+            self._wake.set()
 
     async def _retry_needs_handover(self, chat: dict) -> bool:
         """Retries must honor the same quota decision as a new user turn."""
@@ -1419,6 +1440,7 @@ class ChatSession:
                 fut.set_result("deny")
         if self._wake is not None:
             # Waiting out a limit: stopping is just waking it up.
+            self._pool_recheck = False
             self._wake.set()
             return
         if self.provider:

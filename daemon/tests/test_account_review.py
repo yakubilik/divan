@@ -291,6 +291,7 @@ def test_rejected_credentials_leave_chats_and_account_untouched(host, tmp_path, 
         assert path.read_bytes() == original
         assert host.db.get_chat(chat['id']) == before
         s.reconfigure.assert_not_awaited()
+        assert host.db.quota_generation('a') == 0
         host._save_accounts.assert_not_called()
     asyncio.run(go())
 
@@ -320,6 +321,7 @@ def test_validated_credentials_refresh_without_unbinding(host, tmp_path, monkeyp
             assert not staged[0].exists()
         after = host.db.get_chat(chat['id'])
         assert after['account_id'] == before['account_id']
+        assert host.db.quota_generation('a') == 1
         assert after['provider_session_id'] is None
         assert host.accounts['a'].home == str(tmp_path / 'a')
         s.reconfigure.assert_awaited_once_with(invalidated_owner='claude:a')
@@ -343,6 +345,7 @@ def test_browser_login_resets_sessions_before_announcing_success(host, tmp_path,
 
         host.send_to = announced
         await factory.call_args.args[1]('account.login.done', {'ok': accepted})
+        assert host.db.quota_generation('a') == int(accepted)
     asyncio.run(go())
 
 
@@ -844,3 +847,223 @@ def test_absent_native_candidate_does_not_need_keychain_deletion(monkeypatch, tm
         assert Path(home).is_dir()
     assert not Path(home).exists()
     acct._keychain_delete.assert_not_called()
+
+
+def test_imported_identity_releases_quota_wait_and_durable_limits(host, tmp_path, monkeypatch):
+    import time
+
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        host.accounts = {'a': host.accounts['a']}
+        host.accounts['a'].detail = 'old@example.invalid'
+        monkeypatch.setattr(acct, 'refresh', lambda a: setattr(a, 'detail', 'new@example.invalid') or a)
+        monkeypatch.setattr(acct, 'verify_signed_in', lambda a: (True, ''))
+        now = time.time()
+        host._remember_limits({'data': {'account_id': 'a', 'window': 'five_hour',
+            'status': 'rejected', 'utilization': 1.0, 'resets_at': now + 3600}})
+        host._usage_asked['a'] = now
+        s.pool_pick = host._pool_pick
+        s.is_busy = lambda: True
+        wait = asyncio.create_task(s._settle(chat, await host._pool_pick(chat), 'limit'))
+        try:
+            while s._wake is None:
+                await asyncio.sleep(0)
+            result = await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
+                {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy-new'}}})
+            assert result['verified']
+            assert not host.pool.state('a', 'claude').blocked
+            assert 'a' not in host._usage_asked
+            resumed = await asyncio.wait_for(wait, 1)
+            assert resumed['account_id'] == 'a'
+            restarted = DB(tmp_path / 'db.sqlite')
+            try:
+                assert 'a' not in restarted.load_limits()
+                host.limits = restarted.load_limits()
+                assert await host._pool_pick(resumed) is None
+            finally:
+                restarted._c.close()
+        finally:
+            wait.cancel()
+            await asyncio.gather(wait, return_exceptions=True)
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('same_identity', [False, True])
+def test_imported_identity_discards_inflight_usage_poll(host, tmp_path, monkeypatch, same_identity):
+    import threading
+    from divan import usage
+
+    async def go():
+        host.accounts['a'].detail = 'old@example.invalid'
+        monkeypatch.setattr(acct, 'refresh', lambda a: setattr(a, 'detail',
+            'old@example.invalid' if same_identity else 'new@example.invalid') or a)
+        monkeypatch.setattr(acct, 'verify_signed_in', lambda a: (True, ''))
+        host._sweep_later = Mock()
+        started, release = threading.Event(), threading.Event()
+        def read(a):
+            started.set()
+            assert release.wait(5)
+            return [{'window': 'five_hour', 'utilization': 1.0, 'resets_at': 9e9}]
+        monkeypatch.setattr(usage, 'read', read)
+        poll = asyncio.create_task(host._fresh_usage('a'))
+        try:
+            assert await asyncio.to_thread(started.wait, 1)
+            await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
+                {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy-new'}}})
+            host._remember_limits({'data': {'account_id': 'a', 'window': 'five_hour',
+                                            'status': 'allowed', 'utilization': 0.1}})
+        finally:
+            release.set()
+            await poll
+        assert host.limits['a']['five_hour']['utilization'] == 0.1
+        assert host.db.load_limits()['a']['five_hour']['utilization'] == 0.1
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('same_identity', [False, True])
+@pytest.mark.parametrize('pinned', [False, True])
+def test_replacement_routes_overlapping_provider_limits(host, tmp_path, monkeypatch, same_identity, pinned):
+    async def go():
+        host.cfg.office = False
+        host.outbox = {}
+        host.talk = SimpleNamespace(observe=Mock())
+        host._presence = None
+        host._sweeps = set()
+        chat, old = chat_session(host, tmp_path)
+        old.provider = old._build_provider(chat)
+        old.provider.interrupt = AsyncMock()
+        old.is_busy = lambda: True
+        host.db.update_chat(chat['id'], pool_pinned=pinned)
+        host.accounts['a'].detail = 'old@example.invalid'
+        monkeypatch.setattr(acct, 'refresh', lambda a: setattr(a, 'detail',
+            'old@example.invalid' if same_identity else 'new@example.invalid') or a)
+        monkeypatch.setattr(acct, 'verify_signed_in', lambda a: (True, ''))
+        host._remember_limits({'data': {'account_id': 'a', 'window': 'five_hour',
+                                        'status': 'allowed', 'utilization': 0.2}})
+        await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
+            {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy-new'}}})
+        newer_chat, newer = chat_session(host, tmp_path)
+        newer.provider = newer._build_provider(newer_chat)
+        newer.provider.interrupt = AsyncMock()
+        newer.is_busy = lambda: True
+        async def report(session, utilization):
+            await session.provider.emit('limits', {'window': 'five_hour',
+                'status': 'rejected' if utilization == 1 else 'allowed',
+                'utilization': utilization}, False)
+            event = host.broadcast.call_args.args[0]
+            host.talk.observe.reset_mock()
+            await Server.broadcast(host, event)
+            await asyncio.gather(*host._sweeps)
+            assert host.talk.observe.call_count == (0 if session is old else 1)
+        await report(newer, 0.1)
+        await report(old, 1.0)
+        assert not host.pool.state('a', 'claude').blocked
+        assert host.db.load_limits()['a']['five_hour']['utilization'] == 0.1
+        assert old.provider.interrupt.await_count == (0 if pinned else 1)
+        assert newer.provider.interrupt.await_count == 0
+        if not same_identity and not pinned:
+            assert await host._pool_next_for(chat) == 'a'
+        old._handover = newer._handover = None
+        old.provider.interrupt.reset_mock()
+        newer.provider.interrupt.reset_mock()
+        await report(newer, 1.0)
+        assert newer.provider.interrupt.await_count == 1
+        assert old.provider.interrupt.await_count == (1 if same_identity and not pinned else 0)
+        await report(old, 0.2)
+        assert host.pool.state('a', 'claude').blocked
+        assert host.db.load_limits()['a']['five_hour']['utilization'] == 1.0
+    asyncio.run(go())
+
+
+def test_same_identity_relogin_keeps_quota_and_fresh_reads_control_old_turn(host, tmp_path, monkeypatch):
+    import time
+    from divan import usage
+
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        s.provider = s._build_provider(chat)
+        s.provider.interrupt = AsyncMock()
+        s.is_busy = lambda: True
+        host.accounts['a'].detail = 'same@example.invalid'
+        monkeypatch.setattr(acct, 'verify_signed_in', lambda a: (True, ''))
+        host._remember_limits({'data': {'account_id': 'a', 'window': 'five_hour',
+                                        'status': 'rejected', 'utilization': 1.0}})
+        host._usage_asked['a'] = time.time()
+        await host.h_account_list(None, {})
+        assert host.db.quota_generation('a') == 0
+        assert host.pool.state('a', 'claude').blocked
+        assert 'a' in host._usage_asked
+        await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
+            {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy-renewed'}}})
+        assert host.db.quota_generation('a') == 1
+        assert host.pool.state('a', 'claude').blocked
+        assert host.db.load_limits()['a']['five_hour']['status'] == 'rejected'
+        assert 'a' not in host._usage_asked
+        host._sweeps = set()
+        monkeypatch.setattr(usage, 'read', lambda a: [
+            {'window': 'five_hour', 'utilization': 0.1, 'resets_at': 9e9}])
+        await host._fresh_usage('a')
+        await asyncio.gather(*host._sweeps)
+        assert not host.pool.state('a', 'claude').blocked
+        s.provider.interrupt.assert_not_awaited()
+        host._usage_asked.clear()
+        monkeypatch.setattr(usage, 'read', lambda a: [
+            {'window': 'five_hour', 'utilization': 1.0, 'resets_at': 9e9}])
+        await host._fresh_usage('a')
+        await asyncio.gather(*host._sweeps)
+        s.provider.interrupt.assert_awaited_once()
+    asyncio.run(go())
+
+
+def test_identity_replacement_replans_fallback_wait_and_preserves_user_stop(host, tmp_path, monkeypatch):
+    import time
+
+    async def go():
+        host.accounts = {k: a for k, a in host.accounts.items() if k in ('a', 'b')}
+        host.accounts['a'].detail = 'old@example.invalid'
+        monkeypatch.setattr(acct, 'refresh', lambda a: setattr(a, 'detail', 'new@example.invalid') or a)
+        monkeypatch.setattr(acct, 'verify_signed_in', lambda a: (True, ''))
+        chat, s = chat_session(host, tmp_path, account='b')
+        stopped_chat, stopped = chat_session(host, tmp_path, account='b')
+        s.pool_pick = stopped.pool_pick = host._pool_pick
+        s.is_busy = stopped.is_busy = lambda: True
+        for key in host.accounts:
+            block(host, key, time.time() + 3600)
+        plan = await host._pool_pick(chat)
+        waiting = asyncio.create_task(s._settle(chat, plan, 'limit'))
+        stopping = asyncio.create_task(stopped._settle(stopped_chat, plan, 'limit'))
+        try:
+            while s._wake is None or stopped._wake is None:
+                await asyncio.sleep(0)
+            await stopped.interrupt()
+            stopped.recheck_pool()
+            assert await asyncio.wait_for(stopping, 1) is None
+            await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
+                {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy-new'}}})
+            assert (await asyncio.wait_for(waiting, 1))['account_id'] == 'a'
+        finally:
+            waiting.cancel()
+            stopping.cancel()
+            await asyncio.gather(waiting, stopping, return_exceptions=True)
+    asyncio.run(go())
+
+
+def test_replaced_token_does_not_inherit_usage_service_backoff(monkeypatch, tmp_path):
+    import importlib.util
+    import urllib.error
+    from divan import usage
+
+    spec = importlib.util.spec_from_file_location('divan._usage_replacement_test', usage.__file__)
+    real_usage = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(real_usage)
+    token = ['dummy-old']
+    monkeypatch.setattr(real_usage, '_token', lambda a, now: token[0])
+    request = Mock(side_effect=urllib.error.HTTPError(real_usage.URL, 429, 'Dummy', {}, None))
+    monkeypatch.setattr(real_usage.urllib.request, 'urlopen', request)
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path))
+    assert real_usage.read(a) == []
+    assert real_usage.read(a) == []
+    assert request.call_count == 1
+    token[0] = 'dummy-new'
+    assert real_usage.read(a) == []
+    assert request.call_count == 2

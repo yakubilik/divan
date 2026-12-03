@@ -362,6 +362,9 @@ class Server:
         # account id -> window -> last reported usage of the plan's limits,
         # reloaded from disk so a restart does not blank the ring out.
         self.limits: dict[str, dict[str, dict]] = self.db.load_limits()
+        # Retired generations only protect providers that are still running.
+        self._retired_limits: dict[tuple[str, int], dict[str, dict]] = {}
+        self._quota_aliases: dict[tuple[str, int], dict[str, dict]] = {}
         # account id -> when the service was last asked about its plan.
         self._usage_asked: dict[str, float] = {}
         # Several sign-ins of one tool, driven as one. It reads the two
@@ -779,7 +782,12 @@ class Server:
         kept = [{**shared, **r, "at": now} for r in rows if isinstance(r, dict) and r.get("window")]
         if not kept:
             return None
-        slot = self.limits.setdefault(key, {})
+        generation = event.get("_quota_generation", self.db.quota_generation(key))
+        current = generation == self.db.quota_generation(key)
+        slot = (self.limits.setdefault(key, {}) if current else
+                getattr(self, "_retired_limits", {}).get((key, generation)))
+        if slot is None:
+            return None
         self._learn_steps(slot, kept)
         for r in kept:
             slot[str(r["window"])] = r
@@ -793,7 +801,8 @@ class Server:
                 log.info("%s no longer reports %s — dropping it", key, gone)
                 del slot[gone]
         try:
-            self.db.save_limits(key, kept, now, complete=complete)
+            if slot is self.limits.get(key):
+                self.db.save_limits(key, kept, now, complete=complete)
         except Exception as e:
             log.warning("could not write down the plan's limits: %s", e)
         return key
@@ -812,12 +821,14 @@ class Server:
         now = time.time()
         if a is None or now - self._usage_asked.get(key, 0.0) < self.USAGE_EVERY_S:
             return
+        generation = self.db.quota_generation(key)
         self._usage_asked[key] = now
         try:
             rows = await asyncio.wait_for(asyncio.to_thread(usagemod.read, a), usagemod.TIMEOUT_S + 1)
         except Exception:
             return
-        if not rows:
+        if (not rows or generation != self.db.quota_generation(key)
+                or self.accounts.get(key) is not a):
             return
         slot = self.limits.setdefault(key, {})
         kept = []
@@ -1090,6 +1101,11 @@ class Server:
             return None
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        live = self.sessions.sessions.get(chat.get("id"))
+        if live and live._provider_quota_generation != self.db.quota_generation(current):
+            # The refusal belongs to the provider that was stopped, not
+            # necessarily to the newly verified sign-in now in its slot.
+            return await self._pool_pick(chat) or current
         return await self._pool_plan(provider, current)
 
     async def _pool_next(self, provider: str, exclude: set[str]) -> str | None:
@@ -1129,7 +1145,7 @@ class Server:
                 out.append(s)
         return out
 
-    async def _pool_sweep(self, account_key: str) -> None:
+    async def _pool_sweep(self, account_key: str, generation: int | None = None) -> None:
         """A window just filled. Take every running chat off this sign-in.
 
         The report arrives on one chat's turn, but the limit belongs to the
@@ -1139,7 +1155,13 @@ class Server:
         """
         try:
             a = self.accounts.get(account_key)
-            if a is None or not self.pool.state(account_key, a.provider).blocked:
+            current = self.db.quota_generation(account_key)
+            slot = (self.limits.get(account_key, {}) if generation in (None, current) else
+                    getattr(self, "_retired_limits", {}).get((account_key, generation)))
+            if a is None or slot is None:
+                return
+            view = poolmod.Pool(self.pool.settings, lambda: self.accounts, lambda _: list(slot.values()))
+            if not view.state(account_key, a.provider).blocked:
                 return
             live = self._sessions_on(account_key)
             if not live:
@@ -1152,7 +1174,14 @@ class Server:
             # thing we are here to prevent. The session asks for itself, once
             # the model has actually stopped.
             for s in live:
-                await s.handover(None, "limit")
+                current = self.db.quota_generation(account_key)
+                own_generation = s._provider_quota_generation
+                own_slot = (self.limits.get(account_key, {}) if own_generation == current else
+                            getattr(self, "_retired_limits", {}).get((account_key, own_generation)))
+                same_plan = (slot is self.limits.get(account_key)
+                             and getattr(self, "_quota_aliases", {}).get((account_key, own_generation)) is slot)
+                if own_slot is slot or same_plan:
+                    await s.handover(None, "limit")
         except Exception:
             log.exception("the pool could not move a chat off %s", account_key)
 
@@ -1567,7 +1596,13 @@ class Server:
 
     async def broadcast(self, event: dict) -> None:
         if event.get("event") == "limits":
-            self._sweep_later(self._remember_limits(event))
+            key = self._remember_limits(event)
+            generation = event.get("_quota_generation")
+            self._sweep_later(key, generation)
+            if generation is not None and (key is None or generation != self.db.quota_generation(key)):
+                # The phone keys its ring by slot too; retired readings must
+                # enforce the old turn without redrawing the new account.
+                return
         msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
                           "seq": event.get("seq"), "data": event.get("data"), "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
@@ -1582,11 +1617,13 @@ class Server:
         if event.get("event") in ("chat.updated", "tool.use", "tool.result") and self._presence:
             self._presence_soon()
 
-    def _sweep_later(self, key: str | None) -> None:
+    def _sweep_later(self, key: str | None, generation: int | None = None) -> None:
         """A reading for this account was just written down; let the pool act
         on it without making whoever reported it wait."""
         if key and self.pool.settings.enabled:
-            task = asyncio.create_task(self._pool_sweep(key))
+            if generation is None:
+                generation = self.db.quota_generation(key)
+            task = asyncio.create_task(self._pool_sweep(key, generation))
             self._sweeps.add(task)
             task.add_done_callback(self._sweeps.discard)
 
@@ -3728,6 +3765,7 @@ class Server:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        previous_identity = self._quota_identity(a)
         await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         live = [s for s in self.logins.values() if not s.done]
@@ -3738,6 +3776,7 @@ class Server:
             if kind == "account.login.done" and method != "api_key":
                 self._save_accounts()
                 if payload.get("ok"):
+                    self._replace_account_quota(a.id, previous_identity)
                     await self._refresh_account_chats(a.id)
             # Only the phone that asked; never written to the event table.
             await self.send_to(ws, {"type": "event", "event": kind, "chat_id": None,
@@ -3757,6 +3796,7 @@ class Server:
             a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
             if ok:
                 self.accounts[a.id] = a
+                self._replace_account_quota(a.id, previous_identity)
                 self._save_accounts()
                 await self._refresh_account_chats(a.id)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
@@ -3832,12 +3872,14 @@ class Server:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        previous_identity = self._quota_identity(a)
         await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         blob = d.get("credentials")
         a, ok, why = await asyncio.to_thread(acct.verified_import, a, blob)
         if ok:
             self.accounts[a.id] = a
+            self._replace_account_quota(a.id, previous_identity)
             self._save_accounts()
             await self._refresh_account_chats(a.id)
             log.warning("sign-in imported: account=%s provider=%s device=%s",
@@ -4436,6 +4478,36 @@ class Server:
                 ustabasimod.telemetry, card["ustabasi_id"])
         return out
 
+    @staticmethod
+    def _quota_identity(account: acct.Account) -> str | None:
+        # Labels and plan names are not identity. A verified email or the exact
+        # same explicit key can prove that a new login still spends the same plan.
+        if account.api_key:
+            return "key:" + hashlib.sha256(account.api_key.encode()).hexdigest()
+        email = account.detail.strip().casefold()
+        return "email:" + email if "@" in email else None
+
+    def _replace_account_quota(self, account_id: str, previous_identity: str | None) -> None:
+        generation = self.db.quota_generation(account_id)
+        same = previous_identity is not None and previous_identity == self._quota_identity(self.accounts[account_id])
+        slot = self.limits.setdefault(account_id, {})
+        retired = getattr(self, "_retired_limits", {})
+        retired[account_id, generation] = dict(slot)
+        aliases = getattr(self, "_quota_aliases", {})
+        # Fresh readings still govern old providers of the same identity,
+        # but their delayed reports can only update their retired snapshot.
+        aliases[account_id, generation] = slot
+        # Pinned providers also retain their own readings, though the pool
+        # never interrupts them. No retired rows survive a daemon restart.
+        owners = {(s._provider_quota_owner.split(":", 1)[1], s._provider_quota_generation)
+                  for s in self.sessions.sessions.values() if s._provider_quota_owner}
+        self._retired_limits = {k: v for k, v in retired.items() if k in owners}
+        self._quota_aliases = {k: v for k, v in aliases.items() if k in owners}
+        self.db.replace_quota(account_id, clear=not same)
+        if not same:
+            self.limits.pop(account_id, None)
+        self._usage_asked.pop(account_id, None)
+
     async def _refresh_account_chats(self, account_id: str) -> None:
         """Keep bindings and replay each chat's own history under a fresh identity."""
         self._live_checked.pop(account_id, None)
@@ -4457,6 +4529,12 @@ class Server:
             if active or cached:
                 await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
                                       "data": chat, "ts": time.time()})
+        # A newly usable fallback can release waits on other slots too. Wake
+        # means ask the pool again; it never grants permission to bypass it.
+        for cid, live in self.sessions.sessions.items():
+            chat = self.db.get_chat(cid) or {}
+            if (self._pool_on(chat) and chat.get("provider") == self.accounts[account_id].provider):
+                live.recheck_pool()
 
     async def _release_chats(self, account_id: str) -> None:
         """Free every chat bound to this account: a running turn is interrupted,

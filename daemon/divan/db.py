@@ -783,6 +783,20 @@ class DB:
     # Keeping the last word on disk is what lets the ring show a number right
     # after a restart, instead of going blank until someone sends a message.
 
+    def quota_generation(self, account_key: str) -> int:
+        return self.meta_get("quota_generation:" + account_key, 0)
+
+    def replace_quota(self, account_key: str, *, clear: bool) -> None:
+        """Fence old usage requests and retire a replaced identity's rows together."""
+        with self._lock, self._c:
+            generation = self.quota_generation(account_key) + 1
+            self._c.execute(
+                "INSERT INTO meta (key, value, at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, at=excluded.at",
+                ("quota_generation:" + account_key, json.dumps(generation), time.time()))
+            if clear:
+                self._c.execute("DELETE FROM limits WHERE account_key=?", (account_key,))
+
     def save_limits(self, account_key: str, windows: list[dict], at: float,
                     complete: bool = False) -> None:
         """Write down what the tool just said about one account's plan.
