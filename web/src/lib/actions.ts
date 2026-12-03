@@ -1,3 +1,6 @@
+import { delivery, saveDelivery, newDeliveryId } from './delivery';
+import { t } from './i18n';
+import { useLogs } from './timeline';
 import { directoryKey, hostKey, useFleet } from './fleet';
 import { httpBase } from './ws';
 import { noteRefusal, refusedFor, refusalText } from './refusal';
@@ -17,10 +20,25 @@ function call<T = any>(key: string, type: string, data: Record<string, any> = {}
   return useFleet.getState().call<T>(key, type, data);
 }
 
-export const send = (key: string, chatId: string, text: string, attachments: any[] = []) =>
-  call<{ accepted: boolean; queued: boolean }>(key, 'chat.send', {
-    chat_id: chatId, text, ...(attachments.length ? { attachments } : {}),
+const sending = new Map<string, Promise<{ accepted: boolean; queued: boolean; client_id?: string }>>();
+export const send = async (key: string, chatId: string, text: string, attachments: any[] = [],
+                           clientId: string = newDeliveryId()) => {
+  const prior = delivery(clientId)?.ack;
+  if (prior?.accepted) return prior;
+  const pending = sending.get(clientId);
+  if (pending) return pending;
+  const work = call<{ accepted: boolean; queued: boolean; client_id?: string }>(key, 'chat.send', {
+    chat_id: chatId, text, client_id: clientId, ...(attachments.length ? { attachments } : {}),
+  }).then((ack) => {
+    if (ack?.accepted !== true || (ack.client_id && ack.client_id !== clientId)) {
+      throw new Error(t('sendUnconfirmed'));
+    }
+    saveDelivery(clientId, { ack });
+    return ack;
   });
+  sending.set(clientId, work);
+  try { return await work; } finally { sending.delete(clientId); }
+};
 
 /** Set the folder new chats open in on that computer — for the phone as well,
  *  which reads the same answer. Null goes back to the computer's first root.
@@ -183,8 +201,11 @@ export const createChat = (key: string, data: {
 export const updateChat = (key: string, chatId: string, patch: Record<string, any>) =>
   call<Chat>(key, 'chat.update', { chat_id: chatId, ...patch });
 
-export const deleteChat = (key: string, chatId: string) =>
-  call(key, 'chat.delete', { chat_id: chatId });
+export const deleteChat = async (key: string, chatId: string) => {
+  const result = await call(key, 'chat.delete', { chat_id: chatId });
+  useLogs.getState().forget(key, chatId);
+  return result;
+};
 
 /** Install (or reinstall) a tool's CLI on that computer. The daemon streams
  *  what the installer prints as `tool.install.output` events while it runs, and
@@ -238,7 +259,7 @@ function stillWelcome(cfg: HostConfig): void {
  *  page, and the ticket the frame carries there to be let in. `base` empty is
  *  a computer with no way to show it here; `upstream` is Plane's own address,
  *  which the snapshot's links use. */
-export async function planePass(key: string): Promise<{ base: string; upstream: string; ticket?: string }> {
+export async function planePass(key: string): Promise<{ base: string; upstream: string; ticket?: string; ticket_param?: string; forward?: boolean }> {
   const { cfg } = slot(key);
   stillWelcome(cfg);
   const r = await fetch(`${base(cfg)}/plane/pass`, {

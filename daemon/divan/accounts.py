@@ -26,10 +26,11 @@ import subprocess
 import sys
 import threading
 import time
+import tempfile
 
 if sys.platform != "win32":
     import pty
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
@@ -212,6 +213,8 @@ class Account:
     # signed in with a key rather than an account: the tool reads it from the
     # environment, so it is kept here rather than in the tool's own store
     api_key: str | None = None
+    # A rejected browser login must stay rejected across refreshes and restarts.
+    expected_email: str | None = None
     # filled in by refresh()
     logged_in: bool = False
     detail: str = ""              # e-mail or plan, whatever the CLI reports
@@ -238,6 +241,8 @@ class Account:
         """Environment for running this account's CLI."""
         e = dict(os.environ)
         e.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        if self.provider == "codex":
+            e.pop("CODEX_HOME", None)
         # The built-in account uses the tool's own folder, which the tool finds
         # by itself — unless this daemon was pointed at another (`machine_home`).
         home = self.home or machine_home_moved(self.provider)
@@ -366,13 +371,17 @@ def refresh(acc: Account) -> Account:
             acc.detail = out.strip().splitlines()[0][:80] if out.strip() else ""
             m = re.search(r"\(([^)]{1,20})\)", acc.detail)
             if acc.logged_in:
-                acc.plan = (m.group(1).strip().lower() if m
-                            else "api" if acc.api_key else "")
+                acc.plan = ("api" if acc.api_key or "api key" in out.lower()
+                            else m.group(1).strip().lower() if m else "")
     except Exception as exc:
         acc.detail = str(exc)[:80]
     if acc.logged_in and auth_broken(acc):
         acc.logged_in = False
         acc.detail = "sign-in expired — sign in again"
+    if (acc.logged_in and acc.expected_email
+            and acc.detail.strip().casefold() != acc.expected_email.strip().casefold()):
+        acc.logged_in = False
+        acc.detail = "sign-in identity does not match — sign in again"
     if acc.logged_in:
         acc.expires_at = sign_in_expiry(acc)
         if acc.expires_at is None and acc.provider == "claude":
@@ -677,21 +686,30 @@ class LoginSession:
         if force:
             self._kill()
         # refresh() shells out; keep it off the event loop.
-        await asyncio.to_thread(refresh, self.account)
-        self.ok = self.account.logged_in
+        candidate = replace(self.account, expected_email=None)
+        await asyncio.to_thread(refresh, candidate)
+        self.ok = candidate.logged_in
+        expected = self.email or self.account.expected_email
         # The address is only a pre-fill on the sign-in form. A browser that is
         # already signed in as somebody else is never shown that form: the
         # authorize page honours the session it has and hands back a code for
         # THEM, so a second account silently became a copy of the first. The
         # CLI has just said whose sign-in this is, so it is caught here rather
         # than discovered later in the account list.
-        if (self.ok and self.email and "@" in self.account.detail
-                and self.account.detail.strip().lower() != self.email.strip().lower()):
+        if (self.ok and expected
+                and ("@" in candidate.detail or self.account.expected_email)
+                and candidate.detail.strip().casefold() != expected.strip().casefold()):
             log.warning("login account mismatch account=%s asked=%s got=%s",
-                        self.account.id, self.email, self.account.detail)
+                        self.account.id, expected, candidate.detail)
             self.ok = False
-            self.error = f"signed in as {self.account.detail}, not {self.email}"
+            self.error = f"signed in as {candidate.detail}, not {expected}"
             self.error_code = "wrong_account"
+            candidate.expected_email = expected
+            candidate.logged_in = False
+        elif not self.ok:
+            candidate.expected_email = self.account.expected_email
+        for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at", "expected_email"):
+            setattr(self.account, name, getattr(candidate, name))
         if self.ok:
             # a genuine sign-in on this machine: the token is ours to revoke again
             self.account.imported = False
@@ -895,10 +913,14 @@ def _keychain_delete(service: str) -> None:
     if sys.platform != "darwin":
         return
     try:
-        subprocess.run(["security", "delete-generic-password", "-s", service],
-                       capture_output=True, text=True, timeout=15)
-    except Exception:
-        pass
+        result = subprocess.run(["security", "delete-generic-password", "-s", service],
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup") from exc
+    # security maps errSecItemNotFound (-25300) to exit status 44. An already
+    # absent item is success too, so a lost response can be retried safely.
+    if result.returncode not in (0, 44):
+        raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup")
 
 
 def forget_credentials(acc: Account) -> Account:
@@ -907,9 +929,9 @@ def forget_credentials(acc: Account) -> Account:
     the destination is now using."""
     try:
         _cred_path(acc).unlink(missing_ok=True)
-    except OSError:
-        pass
-    if acc.provider == "claude" and not acc.home:
+    except OSError as exc:
+        raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup") from exc
+    if acc.provider == "claude":
         _keychain_delete(keychain_service(acc))
     acc.logged_in, acc.detail, acc.plan = False, "", ""
     return acc
@@ -928,23 +950,37 @@ def _keychain_read(service: str = KEYCHAIN_SERVICE) -> str | None:
 
 def export_credentials(acc: Account) -> dict:
     """The account's stored sign-in, as JSON. Raises if there is nothing to copy."""
-    raw = None
+    raws = []
     p = _cred_path(acc)
     if p.exists():
         try:
-            raw = p.read_text(encoding="utf-8")
+            raws.append(p.read_text(encoding="utf-8"))
         except OSError:
-            raw = None
-    if raw is None and acc.provider == "claude" and not acc.home:
-        raw = _keychain_read(keychain_service(acc))   # macOS keeps the default login here
-    if not raw:
+            pass
+    if acc.provider == "claude":
+        kept = _keychain_read(keychain_service(acc))
+        if kept:
+            raws.append(kept)
+    if not raws:
         raise Err("no_credentials", "this account has no sign-in stored on this computer")
-    try:
-        blob = json.loads(raw)
-    except json.JSONDecodeError:
+    candidates = []
+    for raw in raws:
+        try:
+            blob = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(blob, dict) and blob:
+            candidates.append(blob)
+    if not candidates:
         raise Err("bad_credentials", "the stored sign-in could not be read")
-    if not isinstance(blob, dict) or not blob:
-        raise Err("bad_credentials", "the stored sign-in could not be read")
+    # Like usage._token, prefer the renewed OAuth record when both stores
+    # exist. A custom Claude home can use the keychain too.
+    def expiry(blob):
+        try:
+            return float((blob.get("claudeAiOauth") or {}).get("expiresAt") or 0)
+        except (ValueError, TypeError, AttributeError):
+            return 0
+    blob = max(candidates, key=expiry)
     blob.pop("mcpOAuth", None)          # per-server MCP tokens are not part of a login
     return blob
 
@@ -963,6 +999,15 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         raise Err("wrong_provider", "that sign-in is not a Claude sign-in")
     if acc.provider == "codex" and "tokens" not in blob and "OPENAI_API_KEY" not in blob:
         raise Err("wrong_provider", "that sign-in is not a Codex sign-in")
+    _write_credentials(acc, blob)
+    acc.api_key = None
+    acc.expected_email = None
+    acc.auth_failed_at = None
+    acc.imported = True
+    return refresh(acc)
+
+
+def _write_credentials(acc: Account, blob: dict) -> None:
     p = _cred_path(acc)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(p.suffix + ".tmp")
@@ -981,8 +1026,23 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         # Windows refuses the swap while the CLI holds the file open
         tmp.unlink(missing_ok=True)
         raise Err("credentials_locked", "the tool is using that file — close it and try again")
-    acc.imported = True
-    return refresh(acc)
+
+
+def verified_import(acc: Account, blob: dict) -> tuple[Account, bool, str]:
+    """Validate in a disposable home before replacing the account's sign-in."""
+    if not acc.home:
+        raise Err("default_account", "copy the sign-in into an account you added, not this computer's own")
+    with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
+        candidate = replace(acc, home=home, api_key=None, auth_failed_at=None)
+        import_credentials(candidate, blob)
+        ok, why = verify_signed_in(candidate)
+        if not ok:
+            return acc, False, why
+        # Verification may have renewed the token; install that version.
+        verified = export_credentials(candidate)
+        _write_credentials(acc, verified)
+        candidate.home = acc.home
+        return candidate, True, ""
 
 
 def is_oauth_token(key: str | None) -> bool:
@@ -1028,31 +1088,37 @@ def login_with_key(acc: Account, key: str) -> tuple[Account, bool, str]:
     if acc.provider == "claude" and is_oauth_token(key):
         # The models list takes keys, not this token; a real round-trip through
         # the CLI is the check that means something.
-        before = acc.api_key
-        acc.api_key = key
-        ok, why = verify_signed_in(acc)
-        if not ok:
-            acc.api_key = before
-            return refresh(acc), False, why or "the service did not accept that token"
-        return refresh(acc), True, ""
+        with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
+            candidate = replace(acc, home=home, api_key=key, auth_failed_at=None, expected_email=None)
+            ok, why = verify_signed_in(candidate)
+            if not ok:
+                return acc, False, why or "the service did not accept that token"
+            refresh(candidate)
+            candidate.home = acc.home
+            return candidate, True, ""
     ok, why = check_api_key(key, acc.provider)
     if not ok:
-        return refresh(acc), False, why
+        return acc, False, why
     if acc.provider == "claude":
-        return set_api_key(acc, key), True, ""
+        return set_api_key(replace(acc, auth_failed_at=None, expected_email=None), key), True, ""
     cli = tools.find_cli("codex")
     if not cli:
         return acc, False, "the codex CLI is not installed"
-    try:
-        r = subprocess.run([cli, "login", "--with-api-key"], input=key + "\n",
-                           capture_output=True, text=True, timeout=60, env=acc.env())
-    except Exception as exc:
-        return acc, False, str(exc)[:160]
-    acc = refresh(acc)
-    if acc.logged_in:
-        return acc, True, ""
-    out = ((r.stderr or "") + (r.stdout or "")).strip()
-    return acc, False, (out.splitlines()[-1][:160] if out else "the tool did not accept that key")
+    with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
+        candidate = replace(acc, home=home, api_key=None, auth_failed_at=None)
+        try:
+            r = subprocess.run([cli, "login", "--with-api-key"], input=key + "\n",
+                               capture_output=True, text=True, timeout=60, env=candidate.env())
+            refresh(candidate)
+            if r.returncode == 0 and candidate.logged_in:
+                _write_credentials(acc, export_credentials(candidate))
+                candidate.home = acc.home
+                candidate.plan = "api"
+                return candidate, True, ""
+        except Exception as exc:
+            return acc, False, str(exc)[:160]
+        out = ((r.stderr or "") + (r.stdout or "")).strip()
+        return acc, False, (out.splitlines()[-1][:160] if out else "the tool did not accept that key")
 
 
 def set_api_key(acc: Account, key: str) -> Account:

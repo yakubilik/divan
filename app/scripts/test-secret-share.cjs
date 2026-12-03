@@ -46,10 +46,16 @@ for (const [req, file] of [
 
 // ── the clipboard and the buzz ─────────────────────────────────────────────
 let clipboard = '';
+let nativeExpiry = null;
+let nativeCopies = 0;
 const buzzes = [];
 const beneath = Module._load;
 Module._load = function load(request, parent, isMain) {
   if (Object.prototype.hasOwnProperty.call(realMd, request)) return beneath.call(this, realMd[request], parent, isMain);
+  if (request === 'expo-modules-core') return { requireNativeModule: (name) => {
+    if (name !== 'SecretClipboard') throw Error('unavailable fixture module');
+    return { copy: async (value) => { clipboard = value; nativeCopies++; nativeExpiry = { value, at: now + 60_000 }; } };
+  } };
   if (request === 'react-native-webview') return { WebView: () => null };
   if (request === 'expo-clipboard') {
     return {
@@ -90,6 +96,10 @@ async function tick(ms) {
     await act(async () => { due.fn(); });
   }
   now = until;
+  if (nativeExpiry && nativeExpiry.at <= now) {
+    if (clipboard === nativeExpiry.value) clipboard = '';
+    nativeExpiry = null;
+  }
 }
 const wallS = () => Date.now() / 1000;
 
@@ -171,6 +181,8 @@ const TEXT = `Key ready: ${TOKEN}\n\nTap it to copy. I put the document [over he
     check('…but not when something else was copied over it', clipboard === 'something he copied after');
     r.unmount();
   }
+
+  check('iOS copies use the native expiry bridge', nativeCopies > 0);
 
   // ── 3. an hour on, grey and inert, on time ────────────────────────────────
   {

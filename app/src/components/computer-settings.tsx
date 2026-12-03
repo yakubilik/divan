@@ -34,7 +34,12 @@ function uptime(s: number): string {
 export function ComputerSettings({ onRemove }: { onRemove?: (id: string, name: string) => void }) {
   const T = useT();
   const t = useTokens();
-  const { conn, hostInfo, updateStatus, checkUpdate, applyUpdate, refreshHost } = useStore();
+  const conn = useStore((s) => s.conn);
+  const hostInfo = useStore((s) => s.hostInfo);
+  const updateStatus = useStore((s) => s.updateStatus);
+  const checkUpdate = useStore((s) => s.checkUpdate);
+  const applyUpdate = useStore((s) => s.applyUpdate);
+  const refreshHost = useStore((s) => s.refreshHost);
   const online = conn === 'online';
   // The computer in front: when it changes, its folders and its archive are read again.
   const held = useStore((s) => s.host?.id);

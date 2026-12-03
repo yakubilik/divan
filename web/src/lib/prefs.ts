@@ -1,3 +1,4 @@
+import { modelEffort } from './model-settings';
 import { create } from 'zustand';
 import type { CliAccount, Provider, ProviderCatalog } from './protocol';
 
@@ -122,15 +123,13 @@ export function resolveDefaults(
   pd: ProviderDefaults, pc: ProviderCatalog | null, accounts: CliAccount[] = [],
 ) {
   const models = pc?.models ?? [];
-  const efforts = pc?.efforts ?? [];
   const perms = pc?.perm_modes ?? [];
   const pick = (stored: string | null, known: string[], fallback: string | null) =>
     (stored && known.includes(stored) ? stored : fallback);
+  const model = pick(pd.model, models.map((m) => m.id), models[0]?.id ?? null);
   return {
-    model: pick(pd.model, models.map((m) => m.id), models[0]?.id ?? null),
-    // Not the first effort but the third: they run low to high, and a tool that
-    // offers fewer takes the highest it has.
-    effort: pick(pd.effort, efforts, efforts.length ? efforts[Math.min(2, efforts.length - 1)] : null),
+    model,
+    effort: modelEffort(pc, model, pd.effort),
     // The computer's declared default first — `bypass`, for both tools — and
     // the stored word only for a daemon old enough to declare none. A stored
     // word that won had turned one `ask` into every chat after it.

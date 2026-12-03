@@ -32,6 +32,11 @@ class AccountSwitchTests(unittest.IsolatedAsyncioTestCase):
                 self.server.accounts[a.id] = a
         self.server.policy = SimpleNamespace(project_for=lambda _: None)
         self.server.cfg = SimpleNamespace(person_names=lambda: ["Owner"])
+        # Account ownership tests need a deterministic catalog, never a CLI.
+        self.server.catalog = lambda: {
+            provider: {"models": [{"id": model, "efforts": []}]}
+            for provider, model in (("claude", "opus"), ("codex", "gpt"))
+        }
         self.session = SimpleNamespace(reconfigure=AsyncMock())
         self.server.sessions = SimpleNamespace(peek=lambda _: self.session)
         self.server.broadcast = AsyncMock()

@@ -18,6 +18,7 @@ import json
 import struct
 
 VERSION = 1
+CONFIRM_TIMELINE = "confirmation-timeline-v1"
 UP, DOWN = 0x01, 0x02
 J, A_UP, A_DOWN = 0, 1, 2
 UP_RATE, DOWN_RATE, FRAME_MS = 16000, 24000, 20

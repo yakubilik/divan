@@ -510,7 +510,6 @@ export default function Screen() {
     },
   })).current;
 
-  const name = hostInfo?.name?.replace('.local', '') || host?.name || T('computer');
   const blocked = caps && !caps.view;
 
   return (

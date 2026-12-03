@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { Pressable, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useStore, useT } from '../src/store';
@@ -32,13 +32,16 @@ function standing(a: PoolAccount, T: (k: any, p?: any) => string, c: Palette): {
 export default function PoolScreen() {
   const T = useT();
   const c = useColors();
-  const { pool, poolAccounts, conn, loadPool, setPool } = useStore();
+  const pool = useStore((s) => s.pool);
+  const poolAccounts = useStore((s) => s.poolAccounts);
+  const conn = useStore((s) => s.conn);
+  const loadPool = useStore((s) => s.loadPool);
+  const setPool = useStore((s) => s.setPool);
 
   const reload = useCallback(() => {
     if (conn === 'online') void loadPool();
   }, [conn, loadPool]);
   useFocusEffect(reload);
-  useEffect(reload, [reload]);
 
   // Only a tool with a second sign-in has anywhere to move a chat to. One
   // account is not a pool, and saying so beats an order list of one.
@@ -76,6 +79,12 @@ export default function PoolScreen() {
             <Toggle value={on} onChange={(v) => save({ enabled: v })} disabled={!pool} />
           </View>
           <Text style={{ fontSize: 13, color: c.muted, lineHeight: 13 * 1.45 }}>{T('poolHint')}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Text style={{ fontSize: 15, flex: 1 }}>{T('poolApiFallback')}</Text>
+            <Toggle value={!!pool?.allow_api_fallback}
+              onChange={(v) => save({ allow_api_fallback: v })} disabled={!pool} />
+          </View>
+          <Text style={{ fontSize: 13, color: c.muted }}>{T('poolApiFallbackHint')}</Text>
         </Card>
         {PROVIDERS.filter((p) => counts[p] < 2).map((p) => (
           <Note key={p} icon="warning">{T('poolNeedsTwo', { p: NAMES[p] })}</Note>

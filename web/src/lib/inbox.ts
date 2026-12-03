@@ -13,6 +13,8 @@ import { useFleet } from './fleet';
 
 export interface Notice extends QueueNotice { host: string }
 
+const polling = new Set<string>();
+
 const SEEN_KEY = 'rac.inbox.seen';
 /** A poll is a database read on each computer; a ticket takes minutes. */
 export const POLL_MS = 20_000;
@@ -39,28 +41,33 @@ export const useInbox = create<Inbox>((set, get) => ({
   seen: readSeen(),
   poll: async () => {
     const fleet = useFleet.getState();
-    const fresh: Notice[] = [];
     const news: Notice[] = [];
     await Promise.all(fleet.order.map(async (host) => {
-      if (fleet.hosts[host]?.status !== 'online') return;
+      if (fleet.hosts[host]?.status !== 'online' || polling.has(host)) return;
+      polling.add(host);
+      const cfg = fleet.hosts[host].cfg;
       try {
         const primed = host in get().last;
         const after = get().last[host] ?? 0;
         const r = await queueNotices(host, after);
-        if (!r.available) return;
-        const got = r.items.map((n) => ({ ...n, host }));
-        if (got.length) fresh.push(...got);
-        if (primed) news.push(...got);
-        set((s) => ({ last: { ...s.last, [host]: Math.max(r.last, after) } }));
+        if (!r.available || useFleet.getState().hosts[host]?.cfg !== cfg) return;
+        set((s) => {
+          const cursor = s.last[host] ?? 0;
+          const known = new Set(s.items.filter((n) => n.host === host).map((n) => n.id));
+          const add = r.items.filter((n) => {
+            if (n.id <= cursor || known.has(n.id)) return false;
+            known.add(n.id);
+            return true;
+          }).map((n) => ({ ...n, host }));
+          if (primed) news.push(...add);
+          return {
+            last: { ...s.last, [host]: Math.max(cursor, r.last, ...add.map((n) => n.id)) },
+            items: [...add, ...s.items].sort((a, b) => b.ts - a.ts).slice(0, 120),
+          };
+        });
       } catch { /* an older daemon, or one that went quiet: nothing to add */ }
+      finally { polling.delete(host); }
     }));
-    if (fresh.length) {
-      set((s) => {
-        const known = new Set(s.items.map((n) => `${n.host}:${n.id}`));
-        const add = fresh.filter((n) => !known.has(`${n.host}:${n.id}`));
-        return { items: [...add, ...s.items].sort((a, b) => b.ts - a.ts).slice(0, 120) };
-      });
-    }
     return news;
   },
   markSeen: () => {

@@ -10,6 +10,7 @@
  *  computer is asked to listen (`hostKey` — whisper when it can, the browser
  *  otherwise), the names it is told to expect, Esc to give up, and the disc.
  */
+import { t } from '../lib/i18n';
 import { useEffect, useMemo, useRef } from 'react';
 import { dictate, warmDictation } from '../lib/actions';
 import { appendSpeech, dictateLang, langName, listener, useDictation, type Dictation } from '../lib/dictate';
@@ -22,9 +23,10 @@ import { Icon, P, Pulse, Spinner } from '../ui/kit';
  *  computer the box belongs to; without one, or on a computer that cannot run
  *  whisper, the browser's own engine listens. `folder` is one more name to
  *  expect, the chat's directory when there is one. */
-export function useMic({ hostKey, folder, onCommit }: {
+export function useMic({ hostKey, folder, onCommit, scopeKey }: {
   hostKey?: string | null;
   folder?: string;
+  scopeKey?: string;
   onCommit: (chunk: string) => void;
 }): Dictation {
   // What the engines are told to expect: the products and the machines this
@@ -43,6 +45,7 @@ export function useMic({ hostKey, folder, onCommit }: {
   const ear = hostKey ? listener(hosts, hostKey) : null;
   const mic = useDictation({
     names,
+    scopeKey: `${hostKey ?? ''}/${scopeKey ?? ''}`,
     onCommit,
     whisper: ear
       ? {
@@ -55,11 +58,11 @@ export function useMic({ hostKey, folder, onCommit }: {
   // Esc gives up on a dictation — the mouse pressed the button, so the key
   // cannot be the box's. Only bound while it is running.
   useEffect(() => {
-    if (mic.state === 'idle') return;
+    if (mic.state === 'idle' && !mic.needsConsent) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') mic.cancel(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mic.state, mic.cancel]);
+  }, [mic.state, mic.needsConsent, mic.cancel]);
 
   return mic;
 }
@@ -71,6 +74,7 @@ export function MicButton({ mic, size = 36 }: { mic: Dictation; size?: number })
   const listening = mic.state === 'listening';
   const waiting = mic.state === 'thinking' || mic.state === 'installing';
   return (
+    <span style={{ position: 'relative', display: 'inline-flex' }}>
     <button
       type="button"
       onClick={listening || mic.state === 'opening' ? mic.stop : mic.start}
@@ -91,6 +95,15 @@ export function MicButton({ mic, size = 36 }: { mic: Dictation; size?: number })
         : listening ? <Pulse color={C.onAccent} />
         : <Icon path={P.mic} size={size < 34 ? 14 : 16} color={C.text} />}
     </button>
+    {mic.needsConsent && (
+      <span role="dialog" aria-label={t('cloudSpeechAllow')} style={{ position: 'absolute', bottom: '100%',
+        right: 0, width: 280, padding: 12, background: C.surface, color: C.text, border: `1px solid ${C.border}`, zIndex: 10 }}>
+        <span>{t('cloudSpeechConsent')}</span>
+        <button type="button" onClick={mic.allowCloud}>{t('cloudSpeechAllow')}</button>
+        <button type="button" onClick={mic.cancel}>{t('cancel')}</button>
+      </span>
+    )}
+    </span>
   );
 }
 

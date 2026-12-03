@@ -189,12 +189,15 @@ let pool = {
 /** Set while the computer is to refuse the one request a page in here makes of
  *  it: an older daemon that has never heard of it, or one that times out. */
 let accountsFail = false;
+let revokeFail = false;
 /** The board this computer answers `divan.snapshot` with, where a group gives one. */
 let snapshotAnswer = null;
 seed(useFleet, {
   hosts: { studio: fakeHost() }, order: ['studio'], focus: 'studio', ready: true,
   call: async (key, type, data) => {
     asked.push({ key, type, data });
+    if (type === 'chat.send') return { accepted: true, queued: false, client_id: data.client_id };
+    if (type === 'device.revoke_self' && revokeFail) throw new Error('Fixture revocation failure');
     if (type === 'ustabasi.notifications' || type === 'ustabasi.report') queueReads.push({ type, data });
     // The board is the one thing not answered from here: the snapshots are
     // seeded below, and a socket that answered `{}` would replace a fixture with
@@ -226,7 +229,8 @@ seed(useFleet, {
         started_at: 1, uptime_s: 100, restarts: 2,
         pending: [{ chat_id: 'c2', busy: true, queued: 3 }],
         draining: null, last_restart: null,
-        supervisor: { supervised: false, how: null, detail: null },
+        supervisor: { supervised: false, how: 'systemd:divan',
+          detail: "the unit's Restart is 'on-failure', which does not restart after a clean exit" },
       };
     }
     if (type === 'ustabasi.list') {
@@ -1732,25 +1736,40 @@ group('the four things the panel could not do to a computer');
 
   // 2 · what the computer does when a sign-in runs out, which was a phone-only
   // setting and the one thing this page could not say.
+  const poolHeader = () => [...doc.querySelectorAll('span')]
+    .find((el) => el.textContent === 'When a sign-in runs out')?.parentElement?.textContent ?? '';
+  const poolChoice = (label) => [...doc.querySelectorAll('[aria-label="Whether the pool is on"] [role="radio"]')]
+    .find((b) => (b.textContent ?? '').trim() === label) ?? null;
   ok('the page says what happens at the limit',
-    text().includes('When a sign-in runs out') && text().includes('the turn stops'),
-    text().slice(-300));
+    poolHeader().includes('the turn stops') && poolChoice('Off')?.getAttribute('aria-checked') === 'true',
+    poolHeader());
   const choice = (label) => [...doc.querySelectorAll('[role="radio"]')]
     .find((b) => (b.textContent ?? '').trim() === label) ?? null;
   asked.length = 0;
-  await click(choice('On'));
+  await click(poolChoice('On'));
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('…and turning the pool on is a write to that computer, not a switch in a browser',
-    asked.some((a) => a.type === 'pool.set' && a.data.enabled === true),
+    asked.some((a) => a.key === 'studio' && a.type === 'pool.set' && a.data.enabled === true),
     JSON.stringify(asked.map((a) => [a.type, a.data])));
   ok('…which the page then says out loud',
-    text().includes('the next sign-in takes over'), text().slice(-300));
+    poolHeader().includes('tries another eligible sign-in') && !poolHeader().includes('the turn stops')
+      && poolChoice('On')?.getAttribute('aria-checked') === 'true', poolHeader());
+  ok('…without promising a handover when no eligible sign-in is available',
+    text().includes('if none is available, the chat waits or stops'), text().slice(-700));
   asked.length = 0;
   await click(choice('80%'));
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('…as is how much of a window to spend first',
     asked.some((a) => a.type === 'pool.set' && a.data.threshold === 0.8),
     JSON.stringify(asked.map((a) => [a.type, a.data])));
+  asked.length = 0;
+  await click(poolChoice('Off'));
+  for (let i = 0; i < 3; i++) await act(async () => {});
+  ok('turning the pool off writes to the same computer and restores the stopping state',
+    asked.some((a) => a.key === 'studio' && a.type === 'pool.set' && a.data.enabled === false)
+      && poolChoice('Off')?.getAttribute('aria-checked') === 'true'
+      && poolHeader().includes('the turn stops') && !poolHeader().includes('tries another eligible sign-in'),
+    poolHeader());
 
   // 3 · what a restart would cost, before it is pressed rather than after.
   // Update sits under Admin.
@@ -1771,7 +1790,7 @@ group('the four things the panel could not do to a computer');
     JSON.stringify(asked.map((a) => a.type)));
   ok('…and says it beside the button: the work in flight, and that nothing would bring it back',
     text().includes('1 chat running') && text().includes('3 messages queued')
-    && text().includes('nothing would restart it'),
+    && text().includes("Restart is 'on-failure', which does not restart after a clean exit"),
     text().slice(0, 400));
 
   // 4 · unpairing. It used to be local only — the panel forgot the computer
@@ -1790,7 +1809,14 @@ group('the four things the panel could not do to a computer');
     .find((b) => (b.textContent ?? '').trim() === 'Sure?') ?? null;
   ok('…which asks first, and says what it will do', !!confirm
     && /Unpair .* from this panel/.test(confirm?.getAttribute('aria-label') ?? ''), confirm?.getAttribute('aria-label') ?? '');
+  revokeFail = true;
   await click(confirm);
+  for (let i = 0; i < 3; i++) await act(async () => {});
+  ok('a failed removal is visible and keeps the computer available to retry',
+    text().includes('Removal was not confirmed') && !!useFleet.getState().hosts.studio);
+  revokeFail = false;
+  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Remove'));
+  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Sure?'));
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('…and removing it revokes this browser’s pairing on that computer',
     asked.some((a) => a.key === 'studio' && a.type === 'device.revoke_self'),
@@ -1798,6 +1824,17 @@ group('the four things the panel could not do to a computer');
   ok('…and the computer is gone from the panel',
     !Object.keys(useFleet.getState().hosts).length,
     Object.keys(useFleet.getState().hosts).join(', '));
+  await act(async () => {
+    seed(useFleet, { hosts: { studio: { ...fakeHost(), status: 'offline' } }, order: ['studio'], focus: 'studio' });
+  });
+  await goMachine('Machines');
+  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Remove'));
+  ok('offline confirmation promises local forgetting only', text().includes('its key will not be revoked'));
+  asked.length = 0;
+  await click([...doc.querySelectorAll('article.dv-machine button')].find((b) => b.textContent.trim() === 'Sure?'));
+  for (let i = 0; i < 3; i++) await act(async () => {});
+  ok('offline removal reports the actual outcome without requesting revocation',
+    text().includes('Its key was not revoked') && !asked.some((a) => a.type === 'device.revoke_self'));
 }
 
 group('the Dashboard and its Composer (HANDOVER §4.1, §5)');
@@ -2707,6 +2744,8 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   const allowed = sent('approval.respond', (d) => d.request_id === 'r9' && d.decision === 'allow');
   const dictate = labelledBtn('Dictate');
   if (dictate) await click(dictate);
+  const consent = find('Allow cloud speech');
+  if (consent) await click(consent);
   const listening = () => !!dictate && (dictate.getAttribute('aria-pressed') === 'true' || !!labelledBtn('Stop dictating')
     || dictate.disabled);
   // Starting to listen is asynchronous; a loaded machine takes longer than one settle.

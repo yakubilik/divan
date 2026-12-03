@@ -4,7 +4,7 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
-import { addressOf, reach, ready as reachable, sameComputer, unreach } from './reach';
+import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
 import { t as tt, type Key } from './i18n';
 import { dismissChatNotifications } from './push';
 import type { Agent, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
@@ -12,22 +12,19 @@ import { oldHost } from './tickets';
 import { answered, DIVAN_TIMEOUT_MS, Polls, silent, type HostDivan } from './divan';
 import { missed, opening, took, type Open, type Say } from './card';
 import { filed, NO_DRAFT, type ComposeDraft, type Filing } from './compose';
-import { freshCwd } from './fresh-chat';
-import { delivered, Outbox, type OutboxStorage, type OutMsg } from './outbox';
+import { delivered, Outbox, type OutMsg } from './outbox';
+import { OUTBOX_STORAGE } from './outbox-storage';
+import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
 import { keepPacksIn, setPacks, type Pack } from './lang';
-import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
+import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
 
 const HOSTS_KEY = 'rac.hosts';
 const ACTIVE_KEY = 'rac.activeHost';
 const DEFAULTS_KEY = 'rac.defaults';
 const PREFS_KEY = 'rac.prefs';
 
-/** Where messages not yet the computer's are kept (#292): a file rather than
- *  the keychain, which is meant for a few short secrets and not a paragraph
- *  with attachments. A phone without a document directory (a test harness)
- *  simply keeps nothing, and the outbox still works for the life of the app. */
-const outboxFile = () => new File(Paths.document, 'outbox.json');
+export { OUTBOX_STORAGE };
 /** The language packs, kept beside the outbox (lang.ts). */
 const langFile = () => new File(Paths.document, 'lang-packs.json');
 void keepPacksIn({
@@ -38,17 +35,6 @@ void keepPacksIn({
     try { const f = langFile(); if (!f.exists) f.create(); f.write(text); } catch { /* this launch only */ }
   },
 });
-
-export const OUTBOX_STORAGE: OutboxStorage = {
-  read: async () => {
-    try { const f = outboxFile(); return f.exists ? await f.text() : null; } catch { return null; }
-  },
-  write: async (text) => {
-    const f = outboxFile();
-    if (!f.exists) f.create();
-    f.write(text);
-  },
-};
 
 /** Where transcripts are kept (history.ts): one file per chat, in the cache
  *  directory — a transcript here is a copy, the computer has the original, and
@@ -96,7 +82,7 @@ export interface LiveText { segment: number; text: string; final?: boolean }
 export interface TurnProgress { output_tokens: number; open_tools: number }
 /** How long until a linked computer's local port is asked for again. */
 const REDIAL_MS = 5000;
-export interface StoredHost extends HostConfig { id: string }
+export interface StoredHost extends HostConfig { id: string; historyDenied?: boolean }
 /** How the chat list is laid out. `grouped` keeps the project/group sections;
  *  `flat` is one list, newest first. A preference, not a computed thing — the
  *  same list can be read either way and only the person reading it knows which. */
@@ -279,6 +265,7 @@ interface State {
   defaultsByHost: DefaultsByHost;
   prefs: Prefs;
   locked: boolean;
+  authAvailable: boolean;
   pushToken: string | null;
   chats: Record<string, Chat>;
   groups: Group[];
@@ -301,6 +288,8 @@ interface State {
   thinking: Record<string, string>;
   busy: Record<string, boolean>;
   loadedChats: Record<string, boolean>;
+  /** A reading window with newer history below it. */
+  later: Record<string, boolean>;
   /** Chats whose computer has history above what is held here (history.ts). */
   truncated: Record<string, boolean>;
   /** Chats with a page of that history on its way. */
@@ -313,7 +302,8 @@ interface State {
    *  longer the one the socket knows. */
   foreground: () => void;
   switchHost: (id: string) => Promise<void>;
-  removeHost: (id: string) => Promise<void>;
+  removeHost: (id: string, localOnly?: boolean) => Promise<void>;
+  setLanTrusted: (id: string, trusted: boolean) => Promise<void>;
   setDefaults: (d: Partial<Defaults>) => Promise<void>;
   /** The folder new chats open in, on the computer — for the web panel too.
    *  Null goes back to its first root. */
@@ -353,6 +343,7 @@ interface State {
   peekChat: (id: string) => Promise<void>;
   /** Fetch the page of history above what is held, if there is one. */
   loadEarlier: (id: string) => Promise<void>;
+  loadLater: (id: string) => Promise<void>;
   createChat: (d: Partial<Chat> & { provider: string }) => Promise<Chat>;
   updateChat: (id: string, fields: Partial<Chat>) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
@@ -362,6 +353,7 @@ interface State {
   send: (id: string, text: string, attachments?: Attachment[]) => Promise<void>;
   /** Messages not yet the computer's, every chat and every computer. */
   outbox: OutMsg[];
+  pendingSends: (host: string) => Promise<number>;
   /** Try a message that was given up on again. */
   retrySend: (clientId: string) => Promise<void>;
   /** Drop a message that was given up on; it is handed back so its words can
@@ -446,6 +438,13 @@ function scheduleSettle(chatId: string) {
   }, 4000);
 }
 
+/** Deletion/eviction invalidates only this chat's outstanding history reads. */
+const historyLives = new Map<string, object>();
+function historyLife(id: string): object {
+  let life = historyLives.get(id);
+  if (!life) { life = {}; historyLives.set(id, life); }
+  return life;
+}
 /** chat id -> the chat.get already in the air for it. */
 const inFlightOpen = new Map<string, Promise<void>>();
 /** Chats on screen from this phone's own copy that the computer has not yet
@@ -467,20 +466,25 @@ let archiveCursor: number | null = null;
  *  soak (scripts/soak-ws.cjs) lost exactly the events a restarting daemon
  *  wrote while it shut down, every time, until this. */
 const resumeFrom = new Map<string, number>();
+/** Live events beyond a window being read backwards must be fetched later. */
+const laterHigh = new Map<string, number>();
 
 /** Take a chat out of every per-chat table at once. Forgetting it in `chats`
  *  alone left its transcript, its live text and its "loaded" flag behind, so a
  *  chat that came back under the same id started half-remembered. */
 function forgetChat(get: () => State, set: (p: Partial<State>) => void, id: string) {
+  historyLives.delete(id);
+  inFlightOpen.delete(id);
   void dismissChatNotifications(id);
   const drop = <T,>(m: Record<string, T>) => { const n = { ...m }; delete n[id]; return n; };
   const st = get();
   set({
     chats: drop(st.chats), events: drop(st.events), live: drop(st.live),
     progress: drop(st.progress), thinking: drop(st.thinking), busy: drop(st.busy),
-    loadedChats: drop(st.loadedChats), truncated: drop(st.truncated), earlier: drop(st.earlier),
+    loadedChats: drop(st.loadedChats), later: drop(st.later), truncated: drop(st.truncated), earlier: drop(st.earlier),
   });
   resumeFrom.delete(id);
+  laterHigh.delete(id);
   fromCopy.delete(id);
   // Its copy on this phone goes with it, or the chat would open again from
   // disk the next time something asked for it.
@@ -577,7 +581,15 @@ export const useStore = create<State>((set, get) => {
     if (get().switching && (conn === 'offline' || conn === 'unauthorized')) settleSwitch({ chats: {}, groups: [], people: NOBODY });
     // A computer that refuses this phone: the list drawn from this phone's
     // copy of it is not this phone's to show any more.
-    if (conn === 'unauthorized' && !get().chatsLoaded) set({ chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {} });
+    if (conn === 'unauthorized' && get().host) {
+      historyEpoch++;
+      const id = get().host!.id;
+      const hosts = get().hosts.map((h) => h.id === id ? { ...h, historyDenied: true } : h);
+      const divan = { ...get().divan }; delete divan[id];
+      set({ hosts, host: hosts.find((h) => h.id === id)!, ...perHost(), switching: false, divan });
+      void SecureStore.setItemAsync(HOSTS_KEY, JSON.stringify(hosts)).catch(() => {});
+      void history.forgetHost(id);
+    }
   }));
 
   async function afterConnect(attempt = 0): Promise<void> {
@@ -586,6 +598,7 @@ export const useStore = create<State>((set, get) => {
       // Why the last socket went, so the daemon's log can say (see ws.ts).
       const reconnect = client.takeReconnect() ?? undefined;
       const hello = await client.call('hello', { device_name: 'iPhone', push_token: get().pushToken ?? undefined, reconnect });
+      if (get().activeHostId !== host || get().host?.historyDenied) return;
       set({ hostInfo: hello.host, catalog: hello.catalog, device: hello.device ?? null });
       // Turkish is the one other language the phone speaks; its words are the
       // computer's (lang.ts). A daemon from before lang.get just says no.
@@ -625,7 +638,7 @@ export const useStore = create<State>((set, get) => {
       // events only the other one had seen were dropped.
     } catch (e) {
       // Another computer was chosen: what is on screen is its switch, not ours.
-      if (get().activeHostId !== host) return;
+      if (get().activeHostId !== host || get().host?.historyDenied) return;
       console.warn('hello failed', e);
       // The daemon answers slowly right after a restart; try once more before giving up.
       if (attempt < 2 && get().conn === 'online') { setTimeout(() => void afterConnect(attempt + 1), 3000); return; }
@@ -641,6 +654,7 @@ export const useStore = create<State>((set, get) => {
     // the authoritative message already contains.
     if (ev.event !== 'text.delta' && pendingDeltas.size) flushDeltas();
     const s = get();
+    if (s.host?.historyDenied) return;
     const cid = ev.chat_id;
     switch (ev.event) {
       case 'host.status': set({ hostInfo: ev.data }); learnLan(ev.data); return;
@@ -665,7 +679,7 @@ export const useStore = create<State>((set, get) => {
       // second subscription's numbers never show up under the first.
       case 'limits': {
         const chat = ev.chat_id ? get().chats[ev.chat_id] : null;
-        const key = chat?.account_id || `default-${chat?.provider ?? 'claude'}`;
+        const key = ev.data?.account_id || chat?.account_id || `default-${chat?.provider ?? 'claude'}`;
         const at = Date.now() / 1000;
         // `windows` is the whole plan; the fields beside it describe only the
         // window the tool singled out. Take the list when it is there, and fall
@@ -712,7 +726,7 @@ export const useStore = create<State>((set, get) => {
       case 'chats.changed': { const chats: Record<string, Chat> = {}; for (const c of ev.data.chats as Chat[]) chats[c.id] = c; set({ chats }); saveListSoon(); return; }
       case 'chat.created':
       case 'chat.updated': set({ chats: { ...s.chats, [ev.data.id]: ev.data } }); saveListSoon(); return;
-      case 'chat.deleted': { const chats = { ...s.chats }; delete chats[ev.data.id]; set({ chats }); saveListSoon(); return; }
+      case 'chat.deleted': { forgetChat(get, set, ev.data.id); saveListSoon(); return; }
     }
     if (!cid) return;
     // The timeline's own copy of a message the outbox sent: its waiting
@@ -743,11 +757,15 @@ export const useStore = create<State>((set, get) => {
       // the panel shows the real one. chat.get is what fills a chat in.
       const known = s.loadedChats[cid] || inFlightOpen.has(cid);
       const patch: Partial<State> = {};
-      if (known) {
+      if (known && s.later[cid]) laterHigh.set(cid, Math.max(laterHigh.get(cid) ?? 0, ev.seq));
+      if (known && !s.later[cid]) {
         const list = s.events[cid] || [];
         const last = list.length ? list[list.length - 1].seq! : 0;
         if (ev.seq <= last) return;
-        patch.events = { ...s.events, [cid]: [...list, ev] };
+        const limit = recentChats.keys().next().value === cid ? WINDOW : KEEP;
+        const next = [...list, ev];
+        patch.events = { ...s.events, [cid]: next.slice(-limit) };
+        if (next.length > limit) patch.truncated = { ...s.truncated, [cid]: true };
         if (s.loadedChats[cid]) saveSoon(cid);
       }
       if (ev.event === 'message.assistant') {
@@ -781,7 +799,7 @@ export const useStore = create<State>((set, get) => {
     if (!host) return;
     history.touch(host, id, () => {
       const st = get();
-      if (st.activeHostId !== host || !st.loadedChats[id]) return null;
+      if (st.activeHostId !== host || !st.loadedChats[id] || st.later[id]) return null;
       // While a catch-up is still owed, what is held past the point it is
       // owed from may sit after a gap. The copy records only where it ends,
       // so writing that down would lose the gap for good: write only the
@@ -807,13 +825,62 @@ export const useStore = create<State>((set, get) => {
     });
   }
 
+  const recentChats = new Map<string, true>();
+  function rememberChat(id: string) {
+    const ids = [id, ...recentChats.keys()].filter((x, i, all) => all.indexOf(x) === i && get().loadedChats[x]);
+    recentChats.clear();
+    for (const key of ids) recentChats.set(key, true);
+    trimChats();
+  }
+  function trimChats() {
+    const st = get();
+    const events = { ...st.events }, loadedChats = { ...st.loadedChats };
+    const truncated = { ...st.truncated }, later = { ...st.later }, earlier = { ...st.earlier };
+    // Capture pending disk snapshots before releasing their RAM windows.
+    void history.flush();
+    for (const [index, id] of [...recentChats.keys()].entries()) {
+      if (index >= MEMORY_CHATS && !inFlightOpen.has(id)) {
+        delete events[id]; delete loadedChats[id]; delete truncated[id]; delete later[id];
+        // The invalidated request cannot release this flag in its finally;
+        // a reopened chat owns a different lifetime and its own paging lock.
+        delete earlier[id];
+        resumeFrom.delete(id); laterHigh.delete(id); fromCopy.delete(id); recentChats.delete(id); historyLives.delete(id);
+      } else if (index > 0 && events[id]?.length > KEEP) {
+        if (later[id]) events[id] = events[id].slice(0, KEEP);
+        else { events[id] = events[id].slice(-KEEP); truncated[id] = true; }
+      }
+    }
+    set({ events, loadedChats, truncated, later, earlier });
+  }
+
+  /** Replayed completion must settle the same live state as a live answer.
+   *  The tail can be read separately while the user stays in older history. */
+  function reconciledTurn(id: string, busy: boolean, events: RacEvent[]): Partial<State> {
+    const st = get(), live = st.live[id];
+    let stale = !!live && !busy;
+    if (live && busy) {
+      const lastSaid = events.map((e) => e.event).lastIndexOf('message.assistant');
+      const lastAsked = events.map((e) => e.event).lastIndexOf('message.user');
+      stale = lastSaid > lastAsked && events[lastSaid].data?.segment === live.segment;
+    }
+    return {
+      busy: { ...st.busy, [id]: busy },
+      ...(stale ? { live: { ...st.live, [id]: null } } : {}),
+      ...(busy ? {} : { thinking: { ...st.thinking, [id]: '' }, progress: { ...st.progress, [id]: null } }),
+    };
+  }
+
+  let historyEpoch = 0;
+
   /** Draw a computer's chat list from this phone's copy of it, until the
    *  computer answers with the real one: the chats are on screen the moment
    *  the app opens, and stay readable when the computer cannot be reached. */
   async function listFromDisk(hostId: string) {
+    if (get().host?.historyDenied) return;
+    const epoch = historyEpoch;
     const saved = await history.loadList(hostId);
     const st = get();
-    if (!saved || st.activeHostId !== hostId || st.chatsLoaded) return;
+    if (!saved || epoch !== historyEpoch || st.host?.historyDenied || st.activeHostId !== hostId || st.chatsLoaded) return;
     const chats: Record<string, Chat> = {};
     for (const c of saved.chats as Chat[]) chats[c.id] = c;
     const list = { chats, groups: saved.groups as Group[], people: saved.people ?? NOBODY,
@@ -830,10 +897,15 @@ export const useStore = create<State>((set, get) => {
    *  written while this phone was not looking. */
   async function fromDisk(id: string): Promise<boolean> {
     const host = get().activeHostId;
-    if (!host || get().loadedChats[id]) return false;
+    if (!host || get().host?.historyDenied || get().loadedChats[id]) return false;
+    const epoch = historyEpoch;
+    const life = historyLife(id);
     const saved = await history.load(host, id);
     const st = get();
-    if (!saved || st.activeHostId !== host || st.loadedChats[id]) return false;
+    if (!saved || life !== historyLives.get(id) || epoch !== historyEpoch || st.host?.historyDenied || st.activeHostId !== host || st.loadedChats[id]) {
+      if (life === historyLives.get(id) && !st.loadedChats[id] && !inFlightOpen.has(id)) historyLives.delete(id);
+      return false;
+    }
     const last = saved.events[saved.events.length - 1].seq!;
     const since = (st.events[id] || []).filter((e) => (e.seq ?? 0) > last);
     if (!resumeFrom.has(id)) resumeFrom.set(id, last);
@@ -845,6 +917,7 @@ export const useStore = create<State>((set, get) => {
       // The list's own row is newer where there is one.
       ...(st.chats[id] || !saved.chat ? {} : { chats: { ...st.chats, [id]: saved.chat } }),
     });
+    rememberChat(id);
     return true;
   }
 
@@ -855,10 +928,14 @@ export const useStore = create<State>((set, get) => {
     void history.flush();
     pendingDeltas.clear();
     resumeFrom.clear();
+    laterHigh.clear();
     fromCopy.clear();
+    recentChats.clear();
+    historyLives.clear();
     return {
-      chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, hostInfo: null, catalog: null, device: null, projects: [],
+      chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, events: {}, live: {}, busy: {}, loadedChats: {}, later: {}, truncated: {}, earlier: {}, hostInfo: null, catalog: null, device: null, projects: [],
       chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [],
+      progress: {}, thinking: {}, loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false,
       agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
       ustabasi: null, ustabasiError: null, ustabasiOld: false,
     };
@@ -869,13 +946,16 @@ export const useStore = create<State>((set, get) => {
     void history.flush();
     pendingDeltas.clear();
     resumeFrom.clear();
+    laterHigh.clear();
     fromCopy.clear();
-    set({ events: {}, live: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {}, switching: false, ...extra } as any);
+    recentChats.clear();
+    historyLives.clear();
+    set({ events: {}, live: {}, busy: {}, loadedChats: {}, later: {}, truncated: {}, earlier: {}, switching: false, ...extra } as any);
   }
 
   /** The LAN door of a stored computer, when it has told us one. */
   function lanOf(h: StoredHost): { host: string; deviceId: string } | null {
-    return h.lan && h.device_id ? { host: h.lan, deviceId: h.device_id } : null;
+    return h.lanTrusted === true && h.lan && h.device_id ? { host: h.lan, deviceId: h.device_id } : null;
   }
 
   /** A linked computer whose local port could not be opened, tried again. */
@@ -917,14 +997,17 @@ export const useStore = create<State>((set, get) => {
     const h = get().host;
     if (!h || !h.device_id || h.link) return;
     const lan: string | null = Array.isArray(info?.lan) && typeof info.lan[0] === 'string' ? info.lan[0] : null;
-    client.setLan(lan ? { host: lan, deviceId: h.device_id } : null);
+    client.setLan(h.lanTrusted === true && lan ? { host: lan, deviceId: h.device_id } : null);
     if ((h.lan ?? null) === lan) return;
     const hosts = get().hosts.map((x) => (x.id === h.id ? { ...x, lan } : x));
     void persistHosts(hosts, get().activeHostId).catch(() => {});
   }
 
   function connectTo(h: StoredHost | null, keepList = false) {
+    historyEpoch++;
+    inFlightOpen.clear();
     client.disconnect();
+    set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
     if (keepList) {
       // Hold on to `chats`/`groups` — they are what is on screen — and drop
       // everything else now, since no screen draws it without a live computer.
@@ -943,7 +1026,9 @@ export const useStore = create<State>((set, get) => {
 
   async function persistHosts(hosts: StoredHost[], active: string | null) {
     await SecureStore.setItemAsync(HOSTS_KEY, JSON.stringify(hosts));
-    await SecureStore.setItemAsync(ACTIVE_KEY, active ?? '');
+    // The host list owns the pairing. A failed last-selection write must not
+    // turn a completed revocation or pairing into a reported failure.
+    await SecureStore.setItemAsync(ACTIVE_KEY, active ?? '').catch(() => {});
     set({ hosts, activeHostId: active, host: hosts.find((h) => h.id === active) ?? null,
           defaults: defaultsFor(get().defaultsByHost, active) });
   }
@@ -989,9 +1074,9 @@ export const useStore = create<State>((set, get) => {
     ready: false, hosts: [], activeHostId: null, host: null, conn: 'idle', linkGen: 0, switching: false, hostInfo: null, catalog: null, device: null,
     projects: [], accounts: [], tools: [], npmAvailable: true, loginPrompt: null, loginDone: null,
     loginBusy: false, loginSubmitting: false, installLog: '',
-    defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, pushToken: null,
+    defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, authAvailable: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
-    chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, truncated: {}, earlier: {},
+    chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, later: {}, truncated: {}, earlier: {},
     agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
     ustabasi: null, ustabasiError: null, ustabasiOld: false, divan: {}, openCard: null,
     chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
@@ -1006,10 +1091,11 @@ export const useStore = create<State>((set, get) => {
         if (legacy && hosts.length === 0) {
           const h = JSON.parse(legacy);
           hosts = [{ ...h, id: h.device_id || `${h.host}:${h.port}` }];
-          await SecureStore.deleteItemAsync('rac.host');
           await SecureStore.setItemAsync(HOSTS_KEY, JSON.stringify(hosts));
+          await SecureStore.deleteItemAsync('rac.host');
         }
       } catch {}
+      const authAvailable = await LocalAuthentication.getEnrolledLevelAsync().then((level) => level > 0).catch(() => true);
       const prefs = await loadJSON(PREFS_KEY, PREFS);
       // The app locks by default. Any change to a preference writes all of them,
       // so a phone that set its chat view under the old default holds a `false`
@@ -1029,20 +1115,25 @@ export const useStore = create<State>((set, get) => {
       const host = hosts.find((h) => h.id === active) ?? null;
       await reachable(host);
       set({ hosts, activeHostId: active, host, defaultsByHost: byHost,
-            defaults: defaultsFor(byHost, active), prefs,
+            defaults: defaultsFor(byHost, active), prefs, authAvailable,
             // Before a computer is paired there is nothing behind the lock, and a
             // first launch that opens on a Face ID prompt explains nothing.
-            locked: prefs.faceIdLaunch && hosts.length > 0, ready: true });
+            locked: authAvailable && prefs.faceIdLaunch && hosts.length > 0, ready: true });
       // The chats as this phone last saw them, on screen while the socket is
       // still being dialled (history.ts).
       if (host) void listFromDisk(host.id);
       // What the last run left unsent, before the socket that will send it.
-      await outbox.load();
+      await outbox.load().catch((e) => console.warn('outbox: could not read', e));
+      for (const h of get().hosts) outbox.allowHost(h.id);
       // A pairing link may have put another computer in its place meanwhile.
       if (host && get().host?.id === host.id) dial(host);
     },
 
     foreground: () => {
+      void LocalAuthentication.getEnrolledLevelAsync().then((level) => {
+        const authAvailable = level > 0;
+        set({ authAvailable, ...(authAvailable ? {} : { locked: false }) });
+      }).catch(() => {});
       const h = get().host;
       if (!h?.link) { client.poke(); return; }
       // `connect` leaves a live socket to the same port alone, and moves one
@@ -1058,11 +1149,17 @@ export const useStore = create<State>((set, get) => {
       // A link can arrive before the stored computers have: added to a list
       // not read yet, it would be written over all of them.
       await loaded();
+      if (get().locked) throw new Error(tt('pairUnlockFirst'));
       switchTurn++;
       await reachable(cfg);
+      if (get().locked) throw new Error(tt('pairUnlockFirst'));
       const id = cfg.device_id || `${cfg.host}:${cfg.port}`;
+      for (const old of get().hosts) {
+        if ((old.id === id || sameComputer(old, cfg)) && old.historyDenied) await history.forgetHost(old.id);
+      }
       // one entry per computer — re-pairing the same one replaces its token
-      const hosts = [...get().hosts.filter((h) => h.id !== id && !sameComputer(h, cfg)), { ...cfg, id }];
+      const hosts = [...get().hosts.filter((h) => h.id !== id && !sameComputer(h, cfg)), { ...cfg, id, lanTrusted: cfg.lanTrusted ?? false }];
+      outbox.allowHost(id);
       await persistHosts(hosts, id);
       connectTo(hosts.find((h) => h.id === id)!);
     },
@@ -1078,14 +1175,37 @@ export const useStore = create<State>((set, get) => {
       connectTo(h, true);
     },
 
-    removeHost: async (id) => {
-      const wasActive = get().activeHostId === id;
-      if (wasActive) {
-        try { await client.call('device.revoke_self', {}); } catch {}
-      }
+    setLanTrusted: async (id, trusted) => {
+      const hosts = get().hosts.map((h) => h.id === id ? { ...h, lanTrusted: trusted } : h);
+      await persistHosts(hosts, get().activeHostId);
+      if (get().host?.id === id) { client.disconnect(); dial(get().host!); }
+    },
+
+    removeHost: async (id, localOnly = false) => {
       const gone = get().hosts.find((h) => h.id === id);
+      if (!gone) return;
+      if (!localOnly) {
+        try {
+          // The live socket may be using the confirmed LAN shortcut while the
+          // original VPN address is unavailable. Reuse it only for this pairing;
+          // call() also guards against a target change while waiting to send.
+          const at = addressOf(gone);
+          if (get().activeHostId === id && client.status === 'online' && client.peer() === gone.token &&
+              at && client.aims(at.host, at.port)) {
+            await client.call('device.revoke_self', {});
+          } else {
+            await callHost(gone, 'device.revoke_self', {});
+          }
+        }
+        catch (e: any) { if (e?.code !== 'unauthorized') throw e; }
+      }
+      // The selected computer may have changed while revocation was pending.
+      if (get().hosts.find((h) => h.id === id)?.token !== gone.token) return;
+      await outbox.forgetHost(id);
+      if (get().hosts.find((h) => h.id === id)?.token !== gone.token) return;
+      clearRenderCaches();
+      const wasActive = get().activeHostId === id;
       const hosts = get().hosts.filter((h) => h.id !== id);
-      if (gone) unreach(gone, hosts);     // a linked computer's key and certificate
       const active = wasActive ? (hosts[0]?.id ?? null) : get().activeHostId;
       const byHost = { ...get().defaultsByHost };
       delete byHost[id];                  // its folders and accounts go with it
@@ -1094,10 +1214,13 @@ export const useStore = create<State>((set, get) => {
       const divan = { ...get().divan };
       delete divan[id];
       set({ divan });
-      void history.forgetHost(id);        // and the transcripts kept of its chats
-      await persistDefaults(byHost);
-      await persistHosts(hosts, active);
+      try {
+        await persistDefaults(byHost);
+        await persistHosts(hosts, active);
+      } catch (e) { outbox.allowHost(id); throw e; }
+      unreach(gone, hosts);
       if (wasActive) connectTo(hosts.find((h) => h.id === active) ?? null);
+      await history.forgetHost(id);       // after the old connection can no longer write copies
     },
 
     setDefaults: async (d) => {
@@ -1126,9 +1249,9 @@ export const useStore = create<State>((set, get) => {
 
     authenticate: async (reason) => {
       try {
-        const hw = await LocalAuthentication.hasHardwareAsync();
-        const enrolled = hw && (await LocalAuthentication.isEnrolledAsync());
-        if (!enrolled) return true; // no biometrics on this device → don't lock the user out
+        const available = (await LocalAuthentication.getEnrolledLevelAsync()) > 0;
+        set({ authAvailable: available });
+        if (!available) return true; // The settings show that this device has no lock configured.
         const r = await LocalAuthentication.authenticateAsync({ promptMessage: reason, cancelLabel: tt('cancel'), disableDeviceFallback: false });
         return r.success;
       } catch { return false; }
@@ -1140,7 +1263,7 @@ export const useStore = create<State>((set, get) => {
       return ok;
     },
 
-    lock: () => { if (get().prefs.faceIdLaunch && get().hosts.length > 0) set({ locked: true }); },
+    lock: () => { if (get().authAvailable && get().prefs.faceIdLaunch && get().hosts.length > 0) set({ locked: true }); },
 
     refreshHost: async () => {
       const info = await client.call('host.info', {});
@@ -1178,10 +1301,13 @@ export const useStore = create<State>((set, get) => {
     },
 
     refresh: async () => {
+      const owner = get().host;
+      if (owner?.historyDenied) return;
       // Every chat in the list, but only the newest page of the archive: sent
       // whole it was 1.4 MB at 1001 archived chats (29 Nov 2026), and the
       // phone stopped reading it part way. The rest comes as it is scrolled.
       const r = await client.call('chat.list', { include_archived: true, archived_limit: ARCHIVE_PAGE });
+      if (get().host?.historyDenied || get().host?.token !== owner?.token) return;
       const chats: Record<string, Chat> = {};
       for (const c of r.chats as Chat[]) chats[c.id] = c;
       const archived = (r.chats as Chat[]).filter((c) => c.archived);
@@ -1204,7 +1330,7 @@ export const useStore = create<State>((set, get) => {
       set({ archiveLoading: true });
       try {
         const r = await client.call('chat.archived', { before: archiveCursor, limit: ARCHIVE_PAGE });
-        if (get().activeHostId !== host) return;
+        if (get().activeHostId !== host || get().host?.historyDenied) return;
         const page = (r.chats ?? []) as Chat[];
         if (page.length) archiveCursor = Math.min(...page.map((c) => c.updated_at));
         const chats = { ...get().chats };
@@ -1247,6 +1373,11 @@ export const useStore = create<State>((set, get) => {
     },
 
     openChat: async (id) => {
+      if (get().host?.historyDenied) return;
+      const owner = get().host, host = get().activeHostId;
+      const epoch = historyEpoch, life = historyLife(id);
+      const valid = () => life === historyLives.get(id) && host === get().activeHostId && epoch === historyEpoch && !get().host?.historyDenied && get().host?.token === owner?.token;
+      if (!valid()) return;
       // Two callers asking for the same chat at once both read the same
       // since_seq, and the slower answer overwrites the fuller one. Sharing the
       // in-flight request means they cannot disagree about where the chat ends.
@@ -1257,10 +1388,24 @@ export const useStore = create<State>((set, get) => {
         // before the computer has been asked anything, and what is asked is
         // only what was written since.
         await fromDisk(id);
+        if (!valid()) return;
+        if (get().later[id]) {
+          // Reconnect must update turn state even while reading an older
+          // window. Fetch the current tail without replacing that window or
+          // declaring its missing forward pages caught up.
+          const r = await client.call('chat.get', { chat_id: id, since_seq: 0, limit: FIRST_PAGE });
+          if (!valid()) return;
+          set({ chats: { ...get().chats, [id]: r.chat }, ...reconciledTurn(id, !!r.busy, r.events) });
+          outbox.seen(delivered(r.events));
+          rememberChat(id);
+          return;
+        }
         const kept = fromCopy.has(id);
         const list = get().loadedChats[id] ? (get().events[id] || []) : [];
         const from = list.length ? resumeFrom.get(id) : undefined;
         const since = list.length ? (from ?? list[list.length - 1].seq!) : 0;
+        if (since && !resumeFrom.has(id)) resumeFrom.set(id, since);
+        const owed = resumeFrom.get(id);
         // A cold open is answered from the end of the chat, a screenful of it
         // (the pages above come when they are scrolled to, `loadEarlier`); a
         // reconnect asks forward from where this phone left off, and keeps
@@ -1277,10 +1422,13 @@ export const useStore = create<State>((set, get) => {
           let more = false;
           for (let page = 0; page < pages; page++) {
             const r = await client.call('chat.get', { chat_id: id, since_seq: at, ...(cold ? { limit: FIRST_PAGE } : {}) });
+            if (!valid()) break;
             chat = r.chat;
             busy = !!r.busy;
             const page_events = (r.events as RacEvent[]).filter((e) => (e.seq ?? 0) > at);
-            events = [...events, ...page_events];
+            outbox.seen(delivered(page_events));
+            if (events.length + page_events.length > WINDOW) cut = true;
+            events = [...events, ...page_events].slice(-WINDOW);
             if (cold) cut = !!r.truncated;
             more = !!r.more && page_events.length > 0;
             if (!more) break;
@@ -1289,10 +1437,11 @@ export const useStore = create<State>((set, get) => {
           return { chat, busy, events, cut, more };
         };
         let fresh = since === 0;
-        let a = await ask(since, fresh ? 1 : kept ? CATCH_UP_PAGES : 10);
+        let a = await ask(since, fresh ? 1 : kept ? CATCH_UP_PAGES : Number.POSITIVE_INFINITY);
         // A copy from disk that is pages behind is not walked through to reach
         // today: the chat opens on its tail, as one never seen here would.
         if (kept && a.more) { a = await ask(0, 1); fresh = true; }
+        if (!valid()) return;
         const { chat, busy, events } = a;
         // Re-read rather than close over `list`: events that streamed in while
         // the request was in the air are already in the store, and dropping
@@ -1303,37 +1452,23 @@ export const useStore = create<State>((set, get) => {
         const now = get().events[id] || [];
         const keep = fresh ? now.filter((e) => (e.seq ?? 0) > answered) : now;
         const seen = new Set(keep.map((e) => e.seq));
-        const merged = [...keep, ...events.filter((e) => !seen.has(e.seq))]
+        const joined = [...keep, ...events.filter((e) => !seen.has(e.seq))]
           .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-        // The live line is only ever cleared by the live `message.assistant`
-        // and `turn.done`. When those went down with a socket and came back
-        // here instead, the words streamed before it went stayed under the
-        // finished answer until the next turn (2026-11-07: "Son ▌"). A chat
-        // that is not busy has nothing streaming; a busy one whose newest
-        // answer, after the last prompt, is the segment on screen has that
-        // segment written down already.
-        const live = get().live[id];
-        let stale = !!live && !busy;
-        if (live && busy) {
-          const lastSaid = merged.map((e) => e.event).lastIndexOf('message.assistant');
-          const lastAsked = merged.map((e) => e.event).lastIndexOf('message.user');
-          stale = lastSaid > lastAsked && merged[lastSaid].data?.segment === live.segment;
-        }
+        const merged = joined.slice(-WINDOW);
         set({
           chats: { ...get().chats, [id]: chat },
           events: { ...get().events, [id]: merged },
-          busy: { ...get().busy, [id]: busy },
+          ...reconciledTurn(id, busy, merged),
           loadedChats: { ...get().loadedChats, [id]: true },
-          ...(fresh ? { truncated: { ...get().truncated, [id]: a.cut } } : {}),
-          ...(stale ? { live: { ...get().live, [id]: null } } : {}),
-          ...(busy ? {} : { thinking: { ...get().thinking, [id]: '' }, progress: { ...get().progress, [id]: null } }),
+          truncated: { ...get().truncated, [id]: a.cut || joined.length > WINDOW || (!fresh && !!get().truncated[id]) },
         });
         // A message whose live copy went down with a socket is in this page.
         outbox.seen(delivered(events));
         // Caught up — unless the socket went again while this was out.
-        if (resumeFrom.get(id) === from) resumeFrom.delete(id);
+        if (resumeFrom.get(id) === owed) resumeFrom.delete(id);
         fromCopy.delete(id);
         saveSoon(id);
+        rememberChat(id);
       })();
       inFlightOpen.set(id, run);
       try {
@@ -1344,18 +1479,22 @@ export const useStore = create<State>((set, get) => {
         // ever answer for it, so drop it instead of leaving a row in the list
         // and a screen waiting for a transcript. The caller still gets the
         // error; it is the one that knows whether to go back.
-        if (e?.code === 'no_chat') forgetChat(get, set, id);
+        if (valid() && e?.code === 'no_chat') forgetChat(get, set, id);
         throw e;
-      } finally { inFlightOpen.delete(id); }
+      } finally {
+        if (inFlightOpen.get(id) === run) inFlightOpen.delete(id);
+        if (life === historyLives.get(id) && !get().loadedChats[id]) historyLives.delete(id);
+        trimChats();
+      }
     },
 
-    peekChat: async (id) => { await fromDisk(id).catch(() => false); },
+    peekChat: async (id) => { await fromDisk(id).catch(() => false); rememberChat(id); },
 
     loadEarlier: async (id) => {
       const st = get();
       const held = st.events[id] || [];
       if (!st.truncated[id] || st.earlier[id] || !st.loadedChats[id] || !held.length) return;
-      const host = st.activeHostId;
+      const host = st.activeHostId, life = historyLife(id), epoch = historyEpoch;
       const first = held[0].seq!;
       set({ earlier: { ...st.earlier, [id]: true } });
       try {
@@ -1368,19 +1507,47 @@ export const useStore = create<State>((set, get) => {
           r = await client.call('chat.get', { chat_id: id, since_seq: 0, limit: LEGACY_TAIL });
           above = false;
         }
-        if (get().activeHostId !== host || !get().loadedChats[id]) return;
+        if (life !== historyLives.get(id) || epoch !== historyEpoch || get().activeHostId !== host || !get().loadedChats[id]) return;
         // The chat reopened on its tail while this was out: the page belongs
         // above a list that is no longer the one on screen.
         if ((get().events[id] || [])[0]?.seq !== first) return;
         const { events, older } = prepend(get().events[id] || [], r.events as RacEvent[]);
+        if (events.length > WINDOW) laterHigh.set(id, Math.max(laterHigh.get(id) ?? 0, events[events.length - 1].seq!));
         set({
-          events: { ...get().events, [id]: events },
+          events: { ...get().events, [id]: events.slice(0, WINDOW) },
+          later: { ...get().later, [id]: !!get().later[id] || events.length > WINDOW },
           // Nothing above came back: that was the top.
           truncated: { ...get().truncated, [id]: above && older > 0 },
         });
         if (older) saveSoon(id);
       } finally {
-        if (get().earlier[id]) { const earlier = { ...get().earlier }; delete earlier[id]; set({ earlier }); }
+        if (epoch === historyEpoch && life === historyLives.get(id) && get().earlier[id]) { const earlier = { ...get().earlier }; delete earlier[id]; set({ earlier }); }
+      }
+    },
+
+    loadLater: async (id) => {
+      const st = get();
+      const held = st.events[id] || [];
+      if (!st.later[id] || st.earlier[id] || !held.length) return;
+      const host = st.activeHostId, epoch = historyEpoch, life = historyLife(id);
+      const last = held[held.length - 1].seq!;
+      set({ earlier: { ...st.earlier, [id]: true } });
+      try {
+        const r = await client.call('chat.get', { chat_id: id, since_seq: last, limit: BACK_PAGE });
+        if (life !== historyLives.get(id) || epoch !== historyEpoch || get().activeHostId !== host || get().events[id] !== held) return;
+        const page = (r.events as RacEvent[]).filter((e) => e.seq! > last);
+        const joined = [...held, ...page];
+        const more = !!r.more || joined[joined.length - 1].seq! < (laterHigh.get(id) ?? 0);
+        set({ events: { ...get().events, [id]: joined.slice(-WINDOW) },
+          truncated: { ...get().truncated, [id]: !!get().truncated[id] || joined.length > WINDOW },
+          later: { ...get().later, [id]: more },
+          ...(!more ? reconciledTurn(id, !!r.busy, joined) : {}) });
+        outbox.seen(delivered(page));
+        if (!more) { laterHigh.delete(id); resumeFrom.delete(id); saveSoon(id); }
+      } finally {
+        if (epoch === historyEpoch && life === historyLives.get(id)) {
+          const earlier = { ...get().earlier }; delete earlier[id]; set({ earlier });
+        }
       }
     },
 
@@ -1398,6 +1565,7 @@ export const useStore = create<State>((set, get) => {
           loadedChats: { ...st.loadedChats, [chat.id]: true },
         }),
       });
+      rememberChat(chat.id);
       return chat;
     },
 
@@ -1418,6 +1586,10 @@ export const useStore = create<State>((set, get) => {
     },
 
     outbox: [],
+    pendingSends: async (host) => {
+      await outbox.load();
+      return outbox.items.filter((m) => m.host === host && m.state !== 'sent').length;
+    },
     retrySend: (clientId) => outbox.retry(clientId),
     discardSend: (clientId) => outbox.discard(clientId),
 
@@ -1651,7 +1823,8 @@ export const useStore = create<State>((set, get) => {
       // never kept in the store or on disk.
       const r = await client.call<CliAccount & { verified: boolean; verify_error: string | null }>(
         'account.import', { account_id: accountId, credentials });
-      await get().loadAccounts();
+      // The import result owns transfer progress; a list refresh cannot undo it.
+      void get().loadAccounts().catch(() => {});
       return r;
     },
 
@@ -1698,12 +1871,14 @@ export const useStore = create<State>((set, get) => {
 
     logoutAccount: async (accountId) => {
       await client.call('account.logout', { account_id: accountId });
+      clearRenderCaches();
       await get().loadAccounts();
       await get().refresh().catch(() => {});
     },
 
     deleteAccount: async (accountId) => {
       await client.call('account.delete', { account_id: accountId });
+      clearRenderCaches();
       await get().loadAccounts();
       await get().refresh().catch(() => {});
     },

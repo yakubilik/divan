@@ -393,6 +393,8 @@ export function restartCost(status: DaemonStatus | null): string | null {
   if (busy) parts.push(`${busy} chat${busy === 1 ? '' : 's'} running`);
   if (queued) parts.push(`${queued} message${queued === 1 ? '' : 's'} queued`);
   if (!parts.length) parts.push('nothing in flight');
-  if (status.supervisor?.supervised === false) parts.push('nothing would restart it');
+  if (status.supervisor?.supervised === false) {
+    parts.push(status.supervisor.detail || 'nothing would restart it');
+  }
   return parts.join(' · ');
 }

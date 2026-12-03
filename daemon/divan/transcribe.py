@@ -30,10 +30,11 @@ import os
 import shutil
 import subprocess
 import threading
+import tempfile
 import wave
 from pathlib import Path
 
-from . import lang
+from . import lang, workers
 
 log = logging.getLogger("rac.transcribe")
 _OVERRIDE = os.environ.get("DIVAN_WHISPER_MODEL", "").strip()
@@ -96,17 +97,17 @@ def known() -> bool | None:
 def _decode(src: Path):
     """→ float32 numpy array at 16 kHz mono."""
     import numpy as np
-    wav = src.with_suffix(".16k.wav")
-    if shutil.which("afconvert"):
-        subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(src), str(wav)],
-                       check=True, timeout=120, capture_output=True)
-    else:
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-ar", "16000", "-ac", "1", str(wav)],
-                       check=True, timeout=120)
-    with wave.open(str(wav), "rb") as w:
-        frames = w.readframes(w.getnframes())
-    wav.unlink(missing_ok=True)
-    return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    with tempfile.TemporaryDirectory(prefix="divan-decode-") as tmp:
+        wav = Path(tmp) / "audio.wav"
+        if shutil.which("afconvert"):
+            subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(src), str(wav)],
+                           check=True, timeout=120, capture_output=True)
+        else:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-ar", "16000", "-ac", "1", str(wav)],
+                           check=True, timeout=120)
+        with wave.open(str(wav), "rb") as w:
+            frames = w.readframes(w.getnframes())
+        return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
 
 
 # mlx-whisper keeps exactly one model loaded and reloads it whenever another is
@@ -172,12 +173,12 @@ def _transcribe_sync(path: Path, prompt: str | None = None) -> dict | None:
 
 
 async def transcribe(path: Path, prompt: str | None = None) -> dict | None:
-    if not available():
+    if not await workers.run(available):
         return None
     # The very first call may have to download the model; give it longer.
-    timeout = 240 if (_backend() == "mlx" or _fw_model is not None) else 900
+    timeout = 240 if (await workers.run(_backend) == "mlx" or _fw_model is not None) else 900
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_transcribe_sync, path, prompt),
+        return await asyncio.wait_for(workers.run(_transcribe_sync, path, prompt),
                                       timeout=timeout)
     except Exception as exc:
         log.warning("transcription failed: %s", exc)
@@ -283,10 +284,10 @@ async def dictate(data: bytes, prompt: str | None = None, language: str | None =
                   peek: bool = False) -> dict | None:
     """`peek` is a look at a phrase still being spoken: the small model, and
     nothing at all rather than a wait when whisper is busy."""
-    if not available():
+    if not await workers.run(available):
         return None
     try:
-        return await asyncio.wait_for(asyncio.to_thread(
+        return await asyncio.wait_for(workers.run(
             pcm, data, prompt, language, PEEK_MODEL if peek else None, not peek), timeout=300)
     except Exception as exc:
         log.warning("dictation failed: %s", exc)

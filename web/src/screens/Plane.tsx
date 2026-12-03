@@ -39,7 +39,7 @@ function workspaceOf(url: string): string {
   return m ? `${m[1]}projects/` : url;
 }
 
-type Gate = { base: string; upstream: string; ticket?: string } | { error: string } | null;
+type Gate = { base: string; upstream: string; ticket?: string; ticket_param?: string; forward?: boolean } | { error: string } | null;
 
 /** Plane in a frame. `url` is a page of Plane at its own address (what the
  *  snapshot carries); without one, the workspace's project list.
@@ -104,7 +104,7 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   }
   if (key && !gate) return <div style={{ flex: 1 }} data-plane="loading" />;
   // No computer to serve it through, or one that cannot here: Plane in a tab.
-  if (!key || !gate || 'error' in gate || !gate.base) {
+  if (!key || !gate || 'error' in gate || !gate.base || gate.forward === false) {
     return (
       <EmptyState title="The board is in Plane"
         body={gate && 'error' in gate ? gate.error : 'It cannot be shown from this address. It opens in a tab of its own.'}
@@ -119,7 +119,7 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   // and a page kept from before a Plane patch (ops/plane) is the old Plane.
   // The ticket lets this frame in: the gateway trades it for a pass of its
   // own and sends the frame on to the same address without it.
-  const ticket = gate.ticket && served.startsWith(gate.base) ? `&divan_pass=${encodeURIComponent(gate.ticket)}` : '';
+  const ticket = gate.ticket && served.startsWith(gate.base) ? `&${gate.ticket_param === 'divan_peer_pass' ? 'divan_peer_pass' : 'divan_pass'}=${encodeURIComponent(gate.ticket)}` : '';
   const src = `${served}${served.includes('?') ? '&' : '?'}divan=${opened}${ticket}`;
   return (
     <iframe

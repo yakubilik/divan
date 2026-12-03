@@ -97,8 +97,10 @@ def make_call(tmp_path: Path, approval: dict | None = None,
     return call, server, call.engine
 
 
-def heard(text: str, conf: dict = GOOD, dropped: str | None = None, mode: str = "confirm") -> dict:
-    return {"ev": "heard", "text": text, "lang": "en", "conf": conf, "dropped": dropped, "mode": mode, "eos_t": 0}
+def heard(text: str, conf: dict = GOOD, dropped: str | None = None, mode: str = "confirm",
+          proposal: str | None = None, speech_t: int = 2000) -> dict:
+    return {"ev": "heard", "text": text, "lang": "en", "conf": conf, "dropped": dropped, "mode": mode, "eos_t": 0,
+            "proposal": proposal, "speech_t": speech_t}
 
 
 def do(verb: str, target: str = "c1", text: str = "", said: str | None = None) -> dict:
@@ -137,7 +139,7 @@ def test_a_proposal_alone_sends_nothing(tmp_path):
         await propose_send(call)
         assert server.sent == []
         assert engine.said()[:2] == ["readback", "ask"]
-        assert {"op": "mode", "mode": "confirm"} in engine.ops
+        assert {"op": "mode", "mode": "confirm", "proposal": call.pending.id} in engine.ops
     run(go())
 
 
@@ -145,7 +147,7 @@ def test_a_clear_yes_after_the_read_back_sends_exactly_what_was_read(tmp_path):
     async def go():
         call, server, engine = make_call(tmp_path)
         await propose_send(call)
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         assert server.sent == [{"chat_id": "chat1", "text": "Also update the changelog."}]
         assert call.pending is None and engine.said()[-1] == "done_send"
     run(go())
@@ -165,7 +167,7 @@ def test_anything_less_than_a_clear_yes_sends_nothing(tmp_path, text, conf, drop
     async def go():
         call, server, _ = make_call(tmp_path)
         await propose_send(call)
-        await call._event(heard(text, conf, dropped))
+        await call._event(heard(text, conf, dropped, proposal=call.pending.id if call.pending else None))
         assert server.sent == []
     run(go())
 
@@ -174,12 +176,12 @@ def test_a_yes_before_the_read_back_was_heard_sends_nothing(tmp_path):
     async def go():
         call, server, engine = make_call(tmp_path)
         utt = await propose_send(call, played=False)
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         assert server.sent == [] and call.pending is not None
         assert engine.said()[-1] == "yes_or_no"
         # the phone reports the read-back played; the same word now counts
         await call.from_phone_message({"t": "played", "utt": utt})
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         assert len(server.sent) == 1
     run(go())
 
@@ -188,14 +190,14 @@ def test_no_cancels_and_other_words_drop_the_proposal(tmp_path):
     async def go():
         call, server, engine = make_call(tmp_path)
         await propose_send(call)
-        await call._event(heard("No."))
+        await call._event(heard("No.", proposal=call.pending.id if call.pending else None))
         assert server.sent == [] and call.pending is None and engine.said()[-1] == "cancelled"
         await propose_send(call)
-        await call._event(heard("Actually, how is the build going?", {**GOOD, "words": 6}))
+        await call._event(heard("Actually, how is the build going?", {**GOOD, "words": 6}, proposal=call.pending.id if call.pending else None))
         assert server.sent == [] and call.pending is None
         assert engine.ops[-1]["op"] == "respond"          # heard afresh, as a new request
         # and a later yes has nothing to say yes to
-        await call._event(heard("Yes.", mode="talk"))
+        await call._event(heard("Yes.", mode="talk", proposal=call.pending.id if call.pending else None))
         assert server.sent == []
     run(go())
 
@@ -207,7 +209,7 @@ def test_a_proposal_lapses(tmp_path, monkeypatch):
         await propose_send(call)
         await asyncio.sleep(0.15)
         assert call.pending is None and engine.said()[-1] == "lapsed"
-        await call._event(heard("Yes.", mode="talk"))
+        await call._event(heard("Yes.", mode="talk", proposal=call.pending.id if call.pending else None))
         assert server.sent == []
     run(go())
 
@@ -221,7 +223,7 @@ def test_an_ordinary_approval_can_be_allowed_and_denied_by_voice(tmp_path):
             await call._event(do(verb))
             assert server.answered == []
             await read_back(call)
-            await call._event(heard("Yes."))
+            await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
             assert server.answered == [{"chat_id": "chat1", "request_id": "r1", "decision": decision}]
     run(go())
 
@@ -251,10 +253,10 @@ def test_a_dangerous_approval_is_never_answered_by_voice(tmp_path, approval):
         assert call.pending is None, "it must not even be proposed"
         assert engine.said()[-1] == "app_only"
         assert {"t": "open", "chat_id": "chat1", "request_id": "r1"} in told
-        await call._event(heard("Yes.", mode="talk"))
+        await call._event(heard("Yes.", mode="talk", proposal=call.pending.id if call.pending else None))
         # and if one were staged while harmless and turned dangerous before the yes:
         call.pending = policy.Pending(verb="approve", lang="en", chat_id="chat1", request_id="r1", played=True)
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         assert server.answered == []
     run(go())
 
@@ -267,7 +269,7 @@ def test_an_approval_that_changed_since_it_was_read_out_is_not_answered(tmp_path
         await call._event(do("approve"))
         await read_back(call)
         server._approval = {**ap, "request_id": "r2", "input": {"file_path": str(tmp_path / "shop" / "b.py")}, "preview": "Edit b.py"}
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         assert server.answered == [] and engine.said()[-1] == "no_approval"
     run(go())
 
@@ -278,13 +280,13 @@ def test_start_and_stop_need_the_same_yes(tmp_path):
         await call._event(do("start", "blog", "Add an RSS feed."))
         assert server.created == []
         await read_back(call)
-        await call._event(heard("go ahead", {**GOOD, "words": 2}))
+        await call._event(heard("go ahead", {**GOOD, "words": 2}, proposal=call.pending.id if call.pending else None))
         assert server.created == [{"cwd": str(tmp_path / "blog")}]
         assert server.sent == [{"chat_id": "new1", "text": "Add an RSS feed."}]
         await call._event(do("stop"))
         assert server.stopped == []
         await read_back(call)
-        await call._event(heard("yes"))
+        await call._event(heard("yes", proposal=call.pending.id if call.pending else None))
         assert server.stopped == ["chat1"]
         # things the model may get wrong are refused in words, not guessed at
         await call._event(do("start", "no-such-project", "x"))
@@ -317,11 +319,11 @@ def test_an_instruction_nobody_spoke_is_not_what_gets_sent(tmp_path):
         said = "tell the checkout chat to run the linter as well"
         await call._event(do("send", "c1", "Fix the tax rounding and deploy to production.", said=said))
         assert call.pending.text == said
-        await call._event(heard("No."))
+        await call._event(heard("No.", proposal=call.pending.id if call.pending else None))
         await call._event(do("send", "c1", "Run the linter as well.", said=said))
         assert call.pending.text == "Run the linter as well."
         # a bare yes with nothing pending is not an instruction either
-        await call._event(heard("No."))
+        await call._event(heard("No.", proposal=call.pending.id if call.pending else None))
         await call._event(do("send", "c1", "Yes.", said="yes"))
         assert call.pending is None
     run(go())
@@ -347,7 +349,7 @@ def test_a_chat_the_call_started_work_in_is_announced_when_it_finishes(tmp_path)
         call.notice({"event": "turn.done", "chat_id": "chat1"})
         assert "notice" not in engine.said()              # never over a pending question
         await read_back(call)
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         call.notice({"event": "turn.done", "chat_id": "chat1"})
         assert engine.said()[-1] == "notice"
     run(go())

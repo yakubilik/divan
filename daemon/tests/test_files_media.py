@@ -83,6 +83,14 @@ def test_whole_file_without_range(served):
     assert r.content == BODY
 
 
+def test_internal_download_uses_authorization_without_a_token_in_the_url(served):
+    client, root, token = served
+    r = client.get('/files', params={'path': str(root / 'notes.txt')},
+                   headers={'Authorization': f'Bearer {token}'})
+    assert r.status_code == 200 and r.content == b'plain'
+    assert 'token=' not in str(r.request.url)
+
+
 def test_host_mime_types_do_not_decide(served, monkeypatch):
     """The macOS mime.types answer, forced, does not reach the phone."""
     monkeypatch.setattr(mimetypes, "guess_type", lambda *a, **k: ("audio/mp4a-latm", None))

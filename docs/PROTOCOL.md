@@ -68,7 +68,7 @@ socket, not as the device connecting and disconnecting.
 | `host.default_cwd` | `{cwd?}` | `{cwd, chosen}` — the folder a new chat opens in when nothing more specific was chosen (no product page, no folder picked): the one answer both clients use, and what `chat.create` without a `cwd` opens in. With `cwd`, sets it (written to config.toml as `default_cwd`, told to every client as `host.status`); an empty or null `cwd` goes back to the first root. A folder outside the roots or not there is refused. `chosen` is whether one was set; `host.info` carries the same pair as `default_cwd` and `default_cwd_chosen`. A chosen folder that later disappears falls back to the first root |
 | `host.git` | `{paths?}` | `{repos: {<path>: {is_git, branch, dirty, staged, untracked, subject, author, committed_at}}}` — read-only git status, for the desktop panel's project grid. Without `paths`, every allowed project. Runs in a thread pool behind a 20 s cache. `host.projects` does not carry this: the phone's folder picker would have to wait on dozens of git calls every time it opened. |
 | `device.prefs` | `{push_approval?, push_done?, push_token?}` | the device's current preferences |
-| `device.revoke_self` | – | revokes this device's token |
+| `device.revoke_self` | – | `{}` after revoking this device's token; clients wait for this acknowledgement before closing the socket and forgetting the pairing. An unconfirmed request is not proof of revocation; offline forgetting is local only |
 | `lang.get` | `{lang, names?}` | `{lang, packs: {name: data}}` — the language pack a client reads its words of another language from (the repository holds English only; the packs live on the computer, `$DIVAN_LANG_DIR` or `<DIVAN_HOME>/lang`, see `daemon/divan/lang.py`). `names` lists packs such as `app/tts-words` or `web/steps`; without it every pack under `app/` and `web/` is sent. Only those two areas are served, and a name outside them is refused. A pack the computer does not have is left out, so a computer with no pack answers `packs: {}`: a client that has no pack stays in English, and one that already holds a pack from another computer keeps it (an empty answer never replaces a pack) |
 | `group.list` / `group.create {name}` / `group.rename {group_id,name}` / `group.delete {group_id}` | | |
 | `chat.list` | `{include_archived?, archived_limit?}` | `{chats, groups, agent_marks, project_marks, people}`. With `include_archived`, only the newest `archived_limit` archived chats come (100 when not given, all with `null`); the rest are paged with `chat.archived`. A chat carries `project_id` and `project`: the product it is work on and that product's name, filed by this computer from the folders its agent's recent tool calls were in — first by the folder it opened in, then for good by the first turn that works in a product — `""` when nothing claims it. `agent_marks` is `{agent id: {glyph, color, label}}`; `project_marks` is `{project id: {image, label}}`, `image` a PNG data URI from `<data home>/project-icons/<slug>.png`, for each listed chat's product that has one. A row wears its product's picture, else its agent's mark, else its tool's icon. It is read-only: `group_id` is where a person files a chat, and outranks it |
@@ -76,20 +76,20 @@ socket, not as the device connecting and disconnecting.
 | `chat.create` | `{provider, model?, effort?, perm_mode?, cwd?, group_id?, title?, max_turns?, max_budget_usd?, pool_pinned?}` | chat. An omitted `cwd` is the computer's default folder (`host.default_cwd`); other omitted fields take the first thing the tool offers — except `perm_mode` on a chat with an `agent_id`, which defaults to `bypass`: an agent is work handed over, and a delegated turn that stops on the first prompt has been stopped rather than delegated. Sending `perm_mode` still decides it; this is only what happens when nobody does |
 | `chat.get` | `{chat_id, since_seq?, before_seq?, limit?}` | `{chat, events, pending_approvals, busy, more, truncated}` — `events` are shaped like the envelope's events (`{event, chat_id, seq, data, ts}`). At most `limit` (500) at a time, and **which end** depends on the ask: `since_seq: 0` is a cold open and is answered from the *tail*, with `truncated: true` when there is older history above it; a `since_seq` is a catch-up and is answered forward, with `more: true` while events remain. A client that stops on `more` leaves a hole in its own timeline — the live feed only ever appends — so it asks again from the last seq it got until `more` is false. `before_seq` reads back instead: the `limit` events just above that seq, oldest first, with `truncated: true` while older history remains — how a client that opened on a short tail gets the rest. A daemon from before this ignores the field and answers with the tail again, so a client takes from the page only what is above what it holds |
 | `chat.update` | `{chat_id, ...fields}` | chat (changing model/perm/cwd rebuilds the provider; the resume id survives) |
-| `chat.delete` | `{chat_id}` | – |
-| `chat.send` | `{chat_id, text, attachments?: [{path}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — remembered in memory, and found in the timeline's last 200 user messages after a restart. Without one, every send is a new message, as before |
+| `chat.delete` | `{chat_id}` | –; `no_chat` if the id does not identify a stored chat. Removes only that chat's uploads and generated views with no remaining chat references |
+| `chat.send` | `{chat_id, text, attachments?: [{path, kind?, transcript?}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer; the web panel keeps the same id, created chat and uploaded references for a failed draft's retry across reloads, and clears that draft only after `accepted: true`; browser files not yet uploaded need reselection after reload): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — claimed before asynchronous routing and stored in a durable delivery ledger with a unique `(chat_id, client_id)` key. The ledger retains the acknowledgement across restarts without a history lookback limit. A timeline message whose preparation failed remains pending and can be retried with the same id. Without one, every send is a new message, as before |
 | `chat.interrupt` | `{chat_id}` | – |
 | `chat.seen` | `{chat_id}` | `{chat}` — somebody is looking at the chat, on any screen: `seen_at` is stamped and every screen gets a `chat.updated`, so the list's "finished, not seen" light goes out on the phone and the panel alike. Nothing is stamped or broadcast when nothing has ended since the last look. `updated_at` does not move. A `chat.send` from a device counts as a look too |
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
 | `limits.get` | `{fresh?}` | `{accounts: {<account_id>: [window, …]}}` — the last word on every plan. With `fresh`, every Claude sign-in is asked of the service first (at most once per three minutes each) |
 | `pool.get` | `{provider?}` | `{settings, accounts}` — see *The account pool* |
-| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
+| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, allow_api_fallback, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
 | `ustabasi.list` | – | `{available, tickets, queue}` — a snapshot of the ustabasi ticket queue, if this computer runs one. `available: false` is the ordinary answer: most computers have no queue, which is not an error and not an empty one. A ticket carries `{id, title, status, stage, round, repo, branch, goal, done_criteria, escalation, verdict, notes, note_count, last_event, …timestamps}`; `status` is one of `queued running done blocked failed cancelled`, and `escalation` is what a stopped worker is waiting to be told (on a finished ticket, its closing report). `queue` is `{last_tick, paused_until}` — the supervisor stamps `last_tick` at the start of every tick, and a stale one means the queue is not running whatever the tickets say. Read-only, and read straight from that queue's own database |
 | `ustabasi.note` | `{id, text}` | `{ok, message}` — answer a ticket that stopped to ask. Runs the queue's own CLI: the note is appended, the escalation cleared and a blocked or failed ticket put back in front of the worker, which is that program's sequence to define rather than this one's to copy. The only write this daemon makes to that queue — starting work, cancelling it and editing a card all stay on the other side of that CLI. `error: ustabasi_refused` with the CLI's own words when it says no |
 | `ustabasi.run` | `{id, cursor?}` | `{available, reason, run, events, cursor, reset, live, caught_up, size}` — what the agent on that ticket has printed, a page at a time. Every run writes the model's stream-json to a file that is hundreds of kilobytes long by the time a worker is done, so a first open (no cursor, or one naming another run) answers with the **end** of it and `reset: true`; every later call with the cursor it gave back answers with what has been appended since, and a poll that finds nothing is a couple of hundred bytes and an empty `events`. A page is capped in records **and** in bytes, and a reader that has fallen further behind than one page is moved up to the end with `reset: true` rather than made to read its way there. `cursor` is `<run directory name>:<byte offset>` and carries no path. `live` is a run that is still being written — the ticket is running and the queue has not written its exit code. `reason` is the silence, where there is one: `no_queue`, `no_ticket`, `never_run` (nobody has been handed this ticket yet), `no_log`; each answers the same shape, with no events, no cursor and `caught_up: true`. Read-only |
 | `update.status` | `{refresh?}` | `{repo, auto, behind, ahead, busy, error, checked_at, local, remote, web, release, latest, last_update, blockers}` — where this computer stands against `origin/main`. `refresh` costs a `git fetch`, so clients only send it when someone is looking. `local` and `remote` are commits, not version numbers: the package version is a constant and cannot tell two computers apart. `web` is the bundle the browser is being served (below). `blockers` is why an update cannot run right now, in words a phone can show — `already up to date`, `uncommitted changes`, `unpushed commits`, `a turn is running` |
 | `daemon.status` | – | `{started_at, uptime_s, restarts, pending, draining, last_restart, supervisor}` — what a restart would cost right now. `pending` is one row per chat holding work a stop would destroy: `{chat_id, busy, queued}` |
-| `daemon.restart` | `{reason?, force?, timeout_s?}` | `{ok, draining, pending, deadline, reason, supervisor}` — stop, so the supervisor starts us again on whatever is on disk. **Drains first:** new `chat.send`s are refused with `restarting`, turns in flight are allowed to finish, and only then does the process exit. Each chat's CLI is a child of this process, so killing it kills every turn mid-sentence — that is what the draining is for. When the deadline passes the restart is **abandoned**, not forced: `daemon.restarting {state: "cancelled"}` and the daemon carries on. `force` waives the waiting and only that. Refused with `no_supervisor` where nothing would bring the process back, unless `force` — doubt is not refusal, a platform this daemon cannot read goes ahead |
+| `daemon.restart` | `{reason?, force?, timeout_s?}` | `{ok, draining, pending, deadline, reason, supervisor}` — stop, so the supervisor starts us again on whatever is on disk. **Drains first:** new `chat.send`s are accepted durably with `{accepted: true, queued: true, held: true, client_id?}` and run after restart or cancellation of the restart. Each held delivery is transferred individually; a preparation failure leaves it pending. Turns in flight are allowed to finish, and only then does the process exit. Each chat's CLI is a child of this process, so killing it kills every turn mid-sentence — that is what the draining is for. When the deadline passes the restart is **abandoned**, not forced: `daemon.restarting {state: "cancelled"}` and the daemon carries on. `force` waives the waiting and only that. Refused with `no_supervisor` where nothing would bring the process back, unless `force` — doubt is not refusal, a platform this daemon cannot read goes ahead |
 | `daemon.restart.cancel` | – | `{ok}` — changed your mind while it was still waiting |
 | `term.open` | `{cols?, rows?, cwd?}` | `{term_id, pid, cwd, shell, cols, rows, created_at, attached}` — a real shell on this computer: the user's login shell (`$SHELL -l`) on a fresh pty, in `$HOME` unless `cwd` names a folder inside the allowed roots (`cwd_outside`, `no_such_folder`). Size defaults to 80×24, each side 1–1000 (`bad_size`). At most eight are open at once, every device together (`too_many_terms`). The opening socket is attached to it. See *Terminal* |
 | `term.write` | `{term_id, data}` | `{written}` — `data` is text, typed as is: `"echo hi\n"`, `"\u0003"` for ^C. `no_term` for one that has ended or is not yours |
@@ -140,6 +140,17 @@ both "which commit" and "which version".
 the process that did it has since been restarted. `null` on a computer that has
 never updated itself.
 
+Updates validate an isolated source checkout before fast-forwarding. Dependency
+changes are installed and imported in a separate copy of the virtual environment;
+the previous environment is retained beside it as `.venv-previous-*` for recovery.
+The checkout's branch, commit and working tree are checked again before activation.
+An activation failure uses a non-destructive rollback; if concurrent edits prevent
+that rollback, the error says so and those edits are kept.
+
+`daemon.status.supervisor` describes restart after a clean exit. For systemd,
+only `Restart=always` and `Restart=on-success` satisfy that contract. Other modes
+return `supervised: false` with an explanation in `detail`, shown by the panel.
+
 `host.info` carries three more that describe the process rather than the code:
 `started_at` (when this daemon came up), `restarts` (how many times it ever
 has — a restart is the one event a daemon cannot watch itself have, so it is
@@ -159,6 +170,34 @@ The panel is build output and is not in git, while the daemon is an editable
 install and therefore updates with a pull. Left alone they come apart, invisibly,
 on exactly the machine nobody sits in front of — hence the stamp, and hence one
 button for both.
+
+### Chat model settings and limits
+
+Each model row in `host.models` can include `efforts` and `default_effort`.
+An empty `efforts` list means no effort parameter. A missing list falls back
+to the provider's list for older catalogs. On create, or a model/provider
+change, omitted effort uses the model's declared default, then `high` if
+supported, then its first level. A valid existing effort survives a model
+change. Explicit unsupported levels return `unknown_effort`; unknown models
+return `unknown_model`. Unrelated updates do not revalidate old stored models
+or efforts, including full settings payloads that repeat the saved selection.
+Changing provider, model or effort validates the resulting selection against
+the current catalog before saving any fields.
+
+`max_turns` and `max_budget_usd` are Claude-only limits for each provider
+request, not cumulative chat limits. Turns must be a positive integer and the
+budget a positive finite number (`invalid_limit` otherwise). `null` clears a
+limit. Setting a non-null limit for Codex returns `unsupported_limits` before
+any changes are saved. Switching tools clears inherited caps unless new,
+supported caps are explicitly supplied. Existing
+Codex rows may retain old caps on unrelated updates; these are not enforced or
+shown as active limits. Both clients omit Codex caps when saving settings.
+
+Automatic titles and recaps use the chat's provider and account (Haiku for
+Claude, the selected model for Codex), with no cross-provider fallback. New
+auxiliary calls are skipped when that account is blocked. At most two title
+or recap jobs run concurrently. They read bounded opening/latest message
+samples and the prior recap, not the complete conversation.
 
 ## The Divan board
 
@@ -385,7 +424,7 @@ computers and relays to them (`daemon/divan/fleet.py`).
 * **ownership.** A peer belongs to the person (`people` in config.toml) whose
   device registered it; other people's devices neither see nor reach it.
 * **the gateway.** `/peer/<id>/ws` and `/peer/<id>/{upload,files,screen.jpg,
-  dictate,dictate/warm}` on the panel's own origin. The browser's token is
+  dictate,dictate/warm,plane/pass}` and the named Office routes on the panel's own origin. The browser's token is
   checked exactly as on `/ws` — same doors, tunnel lock and Access sign-in; a bad
   one is a 4401. The peer is then reached with the gateway's credential, which
   the browser never sees. A peer that is unknown, someone else's, asleep or
@@ -396,6 +435,44 @@ computers and relays to them (`daemon/divan/fleet.py`).
   `account.export` and `account.import` are refused there as well, answered
   `forbidden` by the gateway itself and never forwarded: a sign-in is moved
   from the phone over the tailnet, not by whoever holds the gateway.
+
+The peer Office frame uses `/peer/<id>/office/`. Its JS, WASM, font and
+`/peer/<id>/office-steps.js` are public build assets served by the gateway.
+Only `office/{stream,poll,chat,status,send,archive,report}` are forwarded;
+these require the browser's gateway token and the same peer ownership check.
+The gateway removes that token and authenticates upstream with the registered
+peer's credential. Office sends carry a stable `client_id` across retries.
+
+`GET /plane/pass` includes `forward: true` when the configured Plane can be
+served through this daemon's authenticated `/plane/forward/` mount. This is
+an additive capability field; older direct clients can ignore it.
+`GET /peer/<id>/plane/pass` returns `{base, upstream, forward, ticket, ticket_param}`.
+The gateway issues a peer ticket only when the remote pass explicitly reports
+`forward: true`. An absent or false capability (including a legacy peer or a
+peer without Plane) returns `forward: false`, an empty `base`, and no ticket,
+so clients retain the external-link fallback. Legacy direct passes without
+this field remain usable at their own board origin.
+`base` is the gateway's board origin, `upstream` is the selected peer's Plane
+origin, and `ticket_param` is `divan_peer_pass` (direct board passes continue to
+use `divan_pass`). The short-lived ticket binds the peer to the requesting
+paired device. The board listener on the gateway's port + 1 exchanges it for
+an HttpOnly pass and rechecks device pairing and peer ownership on requests.
+The selected board is remembered at that board origin; each peer document also
+pins its own signed `divan_peer_context` for navigation and subresources, and
+`x-divan-board-pass` for fetch requests. Another tab opening a different peer
+does not retarget that document's API calls or sockets. These fields are removed
+before requests reach Plane. Opening the local board with its own ticket switches back. Peer Plane session cookies are kept apart
+from the local board's and other peers' session cookies.
+
+Plane uses root paths, so the peer board is served on the separate board origin,
+not underneath `/peer/`. HTTP and WebSocket traffic reaches only the registered
+peer's authenticated `/plane/forward/` mount on its daemon port, including for
+link peers. That mount serves only the peer's configured Plane, with the peer's
+normal session, framing and work-item rules. Both daemons need this route.
+Through a public tunnel the gateway still needs a same-site `[plane] public`
+address pointing to its board listener; a missing public address leaves `base`
+empty and clients retain the external Plane link. No private Plane address
+needs to be reachable from the browser when the board gateway is configured.
 
 ## Resident agents
 
@@ -531,7 +608,7 @@ than on the list.
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
 | `turn.done` | ✓ | `{cost_usd, usage, duration_ms, num_turns, stop_reason}` |
 | `turn.error` | ✓ | `{message, code?}` — `code: "daemon_stopped"` is written on the way *back up*, for a turn that was running when the process ended. Nothing else could write it: `text.delta` is not durable and the answer only lands as `message.assistant` once it is whole, so without this line an interrupted turn is a question with silence after it and a chat that reads as idle |
-| `limits` | – | `{window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Only Claude sends it, only while a turn is running, and the account it describes is the one that chat is on. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
+| `limits` | – | `{account_id, provider, window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Only Claude sends it, only while a turn is running, and the account it describes is the provider's fixed `account_id`, even if the chat settings changed during the turn. Older daemons omit that identity; clients then fall back to the chat row. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
 | `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
 | `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
@@ -592,7 +669,7 @@ Phone to daemon:
 |---|---|---|
 | `hello` | `{v: 1, kind: "general" \| "chat", chat_id?, lang, codecs, resume?}` | first frame. `lang` is the language the caller is expected to speak (`tr`, `en`); English is always understood too. `resume` is a call id from an earlier `ready`: the same call is taken up again if it is still alive (25 s after a socket is lost) |
 | `first` | `{utt, ms}` | the first sound of utterance `utt` reached the speaker `ms` after the caller's last word (`eos_t` of that `utt`), on the phone's clock. Logged per call by the daemon |
-| `played` | `{utt}` | utterance `utt` was played to its end. A proposal can be confirmed only after the phone has said this of its read-back |
+| `played` | `{utt, t_ms?}` | utterance `utt` finished playing at `t_ms` on the microphone capture clock, including output latency. Voice confirmation must start after that time and belong to the same proposal. Older clients without the timestamp use a conservative 500 ms capture margin and may need to repeat an immediate answer |
 | `confirm` | `{yes, id}` | the caller tapped yes or no on what is `pending`. `id` is that proposal's; a tap that names another, or none, is ignored |
 | `stats` | `{...}` | the phone's own numbers for the call, sent before `bye` and written into the call log as they are |
 | `ping` | `{n}` | answered with `pong {n}` |
@@ -688,6 +765,12 @@ a download opens, and what the text is matched against. Without this a chat
 scrolled back to shows a file name where a screenshot was, because the agent
 cleaned up after itself.
 
+Generated views are immutable, addressed by their content and conversion version,
+and published atomically. Replacing a source image creates a new view; existing
+messages keep their copy. Stored attachments own views through either `view` or
+`path`, including older stored references. Deleting the last referring chat removes
+the copy; deleting one of several referring chats leaves it available to the others.
+
 ## Codex mapping
 
 | perm_mode | approvalPolicy | sandbox |
@@ -730,7 +813,7 @@ to stay on one sign-in.
 `pool.get` answers with both halves:
 
 ```
-settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
+settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", allow_api_fallback: false, overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
 accounts  [{account_id, provider, label, blocked, window, until, utilization, on_overage, spending, step, margin, strict, unknown}, …]
 ```
 
@@ -745,6 +828,13 @@ same 5% would be most of a working day. Pay-as-you-go rescues it — a sign-in t
 is reported `on_overage`, not blocked — unless `use_overage` is `"never"`. An
 account nobody has run is `unknown`: it is tried, not assumed full.
 
+`allow_api_fallback` defaults to `false`: automatic account selection and
+authentication recovery exclude metered API accounts unless explicitly enabled.
+This is separate from subscription overage policy, even when the pool is off.
+OAuth setup tokens remain subscription sign-ins. Explicitly selecting an API
+account for a chat is still supported; this switch governs automatic fallback.
+The phone and panel expose the switch with its separate billing consequence.
+
 `"never"` is the setting with money behind it, and it is decided **per sign-in**:
 `overage_by_account` overrides `use_overage` for one account, so one can spend
 past its plan while another never touches it. A sign-in under it reports
@@ -753,7 +843,8 @@ past its plan while another never touches it. A sign-in under it reports
 There is no flag that makes the CLI refuse overage — extra usage is an
 account-level setting on Anthropic's side — so when an account *can* bill past
 its plan and the user has said not to, the daemon is the only guard. Three
-things make it one:
+things make it one. This is a guard based on provider reports, not a hard
+billing cap or a guarantee of zero overage between reports:
 
 * `spending` (the tool's own `isUsingOverage`, read together with
   `overage_status`, as the CLI's own note says to) blocks the account on its
@@ -796,10 +887,14 @@ clears `provider_session_id`, as any account change does. When every sign-in is
 spent the turn stops where it was interrupted, anything queued behind it is
 dropped, and `pool.exhausted` says so on the timeline. Resuming on the spent
 account would either be refused or — on a sign-in that bills past its plan — be
-exactly the spending the pool was turned on to prevent.
+exactly the spending the pool was turned on to prevent. A blocked account with
+no eligible alternative and no known reset also stops before a new turn starts.
+After a bounded number of reset waits, a still-blocked account stops instead
+of being retried through the block.
 
 Only Claude reports plan windows, so only Claude can be moved before it hits a
-limit; a Codex chat in the pool is never handed over.
+limit; Codex cannot be proactively moved on a plan-window report. Authentication
+failures and explicit limit refusals can still trigger account recovery.
 
 ### Moving a sign-in to another computer
 
@@ -810,16 +905,29 @@ token and the other copy dies (Codex says so outright: `your refresh token was
 already used`). So the order is:
 
 1. The phone calls `account.export` on the source computer, over a separate
-   socket. Only a tailnet device may: a tunnel device (one made by `web --at`)
+   authenticated socket using the paired connection (the pinned local bridge
+   for Link pairings), as it does for `account.list` and `account.forget`.
+   Only a tailnet device may: a tunnel device (one made by `web --at`)
    is answered `forbidden` for both `account.export` and `account.import`, and
    the gateway refuses both without relaying them. The panel never moves a
    sign-in.
-2. `account.import` on the target writes the file with mode 0600 and then makes
-   the CLI issue **a real request**. `auth status` only reads the local file and
+2. `account.import` on the target writes a candidate file with mode 0600 in a
+   temporary home and makes the CLI issue **a real request**. Only a verified
+   candidate replaces the stored credentials; failure preserves the old sign-in
+   and every chat binding. A successful import or API-key login refreshes
+   provider processes between turns without clearing account or resume IDs.
+   `auth status` only reads the local file and
    will call a revoked token "signed in"; `verified` is what tells them apart.
 3. If verification passes, the phone calls `account.forget` on the source. That
    does not make the CLI log out: a real logout would revoke the token the
-   target is now using.
+   target is now using. Success confirms removal from the local credential file
+   and, for Claude on macOS, the account's keychain item, including custom profiles.
+   Failure returns `cleanup_failed`; it does not claim that cleanup completed.
+   The phone retains the verified target and pending source/account identifiers
+   (never the exported credentials), and retries only cleanup after a failure or
+   lost response. An already absent credential is a successful cleanup retry.
+   Pending cleanup says nothing about whether the provider still accepts either
+   copy of the sign-in.
 
 `account.import` refuses to write into the computer's own (built-in) account: on
 macOS that sign-in is read from the keychain, and the `imported` flag is not
@@ -846,3 +954,79 @@ Respond with `decision: allow` and `response: {content: {...}}` for MCP forms,
 Invalid answers leave the request pending so the client can correct them.
 Answer values are forwarded to Codex but omitted from persisted `approval.resolved`
 events. Unsupported forms produce a visible error and cancel the tool request.
+
+### Delivery recovery
+
+The daemon records each accepted user message separately from its execution
+state (`held`, `pending`, `running`, `done`, or `cancelled`). Queued messages
+remain unfinished until their own turn ends; tool traffic and earlier turn
+completions cannot hide them. Startup handoff precedes fresh sends in the same
+chat; unrelated chats remain available. A surviving
+CLI keeps ownership only of deliveries matching its native request receipts
+(Claude message UUID or Codex request ID). An idle CLI closes only matching
+completed deliveries; unclaimed deliveries remain pending across another restart.
+Holders from older versions lack these receipts, so uncertain deliveries are
+retried rather than silently marked complete. A lost CLI's interrupted turn
+gets at most one recovery attempt. Pending messages do not spend that attempt
+until started. Stop cancels the current turn, queued deliveries and retry waits.
+If provider connection setup is still pending, its completion cannot submit a
+stopped attempt; the adapter checks cancellation before sending the prompt.
+
+This guarantees idempotent acceptance and handoff, not exactly-once external
+side effects: after a CLI dies mid-turn, recovery may repeat provider work whose
+completion never reached the daemon.
+
+## Read-only MCP bridge
+
+The separate MCP bridge exposes `divan_list_chats`, `divan_read_chat`,
+`divan_chat_result`, `divan_list_tickets` and `divan_ticket`. Every returned
+string, including nested values and metadata, passes through the daemon's
+secret masker. Text limits apply after masking.
+
+`divan_ticket` keeps the queue's structured `verdict` (object, legacy text,
+or null) and its `steps` shape: `{stage, round, at, ended_at?, outcome?, pid?,
+model?, account?, note?}`. Verdict text leaves are limited to 4,000 characters;
+step notes are masked before the queue shortens them to 120 characters.
+
+### Runtime admission and cleanup
+
+Each normal socket accepts at most 32 concurrent requests. Further requests receive
+`busy` and can be retried after outstanding requests finish. Pings still answer;
+normal and priority replies share the 1024-message outbox cap. Disconnect cancels
+unfinished request handlers; work already handed to a chat keeps its own lifetime.
+
+Uploads admit four concurrent requests before multipart parsing; additional
+requests receive HTTP 503 and may retry. The complete multipart body is limited
+to 100 MiB plus 1 MiB overhead, including when Content-Length is absent or wrong.
+The form accepts one `file` and an optional `chat_id`. Files are copied in bounded
+chunks (100 MiB per file); dictation rejects an oversized body while reading it.
+Peer HTTP uploads stream through the gateway
+with a cap of 100 MiB plus 1 MiB multipart overhead; peer dictation uses the
+same ten-minute PCM cap as local dictation.
+
+Remote screen buttons belong to their connection. Disconnect, revocation, control
+disable and shutdown release them. A held button also expires after 15 seconds
+without pointer activity. Cleanup releases do not require control to remain enabled.
+
+Manual and scheduled routine starts share three execution slots; a manual start
+returns `busy` when they are occupied. Pending report deliveries survive restart
+and retry on scheduler ticks with backoff from 20 seconds to 15 minutes. At most
+three deliveries run together, and retrying a run reuses its persisted chat event.
+Conversation notifications use the fixed title `Divan` with generic status text.
+
+The local Talk engine's `ready` handshake advertises `capabilities`, including
+`confirmation-timeline-v1` for proposal IDs and capture-clock speech onset.
+Engines missing this capability are refused with an update/restart error,
+including after a build mismatch. Compatible builds may still share an engine.
+
+Short-lived CLI helpers own a process group on POSIX and a kill-on-close Job
+Object on Windows. The Windows bootstrap joins its job before launching the CLI;
+cleanup retains descendants even after the initial process exits. Pipe drainage
+and process waits have deadlines, including when a pipe never closes.
+
+`captcha.input` accepts an optional integer `frame` from `captcha.frame`. When
+supplied, it must still be in the retained frame history; an expired, unknown or
+invalid identifier returns `stale_frame` before sending any page input. The next
+normal frame poll resends the image even if its pixels have not changed. Clients
+must wait for that refresh and must not automatically retry the rejected input.
+Older clients that omit `frame` retain the current-box behavior.

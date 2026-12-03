@@ -124,6 +124,7 @@ class Pending:
     readback: tuple | None = None   # the read-back, to say again if it was cut: (key, ask key, words)
     readback_utt: int | None = None
     cut: bool = False               # the caller spoke over the read-back
+    played_t: float | None = None  # completion on the phone capture clock
     played: bool = False            # the phone finished playing the read-back
     asked_again: int = 0
     at: float = field(default_factory=time.monotonic)
@@ -137,7 +138,7 @@ def confident_yes(conf: dict) -> bool:
             and conf.get("speech_ms", 0) >= YES_MIN_SPEECH_MS and 0 < conf.get("words", 99) <= YES_MAX_WORDS)
 
 
-def decide(pending: Pending, answer: str, conf: dict, dropped: str | None) -> str:
+def decide(pending: Pending, answer: str, conf: dict, dropped: str | None, *, after_readback: bool = True) -> str:
     """What an utterance heard while `pending` waits does to it:
     `run`, `cancel`, `again` (ask once more), `ignore`, or `other`."""
     if dropped:
@@ -145,7 +146,7 @@ def decide(pending: Pending, answer: str, conf: dict, dropped: str | None) -> st
     if answer == "no":
         return "cancel"
     if answer == "yes":
-        if pending.played and confident_yes(conf):
+        if pending.played and after_readback and confident_yes(conf):
             return "run"
         return "again" if pending.asked_again < 2 else "cancel"
     return "other"

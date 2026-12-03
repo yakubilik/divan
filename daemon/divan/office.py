@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import fcntl
 import json
 import logging
 import os
@@ -31,6 +30,11 @@ import stat
 import time
 from collections import deque
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Native Windows still has the daemon's own chat feed.
+    fcntl = None
 
 log = logging.getLogger("divan.office")
 
@@ -45,8 +49,10 @@ MAX_LINE = 2 * 1024 * 1024
 CONN_TIMEOUT_S = 1.0
 
 
-def socket_path() -> Path:
+def socket_path() -> Path | None:
     """Where the shim sends, by the shim's own rule (pixtuoid-hook paths.rs)."""
+    if fcntl is None:
+        return None
     env = (os.environ.get("PIXTUOID_SOCKET") or "").strip()
     if env:
         return Path(env)
@@ -75,6 +81,19 @@ class OfficeTap:
     def backlog(self) -> list[tuple[float, str]]:
         self._prune()
         return list(self.lines)
+
+    def forget_sessions(self, sessions: set[str]) -> None:
+        # Once chat aliases are removed, their old hooks must not reappear
+        # in a reset snapshot as unrelated terminal sessions.
+        kept = deque(maxlen=KEEP_LINES)
+        for ts, line in self.lines:
+            try:
+                if json.loads(line).get("session_id") in sessions:
+                    continue
+            except (ValueError, AttributeError):
+                pass
+            kept.append((ts, line))
+        self.lines = kept
 
     def watch(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=2000)
@@ -118,6 +137,9 @@ class OfficeTap:
 
     # ── the loop ───────────────────────────────────────────────────────────
     async def run(self) -> None:
+        if fcntl is None:
+            self.mode = "unsupported"
+            return
         while True:
             try:
                 if await self._subscribe():
@@ -345,19 +367,29 @@ class DivanOffice:
         return info
 
     # ── what the daemon broadcasts ─────────────────────────────────────────
+    def _remove(self, cid: str) -> None:
+        info = self.chats.pop(cid, None)
+        aliases = {sid for sid, owner in self.sessions.items() if owner == cid}
+        self.tap.forget_sessions(aliases | {cid})
+        self.sessions = {sid: owner for sid, owner in self.sessions.items() if owner != cid}
+        if info is not None:
+            self._send(hook_line(cid, "SessionEnd", time.time(), reason="other"), info["room"])
+            self._rooms_changed()
+
     def observe(self, event: dict) -> None:
         kind = event.get("event")
         cid = event.get("chat_id")
         if not cid:
             return
+        if not self._loaded:
+            self.load()
         data = event.get("data") or {}
+        if kind == "chat.deleted":
+            self._remove(cid)
+            return
         if kind == "chat.updated" and isinstance(data, dict):
-            if data.get("archived") and cid in self.chats:
-                info = self.chats.pop(cid)
-                self._send(hook_line(cid, "SessionEnd", time.time(), reason="other"), info["room"])
-                self._rooms_changed()
-                return
-            if cid not in self.chats and data.get("archived"):
+            if data.get("archived"):
+                self._remove(cid)
                 return
             self._adopt(data)
             return
@@ -405,6 +437,8 @@ class DivanOffice:
 
     # ── the page ───────────────────────────────────────────────────────────
     def rooms(self) -> dict:
+        if not self._loaded:
+            self.load()
         logos: dict[str, str] = {}
         if self.marks is not None:
             try:

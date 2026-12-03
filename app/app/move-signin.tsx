@@ -6,15 +6,15 @@ import { useStore, useT } from '../src/store';
 import { em, useColors } from '../src/theme';
 import { BackBar, Button, Card, Icon, Label, Note, Radio, Spinner, Text } from '../src/components/ui';
 import { alert } from '../src/components/overlay';
-import { callOnce } from '../src/ws';
-import { reach } from '../src/reach';
+import { callHost } from '../src/reach';
+import { cleanupComputer, cleanupSource, finishCleanup, readCleanup, type SignInCleanup } from '../src/signin-cleanup';
 import type { CliAccount, Provider } from '../src/protocol';
 
 const NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 
 /** One signed-in account on some other paired computer. */
 type Source = { hostId: string; hostName: string; account: CliAccount };
-type Step = 'idle' | 'export' | 'import' | 'verify';
+type Step = 'idle' | 'export' | 'import' | 'verify' | 'cleanup';
 
 export default function MoveSignIn() {
   const router = useRouter();
@@ -22,15 +22,27 @@ export default function MoveSignIn() {
   const T = useT();
   const c = useColors();
   const { provider, id } = useLocalSearchParams<{ provider?: Provider; id?: string }>();
-  const { hosts, activeHostId, host, hostInfo, createAccount, loadAccounts } = useStore();
+  const { hosts, activeHostId, host, hostInfo, createAccount } = useStore();
   const [sources, setSources] = useState<Source[]>([]);
   const [scanning, setScanning] = useState(true);
   const [picked, setPicked] = useState<string | null>(null);
   const [step, setStep] = useState<Step>('idle');
+  const [pending, setPending] = useState<SignInCleanup | null>(null);
+  const [cleanupLoaded, setCleanupLoaded] = useState(false);
+  const moving = useRef(false);
   const verifyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const here = hostInfo?.name?.replace('.local', '') || host?.name || T('computer');
 
   const others = hosts.filter((h) => h.id !== activeHostId);
+
+  useEffect(() => {
+    let alive = true;
+    setCleanupLoaded(false);
+    if (activeHostId) readCleanup(activeHostId, hosts).then((saved) => {
+      if (alive) { setPending(saved); setCleanupLoaded(true); }
+    }).catch((e) => { if (alive) alert(T('moveFailed'), e.message); });
+    return () => { alive = false; };
+  }, [activeHostId]);
 
   // Every other computer is asked what it is signed in to. One that is off or
   // unreachable simply contributes nothing — it must not hold up the list.
@@ -40,8 +52,7 @@ export default function MoveSignIn() {
       const found: Source[] = [];
       await Promise.all(others.map(async (h) => {
         try {
-          const at = await reach(h);
-          const r = await callOnce<{ accounts: CliAccount[] }>(at.host, at.port, h.token, 'account.list', {});
+          const r = await callHost<{ accounts: CliAccount[] }>(h, 'account.list', {});
           for (const a of r.accounts) {
             if ((!provider || a.provider === provider) && a.logged_in) found.push({ hostId: h.id, hostName: h.name, account: a });
           }
@@ -57,14 +68,31 @@ export default function MoveSignIn() {
   }, [hosts.length, activeHostId, provider]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { if (verifyTimer.current) clearTimeout(verifyTimer.current); }, []);
 
+  async function cleanup(saved: SignInCleanup) {
+    setStep('cleanup');
+    try {
+      const source = cleanupSource(saved, hosts);
+      if (!source || !activeHostId) throw new Error(T('moveSourceUnavailable'));
+      await finishCleanup(activeHostId, saved, source);
+      setPending(null);
+      alert(T('moveDone'), T('moveDoneBody', { label: here, host: saved.sourceHostName }));
+      router.back();
+    } catch (e: any) {
+      alert(T('moveCleanupPending'), `${T('moveCleanupBody', { host: saved.sourceHostName })}\n\n${e?.message ?? ''}`);
+    } finally {
+      setStep('idle');
+    }
+  }
+
   const move = useCallback(async (src: Source) => {
     const srcHost = hosts.find((h) => h.id === src.hostId);
-    if (!srcHost) return;
+    if (!srcHost || moving.current || pending || !cleanupLoaded) return;
+    moving.current = true;
     const prov = src.account.provider;
     setStep('export');
     try {
-      const exported = await callOnce<{ credentials: Record<string, unknown>; label: string }>(
-        srcHost.host, srcHost.port, srcHost.token, 'account.export', { account_id: src.account.id });
+      const exported = await callHost<{ credentials: Record<string, unknown>; label: string }>(
+        srcHost, 'account.export', { account_id: src.account.id });
 
       // Into the account this screen was opened from, or a new one named after
       // the source. Never into the computer's own built-in account.
@@ -83,22 +111,20 @@ export default function MoveSignIn() {
       if (!r.verified) {
         alert(T('moveFailed'), `${r.verify_error ?? ''}\n\n${T('moveKeptSource', { host: src.hostName })}`.trim());
         setStep('idle');
-        await loadAccounts();
         return;
       }
-      // Only now: the source's copy is dead the moment this one refreshes.
-      try {
-        await callOnce(srcHost.host, srcHost.port, srcHost.token, 'account.forget', { account_id: src.account.id });
-      } catch {}
-      await loadAccounts();
-      alert(T('moveDone'), T('moveDoneBody', { label: host?.name ?? '', host: src.hostName }));
-      router.back();
+      const saved = { sourceHostId: src.hostId, sourceHostName: src.hostName, sourceComputer: cleanupComputer(srcHost),
+        sourceAccountId: src.account.id, targetAccountId: targetId };
+      setPending(saved);
+      await cleanup(saved);
     } catch (e: any) {
       if (verifyTimer.current) clearTimeout(verifyTimer.current);
       alert(T('moveFailed'), e?.message ?? '');
       setStep('idle');
+    } finally {
+      moving.current = false;
     }
-  }, [hosts, id, host?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hosts, id, host?.name, pending, cleanupLoaded, activeHostId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function confirm() {
     const src = sources.find((s) => `${s.hostId}:${s.account.id}` === picked);
@@ -111,7 +137,7 @@ export default function MoveSignIn() {
 
   const busy = step !== 'idle';
   const src = sources.find((s) => `${s.hostId}:${s.account.id}` === picked);
-  const order: Step[] = ['export', 'import', 'verify'];
+  const order: Step[] = ['export', 'import', 'verify', 'cleanup'];
   const at = order.indexOf(step);
   const st = (i: number): 'done' | 'now' | 'later' => (at > i ? 'done' : at === i ? 'now' : 'later');
 
@@ -139,7 +165,7 @@ export default function MoveSignIn() {
               const key = `${s.hostId}:${s.account.id}`;
               const name = s.account.is_default ? T('ownShort') : s.account.label;
               return (
-                <Pressable key={key} disabled={busy} onPress={() => setPicked(key)}
+                <Pressable key={key} disabled={busy || !!pending} onPress={() => setPicked(key)}
                   style={[{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11, paddingHorizontal: 14 },
                     i < sources.length - 1 && { borderBottomWidth: 1, borderBottomColor: c.line }]}>
                   <Radio on={picked === key} />
@@ -157,7 +183,7 @@ export default function MoveSignIn() {
           </Card>
         </View>
 
-        {busy && src && (
+        {busy && src && !pending && (
           <View style={{ paddingTop: 16, paddingHorizontal: 20, gap: 8 }}>
             <Line state={st(0)} text={at > 0 ? T('moveExported', { host: src.hostName }) : T('moveExporting', { host: src.hostName })} />
             <Line state={st(1)} text={T('moveImported', { host: here })} />
@@ -165,8 +191,12 @@ export default function MoveSignIn() {
           </View>
         )}
 
+        {pending && <Note icon="warning" style={{ marginHorizontal: 16, marginTop: 16 }}>{T('moveCleanupBody', { host: pending.sourceHostName })}</Note>}
+
         <View style={{ marginTop: 'auto', paddingTop: 24, paddingHorizontal: 16, paddingBottom: insets.bottom + 10 }}>
-          <Button title={busy ? T('moveWorking') : T('moveButton')} kind={busy ? 'busy' : 'primary'} onPress={confirm} disabled={!picked} />
+          <Button title={busy ? T('moveWorking') : pending ? T('moveRetryCleanup') : T('moveButton')} kind={busy ? 'busy' : 'primary'}
+            onPress={pending ? () => { if (!moving.current) { moving.current = true; void cleanup(pending).finally(() => { moving.current = false; }); } } : confirm}
+            disabled={busy || !cleanupLoaded || (!pending && !picked)} />
         </View>
       </ScrollView>
     </View>

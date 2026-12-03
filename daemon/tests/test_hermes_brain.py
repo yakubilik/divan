@@ -312,7 +312,8 @@ def test_only_the_hermes_this_app_installed_is_changed(monkeypatch, tmp_path, ag
 
 
 @pytest.mark.skipif(not held.enabled(), reason="held CLIs are unix-only")
-def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
+@pytest.mark.parametrize('transport', ['direct', 'held'])
+def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path, transport):
     from divan import tools
     from divan.providers.codex import CodexProvider
 
@@ -320,7 +321,11 @@ def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
     fake = Path(__file__).with_name("fake_codex.py")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     logf = tmp_path / "cli.jsonl"
-    monkeypatch.setattr(tools, "find_cli", lambda name: str(fake))
+    def find_cli(name):
+        assert name == 'codex'
+        return str(fake)
+    monkeypatch.setattr(tools, "find_cli", find_cli)
+    monkeypatch.setattr(held, 'enabled', lambda: transport == 'held')
     monkeypatch.setenv("FAKE_LOG", str(logf))
     # The relay is `python -m divan.held` in the chat's folder: it must be this
     # tree's, also where an installed copy of the package would be found first.
@@ -338,11 +343,11 @@ def test_codex_is_started_with_the_same_server(monkeypatch, tmp_path):
             await p._ensure()
             # Still kept outside the daemon: the overrides must not make the
             # relay take the session for a subcommand and run it bare.
-            return "hermes-codex" in held.live_keys()
+            assert ("hermes-codex" in held.live_keys()) == (transport == 'held')
         finally:
             await p.close()
             await held.stop("hermes-codex")
-    assert asyncio.run(go())
+    asyncio.run(go())
     lines = [json.loads(l) for l in logf.read_text().splitlines()]
     argv = next(l["argv"] for l in lines if l["kind"] == "argv")
     # Each override is `key=<TOML>`; read back the way the tool reads them.
@@ -604,7 +609,11 @@ def test_a_codex_review_runs_beside_none_of_the_persons_servers(monkeypatch, tmp
     cli = tmp_path / "codex"
     cli.write_text(FAKE_REVIEW_CLI % (sys.executable, str(seen)), encoding="utf-8")
     cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
-    monkeypatch.setattr(tools, "find_cli", lambda name: str(cli))
+    def find_cli(name):
+        assert name == "codex"
+        return str(cli)
+    monkeypatch.setattr(tools, "find_cli", find_cli)
+    monkeypatch.setattr("divan.providers.codex._default_model", lambda: "gpt")
     home = tmp_path / "codex-home"
     home.mkdir()
 
@@ -666,6 +675,7 @@ def test_a_skills_note_goes_with_the_next_message_once(tmp_path):
     class Fake(Provider):
         async def run(self, prompt, attachments=None):
             sent.append(prompt)
+            self.submitted_delivery_id = self.delivery_id
             return TurnResult("sess", None, None, 1, 1)
 
         async def interrupt(self):

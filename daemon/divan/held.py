@@ -154,6 +154,13 @@ def clear_detaching() -> None:
         pass
 
 
+def is_detaching(pid: int | None = None) -> bool:
+    try:
+        return json.loads(marker_path().read_text()).get("pid") == (os.getpid() if pid is None else pid)
+    except Exception:
+        return False
+
+
 def relay_script() -> str:
     """An executable that is the relay, for the SDK's `cli_path` (which takes a
     program, not a program and arguments)."""
@@ -208,11 +215,21 @@ async def stop(key: str, timeout: float = 15) -> bool:
             line = await asyncio.wait_for(r.readline(), max(0.1, end - time.time()))
             if not line:
                 break
+        # EOF acknowledges the CLI exit, not the holder's socket/state
+        # cleanup. A replacement must not race that cleanup under the same key.
+        while sock_path(key).exists():
+            if time.time() >= end:
+                return False
+            await asyncio.sleep(0.05)
         return True
     except Exception:
         return False
     finally:
         w.close()
+        try:
+            await w.wait_closed()
+        except OSError:
+            pass
 
 
 # ── the holder ──────────────────────────────────────────────────────────────
@@ -237,6 +254,8 @@ class Holder:
         self.unit_start: int | None = None   # offset of the block being written
         self.in_turn = False
         self.turn_id: str | None = None
+        self.delivery_ids: list[str] = []
+        self.completed_delivery_ids: list[str] = []
         self.init_resp = None
         self.init_req_id = None
         self.thread_resp = None
@@ -278,15 +297,21 @@ class Holder:
         st = {"pid": os.getpid(), "cli_pid": self.proc.pid if self.proc else None,
               "dialect": self.dialect, "fp": self.fp, "in_turn": self.in_turn,
               "turn_id": self.turn_id, "attaches": self.attaches,
+              "delivery_ids": self.delivery_ids, "completed_delivery_ids": self.completed_delivery_ids,
               "exit": self.exit_code, "at": time.time()}
         tmp = state_path(self.key).with_suffix(".tmp")
         tmp.write_text(json.dumps(st))
         tmp.replace(state_path(self.key))
 
     # what the CLI says
+    def _complete_delivery(self) -> None:
+        self.in_turn = False
+        if self.delivery_ids:
+            self.completed_delivery_ids, self.delivery_ids = self.delivery_ids, []
+        self._save()
+
     def _classify_out(self, off: int, o: dict) -> bool:
         """Book-keep one line of the CLI's; False drops it."""
-        was = self.in_turn
         keep = True
         if self.dialect == "claude":
             t = o.get("type")
@@ -303,7 +328,7 @@ class Holder:
             elif t == "control_cancel_request":
                 self.open_req.pop(o.get("request_id"), None)
             elif t == "result":
-                self.in_turn = False
+                self._complete_delivery()
             elif t == "stream_event" and not o.get("parent_tool_use_id"):
                 et = (o.get("event") or {}).get("type")
                 if et == "content_block_start":
@@ -313,6 +338,8 @@ class Holder:
         else:
             if "id" in o and "method" not in o:
                 rid = o["id"]
+                if o.get("error") and rid in self.delivery_ids:
+                    self._complete_delivery()
                 if rid == self.init_req_id:
                     self.init_resp, self.init_req_id = o.get("result"), None
                 elif rid == self.thread_req_id:
@@ -326,14 +353,13 @@ class Holder:
                 m, p = o.get("method"), o.get("params") or {}
                 if m == "turn/started":
                     self.in_turn, self.turn_id = True, (p.get("turn") or {}).get("id")
+                    self._save()
                 elif m == "turn/completed":
-                    self.in_turn = False
+                    self._complete_delivery()
                 elif m == "item/started" and (p.get("item") or {}).get("type") == "agentMessage":
                     self.unit_start = off
                 elif m == "item/completed" and (p.get("item") or {}).get("type") == "agentMessage":
                     self.unit_start = None
-        if self.in_turn != was:
-            self._save()
         return keep
 
     async def _send(self, frame: dict) -> bool:
@@ -405,11 +431,21 @@ class Holder:
             log.close()
 
     # what the daemon says
-    async def _write_cli(self, line: str) -> None:
+    async def _write_cli(self, line: str, *, user: bool = False, delivery_id=None) -> None:
         if self.proc is None or self.proc.stdin is None or self.exit_code is not None:
             return
         try:
             self.proc.stdin.write((line + "\n").encode())
+            if user:
+                # No await between the pipe write and its receipt. A daemon
+                # restart can therefore distinguish this request from the
+                # previous idle turn, even before turn/started arrives.
+                self.in_turn = True
+                if self.dialect == "codex":
+                    self.turn_id = None
+                if isinstance(delivery_id, str) and delivery_id not in self.delivery_ids:
+                    self.delivery_ids.append(delivery_id)
+                self._save()
             await self.proc.stdin.drain()
         except Exception:
             pass
@@ -418,6 +454,7 @@ class Holder:
         o = _obj(line)
         if o is None:
             return await self._write_cli(line)
+        user, delivery_id = False, None
         if self.dialect == "claude":
             t = o.get("type")
             if t == "control_request":
@@ -433,12 +470,12 @@ class Holder:
             elif t == "control_response":
                 self.open_req.pop((o.get("response") or {}).get("request_id"), None)
             elif t == "user" and not o.get("parent_tool_use_id"):
-                if not self.in_turn:
-                    self.in_turn = True
-                    self._save()
+                user, delivery_id = True, o.get("uuid")
         else:
             if "method" in o and "id" in o:
                 m, rid = o["method"], o["id"]
+                if m == "turn/start":
+                    user, delivery_id = True, rid
                 if m == "initialize":
                     if self.init_resp is not None:
                         await self._send({"l": json.dumps({"id": rid, "result": self.init_resp})})
@@ -456,7 +493,7 @@ class Holder:
                     return
             elif "id" in o:
                 self.open_req.pop(o["id"], None)
-        await self._write_cli(line)
+        await self._write_cli(line, user=user, delivery_id=delivery_id)
 
     async def serve_client(self, r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
         try:
@@ -597,7 +634,13 @@ class Holder:
             sp.unlink()
         except FileNotFoundError:
             pass
-        server = await asyncio.start_unix_server(self.serve_client, path=str(sp), limit=LIMIT)
+        try:
+            server = await asyncio.start_unix_server(self.serve_client, path=str(sp), limit=LIMIT)
+        except BaseException:
+            if self.proc.returncode is None:
+                self.proc.kill()
+            await self.proc.wait()
+            raise
         os.chmod(sp, 0o600)
         self._save()
         tasks = [asyncio.create_task(self.read_cli()), asyncio.create_task(self.read_err()),
@@ -608,13 +651,18 @@ class Holder:
         end = time.time() + EXITED_KEEP_S
         while self.writer is None and time.time() < end and not self._stopping and not self.spent:
             await asyncio.sleep(1)
-        while self.writer is not None and time.time() < end:
+        while self.writer is not None and time.time() < end and not self._stopping:
             await asyncio.sleep(0.2)
         server.close()
+        if self.writer is not None:
+            self._drop_client(self.writer)
+        await server.wait_closed()
         for t in tasks:
             t.cancel()
-        for p in (sp, state_path(self.key), held_dir() / f"{self.key}.err",
-                  held_dir() / f"{self.key}.log"):
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # Removing the socket last lets stop() wait for all keyed files to go.
+        for p in (state_path(self.key), held_dir() / f"{self.key}.err",
+                  held_dir() / f"{self.key}.log", sp):
             try:
                 p.unlink()
             except FileNotFoundError:
@@ -652,11 +700,7 @@ def _passthrough(dialect: str, args: list[str]) -> bool:
 def _detaching(parent: int) -> bool:
     if os.getppid() != parent:
         return True                         # the daemon died under us
-    try:
-        m = json.loads(marker_path().read_text())
-        return m.get("pid") == parent
-    except Exception:
-        return False
+    return is_detaching(parent)
 
 
 async def _connect(key: str, fp: str, fresh: bool = False):

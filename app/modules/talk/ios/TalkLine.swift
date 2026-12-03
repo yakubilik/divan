@@ -756,7 +756,8 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     }
     for u in r.played {
       if bumpMs > 0 { bumpMs -= 10; retune() }
-      sendJSON(["t": "played", "utt": u])
+      let playedMs = Int((ProcessInfo.processInfo.systemUptime + outLatency - clockZero) * 1000)
+      sendJSON(["t": "played", "utt": u, "t_ms": playedMs])
       if !playout.speaking && phase == "speaking" { setPhase("listening") }
     }
     if ticks % 5 == 0 {

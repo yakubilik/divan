@@ -8,6 +8,7 @@ file and on the same connection, but its tables, its reads and its writes are
 from __future__ import annotations
 
 import json
+import asyncio
 import sqlite3
 import threading
 import time
@@ -19,7 +20,7 @@ from . import divan as divanmod
 from . import residents as residentsmod
 from . import lang
 from .providers.base import DROPPED_NOTE, EXPIRED
-from . import filing
+from . import attachments, filing
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS groups (
@@ -53,6 +54,18 @@ CREATE TABLE IF NOT EXISTS events (
   ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_chat ON events(chat_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_chat_type ON events(chat_id, type, seq);
+CREATE TABLE IF NOT EXISTS deliveries (
+  seq INTEGER PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  client_id TEXT,
+  state TEXT NOT NULL,
+  turn_id TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  ack TEXT,
+  UNIQUE(chat_id, client_id)
+);
+CREATE INDEX IF NOT EXISTS idx_deliveries_pending ON deliveries(chat_id, state, seq);
 CREATE TABLE IF NOT EXISTS limits (
   account_key TEXT NOT NULL,
   window TEXT NOT NULL,
@@ -86,6 +99,7 @@ def _chat_row(r: sqlite3.Row) -> dict:
 
 class DB:
     def __init__(self, path: Path):
+        self.view_lock = asyncio.Lock()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._c = sqlite3.connect(str(path), check_same_thread=False)
         self._c.row_factory = sqlite3.Row
@@ -100,8 +114,10 @@ class DB:
         # crash/restart. Which chats they were is worth keeping for a moment —
         # they are the ones whose turn died mid-sentence.
         self.held_at_start: list[str] = []
+        live: set[str] = set()
         interrupted = [r["id"] for r in
                        self._c.execute("SELECT id FROM chats WHERE status!='idle'").fetchall()]
+        interrupted_at_start = set(interrupted)
         # A chat whose CLI a holder kept through the restart was not
         # interrupted at all: the server takes it back (`attach_held`).
         try:
@@ -117,6 +133,7 @@ class DB:
                 interrupted = [c for c in interrupted if c not in live]
         except Exception:
             pass
+        self.live_at_start = live
         self._c.execute("UPDATE chats SET status='idle' WHERE status!='idle'")
         # Background work is a child of the CLI, and the CLI went with the
         # process that is now starting again.
@@ -131,19 +148,26 @@ class DB:
         self.residents = residentsmod.Store(self._c, self._lock)
         self._file_unfiled()
         self._expire_orphan_approvals()
+        self._migrate_deliveries(interrupted_at_start)
         # What the last process was doing when it stopped, and whether this one
         # can carry on with it. Decided here, before anything else runs: the
         # answer needs the attempt count on disk, and writing that down before
         # the turn starts again is what stops a turn that kills the daemon from
         # being retried for ever.
+        unfinished = [r[0] for r in self._c.execute(
+            "SELECT DISTINCT chat_id FROM deliveries WHERE state='running'")]
+        interrupted = list(dict.fromkeys(interrupted + [c for c in unfinished if c not in live]))
+        pending = [r[0] for r in self._c.execute(
+            "SELECT DISTINCT chat_id FROM deliveries WHERE state='pending'")]
         self.to_resume = self._plan_resumes(interrupted)
+        self.to_resume += self._plan_resumes([c for c in pending if c not in interrupted], running=False)
 
     # A turn is picked up again once. Twice would let a turn that stops the
     # daemon stop it on every start, and a crash loop is worse than a question
     # left unanswered.
     RESUME_TRIES = 1
 
-    def _plan_resumes(self, chat_ids: list[str]) -> list[dict]:
+    def _plan_resumes(self, chat_ids: list[str], running: bool = True) -> list[dict]:
         """For each chat whose turn died with the last process: carry on, or say so.
 
         `text.delta` is not durable and the answer is only written down as
@@ -155,27 +179,27 @@ class DB:
         is the only place it can be written: the process that would have
         reported it is the one that ended.
         """
-        tries = self.meta_get("resume_tries", {}) or {}
-        plans, spent = [], dict(tries)
+        plans = []
         for cid in chat_ids:
-            self._close_open_tools(cid)
-            msgs = self._unanswered_messages(cid)
+            if running:
+                self._close_open_tools(cid)
+            msgs = self._unanswered_messages(cid) if running else self.deliveries(cid, ("pending",))
             if not msgs:
                 # Nothing on disk to run again — a turn the model opened by
                 # itself, or a chat whose question is already answered.
                 self.close_interrupted_turn(cid)
                 continue
-            seq = msgs[-1]["seq"]
-            prev = tries.get(cid) or {}
-            n = int(prev.get("tries", 0)) if prev.get("seq") == seq else 0
-            if n >= self.RESUME_TRIES:
-                self.close_interrupted_turn(cid, again=True)
+            retryable = []
+            for m in msgs:
+                if m["attempts"] > self.RESUME_TRIES:
+                    self.delivery_state(m["seq"], "cancelled")
+                    self.close_interrupted_turn(cid, again=True)
+                else:
+                    retryable.append(m)
+            if not retryable:
                 continue
-            spent[cid] = {"seq": seq, "tries": n + 1}
             plans.append({"chat_id": cid,
-                          "messages": [(m["text"], m["attachments"]) for m in msgs]})
-        if spent != tries:
-            self.meta_set("resume_tries", spent)
+                          "messages": [(m["text"], m["attachments"], m["seq"]) for m in retryable]})
         return plans
 
     def _close_open_tools(self, chat_id: str) -> None:
@@ -206,36 +230,107 @@ class DB:
                 "is_error": True})
 
     def _unanswered_messages(self, chat_id: str) -> list[dict]:
-        """The user's messages since the last turn that ended, oldest first.
+        """Unfinished deliveries, independent of the timeline's size or ordering."""
+        return self.deliveries(chat_id, ("pending", "running"))
 
-        More than one when messages were queued behind the turn in flight: each
-        was written down as it arrived, while the queue holding them was only
-        memory. The order is the order they were asked in.
-        """
+    def deliveries(self, chat_id: str | None = None,
+                   states: tuple[str, ...] = ("held",)) -> list[dict]:
+        holes = ",".join("?" for _ in states)
         rows = self._c.execute(
-            "SELECT seq, type, payload FROM events WHERE chat_id=? ORDER BY seq DESC LIMIT 400",
-            (chat_id,)).fetchall()
-        out: list[dict] = []
-        for r in rows:
-            if r["type"] in ("turn.done", "turn.error"):
-                break
-            if r["type"] != "message.user":
-                continue
-            try:
-                p = json.loads(r["payload"])
-            except Exception:
-                continue
-            if not (p.get("text") or "").strip():
-                continue
-            # A message taken while the daemon was restarting is delivered from
-            # its own list (`server.py deliver_held`), never as part of a turn
-            # it was not in — or it would run twice.
-            if p.get("held"):
-                continue
-            out.append({"seq": r["seq"], "text": p["text"],
-                        "attachments": p.get("attachments") or []})
-        out.reverse()
-        return out
+            f"SELECT d.*, e.payload FROM deliveries d JOIN events e ON e.seq=d.seq "
+            f"WHERE d.state IN ({holes})" + (" AND d.chat_id=?" if chat_id else "") +
+            " ORDER BY d.seq", (*states, *((chat_id,) if chat_id else ()))).fetchall()
+        return [{"attachments": [], **json.loads(r["payload"]), **dict(r)} for r in rows]
+
+    def delivery(self, chat_id: str, client_id: str) -> dict | None:
+        row = self._c.execute(
+            "SELECT d.*, e.payload FROM deliveries d JOIN events e ON e.seq=d.seq "
+            "WHERE d.chat_id=? AND d.client_id=?", (chat_id, client_id)).fetchone()
+        return {"attachments": [], **json.loads(row["payload"]), **dict(row)} if row else None
+
+    def delivery_state(self, seq: int, state: str, turn_id: str | None = None) -> None:
+        with self._lock, self._c:
+            self._c.execute("UPDATE deliveries SET state=?, turn_id=?, "
+                            "attempts=attempts+CASE WHEN ?='running' THEN 1 ELSE 0 END "
+                            "WHERE seq=?", (state, turn_id, state, seq))
+
+    def delivery_ack(self, chat_id: str, client_id: str, ack: dict) -> None:
+        with self._lock, self._c:
+            self._c.execute("UPDATE deliveries SET ack=? WHERE chat_id=? AND client_id=?",
+                            (json.dumps(ack), chat_id, client_id))
+
+    def delivery_turn(self, chat_id: str, previous: str | None, turn_id: str) -> None:
+        """Bind the current deliveries to one concrete provider request."""
+        with self._lock, self._c:
+            self._c.execute("UPDATE deliveries SET turn_id=? WHERE chat_id=? "
+                            "AND turn_id=? AND state='running'", (turn_id, chat_id, previous))
+
+    def delivery_unclaimed(self, seq: int) -> None:
+        """A surviving holder proves this request never reached its CLI."""
+        with self._lock, self._c:
+            self._c.execute("UPDATE deliveries SET state='pending', turn_id=NULL, "
+                            "attempts=MAX(0, attempts-1) WHERE seq=? AND state='running'", (seq,))
+
+    def cancel_deliveries(self, chat_id: str,
+                          states: tuple[str, ...] = ("pending", "running", "held")) -> None:
+        holes = ",".join("?" for _ in states)
+        with self._lock, self._c:
+            self._c.execute("UPDATE deliveries SET state='cancelled' WHERE chat_id=? "
+                            f"AND state IN ({holes})", (chat_id, *states))
+
+    def _migrate_deliveries(self, interrupted: set[str]) -> None:
+        """Import the old timeline/held list once, without replaying completed work."""
+        if self.meta_get("deliveries_migrated"):
+            return
+        active, queued = {}, {}
+        with self._lock, self._c:
+            for r in self._c.execute("SELECT * FROM events WHERE type IN "
+                                     "('message.user','turn.done','turn.error') ORDER BY seq").fetchall():
+                cid, seq = r["chat_id"], r["seq"]
+                if r["type"] == "message.user":
+                    p = json.loads(r["payload"])
+                    state = "pending" if p.get("queued") and active.get(cid) else "running"
+                    self._c.execute("INSERT OR IGNORE INTO deliveries(seq,chat_id,client_id,state,attempts) "
+                                    "VALUES(?,?,?,?,?)", (seq, cid, p.get("client_id"), state,
+                                                         int(state == "running")))
+                    if state == "pending":
+                        queued.setdefault(cid, []).append(seq)
+                    elif state == "running":
+                        active.setdefault(cid, []).append(seq)
+                else:
+                    if json.loads(r["payload"]).get("stop_reason") == "interrupted":
+                        active.setdefault(cid, []).extend(queued.pop(cid, []))
+                    for mid in active.pop(cid, []):
+                        self._c.execute("UPDATE deliveries SET state='done' WHERE seq=?", (mid,))
+                    if queued.get(cid):
+                        mid = queued[cid].pop(0)
+                        active[cid] = [mid]
+                        self._c.execute("UPDATE deliveries SET state='running', attempts=1 WHERE seq=?", (mid,))
+            # Old versions did not record every cancellation. Only chats
+            # left busy can have interrupted work; the held list below is
+            # the explicit exception for messages accepted without a turn.
+            for cid in set(active) | set(queued):
+                if cid not in interrupted:
+                    self._c.execute("UPDATE deliveries SET state='done' WHERE chat_id=?", (cid,))
+            self._c.execute("UPDATE deliveries SET turn_id='legacy:' || chat_id "
+                            "WHERE state='running' AND turn_id IS NULL")
+            # A detached queue from the old version can precede a completed
+            # turn. Match each entry once; identical texts are distinct sends.
+            used = set()
+            for m in self.meta_get("held_sends", []) or []:
+                candidates = self._c.execute(
+                    "SELECT d.seq,e.payload FROM deliveries d JOIN events e ON e.seq=d.seq "
+                    "WHERE d.chat_id=? ORDER BY d.seq DESC", (m["chat_id"],)).fetchall()
+                for r in candidates:
+                    p = json.loads(r["payload"])
+                    if r["seq"] not in used and p.get("text") == m["text"] and \
+                            (p.get("attachments") or []) == (m.get("attachments") or []):
+                        used.add(r["seq"])
+                        self._c.execute("UPDATE deliveries SET state='held', attempts=0 WHERE seq=?", (r["seq"],))
+                        break
+            self._c.execute("DELETE FROM meta WHERE key='held_sends'")
+            self._c.execute("INSERT OR REPLACE INTO meta(key,value,at) VALUES(?,?,?)",
+                            ("deliveries_migrated", "true", time.time()))
 
     def close_interrupted_turn(self, chat_id: str, again: bool = False) -> None:
         """Say in the timeline that a turn ended with the process running it."""
@@ -586,22 +681,54 @@ class DB:
                 (before,)).fetchall()
         return [r["id"] for r in rows if r["id"] not in skip]
 
-    def delete_chat(self, cid: str) -> None:
-        with self._lock:
+    def _view_paths(self, cid: str | None = None) -> set[Path]:
+        # Events are the ownership record, including events written before
+        # views became immutable. Do not limit this to a page of history.
+        query = "SELECT payload FROM events WHERE json_type(payload, '$.attachments')='array'"
+        args = () if cid is None else (cid,)
+        if cid is not None:
+            query += " AND chat_id=?"
+        return {p for row in self._c.execute(query, args)
+                for p in attachments.view_paths(json.loads(row["payload"]))}
+
+    def delete_chat(self, cid: str) -> set[Path]:
+        """Delete a confirmed chat and return copies whose last owner went away."""
+        with self._lock, self._c:
+            if not self._c.execute("SELECT 1 FROM chats WHERE id=?", (cid,)).fetchone():
+                return set()
+            owned = self._view_paths(cid)
+            self._c.execute("DELETE FROM deliveries WHERE chat_id=?", (cid,))
             self._c.execute("DELETE FROM events WHERE chat_id=?", (cid,))
             self._c.execute("DELETE FROM chats WHERE id=?", (cid,))
-            self._c.commit()
+            unused = owned - self._view_paths() if owned else set()
+        return unused
 
     # ── events ─────────────────────────────────────────────────────────────
-    def append_event(self, chat_id: str, type_: str, payload: dict) -> dict:
+    def append_event(self, chat_id: str, type_: str, payload: dict,
+                     turn_id: str | None = None) -> dict:
         ts = time.time()
-        with self._lock:
+        with self._lock, self._c:
+            origin = payload.get("origin") or {}
+            if type_ == "message.assistant" and origin.get("kind") == "routine" and origin.get("run_id"):
+                previous = self._c.execute(
+                    "SELECT * FROM events WHERE type='message.assistant' "
+                    "AND json_extract(payload,'$.origin.kind')='routine' "
+                    "AND json_extract(payload,'$.origin.run_id')=? LIMIT 1", (origin["run_id"],)).fetchone()
+                if previous:
+                    return self._event_row(previous)
             cur = self._c.execute(
                 "INSERT INTO events (chat_id,type,payload,ts) VALUES (?,?,?,?)",
                 (chat_id, type_, json.dumps(payload, ensure_ascii=False), ts),
             )
-            self._c.commit()
             seq = cur.lastrowid
+            if type_ == "message.user":
+                self._c.execute("INSERT INTO deliveries(seq,chat_id,client_id,state,turn_id,attempts) VALUES(?,?,?,?,?,?)",
+                                (seq, chat_id, payload.get("client_id"),
+                                 "held" if payload.get("held") else "running" if turn_id else "pending",
+                                 turn_id, int(bool(turn_id))))
+            elif type_ in ("turn.done", "turn.error") and turn_id:
+                self._c.execute("UPDATE deliveries SET state='done' WHERE chat_id=? "
+                                "AND turn_id=? AND state='running'", (chat_id, turn_id))
         return {"seq": seq, "chat_id": chat_id, "event": type_, "data": payload, "ts": ts}
 
     def events(self, chat_id: str, since_seq: int = 0, limit: int = 500) -> list[dict]:
@@ -698,6 +825,34 @@ class DB:
             "SELECT * FROM events WHERE chat_id=? AND type IN ('message.user','message.assistant') "
             "ORDER BY seq", (chat_id,)).fetchall()
         return [self._event_row(r) for r in rows]
+
+    def said_count(self, chat_id: str) -> int:
+        return self._c.execute(
+            "SELECT COUNT(*) FROM events WHERE chat_id=? AND type='message.user'", (chat_id,)
+        ).fetchone()[0]
+
+    def brief_spoken(self, chat_id: str, first: int, last: int, replies: int) -> list[dict]:
+        """Only the opening and latest text that the title/recap can use.
+
+        Leave a gap marker for the brief formatter. Payloads for the middle
+        of a long conversation are never loaded or decoded in Python.
+        """
+        def page(kind: str, count: int, direction: str) -> list[dict]:
+            rows = self._c.execute(
+                "SELECT seq, type, ts, substr(json_extract(payload, '$.text'), 1, 8192) AS text "
+                "FROM events WHERE chat_id=? AND type=? "
+                "AND length(trim(COALESCE(json_extract(payload, '$.text'), ''), char(9,10,13,32))) > 0 "
+                f"ORDER BY seq {direction} LIMIT ?", (chat_id, kind, count)).fetchall()
+            return [{"seq": r["seq"], "event": r["type"], "ts": r["ts"],
+                     "chat_id": chat_id, "data": {"text": r["text"]}} for r in rows]
+
+        head = page("message.user", first, "ASC")
+        tail = page("message.user", last + 1, "DESC")
+        kept = {e["seq"]: e for e in head + tail[:last] + page("message.assistant", replies, "DESC")}
+        if len(tail) > last and head and tail[-1]["seq"] > head[-1]["seq"]:
+            e = tail[-1]
+            kept[e["seq"]] = {**e, "data": {"text": "[…]"}}
+        return [kept[seq] for seq in sorted(kept)]
 
     def last_spoken(self, chat_id: str, limit: int) -> list[dict]:
         """The last `limit` things said in a chat, by either side, oldest first.

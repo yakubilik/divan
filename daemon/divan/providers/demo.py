@@ -80,6 +80,9 @@ class DemoProvider(Provider):
         started = time.monotonic()
         self._interrupted = False
         segment = 0
+        if self.stop_event is not None and self.stop_event.is_set():
+            return TurnResult(self._session_id, None, None, None, None, stop_reason="interrupted")
+        self.submitted_delivery_id = self.delivery_id
 
         async def say(text: str) -> bool:
             """Stream one assistant message; False once the turn was stopped."""

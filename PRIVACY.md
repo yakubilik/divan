@@ -1,6 +1,6 @@
 # Privacy Policy — Divan
 
-_Last updated: 27 September 2026_
+_Last updated: 2 December 2026_
 
 Divan is a client for a daemon you run yourself. There is no account
 to create, no server operated by the developer, and no analytics.
@@ -20,7 +20,15 @@ your account, and are deleted when you delete them there.
 
 The same is true of the project's desktop panel, which is a browser client for
 the same daemon rather than a website: it is served by your own computer, pairs
-with a token of its own, and reaches nothing else.
+with a token of its own. Its messages and attachments go to your daemon.
+Dictation normally uses a local Whisper model on a paired computer, or an
+on-device browser speech model when available. Browser speech can instead use
+the browser maker's cloud speech service, depending on the browser and language.
+The panel asks for explicit permission before starting that cloud path, including
+when a local model is unavailable or fails to install. You can revoke permission
+in Settings under dictation. That browser vendor's privacy policy applies to
+cloud speech; the developer receives no audio. Local model downloads may contact
+the model distributor.
 
 Two exceptions, both of which happen on your computer and not in the app:
 
@@ -29,6 +37,12 @@ Two exceptions, both of which happen on your computer and not in the app:
   messages reach that vendor's service under your own agreement with them, in
   exactly the way they would if you typed at your own keyboard. Their privacy
   policy applies to that traffic.
+  Automatic titles and task summaries send masked, shortened conversation
+  excerpts to that same provider and account. Claude chats use Haiku for these
+  helpers; Codex chats use their selected Codex model, with no Claude fallback.
+  These calls consume that account's allowance. A blocked account gets no new
+  helper calls. Hermes background reviews also use the chat's own provider and
+  account, with a copy of its conversation and Hermes's memory/skill tools.
 - **Voice messages.** If you record one, the daemon transcribes it on the
   computer itself, with a local Whisper model — nothing is uploaded to a
   transcription service. The model is downloaded once, from Hugging Face, the

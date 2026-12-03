@@ -12,9 +12,9 @@ daemon can be installed on a laptop you do not sit in front of. Turn it off and
 the daemon never touches git.
 
 Both installs are editable (`pip install -e`, or `uv pip install -e` in a venv
-uv made, which has no pip), so a pull *is* the update: the code on disk
-is the code that runs. Dependencies are the exception, and only when
-`pyproject.toml` actually changed.
+uv made, which has no pip). Candidates are imported from an isolated checkout
+before fast-forwarding. When dependencies change, installation and validation
+use a copy of the venv; activation retains the previous environment for recovery.
 
 The browser panel is the other exception, and a worse one. `web/` is in git;
 `daemon/divan/webui/`, the bundle the daemon actually serves, is build
@@ -47,7 +47,10 @@ import logging
 import os
 import re
 import shutil
+import signal
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -61,6 +64,46 @@ GIT_TIMEOUT_S = 90
 # A cold `npm ci` on a laptop is genuinely slow, and a build that gets killed
 # halfway is worse than one that takes five minutes.
 NPM_TIMEOUT_S = 900
+CHILD_GRACE_S = 2
+
+
+async def _run_child(*args: str, timeout: float, **kwargs) -> tuple[int, str]:
+    """Own the entire command, including children, until it has stopped."""
+    group = ({"start_new_session": True} if os.name != "nt" else
+             {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        **group, **kwargs)
+    output = asyncio.create_task(proc.communicate())
+    try:
+        out, _ = await asyncio.wait_for(asyncio.shield(output), timeout)
+        return proc.returncode or 0, (out or b"").decode("utf-8", "replace").strip()
+    except BaseException:
+        # communicate is shielded so pipes keep draining while the process
+        # tree stops. A parent exiting does not mean its children exited.
+        if os.name == "nt":
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/PID", str(proc.pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            await killer.wait()
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(asyncio.shield(output), CHILD_GRACE_S)
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        await proc.wait()
+        await output
+        raise
+
 
 # What the daemon serves at "/", and the note left inside it saying where it
 # came from.
@@ -98,21 +141,11 @@ async def _git(root: Path, *args: str, timeout: int = GIT_TIMEOUT_S) -> tuple[in
         "GIT_SSH_COMMAND": "ssh -oBatchMode=yes -oStrictHostKeyChecking=accept-new",
     }
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "git", *args, cwd=str(root), env=env,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        )
+        return await _run_child("git", *args, cwd=str(root), env=env, timeout=timeout)
     except FileNotFoundError:
         return 127, "git not installed"
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except Exception:
-            pass
         return 124, f"git {args[0]} timed out after {timeout}s"
-    return proc.returncode or 0, (out or b"").decode("utf-8", "replace").strip()
 
 
 async def revision(root: Path | None = None) -> dict:
@@ -130,12 +163,12 @@ async def revision(root: Path | None = None) -> dict:
     if rc != 0:
         return {"repo": False, "error": out[:200]}
     short, full, when, subject = (out.split("\0") + ["", "", "", ""])[:4]
-    _, branch = await _git(root, "rev-parse", "--abbrev-ref", "HEAD")
-    _, dirty = await _git(root, "status", "--porcelain")
+    branch_rc, branch = await _git(root, "rev-parse", "--abbrev-ref", "HEAD")
+    status_rc, dirty = await _git(root, "status", "--porcelain")
     return {
         "repo": True, "commit": short, "sha": full, "committed_at": when,
         "subject": subject[:120], "branch": branch,
-        "dirty": bool(dirty.strip()),
+        "dirty": bool(branch_rc or status_rc or dirty.strip()),
         "dirty_files": len([l for l in dirty.splitlines() if l.strip()]),
     }
 
@@ -212,20 +245,11 @@ async def build_panel(root: Path) -> tuple[bool, str]:
 
     async def run(*args: str) -> tuple[int, str]:
         try:
-            proc = await asyncio.create_subprocess_exec(
-                npm, *args, cwd=str(web),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=NPM_TIMEOUT_S)
+            return await _run_child(npm, *args, cwd=str(web), timeout=NPM_TIMEOUT_S)
         except asyncio.TimeoutError:
-            try:
-                proc.kill()
-            except Exception:
-                pass
             return 124, f"npm {args[0]} timed out after {NPM_TIMEOUT_S}s"
         except Exception as exc:
             return 1, str(exc)[:300]
-        return proc.returncode or 0, (out or b"").decode("utf-8", "replace").strip()
 
     # `ci` when there is a lockfile: it installs the versions that were tested
     # rather than the newest ones that satisfy the ranges, which is the whole
@@ -352,6 +376,10 @@ class Updater:
         self._lock = asyncio.Lock()
         # The interpreter installs and the import check run in: this venv's.
         self.python = sys.executable
+        self._runtime_environment = Path(sys.prefix).resolve()
+        # A successful environment switch owns this lock until process exit.
+        # Draining can be cancelled; a second update must wait for a restart.
+        self._environment_lock: int | None = None
         # The origin/main commit whose install or import check failed, and why.
         # Retrying it every interval would only fail the same way and roll back
         # again, for ever, so the loop holds until origin/main moves or a
@@ -433,13 +461,12 @@ class Updater:
         return (f"held on {f.get('commit')}: {f.get('error')} — not retried until "
                 "origin/main moves or someone asks for the update")
 
-    async def _fail_commit(self, before: str | None, after: dict, error: str) -> dict:
-        """Undo a pull whose commit cannot run here, and remember the commit.
+    async def _fail_commit(self, after: dict, error: str) -> dict:
+        """Remember a candidate that cannot run here, without activating it.
 
         Remembered so the loop does not pull, fail and roll back the same commit
         every interval for ever, with only a log line to show for it.
         """
-        await self._rollback(before)
         self.failed = {"sha": after.get("sha"), "commit": after.get("commit"),
                        "error": error, "at": time.time()}
         self.state["error"] = self._held_reason()
@@ -481,34 +508,27 @@ class Updater:
         async with self._lock:
             self.state["busy"] = True
             try:
-                before = (await revision(self.root)).get("sha")
-                pulled = False
-                if behind > 0:
-                    # Only ever a fast-forward: if the histories have diverged
-                    # the pull fails and the machine stays where it is, which is
-                    # the right outcome — a merge here would be a robot's guess
-                    # at what somebody meant.
-                    rc, out = await _git(self.root, "merge", "--ff-only", "origin/main")
-                    if rc != 0:
-                        return {"ok": False, "error": f"fast-forward failed: {out[:300]}"}
-                    pulled = True
-                after = await revision(self.root)
-
+                local_now = await revision(self.root)
+                if local_now.get("dirty"):
+                    return {"ok": False, "error": "uncommitted changes — refusing to touch this checkout"}
+                if any(local_now.get(k) != local.get(k) for k in ("sha", "branch")):
+                    return {"ok": False, "error": "the checkout changed since the update check; check again"}
+                before = local_now.get("sha")
+                rc, target = await _git(self.root, "rev-parse", "origin/main")
+                if rc or not before:
+                    return {"ok": False, "error": "could not read the update revisions"}
+                rc, _ = await _git(self.root, "merge-base", "--is-ancestor", before, target)
+                if rc:
+                    return {"ok": False, "error": "this checkout has commits that were never pushed"}
+                pulled = target != before
                 if pulled:
-                    log.info("updated %s -> %s", (before or "")[:8], after.get("commit"))
-                    if await self._deps_changed(before, after.get("sha")):
-                        ok, detail = await self._install_deps()
-                        if not ok:
-                            return await self._fail_commit(
-                                before, after, f"dependency install failed: {detail}")
-
-                    ok, detail = await self._smoke()
-                    if not ok:
-                        return await self._fail_commit(
-                            before, after, f"new code failed to import: {detail}")
+                    result = await self._advance(local_now, target)
+                    if not result["ok"]:
+                        return result
                     if self.failed:
                         self.failed = None
                         self.state["error"] = None
+                after = await revision(self.root)
 
                 # Asked again rather than reused: the pull is what decides
                 # whether the panel owes a rebuild, so the answer from before
@@ -578,83 +598,294 @@ class Updater:
                              "--", "daemon/pyproject.toml")
         return rc == 0 and bool(out.strip())
 
-    async def _has_pip(self) -> bool:
-        """Whether the venv this daemon runs from can run `-m pip` at all.
-
-        Asked of the interpreter on disk rather than of this process, because
-        that is the one the install will run in.
-        """
+    async def _has_pip(self, python: str | None = None) -> bool:
         try:
-            proc = await asyncio.create_subprocess_exec(
-                self.python, "-m", "pip", "--version",
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-            )
-            return await asyncio.wait_for(proc.wait(), timeout=60) == 0
+            rc, _ = await _run_child(python or self.python, "-m", "pip", "--version", timeout=60)
+            return rc == 0
         except Exception:
             return False
 
-    async def _install_command(self) -> list[str] | None:
-        """How to install into this venv, or None when nothing here can.
-
-        install.sh builds the venv with `uv venv` whenever uv is around, and a
-        venv made that way has no pip in it. pip is still the first choice where
-        it exists, because that is what the other installs were made with.
-        """
-        daemon_dir = str(self.root / "daemon")
-        if await self._has_pip():
-            return [self.python, "-m", "pip", "install", "--quiet", "-e", daemon_dir]
+    async def _install_command(self, root: Path | None = None, python: str | None = None,
+                               no_deps: bool = False) -> list[str] | None:
+        python = python or self.python
+        daemon_dir = str((root or self.root) / "daemon")
+        flags = ["--no-deps"] if no_deps else []
+        if await self._has_pip(python):
+            return [python, "-m", "pip", "install", "--quiet", *flags, "-e", daemon_dir]
         uv = shutil.which("uv")
         if uv:
-            return [uv, "pip", "install", "--quiet", "--python", self.python,
-                    "-e", daemon_dir]
+            return [uv, "pip", "install", "--quiet", "--python", python,
+                    *flags, "-e", daemon_dir]
         return None
 
-    async def _install_deps(self) -> tuple[bool, str]:
-        """Re-install into the venv this daemon is running from."""
-        cmd = await self._install_command()
+    async def _install_deps(self, root: Path | None = None, python: str | None = None,
+                            no_deps: bool = False) -> tuple[bool, str]:
+        cmd = await self._install_command(root, python, no_deps)
         if cmd is None:
-            return False, (f"neither pip (no pip module in {self.python}) nor uv "
-                           "(not on PATH) is available to install with")
+            return False, "neither pip nor uv is available to install with"
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=600)
+            rc, out = await _run_child(*cmd, timeout=600)
+            return rc == 0, out[-300:]
         except Exception as exc:
-            return False, str(exc)[:300]
-        text = (out or b"").decode("utf-8", "replace").strip()
-        return (proc.returncode == 0), text[-300:]
+            return False, str(exc)[:300] or type(exc).__name__
 
-    async def _smoke(self) -> tuple[bool, str]:
-        """Import the freshly pulled package in a separate process.
-
-        A syntax error in the new code would otherwise only be discovered after
-        the restart — by a supervisor dutifully restarting a daemon that cannot
-        start, forever, on a machine nobody is sitting at.
-        """
+    async def _smoke(self, root: Path | None = None,
+                     python: str | None = None) -> tuple[bool, str]:
+        root = root or self.root
         try:
-            proc = await asyncio.create_subprocess_exec(
-                self.python, "-c",
-                # `server` pulls in everything that matters, this module
-                # included. Naming modules individually would make the check
-                # fail the day one of them is renamed — which is exactly the
-                # kind of change worth shipping.
-                "import divan, divan.server",
-                cwd=str(self.root / "daemon"),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=120)
+            rc, out = await _run_child(
+                python or self.python, "-c", "import divan, divan.server",
+                cwd=str(root / "daemon"),
+                env={**os.environ, "PYTHONPATH": str(root / "daemon")}, timeout=120)
+            return rc == 0, out[-300:]
         except Exception as exc:
-            return False, str(exc)[:300]
-        text = (out or b"").decode("utf-8", "replace").strip()
-        return (proc.returncode == 0), text[-300:]
+            return False, str(exc)[:300] or type(exc).__name__
 
-    async def _rollback(self, sha: str | None) -> None:
-        if not sha:
-            return
-        rc, out = await _git(self.root, "reset", "--hard", sha)
-        log.warning("rolled back to %s (%s)", sha[:8], "ok" if rc == 0 else out[:200])
+    def _environment(self) -> Path:
+        env = Path(self.python).absolute().parent.parent
+        env = env.parent.resolve() / env.name
+        if not (env / "pyvenv.cfg").is_file():
+            raise RuntimeError("dependency updates require a virtual environment")
+        return env
+
+    def _active_environment(self) -> Path:
+        current = self._environment()
+        marker = current / ".divan-update-origin"
+        active = Path(marker.read_text()) if marker.is_file() else current
+        active = active.parent.resolve() / active.name
+        if active.resolve() != current.resolve():
+            raise RuntimeError("the selected environment is no longer active; restart before updating")
+        return active
+
+    @staticmethod
+    def _environment_link(path: Path) -> bool:
+        # Path.is_junction is only available from Python 3.12 onward.
+        try:
+            return path.is_symlink() or bool(getattr(path.lstat(), "st_reparse_tag", 0))
+        except FileNotFoundError:
+            return False
+
+    @staticmethod
+    def _retention(env: Path, active: Path) -> dict:
+        # Names alone are not ownership. Old releases and user-created venvs
+        # have no record and are deliberately left alone, including symlinks.
+        if (env.parent != active.parent or not env.name.startswith(".venv-update-")
+                or Updater._environment_link(env)):
+            return {}
+        try:
+            data = json.loads((env / ".divan-update-retention").read_text())
+            if data.get("environment") == env.name and data.get("origin") == str(active):
+                return data
+        except (OSError, ValueError, AttributeError):
+            pass
+        return {}
+
+    def _prune_environment(self, name: str | None, active: Path) -> bool:
+        if name is None:
+            return True
+        if not isinstance(name, str) or not name or Path(name).name != name:
+            return False
+        old = active.parent / name
+        protected = {active.resolve(), self._environment().resolve(), self._runtime_environment}
+        if os.environ.get("VIRTUAL_ENV"):
+            protected.add(Path(os.environ["VIRTUAL_ENV"]).resolve())
+        if old.resolve() not in protected and self._retention(old, active):
+            shutil.rmtree(old)
+        return not os.path.lexists(old)
+
+    def _lock_environment(self) -> None:
+        if self._environment_lock is not None:
+            raise RuntimeError("restart before another dependency update")
+        active = self._active_environment()
+        fd = os.open(active.parent / f".venv-lock-{active.name}",
+                     os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            current = self._environment().resolve()
+            # Retry a failed cleanup before allocating another full copy.
+            if not self._prune_environment(self._retention(current, active).get("retired"), active):
+                raise RuntimeError("the retired environment is still in use or no longer owned")
+        except BaseException:
+            os.close(fd)
+            raise
+        self._environment_lock = fd
+
+    @staticmethod
+    def _stable_entrypoints(staged: Path, current: Path, active: Path) -> None:
+        # Dependency scripts may be copied without being reinstalled. Their
+        # shebangs and activation scripts must not name a prunable generation.
+        scripts = staged / ("Scripts" if os.name == "nt" else "bin")
+        if Updater._environment_link(scripts):
+            raise RuntimeError("cannot update linked environment scripts")
+        for script in scripts.iterdir():
+            if Updater._environment_link(script) or not script.is_file():
+                continue
+            data = script.read_bytes()
+            start, end = 0, len(data)
+            if b"\0" in data:
+                # Windows console launchers embed a shebang before their ZIP
+                # payload. Leave the executable and archive bytes untouched.
+                match = re.search(rb"#![^\r\n]+\r?\n", data)
+                if script.suffix.lower() != ".exe" or match is None:
+                    continue
+                start, end = match.span()
+            rewritten = data[start:end]
+            for source in (staged, current):
+                rewritten = re.sub(re.escape(os.fsencode(source)) + rb"(?=[/\\\s'\"]|$)",
+                                   lambda _: os.fsencode(active), rewritten)
+            if rewritten != data[start:end]:
+                script.write_bytes(data[:start] + rewritten + data[end:])
+
+    def _activate_environment(self, staged: Path) -> None:
+        active = self._active_environment()
+        current = self._environment().resolve()
+        retained = self._retention(current, active)
+        self._stable_entrypoints(staged, current, active)
+        state = {"origin": str(active), "environment": staged.name,
+                 "previous": current.name if retained else None,
+                 "retired": retained.get("previous")}
+        for name, value in ((".divan-update-origin", str(active)),
+                            (".divan-update-retention", json.dumps(state))):
+            (staged / name).unlink(missing_ok=True)
+            (staged / name).write_text(value, encoding="utf-8")
+        previous = Path(tempfile.mkdtemp(prefix=".venv-previous-", dir=active.parent))
+        previous.rmdir()
+        if retained and active.is_symlink():
+            # Subsequent POSIX switches keep the stable entrypoint present.
+            try:
+                previous.symlink_to(staged, target_is_directory=True)
+                previous.replace(active)
+            finally:
+                previous.unlink(missing_ok=True)
+        else:
+            # A uniquely named rollback copy cannot overwrite an existing backup.
+            active.rename(previous)
+            try:
+                if os.name == "nt":
+                    subprocess.run(["cmd", "/c", "mklink", "/J", str(active), str(staged)],
+                                   check=True, capture_output=True, timeout=10)
+                else:
+                    active.symlink_to(staged, target_is_directory=True)
+            except BaseException:
+                previous.rename(active)
+                raise
+        # Keep the original, unowned environment once. Later backups are only
+        # aliases: the record retains the preceding physical environment.
+        try:
+            if retained:
+                if previous.is_symlink():
+                    previous.unlink()
+                elif self._environment_link(previous):
+                    previous.rmdir()
+            self._prune_environment(state["retired"], active)
+        except OSError:
+            # Activation already succeeded. The next update retries cleanup
+            # before copying, so a filesystem error cannot grow the backlog.
+            log.warning("could not prune the retired environment", exc_info=True)
+
+    async def _advance(self, before: dict, target: str) -> dict:
+        staged_env = None
+        environment_locked = False
+        activated = False
+        merged = False
+        after = {"sha": target, "commit": target[:7]}
+        try:
+            with tempfile.TemporaryDirectory(prefix="divan-update-") as temp:
+                candidate = Path(temp) / "source"
+                rc, detail = await _git(self.root, "clone", "--quiet", "--no-hardlinks",
+                                        "--no-checkout", str(self.root), str(candidate))
+                if rc:
+                    raise RuntimeError(f"could not stage the update: {detail[:300]}")
+                rc, detail = await _git(candidate, "checkout", "--quiet", "--detach", target)
+                if rc:
+                    raise RuntimeError(f"could not stage the revision: {detail[:300]}")
+                python = self.python
+                if await self._deps_changed(before["sha"], target):
+                    try:
+                        self._lock_environment()
+                    except (OSError, RuntimeError) as exc:
+                        return {"ok": False, "error": f"environment update unavailable: {exc}"}
+                    environment_locked = True
+                    current = self._environment()
+                    staged_env = Path(tempfile.mkdtemp(prefix=".venv-update-", dir=current.parent))
+                    copying = asyncio.create_task(asyncio.to_thread(
+                        shutil.copytree, current, staged_env, symlinks=True, dirs_exist_ok=True))
+                    try:
+                        await asyncio.shield(copying)
+                    except asyncio.CancelledError:
+                        # Do not remove the destination while its owner is
+                        # still copying files into it.
+                        await copying
+                        raise
+                    # Keep the interpreter's path inside the venv without
+                    # mixing an aliased parent with the canonical copy path.
+                    interpreter = Path(self.python).absolute()
+                    python = str(staged_env / interpreter.relative_to(interpreter.parent.parent))
+                    ok, detail = await self._install_deps(candidate, python)
+                    if not ok:
+                        raise RuntimeError(f"dependency install failed: {detail}")
+                ok, detail = await self._smoke(candidate, python)
+                if not ok:
+                    raise RuntimeError(f"new code failed to import: {detail}")
+
+                # Preparation can take minutes. Read all the guards again;
+                # merge itself also refuses conflicting edits made afterwards.
+                now = await revision(self.root)
+                if now.get("dirty") or any(now.get(k) != before.get(k) for k in ("sha", "branch")):
+                    return {"ok": False, "error": "the checkout changed while preparing the update"}
+                # Cancellation or a timed-out hook can arrive after git has
+                # moved HEAD but before its caller receives the exit status.
+                merged = True
+                rc, detail = await _git(self.root, "merge", "--ff-only", target)
+                if rc:
+                    raise RuntimeError(f"fast-forward failed: {detail[:300]}")
+                if staged_env is not None:
+                    # The verified candidate is now on disk. Point the editable
+                    # install at the real checkout before removing the staging
+                    # source; no dependency resolver touches the live venv.
+                    ok, detail = await self._install_deps(self.root, python, no_deps=True)
+                    if not ok:
+                        raise RuntimeError(f"could not activate the editable install: {detail}")
+                    ok, detail = await self._smoke(self.root, python)
+                    if not ok:
+                        raise RuntimeError(f"activated code failed to import: {detail}")
+                    self._activate_environment(staged_env)
+                    activated = True
+                return {"ok": True}
+        except BaseException as exc:
+            detail = str(exc) or type(exc).__name__
+            if merged:
+                rolled_back = await self._rollback(before, target)
+                if not rolled_back:
+                    detail += "; checkout rollback refused to preserve concurrent work"
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            if not isinstance(exc, Exception):
+                raise
+            return await self._fail_commit(after, detail)
+        finally:
+            if staged_env is not None and not activated:
+                shutil.rmtree(staged_env, ignore_errors=True)
+            if environment_locked and not activated and self._environment_lock is not None:
+                os.close(self._environment_lock)
+                self._environment_lock = None
+
+    async def _rollback(self, before: dict, target: str) -> bool:
+        now = await revision(self.root)
+        if now.get("sha") == before.get("sha") and now.get("branch") == before.get("branch"):
+            return True
+        if now.get("sha") != target or now.get("branch") != before.get("branch"):
+            return False
+        # --keep preserves unrelated edits and refuses to overwrite edits in
+        # changed files. A failed rollback is reported, never forced.
+        rc, out = await _git(self.root, "reset", "--keep", before["sha"])
+        log.warning("rollback to %s: %s", before["sha"][:8], "ok" if rc == 0 else out[:200])
+        return rc == 0
 
     # ── the loop ───────────────────────────────────────────────────────────
     async def loop(self) -> None:

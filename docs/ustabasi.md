@@ -170,3 +170,15 @@ it is a separate step, done by its owner, and it is reversible:
    label prefix, so the jobs are replaced rather than doubled, and point `USTABASI_CLI` at
    `ustabasi/bin/ustabasi` in this checkout.
 4. To go back: run the old copy's installer again and restore `USTABASI_CLI`.
+
+Callers of `ustabasi add --json` may supply an optional `idempotency_key` in the
+JSON specification. Retrying that key returns the existing ticket number, even
+if the original caller stopped before reading the reply. Plane filing uses a
+stable key from its project and issue IDs. Ordinary additions without a key
+continue to create separate tickets.
+
+The daemon passes `--require-idempotency` for keyed additions. This option
+requires a nonempty JSON key and makes legacy CLIs reject the request before
+filing anything instead of silently ignoring the key. Plane keeps that work
+pending until `USTABASI_CLI` points to a compatible CLI such as this checkout's
+`ustabasi/bin/ustabasi`. Unkeyed board additions still work with the legacy CLI.

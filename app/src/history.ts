@@ -34,6 +34,9 @@ export const LEGACY_TAIL = 500;
 /** How many events of a chat are written to disk: the end of it. More than a
  *  cold open ever showed, and small enough to write while a turn is running. */
 export const KEEP = 500;
+/** One scroll window and a small set of recently opened chats in RAM. */
+export const WINDOW = 1000;
+export const MEMORY_CHATS = 8;
 /** How far a kept copy may be behind, in forward pages, before it is cheaper
  *  to drop it and open on the tail: a chat left for a month is not walked
  *  through event by event to reach today. */
@@ -147,6 +150,13 @@ export interface HistoryDeps {
 
 /** The copies on disk, and when they are written. */
 export class History {
+  private io: Promise<void> = Promise.resolve();
+  private serialize(work: () => Promise<void>): Promise<void> {
+    const next = this.io.then(work);
+    this.io = next.catch(() => {});
+    return next;
+  }
+
   private waiting = new Map<string, { timer: unknown; since: number; take: () => string | null }>();
   /** Every write and removal made, for a test to count. */
   writes = 0;
@@ -160,7 +170,7 @@ export class History {
   /** The copy of a chat, or null: never throws, a disk that cannot be read
    *  is a chat that opens from the computer. */
   async load(host: string, chat: string): Promise<Saved | null> {
-    try { return parse(await this.deps.storage.read(keyOf(host, chat)), chat); } catch { return null; }
+    try { await this.io; return parse(await this.deps.storage.read(keyOf(host, chat)), chat); } catch { return null; }
   }
 
   /** The chat changed: write it down soon. `take` is asked at the moment of
@@ -176,7 +186,7 @@ export class History {
   /** The computer's chat list, or null. It is what the chats screen draws at
    *  launch, before the computer has answered or when it cannot be reached. */
   async loadList(host: string): Promise<SavedList | null> {
-    try { return parseList(await this.deps.storage.read(listKeyOf(host))); } catch { return null; }
+    try { await this.io; return parseList(await this.deps.storage.read(listKeyOf(host))); } catch { return null; }
   }
 
   /** The list changed: write it down soon, as `touch` does a chat. */
@@ -201,7 +211,9 @@ export class History {
     let text: string | null = null;
     try { text = w.take(); } catch { text = null; }
     if (!text) return;
-    try { this.writes++; await this.deps.storage.write(key, text); }
+    try { await this.serialize(async () => {
+      this.writes++; await this.deps.storage.write(key, text!); await this.pruneFiles();
+    }); }
     catch (e) { console.warn('history: could not save', e); }
   }
 
@@ -209,6 +221,7 @@ export class History {
    *  background, and iOS may not let the timer run. */
   async flush(): Promise<void> {
     await Promise.all([...this.waiting.keys()].map((k) => this.write(k)));
+    await this.io;
   }
 
   /** The chat is gone from its computer: its copy goes too, and nothing
@@ -217,7 +230,7 @@ export class History {
     const key = keyOf(host, chat);
     const w = this.waiting.get(key);
     if (w) { this.clearTimer(w.timer); this.waiting.delete(key); }
-    try { this.writes++; await this.deps.storage.remove(key); } catch {}
+    try { await this.serialize(async () => { this.writes++; await this.deps.storage.remove(key); }); } catch {}
   }
 
   /** A computer was unpaired: every copy of its chats goes. */
@@ -225,12 +238,18 @@ export class History {
     const prefix = keyOf(host, '').replace(/\.$/, '') + '.';
     for (const [key, w] of this.waiting) if (key.startsWith(prefix)) { this.clearTimer(w.timer); this.waiting.delete(key); }
     try {
-      for (const f of await this.deps.storage.list()) if (f.key.startsWith(prefix)) await this.deps.storage.remove(f.key);
+      await this.serialize(async () => {
+        for (const f of await this.deps.storage.list()) if (f.key.startsWith(prefix)) await this.deps.storage.remove(f.key);
+      });
     } catch {}
   }
 
-  /** Keep the `MAX_CHATS` most recently written copies. Run once at launch. */
+  /** Keep the `MAX_CHATS` most recently written copies. Enforced after writes as well as at launch. */
   async prune(): Promise<void> {
+    await this.serialize(() => this.pruneFiles());
+  }
+
+  private async pruneFiles(): Promise<void> {
     try {
       const all = (await this.deps.storage.list()).sort((a, b) => b.at - a.at);
       for (const f of all.slice(MAX_CHATS)) await this.deps.storage.remove(f.key);

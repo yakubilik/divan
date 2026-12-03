@@ -12,7 +12,7 @@ import type { CliAccount } from '../../src/protocol';
 import { useNavGuard } from '../../src/nav';
 import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
 import { getOpenChat, isProtectedChat, setChatOnScreen, setOpenChat } from '../../src/push';
-import { HOME, PLACE_ROUTE } from '../../src/shell';
+import { PLACE_ROUTE } from '../../src/shell';
 import { LimitsRing } from '../../src/components/limits';
 import { em, useColors } from '../../src/theme';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
@@ -101,6 +101,7 @@ export function Conversation({ id }: { id: string }) {
   const progress = useStore((s) => s.progress[id!]);
   const busy = useStore((s) => s.busy[id!]);
   const conn = useStore((s) => s.conn);
+  const historyDenied = useStore((s) => s.host?.historyDenied);
   // A captcha an agent of this chat is waiting on (daemon captcha.py): a bar
   // under the header until it is solved, asked for on open and kept current
   // by the daemon's `captcha` events.
@@ -193,6 +194,8 @@ export function Conversation({ id }: { id: string }) {
   // Whether the computer has history above what is on screen, and whether a
   // page of it is on its way.
   const hasEarlier = useStore((s) => !!s.truncated?.[id!]);
+  const hasLater = useStore((s) => !!s.later?.[id!]);
+  const loadLater = useStore((s) => s.loadLater);
   const loadingEarlier = useStore((s) => !!s.earlier?.[id!]);
   useEffect(() => {
     if (conn !== 'online') return;
@@ -276,18 +279,6 @@ export function Conversation({ id }: { id: string }) {
   }, [id]);
 
   const items = useMemo(() => buildTimeline(events || []), [events]);
-  // Every picture in the chat, oldest first: what the gallery pages through
-  // when one of them is tapped (see GalleryProvider).
-  const pictures = useMemo(() => {
-    const out: Attachment[] = [];
-    for (const it of items) {
-      if (it.kind !== 'user' && it.kind !== 'assistant') continue;
-      for (const a of (it.data?.attachments as Attachment[] | undefined) ?? []) {
-        if (a.kind === 'image' || (!a.kind && /\.(png|jpe?g|gif|webp|heic)$/i.test(a.name || a.path || ''))) out.push(a);
-      }
-    }
-    return out;
-  }, [items]);
   const typed = useTypewriter(live?.text ?? '', live ? live.segment : null);
   useEffect(() => {
     if (live?.final && typed.length >= live.text.length) settleLive(id!);
@@ -346,7 +337,8 @@ export function Conversation({ id }: { id: string }) {
     try { await send(id!, body, atts); }
     catch (e: any) {
       alert(T('notSent'), e?.message ? `${T('notSentBody')}\n${e.message}` : T('notSentBody'));
-      setText(t); setPending(atts);
+      setText((current) => current ? `${t}\n${current}` : t);
+      setPending((current) => [...atts, ...current]);
     }
   }
   /** A message given up on: try it again, or take it back into the composer. */
@@ -627,6 +619,14 @@ export function Conversation({ id }: { id: string }) {
   const metaColor = !online ? c.warn : chat?.perm_mode === 'bypass' ? c.accentText : c.muted;
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 
+  if (historyDenied) return (
+    <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: insets.top + 24, paddingHorizontal: 20, gap: 16 }}>
+      <Text>{T('historyDeniedBody')}</Text>
+      <Pressable onPress={() => router.replace('/pair')}><Text>{T('pairConnect')}</Text></Pressable>
+      <Pressable onPress={() => router.back()}><Text>{T('back')}</Text></Pressable>
+    </View>
+  );
+
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: c.bg }}>
       <GalleryProvider items={images}>
@@ -707,6 +707,11 @@ export function Conversation({ id }: { id: string }) {
           // finger arrives there.
           onEndReached={() => { if (hasEarlier && conn === 'online') void loadEarlier(id!).catch(() => {}); }}
           onEndReachedThreshold={1.5}
+          ListHeaderComponent={hasLater ? (
+            <SmallButton title={T('loadNewer')} onPress={() => {
+              if (conn === 'online') void loadLater(id!).catch(() => {});
+            }} />
+          ) : null}
           ListFooterComponent={loadingEarlier ? (
             <View style={{ alignItems: 'center', paddingVertical: 10 }}><Spinner size={16} track={c.spinTrack} /></View>
           ) : null}

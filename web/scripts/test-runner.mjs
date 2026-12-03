@@ -81,6 +81,17 @@ try {
   check('a suite that finds nothing fails rather than passing', run(['web', '--dir', empty], tmp).status === 1);
   check('an unknown suite is refused', run(['nope'], tmp).status === 2);
 
+  const appFiles = join(tmp, 'app-files');
+  fixture(appFiles, {
+    'test-new-offline.cjs': 'if (!process.argv.includes("--require-daemon")) process.exit(9);',
+    'test-ws-live.cjs': 'console.log("loopback fixture selected");',
+    'divan-live.cjs': 'process.exit(8);', // Manual signed-in daemon check.
+  });
+  const appRun = run(['app', '--dir', appFiles], tmp);
+  check('app discovery runs new files and requires its socket fixtures', appRun.status === 0, appRun.out);
+  check('an offline socket fixture is not excluded by its live suffix', /loopback fixture selected/.test(appRun.out));
+  check('manual live tools remain outside test discovery', !/divan-live\.cjs/.test(appRun.out));
+
   // ── a test is added by adding a file ──────────────────────────────────────
   const pkgText = readFileSync(join(web, 'package.json'), 'utf8');
   const pkg = JSON.parse(pkgText);

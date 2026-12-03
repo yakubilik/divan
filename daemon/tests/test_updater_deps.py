@@ -7,10 +7,13 @@ network, no real pip or uv, and never the checkout the tests run from.
 from __future__ import annotations
 
 import asyncio
+import io
+import json
 import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,7 +38,10 @@ def _fake_python(bin_dir: Path, log: Path, pip: bool, install_rc: int = 0) -> Pa
     `-m pip --version` answers like a venv with or without pip; `-m pip install`
     exits with `install_rc`; anything else (the import smoke test) succeeds.
     """
-    return _script(bin_dir / "python", f"""echo "python $*" >> "{log}"
+    venv = bin_dir / ".venv"
+    (venv / "bin").mkdir(parents=True, exist_ok=True)
+    (venv / "pyvenv.cfg").write_text("home = dummy\n")
+    return _script(venv / "bin" / "python", f"""echo "python $*" >> "{log}"
 if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
   {"" if pip else 'echo "No module named pip" >&2; exit 1'}
   if [ "$3" = "install" ]; then exit {install_rc}; fi
@@ -197,3 +203,390 @@ def test_a_good_commit_clears_the_hold(env, repos):
     assert u.failed is None
     assert u.state["error"] is None
     assert _git(repos.work, "rev-parse", "HEAD") == good
+
+
+@pytest.mark.parametrize("change", ["dirty", "branch", "commit"])
+def test_apply_rechecks_checkout_inside_lock(env, repos, change):
+    py = _fake_python(env.bin, env.log, pip=True)
+    _commit_dep(repos.other, "b")
+    u = _updater(repos.work, py, [])
+    async def run():
+        await u.check()
+        if change == "dirty":
+            (repos.work / "daemon" / "pyproject.toml").write_text("local edit\n")
+        elif change == "branch":
+            _git(repos.work, "checkout", "-qb", "local-work")
+        else:
+            _git(repos.work, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "local work")
+        head = _git(repos.work, "rev-parse", "HEAD")
+        result = await u.apply(force=True)
+        assert not result["ok"]
+        assert _git(repos.work, "rev-parse", "HEAD") == head
+        assert not _calls(env.log, "pip install")
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["install", "import"])
+def test_preparation_failure_preserves_edits_and_environment(env, repos, monkeypatch, failure):
+    py = _fake_python(env.bin, env.log, pip=True)
+    original_env = py.parent.parent
+    package = original_env / "dummy-package"
+    package.write_bytes(b"working package")
+    _commit_dep(repos.other, "b")
+    u = _updater(repos.work, py, [])
+    edited = repos.work / "daemon" / "pyproject.toml"
+    async def install(root=None, python=None, no_deps=False):
+        assert root != repos.work
+        assert Path(python).parent.parent != original_env
+        (Path(python).parent.parent / package.name).write_bytes(b"candidate package")
+        edited.write_bytes(b"concurrent local edit\n")
+        return failure != "install", "dummy install failure"
+    async def smoke(root=None, python=None):
+        return False, "dummy import failure"
+    monkeypatch.setattr(u, "_install_deps", install)
+    monkeypatch.setattr(u, "_smoke", smoke)
+    result = asyncio.run(u.apply())
+    assert not result["ok"]
+    assert edited.read_bytes() == b"concurrent local edit\n"
+    assert package.read_bytes() == b"working package"
+    assert _git(repos.work, "rev-parse", "HEAD") == repos.start
+    assert subprocess.run([str(py), "-c", "pass"]).returncode == 0
+    assert not list(original_env.parent.glob(".venv-update-*"))
+
+
+def test_edits_during_successful_preparation_prevent_activation(env, repos, monkeypatch):
+    py = _fake_python(env.bin, env.log, pip=True)
+    _commit_dep(repos.other, "b")
+    u = _updater(repos.work, py, [])
+    async def smoke(root=None, python=None):
+        (repos.work / "daemon" / "pyproject.toml").write_bytes(b"keep these bytes\n")
+        return True, ""
+    monkeypatch.setattr(u, "_smoke", smoke)
+    result = asyncio.run(u.apply())
+    assert not result["ok"] and "checkout changed" in result["error"]
+    assert _git(repos.work, "rev-parse", "HEAD") == repos.start
+    assert (repos.work / "daemon" / "pyproject.toml").read_bytes() == b"keep these bytes\n"
+    assert not py.parent.parent.is_symlink()
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_activation_failure_rolls_back_without_overwriting_edits(env, repos, monkeypatch, conflict):
+    note = repos.other / "note.txt"
+    note.write_text("original\n")
+    start = _commit_dep(repos.other, "a")
+    _git(repos.work, "pull", "--ff-only")
+    py = _fake_python(env.bin, env.log, pip=True)
+    target = _commit_dep(repos.other, "b")
+    u = _updater(repos.work, py, [])
+    edit = repos.work / ("daemon/pyproject.toml" if conflict else "note.txt")
+    async def install(root=None, python=None, no_deps=False):
+        if no_deps:
+            edit.write_bytes(b"concurrent edit\n")
+            return False, "dummy activation failure"
+        return True, ""
+    monkeypatch.setattr(u, "_install_deps", install)
+    result = asyncio.run(u.apply())
+    assert not result["ok"]
+    assert edit.read_bytes() == b"concurrent edit\n"
+    assert _git(repos.work, "rev-parse", "HEAD") == (target if conflict else start)
+    assert ("rollback refused" in result["error"]) is conflict
+    assert not py.parent.parent.is_symlink()
+
+
+def test_code_only_update_does_not_replace_environment(env, repos):
+    py = _fake_python(env.bin, env.log, pip=True)
+    (repos.other / "dummy.py").write_text("VALUE = 1\n")
+    target = _commit_dep(repos.other, "a")
+    u = _updater(repos.work, py, [])
+    result = asyncio.run(u.apply())
+    assert result["ok"] and result["pulled"] and result["restarting"]
+    assert _git(repos.work, "rev-parse", "HEAD") == target
+    assert not _calls(env.log, "pip install")
+    assert not py.parent.parent.is_symlink()
+
+
+def test_environment_activation_keeps_old_runtime_and_stable_entrypoint(tmp_path, monkeypatch):
+    env = tmp_path / ".venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env)], check=True)
+    python = env / "bin" / "python"
+    site = Path(subprocess.check_output(
+        [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip())
+    (site / "dummy_package.py").write_text("VALUE = 'old'\n")
+    u = _updater(tmp_path, python, [])
+    staged = tmp_path / ".venv-update-dummy"
+    shutil.copytree(env, staged, symlinks=True)
+    (staged / site.relative_to(env) / "dummy_package.py").write_text("VALUE = 'new'\n")
+    def value(executable):
+        return subprocess.check_output(
+            [str(executable), "-c", "import dummy_package; print(dummy_package.VALUE)"],
+            text=True).strip()
+    with monkeypatch.context() as patch:
+        def fail_link(*args, **kwargs):
+            raise OSError("dummy activation failure")
+        patch.setattr(Path, "symlink_to", fail_link)
+        with pytest.raises(OSError, match="dummy activation failure"):
+            u._activate_environment(staged)
+        assert value(python) == "old"
+    u._activate_environment(staged)
+    assert value(python) == "new"
+    backups = list(tmp_path.glob(".venv-previous-*"))
+    assert len(backups) == 1 and value(backups[0] / "bin" / "python") == "old"
+    # Console entrypoints may launch the interpreter at its versioned path.
+    # The next update must still replace the installer's stable entrypoint.
+    u.python = str(staged / "bin" / "python")
+    next_env = tmp_path / ".venv-update-next"
+    shutil.copytree(staged, next_env, symlinks=True)
+    (next_env / site.relative_to(env) / "dummy_package.py").write_text("VALUE = 'next'\n")
+    u._activate_environment(next_env)
+    assert env.resolve() == next_env
+    assert value(python) == "next"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("linked_parent", [False, True])
+def test_dependency_generations_are_bounded_across_process_restarts(env, repos, linked, linked_parent):
+    original = env.tmp / "runtime"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(original)], check=True)
+    python = original / "bin" / "python"
+    site = Path(subprocess.check_output(
+        [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        text=True).strip()).relative_to(original)
+    (original / site / "dummy_package.py").write_text("VALUE = 'initial'\n")
+    selected = env.tmp / "user-selected"
+    if linked:
+        original.rename(selected)
+        original.symlink_to(selected, target_is_directory=True)
+    parent = env.tmp
+    if linked_parent:
+        parent = env.tmp / "alias"
+        parent.symlink_to(env.tmp, target_is_directory=True)
+        python = parent / original.name / "bin" / "python"
+    # Prefix matches and linked contents do not grant the updater ownership.
+    unrelated = [env.tmp / "unrelated.txt",
+                 env.tmp / ".venv-update-user" / "keep.txt",
+                 env.tmp / ".venv-previous-user" / "keep.txt"]
+    for path in unrelated:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"user data")
+    (original / "linked-data").symlink_to(unrelated[0])
+    worker = env.tmp / "upgrade.py"
+    worker.write_text('''import asyncio, json, pathlib, sys
+from types import SimpleNamespace
+from divan import updater
+root, python, site, version, failure = sys.argv[1:]
+async def announce(event): pass
+u = updater.Updater(SimpleNamespace(auto_update=True), lambda: True, announce, lambda: None)
+u.root, u.python = pathlib.Path(root), python
+assert u._runtime_environment == pathlib.Path(python).parent.parent.resolve()
+updater.panel_needs_build = lambda panel: False
+async def install(root=None, python=None, no_deps=False):
+    staged = pathlib.Path(python).parent.parent
+    if no_deps:
+        return failure != "fail", "dummy editable install failure"
+    (staged / site / "dummy_package.py").write_text("VALUE = " + repr(version) + "\\n")
+    # This dependency entrypoint is installed only once, then copied forward.
+    entry = staged / "bin" / "dummy-command"
+    if not entry.exists():
+        entry.write_text("#!" + python + "\\nimport dummy_package; print(dummy_package.VALUE)\\n")
+        entry.chmod(0o755)
+    return True, ""
+async def smoke(root=None, python=None):
+    rc, out = await updater._run_child(python, "-B", "-c",
+        "import dummy_package; print(dummy_package.VALUE)", timeout=10)
+    return rc == 0 and out == version, out
+u._install_deps, u._smoke = install, smoke
+async def apply():
+    await u.check()
+    print(json.dumps(await u.apply()), flush=True)
+asyncio.run(apply())
+for line in sys.stdin:
+    if line.strip() == "exit": break
+    asyncio.run(apply())
+''')
+    children = []
+
+    def start(version, failure="ok", executable=python):
+        child = subprocess.Popen(
+            [str(executable), str(worker), str(repos.work), str(executable),
+             str(site), version, failure], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        children.append(child)
+        return child, json.loads(child.stdout.readline())
+
+    def stop(child):
+        _, error = child.communicate("exit\n", timeout=10)
+        assert child.returncode == 0, error
+
+    def value(executable):
+        return subprocess.check_output(
+            [str(executable), "-B", "-c", "import dummy_package; print(dummy_package.VALUE)"],
+            text=True).strip()
+
+    def owned():
+        return {p for p in env.tmp.glob(".venv-update-*")
+                if (p / ".divan-update-retention").is_file()}
+
+    try:
+        last, last_value = None, "initial"
+        for version in ("one", "two-two", "three-three", "four-four-four"):
+            target = _commit_dep(repos.other, version)
+            # Also exercise a console launcher using a versioned interpreter.
+            executable = python if last is None else parent / last.name / "bin" / "python"
+            if version == "three-three":
+                before, generations = _git(repos.work, "rev-parse", "HEAD"), owned()
+                failed, result = start(version, "fail", executable)
+                assert not result["ok"] and "dummy editable" in result["error"]
+                assert _git(repos.work, "rev-parse", "HEAD") == before
+                assert owned() == generations and value(python) == last_value
+                stop(failed)
+            child, result = start(version, executable=executable)
+            assert result["ok"] and result["restarting"], result
+            current = original.resolve()
+            assert value(python) == version
+            assert subprocess.check_output([str(original / "bin" / "dummy-command")],
+                                           text=True).strip() == version
+            assert owned() == ({current, last} if last else {current})
+            if last:
+                assert value(last / "bin" / "python") == last_value
+            # A second process cannot retire environments while the old updater
+            # is still alive, even if its requested restart has not completed.
+            next_target = _commit_dep(repos.other, version + "-pending")
+            contender, blocked = start(version + "-pending")
+            assert not blocked["ok"] and "environment update unavailable" in blocked["error"]
+            stop(contender)
+            for _ in range(2):
+                child.stdin.write("update\n")
+                child.stdin.flush()
+                blocked = json.loads(child.stdout.readline())
+                assert not blocked["ok"] and "restart" in blocked["error"]
+            assert _git(repos.work, "rev-parse", "HEAD") == target != next_target
+            assert len(owned()) <= 2
+            stop(child)
+            last, last_value = current, version
+            for path in unrelated:
+                assert path.read_bytes() == b"user data"
+        backups = [p for p in env.tmp.glob(".venv-previous-*")
+                   if p.name != ".venv-previous-user"]
+        assert len(backups) == 1 and value(backups[0] / "bin" / "python") == "initial"
+        assert len([p for p in env.tmp.glob(".venv-update-*") if p.is_dir()]) == 3
+        if linked:
+            assert value(selected / "bin" / "python") == "initial"
+        if linked_parent:
+            assert parent.is_symlink() and parent.resolve() == env.tmp
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.communicate(timeout=10)
+
+
+def test_pruning_preserves_replaced_paths_and_selected_environments(tmp_path, monkeypatch):
+    py = _fake_python(tmp_path, tmp_path / "calls", pip=True)
+    u = _updater(tmp_path, py, [])
+    active = u._active_environment()
+    old = tmp_path / ".venv-update-owned"
+    shutil.copytree(active, old, symlinks=True)
+    (old / ".divan-update-retention").write_text(json.dumps({
+        "origin": str(active), "environment": old.name}))
+    monkeypatch.setenv("VIRTUAL_ENV", str(old))
+    u._prune_environment(old.name, active)
+    assert old.exists()
+    monkeypatch.delenv("VIRTUAL_ENV")
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "prefix", str(old))
+        running = _updater(tmp_path, py, [])
+    assert not running._prune_environment(old.name, active)
+    assert old.exists()
+    selected = tmp_path / "user-selected"
+    old.rename(selected)
+    old.symlink_to(selected, target_is_directory=True)
+    u._prune_environment(old.name, active)
+    assert old.is_symlink() and (selected / "pyvenv.cfg").is_file()
+    # A user selecting a previous generation must not redirect the active one.
+    (selected / ".divan-update-origin").write_text(str(active))
+    u.python = str(selected / "bin" / "python")
+    with pytest.raises(RuntimeError, match="no longer active"):
+        u._lock_environment()
+    assert active.is_dir() and not active.is_symlink()
+
+
+def test_entrypoints_use_the_stable_path_without_touching_link_targets(tmp_path):
+    active, current, staged = (tmp_path / name for name in ("runtime", "old", "new"))
+    scripts = staged / "bin"
+    scripts.mkdir(parents=True)
+    activate = scripts / "activate"
+    activate.write_text(f'VIRTUAL_ENV="{current}"\n')
+    outside = tmp_path / "user-script"
+    outside.write_text(f"#!{current}/bin/python\n")
+    (scripts / "linked-command").symlink_to(outside)
+    # A dummy Windows launcher: only its embedded shebang may change.
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as payload:
+        payload.writestr("__main__.py", "print('dummy')\n")
+    launcher = scripts / "dummy.exe"
+    launcher.write_bytes(b"MZ\0dummy" + f"#!{staged}/Scripts/python.exe\n".encode() + archive.getvalue())
+    upd.Updater._stable_entrypoints(staged, current, active)
+    assert activate.read_text() == f'VIRTUAL_ENV="{active}"\n'
+    assert outside.read_text() == f"#!{current}/bin/python\n"
+    assert launcher.read_bytes() == (
+        b"MZ\0dummy" + f"#!{active}/Scripts/python.exe\n".encode() + archive.getvalue())
+    with zipfile.ZipFile(launcher) as payload:
+        assert payload.read("__main__.py") == b"print('dummy')\n"
+
+
+def test_cleanup_failure_keeps_activation_and_blocks_more_copies(tmp_path, monkeypatch):
+    py = _fake_python(tmp_path, tmp_path / "calls", pip=True)
+    u = _updater(tmp_path, py, [])
+    active = u._active_environment()
+    generations = []
+    for version in range(3):
+        staged = tmp_path / f".venv-update-{version}"
+        shutil.copytree(active, staged, symlinks=True)
+        generations.append(staged)
+        if version == 2:
+            def fail_cleanup(path, *args, **kwargs):
+                assert path == generations[0]
+                raise OSError("dummy cleanup failure")
+            with monkeypatch.context() as patch:
+                patch.setattr(shutil, "rmtree", fail_cleanup)
+                u._activate_environment(staged)
+                assert active.resolve() == staged
+                with pytest.raises(OSError, match="dummy cleanup failure"):
+                    u._lock_environment()
+                assert u._environment_lock is None
+                assert all(p.exists() for p in generations)
+        else:
+            u._activate_environment(staged)
+    # Recovery removes only the retired generation, retaining current/rollback.
+    u._lock_environment()
+    try:
+        assert not generations[0].exists()
+        assert generations[1].exists() and generations[2].exists()
+    finally:
+        os.close(u._environment_lock)
+        u._environment_lock = None
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_interrupted_merge_restores_revision_before_returning(env, repos, monkeypatch, cancel):
+    py = _fake_python(env.bin, env.log, pip=True)
+    (repos.other / "dummy.py").write_text("VALUE = 1\n")
+    _commit_dep(repos.other, "a")
+    u = _updater(repos.work, py, [])
+    real_git = upd._git
+    async def interrupted(root, *args, **kwargs):
+        result = await real_git(root, *args, **kwargs)
+        if root == repos.work and args[0] == "merge":
+            assert result[0] == 0
+            if cancel:
+                raise asyncio.CancelledError()
+            return 124, "dummy hook timeout"
+        return result
+    monkeypatch.setattr(upd, "_git", interrupted)
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(u.apply())
+    else:
+        assert not asyncio.run(u.apply())["ok"]
+    assert _git(repos.work, "rev-parse", "HEAD") == repos.start
+    assert not u.state["busy"]

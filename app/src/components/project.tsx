@@ -13,8 +13,8 @@
 import React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { Text } from './text';
-import { Card, Monogram, StatusDot, Tap } from './divan';
-import { em, RADIUS, toneColours, useTokens, type State, type Tone } from '../theme';
+import { Card, Monogram, Tap } from './divan';
+import { em, RADIUS, toneColours, useTokens, type Tone } from '../theme';
 
 // ── 1 · whose page this is ──────────────────────────────────────────────────
 

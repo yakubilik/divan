@@ -1,0 +1,537 @@
+#!/usr/bin/env node
+/** Dummy transports, speech engines and files only. No daemon or provider. */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { JSDOM } from 'jsdom';
+import { host, chat } from './panel-fixture.js';
+
+const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const out = join(web, '.test-build/send-dictation');
+mkdirSync(out, { recursive: true });
+execFileSync(join(web, 'node_modules/.bin/tsc'), [
+  'src/components/ChatComposer.tsx', 'src/components/Composer.tsx', 'src/vite-env.d.ts',
+  '--outDir', out, '--rootDir', '.', '--target', 'ES2022', '--module', 'ESNext',
+  '--moduleResolution', 'bundler', '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
+], { cwd: web, stdio: 'inherit' });
+for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
+  if (!f.name.endsWith('.js')) continue;
+  const path = join(f.parentPath ?? f.path, f.name);
+  writeFileSync(path, readFileSync(path, 'utf8').replace(/(from\s+['"])(\.[^'"]*?)(['"])/g,
+    (m, a, spec, z) => spec.endsWith('.js') ? m : `${a}${spec}.js${z}`));
+}
+const dom = new JSDOM('<div id="root"></div>', { url: 'https://panel.invalid/' });
+const w = dom.window;
+for (const name of ['window', 'document', 'localStorage', 'Event', 'MouseEvent', 'KeyboardEvent', 'HTMLElement']) {
+  globalThis[name] = name === 'window' ? w : w[name];
+}
+Object.defineProperty(globalThis, 'navigator', { value: w.navigator, configurable: true });
+w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+globalThis.fetch = async () => { throw new Error('Unexpected HTTP request'); };
+globalThis.WebSocket = class { constructor() { throw new Error('Unexpected socket'); } };
+const React = await import('react');
+const { createRoot } = await import('react-dom/client');
+const { act, createElement: h } = React;
+const root = createRoot(document.getElementById('root'));
+const load = (p) => import(pathToFileURL(join(out, `src/${p}.js`)).href);
+const { ChatComposer, held, Tray } = await load('components/ChatComposer');
+const { Composer } = await load('components/Composer');
+const { MicButton } = await load('components/Mic');
+const { useDrafts, draftKey } = await load('lib/drafts');
+const { useFleet } = await load('lib/fleet');
+const { useLogs } = await load('lib/timeline');
+const { send } = await load('lib/actions');
+const { tell } = await load('lib/tell');
+const D = await load('lib/delivery');
+const speech = await load('lib/dictate');
+const doc = document;
+const render = (element) => act(async () => root.render(element));
+const tick = () => act(async () => { await Promise.resolve(); });
+const click = (el) => act(async () => el.click());
+const type = (el, text) => act(async () => {
+  Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(el, text);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+});
+const key = (el, init) => act(async () => el.dispatchEvent(new KeyboardEvent('keydown', {
+  bubbles: true, cancelable: true, key: 'Enter', ...init,
+})));
+const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+const fixtureHost = host();
+fixtureHost.status = 'offline'; // Effects never poll; explicit calls use the fake below.
+useFleet.setState({ focus: 'studio', hosts: { studio: fixtureHost }, ready: true });
+useLogs.setState({ open: async () => {} });
+let transport = async () => ({ accepted: true, queued: false });
+useFleet.setState({ call: async (...args) => transport(...args) });
+const base = { chat: chat(), hostKey: 'studio', busy: false, sending: false, onInterrupt() {} };
+const draft = draftKey('studio', 'c1');
+const setDraft = (text, files = []) => act(async () => {
+  useDrafts.getState().setText(draft, text);
+  useDrafts.getState().setAttached(draft, files);
+});
+const field = () => doc.querySelector('textarea');
+const sendButton = () => doc.querySelector('button[aria-label="Send"]');
+let made = [], revoked = [];
+const createURL = URL.createObjectURL, revokeURL = URL.revokeObjectURL;
+URL.createObjectURL = () => { const url = `blob:dummy-${made.length}`; made.push(url); return url; };
+URL.revokeObjectURL = (url) => revoked.push(url);
+let generation = 0;
+async function reloadPanel() {
+  await render(null);
+  // Reload the whole dependency graph, including both stores and the actual
+  // composers. Only localStorage crosses the boundary; no files are re-injected.
+  const dir = join(out, `reload-${++generation}`, 'src');
+  cpSync(join(out, 'src'), dir, { recursive: true });
+  const fresh = (p) => import(pathToFileURL(join(dir, `${p}.js`)).href);
+  const drafts = await fresh('lib/drafts');
+  const deliveries = await fresh('lib/delivery');
+  const fleet = (await fresh('lib/fleet')).useFleet;
+  fleet.setState({ focus: 'studio', hosts: { studio: fixtureHost }, ready: true,
+    call: async (...args) => transport(...args) });
+  (await fresh('lib/timeline')).useLogs.setState({ open: async () => {} });
+  return { ...drafts, ...deliveries, ...(await fresh('lib/actions')), ...(await fresh('lib/tell')),
+    ...(await fresh('components/ChatComposer')), ...(await fresh('components/Composer')) };
+}
+try {
+  console.log('private-network HTTP panels can still name a send');
+  const originalCrypto = globalThis.crypto;
+  try {
+    Object.defineProperty(globalThis, 'crypto', { configurable: true,
+      value: { getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto) } });
+    assert.match(D.newDeliveryId(), /^[0-9a-f]{32}$/);
+  } finally { Object.defineProperty(globalThis, 'crypto', { configurable: true, value: originalCrypto }); }
+  console.log('send failure, stable retry and durable acknowledgement');
+  const attached = { path: '/dummy/note.txt', name: 'note.txt', kind: 'file' };
+  const sent = [];
+  transport = async (_host, _type, data) => {
+    sent.push(data);
+    if (sent.length === 1) throw new Error('Timed out');
+    return { accepted: true, queued: false, client_id: data.client_id };
+  };
+  await setDraft('Keep this draft', [attached]);
+  await render(h(ChatComposer, { ...base, onSend: (text, files, id) => send('studio', 'c1', text, files, id) }));
+  await click(sendButton());
+  assert.equal(field().value, 'Keep this draft');
+  assert.equal(useDrafts.getState().attached[draft][0], attached);
+  assert.match(doc.body.textContent, /Timed out/);
+  const reloaded = await reloadPanel();
+  assert.deepEqual(reloaded.useDrafts.getState().attached[draft], [attached]);
+  await render(h(reloaded.ChatComposer, { ...base,
+    onSend: (text, files, id) => reloaded.send('studio', 'c1', text, files, id) }));
+  assert.equal(field().value, 'Keep this draft');
+  await click(sendButton());
+  assert.equal(sent[1].client_id, sent[0].client_id);
+  assert.deepEqual(sent[1].attachments, sent[0].attachments);
+  assert.equal(field().value, '');
+  assert.equal(reloaded.useDrafts.getState().attached[draft], undefined);
+  const acceptedId = D.beginDelivery('ack', 'acknowledged', []);
+  await send('studio', 'c1', 'acknowledged', [], acceptedId);
+  const afterAck = await reloadPanel();
+  assert.equal(afterAck.delivery(acceptedId).ack.accepted, true);
+  const count = sent.length;
+  await afterAck.send('studio', 'c1', 'acknowledged', [], acceptedId);
+  assert.equal(sent.length, count);
+  transport = async () => ({ accepted: false });
+  await assert.rejects(send('studio', 'c1', 'refused'), /did not confirm/);
+  transport = async () => ({ accepted: true, client_id: 'another-message' });
+  await assert.rejects(send('studio', 'c1', 'mismatched'), /did not confirm/);
+  transport = async () => ({ accepted: true, queued: false });
+  assert.equal((await send('studio', 'c1', 'legacy acknowledgement')).accepted, true);
+
+  console.log('edits and added files survive an earlier send; IME does not send');
+  const wait = deferred(); let calls = 0;
+  await setDraft('First', [attached]);
+  await render(h(ChatComposer, { ...base, onSend: () => { calls++; return wait.promise; } }));
+  await key(field(), { isComposing: true });
+  await key(field(), { keyCode: 229 });
+  await key(field(), { shiftKey: true });
+  assert.equal(calls, 0);
+  await key(field(), {});
+  await key(field(), {});
+  assert.equal(calls, 1);
+  await type(field(), 'Next thought');
+  const next = held(new File(['dummy'], 'next.txt'));
+  await act(async () => useDrafts.getState().setAttached(draft, (was) => [...was, next]));
+  await act(async () => wait.resolve());
+  assert.equal(field().value, 'Next thought');
+  assert.deepEqual(useDrafts.getState().attached[draft], [next]);
+
+  console.log('a failed upload keeps the original file for retry');
+  await setDraft('Upload');
+  let uploads = 0;
+  await render(h(ChatComposer, { ...base,
+    onUpload: async () => { if (++uploads === 1) throw new Error('Upload unavailable'); return attached; },
+    onSend: async (_text, files) => assert.deepEqual(files, [attached]),
+  }));
+  const input = doc.querySelector('input[type="file"]');
+  const file = new File(['dummy'], 'retry.txt');
+  Object.defineProperty(input, 'files', { value: [file], configurable: true });
+  await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+  assert.equal(useDrafts.getState().attached[draft][0].file, file);
+  await click(sendButton());
+  assert.equal(uploads, 2);
+  assert.equal(field().value, '');
+
+  console.log('new-chat retries reuse the chat, partial uploads and client id');
+  let creates = 0, requests = [], uploadCount = 0, failUpload = true, failSend = true;
+  transport = async (target, method, data) => {
+    if (method === 'agent.list') return { agents: [] };
+    if (method === 'chat.create') { creates++; return chat({ id: 'created' }); }
+    if (method === 'chat.send') {
+      requests.push({ target, ...data });
+      if (failSend) throw new Error('Lost acknowledgement');
+      return { accepted: true, queued: true, client_id: data.client_id };
+    }
+    throw new Error(`Unexpected method ${method}`);
+  };
+  globalThis.fetch = async () => {
+    uploadCount++;
+    if (failUpload && uploadCount === 2) throw new Error('Upload failed');
+    return { ok: true, json: async () => ({ path: `/dummy/file-${uploadCount}` }) };
+  };
+  const files = [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')];
+  const id = D.beginDelivery('new-chat', 'Start', files);
+  await assert.rejects(tell('Start', null, { agent: null }, files, id), /Upload failed/);
+  failUpload = false;
+  await assert.rejects(tell('Start', null, { agent: null }, files, id), /Lost acknowledgement/);
+  useFleet.setState({ focus: null }); // Retry remains on the original machine.
+  failSend = false;
+  await tell('Start', null, { agent: null }, files, id);
+  assert.equal(creates, 1);
+  assert.equal(uploadCount, 3);
+  assert.equal(requests[0].client_id, requests[1].client_id);
+  assert.equal(requests[1].target, 'studio');
+  assert.deepEqual(requests[0].attachments, requests[1].attachments);
+  useFleet.setState({ focus: 'studio' });
+
+  console.log('a repository-less product hint survives initial delivery and reload retry');
+  let scopedCreates = 0;
+  const scopedRequests = [];
+  transport = async (target, method, data) => {
+    if (method === 'chat.create') { scopedCreates++; return chat({ id: 'scoped' }); }
+    assert.equal(method, 'chat.send');
+    scopedRequests.push({ target, ...data });
+    if (scopedRequests.length === 1) throw new Error('Acknowledgement lost');
+    return { accepted: true, client_id: data.client_id };
+  };
+  const scopedId = D.beginDelivery('scoped-chat', 'Plan the launch', []);
+  await assert.rejects(tell('Plan the launch', { name: 'Quire', repos: [], hosts: ['studio'] },
+    { agent: null }, [], scopedId), /Acknowledgement lost/);
+  assert.deepEqual(scopedRequests[0], { target: 'studio', chat_id: 'scoped',
+    text: 'Plan the launch\n\n(This is about Quire.)', client_id: scopedId });
+  const scopedReload = await reloadPanel();
+  await scopedReload.tell('Plan the launch', null, { agent: null }, [], scopedId);
+  assert.equal(scopedCreates, 1);
+  assert.equal(scopedRequests.length, 2);
+  assert.deepEqual(scopedRequests[1], scopedRequests[0]);
+
+  console.log('dashboard edits, files and chips survive an in-flight send');
+  const dashboardWait = deferred(); let asks = 0;
+  await render(h(Composer, { view: { projects: [] }, onAsk: () => { asks++; return dashboardWait.promise; } }));
+  await type(field(), 'Dashboard first');
+  await key(field(), { isComposing: true });
+  await key(field(), { keyCode: 229 });
+  assert.equal(asks, 0);
+  await key(field(), {});
+  await type(field(), 'Dashboard next');
+  await click(doc.querySelector('[aria-label^="Agent:"]'));
+  await click([...doc.querySelectorAll('[role="menuitemradio"]')].find((b) => b.textContent === 'No agent'));
+  const composeKey = draftKey('studio', 'compose:home');
+  await act(async () => useDrafts.getState().setAttached(composeKey, [file]));
+  await act(async () => dashboardWait.resolve());
+  assert.equal(field().value, 'Dashboard next');
+  assert.deepEqual(useDrafts.getState().attached[composeKey], [file]);
+  assert.ok(doc.querySelector('[aria-label="Agent: No agent"]'));
+
+  console.log('existing-chat retry keeps completed uploads through repeated reloads');
+  let existing = await reloadPanel();
+  const existingFiles = [existing.held(new File(['one'], 'upload-one.txt')),
+    existing.held(new File(['two'], 'upload-two.txt'))];
+  existing.useDrafts.getState().setText(draft, 'Keep uploads');
+  existing.useDrafts.getState().setAttached(draft, existingFiles);
+  let existingUploads = 0;
+  const existingRequests = [];
+  transport = async (_host, method, data) => {
+    assert.equal(method, 'chat.send');
+    existingRequests.push(data);
+    if (existingRequests.length === 1) throw new Error('Acknowledgement lost');
+    return { accepted: true, client_id: data.client_id };
+  };
+  const mountExisting = async () => {
+    const current = existing;
+    await render(h(current.ChatComposer, { ...base,
+      onUpload: async () => {
+        if (++existingUploads === 2) throw new Error('Upload interrupted');
+        return { path: `/dummy/existing-${existingUploads}`, name: 'dummy.txt' };
+      },
+      onSend: (text, files, id) => current.send('studio', 'c1', text, files, id),
+    }));
+  };
+  await mountExisting();
+  await click(sendButton());
+  assert.match(doc.body.textContent, /Upload interrupted/);
+  assert.equal(existingRequests.length, 0);
+  existing = await reloadPanel();
+  await mountExisting();
+  await click(sendButton());
+  assert.match(doc.body.textContent, /Select upload-two.txt again/);
+  const existingInput = doc.querySelector('input[type="file"]');
+  Object.defineProperty(existingInput, 'files', { value: [existingFiles[1].file], configurable: true });
+  await act(async () => existingInput.dispatchEvent(new Event('change', { bubbles: true })));
+  assert.equal(existingUploads, 2, 'reselection keeps the pending signature until submit');
+  assert.equal(existing.useDrafts.getState().attached[draft].length, 2);
+  await click(sendButton());
+  assert.match(doc.body.textContent, /Acknowledgement lost/);
+  assert.equal(existingUploads, 3);
+  existing = await reloadPanel();
+  // Persist the restored list once more, as editing or adding an attachment
+  // does. The tray ids and metadata must survive a second reload as well.
+  const restoredFiles = existing.useDrafts.getState().attached[draft];
+  existing.useDrafts.getState().setAttached(draft, [...restoredFiles]);
+  existing = await reloadPanel();
+  assert.equal(existing.useDrafts.getState().attached[draft][0].path, existingFiles[0].path);
+  await mountExisting();
+  assert.equal(field().value, 'Keep uploads');
+  await click(sendButton());
+  assert.equal(existingUploads, 3);
+  assert.deepEqual(existingRequests[1], existingRequests[0]);
+  assert.equal(field().value, '');
+  assert.equal(existing.useDrafts.getState().attached[draft], undefined);
+
+  console.log('reload retries both new-chat composers with the same chat, files and id');
+  for (const kind of ['dashboard', 'new-chat']) {
+    let panel = await reloadPanel();
+    const key = draftKey('studio', kind === 'dashboard' ? 'compose:home' : 'new');
+    const original = new File(['dummy bytes'], `${kind}.png`, { type: 'image/png', lastModified: 101 });
+    const initialFiles = kind === 'dashboard' ? [original] : [panel.held(original)];
+    panel.useDrafts.getState().setText(key, ''); // Attachment-only drafts must also recover.
+    panel.useDrafts.getState().setAttached(key, initialFiles);
+    let creates = 0, uploads = 0;
+    const requests = [], jobs = new Set();
+    transport = async (target, method, data) => {
+      if (method === 'agent.list') return { agents: [] };
+      if (method === 'chat.create') { creates++; return chat({ id: `${kind}-created` }); }
+      if (method === 'chat.send') {
+        requests.push({ target, ...data });
+        jobs.add(data.client_id);
+        if (requests.length === 1) throw new Error('Acknowledgement lost');
+        return { accepted: true, queued: true, client_id: data.client_id };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    };
+    globalThis.fetch = async () => {
+      uploads++;
+      return { ok: true, json: async () => ({ path: `/dummy/${kind}.png`, name: original.name, kind: 'image' }) };
+    };
+    const mount = async () => {
+      const current = panel;
+      await render(kind === 'dashboard'
+        ? h(current.Composer, { view: { projects: [] },
+          onAsk: (text, _project, picks, files, id) => current.tell(text, null, picks, files, id) })
+        : h(current.ChatComposer, { ...base, chat: null,
+          onSend: (text, held, id) => current.tell(text, null, { agent: null }, held.map((a) => a.file ?? a), id) }));
+    };
+    await mount();
+    await click(sendButton());
+    assert.match(doc.body.textContent, /Acknowledgement lost/);
+    panel = await reloadPanel();
+    assert.equal(panel.useDrafts.getState().attached[key][0].missingFile, true);
+    assert.equal(panel.delivery(requests[0].client_id).uploaded[0].path, `/dummy/${kind}.png`);
+    await mount();
+    assert.equal(sendButton().disabled, false);
+    await click(sendButton());
+    assert.equal(creates, 1, `${kind}: reuse the created chat`);
+    assert.equal(uploads, 1, `${kind}: reuse the completed upload`);
+    assert.equal(jobs.size, 1, `${kind}: one logical message`);
+    assert.deepEqual(requests[1], requests[0]);
+    assert.equal(panel.useDrafts.getState().attached[key], undefined);
+    assert.equal(panel.delivery(requests[0].client_id), undefined);
+  }
+
+  console.log('partial uploads survive reload without sending an incomplete message');
+  let panel = await reloadPanel();
+  const partialKey = draftKey('studio', 'compose:home');
+  const partialFiles = [new File(['one'], 'first.txt', { lastModified: 102 }),
+    new File(['two'], 'second.txt', { lastModified: 103 })];
+  panel.useDrafts.getState().setText(partialKey, 'Both files');
+  panel.useDrafts.getState().setAttached(partialKey, partialFiles);
+  let partialCreates = 0, partialUploads = 0;
+  const partialSends = [];
+  transport = async (_host, method, data) => {
+    if (method === 'agent.list') return { agents: [] };
+    if (method === 'chat.create') { partialCreates++; return chat({ id: 'partial' }); }
+    if (method === 'chat.send') { partialSends.push(data); return { accepted: true }; }
+    throw new Error(`Unexpected method ${method}`);
+  };
+  globalThis.fetch = async () => {
+    if (++partialUploads === 2) throw new Error('Upload interrupted');
+    return { ok: true, json: async () => ({ path: `/dummy/partial-${partialUploads}`, name: 'dummy.txt' }) };
+  };
+  const mountPartial = async () => {
+    const current = panel;
+    await render(h(current.Composer, { view: { projects: [] },
+      onAsk: (text, _project, picks, files, id) => current.tell(text, null, picks, files, id) }));
+  };
+  await mountPartial();
+  await click(sendButton());
+  assert.match(doc.body.textContent, /Upload interrupted/);
+  const partialId = Object.values(JSON.parse(localStorage.getItem('rac.deliveries.v1')))
+    .find((d) => d.key === partialKey && d.told?.chatId === 'partial').id;
+  panel = await reloadPanel();
+  await mountPartial();
+  await click(sendButton());
+  assert.match(doc.body.textContent, /Select second.txt again/);
+  assert.equal(partialCreates, 1);
+  assert.equal(partialUploads, 2);
+  assert.equal(partialSends.length, 0);
+  assert.equal(field().value, 'Both files');
+  // Reselect only the missing file through the composer. It replaces its
+  // placeholder in place, keeping the first upload and the original id.
+  const partialInput = doc.querySelector('input[type="file"]');
+  Object.defineProperty(partialInput, 'files', { value: [partialFiles[1]], configurable: true });
+  await act(async () => partialInput.dispatchEvent(new Event('change', { bubbles: true })));
+  assert.equal(panel.useDrafts.getState().attached[partialKey].length, 2);
+  await click(sendButton());
+  assert.equal(partialCreates, 1);
+  assert.equal(partialUploads, 3);
+  assert.equal(partialSends[0].client_id, partialId);
+  assert.deepEqual(partialSends[0].attachments.map((a) => a.path), ['/dummy/partial-1', '/dummy/partial-3']);
+
+  console.log('held image URLs belong to mounted previews');
+  const image = held(new File(['dummy'], 'picture.png', { type: 'image/png' }));
+  const before = made.length;
+  await render(h(Tray, { items: [image], hostKey: 'studio', busy: false, onRemove() {} }));
+  assert.equal(made.length, before + 1);
+  await render(h(Tray, { items: [], hostKey: 'studio', busy: false, onRemove() {} }));
+  assert.ok(revoked.includes(made.at(-1)));
+  await render(h(Tray, { items: [image], hostKey: 'studio', busy: false, onRemove() {} }));
+  await render(null);
+  assert.ok(revoked.includes(made.at(-1)));
+
+  console.log('cloud consent, local fallback and scoped late speech');
+  w.isSecureContext = true;
+  const recognizers = [];
+  class Recognizer {
+    start() { this.starts = (this.starts ?? 0) + 1; this.onstart?.(); }
+    stop() { this.stopped = true; }
+    abort() { this.aborted = true; }
+    constructor() { recognizers.push(this); }
+    result(text) { const result = [{ transcript: text }]; result.isFinal = true; this.onresult?.({ resultIndex: 0, results: [result] }); }
+  }
+  w.SpeechRecognition = Recognizer;
+  let mic;
+  const commits = [];
+  function Probe({ scope, whisper }) {
+    mic = speech.useDictation({ scopeKey: scope, whisper, onCommit: (text) => commits.push([scope, text]) });
+    return h(MicButton, { mic });
+  }
+  speech.setCloudSpeechAllowed(false);
+  await render(h(Probe, { scope: 'A' }));
+  await act(async () => mic.start());
+  assert.equal(recognizers.length, 0);
+  assert.ok(doc.querySelector('[role="dialog"]'));
+  await act(async () => mic.cancel());
+  assert.equal(recognizers.length, 0);
+  await act(async () => mic.start());
+  await click([...doc.querySelectorAll('button')].find((b) => b.textContent === 'Allow cloud speech'));
+  assert.equal(recognizers.length, 1);
+  const a = recognizers[0];
+  await render(h(Probe, { scope: 'B' }));
+  assert.equal(a.stopped, true);
+  await act(async () => a.result('Late phrase'));
+  assert.deepEqual(commits, [['A', 'Late phrase']]);
+  await act(async () => a.onend());
+  await act(async () => mic.start());
+  await act(async () => a.result('Obsolete phrase'));
+  assert.equal(commits.length, 1);
+  await act(async () => mic.cancel());
+  speech.setCloudSpeechAllowed(false);
+  Recognizer.available = async () => 'available';
+  Recognizer.install = async () => true;
+  await act(async () => mic.start());
+  assert.equal(mic.engine, 'local');
+  assert.equal(recognizers.at(-1).processLocally, true);
+  await act(async () => mic.cancel());
+  Recognizer.available = async () => 'downloadable';
+  Recognizer.install = async () => { throw new Error('Dummy install failed'); };
+  const localCount = recognizers.length;
+  await act(async () => mic.start());
+  assert.equal(recognizers.length, localCount);
+  assert.equal(mic.needsConsent, true);
+  await act(async () => mic.cancel());
+  const pendingAvailability = deferred();
+  Recognizer.available = () => pendingAvailability.promise;
+  await act(async () => mic.start());
+  await render(h(Probe, { scope: 'C' }));
+  await act(async () => pendingAvailability.resolve('available'));
+  assert.equal(recognizers.length, localCount);
+
+  console.log('unmount stops speech and finishes in the original draft');
+  delete Recognizer.available;
+  delete Recognizer.install;
+  speech.setCloudSpeechAllowed(true);
+  await act(async () => mic.start());
+  const leaving = recognizers.at(-1);
+  await render(null);
+  assert.equal(leaving.stopped, true);
+  await act(async () => { leaving.result('Last words'); leaving.onend(); });
+  assert.deepEqual(commits.at(-1), ['C', 'Last words']);
+
+  console.log('queued computer phrases keep their original engine and draft');
+  speech.setDictateEngine('computer');
+  let trackStops = 0, audioNode;
+  navigator.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [{ stop() { trackStops++; } }] }) };
+  globalThis.AudioContext = class {
+    sampleRate = speech.RATE;
+    audioWorklet = { addModule: async () => {} };
+    createMediaStreamSource() { return { connect() {} }; }
+    close() { return Promise.resolve(); }
+    resume() { return Promise.resolve(); }
+  };
+  globalThis.AudioWorkletNode = class {
+    port = {};
+    constructor() { audioNode = this; }
+    disconnect() {}
+  };
+  const firstPhrase = deferred();
+  const computerCalls = [];
+  const computerA = { warm() {}, send: async () => {
+    computerCalls.push('A');
+    return computerCalls.length === 1 ? firstPhrase.promise : 'Second phrase';
+  } };
+  const computerB = { warm() {}, send: async () => { computerCalls.push('B'); return 'Wrong target'; } };
+  await render(h(Probe, { scope: 'computer-A', whisper: computerA }));
+  await act(async () => mic.start());
+  assert.equal(mic.engine, 'whisper');
+  const samples = (level, count) => {
+    for (let i = 0; i < count; i++) audioNode.port.onmessage({ data: new Float32Array(128).fill(level) });
+  };
+  await act(async () => { samples(0.2, 100); samples(0, 130); samples(0.2, 100); });
+  await render(h(Probe, { scope: 'computer-B', whisper: computerB }));
+  assert.ok(trackStops > 0);
+  assert.equal(mic.interim, '');
+  await act(async () => firstPhrase.resolve('First phrase'));
+  await tick();
+  assert.deepEqual(computerCalls, ['A', 'A']);
+  assert.deepEqual(commits.slice(-2), [['computer-A', 'First phrase'], ['computer-A', 'Second phrase']]);
+
+  console.log('cancelled microphone permission cannot open a later recording');
+  const permission = deferred();
+  navigator.mediaDevices.getUserMedia = () => permission.promise;
+  await act(async () => mic.start());
+  await render(h(Probe, { scope: 'computer-C', whisper: computerB }));
+  const beforeStop = trackStops;
+  await act(async () => permission.resolve({ getTracks: () => [{ stop() { trackStops++; } }] }));
+  assert.ok(trackStops > beforeStop);
+  assert.equal(mic.state, 'idle');
+
+  console.log('all send and dictation regressions passed');
+} finally {
+  await act(async () => root.unmount());
+  dom.window.close();
+  URL.createObjectURL = createURL;
+  URL.revokeObjectURL = revokeURL;
+  rmSync(out, { recursive: true, force: true });
+}

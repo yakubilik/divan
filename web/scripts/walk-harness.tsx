@@ -67,6 +67,7 @@ const answer = async (key: string, type: string, data: any = {}) => {
   asked.push({ key, type, data });
   if (key === 'mini') throw new Error('That computer did not answer');
   switch (type) {
+    case 'chat.send': return { accepted: true, queued: false, client_id: data.client_id };
     case 'divan.snapshot': return snapshot;
     case 'account.list': return { accounts: base.accounts };
     case 'agent.list': return { agents: [{ id: 'hermes', name: 'hermes', label: 'Hermes', installed: true, scope: 'account' },

@@ -381,7 +381,7 @@ class Config:
             if isinstance(raw.get(key), str) and raw[key]:
                 setattr(cfg, key, raw[key])
         cfg.talk_transcript = raw.get("talk_transcript") is True
-        cfg._hand_seen = {"voice": cfg.voice, "talk": cfg.talk}
+        cfg._hand_seen = cfg._hand_values()
         cfg.devices = devices
         cfg.accounts = accounts
         cfg.pool = pool if isinstance(pool, dict) else {}
@@ -487,6 +487,7 @@ class Config:
             raise
         self._devices_mtime = _mtime(CONFIG_PATH)
         self._disk_ids = set(self.devices)
+        self._hand_seen = self._hand_values()
 
     def plane_url(self, slug: str) -> str:
         """Where a product's board opens: its Plane project's work items, the
@@ -571,10 +572,16 @@ class Config:
         asked = raw.get("talk") is True or (raw.get("talk") is None and bool(raw.get("talk_engine")))
         return asked and raw.get("voice") is not False and raw.get("voice_call") is not False
 
+    def _hand_values(self) -> dict:
+        keys = ("voice", "talk", "auto_update", "allowed_roots", "denied_paths")
+        return {k: getattr(self, k)[:] if isinstance(getattr(self, k), list) else getattr(self, k)
+                for k in keys}
+
     def _keep_hand_switches(self) -> None:
-        """`voice` and `talk` are only ever set by hand, so an edit in the file wins
-        over this process's copy. 23 Nov 2026: dictation was switched back on
-        in config.toml, the running daemon wrote its startup `voice = false`
+        """Preserve hand edits to switches and path policy when recording devices.
+
+        An edit in the file wins over this process's copy. 23 Nov 2026: dictation
+        was switched back on in config.toml, the running daemon wrote its startup `voice = false`
         over it on the next save, and the restart the next morning came up
         with dictation off again. The process still needs a restart to act on
         the new value; this only keeps the edit from being undone."""
@@ -586,16 +593,16 @@ class Config:
         # or wrote it is a hand edit; one changed in memory (a test, a future
         # setting in the app) still wins.
         seen = getattr(self, "_hand_seen", {})
-        for key in ("voice", "talk"):
+        for key in self._hand_values():
             if key in raw:
-                on = raw[key] is not False if key == "voice" else self._talk_on(raw)
+                on = (raw[key] is not False if key == "voice" else
+                      self._talk_on(raw) if key == "talk" else raw[key])
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
         # The name is only ever set by hand, so the file wins outright: a line
         # deleted to clear it is a cleared name, not one to write back.
         name = raw.get("owner_name")
         self.owner_name = name if isinstance(name, str) else ""
-        self._hand_seen = {"voice": self.voice, "talk": self.talk}
 
     def _keep_link(self) -> None:
         """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and
