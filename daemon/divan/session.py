@@ -1221,6 +1221,9 @@ class ChatSession:
                 break
 
     async def _run_provider(self, prompt: str, attachments: list[dict] | None):
+        if self._stopped.is_set():
+            from .providers.base import TurnResult
+            return TurnResult(None, None, None, None, None, stop_reason="interrupted")
         # A retry is a different handoff: a previous refusal's completion must
         # never acknowledge a new request that has not reached the CLI yet.
         turn_id = str(uuid.uuid4())

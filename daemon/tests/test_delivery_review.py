@@ -1339,6 +1339,33 @@ def test_stop_before_provider_swap_does_not_replace_or_close_it(rig):
     asyncio.run(go())
 
 
+def test_stop_before_provider_dispatch_preserves_cancelled_delivery(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        entered, release = asyncio.Event(), asyncio.Event()
+        dispatch = session._run_provider
+
+        async def delayed_dispatch(prompt, attachments):
+            entered.set()
+            await release.wait()
+            return await dispatch(prompt, attachments)
+
+        session._run_provider = delayed_dispatch
+        await send(host, cid)
+        await entered.wait()
+        turn_id = session._turn_id
+        await session.interrupt()
+        release.set()
+        await asyncio.wait_for(session.running, 1)
+        assert rig[1][cid].calls == []
+        assert session._turn_id == turn_id
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'cancelled'
+        assert host.db.get_chat(cid)['status'] == 'idle'
+    asyncio.run(go())
+
+
 def test_office_reports_durable_failure_code_and_never_restarts_that_identity(rig):
     async def go():
         host = rig[0]()
