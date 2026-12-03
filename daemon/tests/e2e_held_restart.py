@@ -46,7 +46,10 @@ from divan.__main__ import _protocol  # noqa: E402
 WORK = Path(tempfile.mkdtemp(prefix="dve2e-work-", dir=os.environ.get("TMPDIR"))).resolve()
 LOG = HOME / "cli.jsonl"
 ENV = {**os.environ, "DIVAN_HOME": str(HOME), "DIVAN_PORT": str(PORT),
-       "CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK": "1", "FAKE_LOG": str(LOG)}
+       "CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK": "1", "FAKE_LOG": str(LOG),
+       # The relay and the holder run `-m divan.held` from the chat's folder:
+       # without this they are the installed checkout's, not the code under test.
+       "PYTHONPATH": str(DAEMON)}
 if not REAL:
     ENV["DIVAN_CLAUDE_CLI"] = str(HERE / "fake_claude.py")
     ENV["DIVAN_CODEX_CLI"] = str(HERE / "fake_codex.py")

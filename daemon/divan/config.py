@@ -591,10 +591,12 @@ class Config:
                 on = raw[key] is not False if key == "voice" else self._talk_on(raw)
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
-        # The name is only ever set by hand, so the file wins outright: a line
+        # The name and the call transcript are only ever set by hand, so the
+        # file wins outright: a line
         # deleted to clear it is a cleared name, not one to write back.
         name = raw.get("owner_name")
         self.owner_name = name if isinstance(name, str) else ""
+        self.talk_transcript = raw.get("talk_transcript") is True
         self._hand_seen = {"voice": self.voice, "talk": self.talk}
 
     def _keep_link(self) -> None:

@@ -56,3 +56,14 @@ def test_owner_name_set_by_hand_survives_a_save():
     cfgmod.CONFIG_PATH.write_text("\n".join(lines) + "\n")
     running.save()                       # the line deleted by hand clears it
     assert Config.load().owner_name == ""
+
+
+def test_call_transcript_switched_on_by_hand_survives_a_save():
+    """3 Dec 2026: `talk_transcript = true` went into the file, the running
+    daemon's next save wrote its `false` back, and the restart came up off."""
+    Config.load()
+    running = Config.load()              # started with the transcript off
+    _set("talk_transcript", "true")
+    running.save()
+    assert running.talk_transcript is True   # the next call records, no restart
+    assert Config.load().talk_transcript is True

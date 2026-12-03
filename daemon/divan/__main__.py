@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -66,8 +67,28 @@ def cmd_serve(args: argparse.Namespace) -> None:
     here = lan_ip()
     srv.lan_addrs = [b for b in binds if here and b == here]
 
+    class Uvicorn(uvicorn.Server):
+        """A SIGTERM stops every server and lets this process finish its own way.
+
+        uvicorn raises the signal again once its server is down, which killed
+        the process before `detach_all` let go of the held CLIs, and each relay
+        then stopped its chat's turn (3 Dec 2026). And with one server per
+        address, the signal reached only the one whose handler came last."""
+
+        @contextlib.contextmanager
+        def capture_signals(self):
+            with super().capture_signals():
+                yield
+                self._captured_signals.clear()
+
+        def handle_exit(self, sig, frame) -> None:
+            super().handle_exit(sig, frame)
+            for s in servers:
+                s.should_exit = True
+
+    servers: list = []
+
     async def main() -> None:
-        servers = []
         for host in binds:
             # uvicorn's own websocket keepalive tears every connection down at
             # exactly ws_ping_interval + ws_ping_timeout, whether or not the
@@ -91,13 +112,13 @@ def cmd_serve(args: argparse.Namespace) -> None:
                                 proxy_headers=False,
                                 ws_ping_interval=None, ws_ping_timeout=None,
                                 timeout_graceful_shutdown=10)
-            servers.append(uvicorn.Server(uc))
+            servers.append(Uvicorn(uc))
         # The board (Plane) on port + 1, beside every address the panel is on:
         # its own origin, framed by the panel (plane_gateway.py).
         gateway = srv.plane_gateway(binds)
         if gateway is not None:
             for host in binds:
-                servers.append(uvicorn.Server(uvicorn.Config(
+                servers.append(Uvicorn(uvicorn.Config(
                     gateway, host=host, port=cfg.port + 1, log_level="warning",
                     proxy_headers=False,
                     ws_ping_interval=None, ws_ping_timeout=None, timeout_graceful_shutdown=5)))

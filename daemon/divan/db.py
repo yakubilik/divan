@@ -160,23 +160,40 @@ class DB:
         for cid in chat_ids:
             self._close_open_tools(cid)
             msgs = self._unanswered_messages(cid)
-            if not msgs:
-                # Nothing on disk to run again — a turn the model opened by
-                # itself, or a chat whose question is already answered.
-                self.close_interrupted_turn(cid)
-                continue
-            seq = msgs[-1]["seq"]
+            if msgs:
+                seq = msgs[-1]["seq"]
+                run = [(m["text"], m["attachments"]) for m in msgs]
+            else:
+                # No question on disk: a turn the model opened by itself, when a
+                # background job it started came back. Its session still has the
+                # work, so it is told to carry on. 3 Dec 2026: such a turn was cut
+                # by a restart and the chat only said "send again", which nobody
+                # could, having sent nothing.
+                chat = self.get_chat(cid) or {}
+                if not chat.get("provider_session_id"):
+                    self.close_interrupted_turn(cid)
+                    continue
+                seq = -self._last_turn_end(cid)   # apart from any message's seq
+                run = [(self.CARRY_ON, [])]
             prev = tries.get(cid) or {}
             n = int(prev.get("tries", 0)) if prev.get("seq") == seq else 0
             if n >= self.RESUME_TRIES:
                 self.close_interrupted_turn(cid, again=True)
                 continue
             spent[cid] = {"seq": seq, "tries": n + 1}
-            plans.append({"chat_id": cid,
-                          "messages": [(m["text"], m["attachments"]) for m in msgs]})
+            plans.append({"chat_id": cid, "messages": run})
         if spent != tries:
             self.meta_set("resume_tries", spent)
         return plans
+
+    CARRY_ON = ("Divan restarted while you were working on this, so the last tool call "
+                "may not have finished. Check where things stand and carry on.")
+
+    def _last_turn_end(self, chat_id: str) -> int:
+        row = self._c.execute(
+            "SELECT MAX(seq) FROM events WHERE chat_id=? AND type IN ('turn.done', 'turn.error')",
+            (chat_id,)).fetchone()
+        return int(row[0] or 0)
 
     def _close_open_tools(self, chat_id: str) -> None:
         """End the calls the dead turn left open. Their CLI is gone, so no
