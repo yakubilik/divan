@@ -5,6 +5,7 @@ import asyncio
 import os
 import logging
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -822,18 +823,20 @@ class ClaudeProvider(Provider):
         return self._spoken > 0
 
     # ── the turn ───────────────────────────────────────────────────────────
-    async def _query_delivery(self, client, prompt: str) -> None:
-        if self.delivery_id is None:
+    async def _query_delivery(self, client, prompt: str, *, delivery_id: str | None = None) -> None:
+        identity = delivery_id or self.delivery_id
+        if identity is None:
             await client.query(prompt)
             return
 
         async def message():
-            yield {"type": "user", "uuid": self.delivery_id,
+            yield {"type": "user", "uuid": identity,
                    "message": {"role": "user", "content": prompt},
                    "parent_tool_use_id": None}
 
         await client.query(message())
-        self.submitted_delivery_id = self.delivery_id
+        if delivery_id is None:
+            self.submitted_delivery_id = identity
 
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         # Claimed before the client exists: connecting emits hook events and
@@ -873,7 +876,7 @@ class ClaudeProvider(Provider):
 
         return await self._drain(started)
 
-    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool:
+    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool | str:
         # Only into a turn this provider is draining: with none in flight the
         # CLI would open a turn nobody is reading, and the message belongs in
         # the session's queue instead. The CLI delivers it right after the
@@ -884,12 +887,13 @@ class ClaudeProvider(Provider):
             return False
         if attachments:
             prompt = f"{prompt}\n\n{describe_attachments(attachments)}"
+        identity = str(uuid.uuid4())
         try:
-            await self._client.query(prompt)
+            await self._query_delivery(self._client, prompt, delivery_id=identity)
         except Exception as exc:
             log.warning("steer failed, queueing instead: %s", exc)
             return False
-        return True
+        return identity
 
     async def run_continuation(self) -> TurnResult:
         """Drain a turn the model began on its own. Nothing is asked of it."""

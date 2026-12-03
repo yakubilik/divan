@@ -223,7 +223,7 @@ class Provider(ABC):
         """True when the model has said something no turn has claimed yet."""
         return False
 
-    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool:
+    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool | str:
         """Hand the model a message while a turn is in flight.
 
         The model reads it at its next step — after the tool it is running
@@ -231,6 +231,8 @@ class Provider(ABC):
         running Claude Code session works. Returns False when the provider
         cannot do that (no turn in flight, or a tool that only takes input
         between turns); the session then queues the message instead.
+        A held provider returns the accepted request's native receipt ID so
+        recovery can recognise it even inside a self-started background turn.
         """
         return False
 

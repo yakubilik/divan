@@ -1195,3 +1195,160 @@ def test_office_reports_durable_failure_code_and_never_restarts_that_identity(ri
         await session.running
         assert [c[0] for c in rig[1][cid].calls] == ['Office dummy']
     asyncio.run(go())
+
+
+@pytest.mark.parametrize('background', [False, True])
+@pytest.mark.parametrize('completed', [False, True])
+def test_steering_receipts_prevent_replay_after_restart(rig, tmp_path, monkeypatch, background, completed):
+    from claude_agent_sdk import ClaudeSDKClient
+
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        state_path = tmp_path / 'steering-holder.json'
+        monkeypatch.setattr(held, 'state_path', lambda key: state_path)
+        holder = held.Holder(cid, 'claude', 'dummy', [])
+        pipe = SimpleNamespace(write=Mock(), drain=AsyncMock())
+        holder.proc = SimpleNamespace(pid=1, stdin=pipe)
+        client = ClaudeSDKClient()
+        client._query = object()
+        client._transport = SimpleNamespace(write=holder._from_client)
+        provider = ClaudeProvider(ProviderConfig(model='dummy', effort=None, perm_mode='bypass',
+                                                 cwd='/tmp', session_id=None, chat_id=cid),
+                                  session.emit, AsyncMock())
+        provider._client = client
+        provider._ensure_client = AsyncMock(return_value=client)
+        provider.close = AsyncMock()
+        provider.skills_note = 'Dummy skill note'
+        rig[1][cid] = provider
+        entered, finish = asyncio.Event(), asyncio.Event()
+        drains = 0
+
+        async def drain(*args, **kwargs):
+            nonlocal drains
+            drains += 1
+            if background and drains == 1:
+                holder._classify_out(0, {'type': 'result'})
+                provider._turn_active = False
+                provider._spoken = 1  # A background helper speaks after the first result.
+                return TurnResult(None, None, {}, 1, 1)
+            provider._spoken = 0
+            entered.set()
+            await finish.wait()
+            return TurnResult(None, None, {}, 1, 1)
+        provider._drain = drain
+        await send(host, cid, 'First dummy', 'first')
+        await entered.wait()
+        for mid in ('addition-one', 'addition-two'):
+            assert not (await send(host, cid, mid, mid))['queued']
+        # Save the real holder state, not the session's idea of a receipt.
+        if completed:
+            holder._classify_out(1, {'type': 'result'})
+        state = json.loads(state_path.read_text())
+        await session.detach()
+        assert provider.skills_told == 'Dummy skill note'
+        resumed = Provider()
+        rig[1][cid] = resumed
+        restarted = SessionManager(host.db, host.cfg, host.broadcast, AsyncMock()).get(cid)
+        await restarted.attach(state)
+        await restarted.resume([(m['text'], m['attachments'], m['seq'])
+                                for m in host.db.deliveries(cid, ('running', 'pending'))])
+        if restarted.running:
+            await restarted.running
+        assert resumed.calls == ([] if completed else [(None, None)])
+        assert host.db.deliveries(cid, ('running', 'pending')) == []
+        requests = [json.loads(c.args[0]) for c in pipe.write.call_args_list]
+        assert len(requests) == 3
+        assert len({m.get('uuid') for m in requests}) == 3
+        assert host.db.delivery(cid, 'addition-two')['state'] == 'done'
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('checkpoint', ['routing', 'preparation', 'steering'])
+@pytest.mark.parametrize('shutdown', [False, True])
+def test_disconnected_chat_send_stays_owned_but_shutdown_can_cancel(rig, checkpoint, shutdown):
+    from starlette.websockets import WebSocketDisconnect
+
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        entered, release, first_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        host._route_first = AsyncMock()
+        if checkpoint == 'steering':
+            provider = rig[1].setdefault(cid, Provider())
+            provider.gates = [first_done]
+            await send(host, cid, 'First dummy', 'first')
+            await until(lambda: len(provider.calls) == 1)
+            async def steer(*args):
+                entered.set()
+                await release.wait()
+                return True
+            provider.steer = steer
+        else:
+            original = host._route_first if checkpoint == 'routing' else session._prepare
+            async def paused(*args, **kwargs):
+                entered.set()
+                await release.wait()
+                return await original(*args, **kwargs)
+            if checkpoint == 'routing':
+                host._route_first = paused
+            else:
+                session._prepare = paused
+        dev = SimpleNamespace(id='dummy-phone', name='Dummy', last_seen=0, push_token=None)
+        host.clients, host.conns, host.outbox, host.writers, host._dispatches = {}, {}, {}, {}, set()
+        host.cfg.record = Mock()
+        host.terms = SimpleNamespace(detach=Mock())
+        host._auth = lambda ws: (dev, '')
+        host._still_paired, host.host_info = lambda did: True, lambda: {}
+        async def writer(*args):
+            await asyncio.Event().wait()
+        host._writer = writer
+
+        class Socket:
+            headers, query_params = {}, {}
+            client = SimpleNamespace(host='127.0.0.1')
+            requested = False
+            accept = AsyncMock()
+            async def receive_text(self):
+                if not self.requested:
+                    self.requested = True
+                    return json.dumps({'id': 'send', 'type': 'chat.send', 'data': {
+                        'chat_id': cid, 'client_id': 'disconnected', 'text': 'Dummy after disconnect'}})
+                await entered.wait()
+                raise WebSocketDisconnect(1000)
+        try:
+            await asyncio.wait_for(host.ws_endpoint(Socket()), 1)
+            assert len(host._dispatches) == 1
+            requests = list(host._dispatches)
+            if shutdown:
+                # Match __main__ shutdown: no shielded, untracked handoff may
+                # outlive cancellation and start a provider after detachment.
+                for task in requests:
+                    task.cancel()
+                await asyncio.wait_for(asyncio.gather(*requests, return_exceptions=True), 1)
+                assert not host._dispatches
+                release.set()
+                await asyncio.sleep(0)
+                assert not host._sent.get((cid, 'disconnected'))
+                assert len(rig[1].get(cid, Provider()).calls) == (1 if checkpoint == 'steering' else 0)
+            else:
+                duplicate = asyncio.create_task(send(host, cid, 'Dummy after disconnect', 'disconnected'))
+                await asyncio.sleep(0)
+                release.set()
+                await asyncio.wait_for(asyncio.gather(*requests), 1)
+                assert (await duplicate)['accepted']
+                first_done.set()
+                await session.running
+                assert not host._dispatches
+                assert host.db.delivery(cid, 'disconnected')['state'] == 'done'
+                assert len(host.db.tail_events(cid, ('message.user',))) == (2 if checkpoint == 'steering' else 1)
+                assert len(rig[1][cid].calls) == 1
+        finally:
+            for task in list(host._dispatches):
+                task.cancel()
+            await asyncio.gather(*host._dispatches, return_exceptions=True)
+            if session.running and not session.running.done():
+                await session.detach()
+    asyncio.run(go())

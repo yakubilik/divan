@@ -791,6 +791,12 @@ class ChatSession:
                 self.last_active = time.monotonic()
                 steered = (not self._stopped.is_set() and not self.queued and self.provider is not None
                            and await self.provider.steer(text, attachments or []))
+                if isinstance(steered, str):
+                    # The whole turn completes together. Bind its unfinished
+                    # messages to this accepted request, including a background
+                    # continuation whose local turn ID never reached the holder.
+                    self.db.delivery_turn(self.chat_id, self._turn_id, steered)
+                    self._turn_id = steered
                 ev = await self.emit("message.user", {"text": text, "attachments": attachments or [],
                                                      **({} if steered else {"queued": True}), **said}, True)
                 if steered:

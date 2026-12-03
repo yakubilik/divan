@@ -3001,6 +3001,7 @@ class Server:
                                 "seq": None, "data": self.host_info(), "ts": time.time()})
         code, reason = None, ""
         pending: set[asyncio.Task] = set()
+        sends: set[asyncio.Task] = set()
         try:
             while True:
                 raw = await ws.receive_text()
@@ -3032,6 +3033,9 @@ class Server:
                 task.add_done_callback(pending.discard)
                 self._dispatches.add(task)
                 task.add_done_callback(self._dispatches.discard)
+                if req["type"] == "chat.send":
+                    sends.add(task)
+                    task.add_done_callback(sends.discard)
                 if req["type"] in URGENT_TYPES:
                     # Keep heartbeats tracked, with at most one beyond the
                     # normal request limit while this receive loop waits.
@@ -3042,9 +3046,14 @@ class Server:
             log.warning("ws loop error: %s", exc)
             code, reason = "error", str(exc)
         finally:
-            for task in pending:
+            # A socket owns reads, but the daemon owns an accepted send. Losing
+            # its ack must not cancel preparation or steering halfway through.
+            # These tasks stay in _dispatches: shutdown can still cancel them
+            # before detaching sessions, without waiting on this socket.
+            cancelled = pending - sends
+            for task in cancelled:
                 task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            await asyncio.gather(*cancelled, return_exceptions=True)
             self._drop(ws)
             self.conns.pop(ws, None)
             dev.last_seen = time.time()
