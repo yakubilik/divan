@@ -5,6 +5,9 @@ const { Outbox } = require('../src/outbox.ts');
 const { OUTBOX_STORAGE } = require('../src/outbox-storage.ts');
 const { File, Directory, Paths, reset } = require('./memory-files.cjs');
 const C = require('../src/render-cache.ts');
+const Secure = require('expo-secure-store');
+Secure.__esModule = true;
+delete require.cache[require.resolve('../src/store.ts')];
 const { useStore, history } = require('../src/store.ts');
 const { client } = require('../src/ws.ts');
 const tick = () => new Promise((r) => setImmediate(r));
@@ -109,6 +112,26 @@ async function main() {
   client.call = async (type) => { if (type === 'chat.send') throw offline(); return {}; };
   client.connect = () => {};
   await useStore.getState().send('chat', 'remove this pending message', []);
+  await tick();
+  const pending = useStore.getState().outbox;
+  const persisted = await OUTBOX_STORAGE.read();
+  const secureWrite = Secure.setItemAsync;
+  for (const failedKey of ['rac.defaults', 'rac.hosts']) {
+    Secure.setItemAsync = async (key, value) => {
+      if (key === failedKey) throw Error('dummy pairing write unavailable');
+      return secureWrite(key, value);
+    };
+    await assert.rejects(useStore.getState().removeHost('a', true), /pairing write unavailable/);
+    assert.equal(useStore.getState().hosts[0], host, 'failed removal keeps the pairing');
+    assert.deepEqual(useStore.getState().outbox, pending, 'failed removal keeps pending messages');
+    assert.equal(await OUTBOX_STORAGE.read(), persisted, 'failed removal keeps the durable queue');
+    assert.equal(disposed, 0, 'failed removal does not destroy cached presentation');
+    const restart = rig(); await restart.box.load(); restart.box.stop();
+    assert(restart.box.items.some((m) => m.host === 'a' && m.text === 'remove this pending message'));
+  }
+  Secure.setItemAsync = secureWrite;
+  await useStore.getState().send('chat', 'send after failed removal', []);
+  assert(useStore.getState().outbox.some((m) => m.text === 'send after failed removal'));
   await useStore.getState().removeHost('a', true);
   assert(!useStore.getState().outbox.some((m) => m.host === 'a'));
   assert(!JSON.parse(await OUTBOX_STORAGE.read()).some((m) => m.host === 'a'));

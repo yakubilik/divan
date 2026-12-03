@@ -300,9 +300,10 @@ export class Outbox {
 
   /** The removal confirmation includes every pending message for this host.
    *  Block new sends immediately, including while its disk write is pending. */
+  blockHost(host: string) { this.removedHosts.add(host); this.schedule(); }
+
   async forgetHost(host: string) {
-    this.removedHosts.add(host);
-    this.schedule();
+    this.blockHost(host);
     try {
       await this.load();
       await this.commit((items) => items.filter((m) => m.host !== host));
@@ -314,7 +315,7 @@ export class Outbox {
     }
   }
 
-  allowHost(host: string) { this.removedHosts.delete(host); }
+  allowHost(host: string) { this.removedHosts.delete(host); this.schedule(); }
 
   stop() { this.stopped = true; if (this.timer) clearInterval(this.timer); this.timer = null; }
 }

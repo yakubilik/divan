@@ -1206,9 +1206,9 @@ export const useStore = create<State>((set, get) => {
       }
       // The selected computer may have changed while revocation was pending.
       if (get().hosts.find((h) => h.id === id)?.token !== gone.token) return;
-      await outbox.forgetHost(id);
-      if (get().hosts.find((h) => h.id === id)?.token !== gone.token) return;
-      clearRenderCaches();
+      // Stop new sends while saving the removal, but retain pending work until
+      // the pairing write succeeds. A storage error must leave it retryable.
+      outbox.blockHost(id);
       const wasActive = get().activeHostId === id;
       const hosts = get().hosts.filter((h) => h.id !== id);
       const active = wasActive ? (hosts[0]?.id ?? null) : get().activeHostId;
@@ -1218,13 +1218,15 @@ export const useStore = create<State>((set, get) => {
       // of the merged view: unreachable keeps its last answer, unpaired is gone.
       const divan = { ...get().divan };
       delete divan[id];
-      set({ divan });
       try {
         await persistDefaults(byHost);
         await persistHosts(hosts, active);
       } catch (e) { outbox.allowHost(id); throw e; }
+      set({ divan });
+      clearRenderCaches();
       unreach(gone, hosts);
       if (wasActive) connectTo(hosts.find((h) => h.id === active) ?? null);
+      await outbox.forgetHost(id);
       await history.forgetHost(id);       // after the old connection can no longer write copies
     },
 
