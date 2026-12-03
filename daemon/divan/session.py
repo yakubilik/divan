@@ -1064,7 +1064,10 @@ class ChatSession:
                 await self._swap_provider(settled)
                 self._recap = (None if settled.get("provider_session_id")
                                else self._build_recap(text or ""))
-            await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
+            if text == getattr(self.db, "CARRY_ON", None):
+                await self._set_status("running")
+            else:
+                await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
         while True:
             await self._turn(text, attachments, continuation)
             continuation = False
