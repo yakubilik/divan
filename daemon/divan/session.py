@@ -653,9 +653,11 @@ class ChatSession:
         again: the account that came back may not be the one the chat is on.
         """
         for _ in range(MAX_WAITS):
+            if self._stopped.is_set():
+                return None
             if not isinstance(plan, Wait):
                 break
-            if self._stopped.is_set() or not await self._wait_for_reset(plan.until, plan.stay):
+            if not await self._wait_for_reset(plan.until, plan.stay):
                 return None
             chat = self.db.get_chat(self.chat_id) or chat
             # A CLI process that sat through a long sleep is not one to trust.
