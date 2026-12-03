@@ -123,6 +123,44 @@ try {
     assert.equal(field().value, '');
     await render(null);
   }
+  console.log('failed acknowledgement checkpoints stay visible and retry the durable ID');
+  for (const kind of ['chat', 'home']) {
+    const requests = [], executed = new Set();
+    const setItem = w.Storage.prototype.setItem;
+    let failCheckpoint = true;
+    transport = async (_host, method, data) => {
+      assert.equal(method, 'chat.send');
+      requests.push(data.client_id);
+      executed.add(data.client_id); // The daemon deduplicates accepted client IDs.
+      if (failCheckpoint) w.Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith('rac.delivery.')) throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+        return setItem.call(this, key, value);
+      };
+      return { accepted: true, client_id: data.client_id };
+    };
+    const submit = (text, files, id) => send('studio', 'c1', text, files, id);
+    await render(kind === 'chat'
+      ? h(ChatComposer, { ...base, onSend: submit })
+      : h(Composer, { view: { projects: [] }, onAsk: (text, _scope, _picks, files, id) => submit(text, files, id) }));
+    await type(field(), `Checkpoint from ${kind}`);
+    try {
+      await click(sendButton());
+      assert.equal(field().value, `Checkpoint from ${kind}`);
+      assert.match(doc.body.textContent, /Storage quota exceeded/);
+    } finally { w.Storage.prototype.setItem = setItem; }
+    failCheckpoint = false;
+    const panel = await reloadPanel();
+    const retry = (text, files, id) => panel.send('studio', 'c1', text, files, id);
+    await render(kind === 'chat'
+      ? h(panel.ChatComposer, { ...base, onSend: retry })
+      : h(panel.Composer, { view: { projects: [] }, onAsk: (text, _scope, _picks, files, id) => retry(text, files, id) }));
+    await click(sendButton());
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0], requests[1]);
+    assert.equal(executed.size, 1, 'checkpoint failure cannot create a duplicate message after reload');
+    assert.equal(field().value, '');
+    await render(null);
+  }
   console.log('send failure, stable retry and durable acknowledgement');
   const attached = { path: '/dummy/note.txt', name: 'note.txt', kind: 'file' };
   const sent = [];
@@ -296,6 +334,35 @@ try {
   assert.equal(requests[1].target, 'studio');
   assert.deepEqual(requests[0].attachments, requests[1].attachments);
   useFleet.setState({ focus: 'studio' });
+
+  console.log('retiring from another tab preserves an ongoing partial-upload callback');
+  const uploading = deferred(), continueUpload = deferred();
+  let concurrentUploads = 0;
+  const concurrentSends = [];
+  transport = async (_host, method, data) => {
+    if (method === 'chat.create') return chat({ id: 'ongoing' });
+    assert.equal(method, 'chat.send');
+    concurrentSends.push(data);
+    return { accepted: true, client_id: data.client_id };
+  };
+  globalThis.fetch = async () => {
+    const index = ++concurrentUploads;
+    if (index === 2) { uploading.resolve(); await continueUpload.promise; }
+    return { ok: true, json: async () => ({ path: `/dummy/ongoing-${index}` }) };
+  };
+  const ongoing = D.beginDelivery('ongoing-key', 'Both files', files);
+  const inFlight = tell('Both files', null, { agent: null }, files, ongoing);
+  await uploading.promise;
+  const editingTab = await reloadPanel();
+  editingTab.supersedeDeliveries('ongoing-key');
+  continueUpload.resolve();
+  await inFlight;
+  D.releaseDelivery(ongoing);
+  assert.equal(concurrentUploads, 2);
+  assert.deepEqual(concurrentSends[0].attachments, [{ path: '/dummy/ongoing-1' }, { path: '/dummy/ongoing-2' }]);
+  assert.equal(concurrentSends[0].chat_id, 'ongoing');
+  assert.equal(concurrentSends[0].client_id, ongoing);
+  assert.equal((await reloadPanel()).delivery(ongoing), undefined);
 
   console.log('a repository-less product hint survives initial delivery and reload retry');
   let scopedCreates = 0;

@@ -14,7 +14,7 @@
  *  microphone, the way they are in a chat's own box. They are held here and go
  *  up with the send: the chat they belong to does not exist until then.
  */
-import { beginDelivery, finishDelivery, sendsOnEnter, type SendFile } from '../lib/delivery';
+import { beginDelivery, releaseDelivery, finishDelivery, sendsOnEnter, type SendFile } from '../lib/delivery';
 import { appendAttachments, draftAttached, draftKey, draftText, useDrafts } from '../lib/drafts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DivanView } from '../lib/divan';
@@ -178,8 +178,9 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
     submitting.current = true;
     setBusy(true);
     setSaid(null);
+    let clientId: string | undefined;
     try {
-      const clientId = beginDelivery(key, m.text, files);
+      clientId = beginDelivery(key, m.text, files);
       const m2 = readModel(picks.model);
       await onAsk(words, scope, {
         ...(m2 ? { provider: m2.provider, model: m2.model } : {}),
@@ -193,6 +194,7 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
     } catch (e: any) {
       setSaid({ text: e?.message ?? 'That did not reach the computer', error: true });
     } finally {
+      if (clientId) releaseDelivery(clientId);
       submitting.current = false;
       setBusy(false);
     }

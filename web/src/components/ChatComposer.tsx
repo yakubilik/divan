@@ -26,7 +26,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { appendAttachments, draftAttached, draftKey, draftText, missingAttachment, useDrafts } from '../lib/drafts';
-import { beginDelivery, delivery, saveDelivery, finishDelivery, newDeliveryId, requireFile, sendsOnEnter } from '../lib/delivery';
+import { beginDelivery, releaseDelivery, delivery, saveDelivery, finishDelivery, newDeliveryId, requireFile, sendsOnEnter } from '../lib/delivery';
 import { t as translate, sendError } from '../lib/i18n';
 import { C, R } from '../lib/theme';
 import { Icon, P, Spinner, mono } from '../ui/kit';
@@ -241,8 +241,9 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     if (!words && !pending.length) return;
     submitting.current = true;
     setStarting(true); setError(null);
+    let clientId: string | undefined;
     try {
-      const clientId = beginDelivery(key, text, pending);
+      clientId = beginDelivery(key, text, pending);
       const attached = chat ? [...(delivery(clientId)?.uploaded ?? [])] : [];
       for (const a of pending.slice(attached.length)) {
         if (chat && (a.file || a.missingFile)) {
@@ -259,7 +260,10 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
       useDrafts.getState().acknowledge(key, text, pending);
       finishDelivery(clientId);
     } catch (e: any) { setError(e?.message || sendError(e)); }
-    finally { submitting.current = false; setStarting(false); }
+    finally {
+      if (clientId) releaseDelivery(clientId);
+      submitting.current = false; setStarting(false);
+    }
   };
 
   const folder = chat?.cwd.split(/[/\\]/).pop();

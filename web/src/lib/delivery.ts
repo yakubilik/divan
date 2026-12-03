@@ -5,6 +5,9 @@ import { t } from './i18n';
 
 const KEY = 'rac.deliveries.v1';
 const PREFIX = 'rac.delivery.v2/';
+const CHECKPOINT = 'rac.delivery.checkpoint.v1/';
+// Only running composer callbacks need a retired intent's completed steps.
+const running = new Map<string, Delivery>();
 export interface Delivery {
   id: string;
   key: string;
@@ -55,7 +58,7 @@ function readLegacy(): Record<string, Delivery> {
       d && typeof d.id === 'string' && typeof d.key === 'string' && typeof d.signature === 'string')) as Record<string, Delivery>;
   } catch { return {}; }
 }
-export function delivery(id: string): Delivery | undefined {
+function registration(id: string): Delivery | undefined {
   const raw = localStorage.getItem(PREFIX + id);
   if (raw === null) return readLegacy()[id];
   try {
@@ -63,14 +66,27 @@ export function delivery(id: string): Delivery | undefined {
     return d && d.id === id && typeof d.key === 'string' && typeof d.signature === 'string' ? d : undefined;
   } catch { return undefined; }
 }
+function storedDelivery(id: string): Delivery | undefined {
+  const d = registration(id);
+  if (!d) return undefined;
+  try {
+    const steps = JSON.parse(localStorage.getItem(CHECKPOINT + id) || '{}');
+    return { ...d, ...steps, id: d.id, key: d.key, signature: d.signature };
+  } catch { return d; }
+}
+export function delivery(id: string): Delivery | undefined {
+  return storedDelivery(id) ?? running.get(id);
+}
 function read(): Record<string, Delivery> {
-  const records = readLegacy();
+  const ids = new Set(Object.keys(readLegacy()));
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (!key?.startsWith(PREFIX)) continue;
-    const id = key.slice(PREFIX.length);
-    const d = delivery(id);
-    if (d) records[id] = d; else delete records[id];
+    if (key?.startsWith(PREFIX)) ids.add(key.slice(PREFIX.length));
+  }
+  const records: Record<string, Delivery> = {};
+  for (const id of ids) {
+    const d = storedDelivery(id);
+    if (d) records[id] = d;
   }
   return records;
 }
@@ -86,32 +102,77 @@ export const newDeliveryId = (): string => Array.from(crypto.getRandomValues(new
   (byte) => byte.toString(16).padStart(2, '0')).join('');
 
 export function beginDelivery(key: string, text: string, attached: any[]): string {
+  collectSuperseded();
   const signature = JSON.stringify([text, attached.map(attachmentIdentity)]);
   const previous = Object.values(read()).find((d) => d.key === key && d.signature === signature && !d.superseded);
-  if (previous && !previous.failed) return previous.id;
+  if (previous && !previous.failed) {
+    running.set(previous.id, previous);
+    return previous.id;
+  }
   const id = newDeliveryId();
   // Retrying a durable refusal creates another request. Lost acknowledgements
   // retain their identity, along with completed setup steps.
-  persist({ ...previous, id, key, signature, failed: false, ack: undefined });
+  const next = { ...previous, id, key, signature, failed: false, ack: undefined };
+  persist(next);
+  running.set(id, next);
   if (previous) finishDelivery(previous.id);
   return id;
 }
-/** Editing a draft starts a separate intent even if its text later matches.
- * Keep old records available to in-flight callbacks, but never retry them from
- * the changed composer. An unchanged draft still retries across reloads. */
+/** Editing retires the retry identity. Each tab's running callback keeps its
+ * own steps until it settles; it must not resurrect the abandoned journal. */
 export function supersedeDeliveries(key: string) {
-  const current = Object.values(read()).filter((d) => d.key === key && !d.superseded);
-  for (const d of current) saveDelivery(d.id, { superseded: true });
+  for (const d of Object.values(read()).filter((d) => d.key === key)) finishDelivery(d.id, true);
+  compactLegacy();
 }
 export function saveDelivery(id: string, patch: Partial<Delivery>) {
-  const current = delivery(id);
-  if (current) persist({ ...current, ...patch });
+  const stored = storedDelivery(id);
+  const current = stored ?? running.get(id);
+  if (!current) return;
+  const next = { ...current, ...patch };
+  // Persist checkpoints before using them. Quota failures stop the send while
+  // its previously durable ID remains available for an unchanged retry.
+  if (stored) {
+    // Checkpoints never recreate registrations. A callback preempted by another
+    // tab's retirement may write an orphan, but that cannot revive its ID.
+    const { id: _id, key: _key, signature: _signature, ...steps } = next;
+    localStorage.setItem(CHECKPOINT + id, JSON.stringify(steps));
+  }
+  if (running.has(id)) running.set(id, next);
 }
-export function finishDelivery(id: string) {
-  // Keep the v1 map read-only: migrating a cached whole map could resurrect
-  // another tab's completed send. A tombstone masks only this legacy record.
-  if (readLegacy()[id]) localStorage.setItem(PREFIX + id, 'null');
-  else localStorage.removeItem(PREFIX + id);
+export function releaseDelivery(id: string) {
+  running.delete(id);
+}
+export function finishDelivery(id: string, retiring = false) {
+  // Tombstones also outlive v1 compaction: a concurrently read legacy snapshot
+  // may still be written by another tab's compactor.
+  if (readLegacy()[id] || localStorage.getItem(PREFIX + id) === 'null') {
+    localStorage.setItem(PREFIX + id, 'null');
+  } else localStorage.removeItem(PREFIX + id);
+  localStorage.removeItem(CHECKPOINT + id);
+  if (!retiring) releaseDelivery(id);
+}
+function compactLegacy() {
+  const legacy = readLegacy();
+  const kept = Object.fromEntries(Object.entries(legacy).filter(([id, d]) =>
+    !d.superseded && localStorage.getItem(PREFIX + id) !== 'null'));
+  if (Object.keys(kept).length !== Object.keys(legacy).length) {
+    localStorage.setItem(KEY, JSON.stringify(kept));
+  }
+}
+function collectSuperseded() {
+  // Retired v1 entries already carry their terminal marker. Shrink that map
+  // first, even when there is no quota left for an additional tombstone.
+  compactLegacy();
+  // Older builds left retired payloads behind. Never collect by age or size:
+  // an unchanged request with a lost ACK must retain its identity indefinitely.
+  for (const d of Object.values(read())) if (d.superseded) finishDelivery(d.id, true);
+  compactLegacy();
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
+  for (const key of keys) {
+    if (key?.startsWith(CHECKPOINT) && !registration(key.slice(CHECKPOINT.length))) {
+      localStorage.removeItem(key);
+    }
+  }
 }
 
 /** Enter belongs to the input method until the candidate has been committed.
