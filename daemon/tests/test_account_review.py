@@ -236,6 +236,38 @@ def test_quota_follows_provider_after_chat_account_change(host, tmp_path):
     asyncio.run(go())
 
 
+def test_credential_refresh_keeps_running_turn_under_quota_control(host, tmp_path):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        provider = s._build_provider(chat)
+        provider.interrupt = AsyncMock()
+        provider.close = AsyncMock()
+        s.provider = provider
+        s.is_busy = lambda: True
+        assert host._sessions_on('a') == [s]
+
+        await host._refresh_account_chats('a')
+        provider.interrupt.assert_not_awaited()
+        provider.close.assert_not_awaited()
+        s._remember_session('claude:a', 'dummy-late-resume')
+        assert host.db.get_chat(chat['id'])['provider_session_id'] is None
+        assert 'claude:a' not in json.loads(host.db.get_chat(chat['id'])['session_ids'])
+
+        await provider.emit('limits', {'window': 'five_hour', 'status': 'rejected',
+                                       'utilization': 1.0}, False)
+        event = host.broadcast.call_args.args[0]
+        assert host._remember_limits(event) == 'a'
+        assert host.pool.state('a', 'claude').blocked
+        await host._pool_sweep('a')
+        provider.interrupt.assert_awaited_once()
+        assert s._handover == (None, 'limit')
+        assert host._sessions_on('a') == [s]
+        assert host._sessions_on('b') == []
+        await s.close()
+        assert host._sessions_on('a') == []
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize('flow', ['key', 'import'])
 def test_rejected_credentials_leave_chats_and_account_untouched(host, tmp_path, monkeypatch, flow):
     async def go():

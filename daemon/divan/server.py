@@ -1104,7 +1104,7 @@ class Server:
             chat = self.db.get_chat(cid) or {}
             if chat.get("pool_pinned"):
                 continue
-            owner = s._provider_owner
+            owner = s._provider_quota_owner
             if owner and owner.split(":", 1)[1] == account_key:
                 out.append(s)
         return out

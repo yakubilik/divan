@@ -188,6 +188,8 @@ class ChatSession:
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.provider: Provider | None = None
         self._provider_owner: str | None = None
+        # Resume permission can be revoked while the old provider still runs.
+        self._provider_quota_owner: str | None = None
         self.running: asyncio.Task | None = None
         # Set when somebody archives the chat while a turn is running: that
         # turn's own tool calls and reply are not "something happened here",
@@ -371,6 +373,7 @@ class ChatSession:
     def _build_provider(self, chat: dict) -> Provider:
         provider = self._make_provider(chat)
         self._provider_owner = self._session_owner(chat)
+        self._provider_quota_owner = self._provider_owner
         return provider
 
     def _remember_session(self, owner: str, session_id: str) -> None:
@@ -558,6 +561,7 @@ class ChatSession:
         # Let go before awaiting the close: a turn prepared meanwhile must
         # build its own provider, not open on the one being closed.
         old, self.provider = self.provider, None
+        self._provider_quota_owner = None
         if old:
             await old.close()
 
@@ -1434,6 +1438,7 @@ class ChatSession:
         if self.provider:
             await self.provider.close()
             self.provider = None
+            self._provider_quota_owner = None
 
     def survives_restart(self) -> bool:
         """Whether this chat's CLI outlives the daemon (`held.py`). A chat with
@@ -1461,6 +1466,7 @@ class ChatSession:
             except Exception:
                 log.warning("detaching %s failed", self.chat_id, exc_info=True)
             self.provider = None
+            self._provider_quota_owner = None
         return queued
 
     async def attach(self, state: dict | None) -> bool:
