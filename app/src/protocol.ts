@@ -79,6 +79,9 @@ export interface HostInfo {
   /** Hours a chat may be quiet before the computer archives it; 0 is off.
    *  Missing on a computer from before auto-archive. */
   auto_archive_h?: number;
+  /** What the person is called (config.toml `owner_name`), for the empty
+   *  chat's greeting. Empty or missing, it greets without a name. */
+  owner_name?: string;
   /** The commit this computer is actually running. `daemon_version` is a
    *  constant and cannot tell two computers apart; this can. */
   revision?: Revision | null;

@@ -4612,6 +4612,8 @@ class Server:
             "terminal": self.cfg.terminal,
             # Hours a chat may be quiet before it is archived; 0 is off.
             "auto_archive_h": self.cfg.auto_archive_h,
+            # Who the empty chat greets by name (config.toml `owner_name`).
+            "owner_name": self.cfg.owner_name.strip(),
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
             "lan": list(self.lan_addrs),

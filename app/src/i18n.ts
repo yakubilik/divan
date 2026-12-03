@@ -356,6 +356,10 @@ const en = {
   toolOutput: 'Output',
   uploadsLimits: 'Up to 4 photos · videos up to 120 s',
   worksInLabel: 'Working in ',
+  // An empty chat opens on one of these, picked at random; `{name}` is
+  // ", <name>" or nothing.
+  hello1: "What's up{name}?", hello2: 'What are we building today{name}?', hello3: 'Where were we{name}?',
+  hello4: "What's on your mind{name}?", hello5: 'Ready when you are{name}.', hello6: 'Where do we start{name}?',
   wrongCodeShort: 'That looks like the code from your email. The sign-in page gives a longer code.',
   wsStarting: 'starting',
   wsThinking: 'thinking',

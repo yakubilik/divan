@@ -295,11 +295,17 @@ class Config:
     talk_engine: str = ""
     talk_voice_tr: str = "female-01"
     talk_voice_en: str = "af_heart"
+    # Keep what was said on a call (both sides' captions) in its talk.jsonl
+    # line. Off: a call keeps no words unless whoever runs it asks.
+    talk_transcript: bool = False
     # The office (office.py): this computer's agents as a pixel office, from
     # the hook lines of pixtuoid's shim. Off unless set by hand: the socket is
     # per macOS user, so a second daemon under the same user (another person's
     # Divan) would otherwise show this person's agents.
     office: bool = False
+    # What the person this daemon answers is called, for the empty chat's
+    # greeting. Set by hand; empty, the greeting goes without a name.
+    owner_name: str = ""
     # Follow origin/main by itself. Safe to leave on even where the code is
     # written: a checkout with uncommitted work is never touched (see updater).
     auto_update: bool = True
@@ -366,12 +372,15 @@ class Config:
             cfg.link_relay = ""
         if not isinstance(cfg.link_tunnel, str):
             cfg.link_tunnel = ""
+        if not isinstance(cfg.owner_name, str):
+            cfg.owner_name = ""
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
         cfg.talk = cls._talk_on(raw)
         for key in ("talk_voice_tr", "talk_voice_en"):
             if isinstance(raw.get(key), str) and raw[key]:
                 setattr(cfg, key, raw[key])
+        cfg.talk_transcript = raw.get("talk_transcript") is True
         cfg._hand_seen = cfg._hand_values()
         cfg.devices = devices
         cfg.accounts = accounts
@@ -434,7 +443,9 @@ class Config:
             "talk_engine": self.talk_engine,
             "talk_voice_tr": self.talk_voice_tr,
             "talk_voice_en": self.talk_voice_en,
+            "talk_transcript": self.talk_transcript,
             "office": self.office,
+            "owner_name": self.owner_name,
             # Left out once, and `bypass_asks = false` set by hand was gone
             # after the next pairing — the exact trap the comment above names.
             "bypass_asks": self.bypass_asks,
@@ -588,6 +599,10 @@ class Config:
                       self._talk_on(raw) if key == "talk" else raw[key])
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
+        # The name is only ever set by hand, so the file wins outright: a line
+        # deleted to clear it is a cleared name, not one to write back.
+        name = raw.get("owner_name")
+        self.owner_name = name if isinstance(name, str) else ""
 
     def _keep_link(self) -> None:
         """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and

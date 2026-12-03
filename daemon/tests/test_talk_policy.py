@@ -42,6 +42,7 @@ class FakeServer:
 
     def __init__(self, tmp: Path, approval: dict | None = None):
         self.cfg = SimpleNamespace(talk_voice_tr="female-01", talk_voice_en="af_heart", talk=True, talk_engine="",
+                                   talk_transcript=False,
                                    devices={"dev1": object()})
         self.paired = True
         (tmp / "shop" / "src").mkdir(parents=True, exist_ok=True)
@@ -84,8 +85,10 @@ class FakeServer:
         return {}
 
 
-def make_call(tmp_path: Path, approval: dict | None = None) -> tuple[TalkCall, FakeServer, FakeEngine]:
+def make_call(tmp_path: Path, approval: dict | None = None,
+              transcript: bool = False) -> tuple[TalkCall, FakeServer, FakeEngine]:
     server = FakeServer(tmp_path, approval)
+    server.cfg.talk_transcript = transcript
     svc = SimpleNamespace(server=server, calls={}, log_path=tmp_path / "talk.jsonl",
                           link=SimpleNamespace(done=lambda: None))
     call = TalkCall(svc, SimpleNamespace(id="dev1"), {"t": "hello", "kind": "general", "lang": "en"})
@@ -350,6 +353,22 @@ def test_a_chat_the_call_started_work_in_is_announced_when_it_finishes(tmp_path)
         call.notice({"event": "turn.done", "chat_id": "chat1"})
         assert engine.said()[-1] == "notice"
     run(go())
+
+
+def test_a_transcript_is_kept_only_when_asked_for(tmp_path):
+    for asked in (False, True):
+        call, _, _ = make_call(tmp_path / str(asked), transcript=asked)
+        run(call._event(heard("what is the build doing", mode="talk")))
+        run(call._event(heard("uh", dropped="too_short", mode="talk")))
+        run(call._event({"ev": "utt", "utt": 1, "text": "It is green."}))
+        run(call._event({"ev": "utt_end", "utt": 1, "text": "It is green."}))
+        call._record("hangup")
+        row = json.loads((tmp_path / str(asked) / "talk.jsonl").read_text().splitlines()[-1])
+        if not asked:
+            assert "said" not in row
+            continue
+        assert [(c["who"], c["text"], c.get("dropped")) for c in row["said"]] == [
+            ("you", "what is the build doing", None), ("you", "uh", "too_short"), ("divan", "It is green.", None)]
 
 
 def test_only_whole_phrases_are_answers():

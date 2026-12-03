@@ -90,6 +90,9 @@ export interface HostInfo {
   default_cwd?: string;
   /** Whether somebody set that folder in settings; false is the first root. */
   default_cwd_chosen?: boolean;
+  /** What the person is called (config.toml `owner_name`), for the empty
+   *  chat's greeting. Empty or missing, it greets without a name. */
+  owner_name?: string;
   transcription?: boolean;
   /** Whether this computer answers `term.*` (`terminal` in its config.toml).
    *  Missing on a daemon from before the switch, which always did. */

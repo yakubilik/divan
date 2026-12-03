@@ -219,7 +219,7 @@ const newChatButton = () => [...(pane()?.querySelectorAll('button') ?? [])]
   .find((b) => (b.textContent ?? '').replace(/\s+/g, '') === 'Newchat⌘N') ?? null;
 const sidebar = () => !!newChatButton();
 const selectedRow = () => pane()?.querySelector('button.dv-tinted') ?? null;
-/** The empty composer: the chat's own box, under the "No conversation yet" line. */
+/** The empty composer: the chat's own box, under the empty chat's greeting. */
 const firstWord = () => doc.querySelector('[data-first-word] textarea[name="composer"]');
 const firstBox = () => doc.querySelector('[data-first-word]');
 const sendButton = () => firstBox()?.querySelector('button[aria-label="Send"]') ?? null;
@@ -306,7 +306,7 @@ asked.length = 0;
 ok('the empty composer is the chat’s own box: attach, microphone slot, multi-line field, send, keyboard hints',
   !!firstBox()?.querySelector('.dv-composer button[aria-label="Attach a file"]')
     && firstWord()?.tagName === 'TEXTAREA' && !!sendButton() && /⇧⏎ newline/.test(firstBox()?.textContent ?? '')
-    && /No conversation yet/.test(firstBox()?.textContent ?? '') && !doc.getElementById('first-word')
+    && /(What's up|What are we building today|Where were we|What's on your mind|Ready when you are|Where do we start)/.test(firstBox()?.textContent ?? '') && !doc.getElementById('first-word')
     && !doc.querySelector('[data-first-word] input:not([type="file"])'),
   firstBox()?.innerHTML.slice(0, 300));
 await type(firstWord(), 'start something new');
