@@ -738,6 +738,7 @@ def test_killed_turn_recovery_keeps_identity_and_progress(host, tmp_path, monkey
                                    emit=emit, close=AsyncMock(), interrupt=AsyncMock(), has_pending=lambda: False)
 
         monkeypatch.setitem(sessions.PROVIDERS, 'codex', build)
+        s._run_provider = AsyncMock(wraps=s._run_provider)
         if progress == 'continuation':
             s.provider = s._build_provider(host.db.get_chat(chat['id']))
             await s._on_idle_output()
@@ -745,6 +746,7 @@ def test_killed_turn_recovery_keeps_identity_and_progress(host, tmp_path, monkey
             await s.send('Complete the requested action.', files)
         await s.running
         assert len(calls) == 2
+        assert s._run_provider.await_count == (1 if progress == 'continuation' else 2)
         assert len(builds) == (2 if refresh else 1)
         _, prompt, attachments = calls[1]
         if refresh:
