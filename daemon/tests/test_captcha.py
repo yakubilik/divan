@@ -83,3 +83,57 @@ def test_runtime_enable_is_never_sent():
     src = Path(captcha.__file__).read_text()
     code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith(("#", "*")))
     assert '"Runtime.enable"' not in code
+
+
+@pytest.mark.parametrize("frame", [0, -1, 99, "1", 1.5, True])
+def test_unknown_frame_is_rejected_before_any_page_input(frame):
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+        c.sent["viewer"] = "previous-image"
+        with pytest.raises(captcha.CaptchaError) as error:
+            await desk.input(c.id, [{"type": "tap", "x": 0.5, "y": 0.5}], frame)
+        assert error.value.code == "stale_frame"
+        assert c.page.sent == []
+        assert c.sent == {}
+    asyncio.run(run())
+
+
+def test_expired_frame_forces_a_fresh_image_even_when_pixels_are_unchanged():
+    async def run():
+        from types import SimpleNamespace
+        from divan.errors import Err
+        from divan.server import Server
+
+        class StillPage(StubPage):
+            async def viewport(self):
+                return {"w": 100, "h": 100, "px": 0, "py": 0, "dpr": 1}
+
+            async def __call__(self, method, **params):
+                assert method == "Page.captureScreenshot"
+                return {"data": "dummy-image"}
+
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        server = object.__new__(Server)
+        server.captchas = desk
+        viewer = SimpleNamespace(id="original")
+        c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+        c.page = StillPage()
+        c.whole = True
+        first = await desk.frame(c.id, viewer="original")
+        for i in range(12):
+            await desk.frame(c.id, viewer=f"other-{i}")
+        assert first["frame"] not in c.shown
+        assert (await desk.frame(c.id, viewer="original"))["same"]
+        with pytest.raises(Err) as error:
+            await server.h_captcha_input(viewer, {
+                "id": c.id, "actions": [{"type": "tap"}], "frame": first["frame"],
+            })
+        assert error.value.code == "stale_frame"
+        fresh = await server.h_captcha_frame(viewer, {"id": c.id})
+        assert fresh["jpeg"] == first["jpeg"]
+        assert fresh["frame"] in c.shown
+        # Empty input checks compatibility without operating a page.
+        await desk.input(c.id, [], fresh["frame"])
+        await desk.input(c.id, [])
+    asyncio.run(run())

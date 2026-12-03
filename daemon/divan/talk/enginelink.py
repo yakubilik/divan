@@ -154,11 +154,9 @@ class EngineLink:
             except RuntimeError as exc:
                 if str(exc) != "build":
                     raise
-        # Still other code: the files changed under this daemon and it has not
-        # restarted yet, or the engine is the computer's shared one. Neither
-        # is stopped; the two are close enough to talk, and a call on
-        # mismatched code beats no call. It is logged, for whoever restarts things.
-        log.warning("the talk engine runs other code than this daemon; calling anyway")
+        # A different build may still speak the required protocol. The ready
+        # handshake below must prove it before any caller audio is forwarded.
+        log.warning("the talk engine runs other code; checking call capabilities")
         return await self._open(cfg, wait_s, force=True)
 
     async def _open(self, cfg: dict, wait_s: float, force: bool = False) -> EngineCall:
@@ -186,9 +184,16 @@ class EngineLink:
         except asyncio.TimeoutError:
             call.close()
             raise RuntimeError("the talk engine did not get ready in time")
+        except BaseException:
+            call.close()
+            raise
         if ev.get("ev") != "ready":
             call.close()
             raise RuntimeError(str(ev.get("message") or "the talk engine refused the call"))
+        capabilities = ev.get("capabilities")
+        if not isinstance(capabilities, list) or wire.CONFIRM_TIMELINE not in capabilities:
+            call.close()
+            raise RuntimeError("the talk engine needs an update and restart to support safe voice confirmations")
         self.calls += 1
         return call
 

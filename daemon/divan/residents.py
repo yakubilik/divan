@@ -602,6 +602,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     have = {r[1] for r in conn.execute("PRAGMA table_info(routine_runs)")}
     if "result" not in have:
         conn.execute("ALTER TABLE routine_runs ADD COLUMN result TEXT")
+    for col, kind in (("delivery_attempts", "INTEGER DEFAULT 0"), ("delivery_at", "REAL DEFAULT 0")):
+        if col not in have:
+            conn.execute(f"ALTER TABLE routine_runs ADD COLUMN {col} {kind}")
     conn.commit()
 
 
@@ -743,10 +746,11 @@ class Store:
     def running(self) -> list[dict]:
         return self._all("SELECT * FROM routine_runs WHERE status='running' ORDER BY id")
 
-    def undelivered(self) -> list[dict]:
+    def undelivered(self, now: float = float("inf"), limit: int = 100) -> list[dict]:
         """Results that were on their way to the home chat when the last
         process stopped (`delivered` 2: due, not yet in)."""
-        return self._all("SELECT * FROM routine_runs WHERE delivered=2 ORDER BY id")
+        return self._all("SELECT * FROM routine_runs WHERE delivered=2 AND COALESCE(delivery_at,0)<=? "
+                         "ORDER BY delivery_at,id LIMIT ?", (now, limit))
 
     def delivered_since(self, agent_id: str, since: float) -> int:
         r = self._c.execute(
@@ -819,6 +823,8 @@ class Scheduler:
         self.clock = clock
         self.tasks: dict[int, asyncio.Task] = {}
         self._rechecking: asyncio.Task | None = None
+        self._delivering: set[int] = set()
+        self._delivery_slots = asyncio.Semaphore(MAX_PARALLEL)
 
     # routines, as the protocol and the CLI write them
     def add(self, agent_id: str, title: str, prompt: str, schedule: str,
@@ -905,6 +911,9 @@ class Scheduler:
         return sched
 
     # firing
+    def _room(self) -> bool:
+        return len({r["id"] for r in self.store.running()} | {i for i in self.tasks if i > 0}) < MAX_PARALLEL
+
     def run_now(self, rid: str) -> int:
         """Run a routine once, now, outside its schedule. The run id."""
         r = self.store.routine(rid)
@@ -912,6 +921,8 @@ class Scheduler:
             raise ResidentError("no_routine", "no such routine")
         if any(x["routine_id"] == rid for x in self.store.running()):
             raise ResidentError("routine_running", "that routine is running already")
+        if not self._room():
+            raise ResidentError("busy", "all routine slots are occupied; try again when a run finishes")
         run_id = self.store.claim(r, self.clock())
         if run_id is None:
             raise ResidentError("routine_running", "that routine is running already")
@@ -945,6 +956,7 @@ class Scheduler:
     def tick(self) -> list[int]:
         """Claim and start every occurrence that is due. The run ids started."""
         now = self.clock()
+        self._retry_deliveries()
         self._settle_in(now)
         started: list[int] = []
         busy = {x["routine_id"] for x in self.store.running()}
@@ -996,7 +1008,7 @@ class Scheduler:
                 self.store.claim(r, slot, status="skipped", note="the last run was still going")
                 self.store.set_routine(r["id"], **advance)
                 continue
-            if len(self.tasks) >= MAX_PARALLEL:
+            if not self._room():
                 break                       # still due; the next tick takes it
             run_id = self.store.claim(r, slot)
             self.store.set_routine(r["id"], **advance)
@@ -1037,10 +1049,15 @@ class Scheduler:
         self.tasks[run_id] = task
         task.add_done_callback(lambda _t, i=run_id: self.tasks.pop(i, None))
 
-    async def recover(self) -> None:
-        """Finish the runs the last process left going. The CLI outlived it;
-        only the waiting has to be picked up again."""
-        for run in self.store.undelivered():
+    def _retry_deliveries(self) -> None:
+        room = MAX_PARALLEL - len(self._delivering | {-i for i in self.tasks if i < 0})
+        if room <= 0:
+            return
+        for run in self.store.undelivered(self.clock(), MAX_PARALLEL * 3):
+            if run["id"] in self._delivering or -run["id"] in self.tasks or run["id"] in self.tasks:
+                continue
+            if room <= 0:
+                break
             r = self.store.routine(run["routine_id"])
             if r is None or not run.get("result"):
                 self.store.set_run(run["id"], delivered=0)
@@ -1050,6 +1067,12 @@ class Scheduler:
             task = asyncio.create_task(self._deliver(res, r, run["id"], run["result"], status))
             self.tasks[-run["id"]] = task
             task.add_done_callback(lambda _t, i=-run["id"]: self.tasks.pop(i, None))
+            room -= 1
+
+    async def recover(self) -> None:
+        """Finish the runs the last process left going. The CLI outlived it;
+        only the waiting has to be picked up again."""
+        self._retry_deliveries()
         for run in self.store.running():
             if run["id"] in self.tasks:
                 continue                    # started by this process already
@@ -1151,21 +1174,30 @@ class Scheduler:
 
     async def _deliver(self, res: dict, routine: dict, run_id: int, text: str, status: str) -> None:
         run = self.store.run(run_id) or {"id": run_id}
-        if run.get("delivered") == 1:
+        if run.get("delivered") == 1 or run_id in self._delivering:
             return
         # Due before it is attempted: a delivery that is waiting for the home
         # chat's turn when the daemon stops is finished by the next one.
-        self.store.set_run(run_id, delivered=2, result=text[:20000])
+        attempts = int(run.get("delivery_attempts") or 0) + 1
+        self.store.set_run(run_id, delivered=2, result=text[:20000], delivery_attempts=attempts,
+                           delivery_at=self.clock() + min(900, 20 * 2 ** min(attempts - 1, 6)))
+        self._delivering.add(run_id)
         run = self.store.run(run_id) or run
         try:
-            await self.host.deliver(res, routine, run, text, status)
+            async with self._delivery_slots:
+                await asyncio.wait_for(self.host.deliver(res, routine, run, text, status), 660)
             self.store.set_run(run_id, delivered=1)
         except Exception:
             log.exception("could not deliver run %s of routine %s", run_id, routine["id"])
+        finally:
+            self._delivering.discard(run_id)
 
     async def close(self) -> None:
         """Stop waiting. The runs themselves carry on in their chats and the
         next daemon picks the waiting up again (`recover`)."""
+        if self._rechecking:
+            self._rechecking.cancel()
+            await asyncio.gather(self._rechecking, return_exceptions=True)
         for t in list(self.tasks.values()):
             t.cancel()
         for t in list(self.tasks.values()):
@@ -1308,5 +1340,6 @@ def pop_notes(db, chat_id: str) -> list[dict]:
 def push_note(db, chat_id: str, note: dict) -> None:
     key = NOTES_KEY + chat_id
     notes = list(db.meta_get(key) or [])
+    notes = [n for n in notes if not note.get("run_id") or n.get("run_id") != note["run_id"]]
     notes.append(note)
     db.meta_set(key, notes[-NOTES_KEEP:])

@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import tempfile
 from collections import deque
 from urllib.parse import unquote, urlsplit
 from pathlib import Path
@@ -24,6 +25,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from . import __version__
 from .supervisor import supervisor
@@ -47,6 +50,7 @@ from .transcribe import known as transcribe_known, disable as transcribe_disable
 from .attachments import KINDS, media_type_of, normalize_image, peaks, served_inert, sniff
 from .security import (ACCESS_EMAIL, SOCKET_PEER, ForgedTunnel, PathPolicy, TunnelAccess, TunnelGate,
                        TunnelLock, tunnel_via)
+from . import workers
 from . import screen as screenmod
 from .office import DivanOffice, OfficeTap
 from . import captcha as captchamod
@@ -133,9 +137,14 @@ if isinstance(_TR.get("tunnel_push"), dict):
 # that cannot keep up is closed rather than waited for: it reconnects and asks
 # for what it missed, which is a round trip, not a dead chat.
 OUTBOX_MAX = 1024
+REQUESTS_MAX = 32
 # The largest attachment /upload takes, and the size it is read in.
 UPLOAD_MAX = 100 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
+UPLOAD_OVERHEAD = 1024 * 1024
+UPLOAD_SLOTS = 4
+UPLOAD_WAITERS = 4
+UPLOAD_IDLE_SECONDS = 60
 SEND_TIMEOUT_S = 20.0
 # The longest message sent to a client that asked for parts (`?parts=1`) in
 # one frame. Anything longer goes as consecutive `part` frames of at most this
@@ -154,6 +163,15 @@ PART_CHARS = 32 * 1024
 # Answers that say "this socket is alive" and nothing else. They go out ahead of
 # whatever is queued for the client (see Outbox).
 URGENT_TYPES = {"ping"}
+
+
+async def _body_chunks(request: Request, limit: int):
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(413, "request body too large")
+        yield chunk
 
 
 class Outbox:
@@ -178,7 +196,7 @@ class Outbox:
         self._ready = asyncio.Event()
 
     def qsize(self) -> int:
-        return len(self._normal)
+        return len(self._normal) + len(self._urgent)
 
     def put_nowait(self, msg: str, urgent: bool = False, label: str = "?") -> None:
         (self._urgent if urgent else self._normal).append((msg, label))
@@ -382,7 +400,6 @@ class Server:
         self.peers = fleetmod.Directory(CONFIG_DIR / "peers.json")
         # A port on loopback for every peer reached through its link door.
         self.link_peers = link_peer.Forwarder(self.peers)
-        self.failed_auth: dict[str, list[float]] = {}
         self.tunnel_lock = TunnelLock()
         self.tunnel_access = TunnelAccess()
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
@@ -405,7 +422,9 @@ class Server:
         self.app.websocket("/talk")(self.talk.endpoint)
         self.app.get("/health")(lambda: {"ok": True, "version": __version__})
         self.app.get("/lan/proof")(self.lan_proof)
-        self.app.post("/upload")(self.upload)
+        self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
+        self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
+        self.app.post("/upload")(self.upload_request)
         # Dictation, which is an upload with nothing to upload: see `dictate`.
         self.app.post("/dictate")(self.dictate)
         self.app.post("/dictate/warm")(self.dictate_warm)
@@ -413,6 +432,8 @@ class Server:
         # The board's face: a pass for the Plane gateway on port + 1
         # (plane_gateway.py), and where that gateway answers for this page.
         self.app.get("/plane/pass")(self.plane_pass)
+        from .peer_plane import Endpoint
+        self.app.mount("/plane/forward", Endpoint(self))
         # Frames go over HTTP rather than the socket: a phone draws one with
         # <Image> and a browser with <img>, and neither wants base64 in a
         # websocket frame five times a second.
@@ -1136,10 +1157,6 @@ class Server:
     # (launchd with KeepAlive, start.ps1 on Windows) brings the daemon back on
     # the new code within seconds, and the clients reconnect on their own.
 
-    # Long enough for the clients to be back on their sockets, so they watch
-    # the turn start again instead of finding it already under way.
-    RESUME_DELAY_S = 3.0
-
     FOLLOW_EVERY_S = 30.0
     FOLLOW_STATE = CONFIG_DIR / "ustabasi-follow.json"
     #: Which chat each queue notification went to, and which chat each ticket
@@ -1567,9 +1584,6 @@ class Server:
         q = self.outbox.get(ws)
         if q is None:
             return
-        if urgent:
-            q.put_nowait(msg, urgent=True, label=label)
-            return
         if q.qsize() >= OUTBOX_MAX:
             # Hopelessly behind. Closing it is kinder than growing the queue:
             # the client reconnects and replays from its last seq.
@@ -1577,7 +1591,7 @@ class Server:
             self._mark_dropped(ws, "behind")
             self._drop(ws)
             return
-        q.put_nowait(msg, label=label)
+        q.put_nowait(msg, urgent=urgent, label=label)
 
     async def send_to(self, ws: WebSocket, payload: dict, urgent: bool = False,
                       label: str | None = None) -> None:
@@ -1608,6 +1622,7 @@ class Server:
         """
         self.clients.pop(ws, None)
         self.outbox.pop(ws, None)
+        screenmod.release_soon(ws)
         self.terms.detach(ws)
         t = self.writers.pop(ws, None)
         if t is not None:
@@ -1737,6 +1752,7 @@ class Server:
         except asyncio.CancelledError:
             pass
         finally:
+            screenmod.release_soon(ws)
             self.clients.pop(ws, None)
             self.outbox.pop(ws, None)
             self.writers.pop(ws, None)
@@ -1757,7 +1773,7 @@ class Server:
         return list(by_token.values())
 
     async def notify(self, kind: str, chat: dict) -> None:
-        title = chat.get("title", "Chat")
+        title = "Divan"
         if kind == "done" and chat.get("archived"):
             # Put out of the list while it worked (the publication repairs, 20 Nov 2026:
             # a chat that does not need the owner should not message them): its end is not news.
@@ -1767,7 +1783,7 @@ class Server:
                 body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["approval"]
             elif kind == "report" and d.push_done:
                 # Something an agent did on its own: a routine's result in
-                # its home chat. The banner names the chat, never the words.
+                # its home chat. The banner carries no conversation content.
                 body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["report"]
             elif kind == "done" and d.push_done:
                 # Sent to connected phones too. A phone that is looking at this
@@ -1817,6 +1833,51 @@ class Server:
         task.add_done_callback(self._alerts.discard)
 
     # ── uploads (attachments) ──────────────────────────────────────────────
+    async def upload_request(self, request: Request, authorization: str = Header(default=""),
+                             cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        # Authenticate and admit before FastAPI can spool any multipart data.
+        self._device(authorization, cf_connecting_ip)
+        cap = UPLOAD_MAX + UPLOAD_OVERHEAD
+        length = request.headers.get("content-length")
+        if length is not None:
+            try:
+                size = int(length)
+            except ValueError:
+                raise HTTPException(400, "invalid content length")
+            if size < 0:
+                raise HTTPException(400, "invalid content length")
+            if size > cap:
+                raise HTTPException(413, "request body too large")
+        if self._upload_admission.locked():
+            raise HTTPException(503, "uploads busy; try again later", headers={"Retry-After": "1"})
+
+        async def receive():
+            try:
+                async with asyncio.timeout(UPLOAD_IDLE_SECONDS):
+                    return await request.receive()
+            except TimeoutError:
+                raise HTTPException(408, "upload stalled") from None
+
+        async with self._upload_admission, self._uploads:
+            stream = Request(request.scope, receive)
+            parser = MultiPartParser(request.headers, _body_chunks(stream, cap),
+                                     max_files=1, max_fields=1)
+            try:
+                form = await parser.parse()
+                file, chat_id = form.get("file"), form.get("chat_id", "")
+                if not isinstance(file, StarletteUploadFile) or not isinstance(chat_id, str):
+                    raise HTTPException(422, "expected file and optional chat_id")
+                return await self.upload(file, chat_id, authorization, cf_connecting_ip)
+            except MultiPartException as exc:
+                raise HTTPException(400, exc.message)
+            finally:
+                # Older Starlette versions only close these on multipart errors,
+                # not on body limits or cancellation. Keep ownership in all cases.
+                def close_spools():
+                    for spool in parser._files_to_close_on_error:
+                        spool.close()
+                await workers.thread(close_spools)
+
     async def upload(self, file: UploadFile = File(...), chat_id: str = Form(""), authorization: str = Header(default=""),
                      cf_connecting_ip: str | None = Header(default=None)) -> dict:
         self._device(authorization, cf_connecting_ip)
@@ -1827,51 +1888,53 @@ class Server:
         name = Path(unquote(file.filename or "file")).name
         stem = "".join(("-" if c in " " else c) for c in Path(name).stem if c.isalnum() or c in " -_")[:40] or "file"
         ext = Path(name).suffix.lower()[:12]
-        # Read in chunks and stop at the cap, so a body over it is refused
-        # without first being held whole in memory.
-        chunks, size = [], 0
-        while chunk := await file.read(UPLOAD_CHUNK):
-            size += len(chunk)
-            if size > UPLOAD_MAX:
-                raise HTTPException(status_code=413, detail=f"file too large ({UPLOAD_MAX // (1024 * 1024)}MB)")
-            chunks.append(chunk)
-        data = b"".join(chunks)
-        del chunks
-        # What it is, decided by what is in it. A screenshot shared from another
-        # app can arrive with no extension at all, or with the tail of a dotted
-        # name ('… 21.48.33') read as one; by the name alone both became "file",
-        # and a picture the person can see turned into a grey chip.
-        found = sniff(data[:64])
-        if found:
-            kind, real_ext = found
-            if KINDS.get(ext) != kind:
-                ext = real_ext
-        else:
-            kind = KINDS.get(ext, "file")
-        target_dir = UPLOAD_DIR / safe_chat
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f"{int(time.time())}-{stem}{ext}"
-        n = 1
-        while target.exists():
-            # Two of one name in one second: the first may still be being
-            # re-encoded, and must not have its file written over under it.
-            n += 1
-            target = target_dir / f"{int(time.time())}-{stem}-{n}{ext}"
-        target.write_bytes(data)
-        if kind == "image":
-            # Off the loop: re-encoding is a subprocess, seconds long on a busy
-            # computer, and every socket waited for it.
-            target = await asyncio.to_thread(normalize_image, target)
-        out = {"path": str(target), "name": target.name, "size": target.stat().st_size, "kind": kind,
-               "url": f"/files?path={target}"}
-        if kind == "audio":
-            shape = await asyncio.to_thread(peaks, target)
-            if shape:
-                out["peaks"] = shape
-            t = await transcribe(target)
-            if t:
-                out["transcript"] = t["text"]
-        return out
+        created: list[Path] = []
+
+        def save():
+            target_dir = UPLOAD_DIR / safe_chat
+            target_dir.mkdir(parents=True, exist_ok=True)
+            head = file.file.read(UPLOAD_CHUNK)
+            found = sniff(head[:64])
+            kind, real_ext = found or (KINDS.get(ext, "file"), ext)
+            suffix = real_ext if found and KINDS.get(ext) != kind else ext
+            # Exclusive creation also covers concurrent uploads of the same name.
+            with tempfile.NamedTemporaryFile(prefix="", suffix=f"-{stem}{suffix}",
+                                             dir=target_dir, delete=False) as out:
+                target = Path(out.name)
+                created.append(target)
+                size = len(head)
+                if size > UPLOAD_MAX:
+                    raise HTTPException(413, "file too large")
+                out.write(head)
+                while chunk := file.file.read(UPLOAD_CHUNK):
+                    size += len(chunk)
+                    if size > UPLOAD_MAX:
+                        raise HTTPException(413, "file too large")
+                    out.write(chunk)
+            if kind == "image":
+                target = normalize_image(target)
+                created.append(target)
+            result = {"path": str(target), "name": target.name, "size": target.stat().st_size, "kind": kind,
+                      "url": f"/files?path={target}"}
+            if kind == "audio":
+                shape = peaks(target)
+                if shape:
+                    result["peaks"] = shape
+            return result
+
+        try:
+            out = await workers.run(save)
+            if out["kind"] == "audio":
+                t = await transcribe(Path(out["path"]))
+                if t:
+                    out["transcript"] = t["text"]
+            return out
+        except BaseException:
+            def discard():
+                for path in created:
+                    path.unlink(missing_ok=True)
+            await workers.run(discard)
+            raise
 
     # ── dictation ──────────────────────────────────────────────────────────
     #
@@ -1917,9 +1980,9 @@ class Server:
         self._device(authorization, cf_connecting_ip)
         if not await self.learn_transcription():
             raise HTTPException(status_code=503, detail="no transcriber on this computer")
-        data = await request.body()
-        if len(data) > self.MAX_DICTATION_BYTES:
-            raise HTTPException(status_code=413, detail="that is more than ten minutes of audio")
+        data = bytearray()
+        async for chunk in _body_chunks(request, self.MAX_DICTATION_BYTES):
+            data.extend(chunk)
         # The names on your own board, sent by the panel as the text whisper
         # should imagine came before the audio — it is how the queue's name and a
         # repository nobody has heard of come back spelled right. A prompt can
@@ -2161,11 +2224,15 @@ class Server:
         on = bool(d.get("enabled"))
         if on and not screenmod.available()["control"]:
             raise Err("unsupported", "clicking is not implemented on this platform yet")
-        if on != self.cfg.remote_control:
+        changed = on != self.cfg.remote_control
+        if changed:
             self.cfg.remote_control = on
             self.cfg.save()
             log.warning("remote control %s by device %s (%s)",
                         "ENABLED" if on else "disabled", dev.name, dev.id)
+        if not on:
+            await screenmod.release_inputs()
+        if changed:
             await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
                                   "data": self.host_info(), "ts": time.time()})
         return {"enabled": self.cfg.remote_control}
@@ -2237,7 +2304,7 @@ class Server:
     async def h_term_list(self, dev: Device, d: dict, ws: WebSocket) -> dict:
         return {"terms": self.terms.list(await self._term_owner(dev), ws), "max": termmod.MAX_TERMS}
 
-    async def h_screen_input(self, dev: Device, d: dict) -> dict:
+    async def h_screen_input(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         """Move, click, scroll or type. Coordinates are 0..1 across the whole
         desktop, so no client ever has to learn the resolution."""
         self._control_gate()
@@ -2251,7 +2318,9 @@ class Server:
         try:
             display = d.get("display") or None
             for action in (d.get("actions") or [d]):
-                await screenmod.act(action, action.get("display") or display)
+                await screenmod.act(action, action.get("display") or display, owner=ws or dev.id,
+                                    allowed=lambda: self.cfg.remote_control and self._still_paired(dev.id)
+                                    and (ws is None or ws in self.clients))
         except screenmod.ScreenError as exc:
             raise Err("screen_failed", str(exc))
         return {"ok": True}
@@ -2376,12 +2445,13 @@ class Server:
 
     # ── the board (Plane) ──────────────────────────────────────────────────
     def plane_gateway(self, binds: list[str]):
-        """The Plane gateway for port + 1, or None when this machine has no
-        Plane. The panel's own origins are the only ones that may frame it."""
+        """Local and registered peers' boards on port + 1.
+
+        Only the panel's own origins may frame it. This listener also serves
+        peers when the gateway itself has no Plane configured.
+        """
         upstream = str(self.cfg.plane.get("url") or "").strip()
-        if not upstream.startswith(("http://", "https://")):
-            return None
-        from .plane_gateway import PlaneGateway
+        from .peer_plane import Boards, LocalBoard
         ancestors = [f"http://{b}:{self.cfg.port}" for b in binds]
         # On the tunnel the panel is a sibling of the gateway's public name
         # (divan.example.dev beside plane.example.dev).
@@ -2390,9 +2460,11 @@ class Server:
         if parent.count(".") >= 1:
             ancestors.append(f"https://*.{parent}")
         from .plane_sync import labels
-        return PlaneGateway(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
-                            labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane),
-                            holder_of=self.plane_holder)
+        local = (LocalBoard(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
+                              labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane),
+                              holder_of=self.plane_holder)
+                 if upstream.startswith(("http://", "https://")) else None)
+        return Boards(self, local, ancestors)
 
     def plane_holder(self, device_id: str) -> str | None:
         """Whose a board pass is, asked again on every request through the
@@ -2412,36 +2484,20 @@ class Server:
         person = self.cfg.person_of(dev.id) or ""
         upstream = str(self.cfg.plane.get("url") or "").strip().rstrip("/")
         if not upstream:
-            return {"base": "", "upstream": ""}
-        host = (request.headers.get("host") or "").split(":")[0]
+            return {"base": "", "upstream": "", "forward": False}
+        return {"base": self._plane_base(request, cf_connecting_ip), "upstream": upstream,
+                "ticket": plane_gw.ticket(self.plane_key, person, dev.id),
+                "forward": upstream.startswith(("http://", "https://"))}
+
+    def _plane_base(self, request: Request, cf_connecting_ip: str | None) -> str:
+        host = request.url.hostname or ""
         if cf_connecting_ip:
-            # The frame must be the same site as the panel, or the browser
-            # keeps no cookie it is given.
             base = str(self.cfg.plane.get("public") or "").strip().rstrip("/")
-            dom = plane_gw.shared_domain(host, urlsplit(base).hostname or "") if base else ""
-            if not base or not dom:
-                return {"base": "", "upstream": upstream}
-        else:
-            h = f"[{host}]" if ":" in host else host
-            base = f"http://{h}:{self.cfg.port + 1}"
-        return {"base": base, "upstream": upstream,
-                "ticket": plane_gw.ticket(self.plane_key, person, dev.id)}
+            return base if base and plane_gw.shared_domain(host, urlsplit(base).hostname or "") else ""
+        h = f"[{host}]" if ":" in host else host
+        return f"http://{h}:{self.cfg.port + 1}"
 
     # ── auth ───────────────────────────────────────────────────────────────
-    def _rate_limited(self, ip: str) -> bool:
-        """Whether this address has already failed five times in ten minutes.
-
-        Off the tunnel nothing acts on the answer: the caller only uses it to
-        stop the history growing, so this is a count, not a throttle. The
-        address is the socket's, and a phone that roams or a daemon behind
-        `tailscale serve` shares one with everybody — locking it would lock
-        them. The tunnel's count is `TunnelLock`, which does act.
-        """
-        now = time.time()
-        hist = [t for t in self.failed_auth.get(ip, []) if now - t < 600]
-        self.failed_auth[ip] = hist
-        return len(hist) >= 5
-
     def _admit(self, token: str, via: str | None, peer: str | None = None) -> tuple[Device | None, str]:
         """The device a token belongs to, if it may come in by this door.
 
@@ -2461,8 +2517,6 @@ class Server:
         if via is None:
             if dev is not None and not dev.tunnel:
                 return dev, ""
-            if peer is not None and not self._rate_limited(peer):
-                self.failed_auth.setdefault(peer, []).append(time.time())
             return None, self.refusal(token, dev)
         key = self.cfg.tunnel_key(via)
         until = self.tunnel_lock.locked_until(key)
@@ -2561,7 +2615,11 @@ class Server:
     # ── the machine directory and its gateway (fleet.py) ───────────────────
     #: The HTTP routes a peer is reached on through `/peer/<id>/…`. Only these:
     #: the gateway is a door to a Divan daemon, not a proxy to anything on it.
-    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm"}
+    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm", "plane/pass",
+                 "office/stream", "office/poll", "office/chat", "office/status",
+                 "office/send", "office/archive", "office/report"}
+    PEER_OFFICE_ASSETS = {"", "index.html", "office.js", "pixtuoid_web.js",
+                          "pixtuoid_web_bg.wasm", "fusion-pixel-8px.woff2"}
     # What of a peer's answer reaches the browser. The body is relayed as the
     # peer sent it (`aiter_raw`), so its length and encoding are the peer's too.
     PEER_HTTP_HEADERS = {"content-type", "content-disposition", "cache-control", "content-length",
@@ -2752,13 +2810,23 @@ class Server:
             log.info("device %s (%s) left peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
 
     async def peer_http(self, request: Request, peer_id: str, rest: str) -> Response:
-        """`/upload`, `/files`, `/screen.jpg` and dictation on a peer, relayed.
+        """Files, dictation, Office and a board pass on a peer, relayed.
 
         The browser's token is checked here; the peer gets this daemon's
         credential in a header instead, and never sees the browser's. The
         peer refusing it is answered 502, not 401: a 401 tells the panel its
         own token is no good, and that token is fine.
         """
+        # These are the gateway's public build assets, identical for every
+        # peer. Module/font requests do not inherit the frame's token query.
+        if rest.startswith("office/") and rest[7:] in self.PEER_OFFICE_ASSETS:
+            return FileResponse(Path(__file__).parent / "office_page" / (rest[7:] or "index.html"),
+                                headers={"Cache-Control": "no-cache"})
+        if rest == "office-steps.js":
+            path = Path(__file__).parent / "webui" / "office-steps.js"
+            if not path.is_file():
+                raise HTTPException(404, "panel build unavailable")
+            return FileResponse(path, headers={"Cache-Control": "no-cache"})
         if rest not in self.PEER_HTTP:
             raise HTTPException(status_code=404, detail="not found")
         dev = self._device(request.headers.get("authorization", ""),
@@ -2783,7 +2851,9 @@ class Server:
         for h in ("range", "if-range"):
             if request.headers.get(h):
                 headers[h.title()] = request.headers[h]
-        body = await request.body()
+        # Multipart overhead is bounded too; the peer enforces the file cap.
+        cap = UPLOAD_MAX + UPLOAD_OVERHEAD if rest == "upload" else self.MAX_DICTATION_BYTES
+        body = _body_chunks(request, cap)
         # A linked peer's port is on this machine, and so is never a proxy's to dial.
         client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=fleetmod.CONNECT_TIMEOUT_S),
                                    trust_env=not peer.link)
@@ -2791,9 +2861,33 @@ class Server:
             r = await client.send(client.build_request(
                 request.method, f"{fleetmod.http_base(peer)}/{rest}",
                 params=params, content=body, headers=headers), stream=True)
-        except httpx.HTTPError:
+        except BaseException as exc:
             await client.aclose()
-            raise HTTPException(status_code=504, detail="that computer did not answer")
+            if isinstance(exc, httpx.HTTPError):
+                raise HTTPException(status_code=504, detail="that computer did not answer") from exc
+            raise
+
+        if rest == "plane/pass":
+            try:
+                await r.aread()
+                if r.status_code != 200:
+                    return Response(status_code=502)
+                remote = r.json()
+                # Legacy peers issue direct tickets but have no forwarding
+                # mount. Keep the external-link fallback until they opt in.
+                if remote.get("forward") is not True:
+                    return JSONResponse({"base": "", "upstream": remote.get("upstream", ""),
+                                         "forward": False}, headers={"Cache-Control": "no-store"})
+                from .peer_plane import ticket
+                return JSONResponse({
+                    "base": self._plane_base(request, request.headers.get("cf-connecting-ip")),
+                    "upstream": remote.get("upstream", ""),
+                    "forward": True,
+                    "ticket": ticket(self, peer.id, dev.id), "ticket_param": "divan_peer_pass",
+                }, headers={"Cache-Control": "no-store"})
+            finally:
+                await r.aclose()
+                await client.aclose()
 
         async def close() -> None:
             await r.aclose()
@@ -2877,6 +2971,7 @@ class Server:
         await self.send_to(ws, {"type": "event", "event": "host.status", "chat_id": None,
                                 "seq": None, "data": self.host_info(), "ts": time.time()})
         code, reason = None, ""
+        pending: set[asyncio.Task] = set()
         try:
             while True:
                 raw = await ws.receive_text()
@@ -2899,15 +2994,28 @@ class Server:
                     break
                 # Held until done: the loop keeps only a weak reference to a
                 # task, so one nobody holds can be collected mid-flight.
+                if len(pending) >= REQUESTS_MAX and req["type"] not in URGENT_TYPES:
+                    await self.send_to(ws, {"id": req.get("id"), "type": "error", "data": {
+                        "code": "busy", "message": "too many requests in progress; try again"}})
+                    continue
                 task = asyncio.create_task(self._dispatch(ws, dev, req))
+                pending.add(task)
+                task.add_done_callback(pending.discard)
                 self._dispatches.add(task)
                 task.add_done_callback(self._dispatches.discard)
+                if req["type"] in URGENT_TYPES:
+                    # Keep heartbeats tracked, with at most one beyond the
+                    # normal request limit while this receive loop waits.
+                    await task
         except WebSocketDisconnect as exc:
             code, reason = exc.code, exc.reason or ""
         except Exception as exc:
             log.warning("ws loop error: %s", exc)
             code, reason = "error", str(exc)
         finally:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
             self._drop(ws)
             self.conns.pop(ws, None)
             dev.last_seen = time.time()
