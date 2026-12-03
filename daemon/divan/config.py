@@ -295,6 +295,9 @@ class Config:
     talk_engine: str = ""
     talk_voice_tr: str = "female-01"
     talk_voice_en: str = "af_heart"
+    # Keep what was said on a call (both sides' captions) in its talk.jsonl
+    # line. Off: a call keeps no words unless whoever runs it asks.
+    talk_transcript: bool = False
     # The office (office.py): this computer's agents as a pixel office, from
     # the hook lines of pixtuoid's shim. Off unless set by hand: the socket is
     # per macOS user, so a second daemon under the same user (another person's
@@ -372,6 +375,7 @@ class Config:
         for key in ("talk_voice_tr", "talk_voice_en"):
             if isinstance(raw.get(key), str) and raw[key]:
                 setattr(cfg, key, raw[key])
+        cfg.talk_transcript = raw.get("talk_transcript") is True
         cfg._hand_seen = {"voice": cfg.voice, "talk": cfg.talk}
         cfg.devices = devices
         cfg.accounts = accounts
@@ -434,6 +438,7 @@ class Config:
             "talk_engine": self.talk_engine,
             "talk_voice_tr": self.talk_voice_tr,
             "talk_voice_en": self.talk_voice_en,
+            "talk_transcript": self.talk_transcript,
             "office": self.office,
             # Left out once, and `bypass_asks = false` set by hand was gone
             # after the next pairing — the exact trap the comment above names.

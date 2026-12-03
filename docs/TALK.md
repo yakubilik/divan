@@ -402,7 +402,10 @@ line per call to `<home>/logs/talk.jsonl`: both ends' medians, every turn's
 stages (`stt_ms`, `turn_p`, `silence_ms`, `llm_first_ms`, `llm_ms`,
 `tts_first_ms`, `out_ms`, `phone_ms`), what was dropped and why, interruptions,
 reconnects, and the phone's own count of milliseconds it ran dry. The same
-summary is one line in `daemon.log`. No audio and no transcript is kept.
+summary is one line in `daemon.log`. No audio is kept, and no transcript
+either unless `talk_transcript = true` is in config.toml: then the line also
+carries `said`, every caption both sides saw, with its second into the call and
+why a phrase was dropped, for reading back a call that went wrong.
 
 ## Testing it
 

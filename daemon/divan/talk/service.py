@@ -178,9 +178,12 @@ class TalkCall:
         self.whole: set[int] = set()         # utterances the engine sent to their end
         self.touched: set[str] = set()       # chats this call sent to or started
         self.notices: list[tuple] = []       # what to say once nothing is pending
+        self.said: list[dict] | None = [] if self.server.cfg.talk_transcript else None
 
     # ── to the phone ──────────────────────────────────────────────────────
     async def tell(self, t: str, **data) -> None:
+        if t == "caption" and self.said is not None and (data.get("final") or data.get("dropped")):
+            self.said.append({"s": round(time.time() - self.started, 1), **data})
         ws = self.ws
         if ws is None:
             return
@@ -251,6 +254,8 @@ class TalkCall:
                "phone_ms_p90": round(sorted(phone)[int(len(phone) * 0.9)]) if phone else None,
                "engine_ms_median": round(statistics.median(out)) if out else None,
                "dropped": self.dropped, **self.counts, "phone": self.phone_stats, "turn_log": self.turns[-200:]}
+        if self.said is not None:
+            row["said"] = self.said[-400:]
         log.info("call %s ended (%s): %.0f s, %d turns, end of speech to first sound: phone median %s ms, "
                  "engine median %s ms, dropped %s, %s", self.id, reason, row["s"], row["turns"],
                  row["phone_ms_median"], row["engine_ms_median"], self.dropped or "none", self.counts)
