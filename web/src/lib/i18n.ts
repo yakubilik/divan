@@ -42,6 +42,7 @@ const en = {
   chatSettings: 'Chat settings', titleLabel: 'TITLE', limits: 'LIMITS', maxTurns: 'Max turns', maxBudget: 'Max $ / turn',
   budgetClaudeOnly: 'Budget is Claude-only', sessionInfo: 'Session: {id} · Total ${cost} · The session is kept when model/mode change.',
   notYet: 'not yet', couldNotSave: "Couldn't save",
+  sendIntentUnknown: 'This pending message has an unconfirmed target. Edit its text or choose a setting to start a new send.',
   sendUnconfirmed: 'The computer did not confirm this message. Your draft is kept; try again.',
   sendFileMissing: 'Select {name} again to finish sending, or remove it from the draft.',
   cloudSpeechConsent: "Browser speech may send your audio to the browser maker's speech service. Allow cloud speech on this browser?",

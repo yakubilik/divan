@@ -15,7 +15,7 @@
  *  up with the send: the chat they belong to does not exist until then.
  */
 import { beginDelivery, releaseDelivery, finishDelivery, sendsOnEnter, type SendFile } from '../lib/delivery';
-import { appendAttachments, draftAttached, draftKey, draftText, useDrafts } from '../lib/drafts';
+import { appendAttachments, draftAttached, draftChoices, draftKey, draftText, useDrafts } from '../lib/drafts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DivanView } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
@@ -23,7 +23,7 @@ import { defaultAgent, defaultAgentLabel, hostDefaults, providerDefaults, usePre
 import { useThresholds } from '../lib/machine';
 import { listAgents } from '../lib/actions';
 import { appendSpeech } from '../lib/dictate';
-import { toldDefaults, type ToldPicks } from '../lib/tell';
+import { toldDefaults, whereFor, type ToldPicks } from '../lib/tell';
 import {
   accountOptions, defaultProject, limitsKey, lowQuota, mention, modelOptions, modelValue, readModel,
   type Picks,
@@ -61,7 +61,9 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
   const key = draftKey(host ?? '', `compose:${lock ?? 'home'}`);
   const text = useDrafts((s) => draftText(s, key));
   const setText = (next: string | ((was: string) => string)) => useDrafts.getState().setText(key, next);
-  const [picks, setPicks] = useState<Picks>({});
+  const picks = useDrafts((s) => draftChoices(s, key)) as Picks;
+  const choiceError = useDrafts((s) => s.choiceErrors[key]);
+  const setPicks = (next: Picks | ((was: Picks) => Picks)) => useDrafts.getState().setChoices(key, next);
   const [menu, setMenu] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; error?: boolean } | null>(null);
@@ -69,8 +71,6 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
   const files = useDrafts((s) => draftAttached(s, key)) as SendFile[];
   const setFiles = (next: SendFile[] | ((was: SendFile[]) => SendFile[])) => useDrafts.getState().setAttached(key, next);
   const submitting = useRef(false);
-  const latestPicks = useRef(picks);
-  latestPicks.current = picks;
   const [dragging, setDragging] = useState(false);
   // dragenter/dragleave also fire crossing between children, so the highlight
   // follows a depth count rather than the first leave it sees.
@@ -149,7 +149,7 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
   const change = (value: string) => {
     if (lock) { setText(value); if (said?.error) setSaid(null); return; }
     const m = mention(view, value);
-    if (m.project) setPicks((p) => ({ ...p, project: m.project }));
+    if (m.project && !setPicks((p) => ({ ...p, project: m.project }))) return;
     setText(m.text);
     if (said?.error) setSaid(null);
   };
@@ -169,28 +169,37 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
   };
 
   const send = async () => {
+    if (choiceError) return;
     if (mic.state !== 'idle') { mic.stop(); return; }
     const m = lock ? { project: null, text } : mention(view, text, true);
     const scope = lock ?? m.project ?? (picks.project === undefined ? home : picks.project);
     const words = m.text.trim();
-    if (m.project) { setPicks((p) => ({ ...p, project: m.project })); setText(m.text); }
+    if (m.project) {
+      if (!setPicks((p) => ({ ...p, project: m.project }))) return;
+      setText(m.text);
+    }
+    const sentPicks = draftChoices(useDrafts.getState(), key) as Picks;
     if ((!words && !files.length) || submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setSaid(null);
     let clientId: string | undefined;
     try {
-      clientId = beginDelivery(key, m.text, files);
-      const m2 = readModel(picks.model);
+      const selected = scope ? view.projects.find((p) => p.key === scope) : null;
+      const fleet = useFleet.getState();
+      clientId = beginDelivery(key, m.text, files, {
+        picks: sentPicks, target: whereFor(selected, fleet.hosts, host),
+      });
+      const m2 = readModel(sentPicks.model);
       await onAsk(words, scope, {
         ...(m2 ? { provider: m2.provider, model: m2.model } : {}),
-        ...(picks.account !== undefined ? { account_id: picks.account } : {}),
-        ...(picks.agent !== undefined ? { agent: picks.agent } : {}),
+        ...(sentPicks.account !== undefined ? { account_id: sentPicks.account } : {}),
+        ...(sentPicks.agent !== undefined ? { agent: sentPicks.agent } : {}),
       }, files, clientId);
-      useDrafts.getState().acknowledge(key, m.text, files);
+      if (draftChoices(useDrafts.getState(), key) === sentPicks) useDrafts.getState().acknowledge(key, m.text, files);
       finishDelivery(clientId);
       // A changed chip was for that one send.
-      if (latestPicks.current === picks) setPicks({});
+      if (draftChoices(useDrafts.getState(), key) === sentPicks) setPicks({});
     } catch (e: any) {
       setSaid({ text: e?.message ?? 'That did not reach the computer', error: true });
     } finally {
@@ -305,15 +314,15 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
           </button>
           <MicButton mic={mic} size={36} />
-          <button type="button" className="dv-send" aria-label="Send" disabled={busy || (!text.trim() && !files.length)}
+          <button type="button" className="dv-send" aria-label="Send" disabled={busy || !!choiceError || (!text.trim() && !files.length)}
             onClick={() => void send()}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
           </button>
         </div>
       </div>
-      {(busy || !!said || !!mic.error) && (
-        <p className="dv-meta" role="status" style={{ margin: '10px 4px 0', color: said?.error || mic.error ? 'var(--red)' : undefined }}>
-          {busy ? 'starting a chat…' : mic.error ?? said?.text}
+      {(busy || !!said || !!mic.error || !!choiceError) && (
+        <p className="dv-meta" role="status" style={{ margin: '10px 4px 0', color: said?.error || mic.error || choiceError ? 'var(--red)' : undefined }}>
+          {busy ? 'starting a chat…' : choiceError ?? mic.error ?? said?.text}
         </p>
       )}
     </section>

@@ -45,6 +45,7 @@ import { createGroup, deleteChat, interrupt, markSeen, respond, send, updateChat
 import { unseen } from './lib/light';
 import { idOfTold, tell, useTold, whereFor, type Scoped, type ToldPicks } from './lib/tell';
 import type { SendFile } from './lib/delivery';
+import { draftChoices, draftKey, useDrafts } from './lib/drafts';
 import type { Agent, Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
@@ -140,7 +141,9 @@ export function App() {
   /** …and the Chat place's own empty composer, where New chat leads there. */
   const firstWordRef = useRef<HTMLTextAreaElement>(null);
   // What the empty chat's head was changed to; the next send opens with it.
-  const [draftPicks, setDraftPicks] = useState<ToldPicks>({});
+  const newDraftKey = draftKey(fleet.focus ?? '', 'new');
+  const draftPicks = useDrafts((s) => draftChoices(s, newDraftKey)) as ToldPicks;
+  const setDraftPicks = (next: ToldPicks) => useDrafts.getState().setChoices(newDraftKey, next);
 
   // Whether the sidebar is a list or a rail. Remembered because it is a way of
   // working — terminal mode wants the width, the chat screen wants the list —
@@ -1044,11 +1047,11 @@ export function App() {
                   <div style={{ width: '100%', maxWidth: 800, margin: '0 auto', flexShrink: 0 }}>
                     <ChatComposer
                       chat={null} hostKey={fleet.focus ?? ''} busy={false} sending={false}
+                      intent={draftPicks}
                       placeholder="Talk to Hermes" autoFocus={fresh} fieldRef={firstWordRef}
                       onInterrupt={() => {}}
                       onSend={async (text, held, clientId) => {
                         const told = await tell(text, null, draftPicks, held.map((a) => a.file ?? a), clientId);
-                        setDraftPicks({});
                         useTold.getState().close(idOfTold(told));
                         // The chat takes over the empty composer's entry: Back
                         // from it is the chat that was open before New chat.

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { t } from './i18n';
 import { attachmentIdentity, storedAttachment, supersedeDeliveries } from './delivery';
 
 /** What has been typed into a chat and not sent, kept with the chat it was
@@ -17,6 +18,7 @@ import { attachmentIdentity, storedAttachment, supersedeDeliveries } from './del
  */
 const KEY = 'rac.drafts.v1';
 const ATTACHED_KEY = 'rac.draft-attachments.v1';
+const CHOICES_KEY = 'rac.draft-choices.v1/';
 
 /** Enough for every chat a person has half a thought in, and a ceiling so that
  *  a year of abandoned sentences does not live in the browser for ever. */
@@ -65,8 +67,26 @@ export function appendAttachments(current: any[], additions: any[]): any[] {
   return next;
 }
 
+function readChoices(): Record<string, Record<string, any>> {
+  const choices: Record<string, Record<string, any>> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(CHOICES_KEY)) continue;
+      try {
+        const value = JSON.parse(localStorage.getItem(key) || 'null');
+        if (value && typeof value === 'object' && !Array.isArray(value)) choices[key.slice(CHOICES_KEY.length)] = value;
+      } catch { /* An unreadable draft must not hide the others. */ }
+    }
+  } catch { /* Storage is unavailable. */ }
+  return choices;
+}
+
 interface DraftState {
   text: Record<string, string>;
+  choices: Record<string, Record<string, any>>;
+  choiceErrors: Record<string, string | undefined>;
+  setChoices: (key: string, next: Record<string, any> | ((was: Record<string, any>) => Record<string, any>)) => boolean;
   attached: Record<string, any[]>;
   setText: (key: string, next: string | ((was: string) => string)) => void;
   setAttached: (key: string, next: any[] | ((was: any[]) => any[])) => void;
@@ -80,6 +100,31 @@ const NONE: any[] = [];
 
 export const useDrafts = create<DraftState>((set, get) => ({
   text: read(),
+  choices: readChoices(),
+  choiceErrors: {},
+  setChoices: (key, next) => {
+    const was = draftChoices(get(), key);
+    const picked = typeof next === 'function' ? next(was) : next;
+    if (JSON.stringify(picked) === JSON.stringify(was)) {
+      set({ choiceErrors: { ...get().choiceErrors, [key]: undefined } });
+      return true;
+    }
+    // Choosing B and then returning to A is still a new request. An unchanged
+    // retry, including after reload, keeps both its choices and its identity.
+    try {
+      if (Object.keys(picked).length) localStorage.setItem(CHOICES_KEY + key, JSON.stringify(picked));
+      else localStorage.removeItem(CHOICES_KEY + key);
+      supersedeDeliveries(key);
+    } catch (e: any) {
+      set({ choiceErrors: { ...get().choiceErrors, [key]: e?.message || t('couldNotSave') } });
+      return false;
+    }
+    // Keep a reset's new object in memory too: a late ACK for the previous
+    // default selection must not clear an A-to-B-to-A edit.
+    set({ choices: { ...get().choices, [key]: picked },
+      choiceErrors: { ...get().choiceErrors, [key]: undefined } });
+    return true;
+  },
   attached: readAttached(),
   setText: (key, next) => {
     const was = get().text[key] ?? '';
@@ -113,6 +158,7 @@ export const useDrafts = create<DraftState>((set, get) => ({
     get().setAttached(key, (current) => current.filter((a) => !attached.includes(a)));
   },
   clear: (key) => {
+    get().setChoices(key, {});
     supersedeDeliveries(key);
     const text = { ...get().text };
     const attached = { ...get().attached };
@@ -130,3 +176,6 @@ export const draftKey = (hostKey: string, chatId: string): string => `${hostKey}
 
 export const draftText = (s: DraftState, key: string): string => s.text[key] ?? '';
 export const draftAttached = (s: DraftState, key: string): any[] => s.attached[key] ?? NONE;
+
+const NO_CHOICES: Record<string, any> = {};
+export const draftChoices = (s: DraftState, key: string): Record<string, any> => s.choices[key] ?? NO_CHOICES;

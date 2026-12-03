@@ -12,7 +12,7 @@ const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build/send-dictation');
 mkdirSync(out, { recursive: true });
 execFileSync(join(web, 'node_modules/.bin/tsc'), [
-  'src/components/ChatComposer.tsx', 'src/components/Composer.tsx', 'src/vite-env.d.ts',
+  'src/components/ChatComposer.tsx', 'src/components/Composer.tsx', 'src/components/DraftHead.tsx', 'src/vite-env.d.ts',
   '--outDir', out, '--rootDir', '.', '--target', 'ES2022', '--module', 'ESNext',
   '--moduleResolution', 'bundler', '--jsx', 'react-jsx', '--strict', '--skipLibCheck',
 ], { cwd: web, stdio: 'inherit' });
@@ -92,7 +92,8 @@ async function reloadPanel() {
     call: async (...args) => transport(...args) });
   (await fresh('lib/timeline')).useLogs.setState({ open: async () => {} });
   return { ...drafts, ...deliveries, ...(await fresh('lib/actions')), ...(await fresh('lib/tell')),
-    ...(await fresh('components/ChatComposer')), ...(await fresh('components/Composer')) };
+    ...(await fresh('components/ChatComposer')), ...(await fresh('components/Composer')),
+    ...(await fresh('components/DraftHead')), fleet };
 }
 try {
   console.log('private-network HTTP panels can still name a send');
@@ -403,6 +404,278 @@ try {
   assert.deepEqual(useDrafts.getState().attached[composeKey], [file]);
   assert.ok(doc.querySelector('[aria-label="Agent: No agent"]'));
 
+  console.log('dashboard chip changes, resets and reloads keep only unchanged retry identities');
+  const routingView = { projects: [
+    { key: 'quire', name: 'Quire', repos: ['/Users/x/projects/quire'], hosts: ['studio'] },
+    { key: 'hush', name: 'Hush', repos: ['/Users/x/projects/hush'], hosts: ['studio'] },
+  ] };
+  const choose = async (selector, label) => {
+    await click(doc.querySelector(selector));
+    const option = [...doc.querySelectorAll('[role="menuitemradio"]')].find((b) => b.textContent.includes(label));
+    assert.ok(option, `missing option ${label}`);
+    await click(option);
+  };
+  for (const [chip, option, expected] of [
+    ['Account', 'yakup', { account_id: 'a2' }],
+    ['Model', 'Sonnet', { model: 'claude-sonnet-5' }],
+    ['Agent', 'No agent', { agent_id: undefined }],
+    ['Project', 'Quire', { cwd: '/Users/x/projects/quire' }],
+  ]) {
+    let panel = await reloadPanel();
+    const composeKey = draftKey('studio', 'compose:home');
+    panel.useDrafts.getState().clear(composeKey);
+    const creates = [], requests = [];
+    transport = async (target, method, data) => {
+      if (method === 'agent.list') return { agents: [{ id: 'hermes', name: 'hermes', installed: true }] };
+      if (method === 'chat.create') { creates.push({ target, ...data }); return chat({ id: `choice-${creates.length}` }); }
+      assert.equal(method, 'chat.send');
+      requests.push({ target, ...data });
+      throw new Error('Acknowledgement lost');
+    };
+    const mount = async () => {
+      const current = panel;
+      await render(h(current.Composer, { view: routingView,
+        onAsk: (text, project, picks, files, id) => current.tell(text,
+          routingView.projects.find((p) => p.key === project), picks, files, id) }));
+    };
+    await mount();
+    await type(field(), `Routing ${chip}`);
+    await click(sendButton());
+    await click(sendButton());
+    assert.equal(creates.length, 1, `${chip}: unchanged retry keeps the chat`);
+    assert.equal(requests[0].client_id, requests[1].client_id);
+    await choose(`[aria-label^="${chip}:"]`, option);
+    await click(sendButton());
+    assert.equal(creates.length, 2, `${chip}: changed choice creates a new chat`);
+    for (const [key, value] of Object.entries(expected)) assert.equal(creates[1][key], value);
+    assert.notEqual(requests[2].client_id, requests[0].client_id);
+    assert.equal(panel.delivery(requests[0].client_id), undefined, 'retire the old journal');
+    const chosenId = requests[2].client_id;
+    panel = await reloadPanel();
+    await mount();
+    assert.ok(doc.querySelector(`[aria-label="${chip} back to the default"]`), 'restore the selected chip');
+    await click(sendButton());
+    assert.equal(creates.length, 2, `${chip}: unchanged reload keeps the chat`);
+    assert.equal(requests.at(-1).client_id, chosenId);
+    await click(doc.querySelector(`[aria-label="${chip} back to the default"]`));
+    await click(sendButton());
+    assert.equal(creates.length, 3, `${chip}: reset creates a new request`);
+    assert.notEqual(requests.at(-1).client_id, chosenId);
+    const resetId = requests.at(-1).client_id;
+    await choose(`[aria-label^="${chip}:"]`, option);
+    await click(doc.querySelector(`[aria-label="${chip} back to the default"]`));
+    await click(sendButton());
+    assert.equal(creates.length, 4, `${chip}: A to B to A without sending still retires A`);
+    assert.notEqual(requests.at(-1).client_id, resetId);
+    await choose(`[aria-label^="${chip}:"]`, option);
+    transport = async (_target, method, data) => method === 'chat.create' ? chat({ id: 'accepted-choice' })
+      : method === 'agent.list' ? { agents: [] } : { accepted: true, client_id: data.client_id };
+    await click(sendButton());
+    assert.equal(field().value, '');
+    assert.deepEqual(panel.draftChoices(panel.useDrafts.getState(), composeKey), {});
+    await render(null);
+  }
+
+  console.log('a project mention completed on submit clears its acknowledged draft');
+  const mentionPanel = await reloadPanel();
+  const mentionKey = draftKey('studio', 'compose:home');
+  mentionPanel.useDrafts.getState().clear(mentionKey);
+  transport = async (_target, method, data) => method === 'chat.create' ? chat({ id: 'mention' })
+    : method === 'agent.list' ? { agents: [] } : { accepted: true, client_id: data.client_id };
+  await render(h(mentionPanel.Composer, { view: routingView,
+    onAsk: (text, project, picks, files, id) => mentionPanel.tell(text,
+      routingView.projects.find((p) => p.key === project), picks, files, id) }));
+  await type(field(), 'Check this @quire');
+  await click(sendButton());
+  assert.equal(field().value, '');
+  assert.deepEqual(mentionPanel.draftChoices(mentionPanel.useDrafts.getState(), mentionKey), {});
+  await render(null);
+
+  console.log('a changed project target cannot resume the previous machine');
+  let routingPanel = await reloadPanel();
+  routingPanel.useDrafts.getState().clear(draftKey('studio', 'compose:home'));
+  const targetCreates = [], targetSends = [];
+  transport = async (target, method, data) => {
+    if (method === 'agent.list') return { agents: [] };
+    if (method === 'chat.create') { targetCreates.push(target); return chat({ id: `target-${targetCreates.length}` }); }
+    assert.equal(method, 'chat.send');
+    targetSends.push({ target, ...data });
+    throw new Error('Acknowledgement lost');
+  };
+  let targetView = routingView;
+  const mountTarget = () => render(h(routingPanel.Composer, { view: targetView,
+    onAsk: (text, project, picks, files, id) => routingPanel.tell(text,
+      targetView.projects.find((p) => p.key === project), picks, files, id) }));
+  await mountTarget();
+  await type(field(), 'Follow this project');
+  await choose('[aria-label^="Project:"]', 'Quire');
+  await click(sendButton());
+  await act(async () => routingPanel.fleet.setState({ hosts: { studio: fixtureHost, mini: fixtureHost } }));
+  targetView = { projects: [{ ...routingView.projects[0], hosts: ['mini'] }] };
+  await mountTarget();
+  await click(sendButton());
+  assert.deepEqual(targetCreates, ['studio', 'mini']);
+  assert.deepEqual(targetSends.map((r) => r.target), ['studio', 'mini']);
+  assert.notEqual(targetSends[0].client_id, targetSends[1].client_id);
+  await render(null);
+
+  console.log('new-chat effort, folder and permission choices survive reload and route fresh sends');
+  for (const [selector, option, expected] of [
+    ['[title="Effort"]', 'low', { effort: 'low' }],
+    ['[title="Permission mode"]', 'accept-edits', { perm_mode: 'accept-edits' }],
+    ['[title="/Users/x/projects"]', 'hush', { cwd: '/Users/x/projects/hush' }],
+  ]) {
+    let panel = await reloadPanel();
+    const newKey = draftKey('studio', 'new');
+    panel.useDrafts.getState().clear(newKey);
+    const creates = [], requests = [];
+    transport = async (target, method, data) => {
+      if (method === 'agent.list') return { agents: [] };
+      if (method === 'chat.create') { creates.push(data); return chat({ id: `head-${creates.length}` }); }
+      assert.equal(method, 'chat.send');
+      requests.push(data);
+      throw new Error('Acknowledgement lost');
+    };
+    const mount = async () => {
+      const current = panel;
+      function FreshChat() {
+        const picks = current.useDrafts((s) => current.draftChoices(s, newKey));
+        return h(React.Fragment, null,
+          h(current.DraftHead, { hostKey: 'studio', picks,
+            onPicks: (next) => current.useDrafts.getState().setChoices(newKey, next) }),
+          h(current.ChatComposer, { ...base, chat: null, intent: picks,
+            onSend: (text, files, id) => current.tell(text, null, picks, files, id) }));
+      }
+      await render(h(FreshChat));
+    };
+    await mount();
+    await type(field(), `Fresh chat ${option}`);
+    await click(sendButton());
+    await choose(selector, option);
+    await click(sendButton());
+    assert.equal(creates.length, 2, 'changed head choices create a fresh chat');
+    for (const [key, value] of Object.entries(expected)) assert.equal(creates[1][key], value);
+    assert.notEqual(requests[0].client_id, requests[1].client_id);
+    panel = await reloadPanel();
+    await mount();
+    await click(sendButton());
+    assert.equal(creates.length, 2);
+    assert.deepEqual(requests[2], requests[1], 'unchanged head retry after reload retains its ID');
+    await click([...doc.querySelectorAll('button')].find((b) => b.textContent === 'back to defaults'));
+    await click(sendButton());
+    assert.equal(creates.length, 3, 'resetting the head starts another request');
+    await choose(selector, option);
+    transport = async (_target, method, data) => method === 'chat.create' ? chat({ id: 'accepted-head' })
+      : method === 'agent.list' ? { agents: [] } : { accepted: true, client_id: data.client_id };
+    await click(sendButton());
+    assert.equal(field().value, '');
+    assert.deepEqual(panel.draftChoices(panel.useDrafts.getState(), newKey), {});
+    await render(null);
+  }
+
+  console.log('upgrading a pending send preserves its ACK identity or blocks an unknown target');
+  for (const kind of ['dashboard', 'new-chat']) {
+    for (const savedTarget of ['same', 'other-machine', 'unknown-project']) {
+      let panel = await reloadPanel();
+      const key = draftKey('studio', kind === 'dashboard' ? 'compose:home' : 'new');
+      panel.useDrafts.getState().clear(key);
+      panel.useDrafts.getState().setText(key, 'Pending before the upgrade');
+      const oldId = panel.newDeliveryId();
+      const old = { id: oldId, key, signature: JSON.stringify(['Pending before the upgrade', []]),
+        told: { host: savedTarget === 'other-machine' ? 'mini' : 'studio', chatId: 'old-chat', title: 'Old chat', at: 1 },
+        project: savedTarget === 'unknown-project' ? 'Old project' : null };
+      localStorage.setItem('rac.deliveries.v1', JSON.stringify({ [oldId]: old }));
+      const creates = [], requests = [];
+      transport = async (target, method, data) => {
+        if (method === 'agent.list') return { agents: [] };
+        if (method === 'chat.create') { creates.push(data); return chat({ id: 'new-choice' }); }
+        assert.equal(method, 'chat.send');
+        requests.push({ target, ...data });
+        throw new Error('Acknowledgement lost');
+      };
+      const mount = async () => {
+        const current = panel;
+        function UpgradedChat() {
+          const picks = current.useDrafts((s) => current.draftChoices(s, key));
+          return h(React.Fragment, null,
+            h(current.DraftHead, { hostKey: 'studio', picks,
+              onPicks: (next) => current.useDrafts.getState().setChoices(key, next) }),
+            h(current.ChatComposer, { ...base, chat: null, intent: picks,
+              onSend: (text, files, id) => current.tell(text, null, picks, files, id) }));
+        }
+        await render(kind === 'dashboard'
+          ? h(current.Composer, { view: { projects: [] },
+            onAsk: (text, _project, picks, files, id) => current.tell(text, null, picks, files, id) })
+          : h(UpgradedChat));
+      };
+      await mount();
+      await click(sendButton());
+      assert.equal(creates.length, 0, 'refreshing never creates a second command');
+      if (savedTarget === 'same') {
+        assert.equal(requests[0].client_id, oldId);
+        assert.equal(requests[0].chat_id, 'old-chat');
+        panel = await reloadPanel();
+        await mount();
+        await click(sendButton());
+        assert.deepEqual(requests[1], requests[0], 'another reload after lost ACK still reuses the upgrade ID');
+      } else {
+        assert.equal(requests.length, 0, 'an unknown target sends nothing');
+        assert.match(doc.body.textContent, /unconfirmed target.*Edit its text or choose a setting/);
+        assert.equal(panel.delivery(oldId).told.chatId, 'old-chat', 'keep the uncertain journal');
+      }
+      const accountSelector = kind === 'dashboard' ? '[aria-label^="Account:"]' : '[title="Account this chat will spend"]';
+      const setItem = w.Storage.prototype.setItem;
+      const uncaught = [];
+      const onError = (event) => uncaught.push(event.error);
+      w.addEventListener('error', onError);
+      const sentBefore = requests.length;
+      try {
+        w.Storage.prototype.setItem = function (key, value) {
+          if (key.startsWith('rac.draft-choices.v1/')) throw new Error('Choice storage unavailable');
+          return setItem.call(this, key, value);
+        };
+        await choose(accountSelector, 'yakup');
+        assert.deepEqual(uncaught, [], 'storage errors must stay in the composer');
+        assert.match(doc.body.textContent, /Choice storage unavailable/);
+        assert.deepEqual(panel.draftChoices(panel.useDrafts.getState(), key), {});
+        assert.equal(panel.delivery(oldId).told.chatId, 'old-chat', 'a failed choice preserves the retry ID');
+        await click(sendButton());
+        assert.equal(requests.length, sentBefore, 'a failed choice cannot send the old settings');
+      } finally {
+        w.Storage.prototype.setItem = setItem;
+        w.removeEventListener('error', onError);
+      }
+      await choose(accountSelector, 'yakup');
+      await click(sendButton());
+      assert.equal(creates.length, 1, 'a deliberate saved choice starts a new command');
+      assert.equal(creates[0].account_id, 'a2');
+      assert.notEqual(requests.at(-1).client_id, oldId);
+      assert.equal(panel.delivery(oldId), undefined);
+      await render(null);
+    }
+  }
+
+  console.log('a late ACK cannot clear choices or words edited away and back');
+  const latePanel = await reloadPanel();
+  const lateKey = draftKey('studio', 'new');
+  latePanel.useDrafts.getState().clear(lateKey);
+  const lateAck = deferred();
+  function LateHead() {
+    const picks = latePanel.useDrafts((s) => latePanel.draftChoices(s, lateKey));
+    return h(React.Fragment, null,
+      h(latePanel.DraftHead, { hostKey: 'studio', picks,
+        onPicks: (next) => latePanel.useDrafts.getState().setChoices(lateKey, next) }),
+      h(latePanel.ChatComposer, { ...base, chat: null, intent: picks, onSend: () => lateAck.promise }));
+  }
+  await render(h(LateHead));
+  await type(field(), 'New choices while sending');
+  await click(sendButton());
+  await choose('[title="Effort"]', 'low');
+  await click([...doc.querySelectorAll('button')].find((b) => b.textContent === 'back to defaults'));
+  await act(async () => lateAck.resolve());
+  assert.equal(field().value, 'New choices while sending');
+  await render(null);
+
   console.log('existing-chat retry keeps completed uploads through repeated reloads');
   let existing = await reloadPanel();
   const existingFiles = [existing.held(new File(['one'], 'upload-one.txt')),
@@ -515,7 +788,7 @@ try {
     new File(['two'], 'second.txt', { lastModified: 103 })];
   panel.useDrafts.getState().setText(partialKey, 'Both files');
   panel.useDrafts.getState().setAttached(partialKey, partialFiles);
-  let partialCreates = 0, partialUploads = 0;
+  let partialCreates = 0, partialUploads = 0, partialId;
   const partialSends = [];
   transport = async (_host, method, data) => {
     if (method === 'agent.list') return { agents: [] };
@@ -530,12 +803,11 @@ try {
   const mountPartial = async () => {
     const current = panel;
     await render(h(current.Composer, { view: { projects: [] },
-      onAsk: (text, _project, picks, files, id) => current.tell(text, null, picks, files, id) }));
+      onAsk: (text, _project, picks, files, id) => { partialId = id; return current.tell(text, null, picks, files, id); } }));
   };
   await mountPartial();
   await click(sendButton());
   assert.match(doc.body.textContent, /Upload interrupted/);
-  const partialId = panel.beginDelivery(partialKey, 'Both files', partialFiles);
   assert.equal(panel.delivery(partialId).told.chatId, 'partial');
   panel = await reloadPanel();
   await mountPartial();

@@ -25,7 +25,7 @@
  *  caller opens the chat, uploads the files to it and sends, in that order.
  */
 import { useEffect, useRef, useState } from 'react';
-import { appendAttachments, draftAttached, draftKey, draftText, missingAttachment, useDrafts } from '../lib/drafts';
+import { appendAttachments, draftAttached, draftChoices, draftKey, draftText, missingAttachment, useDrafts } from '../lib/drafts';
 import { beginDelivery, releaseDelivery, delivery, saveDelivery, finishDelivery, newDeliveryId, requireFile, sendsOnEnter } from '../lib/delivery';
 import { t as translate, sendError } from '../lib/i18n';
 import { C, R } from '../lib/theme';
@@ -115,13 +115,15 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2,
 export const FRESH = 'new';
 
 export function ChatComposer({ chat, hostKey, busy, sending, compact,
-                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef }: {
+                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef, intent }: {
   /** Null for New chat: the box before there is a chat (see the top). */
   chat: Chat | null; hostKey: string; busy: boolean; sending: boolean;
   /** Drawn for a 350 pt window: the same parts, one size down, and the line of
    *  keyboard hints dropped — there is no room for it and nobody reads it
    *  twice. */
   compact?: boolean;
+  /** New-chat choices are part of the retry identity; existing chats use their key. */
+  intent?: Record<string, any>;
   /** Resolves only after the computer acknowledges the send. */
   onSend: (text: string, attachments: any[], clientId: string) => Promise<unknown>;
   onInterrupt: () => void;
@@ -141,11 +143,14 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     useDrafts.getState().setAttached(key, next);
   const [uploading, setUploading] = useState(false);
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
-  const error = failure?.key === key ? failure.message : null;
+  const choiceError = useDrafts((s) => s.choiceErrors[key]);
+  const error = choiceError ?? (failure?.key === key ? failure.message : null);
   const setError = (message: string | null) => setFailure(message ? { key, message } : null);
   const [dragging, setDragging] = useState(false);
   const [starting, setStarting] = useState(false);
   const submitting = useRef(false);
+  const latestIntent = useRef(intent);
+  latestIntent.current = intent;
   const ref = useRef<HTMLTextAreaElement | null>(null);
   const setRef = (el: HTMLTextAreaElement | null) => {
     ref.current = el;
@@ -235,7 +240,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   }, [shown, disc, tallest]);
 
   const submit = async () => {
-    if (submitting.current || sending || uploading) return;
+    if (submitting.current || sending || uploading || choiceError) return;
     if (mic.state !== 'idle') { mic.stop(); return; }
     const words = text.trim();
     if (!words && !pending.length) return;
@@ -243,7 +248,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     setStarting(true); setError(null);
     let clientId: string | undefined;
     try {
-      clientId = beginDelivery(key, text, pending);
+      clientId = beginDelivery(key, text, pending, intent === undefined ? undefined : { picks: intent, target: { host: hostKey } });
       const attached = chat ? [...(delivery(clientId)?.uploaded ?? [])] : [];
       for (const a of pending.slice(attached.length)) {
         if (chat && (a.file || a.missingFile)) {
@@ -257,7 +262,12 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         || attached.map((a) => a.transcript).filter(Boolean).join('\n')
         || 'Have a look at this.';
       await onSend(caption, attached, clientId);
-      useDrafts.getState().acknowledge(key, text, pending);
+      if (latestIntent.current === intent) {
+        useDrafts.getState().acknowledge(key, text, pending);
+        if (!chat && draftChoices(useDrafts.getState(), key) === intent) {
+          useDrafts.getState().setChoices(key, {});
+        }
+      }
       finishDelivery(clientId);
     } catch (e: any) { setError(e?.message || sendError(e)); }
     finally {
@@ -352,7 +362,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         <MicButton mic={mic} size={disc} />
         <button
           type="button" onClick={busy && !ready ? onInterrupt : submit}
-          disabled={starting || uploading || sending || (!busy && !ready && mic.state === 'idle')}
+          disabled={starting || uploading || sending || !!choiceError || (!busy && !ready && mic.state === 'idle')}
           title={busy && !ready ? 'Stop' : 'Send'} aria-label={busy && !ready ? 'Stop' : 'Send'}
           style={{
             width: disc, height: disc, borderRadius: disc / 2, flexShrink: 0,

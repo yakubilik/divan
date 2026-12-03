@@ -101,9 +101,33 @@ function persist(d: Delivery) {
 export const newDeliveryId = (): string => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   (byte) => byte.toString(16).padStart(2, '0')).join('');
 
-export function beginDelivery(key: string, text: string, attached: any[]): string {
+export interface DeliveryIntent {
+  picks: Record<string, any>;
+  target: { host: string | null; cwd?: string | null; project?: string | null };
+}
+
+export function beginDelivery(key: string, text: string, attached: any[], intent?: DeliveryIntent): string {
   collectSuperseded();
-  const signature = JSON.stringify([text, attached.map(attachmentIdentity)]);
+  const signature = JSON.stringify(intent === undefined
+    ? [text, attached.map(attachmentIdentity)]
+    : [text, attached.map(attachmentIdentity), intent]);
+  const legacySignature = JSON.stringify([text, attached.map(attachmentIdentity)]);
+  const legacy = intent && Object.values(read()).find((d) =>
+    d.key === key && d.signature === legacySignature && !d.superseded);
+  if (legacy && intent) {
+    // Older builds never saved choices. An upgrade alone must not repeat a
+    // command whose acknowledgement was lost. Explicit edits already retire
+    // this record; unknown routes need that deliberate edit before sending.
+    const untouched = !Object.values(intent.picks).some((value) => value !== undefined);
+    const sameTarget = !legacy.told || (legacy.told.host === intent.target.host
+      && !intent.target.cwd && (legacy.project ?? null) === (intent.target.project ?? null));
+    if (!untouched || !sameTarget) throw new Error(t('sendIntentUnknown'));
+    persist({ ...legacy, signature });
+  }
+  // The target or explicit choices may change without editing the words.
+  for (const d of Object.values(read())) {
+    if (d.key === key && d.signature !== signature) finishDelivery(d.id, true);
+  }
   const previous = Object.values(read()).find((d) => d.key === key && d.signature === signature && !d.superseded);
   if (previous && !previous.failed) {
     running.set(previous.id, previous);
