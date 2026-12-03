@@ -264,8 +264,6 @@ class ChatSession:
     # ── events ─────────────────────────────────────────────────────────────
     async def emit(self, type_: str, payload: dict, persist: bool, *,
                    quota_generation: int | None = None) -> None:
-        if type_ in ("text.delta", "thinking.delta", "message.assistant", "tool.use", "tool.result"):
-            self._turn_has_output = True
         # A finished assistant message may name files it wants seen; they ride
         # along as `attachments` (see attachments.py). Done here, not in the
         # providers, so every provider's messages carry them the same way.
@@ -425,6 +423,8 @@ class ChatSession:
         generation = self.db.quota_generation(account_key)
 
         async def emit(kind, data, persist):
+            if kind in ("text.delta", "thinking.delta", "message.assistant", "tool.use", "tool.result"):
+                self._turn_has_output = True
             if kind == "limits":
                 data = {**data, "account_id": account_key, "provider": provider_name}
                 await self.emit(kind, data, persist, quota_generation=generation)
@@ -1389,11 +1389,10 @@ class ChatSession:
 
     async def _past_limit_blip(self, res, owner, prompt, attachments):
         """One quiet retry for a limit refusal the account's windows do not back (A91)."""
-        if (not (res.is_error and LIMIT_BLIP_RE.search(res.error or ""))
-                or self._handover is not None or self._turn_has_output):
+        if not (res.is_error and LIMIT_BLIP_RE.search(res.error or "")) or self._handover is not None:
             return res, owner
         chat = self.db.get_chat(self.chat_id)
-        if chat is None or not self._windows_allow(chat.get("account_id")):
+        if self._turn_has_output or chat is None or not self._windows_allow(chat.get("account_id")):
             return res, owner
         log.warning("chat %s: account=%s refused the turn with a limit its windows do not show; "
                     "trying once more in %gs", self.chat_id, chat.get("account_id"), LIMIT_BLIP_DELAY_S)

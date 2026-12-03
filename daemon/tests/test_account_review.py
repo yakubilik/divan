@@ -844,15 +844,20 @@ def test_limit_after_work_resumes_without_replaying_request(host, tmp_path, monk
             if output == 'interrupt':
                 await s.handover()
             else:
-                await s.emit(output, {'text': 'First step completed.', 'id': 'dummy-tool',
-                                      'tool': 'Bash', 'input': {'command': 'dummy-action'}}, True)
+                await provider.emit(output, {'text': 'First step completed.', 'id': 'dummy-tool',
+                                             'tool': 'Bash', 'input': {'command': 'dummy-action'}}, True)
             return failed
 
         provider = SimpleNamespace(run=AsyncMock(side_effect=run),
             run_continuation=AsyncMock(return_value=failed), close=AsyncMock(),
             has_pending=lambda: output == 'continuation' and not provider.run_continuation.await_count,
             interrupt=AsyncMock())
-        s._make_provider = Mock(return_value=provider)
+
+        def make_provider(config, emit, approval):
+            provider.emit = emit
+            return provider
+
+        monkeypatch.setitem(sessions.PROVIDERS, 'claude', make_provider)
         await s.send('Perform the action once.', [{'path': '/dummy/image.png', 'kind': 'image'}])
         await s.running
         assert provider.run.await_count == 2
