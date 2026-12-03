@@ -176,11 +176,14 @@ the current catalog before saving any fields.
 `max_turns` and `max_budget_usd` are Claude-only limits for each provider
 request, not cumulative chat limits. Turns must be a positive integer and the
 budget a positive finite number (`invalid_limit` otherwise). `null` clears a
-limit. Setting a non-null limit for Codex returns `unsupported_limits` before
-any changes are saved. Switching tools clears inherited caps unless new,
-supported caps are explicitly supplied. Existing
-Codex rows may retain old caps on unrelated updates; these are not enforced or
-shown as active limits. Both clients omit Codex caps when saving settings.
+limit. Setting or changing a non-null limit for Codex returns
+`unsupported_limits` before any changes are saved. An older client may echo
+unchanged saved Codex caps on an unrelated update: valid numeric values equal
+to the stored values are ignored, including integer or float budget values.
+Boolean values and float turn counts are not accepted as echoes. This exception
+does not apply when switching providers. Switching tools clears inherited caps
+unless new, supported caps are explicitly supplied. Existing Codex rows may
+retain old caps on unrelated updates; these are not enforced.
 
 Automatic titles and recaps use the chat's provider and account (Haiku for
 Claude, the selected model for Codex), with no cross-provider fallback. New

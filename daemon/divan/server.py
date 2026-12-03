@@ -3459,7 +3459,7 @@ class Server:
         switching_provider = provider != prev["provider"]
         if switching_provider and provider not in PROVIDERS:
             raise Err("unknown_provider", "unknown tool")
-        validate_limits(provider, fields)
+        validate_limits(provider, fields, previous=prev)
         if switching_provider:
             # Caps from the old tool have no meaning on the destination.
             # Unrelated edits to legacy rows leave their stored values alone.

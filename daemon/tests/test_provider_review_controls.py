@@ -113,12 +113,76 @@ def test_create_update_validate_limits_before_mutation_and_preserve_old_rows(ser
                                     max_turns=3, max_budget_usd=7, cwd=server.new_chat_cwd())
         renamed = await server.h_chat_update(None, {'chat_id': old['id'], 'title': 'Kept history'})
         assert (renamed['max_turns'], renamed['max_budget_usd'], renamed['effort']) == (3, 7, 'old')
+        # Older phone builds echo both saved cap fields even on a title-only edit.
+        payload = {key: renamed.get(key) for key in ('provider', 'model', 'effort', 'perm_mode',
+                   'cwd', 'group_id', 'max_turns', 'max_budget_usd', 'pool_pinned')}
+        saved = await server.h_chat_update(None, {**payload, 'chat_id': old['id'], 'title': 'From phone'})
+        assert (saved['title'], saved['max_turns'], saved['max_budget_usd']) == ('From phone', 3, 7)
         with pytest.raises(Err):
             await server.h_chat_update(None, {'chat_id': old['id'], 'max_turns': 4})
         cleared = await server.h_chat_update(None, {'chat_id': old['id'], 'max_turns': None})
         assert cleared['max_turns'] is None and cleared['max_budget_usd'] == 7
         moved = await server.h_chat_update(None, {'chat_id': old['id'], 'provider': 'claude'})
         assert moved['max_budget_usd'] is None
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('key,value,accepted', [
+    ('max_turns', 1, True),
+    ('max_budget_usd', 1, True),
+    ('max_budget_usd', 1.0, True),
+    ('max_turns', 1.0, False),
+    ('max_turns', True, False),
+    ('max_budget_usd', True, False),
+    ('max_turns', '1', False),
+    ('max_budget_usd', '1', False),
+    ('max_turns', 2, False),
+    ('max_budget_usd', 2, False),
+    ('max_turns', 10**400, False),
+    ('max_budget_usd', float('nan'), False),
+    ('max_budget_usd', float('inf'), False),
+])
+def test_legacy_codex_caps_accept_only_valid_unchanged_echoes(server, key, value, accepted):
+    async def run():
+        chat = server.db.create_chat(provider='codex', model='sample', max_turns=1,
+                                    max_budget_usd=1, cwd=server.new_chat_cwd())
+        patch = {'chat_id': chat['id'], 'title': 'From phone', key: value}
+        if accepted:
+            saved = await server.h_chat_update(None, patch)
+            assert saved['title'] == 'From phone'
+            assert (saved['max_turns'], saved['max_budget_usd']) == (1, 1)
+        else:
+            with pytest.raises(Err) as caught:
+                await server.h_chat_update(None, patch)
+            assert caught.value.code == 'unsupported_limits'
+            assert server.db.get_chat(chat['id']) == chat
+        cleared = await server.h_chat_update(None, {
+            'chat_id': chat['id'], 'max_turns': None, 'max_budget_usd': None})
+        assert cleared['max_turns'] is None and cleared['max_budget_usd'] is None
+        with pytest.raises(Err) as caught:
+            await server.h_chat_update(None, {'chat_id': chat['id'], key: 1})
+        assert caught.value.code == 'unsupported_limits'
+    asyncio.run(run())
+
+
+def test_provider_switch_does_not_exempt_echoed_caps_from_validation(server):
+    async def run():
+        chat = await server.h_chat_create(None, {'max_turns': 1, 'max_budget_usd': 1})
+        with pytest.raises(Err) as caught:
+            await server.h_chat_update(None, {'chat_id': chat['id'], 'provider': 'codex',
+                                              'max_turns': 1, 'max_budget_usd': 1})
+        assert caught.value.code == 'unsupported_limits'
+        assert server.db.get_chat(chat['id']) == chat
+        old = server.db.create_chat(provider='codex', model='sample', max_turns=1,
+                                    max_budget_usd=1, cwd=server.new_chat_cwd())
+        for invalid in ({'max_turns': 1.0}, {'max_budget_usd': True}):
+            with pytest.raises(Err) as caught:
+                await server.h_chat_update(None, {'chat_id': old['id'], 'provider': 'claude', **invalid})
+            assert caught.value.code == 'invalid_limit'
+            assert server.db.get_chat(old['id']) == old
+        saved = await server.h_chat_update(None, {'chat_id': old['id'], 'provider': 'claude',
+                                                 'max_turns': 1, 'max_budget_usd': 1})
+        assert (saved['provider'], saved['max_turns'], saved['max_budget_usd']) == ('claude', 1, 1)
     asyncio.run(run())
 
 
