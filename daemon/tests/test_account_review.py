@@ -751,6 +751,39 @@ def test_environment_key_validation_does_not_access_keychain(monkeypatch, tmp_pa
     assert all(not home.exists() for home in staged)
 
 
+@pytest.mark.parametrize('auth', [False, True])
+@pytest.mark.parametrize('switch', [False, True])
+@pytest.mark.parametrize('silent', [False, True])
+def test_rejected_retry_delivers_original_message_and_attachments(host, tmp_path, monkeypatch, auth, switch, silent):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        host.db.append_event(chat['id'], 'message.assistant', {'text': 'Earlier context.'})
+        plan = 'b' if switch else pool.Wait(123, True)
+        s.pool_pick = AsyncMock(side_effect=[None, plan, None])
+        s.pool_next = AsyncMock(return_value=plan)
+        s._wait_for_reset = AsyncMock(return_value=True)
+        monkeypatch.setattr(sessions, 'LIMIT_BLIP_DELAY_S', 0)
+        monkeypatch.setattr(sessions, 'AUTH_RETRY_DELAY_S', 0)
+        failed = TurnResult(None, None, None, None, None, True, 'Usage limit', auth_failed=auth)
+        provider = SimpleNamespace(run=AsyncMock(side_effect=[failed,
+            TurnResult('dummy-new', None, None, None, None, False)]),
+            close=AsyncMock(), has_pending=lambda: False, interrupt=AsyncMock())
+        s._make_provider = Mock(return_value=provider)
+        attachments = [{'path': '/dummy/image.png', 'kind': 'image'}]
+        await s.send('Inspect this exact image.', attachments, silent=silent)
+        await s.running
+        assert provider.run.await_count == 2
+        prompt, sent = provider.run.call_args.args
+        assert prompt.endswith('Inspect this exact image.')
+        assert sent == attachments
+        assert (sessions.RESUME_NOTE not in prompt and sessions.HANDOVER_NOTE not in prompt)
+        if switch:
+            assert 'Earlier context.' in prompt
+        assert host.db.get_chat(chat['id'])['account_id'] == ('b' if switch else 'a')
+        await s.close()
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize('failure', ['locked', 'timeout'])
 def test_import_does_not_mutate_stores_when_keychain_metadata_is_unavailable(monkeypatch, tmp_path, failure):
     a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'))

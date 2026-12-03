@@ -240,6 +240,7 @@ class ChatSession:
         # the interrupt has come back, rather than tearing the provider down
         # underneath a coroutine that is still draining it.
         self._handover: tuple[str | None, str] | None = None
+        self._retry_handover = False
         #: What a silent turn was asked: on no timeline, so a move to another
         #: sign-in has to carry it along itself.
         self._unsaid: str | None = None
@@ -624,6 +625,7 @@ class ChatSession:
         if plan is None:
             return False
         self._handover = (plan if isinstance(plan, str) else None, "limit")
+        self._retry_handover = True
         return True
 
     async def _settle(self, chat: dict, plan, reason: str) -> dict | None:
@@ -1098,6 +1100,7 @@ class ChatSession:
             await self._run_all(text, attachments, continuation)
         finally:
             self._unsaid = None
+            self._retry_handover = False
 
     async def _run_all(self, text: str | None, attachments: list[dict] | None,
                        continuation: bool = False) -> None:
@@ -1125,6 +1128,8 @@ class ChatSession:
             if self._handover is not None:
                 # The turn was stopped, not finished. Same chat, same model,
                 # same effort — another sign-in.
+                retry, self._retry_handover = self._retry_handover, False
+                original = text
                 try:
                     text = await self._apply_handover()
                 except Exception as exc:
@@ -1136,6 +1141,15 @@ class ChatSession:
                     return
                 if text is None:
                     return
+                if retry and original is not None:
+                    # The refusal did not submit this message. An existing
+                    # resume id remembers earlier turns, not these words or
+                    # attachments. Replay them after the wait or account move.
+                    text = original
+                    chat = self.db.get_chat(self.chat_id) or {}
+                    self._recap = (None if chat.get("provider_session_id")
+                                   else self._build_recap(text))
+                    continue
                 if self._unsaid and text != RESUME_NOTE:
                     text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
                              + self._unsaid)
