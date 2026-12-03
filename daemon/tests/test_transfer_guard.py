@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from divan import accounts as acct, fleet
+from divan.db import DB
 from divan.server import Server
 
 
@@ -17,6 +18,10 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(acct.subprocess, 'run', Mock(side_effect=AssertionError('No real CLI or Keychain')))
     monkeypatch.setattr(acct, 'refresh', lambda a: a)
     s = object.__new__(Server)
+    s.db = DB(tmp_path / 'chat.sqlite')
+    s.limits = {}
+    s.sessions = SimpleNamespace(sessions={})
+    s._usage_asked = {}
     s.accounts = {'a': acct.Account('a', 'codex', 'Source', home=str(tmp_path / 'a'), logged_in=True)}
     acct._write_credentials(s.accounts['a'], {'tokens': {'access_token': 'dummy-old'}})
     s.logins = {}
@@ -51,10 +56,13 @@ def test_lost_ack_restart_and_relogin_preserve_new_credentials(host, monkeypatch
         monkeypatch.setattr(acct, 'check_api_key', lambda *_: (True, ''))
         monkeypatch.setattr(acct, 'verify_signed_in', lambda *_: (True, ''))
         await host.h_account_import(PHONE, {'account_id': 'a', 'credentials': {'tokens': {'access_token': 'dummy-new'}}})
+        generation = host.db.quota_generation('a')
+        assert generation > 0
         host._release_chats.reset_mock()
         host._cancel_account_login.reset_mock()
         result = await cleanup(host, moved)
         assert result == {'cleaned': True}
+        assert host.db.quota_generation('a') == generation
         assert acct.export_credentials(host.accounts['a'])['tokens']['access_token'] == 'dummy-new'
         host._release_chats.assert_not_awaited()
         host._cancel_account_login.assert_not_awaited()
