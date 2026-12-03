@@ -277,7 +277,7 @@ class ChatSession:
             # This decision belongs to the queue as it stood before any
             # broadcast can yield and admit a newer request.
             if type_ == "pool.exhausted":
-                self.db.cancel_deliveries(self.chat_id, ("pending", "running"))
+                await self._broadcast_delivery(self.db.cancel_deliveries(self.chat_id, ("pending", "running")))
             # Something happened here, so an archived chat — archived by hand
             # or for going quiet — is back in the list, and told so before the
             # event itself so the list has the chat the event belongs to.
@@ -851,7 +851,7 @@ class ChatSession:
             # a permanent rejection nor a transient failure grants permission
             # to run it later under an unrelated message.
             if seq is not None:
-                self.db.delivery_state(seq, "failed")
+                await self._broadcast_delivery(self.db.delivery_state(seq, "failed"))
                 self._owned_deliveries.discard(seq)
             event = self.db.append_event(self.chat_id, "turn.error", {
                 "message": f"This message could not start. Send it again to retry: {exc}"})
@@ -885,14 +885,21 @@ class ChatSession:
                     self._recap_now()
         except Exception:
             log.exception("could not update metadata for an admitted message")
-        self._start_delivery(seq)
+        await self._start_delivery(seq)
 
-    def _start_delivery(self, seq: int | None) -> None:
+    async def _broadcast_delivery(self, event: dict | None) -> None:
+        if event is not None:
+            try:
+                await self.broadcast(event)
+            except Exception:
+                log.exception("could not broadcast delivery state; reconnect will replay it")
+
+    async def _start_delivery(self, seq: int | None) -> None:
         if self._stopped.is_set():
             return
         self._turn_id = new_id()
         if seq is not None:
-            self.db.delivery_state(seq, "running", self._turn_id)
+            await self._broadcast_delivery(self.db.delivery_state(seq, "running", self._turn_id))
             self._owned_deliveries.add(seq)
 
     async def hold(self, text: str, attachments: list[dict] | None,
@@ -915,7 +922,7 @@ class ChatSession:
             if self.is_busy():
                 # The queue itself is durable until its own turn finishes.
                 if seq is not None:
-                    self.db.delivery_state(seq, "pending")
+                    await self._broadcast_delivery(self.db.delivery_state(seq, "pending"))
                     self._owned_deliveries.add(seq)
                 self.queued.append((text, attachments or [], seq))
                 return True
@@ -1471,7 +1478,7 @@ class ChatSession:
         # sent to an agent the user just cut off.
         async with self.lock:
             self.queued.clear()
-            self.db.cancel_deliveries(self.chat_id)
+            await self._broadcast_delivery(self.db.cancel_deliveries(self.chat_id))
         for fut in self.pending.values():
             if not fut.done():
                 fut.set_result("deny")
@@ -1547,15 +1554,15 @@ class ChatSession:
             for m in self.db.deliveries(self.chat_id, ("running",)):
                 legacy = str(m["turn_id"]).startswith("legacy:") and "delivery_ids" not in receipts
                 if m["turn_id"] in completed or (legacy and not in_turn):
-                    self.db.delivery_state(m["seq"], "done")
+                    await self._broadcast_delivery(self.db.delivery_state(m["seq"], "done"))
                 elif in_turn and (m["turn_id"] in active or legacy):
                     running.append(m)
                 elif "delivery_ids" in receipts:
-                    self.db.delivery_unclaimed(m["seq"])
+                    await self._broadcast_delivery(self.db.delivery_unclaimed(m["seq"]))
                 else:
                     # Older holders offer no receipt. Keep uncertain work
                     # retryable; idleness alone is never completion evidence.
-                    self.db.delivery_state(m["seq"], "pending")
+                    await self._broadcast_delivery(self.db.delivery_state(m["seq"], "pending"))
             if in_turn and not self.is_busy():
                 self._turn_id = running[0]["turn_id"] if running else new_id()
                 self._owned_deliveries.update(m["seq"] for m in running)

@@ -271,11 +271,13 @@ class DB:
             "WHERE d.chat_id=? AND d.client_id=?", (chat_id, client_id)).fetchone()
         return {"attachments": [], **json.loads(row["payload"]), **dict(row)} if row else None
 
-    def delivery_state(self, seq: int, state: str, turn_id: str | None = None) -> None:
+    def delivery_state(self, seq: int, state: str, turn_id: str | None = None) -> dict | None:
         with self._lock, self._c:
             self._c.execute("UPDATE deliveries SET state=?, turn_id=?, "
                             "attempts=attempts+CASE WHEN ?='running' THEN 1 ELSE 0 END "
                             "WHERE seq=?", (state, turn_id, state, seq))
+            row = self._c.execute("SELECT chat_id FROM deliveries WHERE seq=?", (seq,)).fetchone()
+            return self._delivery_event(row["chat_id"], [{"seq": seq, "state": state}]) if row else None
 
     def delivery_ack(self, chat_id: str, client_id: str, ack: dict) -> None:
         with self._lock, self._c:
@@ -288,18 +290,33 @@ class DB:
             self._c.execute("UPDATE deliveries SET turn_id=? WHERE chat_id=? "
                             "AND turn_id=? AND state='running'", (turn_id, chat_id, previous))
 
-    def delivery_unclaimed(self, seq: int) -> None:
+    def delivery_unclaimed(self, seq: int) -> dict | None:
         """A surviving holder proves this request never reached its CLI."""
         with self._lock, self._c:
             self._c.execute("UPDATE deliveries SET state='pending', turn_id=NULL, "
                             "attempts=MAX(0, attempts-1) WHERE seq=? AND state='running'", (seq,))
+            row = self._c.execute("SELECT chat_id,state FROM deliveries WHERE seq=?", (seq,)).fetchone()
+            return self._delivery_event(row["chat_id"], [{"seq": seq, "state": row["state"]}]) if row else None
 
     def cancel_deliveries(self, chat_id: str,
-                          states: tuple[str, ...] = ("pending", "running", "held")) -> None:
+                          states: tuple[str, ...] = ("pending", "running", "held")) -> dict | None:
         holes = ",".join("?" for _ in states)
         with self._lock, self._c:
+            rows = self._c.execute(f"SELECT seq FROM deliveries WHERE chat_id=? AND state IN ({holes}) ORDER BY seq",
+                                   (chat_id, *states)).fetchall()
             self._c.execute("UPDATE deliveries SET state='cancelled' WHERE chat_id=? "
                             f"AND state IN ({holes})", (chat_id, *states))
+            return self._delivery_event(chat_id, [{"seq": r["seq"], "state": "cancelled"} for r in rows])
+
+    def _delivery_event(self, chat_id: str, rows: list[dict]) -> dict | None:
+        if not rows:
+            return None
+        ts = time.time()
+        payload = {"deliveries": rows}
+        cur = self._c.execute("INSERT INTO events(chat_id,type,payload,ts) VALUES(?,?,?,?)",
+                              (chat_id, "message.delivery", json.dumps(payload), ts))
+        return {"seq": cur.lastrowid, "chat_id": chat_id, "event": "message.delivery",
+                "data": payload, "ts": ts}
 
     def _migrate_deliveries(self, interrupted: set[str]) -> None:
         """Import the old timeline/held list once, without replaying completed work."""
@@ -739,6 +756,10 @@ class DB:
                     "AND json_extract(payload,'$.origin.run_id')=? LIMIT 1", (origin["run_id"],)).fetchone()
                 if previous:
                     return self._event_row(previous)
+            if type_ in ("turn.done", "turn.error") and turn_id:
+                rows = self._c.execute("SELECT seq FROM deliveries WHERE chat_id=? "
+                                       "AND turn_id=? AND state='running'", (chat_id, turn_id)).fetchall()
+                payload = {**payload, "deliveries": [{"seq": r["seq"], "state": "done"} for r in rows]}
             cur = self._c.execute(
                 "INSERT INTO events (chat_id,type,payload,ts) VALUES (?,?,?,?)",
                 (chat_id, type_, json.dumps(payload, ensure_ascii=False), ts),
@@ -752,14 +773,18 @@ class DB:
             elif type_ in ("turn.done", "turn.error") and turn_id:
                 self._c.execute("UPDATE deliveries SET state='done' WHERE chat_id=? "
                                 "AND turn_id=? AND state='running'", (chat_id, turn_id))
-        return {"seq": seq, "chat_id": chat_id, "event": type_, "data": payload, "ts": ts}
+        event = {"seq": seq, "chat_id": chat_id, "event": type_, "data": payload, "ts": ts}
+        event = self._project_delivery(event)
+        if type_ == "message.user":
+            event["data"]["queued"] = bool(payload.get("queued"))
+        return event
 
     def events(self, chat_id: str, since_seq: int = 0, limit: int = 500) -> list[dict]:
         rows = self._c.execute(
             "SELECT * FROM events WHERE chat_id=? AND seq>? ORDER BY seq LIMIT ?",
             (chat_id, since_seq, limit),
         ).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def last_phone_message_ts(self, chat_id: str) -> float | None:
         """When a phone last wrote to this chat: a `message.user` marked `phone`."""
@@ -783,7 +808,7 @@ class DB:
             " ORDER BY seq",
             (chat_id, limit),
         ).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def events_before(self, chat_id: str, before_seq: int, limit: int = 500) -> list[dict]:
         """The `limit` events just above a sequence number, oldest first.
@@ -798,7 +823,7 @@ class DB:
             " ORDER BY seq",
             (chat_id, before_seq, limit),
         ).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def count_events(self, chat_id: str, since_seq: int = 0) -> int:
         row = self._c.execute(
@@ -807,10 +832,43 @@ class DB:
         ).fetchone()
         return int(row["n"]) if row else 0
 
-    @staticmethod
-    def _event_row(r) -> dict:
-        return {"seq": r["seq"], "chat_id": r["chat_id"], "event": r["type"],
-                "data": json.loads(r["payload"]), "ts": r["ts"]}
+    def _event_row(self, r) -> dict:
+        return self._event_rows([r])[0]
+
+    def _event_rows(self, rows) -> list[dict]:
+        return self._project_deliveries([
+            {"seq": r["seq"], "chat_id": r["chat_id"], "event": r["type"],
+             "data": json.loads(r["payload"]), "ts": r["ts"]} for r in rows])
+
+    def _project_delivery(self, event: dict) -> dict:
+        return self._project_deliveries([event])[0]
+
+    def _project_deliveries(self, events: list[dict]) -> list[dict]:
+        # Arrival flags are history. Batch current state across the whole page;
+        # replaying an old transition must not restore its former queue badge.
+        targets = set()
+        for event in events:
+            if event["event"] == "message.user":
+                targets.add(event["seq"])
+            elif event["event"] in ("message.delivery", "turn.done", "turn.error"):
+                targets.update(d["seq"] for d in event["data"].get("deliveries", []))
+        states = {}
+        targets = list(targets)
+        for offset in range(0, len(targets), 500):
+            batch = targets[offset:offset + 500]
+            holes = ",".join("?" for _ in batch)
+            rows = self._c.execute(f"SELECT seq,chat_id,state FROM deliveries WHERE seq IN ({holes})", batch)
+            states.update(((r["chat_id"], r["seq"]), r["state"]) for r in rows)
+        for event in events:
+            data, cid = event["data"], event["chat_id"]
+            if event["event"] == "message.user":
+                state = states.get((cid, event["seq"]), "unknown")
+                event["data"] = {**data, "delivery_state": state, "queued": state in ("pending", "held")}
+            elif event["event"] in ("message.delivery", "turn.done", "turn.error") and "deliveries" in data:
+                event["data"] = {**data, "deliveries": [
+                    {"seq": d["seq"], "state": states.get((cid, d["seq"]), "unknown")}
+                    for d in data["deliveries"]]}
+        return events
 
     def tail_events(self, chat_id: str, types: tuple[str, ...], limit: int = 12) -> list[dict]:
         """The newest events of a few kinds, newest first.
@@ -847,7 +905,7 @@ class DB:
         rows = self._c.execute(
             "SELECT * FROM events WHERE chat_id=? AND type IN ('message.user','message.assistant') "
             "ORDER BY seq", (chat_id,)).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def last_spoken(self, chat_id: str, limit: int) -> list[dict]:
         """The last `limit` things said in a chat, by either side, oldest first.
@@ -866,7 +924,7 @@ class DB:
             " ORDER BY seq DESC LIMIT ?) ORDER BY seq",
             (chat_id, limit),
         ).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def last_event_ts(self) -> float | None:
         """When anything last happened in any chat."""

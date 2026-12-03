@@ -558,7 +558,8 @@ than on the list.
 | `host.status` | – | host information (on connect). Among it `terminal`: whether this computer answers `term.*` at all (`terminal` in its config.toml, see *Terminal*); absent on a daemon from before the switch, which always did |
 | `chat.created` / `chat.updated` / `chat.deleted` | – | chat |
 | `groups.changed` / `chats.changed` | – | `{groups}` / `{chats}` — the full list, when another device changes a group |
-| `message.user` | ✓ | `{text, attachments}` |
+| `message.user` | ✓ | `{text, attachments, delivery_state?, queued?}` — `delivery_state` is the current per-message ledger state; `queued` is its compatibility projection |
+| `message.delivery` | ✓ | `{deliveries: [{seq, state}]}` — updates only the user rows with these event sequence numbers, including messages without a client ID |
 | `turn.started` | – | – |
 | `text.delta` | – | `{segment, text}` — the same `segment` appends to the same bubble |
 | `thinking.delta` | – | `{text}` |
@@ -582,6 +583,21 @@ than on the list.
 | `term.exit` | – | `{term_id, code}` — the shell ended: `exit`, `term.close`, or the reaper. `code` is its exit status, negative for a signal |
 
 Chat `status`: `idle | running | awaiting_approval`.
+
+Delivery states are `pending | held | running | done | cancelled | failed | unknown`.
+Only explicit `pending` and `held` can mean queued. A newly admitted idle send
+sets `queued: false` on its live user event while dispatch is being published;
+clients suppress the badge for that brief admission boundary. The original arrival boolean is
+not evidence of a current queue: new clients connected to older daemons omit
+that badge when the state is unavailable. Older clients ignore delivery events;
+their next history load receives a corrected `queued` projection. Completion
+and error events also carry optional `deliveries: [{seq, state}]` for their own
+turn, never the next queued message. Dispatch, cancellation and preparation
+failure persist targeted delivery events, so reconnect catch-up can update a
+previously loaded bubble. All history reads project the current ledger state
+onto user rows and delivery updates, including older pages and migrated rows;
+replaying history cannot restore a past pending state. No message is resent or
+modified to repair presentation.
 
 What the chat lists light a row with, on the chat (not per device), none of it moving `updated_at`:
 `done_at` — when a turn last ended; `done_failed` — `1` if it ended in an error;
