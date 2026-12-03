@@ -1223,9 +1223,9 @@ function Hello({ name }: { name?: string }) {
   const who = name?.trim();
   return (
     <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-      <h1 style={{ margin: 0, fontSize: 28, lineHeight: '34px', fontWeight: 600, letterSpacing: '-0.025em', textAlign: 'center' }}>
+      <p style={{ margin: 0, fontSize: 28, lineHeight: '34px', fontWeight: 600, letterSpacing: '-0.025em', textAlign: 'center' }}>
         {t(key, { name: who ? `, ${who}` : '' })}
-      </h1>
+      </p>
     </div>
   );
 }
