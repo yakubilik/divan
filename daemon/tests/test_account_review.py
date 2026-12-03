@@ -621,6 +621,7 @@ def test_credential_replacement_during_retry_uses_fresh_context(host, tmp_path, 
             return True
 
         monkeypatch.setattr(sessions.asyncio, 'sleep', delay)
+        s._retry_delay = delay
         s._swap_provider = AsyncMock()
         s.provider = SimpleNamespace(run=AsyncMock(return_value=TurnResult('dummy-new', None, None, None, None, False)))
         refused = TurnResult(None, None, None, None, None, True, 'Usage limit', auth_failed=auth)

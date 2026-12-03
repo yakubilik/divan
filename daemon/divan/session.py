@@ -1296,8 +1296,8 @@ class ChatSession:
                 log.warning("chat %s: account=%s failed to authenticate; trying again on a new process (%d/%d)",
                             self.chat_id, chat.get("account_id"), tries, AUTH_RETRY_MAX)
                 await asyncio.sleep(AUTH_RETRY_DELAY_S * tries)
-                chat = self.db.get_chat(self.chat_id) or chat
                 again = prompt if prompt is not None else REVIVE_PROMPT
+                chat = self.db.get_chat(self.chat_id) or chat
                 if owner != self._provider_owner and not chat.get("provider_session_id"):
                     recap = self._build_recap(text or "", handover=text is None)
                     again = f"{recap or ''}{text if text is not None else REVIVE_PROMPT}"

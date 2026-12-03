@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -25,6 +26,47 @@ CAT = {
     'codex': {'models': [{'id': 'sample', 'efforts': ['minimal', 'high'], 'default_effort': 'minimal'}],
               'efforts': ['low', 'high'], 'perm_modes': ['bypass']},
 }
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX process groups')
+@pytest.mark.parametrize('ending', ['cancel', 'timeout'])
+def test_naming_reaps_owned_process_on_cancel_and_timeout(monkeypatch, ending):
+    from divan import processes
+
+    async def run():
+        entered = asyncio.Event()
+
+        async def communicate():
+            entered.set()
+            await asyncio.Event().wait()
+
+        proc = SimpleNamespace(pid=123456789, returncode=None, stdout=None, stderr=None,
+                               communicate=communicate, wait=AsyncMock())
+        spawn = AsyncMock(return_value=proc)
+        monkeypatch.setattr(processes.asyncio, 'create_subprocess_exec', spawn)
+        signals = []
+
+        def stop_group(pid, sig):
+            assert pid == proc.pid
+            signals.append(sig)
+            proc.returncode = -15
+
+        monkeypatch.setattr(processes.os, 'killpg', stop_group)
+        monkeypatch.setattr(naming.tools, 'find_cli', lambda _: 'dummy-cli')
+        monkeypatch.setattr(naming, 'TIMEOUT_S', .02 if ending == 'timeout' else 10)
+        task = asyncio.create_task(naming.call('Dummy', 'Dummy', {}, provider='claude'))
+        await entered.wait()
+        if ending == 'cancel':
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert await task is None
+        assert signals == [processes.signal.SIGTERM, processes.signal.SIGKILL]
+        assert spawn.call_args.kwargs['start_new_session'] is True
+        proc.wait.assert_awaited()
+
+    asyncio.run(run())
 
 
 @pytest.fixture
@@ -117,9 +159,10 @@ def test_model_effort_is_authoritative_on_create_update_and_adapters(server, mon
 def test_mobile_settings_payloads_preserve_legacy_rows_and_validate_new_choices(server):
     root = Path(__file__).resolve().parents[2]
     node = shutil.which('node')
-    if not node or not (root / 'app/node_modules/react-test-renderer').exists():
-        pytest.skip('Mobile payload integration requires Node and installed app dependencies')
-    result = subprocess.run([node, str(root / 'app/scripts/test-provider-settings.cjs'), '--payloads'],
+    script = root / 'app/scripts/test-provider-settings.cjs'
+    if not node or not script.is_file() or not (root / 'app/node_modules/react-test-renderer').exists():
+        pytest.skip('Mobile payload integration requires its app fixture, Node and installed app dependencies')
+    result = subprocess.run([node, str(script), '--payloads'],
                             input=server.new_chat_cwd(), text=True, capture_output=True,
                             cwd=root, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr

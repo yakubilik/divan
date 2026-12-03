@@ -24,6 +24,7 @@ from pathlib import Path
 import tomllib
 
 from . import tools
+from .processes import owned
 
 log = logging.getLogger("rac.naming")
 
@@ -143,24 +144,20 @@ async def call(text: str, system: str, env: dict[str, str], *,
                     "--system-prompt", system, "--setting-sources", "", "--strict-mcp-config",
                     "--tools", "", "--disable-slash-commands", "--no-session-persistence"]
         try:
-            proc = await asyncio.create_subprocess_exec(
+            async with owned(
                 *argv,
                 # No thinking: it is a one-line answer, and thought about it
                 # takes eighteen seconds instead of two.
                 cwd=cwd, env=({**env, "MAX_THINKING_TOKENS": "0"} if provider == "claude"
                               else {k: v for k, v in env.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}),
                 stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL) as proc:
+                out, _ = await asyncio.wait_for(proc.communicate(), TIMEOUT_S)
         except OSError as exc:
             log.info("naming: could not start the CLI: %s", exc)
             return None
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), TIMEOUT_S)
         except asyncio.TimeoutError:
             return None
-        finally:
-            from .providers.codex import stop_process
-            await stop_process(proc)
     if proc.returncode != 0:
         return None
     if provider == "codex":
