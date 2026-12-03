@@ -225,8 +225,8 @@ class ChatSession:
         # settings changed since the provider was built; the next turn rebuilds
         self.dirty = False
         # transcript to hand a freshly opened CLI session, built once per provider
-        self._recap: str | None = None
         self._recap_pending = False
+        self._recap: str | None = None
         # The environment of a Claude account to ask for a title on, set by the
         # manager; and the asking itself, while one is in the air.
         self.naming_env = None
