@@ -424,7 +424,7 @@ async function list() {
 
   // Unpaired: its copies go.
   client.setStatus('online');
-  await st().removeHost('h2');
+  await st().removeHost('h2', true);
   await new Promise((r) => setImmediate(r));
   check('list: unpairing a computer deletes its list', !disk.has(H.listKeyOf('h2')) && disk.has(H.listKeyOf('h1')));
   client.call = call;

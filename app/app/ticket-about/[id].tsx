@@ -10,7 +10,7 @@ import { useColors } from '../../src/theme';
 import { BackBar, EmptyState, Icon, Spinner, Text } from '../../src/components/ui';
 import { TicketHeader, tone } from '../../src/components/ticket';
 import { marks, stepAge, stepLine, stepMark, VOICE_KEY, type StepMark } from '../../src/tickets';
-import type { Ticket, TicketStep } from '../../src/protocol';
+import type { TicketStep } from '../../src/protocol';
 
 /** A ticket, read rather than watched.
  *

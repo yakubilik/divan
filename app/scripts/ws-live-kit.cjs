@@ -45,14 +45,14 @@ function freePort() {
 /** The daemon. `log` is everything it wrote to stderr, line by line. `extra`
  *  is more of soak_peer.py's own flags. */
 async function peer(py, extra = []) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'divan-soak-'));
   const port = await freePort();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'divan-soak-'));
   const log = [];
   let proc = null;
   let info = null;
   async function start() {
     proc = spawn(py, [path.join(repo, 'daemon/scripts/soak_peer.py'), '--home', home, '--port', String(port), ...extra],
-      { stdio: ['pipe', 'pipe', 'pipe'] });
+      { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, DIVAN_HOME: home, PYTHONPATH: path.join(repo, 'daemon') } });
     let err = '';
     proc.stderr.on('data', (b) => {
       err += b.toString();
@@ -82,7 +82,11 @@ async function peer(py, extra = []) {
     await gone;
     clearTimeout(t);
   }
-  await start();
+  try { await start(); } catch (e) {
+    await stop();
+    fs.rmSync(home, { recursive: true, force: true });
+    throw e;
+  }
   return {
     get info() { return info; }, port, log,
     async restart() { await stop(); return start(); },
@@ -109,7 +113,10 @@ async function proxy(upstreamPort) {
     client.on('close', end); up.on('close', end);
     client.on('error', () => {}); up.on('error', () => {});
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
   return {
     port: server.address().port,
     get count() { return pairs.size; },

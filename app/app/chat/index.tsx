@@ -74,9 +74,9 @@ export default function ChatPlace() {
   // left only the id, this computer's Divan board still knows what it is called.
   const products = useStore((s) => (s.activeHostId ? s.divan[s.activeHostId]?.snapshot?.projects : undefined));
   const productNames = useMemo(() => Object.fromEntries((products ?? []).map((p) => [p.id, p.name])) as Record<string, string>, [products]);
-  const { refresh, loadProjects, createChat, updateChat, deleteChat, renameGroup, deleteGroup, createGroup, setShowArchived, setPrefs } =
+  const { refresh, loadProjects, updateChat, deleteChat, renameGroup, deleteGroup, createGroup, setShowArchived, setPrefs } =
     useStore(useShallow((s) => ({
-      refresh: s.refresh, loadProjects: s.loadProjects, createChat: s.createChat, updateChat: s.updateChat,
+      refresh: s.refresh, loadProjects: s.loadProjects, updateChat: s.updateChat,
       deleteChat: s.deleteChat, renameGroup: s.renameGroup, deleteGroup: s.deleteGroup, createGroup: s.createGroup,
       setShowArchived: s.setShowArchived, setPrefs: s.setPrefs,
     })));

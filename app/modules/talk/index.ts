@@ -48,6 +48,7 @@ export type TalkEvent = { line: number } & (
 
 interface Native {
   start(options: TalkStart): Promise<number>;
+  setStartAllowed(on: boolean): void;
   stop(line: number | null): Promise<void>;
   setMuted(on: boolean): void;
   setSpeaker(on: boolean): void;
@@ -67,7 +68,7 @@ const native: Native | null = (() => {
 })();
 
 /** Whether this build can make a call at all. */
-export const talkAvailable = native !== null;
+export const talkAvailable = native !== null && typeof native.setStartAllowed === 'function';
 
 /** Start a call; resolves with its line id. A call already up is ended first. */
 export function startTalk(options: TalkStart): Promise<number> {
@@ -77,6 +78,7 @@ export function startTalk(options: TalkStart): Promise<number> {
 export function stopTalk(line: number | null = null): Promise<void> {
   return native ? native.stop(line) : Promise.resolve();
 }
+export function setTalkStartAllowed(on: boolean): void { native?.setStartAllowed?.(on); }
 export function setTalkMuted(on: boolean): void { native?.setMuted(on); }
 export function setTalkSpeaker(on: boolean): void { native?.setSpeaker(on); }
 export function setTalkUrl(url: string): void { native?.setUrl(url); }

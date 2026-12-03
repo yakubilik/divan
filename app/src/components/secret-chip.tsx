@@ -1,8 +1,6 @@
-/** The chip a shared key is drawn as (`../secret-share.ts`). A tap asks the
- *  daemon for the value and puts it on the clipboard — the screen never shows
- *  it — and the clipboard is wiped a minute later if it still holds it, since
- *  iOS hands it to the Mac and to any app that asks. After the hour the chip
- *  turns grey and does nothing; the daemon would refuse it anyway. */
+/** Shared keys are copied locally with an OS-managed expiry on iOS. */
+import { Platform } from 'react-native';
+import { copySecret } from '../../modules/secret-clipboard';
 import React, { useEffect, useState } from 'react';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -18,6 +16,7 @@ let clearTimer: ReturnType<typeof setTimeout> | null = null;
 /** Put a value on the clipboard and take it off again in a minute, unless
  *  something else has been copied over it by then. */
 export async function copyForAMinute(value: string): Promise<void> {
+  if (Platform.OS === 'ios') { await copySecret(value); return; }
   await Clipboard.setStringAsync(value);
   if (clearTimer) clearTimeout(clearTimer);
   clearTimer = setTimeout(() => {
