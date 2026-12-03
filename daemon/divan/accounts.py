@@ -1035,6 +1035,149 @@ def export_credentials(acc: Account) -> dict:
     return blob
 
 
+def _transfer_path(acc: Account) -> Path:
+    return CONFIG_DIR / "signin-transfers" / (hashlib.sha256(acc.id.encode()).hexdigest() + ".json")
+
+
+def _transfer_state(acc: Account) -> dict:
+    try:
+        state = json.loads(_transfer_path(acc).read_text())
+    except FileNotFoundError:
+        return {}
+    except (ValueError, UnicodeError):
+        # Unreadable proof is no authority to remove a login. A deliberate new
+        # sign-in must still work; its next export replaces the damaged journal.
+        return {}
+    if not isinstance(state, dict) or any(
+            not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)
+            or not isinstance(receipt, dict)
+            or receipt.get("status") not in ("pending", "cleaning", "done", "superseded")
+            or (receipt["status"] in ("pending", "cleaning") and not isinstance(receipt.get("snapshot"), dict))
+            for key, receipt in state.items()):
+        return {}
+    return state
+
+
+def _save_transfer_state(acc: Account, state: dict) -> None:
+    path = _transfer_path(acc)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, path)
+        if sys.platform != "win32":
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def invalidate_transfers(acc: Account) -> None:
+    """A new login attempt is a new generation even if it restores identical bytes.
+
+    Called under the server's account lock, before any credential writer starts.
+    Completed receipts survive so a lost ACK never acts on a later sign-in.
+    """
+    state = _transfer_state(acc)
+    changed = False
+    for receipt in state.values():
+        if receipt["status"] in ("pending", "cleaning"):
+            receipt.clear()
+            receipt["status"] = "superseded"
+            changed = True
+    if changed:
+        _save_transfer_state(acc, state)
+
+
+def _transfer_snapshot(acc: Account) -> dict:
+    """Read both real stores; inability to read one is never evidence of absence.
+
+    File identity detects even an identical rewrite. Keychain reads include the
+    native modification metadata. Any refresh is conservatively a replacement.
+    No credential or digest is returned to the phone.
+    """
+    path = _cred_path(acc)
+    try:
+        with path.open("rb") as f:
+            raw = f.read()
+            stat = os.fstat(f.fileno())
+        file = [hashlib.sha256(raw).hexdigest(), stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns]
+    except FileNotFoundError:
+        file = None
+    keychain = None
+    if acc.provider == "claude" and sys.platform == "darwin":
+        command = ["security", "find-generic-password", "-s", keychain_service(acc)]
+        metadata = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        if metadata.returncode == 0:
+            secret = subprocess.run([*command, "-w"], capture_output=True, text=True, timeout=15)
+            if secret.returncode != 0 or not secret.stdout.strip():
+                raise Err("cleanup_failed", "Unlock the Keychain and retry source cleanup.")
+            keychain = hashlib.sha256((metadata.stdout + secret.stdout).encode()).hexdigest()
+        elif metadata.returncode != 44:
+            raise Err("cleanup_failed", "Unlock the Keychain and retry source cleanup.")
+    return {"scope": [acc.provider, str(path.absolute()), keychain_service(acc) if acc.provider == "claude" else None],
+            "key": hashlib.sha256(acc.api_key.encode()).hexdigest() if acc.api_key else None,
+            "file": file, "keychain": keychain}
+
+
+def export_transfer(acc: Account) -> tuple[dict, str]:
+    before = _transfer_snapshot(acc)
+    blob = export_credentials(acc)
+    if before != _transfer_snapshot(acc):
+        raise Err("cleanup_failed", "The source sign-in changed during export; retry the move.")
+    token = secrets.token_hex(32)
+    state = _transfer_state(acc)
+    state[hashlib.sha256(token.encode()).hexdigest()] = {"status": "pending", "snapshot": before}
+    # Old/evicted proof fails closed. Never accumulate an unbounded credential
+    # history; recent completed receipts still acknowledge lost-ACK retries.
+    while len(state) > 64:
+        del state[next(iter(state))]
+    _save_transfer_state(acc, state)
+    return blob, token
+
+
+def check_transfer(acc: Account, token: Any, *, start: bool = False) -> bool:
+    """Validate before touching chats/login sessions; True means already completed.
+
+    After a crash or partial deletion only absent stores may differ, and only
+    for a receipt durably marked cleaning before the first deletion.
+    """
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+        raise Err("cleanup_failed", "Missing transfer proof. Update the app and daemon; review the source sign-in manually.")
+    state = _transfer_state(acc)
+    receipt = state.get(hashlib.sha256(token.encode()).hexdigest())
+    if receipt and receipt["status"] == "done":
+        return True
+    if not receipt or receipt["status"] == "superseded":
+        raise Err("cleanup_failed", "The source sign-in changed. Keep its current login and review the old transfer manually.")
+    current, expected = _transfer_snapshot(acc), receipt["snapshot"]
+    for key, value in current.items():
+        if value != expected.get(key) and not (receipt["status"] == "cleaning" and key in ("file", "keychain") and value is None):
+            raise Err("cleanup_failed", "The source sign-in changed. Keep its current login and review the old transfer manually.")
+    if start and receipt["status"] != "cleaning":
+        receipt["status"] = "cleaning"
+        _save_transfer_state(acc, state)
+    return False
+
+
+def finish_transfer(acc: Account, token: str) -> None:
+    # Recheck after draining chats: a CLI may have renewed its token meanwhile.
+    if check_transfer(acc, token):
+        return
+    forget_credentials(acc)
+    state = _transfer_state(acc)
+    receipt = state[hashlib.sha256(token.encode()).hexdigest()]
+    receipt.clear()
+    receipt["status"] = "done"
+    _save_transfer_state(acc, state)
+
+
 def import_credentials(acc: Account, blob: dict) -> Account:
     """Write a sign-in copied from another computer into this account."""
     if not acc.home:

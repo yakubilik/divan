@@ -3728,6 +3728,7 @@ class Server:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         live = [s for s in self.logins.values() if not s.done]
         if len(live) >= acct.MAX_LOGINS:
@@ -3800,7 +3801,7 @@ class Server:
         """Hand this account's stored sign-in to the phone so it can be moved to
         another computer. The blob is a bearer credential: the app keeps it in
         memory for one transfer and never writes it to disk. The phone calls
-        account.forget here once the destination has verified it — two computers
+        account.transfer_cleanup here once the destination has verified it — two computers
         cannot share one login, the refresh token is single-use.
 
         Only to a tailnet device: moving a sign-in is the phone's job
@@ -3808,16 +3809,22 @@ class Server:
         a credential off the computer. The gateway refuses it as well
         (fleet.BLOCKED), so a peer's sign-in does not leave through this one."""
         self._signin_gate(dev)
+        if d.get("cleanup_protocol") != 1:
+            raise Err("cleanup_failed", "Update the phone app before moving a sign-in. Older cleanup cannot protect a later login.")
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        login = self.logins.get(a.id)
+        if login is not None and not login.done:
+            raise Err("cleanup_failed", "Finish the source sign-in before moving it.")
         await asyncio.to_thread(acct.refresh, a)
         if not a.logged_in:
             raise Err("no_credentials", "that account is not signed in on this computer")
-        blob = await asyncio.to_thread(acct.export_credentials, a)
+        blob, token = await asyncio.to_thread(acct.export_transfer, a)
         log.warning("sign-in exported: account=%s provider=%s device=%s",
                     a.id, a.provider, dev.name)
-        return {"provider": a.provider, "label": a.label, "detail": a.detail, "credentials": blob}
+        return {"provider": a.provider, "label": a.label, "detail": a.detail, "credentials": blob,
+                "cleanup_protocol": 1, "cleanup_token": token}
 
     @account_operation
     async def h_account_import(self, dev: Device, d: dict) -> dict:
@@ -3825,6 +3832,7 @@ class Server:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         blob = d.get("credentials")
         a, ok, why = await asyncio.to_thread(acct.verified_import, a, blob)
@@ -3836,26 +3844,37 @@ class Server:
                         a.id, a.provider, dev.name)
         return {**a.public(), "verified": ok, "verify_error": None if ok else why}
 
-    @account_operation
     async def h_account_forget(self, dev: Device, d: dict) -> dict:
-        """Clear this computer's copy of a sign-in that was moved elsewhere.
-        Local only: a real sign-out would revoke the token the other computer
-        is now using."""
+        # Old mobile deployments must not turn a delayed retry into a sign-out.
+        raise Err("cleanup_failed", "Update the phone app and daemon. Review legacy source cleanup manually; do not sign out a newly signed-in account.")
+
+    @account_operation
+    async def h_account_transfer_cleanup(self, dev: Device, d: dict) -> dict:
+        """A distinct RPC makes downgrades safe: old daemons cannot ignore a guard."""
+        self._signin_gate(dev)
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        token = d.get("cleanup_token")
+        if await asyncio.to_thread(acct.check_transfer, a, token):
+            return {"cleaned": True}
+        login = self.logins.get(a.id)
+        if login is not None and not login.done:
+            raise Err("cleanup_failed", "The source sign-in changed. Finish its current login and review the old transfer manually.")
+        await asyncio.to_thread(acct.check_transfer, a, token, start=True)
         await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
-        await asyncio.to_thread(acct.forget_credentials, a)
+        await asyncio.to_thread(acct.finish_transfer, a, token)
         log.warning("sign-in moved away: account=%s provider=%s device=%s",
                     a.id, a.provider, dev.name)
-        return a.public()
+        return {"cleaned": True}
 
     @account_operation
     async def h_account_logout(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
         await asyncio.to_thread(acct.logout, a)
@@ -3869,6 +3888,7 @@ class Server:
             raise Err("account_gone", "that account was removed")
         if not a.home:
             raise Err("default_account", "this computer's own account cannot be removed")
+        await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
         await asyncio.to_thread(acct.delete_account_dir, a)

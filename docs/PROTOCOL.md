@@ -742,9 +742,10 @@ has no date says nothing about one rather than guessing.
 | `account.login.cancel` | `{account_id}` | – |
 | `account.logout` | `{account_id}` | account |
 | `account.delete` | `{account_id}` | – (chats bound to it are released) |
-| `account.export` | `{account_id}` | `{provider, label, detail, credentials}` — the stored sign-in. A tailnet device only: a tunnel device is answered `forbidden`, and so is the gateway (`/peer/<id>/ws`), which never relays it. See *Moving a sign-in* |
+| `account.export` | `{account_id, cleanup_protocol: 1}` | `{provider, label, detail, credentials, cleanup_protocol: 1, cleanup_token}` — the stored sign-in. A tailnet device only: a tunnel device is answered `forbidden`, and so is the gateway (`/peer/<id>/ws`), which never relays it. See *Moving a sign-in* |
 | `account.import` | `{account_id, credentials}` | account + `{verified, verify_error}` — who may ask, as `account.export` |
-| `account.forget` | `{account_id}` | account — deletes the sign-in **locally only** |
+| `account.transfer_cleanup` | `{account_id, cleanup_token}` | `{cleaned: true}` — guarded local removal, same tailnet-only restriction as export |
+| `account.forget` | legacy | Always `cleanup_failed` with an update/manual-review instruction; never deletes credentials |
 | `tool.status` | – | `{tools: [{provider, version, path}], npm}` |
 | `tool.install` | `{provider, force?}` | `{provider, version, path}` — output streams |
 
@@ -851,7 +852,11 @@ already used`). So the order is:
 
 1. The phone calls `account.export` on the source computer, over a separate
    authenticated socket using the paired connection (the pinned local bridge
-   for Link pairings), as it does for `account.list` and `account.forget`.
+   for Link pairings), as it does for `account.list` and `account.transfer_cleanup`.
+   The request must include `cleanup_protocol: 1`; the response must echo it
+   and contain a nonempty `cleanup_token` before the phone imports anything.
+   Older apps are refused before export. An older daemon may ignore unknown
+   request fields, so the phone must check the response rather than assume support.
    Only a tailnet device may: a tunnel device (one made by `web --at`)
    is answered `forbidden` for both `account.export` and `account.import`, and
    the gateway refuses both without relaying them. The panel never moves a
@@ -873,16 +878,43 @@ already used`). So the order is:
    Keychain cleanup.
    `auth status` only reads the local file and
    will call a revoked token "signed in"; `verified` is what tells them apart.
-3. If verification passes, the phone calls `account.forget` on the source. That
-   does not make the CLI log out: a real logout would revoke the token the
-   target is now using. Success confirms removal from the local credential file
-   and, for Claude on macOS, the account's keychain item, including custom profiles.
-   Failure returns `cleanup_failed`; it does not claim that cleanup completed.
-   The phone retains the verified target and pending source/account identifiers
-   (never the exported credentials), and retries only cleanup after a failure or
-   lost response. An already absent credential is a successful cleanup retry.
-   Pending cleanup says nothing about whether the provider still accepts either
-   copy of the sign-in.
+3. If verification passes, the phone durably saves the source computer/account,
+   target account, and opaque `cleanup_token`, then calls `account.transfer_cleanup`
+   on the source. It never writes exported credentials to storage. The new RPC
+   name is intentional: an older daemon might ignore extra guard fields on
+   `account.forget`, but cannot accidentally execute this unknown method.
+   No fallback to `account.forget` is allowed, including after a downgrade.
+4. The source persists a receipt before returning export. It is scoped to the
+   account ID, provider, credential paths and exact snapshots of **both** the
+   file and native Keychain, not just the selected export blob or display email.
+   The phone receives only a random opaque token; the daemon stores its hash.
+   Login/import/logout/delete supersede pending receipts before any credential
+   writer starts, even if a failed login restores identical credentials.
+   Cleanup validates under the account-operation lock before cancelling a login
+   or releasing chats, and rechecks the stores after draining chats. A refreshed,
+   replaced, unreadable or unknown store fails closed with `cleanup_failed` and
+   an instruction to keep the current login and review the transfer manually.
+   A native CLI refresh is conservatively considered a change; this protocol
+   does not attempt to infer token lineage from an account email.
+5. A durable `cleaning` receipt precedes deletion. A retry may finish partial
+   removal only if each remaining store still matches; absent stores are allowed
+   only after cleanup started. Successful removal records `done` before replying.
+   Completed receipts replay `{cleaned: true}` after restart without inspecting,
+   cancelling or clearing a later login, including a lost-ACK retry. Receipt
+   writes use atomic replacement and fsync. Each account keeps at most 64 recent
+   receipts; evicted proof fails closed, never falling back to unguarded removal.
+   Finished/superseded receipts discard credential snapshot metadata. Corrupt
+   bookkeeping grants no cleanup authority and does not prevent a fresh login.
+   This never revokes provider tokens.
+   A failed Keychain deletion retains the receipt and reports failure, preserving
+   the existing local-cleanup and verified-import rollback behavior.
+
+Legacy pending cleanup without a token must never be upgraded by exporting the
+current source login: it may be a different sign-in. Keep the pending record,
+explain that the app and source daemon need updating, and have the user review
+that old transfer on the source manually. Do not retry unguarded removal or
+suggest provider logout, which can revoke the target's shared token. A failed
+cleanup says nothing about whether the provider still accepts either copy.
 
 `account.import` refuses to write into the computer's own (built-in) account: on
 macOS that sign-in is read from the keychain, and the `imported` flag is not

@@ -14,7 +14,9 @@ from divan.server import Server
 
 @pytest.fixture
 def host(monkeypatch, tmp_path):
+    monkeypatch.setattr(acct, 'CONFIG_DIR', tmp_path / 'state')
     monkeypatch.setattr(acct.subprocess, 'run', Mock(side_effect=AssertionError('No real CLI')))
+    monkeypatch.setattr(acct, '_transfer_snapshot', lambda a: {'file': acct._cred_path(a).read_text()})
     monkeypatch.setattr(acct, '_keychain_read', lambda *_: None)
     monkeypatch.setattr(acct, '_keychain_delete', lambda *_: None)
     monkeypatch.setattr(acct, '_keychain_exists', lambda *_: False)
@@ -37,7 +39,7 @@ def blob(value):
 
 
 @pytest.mark.parametrize('first', ['import', 'key'])
-@pytest.mark.parametrize('following', ['delete', 'forget', 'logout', 'import', 'key', 'rename', 'export'])
+@pytest.mark.parametrize('following', ['delete', 'logout', 'import', 'key', 'rename', 'export'])
 def test_credential_requests_wait_for_inflight_validation(host, monkeypatch, first, following):
     async def go():
         entered, release = asyncio.Event(), threading.Event()
@@ -66,7 +68,7 @@ def test_credential_requests_wait_for_inflight_validation(host, monkeypatch, fir
             if following in ('import', 'key'):
                 return await change(following)
             handler = getattr(host, 'h_account_' + following)
-            return await handler(dev, {**data, 'label': 'Renamed'})
+            return await handler(dev, {**data, 'label': 'Renamed', 'cleanup_protocol': 1})
         second = asyncio.create_task(next_request())
         try:
             done, _ = await asyncio.wait({second}, timeout=0.05)
@@ -80,7 +82,7 @@ def test_credential_requests_wait_for_inflight_validation(host, monkeypatch, fir
             assert not Path(host._deleted_home).exists()
         elif following == 'logout' and first == 'key':
             assert host.accounts['a'].api_key is None
-        elif following in ('forget', 'logout'):
+        elif following == 'logout':
             assert not acct._cred_path(host.accounts['a']).exists()
         elif following == 'rename':
             assert host.accounts['a'].label == 'Renamed'
@@ -121,7 +123,7 @@ def test_cancelled_import_keeps_ownership_until_its_thread_finishes(host, monkey
     asyncio.run(go())
 
 
-@pytest.mark.parametrize('following', ['delete', 'forget', 'logout', 'import', 'key', 'cancel'])
+@pytest.mark.parametrize('following', ['delete', 'logout', 'import', 'key', 'cancel'])
 def test_mutations_join_browser_login_before_touching_credentials(host, monkeypatch, following):
     async def go():
         entered, release = asyncio.Event(), threading.Event()
@@ -167,7 +169,7 @@ def test_mutations_join_browser_login_before_touching_credentials(host, monkeypa
         tty.kill.assert_called_once()
         if following == 'delete':
             assert 'a' not in host.accounts and not home.exists()
-        elif following in ('forget', 'logout'):
+        elif following == 'logout':
             assert not acct._cred_path(host.accounts['a']).exists()
         elif following == 'import':
             assert acct.export_credentials(host.accounts['a']) == blob('new')
