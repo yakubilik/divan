@@ -778,6 +778,7 @@ authentication recovery exclude metered API accounts unless explicitly enabled.
 This is separate from subscription overage policy, even when the pool is off.
 OAuth setup tokens remain subscription sign-ins. Explicitly selecting an API
 account for a chat is still supported; this switch governs automatic fallback.
+The phone and panel expose the switch with its separate billing consequence.
 
 `"never"` is the setting with money behind it, and it is decided **per sign-in**:
 `overage_by_account` overrides `use_overage` for one account, so one can spend
@@ -849,7 +850,9 @@ token and the other copy dies (Codex says so outright: `your refresh token was
 already used`). So the order is:
 
 1. The phone calls `account.export` on the source computer, over a separate
-   socket. Only a tailnet device may: a tunnel device (one made by `web --at`)
+   authenticated socket using the paired connection (the pinned local bridge
+   for Link pairings), as it does for `account.list` and `account.forget`.
+   Only a tailnet device may: a tunnel device (one made by `web --at`)
    is answered `forbidden` for both `account.export` and `account.import`, and
    the gateway refuses both without relaying them. The panel never moves a
    sign-in.
@@ -867,10 +870,13 @@ already used`). So the order is:
 3. If verification passes, the phone calls `account.forget` on the source. That
    does not make the CLI log out: a real logout would revoke the token the
    target is now using. Success confirms removal from the local credential file
-   and, for Claude on macOS, the account's Keychain item, including custom profiles.
+   and, for Claude on macOS, the account's keychain item, including custom profiles.
    Failure returns `cleanup_failed`; it does not claim that cleanup completed.
-   An already absent credential is a successful cleanup retry. Pending cleanup
-   says nothing about whether the provider still accepts either copy of the sign-in.
+   The phone retains the verified target and pending source/account identifiers
+   (never the exported credentials), and retries only cleanup after a failure or
+   lost response. An already absent credential is a successful cleanup retry.
+   Pending cleanup says nothing about whether the provider still accepts either
+   copy of the sign-in.
 
 `account.import` refuses to write into the computer's own (built-in) account: on
 macOS that sign-in is read from the keychain, and the `imported` flag is not
