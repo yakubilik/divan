@@ -481,3 +481,26 @@ def test_legacy_checkpoint_repairs_the_link_and_delivers_completion(tmp_path):
     assert not filed and not sync.state["filed"]
     assert plane.items["a"]["external_id"] == "901" and plane.items["a"]["state"] == "s-done"
     assert len(plane.notes["projects/p1/issues/a/comments/"]) == 2
+
+
+def test_rejected_queue_item_allows_current_and_later_items_and_can_be_edited(tmp_path):
+    plane, sync, filed = start_item(tmp_path)
+    plane.put("bad", state="s-prog", labels=["l-bot"])
+    add = sync._add
+
+    async def reject_one(spec):
+        if spec["title"] == "item bad":
+            raise ValueError("Invalid ticket")
+        return await add(spec)
+
+    sync._add = reject_one
+    asyncio.run(sync.run_once())
+    assert [s["title"] for s in filed] == ["item a"]
+    sync = restart(sync)
+    plane.put("later", state="s-prog", labels=["l-bot"])
+    asyncio.run(sync.run_once())
+    assert [s["title"] for s in filed] == ["item a", "item later"]
+    plane.put("bad", state="s-prog", labels=["l-bot"], name="Corrected ticket")
+    asyncio.run(sync.run_once())
+    assert [s["title"] for s in filed] == ["item a", "item later", "Corrected ticket"]
+    assert PID not in sync.state["pending"]

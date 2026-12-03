@@ -175,9 +175,10 @@ class PlaneSync:
         r = await c.get(f"projects/{pid}/labels/"); r.raise_for_status()
         self._labels[pid] = {x["id"]: x["name"] for x in r.json()["results"]}
 
-    async def _changed(self, c, pid: str) -> tuple[list[dict], str]:
+    async def _changed(self, c, pid: str, since: str | None = None) -> tuple[list[dict], str]:
         """Download a batch without advancing its processed watermark."""
-        since = self.state["seen"].get(pid)
+        if since is None:
+            since = self.state["seen"].get(pid)
         if since is None:  # the first pass only learns where "now" is
             r = await c.get(f"projects/{pid}/issues/", params={"per_page": 1, "order_by": "-updated_at"})
             r.raise_for_status()
@@ -256,23 +257,39 @@ class PlaneSync:
             batch = {"items": items, "watermark": watermark}
             self.state["pending"][pid] = batch
             self._save()
+        elif any(item.get("queue_retry") for item in batch["items"]):
+            # The prior batch contains a rejected or uncertain queue add. Poll
+            # beyond its downloaded watermark, including edits to that card.
+            fresh, watermark = await self._changed(c, pid, batch["watermark"])
+            if fresh:
+                fresh_ids = {item["id"] for item in fresh}
+                batch["items"] = [item for item in batch["items"]
+                                  if not (item.get("queue_retry") and item["id"] in fresh_ids)] + fresh
+                batch["watermark"] = watermark
+                self._save()
         if batch["items"]:
             await self._meta(c, pid)
-        while batch["items"]:
-            await self._item(c, slug, pid, batch["items"][0], done)
+        for _ in range(len(batch["items"])):
+            item = batch["items"][0]
+            complete = await self._item(c, slug, pid, item, done)
             batch["items"].pop(0)
+            if not complete:
+                item["queue_retry"] = True
+                batch["items"].append(item)
             self._save()
+        if batch["items"]:
+            return
         self.state["seen"][pid] = batch["watermark"]
         del self.state["pending"][pid]
         self._save()
 
-    async def _item(self, c, slug: str, pid: str, it: dict, done: dict) -> None:
+    async def _item(self, c, slug: str, pid: str, it: dict, done: dict) -> bool:
         if it.get("filed") or self._groups.get(it.get("state")) != "started":
-            return
+            return True
         names = [self._labels[pid].get(x, "") for x in it.get("labels") or []]
         kind = who(names, *self.labels)
         if kind == "human":
-            return
+            return True
         if kind is None:
             if not it.get("returned"):
                 target = self._states[pid].get("Todo")
@@ -285,20 +302,23 @@ class PlaneSync:
                 "Nobody has said who does this: pick the “{}” or the “{}” label, then move it to In Progress."
                 .format(*self.labels))
             done["returned"] += 1
-            return
+            return True
         if it.get("external_source") == SOURCE and it.get("external_id") or it["id"] in self.state["filed"]:
-            return
+            return True
         repos = self.repos_for(slug)
         if not repos or not self.is_allowed(repos[0]):
             await self._comment(c, pid, it["id"], "This product has no repository to work in, so the queue could not start it.")
-            return
+            return True
         try:
             spec = spec_for(it, repos[0])
             spec["idempotency_key"] = f"plane:{pid}:{it['id']}"
             n = await self._add(spec)
         except (ValueError, OSError) as e:
-            await self._comment(c, pid, it["id"], f"The queue did not take it: {e}")
-            raise  # Keep the item pending, including an uncertain CLI result.
+            try:
+                await self._comment(c, pid, it["id"], f"The queue did not take it: {e}")
+            except httpx.HTTPError as error:
+                log.warning("Could not report queue rejection for %s: %s", it["id"], error)
+            return False
         # The queue's idempotency key covers a crash before this write. After
         # it, this record is the outbox for linking and completion delivery.
         it["filed"] = True
@@ -306,6 +326,7 @@ class PlaneSync:
                                           "linked": False, "said": None}
         self._save()
         done["filed"] += 1
+        return True
 
     async def _back(self, c, done: dict) -> None:
         """Deliver each ticket independently; a rejected write stays pending."""
