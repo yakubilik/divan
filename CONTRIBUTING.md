@@ -80,31 +80,16 @@ python scripts/test_i18n_keys.py               # the app asks for no string that
 
 cd daemon
 python scripts/smoke.py --token TOKEN          # 18 protocol checks, no model turns
-.venv312/bin/python scripts/test_preamble.py   # session context and register
-.venv312/bin/python scripts/test_session.py
-.venv312/bin/python scripts/test_stream.py
-.venv312/bin/python scripts/test_attachments.py
-.venv312/bin/python scripts/test_pool.py
-.venv312/bin/python scripts/test_replay.py
-.venv312/bin/python scripts/test_fanout.py
-.venv312/bin/python scripts/test_agents.py
-.venv312/bin/python scripts/test_titles.py
-.venv312/bin/python scripts/test_push.py
-.venv312/bin/python scripts/test_link.py       # the link door: who gets through, and who does not
-.venv312/bin/python scripts/test_link_relay.py # the same through relay/divan_relay.py, which reads nothing
-.venv312/bin/python scripts/test_ustabasi.py   # the queue's snapshot, its one write, its readings
-.venv312/bin/python scripts/test_ustabasi_run.py  # a run's log, read a page at a time
-.venv312/bin/python scripts/test_divan.py      # the board, the mirror, and one answer per machine
-.venv312/bin/python scripts/test_residents.py  # routines: silence, the scheduler contract, presence
-.venv312/bin/python -m pytest tests/test_talk_policy.py  # what a voice on a call may and may not do
+PYTHON=.venv312/bin/python sh scripts/ci.sh     # all offline scripts and pytest tests/
 
-cd app && npx tsc --noEmit
-npm test                                       # every app/scripts/test-*.cjs: the wall's judgements,
+cd ../app && npx tsc --noEmit
+PY=/absolute/path/to/daemon/python npm test    # every app/scripts/test-*.cjs: the wall's judgements,
                                                # the Divan design system, the merged view across
                                                # machines, the i18n table, the sign-in WebView
-cd web && npm run build                        # typechecks, then builds into the daemon
-cd web && npm test                             # the wall's figures, and a ticket as a conversation
+cd ../web && npm run build                     # typechecks, then builds into the daemon
+npm test                                      # the wall's figures, and a ticket as a conversation
 
+cd ..
 sh ustabasi/scripts/test.sh                    # the queue itself: every module, a fake claude, no tokens
 
 cd <the repo root>
@@ -128,6 +113,20 @@ that exits non-zero when it fails, and nothing else. The package.json lines name
 no test file on purpose: when they did, every two tickets that added a test
 conflicted on that one line. A file that must not run on its own goes on the
 commented `skip` list in `scripts/run-tests.mjs`, with the reason.
+
+The daemon's `scripts/ci.sh` discovers `scripts/test_*.py` and then runs
+`pytest -q tests`. `sh scripts/ci.sh --list` prints the selection without running
+it. Named exclusions are `test_live.py`, which needs a real Claude sign-in
+and spends model turns, and `test_screen.py`, which reads and writes the actual
+OS clipboard and needs a desktop. `test_ask_for_live.py` is an offline config
+fixture and is included. `scripts/smoke.py` and `scripts/e2e.py` remain manual live checks.
+Local checks, CI and release use the same daemon and app test entrypoints.
+
+The app suite requires the daemon Python for its isolated loopback socket and
+outbox fixtures; set `PY` to its absolute path. These use dummy providers and
+temporary homes, never an existing daemon or real provider account. Missing
+fixture dependencies fail the suite. The app CI job installs only the app's
+Node dependencies; phone/web parity resolves shared libraries from that install.
 
 If you moved or renamed anything under `docs/`, that last one is the check that
 notices. `scripts/test_check_links.py` is the checker's own test, and it is the
@@ -216,7 +215,12 @@ The changelog entries are the commit subjects, which is the other reason this
 file asks for subjects that say what is now true. Pushing the tag runs
 `.github/workflows/release.yml`, which refuses a tag whose copies of the number
 disagree with it, refuses one that is not an ancestor of `origin/main`, runs the
-tests, builds the panel, and publishes the release with a wheel attached.
+tests, builds the panel, and publishes the release with a wheel attached. Before
+upload, `python scripts/check-wheel.py dist/*.whl` opens that exact wheel: it
+requires `index.html`, `build.json` and the entrypoint assets, rejects
+`dev-host.json`, and compares every built panel file (including lazy chunks)
+with its bytes in the archive. The ignored panel is included in both sdist and
+wheel; a source-folder check alone is not a packaging check.
 
 Do not tag by hand. A version nothing verifies is a version nobody raises —
 `__version__` said `0.1.0` on two computers that were weeks apart, and that is
