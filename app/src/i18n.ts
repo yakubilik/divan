@@ -162,6 +162,7 @@ const en = {
   poolOverage: 'Overage', poolOverageAccount: 'Follow account setting',
   poolOverageNever: 'Never',
   poolApiFallback: 'Allow automatic API-key fallback',
+  poolApiFallbackUnavailable: 'Update this computer to control automatic API-key fallback.',
   poolApiFallbackHint: 'API accounts bill usage separately. Off keeps automatic moves on subscription accounts. You can still select an API account for a chat.',
   poolReserve: 'Reserve',
   poolReserveHint: 'Kept free on each account when overage is off.',

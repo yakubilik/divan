@@ -11,6 +11,7 @@ const en = {
   choose: 'choose', unlimited: 'unlimited',
   poolApiFallback: 'Automatic API-key fallback',
   poolApiFallbackOff: 'Off', poolApiFallbackOn: 'Allow metered usage',
+  poolApiFallbackUnavailable: 'Update this computer to control automatic API-key fallback.',
   poolApiFallbackHint: 'API accounts bill usage separately. Off keeps automatic moves on subscription accounts. You can still select an API account for a chat.',
   // pair
   pairStep: 'STEP 1 / 2', pairTitle: 'Connect your computer', pairAddTitle: 'Add a computer',

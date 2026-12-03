@@ -19,7 +19,7 @@ const Pool = require('../app/pool.tsx').default;
     const writes = [];
     R.words.real();
     R.store.reset();
-    R.store.set({ pool: { enabled: false }, poolAccounts: [], conn: 'offline', loadPool: async () => {},
+    R.store.set({ pool: { enabled: false, allow_api_fallback: false }, poolAccounts: [], conn: 'offline', loadPool: async () => {},
       setPool: async patch => { writes.push(patch); } });
     const markup = R.render('dark', R.React.createElement(Pool));
     assert.match(markup, /Allow automatic API-key fallback/);
@@ -32,6 +32,11 @@ const Pool = require('../app/pool.tsx').default;
     R.render('dark', R.React.createElement(Pool));
     await R.presses().filter(p => !p.text && !p.label)[1].press();
     assert.deepEqual(writes.at(-1), { allow_api_fallback: false });
+    R.store.set({ pool: { enabled: false } });
+    const legacy = R.render('dark', R.React.createElement(Pool));
+    assert.match(legacy, /Update this computer to control automatic API-key fallback/);
+    assert.equal(R.presses().filter(p => !p.text && !p.label).length, 1, 'An unknown policy is not shown as off');
+    assert.equal(writes.length, 2);
     console.log('PASS provider-owned quota and explicit API fallback on the phone');
   } finally {
     client.__unbind?.();

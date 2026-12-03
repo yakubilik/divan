@@ -52,6 +52,12 @@ try {
   assert.equal(settings.enabled, false, 'The billing choice does not implicitly enable the pool');
   await choose('Off');
   assert.deepEqual(writes.at(-1), { allow_api_fallback: false });
+  settings = { enabled: false, threshold: 0.9 };
+  await React.act(async () => { root.render(React.createElement(Pool, { key: 'legacy', hosts, order: ['dummy'] })); });
+  await flush();
+  assert.equal(group(), null, 'An unknown policy is not shown as off');
+  assert.match(document.body.textContent, /Update this computer to control automatic API-key fallback/);
+  assert.equal(writes.length, 2);
   console.log('Pool API fallback: default off, explicit opt-in and opt-out passed');
 } finally {
   if (root) { const React = require('react'); await React.act(async () => root.unmount()); }
