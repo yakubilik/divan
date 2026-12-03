@@ -19,6 +19,9 @@ from divan.server import Server
 from divan.session import ChatSession, SessionManager
 
 
+build_recap = ChatSession._build_recap
+
+
 async def nothing(*args, **kwargs):
     pass
 
@@ -125,10 +128,134 @@ def test_concurrent_first_message_claims_before_routing(rig):
     asyncio.run(go())
 
 
-def test_failed_preparation_requires_a_new_delivery_identity(rig):
+@pytest.mark.parametrize('restart', [False, True])
+def test_unaccepted_phone_retry_keeps_its_identity_and_visible_bubble(rig, restart):
     async def go():
         host = rig[0]()
         cid = chat(host)
+        mid = 'm-dummy-phone-manual-retry'
+        session = host.sessions.get(cid)
+        prepare = session._prepare
+        session._prepare = AsyncMock(side_effect=RuntimeError('Dummy preparation failure'))
+        with pytest.raises(Err) as failure:
+            await send(host, cid, mid=mid)
+        assert failure.value.code == 'delivery_failed'
+        assert host.db.delivery(cid, mid) is None
+        assert host.db.tail_events(cid, ('message.user',)) == []
+        assert host.db.get_chat(cid)['status'] == 'idle'
+        session._prepare = prepare
+        if restart:
+            host = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+            await host.resume_interrupted()
+            assert rig[1] == {}
+        await send(host, cid, 'Independent dummy', 'm-independent')
+        await host.sessions.get(cid).running
+        assert [c[0] for c in rig[1][cid].calls] == ['Independent dummy']
+        ack = await send(host, cid, mid=mid)
+        await host.sessions.get(cid).running
+        assert await send(host, cid, mid=mid) == ack
+        assert [c[0] for c in rig[1][cid].calls] == ['Independent dummy', 'Dummy request']
+        assert len(host.db.tail_events(cid, ('message.user',))) == 2
+    asyncio.run(go())
+
+
+def test_admission_preserves_identical_history_and_live_provider_context(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        earlier = host.db.append_event(cid, 'message.user', {'text': 'Repeat dummy'})
+        host.db.delivery_state(earlier['seq'], 'done')
+        session = host.sessions.get(cid)
+        session._build_recap = build_recap.__get__(session)
+        await send(host, cid, 'Repeat dummy')
+        await session.running
+        assert rig[1][cid].calls[0][0].count('Repeat dummy') == 2
+        assert host.db.get_chat(cid)['provider_session_id'] is None
+        await send(host, cid, 'Next dummy', 'next')
+        await session.running
+        assert rig[1][cid].calls[1][0] == 'Next dummy'
+    asyncio.run(go())
+
+
+def test_failed_publication_rebuilds_recap_without_accepting_the_draft(rig, monkeypatch):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        session = host.sessions.get(cid)
+        session._build_recap = build_recap.__get__(session)
+        append = host.db.append_event
+        def fail_publication(cid, kind, *args, **kwargs):
+            if kind == 'message.user':
+                raise OSError('Dummy message insert failure')
+            return append(cid, kind, *args, **kwargs)
+        monkeypatch.setattr(host.db, 'append_event', fail_publication)
+        with pytest.raises(OSError):
+            await send(host, cid, 'Unaccepted draft')
+        assert host.db.delivery(cid, 'dummy-id') is None
+        assert host.db.get_chat(cid)['status'] == 'idle'
+        assert host.db.get_chat(cid)['title'] == 'Dummy'
+        assert session._recap is None
+        assert not rig[1][cid].calls
+        monkeypatch.setattr(host.db, 'append_event', append)
+        history = append(cid, 'message.user', {'text': 'New history'})
+        host.db.delivery_state(history['seq'], 'done')
+        await send(host, cid, 'Fresh intent', 'fresh')
+        await session.running
+        prompt = rig[1][cid].calls[0][0]
+        assert 'New history' in prompt and 'Fresh intent' in prompt
+        assert 'Unaccepted draft' not in prompt
+        assert len(host.db.tail_events(cid, ('message.user',))) == 2
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('failure', ['broadcast', 'status', 'title'])
+def test_admitted_message_starts_once_despite_optional_metadata_failure(rig, monkeypatch, failure):
+    async def go():
+        host = rig[0]()
+        cid = host.db.create_chat(cwd='/tmp')['id']
+        session = host.sessions.get(cid)
+        failed = False
+        if failure == 'broadcast':
+            async def broadcast(event):
+                nonlocal failed
+                if event['event'] == 'message.user' and not failed:
+                    failed = True
+                    raise OSError('Dummy broadcast failure')
+            session.broadcast = broadcast
+        elif failure == 'status':
+            status = session._set_status
+            async def update_status(*args, **kwargs):
+                nonlocal failed
+                if not failed:
+                    failed = True
+                    raise OSError('Dummy status failure')
+                return await status(*args, **kwargs)
+            session._set_status = update_status
+        else:
+            update = host.db.update_chat
+            def update_title(*args, **kwargs):
+                nonlocal failed
+                if 'title' in kwargs and not failed:
+                    failed = True
+                    raise OSError('Dummy title failure')
+                return update(*args, **kwargs)
+            monkeypatch.setattr(host.db, 'update_chat', update_title)
+        ack = await send(host, cid, mid='m-admitted')
+        await session.running
+        assert failed and ack['accepted']
+        assert await send(host, cid, mid='m-admitted') == ack
+        restarted = rig[0](DB(Path(host.db._c.execute('PRAGMA database_list').fetchone()[2])))
+        assert await send(restarted, cid, mid='m-admitted') == ack
+        assert [c[0] for c in rig[1][cid].calls] == ['Dummy request']
+        assert len(host.db.tail_events(cid, ('message.user',))) == 1
+    asyncio.run(go())
+
+
+def test_accepted_failed_preparation_requires_a_new_delivery_identity(rig):
+    async def go():
+        host = rig[0]()
+        cid = chat(host)
+        host.db.append_event(cid, 'message.user', {'text': 'Accepted dummy', 'client_id': 'dummy-id'})
         session = host.sessions.get(cid)
         prepare = session._prepare
         session._prepare = AsyncMock(side_effect=RuntimeError('Dummy preparation failure'))
@@ -720,6 +847,7 @@ def test_idle_resource_cleanup_does_not_cancel_pending_delivery(rig):
     async def go():
         host = rig[0]()
         cid = chat(host)
+        host.db.append_event(cid, 'message.user', {'text': 'Accepted dummy', 'client_id': 'dummy-id'})
         session = host.sessions.get(cid)
         session._prepare = AsyncMock(side_effect=RuntimeError('Dummy preparation failure'))
         with pytest.raises(Err) as failure:
@@ -987,7 +1115,7 @@ def test_failed_startup_recovery_retries_without_duplicating_uncertain_work(rig)
     asyncio.run(go())
 
 
-@pytest.mark.parametrize('phase', ['fresh', 'startup', 'pending', 'retry'])
+@pytest.mark.parametrize('phase', ['startup', 'pending', 'retry'])
 def test_a_failed_message_does_not_block_or_revive_on_an_independent_send(rig, phase):
     async def go():
         host = rig[0]()
@@ -999,16 +1127,12 @@ def test_a_failed_message_does_not_block_or_revive_on_an_independent_send(rig, p
                 raise ValueError('Dummy permanent preparation rejection')
             return await prepare(text, *args, **kwargs)
         session._prepare = fail_old
-        if phase != 'fresh':
-            host.db.append_event(cid, 'message.user', {'text': 'Broken dummy', 'client_id': 'old'})
-            if phase == 'startup':
-                host.db.to_resume = host.db._plan_resumes([cid])
-                await host.resume_interrupted()
-            if phase == 'retry':
-                host.db.append_event(cid, 'message.user', {'text': 'Fresh dummy', 'client_id': 'fresh'})
-        else:
-            with pytest.raises(ValueError):
-                await send(host, cid, 'Broken dummy', 'old')
+        host.db.append_event(cid, 'message.user', {'text': 'Broken dummy', 'client_id': 'old'})
+        if phase == 'startup':
+            host.db.to_resume = host.db._plan_resumes([cid])
+            await host.resume_interrupted()
+        if phase == 'retry':
+            host.db.append_event(cid, 'message.user', {'text': 'Fresh dummy', 'client_id': 'fresh'})
         assert (await send(host, cid, 'Fresh dummy', 'fresh'))['accepted']
         await session.running
         assert [c[0] for c in rig[1][cid].calls] == ['Fresh dummy']
@@ -1094,11 +1218,9 @@ def test_explicit_failed_retry_during_restart_is_held(rig):
             await send(host, cid)
         session._prepare = prepare
         host.draining = {'reason': 'dummy'}
-        with pytest.raises(Err):
-            await send(host, cid)
-        ack = await send(host, cid, mid='manual-retry')
+        ack = await send(host, cid)
         assert ack['held'] and ack['queued']
-        assert host.db.delivery(cid, 'manual-retry')['state'] == 'held'
+        assert host.db.delivery(cid, 'dummy-id')['state'] == 'held'
         host.draining = None
         await host.deliver_held()
         await session.running
@@ -1179,6 +1301,7 @@ def test_office_reports_durable_failure_code_and_never_restarts_that_identity(ri
         cid = chat(host)
         host.cfg.office = True
         host._device = Mock(return_value=None)
+        host.db.append_event(cid, 'message.user', {'text': 'Accepted dummy', 'client_id': 'office-failed'})
         session = host.sessions.get(cid)
         prepare = session._prepare
         session._prepare = AsyncMock(side_effect=OSError('Dummy preparation failure'))

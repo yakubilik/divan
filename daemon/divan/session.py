@@ -226,6 +226,7 @@ class ChatSession:
         self.dirty = False
         # transcript to hand a freshly opened CLI session, built once per provider
         self._recap: str | None = None
+        self._recap_pending = False
         # The environment of a Claude account to ask for a title on, set by the
         # manager; and the asking itself, while one is in the air.
         self.naming_env = None
@@ -260,7 +261,8 @@ class ChatSession:
         self.keychain = None
 
     # ── events ─────────────────────────────────────────────────────────────
-    async def emit(self, type_: str, payload: dict, persist: bool) -> dict | None:
+    async def emit(self, type_: str, payload: dict, persist: bool,
+                   require_broadcast: bool = True) -> dict | None:
         if persist:
             # This decision belongs to the queue as it stood before any
             # broadcast can yield and admit a newer request.
@@ -318,7 +320,12 @@ class ChatSession:
             else:
                 ev = {"seq": None, "chat_id": self.chat_id, "event": type_,
                       "data": payload, "ts": time.time()}
-        await self.broadcast(ev)
+        try:
+            await self.broadcast(ev)
+        except Exception:
+            if require_broadcast:
+                raise
+            log.exception("could not broadcast an admitted message")
         return ev
 
     async def _set_status(self, status: str, **fields) -> None:
@@ -458,7 +465,8 @@ class ChatSession:
         now = time.time()
         return any(now - float(t.get("since") or 0) < BG_KEEPALIVE_S for t in self.bg)
 
-    def _build_recap(self, incoming: str, handover: bool = False) -> str | None:
+    def _build_recap(self, incoming: str, handover: bool = False,
+                     incoming_logged: bool = True) -> str | None:
         """The chat's recent transcript, addressed to a session that never saw it.
 
         A chat is not the CLI session behind it. Change the account or the tool
@@ -495,13 +503,13 @@ class ChatSession:
             body = plain((e.get("data") or {}).get("text") or "")
             if body:
                 lines.append(f"{who}: {body[:RECAP_MSG_CHARS]}")
-        # _prepare announces the new message before a queued turn reaches this
-        # point, so it can already be in the log. Quoting it back as history
+        # Queued and resumed messages are already logged; a fresh idle send
+        # has not been accepted yet. Quoting it back as history
         # would read as if the user had said it twice.
         # Exactly one copy can be there, so only one may be dropped: a user who
         # really did say the same thing twice keeps both.
         tail = f"User: {plain(incoming)[:RECAP_MSG_CHARS]}"
-        if lines and lines[-1] == tail:
+        if incoming_logged and lines and lines[-1] == tail:
             lines.pop()
         if not lines:
             return None
@@ -804,22 +812,27 @@ class ChatSession:
                 self.queued.append((text, attachments or [], ev["seq"]))
                 self._owned_deliveries.add(ev["seq"])
                 return True
-            # A preparation or broadcast failure leaves a retryable delivery,
-            # not a false ack inferred from the presence of a timeline bubble.
-            seq = None
-            if not silent:
-                ev = await self.emit("message.user", {"text": text, "attachments": attachments or [], **said}, True)
-                seq = ev["seq"]
+            # Old phones hide Retry as soon as message.user arrives. Validate
+            # before accepting an idle send; a refusal leaves its original ID
+            # and outbox bubble usable, without granting automatic recovery.
             self._stopped.clear()
-            await self._prepare_delivery(text, attachments, seq)
+            await self._prepare_delivery(text, attachments, None,
+                                         announce=None if silent else said)
             self._unsaid = text if silent else None
             self.running = asyncio.create_task(self._run(text, attachments))
         return False
 
     async def _prepare_delivery(self, text: str, attachments: list[dict] | None,
-                                seq: int | None) -> None:
+                                seq: int | None, announce: dict | None = None) -> None:
         try:
-            await self._prepare(text, attachments, announce=False)
+            await self._prepare(text, attachments)
+            chat = self.db.get_chat(self.chat_id)
+            if chat is None:
+                raise Err("no_chat", "no such chat")
+            recap = self._recap
+            if self._recap_pending:
+                recap = (None if chat.get("provider_session_id") else
+                         self._build_recap(text, incoming_logged=announce is None))
         except Exception as exc:
             # Preparation has not handed this request to a provider. Neither
             # a permanent rejection nor a transient failure grants permission
@@ -836,6 +849,28 @@ class ChatSession:
             except Exception:
                 log.exception("could not announce a preparation failure")
             raise Err("delivery_failed", f"This message could not start. Send it again to retry: {exc}") from exc
+        # Publication admits this work. Its broadcast and list metadata cannot
+        # revoke acceptance or hide a legacy phone's only retry behind a bubble.
+        if announce is not None:
+            ev = await self.emit("message.user", {"text": text, "attachments": attachments or [],
+                                                 **announce}, True, require_broadcast=False)
+            seq = ev["seq"]
+        # A failed publication must not install a recap for an unaccepted
+        # prompt. Recompute it on retry, even with an adapter already built.
+        self._recap = recap
+        self._recap_pending = False
+        try:
+            if text == getattr(self.db, "CARRY_ON", None):
+                await self._set_status("running")
+            else:
+                if is_untitled(chat["title"]) or self._named_for_agent(chat):
+                    self.db.update_chat(self.chat_id, title=with_project(
+                        secrets.shown(text).strip().split("\n")[0], self.policy.project_for(chat["cwd"])))
+                await self._set_status("running", last_preview=plain(secrets.shown(text))[:200])
+                if not (chat.get("task") or "").strip():
+                    self._recap_now()
+        except Exception:
+            log.exception("could not update metadata for an admitted message")
         self._start_delivery(seq)
 
     def _start_delivery(self, seq: int | None) -> None:
@@ -891,39 +926,23 @@ class ChatSession:
             adopted += await self.release(text, attachments, seq)
         return adopted
 
-    async def _prepare(self, text: str, attachments: list[dict] | None, announce: bool,
-                       said: dict | None = None) -> dict:
-        """Everything a turn needs before it starts: fresh provider, user event,
-        title, running status. Runs for queued messages too — those were already
-        announced when they arrived, so they come through with announce=False."""
+    async def _prepare(self, text: str, attachments: list[dict] | None) -> dict:
+        """Validate the account and build its adapter before accepting new work.
+
+        No turn, title, preview or recap is published here. A crash or refusal
+        before message.user commits must leave nothing for recovery to run.
+        """
         self.last_active = time.monotonic()
         chat = self.db.get_chat(self.chat_id)
         if chat is None:
             raise Err("no_chat", "no such chat")
-        if announce:
-            await self.emit("message.user", {"text": text, "attachments": attachments or [], **(said or {})}, True)
-        # Asked before the provider exists, because the answer decides which
-        # account the provider is built for. _build_recap drops the message
-        # that was just announced from the transcript, so announcing first
-        # costs nothing and keeps the timeline in the order things happened.
+        self._pending_wait = None
         chat = await self._pool_before_turn(chat)
         if self.dirty:
             await self._rebuild()
         if self.provider is None:
             self.provider = self._build_provider(chat)
-            # No resume id means a session with no memory of this chat.
-            self._recap = (None if chat.get("provider_session_id")
-                           else self._build_recap(text))
-        # Divan's own nudge to carry on is nobody's words: not a name, not a preview.
-        if text == getattr(self.db, "CARRY_ON", None):
-            await self._set_status("running")
-            return chat
-        if is_untitled(chat["title"]) or self._named_for_agent(chat):
-            self.db.update_chat(self.chat_id, title=with_project(
-                secrets.shown(text).strip().split("\n")[0], self.policy.project_for(chat["cwd"])))
-        await self._set_status("running", last_preview=plain(secrets.shown(text))[:200])
-        if not (chat.get("task") or "").strip():
-            self._recap_now()       # what it is working on, while it works
+            self._recap_pending = True
         return chat
 
     def _recap_now(self) -> None:
