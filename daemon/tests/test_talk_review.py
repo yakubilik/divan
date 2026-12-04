@@ -647,3 +647,26 @@ def test_a_call_that_cannot_open_leaves_neither_half_behind(tmp_path, monkeypatc
         assert link.calls == 0 and (fail_open or opened.closed), "nor an engine call"
     asyncio.run(go(fail_start=True, fail_open=False))
     asyncio.run(go(fail_start=False, fail_open=True))
+
+
+def test_what_waited_to_be_said_when_the_caller_spoke_over_is_reported_unsaid(monkeypatch):
+    """A cut drops what was queued behind the sentence being spoken. A chat's
+    answer among it was never heard, and the daemon tells it again only if it
+    hears that it ended unsaid."""
+    monkeypatch.setattr(models, "Vad", _Switch)
+    events = []
+
+    async def go():
+        import json
+        line = engine_mod.Line(engine_mod.Engine(0), lambda data: events.append(json.loads(data[5:]))
+                               if data[4] == wire.J else None, {"call": "t", "lang": "en", "codec": "pcm16"})
+        line.say("One.", "en")
+        line.say("Two.", "en", tag="e3")
+        line.say("Three.", "en")
+        await asyncio.sleep(0)                               # "One." is being said; two wait
+        line._cut()
+        await asyncio.sleep(0.05)
+        line.close()
+    asyncio.run(go())
+    ends = [(e["utt"], e.get("tag"), e.get("spoke")) for e in events if e["ev"] == "utt_end"]
+    assert (2, "e3", False) in ends and (3, None, False) in ends, ends

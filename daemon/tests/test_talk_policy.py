@@ -42,7 +42,7 @@ class FakeTalker:
 
     def __init__(self):
         self.asked: list[str] = []
-        self.answer, self.busy, self.interrupts, self.error = "SAY ?", False, 0, None
+        self.answer, self.busy, self.interrupts, self.error, self.generation = "SAY ?", False, 0, None, 0
         self.lock = asyncio.Lock()
 
     def alive(self) -> bool:
@@ -50,9 +50,9 @@ class FakeTalker:
 
     gate: asyncio.Event | None = None      # set: the answer waits for it
 
-    async def ask(self, text: str, on_text=None):
-        self.asked.append(text)
+    async def ask(self, text, on_text=None, timeout=None):
         async with self.lock:                  # one turn at a time, in order, as the real one
+            self.asked.append(text() if callable(text) else text)
             if self.gate:
                 await self.gate.wait()
             if on_text and self.answer:
@@ -481,7 +481,7 @@ def test_a_chats_answer_is_told_until_it_was_heard(tmp_path):
     run(go())
 
 
-def test_a_call_whose_model_fails_says_why_and_starts_it_again_once(tmp_path):
+def test_a_call_whose_model_fails_says_why_and_a_new_one_is_told_the_state(tmp_path):
     async def go():
         call, server, engine = make_call(tmp_path)
         talker = call.talker
@@ -493,17 +493,15 @@ def test_a_call_whose_model_fails_says_why_and_starts_it_again_once(tmp_path):
         await ask(call, "what is going on")
         await asyncio.sleep(0.01)
         assert engine.said()[-1] == "no_answer"
-        # a process that died is started again, and given the state afresh
-        revived = []
-
-        async def revive():
-            revived.append(1)
-            return True
-        talker.alive, talker.revive, talker.answer = (lambda: False), revive, "SAY Nothing is running."
-        call.sent_state = "STATE as it was"
+        # a process started again knows nothing: it is given the state afresh
+        talker.answer = "SAY Nothing is running."
         await ask(call, "what is going on")
         await asyncio.sleep(0.01)
-        assert revived and talker.asked[-1].startswith("STATE\n")
+        assert not talker.asked[-1].startswith("STATE\n"), "unchanged, and known: not sent"
+        talker.generation += 1
+        await ask(call, "what is going on")
+        await asyncio.sleep(0.01)
+        assert talker.asked[-1].startswith("STATE\n")
     run(go())
 
 

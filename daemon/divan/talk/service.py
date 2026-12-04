@@ -25,6 +25,7 @@ from . import codec as codecs
 from . import models, policy, wire
 from .enginelink import EngineCall, EngineLink
 from .phrases import RULES, Phrases, faithful
+from . import talker as talker_mod
 from .talker import Talker
 
 log = logging.getLogger("divan.talk")
@@ -200,6 +201,7 @@ class TalkCall:
         self.telling: dict = {}              # chat answers being told, by event: kept until heard
         self.talker: Talker | None = None
         self.sent_state = ""                 # the STATE the answering model last saw
+        self.seen_generation = 0             # of the answering model's process, when it last saw it
         self.notes: list[str] = []           # what the computer did, for the model's next turn
         self.asking = None                   # the utterance (or event) whose answer is wanted
         self.events_told = 0
@@ -255,9 +257,10 @@ class TalkCall:
             await self.talker.close()
             asyncio.ensure_future(self._close_opened(opening))
             raise
-        self.sent_state = state
+        self.sent_state, self.seen_generation = state, self.talker.generation
         asyncio.ensure_future(self.talker.ask(f"{state}\nLANG: {self.lang}\n"
-                                              "EVENT: the call has opened and the caller was greeted. Reply: SAY ?"))
+                                              "EVENT: the call has opened and the caller was greeted. Reply: SAY ?",
+                                              timeout=talker_mod.WARM_S))
         self.pump = asyncio.ensure_future(self._from_engine())
         chat = next(iter(self.snap.chats.values()), None) if self.kind == "chat" else None
         if chat:
@@ -288,6 +291,9 @@ class TalkCall:
         last saw it (each turn sends only what is new; the conversation is
         the process's own), what the computer did meanwhile, and `body`."""
         state = self.refresh()
+        if self.talker.generation != self.seen_generation:
+            # A process started again knows nothing: the state goes again.
+            self.sent_state, self.seen_generation = "", self.talker.generation
         parts = [state] if state != self.sent_state else []
         self.sent_state = state
         parts += self.notes + [f"LANG: {lang}", body]
@@ -584,9 +590,7 @@ class TalkCall:
             if models.first_clause(so_far[4:]) and so_far[4:].strip() != "?":
                 self.engine.op("reply", n=n, text=so_far[4:], done=False, lang=lang)
                 streamed[0] = True
-        if not self.talker.alive() and await self.talker.revive():
-            self.sent_state = ""             # a new process knows nothing: the state goes again
-        line, first = await self.talker.ask(self._message(body, lang), on_text)
+        line, first = await self.talker.ask(lambda: self._message(body, lang), on_text)
         self.llm[n] = {"llm_first_ms": first, "llm_ms": int((time.monotonic() - t0) * 1000)}
         if n in self.by_n:
             self.by_n[n].update(self.llm[n])

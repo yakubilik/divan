@@ -39,8 +39,14 @@ MODEL = os.environ.get("DIVAN_TALK_MODEL", "sonnet")
 # time: the caller is told, and the call goes on. A whole answer takes 0.6 to
 # 2 s; the first words about 0.55 s.
 TIMEOUT_S = 10.0
+# The first question, while the greeting plays, also waits for the program to
+# start and the cache to be written: on a cold computer, more than ten seconds.
+WARM_S = 45.0
 # How long an interrupted answer is waited out before the process is stopped.
 DRAIN_S = 3.0
+# A process that dies is started again, but not more often than this: one
+# that dies on every start is not started all call long.
+RESTART_EVERY_S = 60.0
 
 
 class Talker:
@@ -51,7 +57,8 @@ class Talker:
         self.lock = asyncio.Lock()
         self.busy = False
         self.error: str | None = None        # why the last turn had no answer: timeout, limit, exited, error
-        self.restarts = 0
+        self.generation = 0                  # bumped on every start: a new process knows nothing of the call
+        self.restarted_at = 0.0
         self.closed = False
         self._reader: asyncio.Task | None = None
         self._text = ""
@@ -77,17 +84,20 @@ class Talker:
             await self._stop(proc)
             return
         self.proc = proc
+        self.generation += 1
         self._reader = asyncio.ensure_future(self._read(proc))
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.returncode is None
 
-    async def revive(self) -> bool:
-        """Start the process again, once a call: it died (and with it the
-        conversation, which the caller's next turn must bring back)."""
-        if self.closed or self.restarts >= 1:
+    async def _revive(self) -> bool:
+        """Start the process again: it died, and with it the conversation,
+        which the turn's text brings back (`generation`). Called with the turn
+        lock held, so that two turns finding it dead start one process, and
+        not more often than RESTART_EVERY_S."""
+        if self.closed or time.monotonic() - self.restarted_at < RESTART_EVERY_S:
             return False
-        self.restarts += 1
+        self.restarted_at = time.monotonic()
         log.warning("the call's answering model stopped; starting it again")
         await self._stop(self.proc)
         try:
@@ -128,14 +138,17 @@ class Talker:
             self.error = "exited"
             self._done.set_result(None)
 
-    async def ask(self, text: str, on_text=None) -> tuple[str | None, int | None]:
+    async def ask(self, text, on_text=None, timeout: float | None = None) -> tuple[str | None, int | None]:
         """One turn: `on_text(so_far)` as the answer is written. Returns the
         answer, or None (and why, in `error`) when there is none, and the ms
-        to its first words."""
+        to its first words. `text` may be a function, called when the turn's
+        time comes (after a process that died was started again)."""
         async with self.lock:
-            if not self.alive():
+            if not self.alive() and not await self._revive():
                 self.error = "exited"
                 return None, None
+            if callable(text):
+                text = text()
             loop = asyncio.get_running_loop()
             self._text, self._done, self.busy, self.error = "", loop.create_future(), True, None
             t0, first = time.monotonic(), [None]
@@ -149,9 +162,9 @@ class Talker:
             try:
                 self._write({"type": "user", "message": {"role": "user", "content": text}})
                 try:
-                    return await asyncio.wait_for(asyncio.shield(self._done), TIMEOUT_S), first[0]
+                    return await asyncio.wait_for(asyncio.shield(self._done), timeout or TIMEOUT_S), first[0]
                 except asyncio.TimeoutError:
-                    log.warning("the call's answering model did not answer in %.0f s", TIMEOUT_S)
+                    log.warning("the call's answering model did not answer in %.0f s", timeout or TIMEOUT_S)
                     self._on_text = None
                     self.interrupt()
                     try:

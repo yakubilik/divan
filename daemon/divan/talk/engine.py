@@ -467,12 +467,17 @@ class Line:
         utt = self.speaking["utt"] if self.speaking else self.utt_n
         if self.speaker and not self.speaker.done():
             self.speaker.cancel()
+        dropped = []
         while not self.say_q.empty():
-            self.say_q.get_nowait()
+            dropped.append(self.say_q.get_nowait())
         self._drop_replies()
         self.speaking = None
         self.gate.set()
         self.emit("flush", utt=utt)
+        # Each waiting to be said, and now never said, ends as one cut before
+        # a sound of it: a chat's answer among them is told again.
+        for item in dropped:
+            self.emit("utt_end", utt=item[0], text="", ms=0, tag=item[4], cut=True, spoke=False)
 
     # ── answering ──────────────────────────────────────────────────────────
     def _reply(self, n, text: str, done: bool, lang: str) -> None:

@@ -175,8 +175,10 @@ written. The answer is streamed to the engine as it is written; its first
 clause is voiced at once (below). An answer still being written when the
 caller says something new is interrupted. One that has not come in 10 s is
 given up on, in words, and waited out or the process stopped, so that it is
-never taken for the answer to the next question; a process that dies is
-started again once, and a plan's usage limit is said as such.
+never taken for the answer to the next question (the first question, asked
+while the program starts, waits up to 45 s); a process that dies is started
+again by the next turn, at most once a minute, and a plan's usage limit is
+said as such.
 
 Measured in exactly that form, 23 turns in Turkish and English against a
 made-up computer (small talk, the call's failures above, a fact, a hand-off,

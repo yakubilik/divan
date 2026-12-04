@@ -47,6 +47,8 @@ for line in sys.stdin:
         pass          # never answers, and does not stop when asked
     elif "slow" in said:
         late = "DO send c1 | the sentence before"
+    elif "sleepy" in said:
+        import time; time.sleep(1.0); answer("SAY awake")
     elif "limit" in said:
         out({{"type": "result", "subtype": "success", "is_error": True,
              "result": "Claude AI usage limit reached, resets at 9pm"}})
@@ -64,6 +66,7 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "find_cli", lambda name: str(cli))
     monkeypatch.setattr(talker_mod, "TIMEOUT_S", 0.5)
     monkeypatch.setattr(talker_mod, "DRAIN_S", 0.5)
+    monkeypatch.setattr(talker_mod, "RESTART_EVERY_S", 0.5)
     return pids
 
 
@@ -97,16 +100,32 @@ def test_a_turn_gets_its_own_answer_and_a_late_one_is_not_the_next_turns(fake):
     asyncio.run(go())
 
 
-def test_a_model_that_does_not_stop_is_stopped_and_one_that_died_is_started_again_once(fake):
+def test_a_model_that_does_not_stop_is_stopped_and_one_that_died_is_started_again(fake):
+    """Started again when it died, by the turn that finds it so, with the
+    turn lock held: two turns that find it dead start one process between
+    them, and it gets their words in order. Not more often than once in
+    RESTART_EVERY_S: one that dies on every start is not started all call."""
     async def go():
         t = Talker("rules", dict(os.environ))
         await t.start()
+        assert t.generation == 1
         assert (await t.ask("stuck"))[0] is None and t.error == "timeout"
         assert not t.alive() and not running(fake), "nothing it says later can answer anything"
-        assert (await t.ask("hello"))[0] is None and t.error == "exited"
-        assert await t.revive() and (await t.ask("hello"))[0] == "SAY you said hello"
+        made: list[int] = []
+        assert (await t.ask(lambda: made.append(t.generation) or "hello"))[0] == "SAY you said hello"
+        assert made == [2], "the text is made after the start, for the new process"
         assert (await t.ask("crash"))[0] is None and t.error == "exited"
-        assert not await t.revive(), "once a call"
+        assert (await t.ask("hello"))[0] is None and t.error == "exited", "not again at once"
+        await asyncio.sleep(0.6)
+        assert (await t.ask("crash"))[0] is None
+        await asyncio.sleep(0.6)
+        both = await asyncio.gather(t.ask("one"), t.ask("two"))
+        assert [a for a, _ in both] == ["SAY you said one", "SAY you said two"] and t.generation == 4
+        assert len(running(fake)) == 1
+        # the first question waits for a cold start: it has an allowance of its own
+        assert (await t.ask("sleepy"))[0] is None and t.error == "timeout"
+        await asyncio.sleep(0.6)
+        assert (await t.ask("sleepy", timeout=3))[0] == "SAY awake"
         await t.close()
     asyncio.run(go())
 
