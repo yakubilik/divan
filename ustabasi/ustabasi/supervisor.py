@@ -1295,6 +1295,20 @@ def _divan_homes(cfg: dict) -> dict[str, str] | None:
     return {a["label"].lower(): a["home"] for a in found if a.get("label")}
 
 
+def config_dir_env(d: str) -> str | None:
+    """CLAUDE_CONFIG_DIR for a run on the account in `d`, or None to leave it unset.
+
+    Claude Code's own default is not ~/.claude as a config dir: with no variable set it reads
+    ~/.claude.json and the Keychain item "Claude Code-credentials"; with the variable set to
+    ~/.claude it reads ~/.claude/.claude.json and a Keychain item suffixed with a hash of the
+    path, neither of which a plain `claude /login` writes. Every run on the default account
+    then failed to sign in although `claude` in a terminal was signed in (4 Dec 2026). So the
+    default directory is passed as "unset" (null, which wrap.py removes from the environment)."""
+    if Path(d).expanduser().resolve() == (Path.home() / ".claude").resolve():
+        return None
+    return d
+
+
 def accounts(cfg: dict) -> list[dict]:
     """Ordered Claude accounts ({name, dir}); falls back to the legacy single dir.
 
@@ -1671,7 +1685,8 @@ def _claude_argv(cfg: dict, role: str, schema: dict, card: dict, account: dict) 
     else:
         argv += ["--permission-mode", "default", "--permission-prompts", "none",
                  "--allowedTools", "Read", "Grep", "Glob", "--disallowedTools", "Edit", "Write", "Bash", *no_fanout]
-    env = {"CLAUDE_CONFIG_DIR": account["dir"], "USTABASI_ROLE": role, "USTABASI_ACCOUNT": account["name"]}
+    env = {"CLAUDE_CONFIG_DIR": config_dir_env(account["dir"]), "USTABASI_ROLE": role,
+           "USTABASI_ACCOUNT": account["name"]}
     if account.get("keychain_api_key"):
         # the key itself never lands in cmd.json: wrap.py reads it from the keychain at exec time
         env["USTABASI_KEYCHAIN_KEY"] = account["keychain_api_key"]

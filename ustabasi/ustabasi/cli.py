@@ -858,7 +858,9 @@ def cmd_attach(a) -> None:
         print("\nto sit in the conversation yourself, stop the run first, then:")
     else:
         print("\nopen the conversation with:")
-    print(f"  cd {where} && CLAUDE_CONFIG_DIR={acct['dir']} claude --resume {sid}")
+    cfg_dir = supervisor.config_dir_env(acct["dir"])
+    prefix = f"CLAUDE_CONFIG_DIR={cfg_dir} " if cfg_dir else ""
+    print(f"  cd {where} && {prefix}claude --resume {sid}")
 
 
 def cmd_tick(a) -> None:
