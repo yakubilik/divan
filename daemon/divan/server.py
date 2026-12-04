@@ -1899,7 +1899,7 @@ class Server:
                 file, chat_id = form.get("file"), form.get("chat_id", "")
                 if not isinstance(file, StarletteUploadFile) or not isinstance(chat_id, str):
                     raise HTTPException(422, "expected file and optional chat_id")
-                return await self.upload(file, chat_id, authorization, cf_connecting_ip)
+                out = await self._save_upload(file, chat_id, authorization, cf_connecting_ip)
             except MultiPartException as exc:
                 raise HTTPException(400, exc.message)
             finally:
@@ -1909,9 +1909,26 @@ class Server:
                     for spool in parser._files_to_close_on_error:
                         spool.close()
                 await workers.thread(close_spools)
+        return await self._transcribe_upload(out)
 
     async def upload(self, file: UploadFile = File(...), chat_id: str = Form(""), authorization: str = Header(default=""),
                      cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        out = await Server._save_upload(self, file, chat_id, authorization, cf_connecting_ip)
+        return await Server._transcribe_upload(self, out)
+
+    async def _transcribe_upload(self, out: dict) -> dict:
+        try:
+            if out["kind"] == "audio":
+                t = await transcribe(Path(out["path"]))
+                if t:
+                    out["transcript"] = t["text"]
+            return out
+        except BaseException:
+            await workers.run(Path(out["path"]).unlink, True)
+            raise
+
+    async def _save_upload(self, file: UploadFile, chat_id: str, authorization: str,
+                           cf_connecting_ip: str | None) -> dict:
         self._device(authorization, cf_connecting_ip)
         safe_chat = "".join(c for c in (chat_id or "misc") if c.isalnum())[:32] or "misc"
         # The name arrives percent-encoded. Without decoding it the `%` was then
@@ -1955,12 +1972,7 @@ class Server:
             return result
 
         try:
-            out = await workers.run(save)
-            if out["kind"] == "audio":
-                t = await transcribe(Path(out["path"]))
-                if t:
-                    out["transcript"] = t["text"]
-            return out
+            return await workers.run(save)
         except BaseException:
             def discard():
                 for path in created:

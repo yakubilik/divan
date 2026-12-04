@@ -659,6 +659,7 @@ def test_cancelled_upload_waits_for_writer_then_removes_its_file(tmp_path, monke
 
 
 def test_voice_work_does_not_occupy_chat_workers(tmp_path, monkeypatch):
+    (tmp_path / "voice").write_bytes(b"dummy recording")
     finish = threading.Event()
     entered = threading.Event()
 
