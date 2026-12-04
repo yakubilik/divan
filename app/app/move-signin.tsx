@@ -146,6 +146,7 @@ export default function MoveSignIn() {
         moving.current = true;
         setStep('cleanup');
         void clearCleanup(target).then(() => {
+          if (useStore.getState().activeHostId !== target) return;
           setPending(null);
           setCleanupError(false);
         }).catch((e) => alert(T('moveFailed'), e.message)).finally(() => {
