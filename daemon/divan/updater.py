@@ -338,6 +338,10 @@ async def release(root: Path | None = None) -> dict:
             "dirty": dirty, "commit": m["commit"]}
 
 
+class CandidateError(Exception):
+    """The staged revision failed installation or its import check."""
+
+
 class Updater:
     """Watches `origin/main` and, when allowed, moves this computer onto it."""
 
@@ -828,10 +832,10 @@ class Updater:
                     python = str(staged_env / interpreter.relative_to(interpreter.parent.parent))
                     ok, detail = await self._install_deps(candidate, python)
                     if not ok:
-                        raise RuntimeError(f"dependency install failed: {detail}")
+                        raise CandidateError(f"dependency install failed: {detail}")
                 ok, detail = await self._smoke(candidate, python)
                 if not ok:
-                    raise RuntimeError(f"new code failed to import: {detail}")
+                    raise CandidateError(f"new code failed to import: {detail}")
 
                 # Preparation can take minutes. Read all the guards again;
                 # merge itself also refuses conflicting edits made afterwards.
@@ -850,10 +854,10 @@ class Updater:
                     # source; no dependency resolver touches the live venv.
                     ok, detail = await self._install_deps(self.root, python, no_deps=True)
                     if not ok:
-                        raise RuntimeError(f"could not activate the editable install: {detail}")
+                        raise CandidateError(f"could not activate the editable install: {detail}")
                     ok, detail = await self._smoke(self.root, python)
                     if not ok:
-                        raise RuntimeError(f"activated code failed to import: {detail}")
+                        raise CandidateError(f"activated code failed to import: {detail}")
                     self._activate_environment(staged_env)
                     activated = True
                 return {"ok": True}
@@ -867,7 +871,9 @@ class Updater:
                 raise
             if not isinstance(exc, Exception):
                 raise
-            return await self._fail_commit(after, detail)
+            if isinstance(exc, CandidateError):
+                return await self._fail_commit(after, detail)
+            return {"ok": False, "error": detail}
         finally:
             if staged_env is not None and not activated:
                 shutil.rmtree(staged_env, ignore_errors=True)
