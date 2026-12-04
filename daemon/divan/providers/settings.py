@@ -14,6 +14,9 @@ def model_effort(catalog: dict, model: str, effort, *, strict: bool = False) -> 
         # inventing capabilities that the current catalog does not report.
         return None
     efforts = row.get("efforts", catalog.get("efforts", []))
+    if not efforts:
+        # Older clients submit their hidden tool-wide effort for Haiku too.
+        return None
     if effort is not None and effort not in efforts and strict:
         raise Err("unknown_effort", "That model does not support this effort level.")
     if effort in efforts:
@@ -36,8 +39,7 @@ def validate_limits(provider: str, fields: dict, *, previous: dict | None = None
         if provider != "claude":
             # Older clients echo saved caps on every settings edit. They are
             # inert on this tool; only an unchanged, well-typed echo is safe.
-            if (valid and previous is not None and previous["provider"] == provider
-                    and value == previous.get(key)):
+            if (valid and previous is not None and value == previous.get(key)):
                 fields.pop(key)
                 continue
             raise Err("unsupported_limits", "This tool cannot enforce turn or budget limits.")

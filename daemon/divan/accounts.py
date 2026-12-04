@@ -443,8 +443,11 @@ class LoginSession:
 
     def __init__(self, account: Account, emit: Callable[[str, dict], Awaitable[None]],
                  email: str | None = None, method: str | None = None,
-                 api_key: str | None = None, captchas=None):
+                 api_key: str | None = None, captchas=None, install=None):
         self.account = account
+        self.install = install
+        self._candidate: Account | None = None
+        self._keep_candidate = False
         # The daemon's captcha desk (captcha.py): a check claude.ai puts up in
         # the computer's browser is handed to the phone through it.
         self.captchas = captchas
@@ -488,7 +491,23 @@ class LoginSession:
         if not cli:
             raise Err("cli_missing", f"the {self.account.provider} CLI is not installed")
         cmd = self._command(cli)
-        env = self.account.env()
+        home = _cred_path(self.account).parent / ".divan-login"
+        self._candidate = replace(self.account, home=str(home), api_key=None,
+                                  expected_email=None, auth_failed_at=None)
+        if home.exists():
+            try:
+                request = json.loads((home / "verified-request.json").read_text())
+            except (OSError, ValueError):
+                request = None
+            if request == self._signin_request():
+                # Only a verified attempt for this identity may skip login.
+                await self._finish()
+                return
+            await asyncio.to_thread(self._cleanup_candidate)
+            self._candidate = replace(self.account, home=str(home), api_key=None,
+                                      expected_email=None, auth_failed_at=None)
+        home.mkdir(parents=True, mode=0o700)
+        env = self._candidate.env()
         env.update({"TERM": "xterm-256color", "FORCE_COLOR": "0", "NO_COLOR": "1"})
         if self.spec.get("here"):
             # the point of this method is the browser opening on the computer
@@ -500,7 +519,11 @@ class LoginSession:
         env.pop("ANTHROPIC_API_KEY", None)
         env.pop("OPENAI_API_KEY", None)
         log.info("login start account=%s method=%s cmd=%s", self.account.id, self.method, cmd[1:])
-        self.pty = _spawn_pty(cmd, env)
+        try:
+            self.pty = _spawn_pty(cmd, env)
+        except BaseException:
+            await asyncio.to_thread(self._cleanup_candidate)
+            raise
         self.expires_at = time.time() + 15 * 60
         if self.spec.get("needs_key"):
             # `codex login --with-api-key` reads the key from its input
@@ -718,7 +741,7 @@ class LoginSession:
         if force:
             await complete_on_cancel(asyncio.to_thread(self._kill))
         # refresh() shells out; keep it off the event loop.
-        candidate = replace(self.account, expected_email=None)
+        candidate = self._candidate or replace(self.account, expected_email=None)
         await complete_on_cancel(asyncio.to_thread(refresh, candidate))
         self.ok = candidate.logged_in
         expected = self.email or self.account.expected_email
@@ -740,11 +763,31 @@ class LoginSession:
             candidate.logged_in = False
         elif not self.ok:
             candidate.expected_email = self.account.expected_email
-        for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at", "expected_email"):
-            setattr(self.account, name, getattr(candidate, name))
+        if self.ok and self._candidate is not None:
+            # Keep the new login recoverable if installation is refused or fails.
+            self._keep_candidate = True
+            try:
+                blob = await asyncio.to_thread(export_credentials, candidate)
+                await asyncio.to_thread(_write_credentials, candidate, blob)
+                marker = Path(candidate.home) / "verified-request.json"
+                marker.write_text(json.dumps(self._signin_request()))
+                if self.install:
+                    await complete_on_cancel(self.install(candidate, blob))
+                else:
+                    await complete_on_cancel(asyncio.to_thread(_install_credentials, self.account, blob))
+            except (Err, OSError) as exc:
+                self.ok, self.error_code, self.error = False, getattr(exc, "code", "cleanup_failed"), str(exc)
+            else:
+                self._keep_candidate = False
+        if self.ok or self._candidate is None:
+            # Legacy callers without a staged home must quarantine a mismatch;
+            # staged failures leave the previous live identity untouched.
+            for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at", "expected_email", "api_key"):
+                setattr(self.account, name, getattr(candidate, name))
         if self.ok:
-            # a genuine sign-in on this machine: the token is ours to revoke again
+            # A genuine sign-in on this machine can be revoked here again.
             self.account.imported = False
+        await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
         if not self.ok and not self.error:
             self.error = (self.lines[-1][:200] if self.lines else "")
             if not self.error:
@@ -766,6 +809,16 @@ class LoginSession:
             "retryable": not self.ok,
         })
         self._close()
+
+    def _signin_request(self) -> dict:
+        return {"provider": self.account.provider, "method": self.method,
+                "email": (self.email or self.account.expected_email or "").casefold()}
+
+    def _cleanup_candidate(self) -> None:
+        if self._candidate is not None and not self._keep_candidate:
+            forget_credentials(self._candidate)
+            shutil.rmtree(self._candidate.home)
+            self._candidate = None
 
     def _kill(self) -> None:
         if self.pty is not None:
@@ -794,6 +847,7 @@ class LoginSession:
             # The pump may still be waiting for auth status in a worker thread.
             # Do not let a subsequent import/delete race that CLI's writes.
             await asyncio.gather(self._task, return_exceptions=True)
+        await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
 
 
 # Everything here is configuration, never credentials: linking it means a second
@@ -857,16 +911,17 @@ def logout(acc: Account) -> None:
     signing out. Asking the CLI as well would sign out whatever login the
     account's folder holds, which for this computer's own account is the
     computer's own login."""
+    for name in (".divan-login", ".divan-import"):
+        home = _cred_path(acc).parent / name
+        if home.is_dir():
+            forget_credentials(replace(acc, home=str(home)))
+            shutil.rmtree(home)
     if acc.api_key:
         acc.api_key = None
         refresh(acc)
         return
     if acc.imported:
-        try:
-            _cred_path(acc).unlink(missing_ok=True)
-        except OSError:
-            pass
-        acc.logged_in, acc.detail, acc.plan = False, "", ""
+        forget_credentials(acc)
         return
     try:
         cli = tools.find_cli(acc.provider)
@@ -1210,6 +1265,8 @@ def _write_credentials(acc: Account, blob: dict) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(blob))
+            fh.flush()
+            os.fsync(fh.fileno())
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -1261,19 +1318,44 @@ def _signin_home(acc: Account):
 
 
 def verified_import(acc: Account, blob: dict) -> tuple[Account, bool, str]:
-    """Validate in a disposable home before replacing the account's sign-in."""
+    """Validate in a recoverable home before replacing the account's sign-in."""
     if not acc.home:
         raise Err("default_account", "copy the sign-in into an account you added, not this computer's own")
-    with _signin_home(acc) as home:
-        candidate = replace(acc, home=home, api_key=None, auth_failed_at=None)
-        import_credentials(candidate, blob)
-        ok, why = verify_signed_in(candidate)
-        if not ok:
-            return acc, False, why
-        # Verification may have renewed the token; install that version.
-        verified = export_credentials(candidate)
+    # Keep the latest token in an account-local recovery home until installation
+    # succeeds. Verification can consume a single-use refresh token even when
+    # the subsequent file swap or Keychain operation fails.
+    home = Path(acc.home) / ".divan-import"
+    source = hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
+    marker = home / "source"
+    candidate = replace(acc, home=str(home), api_key=None, auth_failed_at=None,
+                        expected_email=None, imported=True)
+    if home.exists():
+        if not marker.exists() or marker.read_text() != source:
+            raise Err("busy", "A previous sign-in import needs recovery; retry that transfer first.")
+        refresh(candidate)
+    else:
+        home.mkdir(parents=True, mode=0o700)
+        try:
+            import_credentials(candidate, blob)
+            marker.write_text(source)
+        except BaseException:
+            shutil.rmtree(home)
+            raise
+    ok, why = verify_signed_in(candidate)
+    if not ok:
+        # An unchanged rejected copy has no recovery value. A rotated copy
+        # stays available for the same request to retry, including Keychain.
+        if export_credentials(candidate) == blob:
+            forget_credentials(candidate)
+            shutil.rmtree(home)
+        return acc, False, why
+    verified = export_credentials(candidate)
+    _write_credentials(candidate, verified)
+    if candidate.provider == "claude" and _keychain_exists(keychain_service(candidate)):
+        _keychain_delete(keychain_service(candidate))
     _install_credentials(acc, verified)
     candidate.home = acc.home
+    shutil.rmtree(home)
     return candidate, True, ""
 
 

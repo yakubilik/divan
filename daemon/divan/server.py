@@ -16,6 +16,8 @@ import subprocess
 import sys
 import time
 from collections import deque
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from functools import wraps
 from weakref import WeakValueDictionary
 from urllib.parse import unquote, urlsplit
@@ -719,6 +721,10 @@ class Server:
         if self.cfg.demo:
             return None, {}
         a = self._account(chat.get("account_id"), chat["provider"])
+        if a.id in getattr(self, "_credential_writes", set()):
+            raise Err("busy", "This sign-in is being replaced; retry the message shortly.")
+        if a.expected_email and not a.logged_in:
+            raise Err("no_credentials", "The sign-in identity does not match this account.")
         return a.home, a.env()
 
     def _naming_env(self, chat: dict) -> dict[str, str] | None:
@@ -728,7 +734,8 @@ class Server:
             return None
         try:
             account = self._account(chat.get("account_id"), chat["provider"])
-            if self.pool.state(account.id, account.provider).blocked:
+            if (account.id in getattr(self, "_credential_writes", set())
+                    or self.pool.state(account.id, account.provider).blocked):
                 return None
             return account.env()
         except (Err, KeyError):
@@ -980,10 +987,12 @@ class Server:
         anybody has to remember. `pool_pinned` is the way out of it, for the
         chat that has to stay on one sign-in.
         """
-        if not self._pool_on(chat):
-            return None
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        if current in getattr(self, "_credential_writes", set()):
+            return poolmod.Wait(time.time() + 3600, True)
+        if not self._pool_on(chat):
+            return None
         if not self.pool.state(current, provider).blocked:
             return None
         # The stored reading is only as fresh as the last turn that ran here,
@@ -3773,11 +3782,6 @@ class Server:
             raise Err("too_many_logins", "too many sign-ins are already in progress")
 
         async def emit(kind: str, payload: dict) -> None:
-            if kind == "account.login.done" and method != "api_key":
-                self._save_accounts()
-                if payload.get("ok"):
-                    self._replace_account_quota(a.id, previous_identity)
-                    await self._refresh_account_chats(a.id)
             # Only the phone that asked; never written to the event table.
             await self.send_to(ws, {"type": "event", "event": kind, "chat_id": None,
                                     "seq": None, "data": payload, "ts": time.time()})
@@ -3793,12 +3797,13 @@ class Server:
         if method == "api_key":
             if not key:
                 raise Err("key_required", "paste the key for that sign-in method")
-            a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
-            if ok:
-                self.accounts[a.id] = a
-                self._replace_account_quota(a.id, previous_identity)
-                self._save_accounts()
-                await self._refresh_account_chats(a.id)
+            async with self._credential_write(a):
+                a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
+                if ok:
+                    self.accounts[a.id] = a
+                    self._replace_account_quota(a.id, previous_identity)
+                    self._save_accounts()
+                    await self._refresh_account_chats(a.id)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -3807,8 +3812,16 @@ class Server:
             })
             return {"started": True, "provider": a.provider, "needs_code": False}
 
+        async def install(candidate, blob):
+            async with self._credential_write(a):
+                await acct.complete_on_cancel(asyncio.to_thread(acct._install_credentials, a, blob))
+                self.accounts[a.id] = replace(candidate, home=a.home, imported=False)
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
+
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
-                              captchas=self.captchas)
+                              captchas=self.captchas, install=install)
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
@@ -3876,12 +3889,14 @@ class Server:
         await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         blob = d.get("credentials")
-        a, ok, why = await asyncio.to_thread(acct.verified_import, a, blob)
+        async with self._credential_write(a):
+            a, ok, why = await asyncio.to_thread(acct.verified_import, a, blob)
+            if ok:
+                self.accounts[a.id] = a
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
         if ok:
-            self.accounts[a.id] = a
-            self._replace_account_quota(a.id, previous_identity)
-            self._save_accounts()
-            await self._refresh_account_chats(a.id)
             log.warning("sign-in imported: account=%s provider=%s device=%s",
                         a.id, a.provider, dev.name)
         return {**a.public(), "verified": ok, "verify_error": None if ok else why}
@@ -4508,6 +4523,38 @@ class Server:
             self.limits.pop(account_id, None)
         self._usage_asked.pop(account_id, None)
 
+    @asynccontextmanager
+    async def _credential_write(self, account: acct.Account):
+        """No CLI may write an old identity over a newly installed sign-in."""
+        writing = self.__dict__.setdefault("_credential_writes", set())
+        if account.id in writing:
+            raise Err("busy", "This sign-in is already being replaced.")
+        writing.add(account.id)
+        affected = []
+        try:
+            owner = f"{account.provider}:{account.id}"
+            for live in self.sessions.sessions.values():
+                chat = self.db.get_chat(live.chat_id)
+                if (live._provider_owner == owner or live._provider_quota_owner == owner
+                        or (chat is not None and live._session_owner(chat) == owner)):
+                    affected.append(live)
+            if any((live.is_busy() and live._wake is None)
+                   or any(task is not None and not task.done() for task in
+                          (live._renaming, live._recapping, live._reviewing, live._noting))
+                   for live in affected):
+                raise Err("busy", "Finish or stop this account's active chats before replacing its sign-in.")
+            for live in affected:
+                async with live.lock:
+                    if live.is_busy() and live._wake is None:
+                        raise Err("busy", "Finish or stop this account's active chats before replacing its sign-in.")
+                    await live._rebuild()
+                    live.dirty = True
+            yield
+        finally:
+            writing.discard(account.id)
+            for live in affected:
+                live.recheck_pool()
+
     async def _refresh_account_chats(self, account_id: str) -> None:
         """Keep bindings and replay each chat's own history under a fresh identity."""
         self._live_checked.pop(account_id, None)
@@ -4869,6 +4916,10 @@ class Server:
         chat runs without the agent's prompt, and so does its routine, rather
         than not at all."""
         spec = {k: v for k, v in spec.items() if v}
+        cat = self.catalog()[spec.get("provider", "claude")]
+        if not any(spec.get("model") in (m["id"], m.get("model_id")) for m in cat["models"]):
+            spec["model"] = cat["models"][0]["id"]
+        spec["effort"] = model_effort(cat, spec["model"], spec.get("effort"))
         try:
             return await self.h_chat_create(None, spec)
         except Err as exc:

@@ -167,8 +167,11 @@ An empty `efforts` list means no effort parameter. A missing list falls back
 to the provider's list for older catalogs. On create, or a model/provider
 change, omitted effort uses the model's declared default, then `high` if
 supported, then its first level. A valid existing effort survives a model
-change. Explicit unsupported levels return `unknown_effort`; unknown models
-return `unknown_model`. Unrelated updates do not revalidate old stored models
+change. Models without effort levels ignore a supplied effort, including the
+hidden values sent by older clients. Other explicit unsupported levels return
+`unknown_effort`; unknown models return `unknown_model`. Resident home and run
+chats normalize saved choices to the current catalog before creating a chat.
+Unrelated updates do not revalidate old stored models
 or efforts, including full settings payloads that repeat the saved selection.
 Changing provider, model or effort validates the resulting selection against
 the current catalog before saving any fields.
@@ -181,7 +184,8 @@ limit. Setting or changing a non-null limit for Codex returns
 unchanged saved Codex caps on an unrelated update: valid numeric values equal
 to the stored values are ignored, including integer or float budget values.
 Boolean values and float turn counts are not accepted as echoes. This exception
-does not apply when switching providers. Switching tools clears inherited caps
+also applies to unchanged caps echoed while switching from Claude to Codex;
+those inherited values are cleared. Switching tools clears inherited caps
 unless new, supported caps are explicitly supplied. Existing Codex rows may
 retain old caps on unrelated updates; these are not enforced.
 
@@ -865,14 +869,23 @@ already used`). So the order is:
    the gateway refuses both without relaying them. The panel never moves a
    sign-in.
 2. `account.import` on the target writes a candidate file with mode 0600 in a
-   temporary home and makes the CLI issue **a real request**. Only a verified
-   candidate replaces the stored credentials; failure preserves the old sign-in
-   and every chat binding. A successful import or API-key login refreshes
-   provider processes between turns, preserving account bindings and clearing
-   that account's active and cached resume IDs. The next session receives the
-   chat's own recent transcript; a finishing old turn cannot restore its resume
-   ID. Successful key and browser sign-ins use the same identity-change path.
-   Candidate homes and their macOS Keychain items are removed on every exit.
+   recoverable account-local home and makes the CLI issue **a real request**.
+   Only a verified candidate replaces the stored credentials; failure preserves
+   the old sign-in and every chat binding. Active chats or auxiliary calls owning
+   that sign-in return `busy` before import verification; idle providers are closed
+   and new calls fenced until installation and resume-ID invalidation complete.
+   Quota-waiting chats retain their messages and recheck after replacement.
+   Successful import, key and browser sign-ins preserve account bindings and
+   clear active and cached resume IDs; the next session receives the chat's own
+   recent transcript. An early quota recheck does not consume a reset retry.
+   Candidate homes and their macOS Keychain items are removed after success or
+   an unchanged rejected import. A potentially rotated token survives failures
+   in `.divan-import`; retrying the same transfer verifies that latest copy.
+   Browser login uses an isolated `.divan-login` home and only installs a matching
+   identity. A failed installation retains a verified request marker so that the
+   same login request can retry; incomplete or differently addressed attempts
+   start a fresh login. Wrong-account login leaves the previous sign-in intact.
+   Explicit logout removes active and recovery credentials from files and Keychain.
    Installing a copied Claude sign-in also removes the target account's old
    Keychain item so it cannot override the new file. A failed removal restores
    the previous file and reports `cleanup_failed`. A locked or unavailable

@@ -344,6 +344,9 @@ def test_browser_login_resets_sessions_before_announcing_success(host, tmp_path,
             assert saved['account_id'] == 'a'
 
         host.send_to = announced
+        if accepted:
+            await factory.call_args.kwargs['install'](replace(host.accounts['a']),
+                {'claudeAiOauth': {'accessToken': 'dummy-new'}})
         await factory.call_args.args[1]('account.login.done', {'ok': accepted})
         assert host.db.quota_generation('a') == int(accepted)
     asyncio.run(go())
@@ -364,7 +367,7 @@ def test_failed_oauth_validation_does_not_mutate_account(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize('outcome', ['success', 'rejected', 'error', 'cancelled'])
-def test_candidate_keychain_item_is_removed_on_every_exit(monkeypatch, tmp_path, outcome):
+def test_candidate_keychain_is_cleaned_or_retained_for_recovery(monkeypatch, tmp_path, outcome):
     a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'), api_key='dummy-old')
     kept = {acct.keychain_service(a): 'dummy-active', acct.KEYCHAIN_SERVICE: 'dummy-default',
             acct.keychain_service(replace(a, home=str(tmp_path / 'other'))): 'dummy-other'}
@@ -406,8 +409,14 @@ def test_candidate_keychain_item_is_removed_on_every_exit(monkeypatch, tmp_path,
             assert json.loads(acct._cred_path(a).read_text()) == renewed
     if outcome == 'success':
         kept.pop(acct.keychain_service(a))
+    if outcome in ('error', 'cancelled'):
+        assert staged[0].exists()
+        candidate = replace(a, home=str(staged[0]))
+        assert acct.export_credentials(candidate) == renewed
+        assert keychain.pop(acct.keychain_service(candidate)) == json.dumps(renewed)
+    else:
+        assert not staged[0].exists()
     assert keychain == kept
-    assert not staged[0].exists()
 
 
 def test_candidate_cleanup_failure_prevents_install(monkeypatch, tmp_path):
@@ -1114,8 +1123,10 @@ def test_replacement_routes_overlapping_provider_limits(host, tmp_path, monkeypa
         monkeypatch.setattr(acct, 'verify_signed_in', lambda a: (True, ''))
         host._remember_limits({'data': {'account_id': 'a', 'window': 'five_hour',
                                         'status': 'allowed', 'utilization': 0.2}})
-        await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
-            {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy-new'}}})
+        previous = host._quota_identity(host.accounts['a'])
+        host.accounts['a'] = acct.refresh(replace(host.accounts['a']))
+        host._replace_account_quota('a', previous)
+        await host._refresh_account_chats('a')
         newer_chat, newer = chat_session(host, tmp_path)
         newer.provider = newer._build_provider(newer_chat)
         newer.provider.interrupt = AsyncMock()
@@ -1167,8 +1178,8 @@ def test_same_identity_relogin_keeps_quota_and_fresh_reads_control_old_turn(host
         assert host.db.quota_generation('a') == 0
         assert host.pool.state('a', 'claude').blocked
         assert 'a' in host._usage_asked
-        await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
-            {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy-renewed'}}})
+        host._replace_account_quota('a', host._quota_identity(host.accounts['a']))
+        await host._refresh_account_chats('a')
         assert host.db.quota_generation('a') == 1
         assert host.pool.state('a', 'claude').blocked
         assert host.db.load_limits()['a']['five_hour']['status'] == 'rejected'
@@ -1241,3 +1252,263 @@ def test_replaced_token_does_not_inherit_usage_service_backoff(monkeypatch, tmp_
     token[0] = 'dummy-new'
     assert real_usage.read(a) == []
     assert request.call_count == 2
+
+
+def test_early_pool_rechecks_keep_waiting_messages(host, tmp_path):
+    import time
+
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        plan = pool.Wait(time.time() + 3600, True)
+        s.pool_pick = AsyncMock(return_value=plan)
+        s.queued.append(('Keep this message', []))
+        waiting = asyncio.create_task(s._settle(chat, plan, 'limit'))
+        try:
+            for i in range(sessions.MAX_WAITS * 2):
+                while s._wake is None:
+                    await asyncio.sleep(0)
+                prior = s._wake
+                s.recheck_pool()
+                while not waiting.done() and s._wake is prior:
+                    await asyncio.sleep(0)
+                assert not waiting.done()
+                assert s.pool_pick.await_count == i + 1
+                assert s.queued == [('Keep this message', [])]
+            assert not any(e['event'] == 'pool.exhausted' for e in host.db.events(chat['id']))
+            s.pool_pick.return_value = None
+            s.recheck_pool()
+            assert (await asyncio.wait_for(waiting, 1))['id'] == chat['id']
+            assert s.queued == [('Keep this message', [])]
+        finally:
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+    asyncio.run(go())
+
+
+def test_rotated_import_survives_locked_destination_and_retries_latest_token(monkeypatch, tmp_path):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'), logged_in=True)
+    original = {'claudeAiOauth': {'accessToken': 'dummy-source'}}
+    previous = {'claudeAiOauth': {'accessToken': 'dummy-previous'}}
+    renewed = {'claudeAiOauth': {'accessToken': 'dummy-renewed'}}
+    acct._write_credentials(a, previous)
+    seen = []
+
+    def verify(candidate):
+        seen.append(acct.export_credentials(candidate))
+        acct._write_credentials(candidate, renewed)
+        return True, ''
+
+    real_replace = acct.os.replace
+    locked = True
+
+    def replace_file(source, destination):
+        if locked and Path(destination) == acct._cred_path(a):
+            raise PermissionError('Dummy Windows file lock')
+        return real_replace(source, destination)
+
+    monkeypatch.setattr(acct, 'verify_signed_in', verify)
+    monkeypatch.setattr(acct.os, 'replace', replace_file)
+    with pytest.raises(acct.Err) as caught:
+        acct.verified_import(a, original)
+    assert caught.value.code == 'credentials_locked'
+    recovery = replace(a, home=str(Path(a.home) / '.divan-import'))
+    assert acct.export_credentials(a) == previous
+    assert acct.export_credentials(recovery) == renewed
+    assert acct._cred_path(recovery).stat().st_mode & 0o777 == 0o600
+    locked = False
+    installed, ok, _ = acct.verified_import(a, original)
+    assert ok and acct.export_credentials(installed) == renewed
+    assert seen == [original, renewed]
+    assert not Path(recovery.home).exists()
+
+
+@pytest.mark.parametrize('flow', ['import', 'key'])
+def test_active_credential_owner_blocks_replacement_before_validation(host, tmp_path, monkeypatch, flow):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        s.provider = SimpleNamespace(close=AsyncMock(), interrupt=AsyncMock())
+        s._provider_owner = s._provider_quota_owner = 'claude:a'
+        # A settings edit has already moved the row. The process still owns a.
+        host.db.update_chat(chat['id'], account_id='b')
+        s.running = asyncio.create_task(asyncio.Event().wait())
+        verify = Mock(side_effect=AssertionError('Must not spend a refresh token'))
+        monkeypatch.setattr(acct, 'verified_import', verify)
+        monkeypatch.setattr(acct, 'login_with_key', verify)
+        try:
+            with pytest.raises(acct.Err) as caught:
+                if flow == 'import':
+                    await host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
+                        {'account_id': 'a', 'credentials': {'claudeAiOauth': {'accessToken': 'dummy'}}})
+                else:
+                    await host.h_account_login(None,
+                        {'account_id': 'a', 'method': 'api_key', 'api_key': 'dummy'}, None)
+            assert caught.value.code == 'busy'
+            verify.assert_not_called()
+            s.provider.close.assert_not_awaited()
+            assert not host._credential_writes
+        finally:
+            s.running.cancel()
+            await asyncio.gather(s.running, return_exceptions=True)
+    asyncio.run(go())
+
+
+def test_idle_provider_closes_before_install_and_new_sends_are_fenced(host, tmp_path, monkeypatch):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        a = host.accounts['a']
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = {'claudeAiOauth': {'accessToken': 'dummy-old'}}
+        latest = {'claudeAiOauth': {'accessToken': 'dummy-new'}}
+        acct._write_credentials(a, original)
+        s.resolve_account = host._resolve_account_home
+        s._provider_owner = s._provider_quota_owner = 'claude:a'
+
+        async def close():
+            entered.set()
+            await release.wait()
+            # The retiring process can make its final credential write here.
+            acct._write_credentials(a, original)
+
+        s.provider = SimpleNamespace(close=close)
+        monkeypatch.setattr(acct, 'verify_signed_in', lambda candidate: (True, ''))
+        importing = asyncio.create_task(host.h_account_import(SimpleNamespace(tunnel=False, name='Dummy'),
+            {'account_id': 'a', 'credentials': latest}))
+        try:
+            await entered.wait()
+            with pytest.raises(acct.Err) as caught:
+                host._resolve_account_home(chat)
+            assert caught.value.code == 'busy'
+            assert isinstance(await host._pool_pick(chat), pool.Wait)
+            release.set()
+            assert (await importing)['verified']
+            assert acct.export_credentials(a) == latest
+            assert host.db.get_chat(chat['id'])['account_id'] == 'a'
+            assert s.provider is None
+        finally:
+            release.set()
+            await asyncio.gather(importing, return_exceptions=True)
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('accepted', [False, True])
+def test_browser_signin_uses_isolated_home_and_preserves_previous_identity(monkeypatch, tmp_path, accepted):
+    async def go():
+        a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'),
+                         logged_in=True, detail='previous@example.invalid')
+        previous = {'claudeAiOauth': {'accessToken': 'dummy-previous'}}
+        candidate_blob = {'claudeAiOauth': {'accessToken': 'dummy-new'}}
+        acct._write_credentials(a, previous)
+        homes = []
+
+        def spawn(command, env):
+            home = env['CLAUDE_CONFIG_DIR']
+            homes.append(home)
+            assert home != a.home
+            acct._write_credentials(replace(a, home=home), candidate_blob)
+            return SimpleNamespace(read=lambda: b'', alive=lambda: False, close=Mock(), kill=Mock())
+
+        def refresh(candidate):
+            candidate.logged_in = True
+            candidate.detail = 'wanted@example.invalid' if accepted else 'other@example.invalid'
+            return candidate
+
+        monkeypatch.setattr(acct, '_spawn_pty', spawn)
+        monkeypatch.setattr(acct.tools, 'find_cli', lambda provider: '/dummy/cli')
+        monkeypatch.setattr(acct, 'refresh', refresh)
+        emit = AsyncMock()
+        login = acct.LoginSession(a, emit, email='wanted@example.invalid')
+        await login.start()
+        await login._task
+        assert login.ok is accepted
+        assert acct.export_credentials(a) == (candidate_blob if accepted else previous)
+        assert a.detail == ('wanted@example.invalid' if accepted else 'previous@example.invalid')
+        assert a.logged_in
+        assert not Path(homes[0]).exists()
+        if not accepted:
+            assert emit.call_args.args[1]['error_code'] == 'wrong_account'
+    asyncio.run(go())
+
+
+def test_imported_logout_removes_file_and_its_keychain_only(monkeypatch, tmp_path):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'), imported=True, logged_in=True)
+    acct._write_credentials(a, {'claudeAiOauth': {'accessToken': 'dummy'}})
+    deleted = Mock()
+    monkeypatch.setattr(acct, '_keychain_delete', deleted)
+    acct.logout(a)
+    assert not acct._cred_path(a).exists() and not a.logged_in
+    deleted.assert_called_once_with(acct.keychain_service(a))
+
+
+def test_verified_browser_install_retries_from_recovery_without_another_login(monkeypatch, tmp_path):
+    async def go():
+        a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'),
+                         logged_in=True, detail='previous@example.invalid')
+        previous = {'claudeAiOauth': {'accessToken': 'dummy-previous'}}
+        renewed = {'claudeAiOauth': {'accessToken': 'dummy-new'}}
+        acct._write_credentials(a, previous)
+        candidate = replace(a, home=str(Path(a.home) / '.divan-login'))
+        acct._write_credentials(candidate, renewed)
+        monkeypatch.setattr(acct, 'refresh', lambda c: setattr(c, 'detail', 'wanted@example.invalid') or c)
+        monkeypatch.setattr(acct.tools, 'find_cli', lambda _: '/dummy/cli')
+        monkeypatch.setattr(acct, '_spawn_pty', Mock(side_effect=AssertionError('Must reuse the verified login')))
+        login = acct.LoginSession(a, AsyncMock(), email='wanted@example.invalid',
+                                  install=AsyncMock(side_effect=acct.Err('busy', 'Dummy active chat')))
+        login._candidate = candidate
+        await login._finish()
+        assert not login.ok and Path(candidate.home).exists()
+        assert acct.export_credentials(a) == previous
+        await login.cancel()
+        assert Path(candidate.home).exists()
+        retried = acct.LoginSession(a, AsyncMock(), email='wanted@example.invalid')
+        await retried.start()
+        assert retried.ok and acct.export_credentials(a) == renewed
+        assert not Path(candidate.home).exists()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('marker', [None, {'provider': 'claude', 'method': 'subscription',
+                                         'email': 'different@example.invalid'}])
+def test_incomplete_or_different_browser_attempt_starts_a_new_login(monkeypatch, tmp_path, marker):
+    async def go():
+        a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'), logged_in=True)
+        candidate = replace(a, home=str(Path(a.home) / '.divan-login'))
+        acct._write_credentials(candidate, {'claudeAiOauth': {'accessToken': 'dummy-unverified'}})
+        if marker:
+            (Path(candidate.home) / 'verified-request.json').write_text(json.dumps(marker))
+        spawned = []
+
+        def spawn(command, env):
+            spawned.append(env['CLAUDE_CONFIG_DIR'])
+            assert not acct._cred_path(candidate).exists()
+            acct._write_credentials(candidate, {'claudeAiOauth': {'accessToken': 'dummy-new'}})
+            return SimpleNamespace(read=lambda: b'', alive=lambda: False, close=Mock(), kill=Mock())
+
+        monkeypatch.setattr(acct, '_spawn_pty', spawn)
+        monkeypatch.setattr(acct.tools, 'find_cli', lambda _: '/dummy/cli')
+        monkeypatch.setattr(acct, 'refresh', lambda c: setattr(c, 'detail', 'wanted@example.invalid') or c)
+        login = acct.LoginSession(a, AsyncMock(), email='wanted@example.invalid')
+        await login.start()
+        await login._task
+        assert login.ok and len(spawned) == 1
+        assert acct.export_credentials(a)['claudeAiOauth']['accessToken'] == 'dummy-new'
+    asyncio.run(go())
+
+
+def test_auxiliary_calls_respect_the_credential_write_fence(host, tmp_path, monkeypatch):
+    from divan import recap, hermes
+
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        s.naming_env = host._naming_env
+        host.db.append_event(chat['id'], 'message.user', {'text': 'A dummy task'})
+        ask, review = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(recap, 'ask', ask)
+        monkeypatch.setattr(hermes, 'review', review)
+        provider = SimpleNamespace(name='claude', cfg=SimpleNamespace(account_id='a'))
+        async with host._credential_write(host.accounts['a']):
+            assert host._naming_env(chat) is None
+            await s._sum_up()
+            await s._review(provider, SimpleNamespace(), {'dummy'})
+        ask.assert_not_awaited()
+        review.assert_not_awaited()
+    asyncio.run(go())

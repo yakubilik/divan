@@ -165,14 +165,13 @@ def test_legacy_codex_caps_accept_only_valid_unchanged_echoes(server, key, value
     asyncio.run(run())
 
 
-def test_provider_switch_does_not_exempt_echoed_caps_from_validation(server):
+def test_provider_switch_clears_valid_echoed_caps_and_validates_new_caps(server):
     async def run():
         chat = await server.h_chat_create(None, {'max_turns': 1, 'max_budget_usd': 1})
-        with pytest.raises(Err) as caught:
-            await server.h_chat_update(None, {'chat_id': chat['id'], 'provider': 'codex',
-                                              'max_turns': 1, 'max_budget_usd': 1})
-        assert caught.value.code == 'unsupported_limits'
-        assert server.db.get_chat(chat['id']) == chat
+        saved = await server.h_chat_update(None, {'chat_id': chat['id'], 'provider': 'codex',
+                                                  'max_turns': 1, 'max_budget_usd': 1})
+        assert saved['provider'] == 'codex'
+        assert saved['max_turns'] is None and saved['max_budget_usd'] is None
         old = server.db.create_chat(provider='codex', model='sample', max_turns=1,
                                     max_budget_usd=1, cwd=server.new_chat_cwd())
         for invalid in ({'max_turns': 1.0}, {'max_budget_usd': True}):
@@ -191,11 +190,10 @@ def test_model_effort_is_authoritative_on_create_update_and_adapters(server, mon
     monkeypatch.setattr(ClaudeProvider, 'catalog', staticmethod(lambda: CAT['claude']))
 
     async def run():
-        chat = await server.h_chat_create(None, {'model': 'haiku'})
+        chat = await server.h_chat_create(None, {'model': 'haiku', 'effort': 'high'})
         assert chat['effort'] is None
-        with pytest.raises(Err) as caught:
-            await server.h_chat_update(None, {'chat_id': chat['id'], 'effort': 'high'})
-        assert caught.value.code == 'unknown_effort'
+        chat = await server.h_chat_update(None, {'chat_id': chat['id'], 'effort': 'high'})
+        assert chat['effort'] is None
         chat = await server.h_chat_update(None, {'chat_id': chat['id'], 'model': 'opus', 'effort': 'low'})
         assert chat['effort'] == 'low'
         chat = await server.h_chat_update(None, {'chat_id': chat['id'], 'model': 'haiku'})
@@ -247,6 +245,8 @@ def test_mobile_settings_payloads_preserve_legacy_rows_and_validate_new_choices(
             invalid = [({'model': 'another-retired'}, 'unknown_model'),
                        ({'effort': 'unsupported'},
                         'unknown_model' if chat['model'] == 'retired' else 'unknown_effort')]
+            if chat['model'] == 'haiku':
+                invalid = invalid[:1]
             for patch, code in invalid:
                 before = server.db.get_chat(chat['id'])
                 with pytest.raises(Err) as caught:
@@ -257,9 +257,12 @@ def test_mobile_settings_payloads_preserve_legacy_rows_and_validate_new_choices(
             chosen = await server.h_chat_update(None, {'chat_id': chat['id'], 'model': model, 'effort': None})
             assert chosen['model'] == model
             assert chosen['effort'] == ('minimal' if chat['provider'] == 'codex' else None)
-            with pytest.raises(Err) as caught:
-                await server.h_chat_update(None, {'chat_id': chat['id'], 'effort': 'unsupported'})
-            assert caught.value.code == 'unknown_effort'
+            if chosen['provider'] == 'codex':
+                with pytest.raises(Err) as caught:
+                    await server.h_chat_update(None, {'chat_id': chat['id'], 'effort': 'unsupported'})
+                assert caught.value.code == 'unknown_effort'
+            else:
+                assert (await server.h_chat_update(None, {'chat_id': chat['id'], 'effort': 'unsupported'}))['effort'] is None
         assert len(fixtures['selections']) == 2
         for case in fixtures['selections']:
             chat = server.db.create_chat(**{k: v for k, v in case['chat'].items() if k != 'id'})
@@ -480,3 +483,12 @@ def test_catalog_helper_is_reaped_on_every_exit(monkeypatch, outcome):
         assert proc.terminated and proc.waited
         assert proc.killed == (outcome != 'graceful')
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('model,effort,expected', [('haiku', 'high', ('haiku', None)),
+                                                  ('retired', 'ultra', ('opus', 'high'))])
+def test_resident_saved_model_and_effort_are_normalized(server, model, effort, expected):
+    async def go():
+        chat = await server.open_as_agent({'provider': 'claude', 'model': model, 'effort': effort})
+        assert (chat['model'], chat['effort']) == expected
+    asyncio.run(go())

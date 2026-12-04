@@ -26,6 +26,7 @@ def host(monkeypatch, tmp_path):
                                    logged_in=True, imported=True)}
     acct._write_credentials(s.accounts['a'], blob('old'))
     s.logins = {}
+    s.sessions = SimpleNamespace(sessions={})
     s.captchas = None
     s._save_accounts = Mock()
     s._replace_account_quota = Mock()

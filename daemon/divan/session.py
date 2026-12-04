@@ -659,13 +659,16 @@ class ChatSession:
         None when the user stopped the wait or the pool remains blocked. After a wait the pool is asked
         again: the account that came back may not be the one the chat is on.
         """
-        for _ in range(MAX_WAITS):
-            if not isinstance(plan, Wait):
-                break
+        elapsed_waits = 0
+        while isinstance(plan, Wait) and elapsed_waits < MAX_WAITS:
             if self._pool_recheck:
                 self._pool_recheck = False
             elif not await self._wait_for_reset(plan.until, plan.stay):
                 return None
+            # Sign-in/quota updates can wake this sleep early. They are only
+            # rechecks, not a failed reset, and must not consume the retry cap.
+            if time.time() >= plan.until:
+                elapsed_waits += 1
             chat = self.db.get_chat(self.chat_id) or chat
             # A CLI process that sat through a long sleep is not one to trust.
             self.dirty = True
@@ -914,6 +917,9 @@ class ChatSession:
         chat = self.db.get_chat(self.chat_id)
         if chat is None:
             raise Err("no_chat", "no such chat")
+        if self.resolve_account:
+            # A credential replacement fences already-built idle providers too.
+            self.resolve_account(chat)
         if announce:
             await self.emit("message.user", {"text": text, "attachments": attachments or [], **(said or {})}, True)
         # Asked before the provider exists, because the answer decides which
