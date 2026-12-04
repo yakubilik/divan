@@ -1612,7 +1612,7 @@ def test_prepare_rechecks_credential_fence_after_last_suspension(host, tmp_path,
             s._rebuild = changed_account
         with pytest.raises(acct.Err) as caught:
             await s.send('Dummy', None)
-        assert caught.value.code == 'busy'
+        assert (caught.value.__cause__ or caught.value).code == 'busy'
         existing.run.assert_not_awaited()
         s._make_provider.assert_not_called()
     asyncio.run(go())
