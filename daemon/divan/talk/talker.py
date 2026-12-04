@@ -142,13 +142,17 @@ class Talker:
         """One turn: `on_text(so_far)` as the answer is written. Returns the
         answer, or None (and why, in `error`) when there is none, and the ms
         to its first words. `text` may be a function, called when the turn's
-        time comes (after a process that died was started again)."""
+        time comes (after a process that died was started again); one that
+        returns None drops the turn."""
         async with self.lock:
             if not self.alive() and not await self._revive():
                 self.error = "exited"
                 return None, None
             if callable(text):
                 text = text()
+            if text is None:                 # not wanted any more by the time it came to it
+                self.error = "unwanted"
+                return None, None
             loop = asyncio.get_running_loop()
             self._text, self._done, self.busy, self.error = "", loop.create_future(), True, None
             t0, first = time.monotonic(), [None]

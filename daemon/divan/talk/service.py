@@ -407,7 +407,7 @@ class TalkCall:
             if (self.pending and self.pending.readback_utt == m.get("utt") and m.get("utt") in self.whole
                     and m.get("utt") not in self.cut):
                 self.pending.played = True
-            if self.bye_utt is not None and m.get("utt") == self.bye_utt:
+            if self.bye_utt is not None and m.get("utt") == self.bye_utt and self.bye_utt not in self.cut:
                 await self.end("bye")
                 return True
         elif t == "confirm" and self.pending:
@@ -489,12 +489,21 @@ class TalkCall:
                     self.telling.pop(ev["tag"])
                 else:
                     self._retell(ev["tag"])
-            if ev.get("tag") == "bye":
+            if ev.get("tag") == "bye" and not ev.get("cut"):
+                # A goodbye spoken over was not said: the caller had more, and is answered.
                 self.bye_utt = ev.get("utt")
                 # the phone says when it has played it; do not wait for ever
-                asyncio.get_running_loop().call_later(4.0, lambda: asyncio.ensure_future(self.end("bye")))
+                asyncio.get_running_loop().call_later(4.0, self._bye_heard, ev.get("utt"))
             await self.state("listening")
-            self._tell_notices()
+            if not ev.get("cut"):
+                # A cut is the caller speaking: what waits is told at the next
+                # pause, after their words, never queued ahead of them.
+                self._tell_notices()
+
+    def _bye_heard(self, utt) -> None:
+        """The goodbye's time is up: the call ends, unless it was spoken over."""
+        if utt not in self.cut and not self.closing:
+            asyncio.ensure_future(self.end("bye"))
 
     def _was_cut(self, utt, through: bool = False) -> None:
         """Utterance `utt` was cut. A flush drops everything up to the one it
@@ -590,7 +599,9 @@ class TalkCall:
             if models.first_clause(so_far[4:]) and so_far[4:].strip() != "?":
                 self.engine.op("reply", n=n, text=so_far[4:], done=False, lang=lang)
                 streamed[0] = True
-        line, first = await self.talker.ask(lambda: self._message(body, lang), on_text)
+        # Made when the turn's time comes: by then the caller may have spoken,
+        # and an answer nobody wants any more is not asked for at all.
+        line, first = await self.talker.ask(lambda: self._message(body, lang) if self.asking == n else None, on_text)
         self.llm[n] = {"llm_first_ms": first, "llm_ms": int((time.monotonic() - t0) * 1000)}
         if n in self.by_n:
             self.by_n[n].update(self.llm[n])

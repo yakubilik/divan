@@ -52,7 +52,10 @@ class FakeTalker:
 
     async def ask(self, text, on_text=None, timeout=None):
         async with self.lock:                  # one turn at a time, in order, as the real one
-            self.asked.append(text() if callable(text) else text)
+            text = text() if callable(text) else text
+            if text is None:
+                return None, None
+            self.asked.append(text)
             if self.gate:
                 await self.gate.wait()
             if on_text and self.answer:
@@ -473,11 +476,62 @@ def test_a_chats_answer_is_told_until_it_was_heard(tmp_path):
         n = next(iter(call.telling))
         await call._event({"ev": "utt_end", "utt": 40, "tag": n, "cut": True, "spoke": False})
         await asyncio.sleep(0.02)
-        assert told() == 3, "cut before a sound of it: told again"
+        assert told() == 2, "cut before a sound of it: not over the caller who cut it..."
+        await call._event({"ev": "utt_end", "utt": 39, "text": "It is half past four."})
+        await asyncio.sleep(0.02)
+        assert told() == 3, "...but at the next pause"
         n = next(iter(call.telling))
         await call._event({"ev": "utt_end", "utt": 41, "tag": n, "spoke": True})
         await asyncio.sleep(0.02)
         assert told() == 3 and not call.telling and not call.notices, "heard: done"
+    run(go())
+
+
+def test_a_caller_who_speaks_over_a_chats_answer_is_answered_first(tmp_path):
+    """On a barge-in the engine reports what it dropped (unsaid) before the
+    caller's words. The chat's answer waits for the next pause: asked for
+    then, it would be ahead of the caller's question, a whole turn of the
+    model in front of the answer the caller is waiting for."""
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        talker = call.talker
+        server.db.get_chat = lambda cid: dict(server.chat)
+        await call._line(do("send", "c1", "Fix the tax rounding.", said="tell checkout to fix the tax rounding"))
+        call.last_state = "listening"
+        talker.answer = "SAY Checkout bug is back: it fixed the rounding."
+        call.notice({"event": "turn.done", "chat_id": "chat1"})
+        await asyncio.sleep(0.01)
+        n = next(iter(call.telling))
+        # the barge-in, in the engine's order: flush, the dropped answer, then the words
+        await call._event({"ev": "flush", "utt": 30})
+        await call._event({"ev": "utt_end", "utt": 31, "tag": n, "cut": True, "spoke": False})
+        await asyncio.sleep(0.01)
+        assert sum("EVENT:" in a for a in talker.asked) == 1, "not asked for again over the caller"
+        await call._event({**heard("wait what time is it", {**GOOD, "words": 5}, mode="talk"), "n": 12})
+        await asyncio.sleep(0.02)
+        said = [i for i, a in enumerate(talker.asked) if "SAID: wait what time is it" in a]
+        told = [i for i, a in enumerate(talker.asked) if "EVENT:" in a]
+        assert said and len(told) == 2 and said[0] < told[1], "the caller first, then the answer again"
+    run(go())
+
+
+def test_a_goodbye_spoken_over_does_not_end_the_call(tmp_path):
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        await call._event({"ev": "utt", "utt": 50, "tag": "bye", "text": "Goodbye."})
+        await call._event({"ev": "utt_end", "utt": 50, "tag": "bye", "cut": True, "spoke": True, "text": "Good"})
+        assert not await call.from_phone_message({"t": "played", "utt": 50}), "the phone reports a dropped one too"
+        assert call.closing is None
+        await call._event({"ev": "utt", "utt": 51, "tag": "bye", "text": "Goodbye."})
+        await call._event({"ev": "utt_end", "utt": 51, "tag": "bye", "text": "Goodbye."})
+        await call._event({"ev": "flush", "utt": 51})                  # still playing on the phone, and spoken over
+        assert not await call.from_phone_message({"t": "played", "utt": 51})
+        call._bye_heard(51)
+        await asyncio.sleep(0.01)
+        assert call.closing is None
+        await call._event({"ev": "utt", "utt": 52, "tag": "bye", "text": "Goodbye."})
+        await call._event({"ev": "utt_end", "utt": 52, "tag": "bye", "text": "Goodbye."})
+        assert await call.from_phone_message({"t": "played", "utt": 52}) and call.closing == "bye"
     run(go())
 
 

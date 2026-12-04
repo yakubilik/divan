@@ -94,6 +94,9 @@ def test_a_turn_gets_its_own_answer_and_a_late_one_is_not_the_next_turns(fake):
         assert time.monotonic() - t0 < 2
         # what it wrote once interrupted belonged to that turn, not to this one
         assert (await t.ask("next"))[0] == "SAY you said next"
+        # a turn nobody wants any more by the time it comes is not asked
+        assert await t.ask(lambda: None) == (None, None) and t.error == "unwanted"
+        assert (await t.ask("after"))[0] == "SAY you said after"
         # the plan's limit is said as such
         assert (await t.ask("limit"))[0] is None and t.error == "limit"
         await t.close()
