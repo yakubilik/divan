@@ -2004,6 +2004,12 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   const userIdx = new Map<number, number>();
   const apprIdx = new Map<string, number>();
   function legacyBoundary(event: string, data: any) {
+    if (event === 'pool.exhausted' || event === 'message.user' && data?.delivery_state == null && !data?.queued) {
+      for (const item of items) if (item.legacy && (event === 'pool.exhausted' || item.legacy !== 'active')) {
+        item.legacy = 'done';
+        item.data = { ...item.data, queued: false };
+      }
+    }
     const active = items.some((item) => item.legacy === 'active');
     const terminal = event === 'turn.done' || event === 'turn.error';
     const pendingAt = items.findIndex((item) => item.legacy === 'pending');

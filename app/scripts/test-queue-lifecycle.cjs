@@ -49,6 +49,17 @@ badges(legacy, [false, false, false]);
 badges([event(1, 'message.user', { text: 'Held dummy', queued: true, held: true }), event(null, 'turn.started', {})], [false]);
 badges([user(1, 'Cancelled dummy'), event(2, 'turn.done', { stop_reason: 'interrupted' })], [false]);
 badges([user(1, 'Completed dummy', 'done'), user(2, notice, 'done')], [false, false]);
+const cutoff = [user(20, 'First waiter'), user(21, 'Second waiter')];
+badges([...cutoff, event(22, 'turn.done', {})], [true, true]);
+badges([...cutoff, event(22, 'turn.done', {}), event(null, 'turn.started', {})], [false, true]);
+badges([...cutoff, event(22, 'pool.exhausted', {})], [false, false]);
+// A fresh unqueued send proves that an old Stop or failed resume dropped the
+// remaining queue, even when that daemon omitted the corresponding end event.
+for (const prior of [[], [event(22, 'turn.error', { message: 'Resume failed' })]]) {
+  badges([...cutoff, ...prior, event(23, 'message.user', { text: 'Fresh turn' }), user(24, 'New waiter'),
+    event(25, 'message.assistant', { text: 'Fresh answer' })], [false, false, false, true]);
+}
+
 // Both reducers consume the same real Session.send/_run events. Only the
 // provider and ancillary recap/review work are replaced in the Python fixture.
 const path = require('node:path');

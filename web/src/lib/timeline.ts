@@ -84,6 +84,11 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
   }
   // Old daemons only report arrival. Consume their FIFO at observed turn
   // boundaries, never when the answer to an earlier message arrives.
+  if (ev.event === 'pool.exhausted' || ev.event === 'message.user' && d.delivery_state == null && !d.queued) {
+    items = items.map((item) => item.kind === 'user' && item.legacy &&
+      (ev.event === 'pool.exhausted' || item.legacy !== 'active')
+      ? { ...item, queued: false, legacy: 'done' } : item);
+  }
   const active = items.some((item) => item.kind === 'user' && item.legacy === 'active');
   const terminal = ev.event === 'turn.done' || ev.event === 'turn.error';
   const pendingAt = items.findIndex((item) => item.kind === 'user' && item.legacy === 'pending');

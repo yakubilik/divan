@@ -28,6 +28,8 @@ async def run(home, silent=False):
 
     async def record(event):
         emitted.append(copy.deepcopy(event))
+        if event['event'] == 'turn.done' and turns == 1:
+            snapshot('previous turn completed', [False, True, True])
 
     async def provider_run(provider, prompt, attachments=None):
         nonlocal turns
@@ -41,6 +43,11 @@ async def run(home, silent=False):
     def snapshot(name, expected):
         snapshots.append({'name': ('silent ' if silent else '') + name, 'events': copy.deepcopy(emitted),
                           'expected': expected[1:] if silent else expected})
+        if not silent:
+            first_waiter = next(i for i, event in enumerate(emitted)
+                                if event['event'] == 'message.user' and event['data'].get('client_id') == 'second')
+            snapshots.append({'name': 'cut-off ' + name, 'events': copy.deepcopy(emitted[first_waiter:]),
+                              'expected': expected[1:]})
 
     session = ChatSession(chat, db, cfg, record, AsyncMock())
     for name in ('_recap_now', '_rename_if_due', '_review_if_due', '_note_skills'):

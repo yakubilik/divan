@@ -64,6 +64,15 @@ try {
   items = []; feed(event(1, 'message.user', { text: 'Held dummy', queued: true, held: true })); feed(event(null, 'turn.started', {})); await badges([false]);
   items = []; feed(user(1, 'Cancelled dummy')); feed(event(2, 'turn.done', { stop_reason: 'interrupted' })); await badges([false]);
   items = []; [user(1, 'Completed dummy', 'done'), user(2, notice, 'done')].forEach(feed); await badges([false, false]);
+  const cutoff = [user(20, 'First waiter'), user(21, 'Second waiter')];
+  items = []; cutoff.forEach(feed); feed(event(22, 'turn.done', {})); await badges([true, true]);
+  feed(event(null, 'turn.started', {})); await badges([false, true]);
+  items = []; cutoff.forEach(feed); feed(event(22, 'pool.exhausted', {})); await badges([false, false]);
+  for (const prior of [[], [event(22, 'turn.error', { message: 'Resume failed' })]]) {
+    items = []; [...cutoff, ...prior, event(23, 'message.user', { text: 'Fresh turn' }), user(24, 'New waiter'),
+      event(25, 'message.assistant', { text: 'Fresh answer' })].forEach(feed);
+    await badges([false, false, false, true]);
+  }
   // Exercise the real log store's reconnect paging and buffered live dispatch.
   RacClient.prototype.connect = function () {};
   const cfg = { host: 'fixture.invalid', port: 9, token: 'dummy', name: 'Fixture' };
