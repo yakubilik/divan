@@ -317,21 +317,36 @@ export async function dictate(key: string, pcm: Int16Array, prompt: string, lang
   // when the computer is busy (`transcribe.dictate`).
   const q = new URLSearchParams({ lang, ...(prompt ? { prompt } : {}), ...(context ? { context } : {}),
     ...(peek ? { peek: '1' } : {}) });
-  const r = await fetch(`${base(cfg)}/dictate?${q}`, {
+  // Admission retries must send the original phrase, even if the microphone
+  // reuses its buffer or the composer advances while this request waits.
+  const url = `${base(cfg)}/dictate?${q}`;
+  const request = {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${cfg.token}`,
       'Content-Type': 'application/octet-stream',
     },
     body: pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer,
-  });
-  if (!r.ok) {
-    if (r.status === 503) throw new Error('That computer has no transcriber installed.');
-    if (r.status === 413) throw new Error('That is more than ten minutes of audio.');
-    if (r.status === 401) throw new Error(refusalText(await noteRefusal(cfg.token, r)).long);
-    throw new Error(`Dictation failed (${r.status})`);
+  };
+  for (let attempt = 0; ; attempt++) {
+    stillWelcome(cfg);
+    const r = await fetch(url, request);
+    if (r.status === 429 && !peek && attempt < 2) {
+      const seconds = Number(r.headers.get('Retry-After') || '1');
+      const delay = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 5) : 1;
+      await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+      continue;
+    }
+    if (!r.ok) {
+      if (r.status === 429) throw new Error(t('dictationBusy'));
+      if (r.status === 504) throw new Error(t('dictationExpired'));
+      if (r.status === 503) throw new Error('That computer has no transcriber installed.');
+      if (r.status === 413) throw new Error('That is more than ten minutes of audio.');
+      if (r.status === 401) throw new Error(refusalText(await noteRefusal(cfg.token, r)).long);
+      throw new Error(`Dictation failed (${r.status})`);
+    }
+    return String((await r.json()).text ?? '');
   }
-  return String((await r.json()).text ?? '');
 }
 
 /** Load the model while the microphone is still opening. Fire and forget: a

@@ -58,6 +58,8 @@ const en = {
   lookAtFile: 'Look at the attached file.', allow: 'Allow', deny: 'Deny', allowSession: 'Always allow {tool} this session',
   pending: 'APPROVAL PENDING', danger: 'DANGEROUS COMMAND', allowed: 'ALLOWED', allowedSession: 'ALLOWED FOR SESSION', denied: 'DENIED', expired: 'EXPIRED',
   errorPrefix: 'Error: ', empty: '(empty)', passed: 'passed', stopped: 'stopped',
+  dictationBusy: 'The computer is still busy. That phrase was not transcribed; wait a moment and say it again.',
+  dictationExpired: 'The computer ran out of time transcribing that phrase. Say it again in a shorter phrase.',
   photos: 'Photos', camera: 'Camera', video: 'Video', file: 'File', voiceMessage: 'Voice message', noTranscript: 'No transcript (transcription is off on the computer)', noSpeech: 'No speech detected', recording: 'Recording…', micDenied: 'Microphone access was not granted.', transcribing: 'Transcribing…',
   chatMenu: 'Chat', chatSettingsItem: 'Chat settings', moreSettings: 'Folder, group, limits…', modelSheetTitle: 'Model & mode', appliesNow: 'Applies immediately. Model and mode changes keep the session; each tool keeps its own session.',
   loginDone: 'Done',
