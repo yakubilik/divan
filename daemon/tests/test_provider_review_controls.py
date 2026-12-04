@@ -82,7 +82,7 @@ def server(tmp_path):
     srv.catalog = lambda: CAT
     srv.new_chat_cwd = lambda: str(tmp_path)
     srv.accounts = {f'default-{p}': SimpleNamespace(
-        id=f'default-{p}', provider=p, home=str(tmp_path / p),
+        id=f'default-{p}', provider=p, home=str(tmp_path / p), plan='subscription', api_key=None,
         env=lambda p=p: {'CODEX_HOME' if p == 'codex' else 'CLAUDE_CONFIG_DIR': str(tmp_path / p)})
         for p in CAT}
     srv.pool = SimpleNamespace(state=lambda *a: SimpleNamespace(blocked=False))
@@ -323,6 +323,7 @@ def test_auxiliary_calls_stay_on_codex_and_write_real_titles_and_recaps(server, 
     import sys
     cli.write_text('#!' + sys.executable + '\n' + '''import json, sys, os
 assert "exec" in sys.argv and "--ephemeral" in sys.argv
+assert 'model_reasoning_effort="low"' in sys.argv
 assert "CLAUDE_CONFIG_DIR" not in os.environ
 assert os.environ["CODEX_HOME"].endswith("codex")
 system = next(a for a in sys.argv if a.startswith("developer_instructions="))
@@ -355,6 +356,12 @@ print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":
         assert server.db.get_chat(cid)['done'] == 'Added the widget'
         assert server.db.get_chat(cid)['title'].endswith('Fix the widget')
         assert requested == ['codex', 'codex']
+        account = server.accounts['default-codex']
+        account.plan = 'api'
+        await s._sum_up()
+        await s._rename(chat, 3)
+        assert requested == ['codex', 'codex']
+        account.plan = 'subscription'
         server.pool.state = lambda *a: SimpleNamespace(blocked=True)
         await s._sum_up()
         await s._rename(chat, 3)

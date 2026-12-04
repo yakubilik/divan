@@ -292,12 +292,11 @@ class Pool:
         return self.policy(account_id) == "never"
 
     def allows_fallback(self, account_id: str) -> bool:
-        from .accounts import is_oauth_token
+        from .accounts import is_metered
         a = self._accounts().get(account_id)
         if a is None:
             return False
-        metered = a.plan == "api" or bool(a.api_key and not is_oauth_token(a.api_key))
-        return not metered or self.settings.allow_api_fallback
+        return not is_metered(a) or self.settings.allow_api_fallback
 
     def state(self, account_id: str, provider: str, now: float | None = None) -> State:
         """Where an account stands.

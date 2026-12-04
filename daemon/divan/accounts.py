@@ -1359,6 +1359,10 @@ def verified_import(acc: Account, blob: dict) -> tuple[Account, bool, str]:
     return candidate, True, ""
 
 
+def is_metered(account: Account) -> bool:
+    return account.plan == "api" or bool(account.api_key and not is_oauth_token(account.api_key))
+
+
 def is_oauth_token(key: str | None) -> bool:
     """A `claude setup-token` token: a year-long sign-in on the subscription,
     where an ordinary one ends after 30 days (bedriyan's did, 25 Nov 2026). The

@@ -135,6 +135,7 @@ async def call(text: str, system: str, env: dict[str, str], *,
                 return None
             argv = [cli, "exec", "--ephemeral", "--json", "--skip-git-repo-check",
                     "--sandbox", "read-only", "-c", 'approval_policy="never"',
+                    "-c", 'model_reasoning_effort="low"',
                     "-c", "features.shell_tool=false", "-c", "features.memories=false",
                     "-c", "developer_instructions=" + json.dumps(system),
                     *[arg for name in servers for arg in ("-c", f"mcp_servers.{name}.enabled=false")],

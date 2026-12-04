@@ -734,7 +734,7 @@ class Server:
             return None
         try:
             account = self._account(chat.get("account_id"), chat["provider"])
-            if (account.id in getattr(self, "_credential_writes", set())
+            if (account.id in getattr(self, "_credential_writes", set()) or acct.is_metered(account)
                     or self.pool.state(account.id, account.provider).blocked):
                 return None
             return account.env()

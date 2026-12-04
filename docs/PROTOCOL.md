@@ -190,8 +190,8 @@ unless new, supported caps are explicitly supplied. Existing Codex rows may
 retain old caps on unrelated updates; these are not enforced.
 
 Automatic titles and recaps use the chat's provider and account (Haiku for
-Claude, the selected model for Codex), with no cross-provider fallback. New
-auxiliary calls are skipped when that account is blocked. At most two title
+Claude, the selected model at low reasoning effort for Codex). Blocked and
+metered sign-ins skip automatic auxiliary calls. At most two title
 or recap jobs run concurrently. They read bounded opening/latest message
 samples and the prior recap, not the complete conversation.
 
