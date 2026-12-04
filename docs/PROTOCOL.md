@@ -606,11 +606,11 @@ Daemon to phone:
 | `ready` | `{call, codec, up_rate, down_rate, frame_ms, lang, resumed, v}` | the call is open; audio may flow |
 | `state` | `{s}` | `listening`, `hearing` (the caller is speaking), `thinking`, `speaking` |
 | `caption` | `{who: "you" \| "divan", text, final?, dropped?}` | what was heard or is being said. `dropped` names why something heard was not taken as speech for the computer (`noise_phrase`, `low_confidence`, `echo`, `too_short`, ...) |
-| `utt` | `{utt, eos_t}` | audio frames tagged `utt` follow. `eos_t` is the capture-clock time of the last word this answers, or null when it answers nothing (a greeting, a read-back) |
+| `utt` | `{utt, eos_t}` | audio frames tagged `utt` follow. `eos_t` is the capture-clock time of the last word this answers, or null when it answers nothing (a greeting, a read-back, a chat's answer told unasked) |
 | `utt_end` | `{utt, cut}` | no more frames for `utt` |
 | `hold` / `resume` | `{utt}` | the caller may be speaking over `utt`: stop playing but keep what is buffered; play on |
 | `flush` | `{utt}` | the caller did speak: drop every buffered frame up to and including `utt` |
-| `pending` | `{verb, title, text, chat_id, id}` | what the computer proposes to do and is waiting to hear yes or no to, in full: `text` is the instruction, or the whole command or the tool and file an approval is for. `verb: null` when nothing is pending any more |
+| `pending` | `{verb, title, text, chat_id, id}` | what the computer proposes to do and is waiting to hear yes or no to, in full: `verb` is `approve` or `deny` (`text` is the whole command, or the tool and file, the approval is for) or `stop` (a chat this call did not hand work to). Work handed to a chat is sent at once and never pending. `verb: null` when nothing is pending any more |
 | `open` | `{chat_id, request_id}` | an approval that cannot be answered by voice: show it in the app |
 | `pong` | `{n}` | |
 | `error` | `{message}` | the call cannot go on; `bye` follows |

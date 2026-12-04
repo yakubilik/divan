@@ -113,7 +113,8 @@ class FreshCloneTest(unittest.TestCase):
         self.assertTrue((self.repo / "feature.txt").exists(), "the work reached the toy repo's main")
         # every account and run it used lives in the case's own folders
         cmd = json.loads(next((self.state / "runs").glob(f"{tid}-*/r*-worker-*/cmd.json")).read_text())
-        self.assertEqual(cmd["env"]["CLAUDE_CONFIG_DIR"], str(self.home / ".claude"))
+        # the default account is Claude Code's own: CLAUDE_CONFIG_DIR is left unset (null)
+        self.assertIsNone(cmd["env"]["CLAUDE_CONFIG_DIR"])
         self.assertTrue(any((self.state / "runs").iterdir()))
         self.assertFalse((self.home / "projects").exists(), "the default state dir was used, not ours")
         # nothing configured, nothing sent: no notify command and no Divan daemon beside the clone

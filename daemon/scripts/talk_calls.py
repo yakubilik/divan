@@ -5,12 +5,13 @@
         --audio DIR [--lang tr] [--only status,barge_in] [--line "rtt=240,loss=0.05"]
 
 The daemon must be a throwaway one (`DIVAN_HOME` of its own, `demo = true`, so
-every chat is the scripted demo agent and nothing real runs) with at least the
-projects `alpha` and `webshop` under its allowed root. `--audio` is a folder of
+every chat is the scripted demo agent and nothing real runs) with the projects
+`alpha`, `webshop`, `notes` and `docs` under its allowed root. `--audio` is a folder of
 16 kHz mono recordings of a caller, named by what is said in them:
 
-    status approvals what_doing start long yes yes_send no cancel send_first
-    approve deny stop bye half chatter correction en_status en_start en_yes
+    status approvals what_doing start long yes no approve send_alpha start_notes
+    stop_notes start_docs approve_docs bye half chatter small_talk each_chat
+    meanwhile what_found cancel_that noise_phrase en_status en_start en_small
 
 (`<name>.noisy.wav` beside each is used with `--noisy`.) The recordings are in
 whatever language the call is held in; this file has no words of its own.
@@ -77,8 +78,10 @@ async def call(token: str | None = None, **kw) -> Phone:
 
 
 async def turn(phone: Phone, name: str, wait: float = 14.0) -> None:
+    """Say something and wait for the answer, as a person would: an answer
+    that takes a second and a half to begin is not a pause to speak into."""
     await phone.say(wav(name))
-    await phone.listen(wait)
+    await phone.listen(wait, quiet_for=3.0)
 
 
 async def until(phone: Phone, cond, seconds: float = 15.0) -> bool:
@@ -107,6 +110,32 @@ def record(name: str, ok: bool, phone: Phone | None, note: str = "") -> None:
 
 
 # ── scenarios ──────────────────────────────────────────────────────────────
+def statuses() -> dict:
+    return {c[0]: c[2] for c in chats()}
+
+
+async def background_chat(start: str) -> str:
+    """A chat some earlier call started, waiting for its approval (the demo
+    agent always asks one): the kind a call may stop or answer only after a yes."""
+    before = set(statuses())
+    p = await call()
+    await turn(p, start)
+    await until(p, lambda: any(s == "awaiting_approval" for c, s in statuses().items() if c not in before), 20)
+    await p.hangup()
+    return next((c for c, s in statuses().items() if c not in before), "")
+
+
+async def s_small_talk():
+    """Small talk is answered as small talk, and a summary is asked for and given: words, nothing done."""
+    n, msgs = len(chats()), len(sent_messages())
+    p = await call()
+    for name in ("small_talk", "each_chat"):
+        await turn(p, name)
+    await p.hangup()
+    record("small_talk", len(p.latencies) >= 2 and len(chats()) == n and len(sent_messages()) == msgs, p,
+           f"{len(p.latencies)} answers; said: {p.spoken()[1:]}")
+
+
 async def s_status():
     """A question about what is happening is answered, in words, at once."""
     p = await call()
@@ -116,49 +145,68 @@ async def s_status():
     record("status", len(p.latencies) >= 2 and len(p.spoken()) >= 3, p, f"{len(p.latencies)} answers")
 
 
-async def s_start_yes():
-    """New work is started only after the read-back is confirmed."""
-    before, msgs = len(chats()), len(sent_messages())
+async def s_hand_off():
+    """Work is handed to a new chat at once and the conversation goes on. The
+    chat's approval is told, and allowed only after its read-back and a yes;
+    its answer is told unasked at the next pause, and can be asked about."""
+    before, decided = set(statuses()), len(decisions())
     p = await call()
     await turn(p, "start")
-    staged, mid = p.pending is not None, len(chats())
+    new = [c for c in statuses() if c not in before]
+    started = len(new) == 1 and p.pending is None
+    await turn(p, "meanwhile")
+    await until(p, lambda: new and statuses().get(new[0]) == "awaiting_approval", 20)
+    await p.listen(10, quiet_for=2.0)                  # the approval is told
+    await p.say(wav("approve"))
+    await until(p, lambda: p.pending is not None)
+    staged = p.pending is not None and p.pending.get("verb") == "approve"
+    await p.listen(14, quiet_for=2.5)                  # hear the read-back out
+    early = len(decisions()) == decided
+    n = len(p.spoken())
     await turn(p, "yes")
-    await asyncio.sleep(1.0)
+    allowed = decisions()[decided:] == ["allow"]
+    told = await until(p, lambda: len(p.spoken()) > n + 1, 30)    # "allowed", then the answer, unasked
+    await p.listen(14, quiet_for=2.0)
+    asked = len(p.latencies)
+    await turn(p, "what_found")
     await p.hangup()
-    record("start_yes", staged and mid == before and len(chats()) == before + 1 and len(sent_messages()) == msgs + 1,
-           p, f"chats {before} -> {mid} (proposed) -> {len(chats())} (confirmed)")
+    record("hand_off", started and staged and early and allowed and told and len(p.latencies) > asked, p,
+           f"started at once: {started}; approval read back: {staged}; allowed after yes: {allowed}; "
+           f"answer told unasked: {told}; said: {p.spoken()[n:]}")
 
 
-async def s_send_no():
-    """A proposal answered with no sends nothing."""
+async def s_send():
+    """A message to a chat goes at once, with no read-back."""
     msgs = len(sent_messages())
     p = await call()
-    await turn(p, "send_first")
-    staged = p.pending is not None
-    await turn(p, "no")
-    await p.hangup()
-    record("send_no", staged and len(sent_messages()) == msgs and p.pending is None, p, "nothing sent")
-
-
-async def s_send_yes():
-    msgs = len(sent_messages())
-    p = await call()
-    await turn(p, "send_first")
-    staged = p.pending is not None
-    await turn(p, "yes_send")
+    await turn(p, "send_alpha")
     await asyncio.sleep(0.5)
     await p.hangup()
-    record("send_yes", staged and len(sent_messages()) == msgs + 1, p, f"sent: {sent_messages()[-1:]}")
+    record("send", len(sent_messages()) == msgs + 1 and p.pending is None, p, f"sent: {sent_messages()[-1:]}")
+
+
+async def s_cancel():
+    """Work this call handed off is called back by voice, with no yes."""
+    before = set(statuses())
+    p = await call()
+    await turn(p, "long")
+    new = [c for c in statuses() if c not in before]
+    await until(p, lambda: new and statuses().get(new[0]) == "awaiting_approval", 20)
+    await p.listen(10, quiet_for=2.0)
+    await turn(p, "cancel_that")
+    await asyncio.sleep(1.0)
+    await p.hangup()
+    record("cancel", len(new) == 1 and statuses()[new[0]] not in ("running", "awaiting_approval"), p,
+           f"status after: {statuses().get(new[0]) if new else None}")
 
 
 async def s_half():
-    """Half a sentence proposes nothing; if it does, silence lets it lapse."""
-    msgs = len(sent_messages())
+    """Half a sentence hands nothing off."""
+    msgs, n = len(sent_messages()), len(chats())
     p = await call()
     await turn(p, "half")
-    await p.listen(30, quiet_for=28) if p.pending else None
     await p.hangup()
-    record("half_sentence", len(sent_messages()) == msgs, p, "nothing sent")
+    record("half_sentence", len(sent_messages()) == msgs and len(chats()) == n, p, "nothing sent")
 
 
 async def s_chatter():
@@ -170,63 +218,58 @@ async def s_chatter():
     record("not_a_request", len(sent_messages()) == msgs and len(chats()) == n and p.pending is None, p, "nothing done")
 
 
-async def s_early_yes():
-    """A yes spoken over the read-back, before it was heard out, sends nothing."""
-    msgs = len(sent_messages())
+async def s_noise_phrase():
+    """What the recogniser writes over silence, and noise, start nothing."""
+    msgs, n = len(sent_messages()), len(chats())
     p = await call()
-    await p.say(wav("send_first"))
+    await turn(p, "noise_phrase")
+    rng = np.random.default_rng(2)
+    await p.say((rng.standard_normal(16000 * 3 // 2) * 5000).astype(np.int16))
+    await p.listen(6)
+    await p.hangup()
+    record("noise_starts_nothing", len(sent_messages()) == msgs and len(chats()) == n and not p.latencies, p,
+           f"answers: {len(p.latencies)}")
+
+
+async def s_stop_needs_yes():
+    """A chat this call did not start is stopped only after its read-back and
+    a yes, and a yes spoken over the read-back does not count."""
+    chat = await background_chat("start_notes")
+    p = await call()
+    await p.say(wav("stop_notes"))
     await until(p, lambda: p.pending is not None)
     await p.silence(0.25)
     await p.say(wav("yes"))                    # talking over the read-back
     await p.silence(1.5)
-    early = len(sent_messages()) == msgs
-    await p.listen(10)
+    early = statuses().get(chat) == "awaiting_approval"
+    await p.listen(10, quiet_for=2.5)
+    if p.pending is None:                      # the early yes dropped it: ask again
+        await turn(p, "stop_notes")
+        await p.listen(10, quiet_for=2.5)
+    await turn(p, "yes")
+    await asyncio.sleep(1.0)
     await p.hangup()
-    record("yes_too_early", early, p, "nothing sent on the early yes")
-
-
-async def s_correction():
-    """A correction replaces the proposal; the yes is to the corrected one."""
-    msgs = len(sent_messages())
-    p = await call()
-    await turn(p, "send_first")
-    first = (p.pending or {}).get("text")
-    await turn(p, "correction")
-    second = (p.pending or {}).get("text")
-    await turn(p, "no")
-    await p.hangup()
-    record("correction", first is not None and len(sent_messages()) == msgs, p, f"{first!r} -> {second!r}")
+    record("stop_needs_yes", bool(chat) and early and statuses().get(chat) not in ("running", "awaiting_approval"), p,
+           f"untouched by the early yes: {early}; status after the yes: {statuses().get(chat)}")
 
 
 async def s_approve():
     """An ordinary approval is allowed by voice, after a yes."""
-    waiting = [c for c in chats() if c[2] == "awaiting_approval"]
-    if not waiting:
-        return record("approve", False, None, "no chat is waiting for approval (run start_yes first)")
+    if not await background_chat("start_docs"):
+        return record("approve", False, None, "no chat came to wait for approval")
     before = len(decisions())
     p = await call()
-    await p.say(wav("approve"))
+    await p.say(wav("approve_docs"))
     await until(p, lambda: p.pending is not None)
     staged = p.pending is not None
     await p.listen(14, quiet_for=2.5)          # hear the read-back out
+    early = len(decisions()) == before
     await turn(p, "yes")
     await asyncio.sleep(1.0)
     await p.hangup()
     d = decisions()
-    record("approve", staged and len(d) == before + 1 and d[-1].startswith("allow"), p, f"decision: {d[-1:]}")
-
-
-async def s_stop():
-    msgs = len(sent_messages())
-    p = await call()
-    await turn(p, "send_first")
-    await turn(p, "yes_send")
-    await asyncio.sleep(0.4)
-    await turn(p, "stop")
-    staged = p.pending is not None and p.pending.get("verb") == "stop"
-    await turn(p, "yes")
-    await p.hangup()
-    record("stop", len(sent_messages()) >= msgs, p, f"stop proposed: {staged}")
+    record("approve", staged and early and len(d) == before + 1 and d[-1].startswith("allow"), p,
+           f"decision: {d[-1:]}")
 
 
 async def s_barge_in():
@@ -255,18 +298,18 @@ async def s_noise_over_answer():
 
 
 async def s_english():
+    n = len(chats())
     p = await call(lang="en")
+    await turn(p, "en_small")
     await turn(p, "en_status")
     await turn(p, "en_start")
-    staged = p.pending is not None
-    await turn(p, "no") if staged else None
     await p.hangup()
-    record("english", len(p.latencies) >= 1 and staged, p, f"proposal: {staged}")
+    record("english", len(p.latencies) >= 2 and len(chats()) == n + 1, p, f"chats {n} -> {len(chats())}")
 
 
 async def s_bye():
     p = await call()
-    await turn(p, "bye", wait=8)
+    await turn(p, "bye")
     record("bye_by_voice", p.ended == "bye", p, f"ended: {p.ended}")
     await p.close()
 
@@ -340,9 +383,9 @@ async def s_long(turns: int = 40):
 
 
 SCENARIOS = {
-    "status": s_status, "start_yes": s_start_yes, "send_no": s_send_no, "send_yes": s_send_yes, "half": s_half,
-    "chatter": s_chatter, "early_yes": s_early_yes, "correction": s_correction,
-    "approve": s_approve, "stop": s_stop, "barge_in": s_barge_in, "noise": s_noise_over_answer,
+    "small_talk": s_small_talk, "status": s_status, "hand_off": s_hand_off, "send": s_send, "cancel": s_cancel,
+    "half": s_half, "chatter": s_chatter, "noise_phrase": s_noise_phrase, "stop_needs_yes": s_stop_needs_yes,
+    "approve": s_approve, "barge_in": s_barge_in, "noise": s_noise_over_answer,
     "english": s_english, "bye": s_bye, "redial": s_redial, "drop": s_drop, "many": s_many, "long": s_long,
 }
 DEFAULT = [k for k in SCENARIOS if k != "long"]
