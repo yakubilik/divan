@@ -118,7 +118,7 @@ async function main() {
 
   const external = new Directory(Paths.cache, 'external-files');
   external.create();
-  const sharedCopy = new File(external, 'old-share.pdf');
+  const sharedCopy = new File(external, `${C.cacheKey('a')}~old-share.pdf`);
   sharedCopy.write('fixture');
   // The actual host-removal action owns both cache and queue cleanup.
   const host = { id: 'a', device_id: 'a', host: 'dummy.invalid', port: 8790, token: 'dummy', name: 'Fixture' };

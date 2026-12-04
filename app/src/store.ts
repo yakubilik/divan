@@ -1058,7 +1058,7 @@ export const useStore = create<State>((set, get) => {
     if (running) return running;
     const work = (async () => {
       try {
-        clearExternalFiles();
+        clearExternalFiles(id);
         await outbox.forgetHost(id);
         await history.forgetHost(id, true);
         await SecureStore.setItemAsync(HOSTS_KEY, storedHosts(get().hosts, id));
