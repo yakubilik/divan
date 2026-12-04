@@ -8,7 +8,7 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 const saved = new Map(), calls = [], notices = [];
 let forgetFails = false, verified = true, bridgeFails = false, port = 43210;
 let guardedExport = true, oldDaemon = false, loseAck = false, receiptDone = false, invalidAck = false;
-let sourceCredential = 'original', readFails = false, deleteFails = false;
+let sourceCredential = 'original', readFails = false, deleteFails = false, deleteGate = null;
 const cleanupToken = 'a'.repeat(64);
 const source = { id: 'source', name: 'Source', host: 'relay.example.invalid', port: 443,
   token: 'dummy-device-token', link: { fp: 'dummy-pin' } };
@@ -21,7 +21,7 @@ Module._load = function (name, parent, main) {
   if (name === './ExpoSecureStore') return { __esModule: true, default: {
     getValueWithKeyAsync: async (key) => { if (readFails) throw Error('Storage locked'); return saved.get(key) ?? null; },
     setValueWithKeyAsync: async (value, key) => saved.set(key, value),
-    deleteValueWithKeyAsync: async (key) => { if (deleteFails) throw Error('Storage locked'); return saved.delete(key); },
+    deleteValueWithKeyAsync: async (key) => { if (deleteGate) await deleteGate; if (deleteFails) throw Error('Storage locked'); return saved.delete(key); },
   } };
   if (name === '../modules/link') return { openLink: async () => {
     if (bridgeFails) throw Error('Bridge unavailable');
@@ -234,6 +234,30 @@ const move = async () => {
     assert.equal(sourceCredential, 'new sign-in');
     await unmount();
   }
+
+  // Completing an acknowledgment on the previous target cannot hide a new
+  // target's pending proof while its storage operation is in flight.
+  const secondTarget = { ...target, id: 'target-two', name: 'Target two' };
+  const cleanupKey = id => `rac.signin-cleanup-v2.${id.split('').map(c => c.charCodeAt(0).toString(16).padStart(4, '0')).join('')}`;
+  saved.set(cleanupKey(target.id), JSON.stringify(pending));
+  saved.set(cleanupKey(secondTarget.id), JSON.stringify(pending));
+  R.store.set({ hosts: [source, target, secondTarget], activeHostId: target.id, host: target });
+  await mount();
+  await TR.act(async () => view.root.findAllByType('Button')[1].props.onPress());
+  let releaseDelete;
+  deleteGate = new Promise(resolve => { releaseDelete = resolve; });
+  await TR.act(async () => { notices.at(-1)[2][1].onPress(); await new Promise(setImmediate); });
+  await TR.act(async () => {
+    R.store.set({ activeHostId: secondTarget.id, host: secondTarget });
+    view.update(R.React.createElement(Move));
+    await new Promise(setImmediate);
+  });
+  await TR.act(async () => { releaseDelete(); await new Promise(setImmediate); });
+  deleteGate = null;
+  assert.equal(button().props.title, 'moveRetryCleanup');
+  assert(saved.has(cleanupKey(secondTarget.id)));
+  assert(!saved.has(cleanupKey(target.id)));
+  await unmount(); saved.clear();
 
   // Old export ignores request fields: detect missing response capability
   // before creating or importing anything on the destination.
