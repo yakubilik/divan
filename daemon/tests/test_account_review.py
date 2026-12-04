@@ -1611,7 +1611,7 @@ def test_prepare_rechecks_credential_fence_after_last_suspension(host, tmp_path,
             s.dirty = True
             s._rebuild = changed_account
         with pytest.raises(acct.Err) as caught:
-            await s._prepare('Dummy', None, announce=False)
+            await s.send('Dummy', None)
         assert caught.value.code == 'busy'
         existing.run.assert_not_awaited()
         s._make_provider.assert_not_called()
