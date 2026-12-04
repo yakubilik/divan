@@ -459,8 +459,8 @@ def run_prompt(routine: dict, proactivity: str, now: float | None = None,
         f"[This is a scheduled run of your routine \"{routine['title']}\" "
         f"({routine['schedule']}). It is {when}, local time.",
         "Your last message is delivered to the owner as a message from you in your home chat, "
-        "and their phone is notified. Write it as that message: short and plain, in the language "
-        "of the instructions below, no preamble, no account of how you did it.",
+        "and their phone is notified. Write it as that message: one or two short sentences, the news "
+        "only, in the language of the instructions below, no preamble, no account of how you did it.",
     ]
     if routine.get("kind", "check") == "check":
         lines.append(
