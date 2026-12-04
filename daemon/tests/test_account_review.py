@@ -1590,3 +1590,42 @@ def test_verified_browser_retry_cannot_restore_a_superseded_signin(monkeypatch, 
         spawn.assert_called_once()
         assert acct.export_credentials(a) == latest
     asyncio.run(go())
+
+
+@pytest.mark.parametrize('boundary', ['pool', 'rebuild'])
+def test_prepare_rechecks_credential_fence_after_last_suspension(host, tmp_path, boundary):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        s.resolve_account = host._resolve_account_home
+        existing = SimpleNamespace(run=AsyncMock(), close=AsyncMock())
+        s.provider = existing
+        s._make_provider = Mock(side_effect=AssertionError('Must not construct a provider during replacement'))
+
+        async def changed_account(*args):
+            await asyncio.sleep(0)
+            host._credential_writes = {'a'}
+            return chat
+
+        s._pool_before_turn = changed_account if boundary == 'pool' else AsyncMock(return_value=chat)
+        if boundary == 'rebuild':
+            s.dirty = True
+            s._rebuild = changed_account
+        with pytest.raises(acct.Err) as caught:
+            await s._prepare('Dummy', None, announce=False)
+        assert caught.value.code == 'busy'
+        existing.run.assert_not_awaited()
+        s._make_provider.assert_not_called()
+    asyncio.run(go())
+
+
+def test_reset_wait_respects_an_existing_delivery_stop(host, tmp_path):
+    import time
+
+    async def go():
+        _, s = chat_session(host, tmp_path)
+        s._stopped = asyncio.Event()
+        s._stopped.set()
+        assert not await s._wait_for_reset(time.time() + 3600, True)
+        assert s._wake is None
+        host.broadcast.assert_not_awaited()
+    asyncio.run(go())

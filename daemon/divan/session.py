@@ -615,6 +615,9 @@ class ChatSession:
         in its preview, so the list says why nothing is happening and when it
         will. Whatever is queued behind the turn waits with it.
         """
+        stopped = getattr(self, "_stopped", None)
+        if stopped is not None and stopped.is_set():
+            return False
         self._wake = asyncio.Event()
         try:
             at = time.strftime("%H:%M", time.localtime(until))
@@ -917,9 +920,6 @@ class ChatSession:
         chat = self.db.get_chat(self.chat_id)
         if chat is None:
             raise Err("no_chat", "no such chat")
-        if self.resolve_account:
-            # A credential replacement fences already-built idle providers too.
-            self.resolve_account(chat)
         if announce:
             await self.emit("message.user", {"text": text, "attachments": attachments or [], **(said or {})}, True)
         # Asked before the provider exists, because the answer decides which
@@ -929,6 +929,9 @@ class ChatSession:
         chat = await self._pool_before_turn(chat)
         if self.dirty:
             await self._rebuild()
+        if self.resolve_account:
+            # A credential replacement fences already-built idle providers too.
+            self.resolve_account(chat)
         if self.provider is None:
             self.provider = self._build_provider(chat)
             # No resume id means a session with no memory of this chat.
