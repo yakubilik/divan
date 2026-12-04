@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import os
+import socket
 from pathlib import Path
 import sys
 import time
@@ -33,6 +34,20 @@ def _already_serving(port: int) -> bool:
             return b'"ok":true' in r.read(200)
     except Exception:
         return False
+
+
+async def _serve_board(server) -> None:
+    # Binding here keeps a collision on the optional board port from making
+    # uvicorn exit the process that also serves chats.
+    host, port = server.config.host, server.config.port
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        listener = socket.create_server((host, port), family=family)
+    except (OSError, OverflowError) as exc:
+        logging.getLogger("rac.plane").warning("Board unavailable on %s:%s: %s", host, port, exc)
+        return
+    with listener:
+        await server.serve(sockets=[listener])
 
 
 def _panel_built() -> bool:
@@ -83,10 +98,11 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
         def handle_exit(self, sig, frame) -> None:
             super().handle_exit(sig, frame)
-            for s in servers:
+            for s in (*servers, *boards):
                 s.should_exit = True
 
     servers: list = []
+    boards: list = []
 
     async def main() -> None:
         for host in binds:
@@ -118,7 +134,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
         gateway = srv.plane_gateway(binds)
         if gateway is not None:
             for host in binds:
-                servers.append(Uvicorn(uvicorn.Config(
+                boards.append(Uvicorn(uvicorn.Config(
                     gateway, host=host, port=cfg.port + 1, log_level="warning",
                     proxy_headers=False,
                     ws_ping_interval=None, ws_ping_timeout=None, timeout_graceful_shutdown=5)))
@@ -198,12 +214,12 @@ def cmd_serve(args: argparse.Namespace) -> None:
             """
             await srv.restart_requested.wait()
             print("update staged — stopping so the supervisor can restart us")
-            for s in servers:
+            for s in (*servers, *boards):
                 s.should_exit = True
 
         stop = asyncio.create_task(stopper())
         try:
-            await asyncio.gather(*(s.serve() for s in servers))
+            await asyncio.gather(*(s.serve() for s in servers), *(_serve_board(s) for s in boards))
         finally:
             linked.cancel()
             reaper.cancel()

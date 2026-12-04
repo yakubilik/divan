@@ -10,6 +10,26 @@ from divan import peer_plane, plane_gateway as gw
 from divan.server import Server
 
 
+def test_board_listener_skips_an_occupied_port_and_closes_its_own_socket():
+    import socket
+    from divan.__main__ import _serve_board
+
+    listeners = []
+
+    async def serve(*, sockets):
+        listener, = sockets
+        assert listener.getsockname()[1] > 0
+        listeners.append(listener)
+
+    board = SimpleNamespace(config=SimpleNamespace(host="127.0.0.1", port=0), serve=serve)
+    with socket.create_server(("127.0.0.1", 0)) as busy:
+        board.config.port = busy.getsockname()[1]
+        asyncio.run(_serve_board(board))
+        assert not listeners
+    asyncio.run(_serve_board(board))
+    assert len(listeners) == 1 and listeners[0].fileno() == -1
+
+
 def test_peer_board_keeps_remote_identity_paths_and_sessions(monkeypatch):
     async def run():
         dev = SimpleNamespace(id="browser")
