@@ -11,6 +11,11 @@ in about 0.55 s this way (docs/TALK.md, "Answering").
 The process starts when the call opens and is asked one throwaway question
 then, while the greeting plays, so the caller's first question does not pay
 for starting a program and writing the cache.
+
+Turns are taken one at a time, and a turn is over only when its own answer
+has come back: an answer that is late is interrupted and waited out (or the
+process is stopped), so it can never be taken for the answer to the next
+question, where a DO line would act on words it was not written for.
 """
 from __future__ import annotations
 
@@ -30,7 +35,12 @@ log = logging.getLogger("divan.talk.talker")
 # Haiku unless Sonnet answers within about 300 ms of it (owner, 4 Dec 2026):
 # measured, Sonnet came first (docs/TALK.md), so it is Sonnet.
 MODEL = os.environ.get("DIVAN_TALK_MODEL", "sonnet")
-TIMEOUT_S = 60
+# An answer that has not come in this long is not coming in a phone call's
+# time: the caller is told, and the call goes on. A whole answer takes 0.6 to
+# 2 s; the first words about 0.55 s.
+TIMEOUT_S = 10.0
+# How long an interrupted answer is waited out before the process is stopped.
+DRAIN_S = 3.0
 
 
 class Talker:
@@ -40,6 +50,9 @@ class Talker:
         self.dir: str | None = None
         self.lock = asyncio.Lock()
         self.busy = False
+        self.error: str | None = None        # why the last turn had no answer: timeout, limit, exited, error
+        self.restarts = 0
+        self.closed = False
         self._reader: asyncio.Task | None = None
         self._text = ""
         self._on_text = None
@@ -50,8 +63,8 @@ class Talker:
         if not cli:
             raise RuntimeError("calls are answered by Claude Code, which is not installed on this computer")
         # An empty folder to run in: a project's CLAUDE.md is no part of a call.
-        self.dir = tempfile.mkdtemp(prefix="divan-talk-")
-        self.proc = await asyncio.create_subprocess_exec(
+        self.dir = self.dir or tempfile.mkdtemp(prefix="divan-talk-")
+        proc = await asyncio.create_subprocess_exec(
             cli, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--include-partial-messages", "--model", self.model, "--system-prompt", self.system,
             "--setting-sources", "", "--strict-mcp-config", "--tools", "", "--disable-slash-commands",
@@ -60,11 +73,36 @@ class Talker:
             cwd=self.dir, env={**self.env, "MAX_THINKING_TOKENS": "0"},
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             limit=1 << 22)
-        self._reader = asyncio.ensure_future(self._read())
+        if self.closed:                      # the call ended while it was starting
+            await self._stop(proc)
+            return
+        self.proc = proc
+        self._reader = asyncio.ensure_future(self._read(proc))
 
-    async def _read(self) -> None:
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    async def revive(self) -> bool:
+        """Start the process again, once a call: it died (and with it the
+        conversation, which the caller's next turn must bring back)."""
+        if self.closed or self.restarts >= 1:
+            return False
+        self.restarts += 1
+        log.warning("the call's answering model stopped; starting it again")
+        await self._stop(self.proc)
+        try:
+            await self.start()
+        except (OSError, RuntimeError) as exc:
+            log.warning("could not start it again: %s", exc)
+            return False
+        return self.alive()
+
+    async def _read(self, proc: asyncio.subprocess.Process) -> None:
         while True:
-            raw = await self.proc.stdout.readline()
+            try:
+                raw = await proc.stdout.readline()
+            except (ValueError, OSError):    # a line past the limit, or the pipe gone
+                break
             if not raw:
                 break
             try:
@@ -80,20 +118,26 @@ class Talker:
                     if self._on_text:
                         self._on_text(self._text)
             elif kind == "result" and self._done and not self._done.done():
-                ok = not ev.get("is_error") and ev.get("subtype") == "success"
-                self._done.set_result(str(ev.get("result") or self._text) if ok else None)
+                if not ev.get("is_error") and ev.get("subtype") == "success":
+                    self._done.set_result(str(ev.get("result") or self._text))
+                else:
+                    said = f'{ev.get("result") or ""} {ev.get("subtype") or ""}'.lower()
+                    self.error = "limit" if "limit" in said else "error"
+                    self._done.set_result(None)
         if self._done and not self._done.done():
+            self.error = "exited"
             self._done.set_result(None)
 
     async def ask(self, text: str, on_text=None) -> tuple[str | None, int | None]:
         """One turn: `on_text(so_far)` as the answer is written. Returns the
-        answer (None when it failed or was interrupted) and the ms to its
-        first words. Turns are taken one at a time, in order."""
+        answer, or None (and why, in `error`) when there is none, and the ms
+        to its first words."""
         async with self.lock:
-            if not self.proc or self.proc.returncode is not None:
+            if not self.alive():
+                self.error = "exited"
                 return None, None
             loop = asyncio.get_running_loop()
-            self._text, self._done, self.busy = "", loop.create_future(), True
+            self._text, self._done, self.busy, self.error = "", loop.create_future(), True, None
             t0, first = time.monotonic(), [None]
 
             def seen(so_far: str) -> None:
@@ -104,10 +148,19 @@ class Talker:
             self._on_text = seen
             try:
                 self._write({"type": "user", "message": {"role": "user", "content": text}})
-                return await asyncio.wait_for(self._done, TIMEOUT_S), first[0]
-            except (asyncio.TimeoutError, OSError, ConnectionError):
-                log.warning("the call's answering model did not answer")
-                return None, first[0]
+                try:
+                    return await asyncio.wait_for(asyncio.shield(self._done), TIMEOUT_S), first[0]
+                except asyncio.TimeoutError:
+                    log.warning("the call's answering model did not answer in %.0f s", TIMEOUT_S)
+                    self._on_text = None
+                    self.interrupt()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(self._done), DRAIN_S)
+                    except asyncio.TimeoutError:
+                        # Still writing: nothing it says later may be taken for the next turn's answer.
+                        await self._stop(self.proc)
+                    self.error = "timeout"
+                    return None, first[0]
             finally:
                 self._on_text, self.busy = None, False
 
@@ -118,18 +171,28 @@ class Talker:
                          "request": {"subtype": "interrupt"}})
 
     def _write(self, msg: dict) -> None:
-        if self.proc and self.proc.stdin and not self.proc.stdin.is_closing():
-            self.proc.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())
+        p = self.proc
+        if p and p.stdin and not p.stdin.is_closing():
+            p.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())
 
-    async def close(self) -> None:
-        p, self.proc = self.proc, None
+    async def _stop(self, p: asyncio.subprocess.Process | None) -> None:
         if self._reader:
             self._reader.cancel()
+            self._reader = None
+        if p is self.proc:
+            self.proc = None
         if p and p.returncode is None:
             p.terminate()
             try:
                 await asyncio.wait_for(p.wait(), 5)
             except asyncio.TimeoutError:
                 p.kill()
+        if self._done and not self._done.done():
+            self._done.set_result(None)
+
+    async def close(self) -> None:
+        self.closed = True
+        await self._stop(self.proc)
         if self.dir:
             shutil.rmtree(self.dir, ignore_errors=True)
+            self.dir = None

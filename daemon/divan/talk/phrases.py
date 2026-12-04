@@ -34,7 +34,8 @@ How to decide:
 - Questions about the computer are answered from STATE only, in your own words; never invent chats, progress or results. A running chat is still working; a finished one has its answer in said.
 - EVENT: tell the caller in one or two sentences what the chat found or did (the chat did it, not you), from its said in STATE.
 - An approval marked app-only cannot be answered by voice: SAY that it must be answered in the app.
-- Ask with SAY when the chat, the project or what to do is unclear. A bare yes answers your last question: if that offered an action, reply with its DO line.
+- Ask with SAY when the chat, the project or what to do is unclear. A bare yes answers your last question: if that offered to approve, deny or stop, reply with its DO line.
+- Work is handed to a chat only in the caller's own words, so never offer to send or start something: when there is something a chat could do, say so, and the caller asks for it.
 - If SAID is noise, a fragment, or not said to you: SAY ?
 - DO bye only when the caller says goodbye."""
 
@@ -62,6 +63,8 @@ ENGLISH = {
         "no_project": "I do not know a project by that name.",
         "empty": "I did not catch what it should do.",
         "failed": "That did not work.",
+        "no_answer": "Sorry, I have no answer just now. Please say it again.",
+        "limit": "I cannot answer right now: the Claude plan's usage limit has been reached.",
         "unclear": "Sorry, I did not catch that.",
         "lost_words": "Sorry, I lost what you just said. Please say it again.",
         "bye": "Goodbye.",
@@ -88,25 +91,26 @@ ENGLISH = {
 }
 
 
-def faithful(text: str, said: str) -> str:
-    """The instruction to hand on: the model's wording if it is made of what
-    the caller said, the caller's own words if it is not.
+def faithful(text: str, said: str) -> str | None:
+    """What a chat is sent when the caller hands it work: the caller's own
+    words, if the model's instruction was taken from them; None if it was not.
 
-    The answering model turns "tell it to run the tests too" into "Run the
-    tests too", which is what a chat should be sent, and sometimes writes an
-    instruction nobody spoke, or more than was spoken. So its words are checked
-    against the caller's, by their first letters (a suffix may change, a stem
-    may not): when fewer than two in three were said, what was actually said
-    goes instead. Work is handed off without a read-back, so this is the
-    check that what a chat is sent is what the caller asked for.
+    Work is handed off without a read-back, so what goes is what was said,
+    whole. The model's tidier wording ("Run the tests too" for "tell it to run
+    the tests too") is not sent: a word it leaves out can turn the meaning
+    round ("tell it not to push to main" is "Push to main." without its
+    "not"). It is used only to tell whether the caller spoke an instruction at
+    all: when fewer than two in three of its words (by their first letters: a
+    suffix may change, a stem may not) are the caller's, the instruction is
+    the model's own, as when it was offered and the caller said "yes, go for
+    it", and nothing is sent on it.
     """
     def stems(t: str) -> list[str]:
         return [w[:4] for w in _norm(t).split() if len(w) > 2]
     want, have = stems(text), set(stems(said))
-    if not want:
-        return said.strip()
-    hit = sum(1 for w in want if w in have)
-    return text.strip() if hit / len(want) >= 0.66 else said.strip()
+    if not want or sum(1 for w in want if w in have) / len(want) < 0.66:
+        return None
+    return said.strip()
 
 
 def _norm(text: str) -> str:

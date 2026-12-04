@@ -62,16 +62,14 @@ MAX_UTT_S = 28
 ON, OFF = 0.5, 0.35
 MIN_SPEECH_MS = 200
 # The recogniser's hint (the names of the chats and projects) helps it spell
-# names, but it costs a short answer its confidence: a call's "yes" was heard
-# at -1.02 with a hint ending in a clipped chat title and -0.21 without one,
-# where -0.8 is the bar a yes must clear; "no" -0.47 against -0.04. A word or
-# two has no names to spell, so while a proposal waits for its yes (the only
-# time the confidence decides anything) a short utterance heard below this is
-# heard once more without the hint, on the clip as it stands at the commit,
-# and that hearing's confidence is the one kept. In talk mode it would hold up
-# the commit for nothing.
-RECHECK_WORDS = 4
-RECHECK_BELOW = -0.5
+# names, but it costs a short answer its confidence and even its words: a
+# call's "yes" was heard at -1.02 with a hint ending in a clipped chat title
+# and -0.21 without one, where -0.8 is the bar a yes must clear; with long
+# titles in it the same clip was written "evit". While a proposal waits for
+# its yes or no (the only time the confidence decides anything) what is
+# expected has no names to spell, so it is heard without the hint. It used to
+# be heard twice instead, the second time without it, keeping the words of
+# the first: wrong words stayed wrong.
 
 
 class Gpu:
@@ -237,8 +235,6 @@ class Line:
         self.eos_t = 0
         self.eos_wall = 0.0
         self.spec = 0                        # bumped to cancel speculative work
-        self.recheck_sid = -1                # the speculation a second hearing was started for
-        self.rechecking = False
         self.heard: models.Heard | None = None
         self.turn_p: float | None = None
         self.turn_of: dict[int, dict] = {}   # a committed utterance's numbers, for the answer's first sound
@@ -363,7 +359,8 @@ class Line:
         # "okay" was heard as "come on" whenever the other language could win.
         langs = self.langs if self.speech_windows * WIN_MS >= 1500 else (self.lang,)
         try:
-            heard = await e.gpu.submit(0, e.stt.hear, audio, langs, self.lang, self.hints,
+            hints = None if self.mode == "confirm" else self.hints
+            heard = await e.gpu.submit(0, e.stt.hear, audio, langs, self.lang, hints,
                                        alive=lambda: sid == self.spec and not self.closed)
         except Exception:
             log.exception("call %s: recognition failed", self.id)
@@ -431,36 +428,9 @@ class Line:
         if self.phase == "full":
             return self._commit()
         words = _norm(self.heard.text).split()
-        if self.recheck_sid == self.spec:
-            if self.rechecking:
-                return
-        elif (self.mode == "confirm" and 0 < len(words) <= RECHECK_WORDS
-              and self.heard.avg_logprob < RECHECK_BELOW):
-            self.recheck_sid, self.rechecking = self.spec, True
-            self._spawn(self._recheck(self.spec, np.concatenate(self.utt)))
-            return
         done = (self.turn_p or 0.0) >= 0.5 and not (words and words[-1] in self.trailing)
         if self.sil >= (SHORT_WINDOWS if done else LONG_WINDOWS):
             self._commit()
-
-    async def _recheck(self, sid: int, audio: np.ndarray) -> None:
-        e = self.e
-        try:
-            again = await e.gpu.submit(0, e.stt.hear, audio, (self.heard.lang,), self.heard.lang, None,
-                                       alive=lambda: sid == self.spec and not self.closed)
-        except Exception:
-            log.exception("call %s: second hearing failed", self.id)
-            again = None
-        if sid != self.spec or self.closed:
-            return
-        self.rechecking = False
-        h = self.heard
-        # Only the confidence is taken, and only for the same words: the
-        # answer was already begun on these.
-        if again is not None and h is not None and _norm(again.text) == _norm(h.text):
-            log.info("call %s: heard again %r: %.3f -> %.3f", self.id, h.text, h.avg_logprob, again.avg_logprob)
-            h.avg_logprob, h.no_speech = again.avg_logprob, again.no_speech
-        self._maybe_commit()
 
     def _commit(self) -> None:
         heard, sid = self.heard, self.spec
@@ -518,7 +488,9 @@ class Line:
                 if done:
                     self._end_reply(n)
                 return
-            r["utt"], r["pieces"] = self._open_utt(lang, self.turn_of.get(n))
+            # An answer to something that happened in a chat is tagged with
+            # its event, so the daemon knows whether it was heard.
+            r["utt"], r["pieces"] = self._open_utt(lang, self.turn_of.get(n), n if isinstance(n, str) else None)
             piece = text[:cut]
             mid = not done and piece.rstrip()[-1:] not in ".!?…,;:"
             r["pieces"].put_nowait(piece.rstrip() + models.TurkishVoice.SOFT if mid else piece)
@@ -701,11 +673,12 @@ async def serve(path: str, idle_exit: float = 0.0) -> None:
                 if op == "stats":
                     send(wire.jframe({"ev": "stats", **engine.stats()}))
                 elif op == "open" and line is None:
-                    if m.get("build") not in (None, build):
+                    refusal = wire.open_refusal(m, build)
+                    if refusal:
                         # Other code than ours on the other end. It is told, and
                         # decides for itself; nothing a client says stops an
                         # engine, which may be serving everybody on the computer.
-                        send(wire.jframe({"ev": "error", "message": "build", "build": build}))
+                        send(wire.jframe(refusal))
                         break
                     await engine.ready.wait()
                     if engine.error or not engine.stt:

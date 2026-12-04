@@ -8,6 +8,7 @@ engine; and a call is offered only where it was asked for and can run.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import sys
@@ -276,6 +277,41 @@ def test_an_engine_socket_anybody_could_have_put_there_is_not_trusted():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
+def test_a_daemon_does_not_call_on_an_engine_of_another_protocol():
+    """An engine of the first protocol answers with a model of its own, which
+    this daemon would never hear: a call on it would hear and never answer. It
+    is refused, in words. One of this protocol and other code is called on."""
+    d = tempfile.mkdtemp(prefix="tk", dir="/tmp")
+    path = os.path.join(d, "e.sock")
+    opens: list[dict] = []
+
+    async def go(first_reply: dict):
+        async def handle(r, w):
+            m = json.loads((await wire.read_frame(r))[1])
+            opens.append(m)
+            w.write(wire.jframe(first_reply if m.get("build") else {"ev": "ready", "voices": {}}))
+            await w.drain()
+            await asyncio.sleep(0.2)
+            w.close()
+        server = await asyncio.start_unix_server(handle, path=path)
+        try:
+            return await enginelink.EngineLink(Path(d), path).open({"call": "x"}, wait_s=5)
+        finally:
+            server.close()
+    try:
+        with pytest.raises(RuntimeError, match="another version"):
+            asyncio.run(go({"ev": "error", "message": "build", "build": "old"}))      # what a first engine says
+        assert len(opens) == 1 and opens[0]["v"] == wire.ENGINE, "and it is not forced"
+        opens.clear()
+        call = asyncio.run(go({"ev": "error", "message": "build", "build": "other", "v": wire.ENGINE}))
+        assert call and [m["build"] for m in opens] == [wire.build(), None]
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+        os.rmdir(d)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
 def test_a_client_with_other_code_cannot_stop_the_engine(monkeypatch):
     async def ready(self):
         self.ready.set()
@@ -290,10 +326,19 @@ def test_a_client_with_other_code_cannot_stop_the_engine(monkeypatch):
                 break
             await asyncio.sleep(0.02)
         r, w = await asyncio.open_unix_connection(path)
-        w.write(wire.jframe({"op": "open", "build": "somebody-elses", "call": "x"}))
+        w.write(wire.jframe({"op": "open", "build": "somebody-elses", "call": "x", "v": wire.ENGINE}))
         kind, payload = await wire.read_frame(r)
         assert b'"build"' in payload
         w.close()
+        # a daemon of the first protocol (it sends no `v`, and would wait for answers this engine never
+        # writes) is refused, and told why, whatever build it claims
+        for build in ("somebody-elses", None):
+            r, w = await asyncio.open_unix_connection(path)
+            w.write(wire.jframe({"op": "open", "build": build, "call": "x"}))
+            kind, payload = await wire.read_frame(r)
+            reply = json.loads(payload)
+            assert reply["ev"] == "error" and reply["message"] != "build" and "version" in reply["message"]
+            w.close()
         await asyncio.sleep(0.3)
         assert os.path.exists(path) and not server.done(), "the engine is still there for everybody else"
         r, w = await asyncio.open_unix_connection(path)
@@ -490,10 +535,12 @@ def test_a_short_answer_is_judged_without_the_names_hint(monkeypatch):
 
 
 
-def test_an_answer_is_spoken_from_its_first_clause_and_not_once_the_caller_spoke_on():
+def test_an_answer_is_spoken_from_its_first_clause_and_not_once_the_caller_spoke_on(monkeypatch):
     """The daemon streams the answer as the model writes it. Its first clause
     is voiced at once, the rest when the answer is whole; an answer to words
     the caller has since spoken past is dropped, however much of it comes."""
+    monkeypatch.setattr(models, "Vad", _Switch)              # no onnxruntime session for a test that hears nothing
+
     async def go():
         line = engine_mod.Line(engine_mod.Engine(0), lambda data: None, {"call": "t", "lang": "en", "codec": "pcm16"})
         opened: list[asyncio.Queue] = []
@@ -553,3 +600,50 @@ def test_words_spoken_over_a_read_back_arrive_after_the_cut(monkeypatch):
     asyncio.run(go())
     kinds = [ev["ev"] for ev in events if ev.get("ev") in ("hold", "flush", "heard")]
     assert kinds == ["hold", "flush", "heard"], kinds
+
+
+def test_a_call_that_cannot_open_leaves_neither_half_behind(tmp_path, monkeypatch):
+    """The engine and the answering model are opened side by side. When one
+    fails, the other is closed too: a claude left running for nobody, or an
+    engine call left open, which keeps the daemon's own engine from leaving."""
+    from divan.talk import service
+
+    class Talker:
+        made: list = []
+
+        def __init__(self, system, env, fail=False):
+            self.closed, self.started = False, False
+            Talker.made.append(self)
+
+        async def start(self):
+            await asyncio.sleep(0.05)
+            if Talker.fail_start:
+                raise RuntimeError("calls are answered by Claude Code, which is not installed on this computer")
+            self.started = True
+
+        async def close(self):
+            self.closed = True
+    monkeypatch.setattr(service, "Talker", Talker)
+
+    async def go(fail_start: bool, fail_open: bool):
+        Talker.fail_start, Talker.made = fail_start, []
+        call, server, _ = make_call(tmp_path)
+        server._account = lambda account_id, provider: SimpleNamespace(env=lambda: {})
+        opened = SimpleNamespace(closed=False, close=lambda: setattr(opened, "closed", True))
+        link = SimpleNamespace(calls=0)
+
+        async def open_(cfg):
+            await asyncio.sleep(0.1)
+            if fail_open:
+                raise RuntimeError("the talk engine is not running")
+            link.calls += 1
+            return opened
+        link.open, link.done = open_, lambda: setattr(link, "calls", link.calls - 1)
+        call.svc.link = link
+        with pytest.raises(RuntimeError):
+            await call.start()
+        await asyncio.sleep(0.2)
+        assert Talker.made[0].closed, "the answering model is not left running"
+        assert link.calls == 0 and (fail_open or opened.closed), "nor an engine call"
+    asyncio.run(go(fail_start=True, fail_open=False))
+    asyncio.run(go(fail_start=False, fail_open=True))

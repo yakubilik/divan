@@ -197,7 +197,7 @@ class TalkCall:
         self.unclear_run = 0
         self.cut: set[int] = set()           # utterances the caller spoke over: never "played"
         self.whole: set[int] = set()         # utterances the engine sent to their end
-        self.heard_conf: dict = {}           # how sure the recogniser was of the last thing heard
+        self.telling: dict = {}              # chat answers being told, by event: kept until heard
         self.talker: Talker | None = None
         self.sent_state = ""                 # the STATE the answering model last saw
         self.notes: list[str] = []           # what the computer did, for the model's next turn
@@ -244,10 +244,16 @@ class TalkCall:
         except Exception as exc:
             raise RuntimeError("calls are answered by Claude, and this computer has no Claude sign-in") from exc
         self.talker = Talker(RULES, env)
+        opening = asyncio.ensure_future(self.svc.link.open(cfg))
         try:
-            self.engine, _ = await asyncio.gather(self.svc.link.open(cfg), self.talker.start())
+            await self.talker.start()
+            self.engine = await opening
         except BaseException:
+            # Neither is left behind when the other fails: a claude still
+            # starting is stopped as it comes up, and an engine call that
+            # opens after all is closed, or the engine would never leave.
             await self.talker.close()
+            asyncio.ensure_future(self._close_opened(opening))
             raise
         self.sent_state = state
         asyncio.ensure_future(self.talker.ask(f"{state}\nLANG: {self.lang}\n"
@@ -258,6 +264,14 @@ class TalkCall:
             self.say("greeting_chat", tag="greeting", title=_clip(chat.get("title"), 50))
         else:
             self.say("greeting")
+
+    async def _close_opened(self, opening: asyncio.Future) -> None:
+        try:
+            call = await opening
+        except BaseException:
+            return
+        call.close()
+        self.svc.link.done()
 
     def _hints(self, names: str) -> dict:
         return {code: self.phrases.t(code, "hint", names=names) for code in self.langs}
@@ -463,6 +477,12 @@ class TalkCall:
             elif ev.get("utt") not in self.cut:
                 self.whole.add(ev.get("utt"))
             await self.tell("utt_end", utt=ev.get("utt"), cut=bool(ev.get("cut")))
+            if ev.get("tag") in self.telling:
+                # A chat's answer is told once it was spoken; one cut before a sound of it was not.
+                if ev.get("spoke"):
+                    self.telling.pop(ev["tag"])
+                else:
+                    self._retell(ev["tag"])
             if ev.get("tag") == "bye":
                 self.bye_utt = ev.get("utt")
                 # the phone says when it has played it; do not wait for ever
@@ -504,7 +524,6 @@ class TalkCall:
             self.say("lost_words")
             await self.state("listening")
             return
-        self.heard_conf = ev.get("conf") or {}
         if drop:
             self.dropped[drop] = self.dropped.get(drop, 0) + 1
             await self.tell("caption", who="you", text=ev.get("text") or "", dropped=drop)
@@ -551,9 +570,9 @@ class TalkCall:
         self.asking = ev.get("n")
         self.talker.interrupt()
         text, lang = ev.get("text") or "", ev.get("lang") or self.lang
-        asyncio.ensure_future(self._ask(self.asking, "SAID: " + text, lang, text))
+        asyncio.ensure_future(self._ask(self.asking, "SAID: " + text, lang, text, conf=ev.get("conf") or {}))
 
-    async def _ask(self, n, body: str, lang: str, said: str, event: bool = False) -> None:
+    async def _ask(self, n, body: str, lang: str, said: str, event: bool = False, conf: dict | None = None) -> None:
         """Ask, and stream what is to be said to the engine as it is written:
         the first clause as soon as there is one, the rest once it is whole.
         A DO line is not said: it is done, and the call says what was."""
@@ -565,23 +584,34 @@ class TalkCall:
             if models.first_clause(so_far[4:]) and so_far[4:].strip() != "?":
                 self.engine.op("reply", n=n, text=so_far[4:], done=False, lang=lang)
                 streamed[0] = True
+        if not self.talker.alive() and await self.talker.revive():
+            self.sent_state = ""             # a new process knows nothing: the state goes again
         line, first = await self.talker.ask(self._message(body, lang), on_text)
         self.llm[n] = {"llm_first_ms": first, "llm_ms": int((time.monotonic() - t0) * 1000)}
         if n in self.by_n:
             self.by_n[n].update(self.llm[n])
-        if self.closing or self.asking != n:
+        if self.closing:
+            return
+        if self.asking != n:
+            if event:                        # the caller spoke first: told later, not lost
+                self._retell(n)
             return
         line = (line or "").strip().split("\n")[0].strip()
-        ev = {"lang": lang, "said": said, "event": event, "kind": "unclear"}
+        ev = {"lang": lang, "said": said, "event": event, "kind": "unclear", "conf": conf or {}}
         body = line[3:].strip() if line.startswith("SAY") else ""
         self.engine.op("reply", n=n, text="" if body == "?" else body, done=True, lang=lang)
         if body and body != "?":
             ev["kind"] = "say"
-        elif m := re.match(r"DO\s+(\w+)\s*([^|]*?)\s*(?:\|\s*(.*))?$", line):
-            ev.update(kind="do", verb=m.group(1).lower(), target=m.group(2).strip(), text=(m.group(3) or "").strip())
-        elif not line:
-            log.warning("call %s: the answering model gave no answer", self.id)
-            return self.say("failed")
+        else:
+            self.telling.pop(n, None)        # nothing to tell after all
+            if m := re.match(r"DO\s+(\w+)\s*([^|]*?)\s*(?:\|\s*(.*))?$", line):
+                ev.update(kind="do", verb=m.group(1).lower(), target=m.group(2).strip(),
+                          text=(m.group(3) or "").strip())
+                log.info("call %s: the answering model wrote DO %s %s", self.id, ev["verb"], ev["target"])
+            elif not line:
+                log.warning("call %s: no answer from the answering model (%s)", self.id, self.talker.error)
+                self._retell(n)
+                return self.say("limit" if self.talker.error == "limit" else "no_answer")
         await self._line(ev)
         self._tell_notices()
 
@@ -618,13 +648,13 @@ class TalkCall:
             # A bare yes or no with nothing to answer is not an instruction.
             await self.state("listening")
             return
+        why = policy.hand_off_refusal(said, ev.get("conf") or {})
         if ev.get("verb") in ("send", "start"):
-            why = policy.hand_off_refusal(said, self.heard_conf)
             if why:
                 log.info("call %s: not handed off (%s): %r", self.id, why, said)
                 return self.say("unclear")
-            return await self._hand_off(ev["verb"], ev.get("target") or "", faithful(text, said) if text else "")
-        await self._propose(ev.get("verb") or "", ev.get("target") or "", text)
+            return await self._hand_off(ev["verb"], ev.get("target") or "", faithful(text, said) or "")
+        await self._propose(ev.get("verb") or "", ev.get("target") or "", text, sure=why is None)
 
     # ── handing work off ──────────────────────────────────────────────────
     async def _hand_off(self, verb: str, target: str, text: str) -> None:
@@ -665,7 +695,10 @@ class TalkCall:
             self.say("handed_send", title=_clip(chat.get("title"), 50))
 
     # ── proposing, confirming, doing ──────────────────────────────────────
-    async def _propose(self, verb: str, target: str, text: str) -> None:
+    async def _propose(self, verb: str, target: str, text: str, sure: bool = False) -> None:
+        """Read back what a voice asked for, and wait for its yes. `sure`: it
+        was a whole sentence heard clearly, the bar a hand-off needs, which is
+        also enough to call back work this call handed off."""
         self.refresh()
         if verb == "bye":
             self.say("bye", tag="bye")
@@ -679,7 +712,7 @@ class TalkCall:
             if verb == "stop":
                 if chat.get("status") not in BUSY:
                     return self.say("not_running", title=p.title)
-                if chat["id"] in self.snap.touched:
+                if chat["id"] in self.snap.touched and sure:
                     # Work this call handed off, called back: nothing to confirm.
                     return await self._run(p)
                 self._stage(p, "readback_stop", title=p.title)
@@ -783,6 +816,13 @@ class TalkCall:
             return
         self._tell_notices()
 
+    def _retell(self, n) -> None:
+        """A chat's answer that was not heard after all goes back in line,
+        a few times at most."""
+        item = self.telling.pop(n, None)
+        if item and item[1].get("tries", 0) < 3:
+            self.notices.insert(0, (item[0], {**item[1], "tries": item[1].get("tries", 0) + 1}))
+
     def _tell_notices(self) -> None:
         """Say what happened in the chats: never over a question waiting for
         its yes. An approval in fixed words, at once; a chat's answer by the
@@ -801,6 +841,7 @@ class TalkCall:
                 quiet = False
                 self.events_told += 1
                 self.asking = n = f"e{self.events_told}"
+                self.telling[n] = (key, kw)
                 self.refresh()
                 text = f'EVENT: {self.snap.alias.get(kw["chat_id"], "")} "{kw["title"]}" finished'
                 asyncio.ensure_future(self._ask(n, text, self.lang, "", event=True))

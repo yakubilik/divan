@@ -173,7 +173,10 @@ is asked one throwaway question while the greeting plays, so the caller's
 first words do not wait for a program to start (1.3 s) or a cache to be
 written. The answer is streamed to the engine as it is written; its first
 clause is voiced at once (below). An answer still being written when the
-caller says something new is interrupted.
+caller says something new is interrupted. One that has not come in 10 s is
+given up on, in words, and waited out or the process stopped, so that it is
+never taken for the answer to the next question; a process that dies is
+started again once, and a plan's usage limit is said as such.
 
 Measured in exactly that form, 23 turns in Turkish and English against a
 made-up computer (small talk, the call's failures above, a fact, a hand-off,
@@ -352,17 +355,25 @@ back; instead:
    more, heard with the confidence a yes needs (`hand_off_refusal`). A word or
    two, a mumble, and the phrases the recogniser writes over silence (the
    pack's list, dropped before any model sees them) start nothing.
-2. **What is sent is what was said.** If fewer than two thirds of the model's
-   instruction are words the caller spoke, the caller's own sentence is sent
-   instead (`phrases.faithful`). A bare yes or no is never an instruction.
+2. **What is sent is what was said, whole.** The caller's own sentence goes,
+   never the model's tidier version of it: a word that version leaves out can
+   turn the meaning round ("tell it not to push to main" is "Push to main."
+   without its "not"). The model's version only tells whether the caller
+   spoke an instruction at all (`phrases.faithful`): when fewer than two
+   thirds of its words are the caller's, it is the model's own, as after
+   "yes, go for it" to something it offered, and nothing is sent. A bare yes
+   or no is never an instruction either.
 3. **The call says what it did**, in fixed words, once it is done ("I've
    handed that to a new chat in alpha. I'll tell you when it's back."), and the
    caller can call it back: a chat this call handed work to is stopped by voice
-   ("cancel that") without a read-back. A bare "cancel" or "stop" stops
-   nothing: it is what people say to a voice that is talking.
+   ("cancel that") without a read-back, on the same bar as a hand-off; a word
+   or two ("stop it") or a mumble is read back first. A bare "cancel" or
+   "stop" stops nothing: it is what people say to a voice that is talking.
 4. **Nothing said unasked acts.** When a chat answers, the model is told
    (`EVENT`) and says what it found; whatever it writes back to that, nobody
-   asked for it, and nothing is done.
+   asked for it, and nothing is done. What it found is told until it has been
+   heard: if the caller speaks first, or over it before a word of it, it is
+   told again at the next pause.
 
 What this does not do: a sentence that is whole as far as the recogniser can
 tell and still half an instruction ("tell the demo chat", and then a pause)
@@ -381,10 +392,10 @@ approval, and stopping a chat this call did not hand work to.
    phrase from the yes list; the recogniser must be confident of it; it must
    have 220 ms of speech in it; and the phone must have reported the read-back
    as played to its end. A yes spoken over the read-back is asked for again.
-   The confidence is the one heard without the names hint: with a hint ending
-   in a clipped chat title the same spoken Turkish yes scored -1.02 against -0.21
-   without, and -0.8 is the bar, so every short utterance heard below -0.5 is
-   heard a second time without it while a proposal waits (about 340 ms more, on those only).
+   While a proposal waits, what is said is heard without the names hint:
+   with a hint ending in a clipped chat title the same spoken Turkish yes
+   scored -1.02 against -0.21 without, -0.8 is the bar, and with long titles
+   in the hint the yes was written as another word.
    Anything else drops the proposal, and what was said is answered afresh.
 3. **A proposal lapses** after 25 s. A yes later than that is a yes to nothing.
 4. **Before that**, an utterance is not taken as speech at all when the
@@ -538,8 +549,12 @@ for a free voice.
 
 A daemon and an engine can be of different versions of the code (the daemon
 updates itself; a shared engine is restarted by whoever runs it). The engine
-says so, the daemon logs it and calls anyway: the two are a version apart and
-a call on mismatched code beats none. Nothing a client sends stops an engine.
+says so, the daemon logs it and calls anyway, as long as the two speak the
+same protocol (`wire.ENGINE`): a call on mismatched code beats none. Of
+different protocols they refuse each other, and the caller is told: an
+engine of the first protocol answers with a model of its own, which a daemon
+of this one never hears, and the other way round nothing would be said at
+all. Nothing a client sends stops an engine.
 The one engine a daemon does replace is its own: the one it started, known by
 the pid it wrote beside the socket in its own home, and only when no call is
 on it.
