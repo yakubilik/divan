@@ -149,6 +149,11 @@ async function main() {
   history.touch('a', 'chat', () => ({ v: 1, chat: { id: 'chat' },
     events: [{ event: 'message', chat_id: 'chat', seq: 1 }], at: Date.now(), truncated: false }));
   await history.flush();
+  const listExternal = Directory.prototype.list;
+  Directory.prototype.list = function () {
+    if (this.uri === external.uri) throw Error('dummy external cache failure');
+    return listExternal.call(this);
+  };
   OUTBOX_STORAGE.write = async () => { throw Error('dummy cleanup disk full'); };
   await assert.rejects(useStore.getState().removeHost('a', true), /cleanup disk full/);
   assert.equal(useStore.getState().hosts.length, 0, 'pairing removal was saved before cleanup failed');
@@ -161,7 +166,10 @@ async function main() {
   assert.equal(await history.load('a', 'chat'), null, 'retry finishes transcript cleanup too');
   assert.equal(C.diagramSizes.size + C.mediaSizes.size + C.mediaPosters.size, 0);
   assert.equal(disposed, 1);
-  assert.equal(sharedCopy.exists, false, 'Host removal purges completed external copies');
+  assert.equal(sharedCopy.exists, true, 'An external cache error cannot block mandatory queue and history removal');
+  Directory.prototype.list = listExternal;
+  require('../src/open-file.ts').clearExternalFiles('a');
+  assert.equal(sharedCopy.exists, false, 'A later cache cleanup can remove the failed copy');
   C.diagramSizes.set('account fixture', { w: 1, h: 1 });
   await useStore.getState().deleteAccount('dummy-account');
   assert.equal(C.diagramSizes.size, 0);

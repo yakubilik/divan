@@ -7,15 +7,12 @@ import { t } from './i18n';
 import { cacheKey } from './render-cache';
 
 const activeCopies = new Set<string>();
-const handoffs = new Map<string, { until: number; timer: ReturnType<typeof setTimeout> }>();
 const hostGenerations = new Map<string, number>();
 let cacheGeneration = 0;
-const HANDOFF_GRACE_MS = 60_000;
+const HANDOFF_GRACE_MS = 24 * 60 * 60 * 1000;
 
 function deleteCopy(entry: Directory | File) {
   if (entry.exists) entry.delete();
-  clearTimeout(handoffs.get(entry.uri)?.timer);
-  handoffs.delete(entry.uri);
 }
 
 function pruneExternalFiles(scope?: string, all = false) {
@@ -23,17 +20,19 @@ function pruneExternalFiles(scope?: string, all = false) {
   if (root.exists) for (const entry of root.list()) {
     if (scope && !entry.name.startsWith(`${scope}~`)) continue;
     if (activeCopies.has(entry.uri)) continue;
-    if (!all && (handoffs.get(entry.uri)?.until ?? 0) > Date.now()) continue;
+    const created = Number(entry.name.split('~')[1]);
+    const age = Date.now() - created;
+    if (!all && Number.isFinite(created) && age >= 0 && age < HANDOFF_GRACE_MS) continue;
     deleteCopy(entry);
   }
 }
 
-/** Startup purges orphaned copies; unpairing affects only that computer. */
+/** Startup prunes old copies; unpairing affects only that computer. */
 export function clearExternalFiles(hostId?: string) {
   const scope = hostId == null ? undefined : cacheKey(hostId);
   if (scope) hostGenerations.set(scope, (hostGenerations.get(scope) ?? 0) + 1);
   else cacheGeneration++;
-  if (Platform.OS !== 'web') pruneExternalFiles(scope, true);
+  if (Platform.OS !== 'web') pruneExternalFiles(scope, hostId != null);
 }
 
 type OpenFile = { localUri?: string; path: string; name: string };
@@ -85,14 +84,9 @@ async function withCachedFile(scope: string, generation: string, name: string, p
   } finally {
     activeCopies.delete(dir.uri);
     // Android resolves when its chooser returns; the recipient may still be
-    // opening the URI. Give each completed handoff a bounded grace period.
+    // opening the URI, or uploading lazily. Prune next-day copies on a later
+    // open/startup; never delete from a background timer under the recipient.
     if (!shared || Platform.OS !== 'android' || !current()) deleteCopy(dir);
-    else {
-      const timer = setTimeout(() => {
-        try { deleteCopy(dir); } catch (e) { console.warn('external files: cleanup failed', e); }
-      }, HANDOFF_GRACE_MS);
-      handoffs.set(dir.uri, { until: Date.now() + HANDOFF_GRACE_MS, timer });
-    }
   }
 }
 

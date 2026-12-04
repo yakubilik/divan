@@ -4,10 +4,7 @@ const assert = require('node:assert/strict');
 const Module = require('module');
 require('./render-divan.cjs');
 const opened = [], shared = [], downloads = [], attachments = [], copies = [];
-const cached = new Map(), timers = new Map();
-const setTimer = global.setTimeout, clearTimer = global.clearTimeout;
-global.setTimeout = (fn, delay) => { const timer = {}; timers.set(timer, { fn, delay }); return timer; };
-global.clearTimeout = (timer) => timers.delete(timer);
+const cached = new Map();
 let shareGate = null, downloadGate = null;
 let failed = false, bridgeFailed = false, sharingFailed = false, copyFailed = false, removed = 0;
 const platform = { OS: 'ios' };
@@ -104,7 +101,9 @@ const host = { host: '192.0.2.1', port: 8790, token: 'dummy-device-token', devic
   copyFailed = true;
   await assert.rejects(openFile({ ...document, localUri: 'content://dummy-provider/report' }, null), /Copy unavailable/);
   assert.equal(attachments.length, handoffs);
-  clearExternalFiles();
+  const cleanupNow = Date.now;
+  Date.now = () => cleanupNow() + 24 * 60 * 60 * 1000 + 1;
+  try { clearExternalFiles(); } finally { Date.now = cleanupNow; }
   assert.equal(cached.size, 0);
   copyFailed = false;
   await openFile(document, host);
@@ -113,9 +112,12 @@ const host = { host: '192.0.2.1', port: 8790, token: 'dummy-device-token', devic
   await openFile(document, host);
   assert.equal(cached.size, 2);
   assert(cached.has(previousCopy), 'A second open cannot delete a recipient handoff still in progress');
-  assert([...timers.values()].every(t => t.delay === 60000));
-  for (const { fn } of [...timers.values()]) fn();
-  assert.equal(cached.size, 0, 'Completed handoffs expire without another open');
+  clearExternalFiles();
+  assert.equal(cached.size, 2, 'Restart preserves recent Android handoffs for lazy readers');
+  const now = Date.now;
+  Date.now = () => now() + 24 * 60 * 60 * 1000 + 1;
+  try { clearExternalFiles(); } finally { Date.now = now; }
+  assert.equal(cached.size, 0, 'A next-day startup prunes old handoffs');
   clearExternalFiles();
   assert.equal(cached.size, 0, 'Startup and host removal clear old external copies');
   platform.OS = 'ios';
@@ -155,10 +157,8 @@ const host = { host: '192.0.2.1', port: 8790, token: 'dummy-device-token', devic
   assert.equal(cached.size, 2);
   clearExternalFiles('host-a');
   assert.equal(cached.size, 1, 'Unpairing removes only copies belonging to that host');
-  clearExternalFiles();
+  clearExternalFiles('host-b');
   assert.equal(cached.size, 0);
-  assert.equal(timers.size, 0);
-  global.setTimeout = setTimer; global.clearTimeout = clearTimer;
   platform.OS = 'web';
   global.fetch = async (url, options) => {
     assert(!url.includes(host.token));
