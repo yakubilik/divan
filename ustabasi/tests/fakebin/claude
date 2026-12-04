@@ -107,7 +107,8 @@ def record_session():
     for flag in ("--session-id", "--resume"):
         if flag in argv:
             sid = argv[argv.index(flag) + 1]
-    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    # like the real CLI: no CLAUDE_CONFIG_DIR means its own default, ~/.claude
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
     if not (sid and cfg):
         return
     slug = os.path.realpath(os.getcwd()).replace("/", "-")
