@@ -8,7 +8,7 @@ import type { ConnStatus } from './ws';
  *  which is the only description of a chat that exists: there is no message
  *  table, just `events` ordered by seq. */
 export type Item =
-  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean }
+  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean; legacy?: 'active' | 'pending' | 'done' }
   | { kind: 'assistant'; id: string; ts: number; segment: number; text: string; done: boolean; attachments?: any[];
       /** Set on what an agent's routine delivered on its own (docs/RESIDENTS.md). */
       origin?: { kind: string; title?: string; status?: string } }
@@ -79,14 +79,35 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
     items = items.map((item) => {
       if (item.kind !== 'user' || !states.has(Number(item.id.slice(1)))) return item;
       const state = states.get(Number(item.id.slice(1)));
-      return { ...item, queued: state === 'pending' || state === 'held' };
+      return { ...item, legacy: undefined, queued: state === 'pending' || state === 'held' };
+    });
+  }
+  // Old daemons only report arrival. Consume their FIFO at observed turn
+  // boundaries, never when the answer to an earlier message arrives.
+  const active = items.some((item) => item.kind === 'user' && item.legacy === 'active');
+  const terminal = ev.event === 'turn.done' || ev.event === 'turn.error';
+  const starts = ev.event === 'turn.started' ||
+    ((ev.event === 'message.assistant' || ev.event === 'text.delta') && !d.origin &&
+      items.some((item) => item.kind === 'user' && item.legacy === 'done'));
+  if (terminal || (starts && !active)) {
+    let consumed = false;
+    items = items.map((item) => {
+      if (item.kind !== 'user' || !item.legacy || item.legacy === 'done') return item;
+      if (terminal && d.stop_reason === 'interrupted' || terminal && item.legacy === 'active' ||
+          !active && !consumed && item.legacy === 'pending') {
+        consumed = true;
+        return { ...item, queued: false, legacy: terminal ? 'done' : 'active' };
+      }
+      return item;
     });
   }
   switch (ev.event) {
     case 'message.user':
       return [...items, {
         kind: 'user', id, ts, text: d.text ?? '',
-        attachments: d.attachments ?? [], queued: d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held'),
+        attachments: d.attachments ?? [],
+        legacy: d.delivery_state == null ? (d.queued ? 'pending' : 'active') : undefined,
+        queued: d.delivery_state == null ? !!d.queued : d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held'),
       }];
 
     case 'text.delta': {

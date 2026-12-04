@@ -554,6 +554,16 @@ than on the list.
 | `term.output` | – | `{term_id, data}` — what the shell printed, as text (UTF-8, bytes that are not are replaced), to the sockets attached to it only. Coalesced every 10 ms, at most 64 KB an event |
 | `term.exit` | – | `{term_id, code}` — the shell ended: `exit`, `term.close`, or the reaper. `code` is its exit status, negative for a signal |
 
+Older daemons send only the arrival-time `queued`/`held` flags. Clients keep
+those messages queued through the preceding turn, consume them in FIFO order
+on the next observed `turn.started`, and reconcile completed turns from
+`turn.done`/`turn.error`. A later answer after that boundary can establish that
+the next message started when a live start event was missed. This fallback does
+not override explicit delivery states. Old history cannot prove a pending
+message's current state until a later turn boundary is available. The phone
+may cache `_clientTurnStarted` in the preceding event's data as local evidence;
+it is never sent as a request or assigned a synthetic durable sequence.
+
 Chat `status`: `idle | running | awaiting_approval`.
 
 What the chat lists light a row with, on the chat (not per device), none of it moving `updated_at`:

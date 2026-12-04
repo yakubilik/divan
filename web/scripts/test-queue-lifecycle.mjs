@@ -49,7 +49,20 @@ try {
   for (const state of ['cancelled', 'failed', 'done', 'unknown']) {
     items = []; feed(user(1, notice, 'held')); feed(change(2, 1, state)); await badges([false]);
   }
-  items = []; [user(1, 'Legacy dummy'), user(2, notice)].forEach(feed); await badges([false, false]);
+  items = [];
+  [event(1, 'message.user', { text: 'First legacy' }), user(2, 'Legacy dummy'), user(3, notice)].forEach(feed);
+  await badges([false, true, true]);
+  feed(event(4, 'message.assistant', { text: 'First answer' })); await badges([false, true, true]);
+  feed(event(5, 'turn.done', {})); await badges([false, true, true]);
+  const cold = items;
+  feed(event(null, 'turn.started', {})); await badges([false, false, true]);
+  feed(event(6, 'message.assistant', { text: 'Second answer' })); await badges([false, false, true]);
+  feed(event(7, 'turn.done', {})); await badges([false, false, true]);
+  feed(event(8, 'turn.done', {})); await badges([false, false, false]);
+  items = cold; feed(event(6, 'message.assistant', { text: 'Second answer' })); await badges([false, false, true]);
+  feed(event(7, 'turn.done', {})); feed(event(8, 'turn.done', {})); await badges([false, false, false]);
+  items = []; feed(user(1, 'Held dummy')); feed(event(null, 'turn.started', {})); await badges([false]);
+  items = []; feed(user(1, 'Cancelled dummy')); feed(event(2, 'turn.done', { stop_reason: 'interrupted' })); await badges([false]);
   items = []; [user(1, 'Completed dummy', 'done'), user(2, notice, 'done')].forEach(feed); await badges([false, false]);
   // Exercise the real log store's reconnect paging and buffered live dispatch.
   RacClient.prototype.connect = function () {};

@@ -744,10 +744,20 @@ export const useStore = create<State>((set, get) => {
     // bubble is done, whether or not this chat's events are kept here.
     if (ev.event === 'message.user' && ev.data?.client_id) outbox.seen([ev.data.client_id]);
     switch (ev.event) {
-      case 'turn.started':
+      case 'turn.started': {
+        // Keep live start evidence beside its durable predecessor. A synthetic
+        // sequence would corrupt pagination; old daemons do not persist starts.
+        const list = s.events[cid];
+        if (s.loadedChats[cid] && !s.later[cid] && list?.length &&
+            list.some((event) => event.event === 'message.user' && event.data?.delivery_state == null && event.data?.queued)) {
+          const last = list[list.length - 1];
+          set({ events: { ...s.events, [cid]: [...list.slice(0, -1),
+            { ...last, data: { ...last.data, _clientTurnStarted: true } }] } });
+        }
         set({ busy: { ...s.busy, [cid]: true }, live: { ...s.live, [cid]: null },
               progress: { ...s.progress, [cid]: null }, thinking: { ...s.thinking, [cid]: '' } });
         return;
+      }
       case 'text.delta':
         bufferDelta(cid, ev.data.segment as number, ev.data.text as string);
         return;
@@ -1978,6 +1988,7 @@ export interface TimelineItem {
   key: string;
   kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch' | 'learned';
   data: any;
+  legacy?: 'active' | 'pending' | 'done';
   result?: any;
   decision?: string | null;
   /** Why an `expired` approval expired: 'timeout', or 'restart' when the daemon dropped it. */
@@ -1991,21 +2002,41 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   const toolIdx = new Map<string, number>();
   const userIdx = new Map<number, number>();
   const apprIdx = new Map<string, number>();
+  function legacyBoundary(event: string, data: any) {
+    const active = items.some((item) => item.legacy === 'active');
+    const terminal = event === 'turn.done' || event === 'turn.error';
+    const starts = event === 'turn.started' || (event === 'message.assistant' && !data?.origin &&
+      items.some((item) => item.legacy === 'done'));
+    if (!terminal && !(starts && !active)) return;
+    let consumed = false;
+    for (const item of items) {
+      if (!item.legacy || item.legacy === 'done') continue;
+      if (terminal && data?.stop_reason === 'interrupted' || terminal && item.legacy === 'active' ||
+          !active && !consumed && item.legacy === 'pending') {
+        consumed = true;
+        item.legacy = terminal ? 'done' : 'active';
+        item.data = { ...item.data, queued: false };
+      }
+    }
+  }
   for (const ev of events) {
     if (['message.delivery', 'turn.done', 'turn.error'].includes(ev.event) && Array.isArray(ev.data?.deliveries)) {
       for (const row of ev.data.deliveries) {
         const i = userIdx.get(row.seq);
         if (i == null) continue;
         const item = items[i];
-        items[i] = { ...item, data: { ...item.data, delivery_state: row.state,
+        items[i] = { ...item, legacy: undefined, data: { ...item.data, delivery_state: row.state,
           queued: row.state === 'pending' || row.state === 'held' } };
       }
     }
+    legacyBoundary(ev.event, ev.data);
     switch (ev.event) {
       case 'message.user':
         if (ev.seq != null) userIdx.set(ev.seq, items.length);
-        items.push({ key: `u${ev.seq}`, kind: 'user', data: { ...ev.data,
-          queued: ev.data?.queued !== false && (ev.data?.delivery_state === 'pending' || ev.data?.delivery_state === 'held') } }); break;
+        items.push({ key: `u${ev.seq}`, kind: 'user',
+          legacy: ev.data?.delivery_state == null ? (ev.data?.queued ? 'pending' : 'active') : undefined,
+          data: { ...ev.data, queued: ev.data?.delivery_state == null ? !!ev.data?.queued :
+            ev.data?.queued !== false && (ev.data?.delivery_state === 'pending' || ev.data?.delivery_state === 'held') } }); break;
       case 'message.assistant': items.push({ key: `a${ev.seq}`, kind: 'assistant', data: ev.data, ts: ev.ts }); break;
       case 'tool.use': toolIdx.set(ev.data.id, items.length); items.push({ key: `t${ev.seq}`, kind: 'tool', data: ev.data }); break;
       case 'tool.result': { const i = toolIdx.get(ev.data.id); if (i != null) items[i] = { ...items[i], result: ev.data }; break; }
@@ -2029,6 +2060,7 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
       // Hermes's review after a turn, shown only when it changed something.
       case 'hermes.review': if (ev.data?.actions?.length) items.push({ key: `h${ev.seq}`, kind: 'learned', data: ev.data }); break;
     }
+    if (ev.data?._clientTurnStarted) legacyBoundary('turn.started', {});
   }
   return groupTools(items);
 }
