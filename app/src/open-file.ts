@@ -5,15 +5,32 @@ import { reach } from './reach';
 import { httpBase } from './ws';
 import { t } from './i18n';
 
+const activeCopies = new Set<string>();
+let cacheGeneration = 0;
+
+function pruneExternalFiles() {
+  const root = new Directory(Paths.cache, 'external-files');
+  if (root.exists) for (const entry of root.list()) {
+    if (!activeCopies.has(entry.uri)) entry.delete();
+  }
+}
+
+/** Startup and unpairing purge completed copies; active handoffs own their cleanup. */
+export function clearExternalFiles() {
+  cacheGeneration++;
+  if (Platform.OS !== 'web') pruneExternalFiles();
+}
+
 type OpenFile = { localUri?: string; path: string; name: string };
 
 /** External viewers receive only a local copy, never the device credential. */
 export async function openFile(item: OpenFile, host: HostConfig | null, share = false): Promise<void> {
+  const generation = cacheGeneration;
   if (item.localUri && /^(file|content|blob):/.test(item.localUri)) {
     if (Platform.OS === 'android' && item.localUri.startsWith('content:')) {
       // Sharing accepts app-owned files; retain the picked file's name and type
       // while copying a provider URI into our cache before granting access.
-      await withCachedFile(item.name, async (file) => { new File(item.localUri!).copy(file); return file; });
+      await withCachedFile(generation, item.name, async (file) => { new File(item.localUri!).copy(file); return file; });
     } else if (share || Platform.OS === 'android') await shareFile(item.localUri);
     else await Linking.openURL(item.localUri);
     return;
@@ -30,22 +47,29 @@ export async function openFile(item: OpenFile, host: HostConfig | null, share = 
     finally { setTimeout(() => URL.revokeObjectURL(local), 60_000); }
     return;
   }
-  await withCachedFile(item.name, (file) => File.downloadFileAsync(url, file, { headers }));
+  await withCachedFile(generation, item.name, (file) => File.downloadFileAsync(url, file, { headers }));
 }
 
-async function withCachedFile(name: string, prepare: (file: File) => Promise<{ uri: string }>): Promise<void> {
+async function withCachedFile(generation: number, name: string, prepare: (file: File) => Promise<{ uri: string }>): Promise<void> {
+  if (generation !== cacheGeneration) throw new Error(t('fileOpenFailed'));
+  pruneExternalFiles();
   // Separate directories prevent equal filenames from different computers
   // overwriting each other while a viewer is still using a copy.
   const dir = new Directory(Paths.cache, 'external-files', `${Date.now()}-${Math.random().toString(36).slice(2)}`);
   dir.create({ intermediates: true });
+  activeCopies.add(dir.uri);
+  let shared = false;
   name = name.replace(/[\\/\x00-\x1f]/g, '_');
   try {
     const file = await prepare(new File(dir, name && name !== '.' && name !== '..' ? name : 'document'));
+    if (generation !== cacheGeneration) throw new Error(t('fileOpenFailed'));
     await shareFile(file.uri);
-  } catch (e) {
-    // A failed download may leave a partial file on Android.
-    if (dir.exists) dir.delete();
-    throw e;
+    shared = true;
+  } finally {
+    activeCopies.delete(dir.uri);
+    // Android resolves when its chooser returns; the recipient may still be
+    // opening the URI. Keep that copy until the next open, startup or unpair.
+    if ((!shared || Platform.OS !== 'android' || generation !== cacheGeneration) && dir.exists) dir.delete();
   }
 }
 

@@ -4,12 +4,16 @@ const assert = require('node:assert/strict');
 const Module = require('module');
 require('./render-divan.cjs');
 const opened = [], shared = [], downloads = [], attachments = [], copies = [];
+const cached = new Map();
+let shareGate = null, downloadGate = null;
 let failed = false, bridgeFailed = false, sharingFailed = false, copyFailed = false, removed = 0;
 const platform = { OS: 'ios' };
 class Directory {
-  constructor(...parts) { this.uri = parts.join('/'); this.exists = true; }
-  create() {}
-  delete() { removed++; }
+  constructor(...parts) { this.uri = parts.map(p => typeof p === 'string' ? p : p.uri).join('/'); }
+  get exists() { return cached.has(this.uri) || [...cached.keys()].some(uri => uri.startsWith(this.uri + '/')); }
+  create() { cached.set(this.uri, this); }
+  list() { return [...cached.values()].filter(dir => dir.uri.startsWith(this.uri + '/')); }
+  delete() { removed++; cached.delete(this.uri); }
 }
 class File {
   constructor(dir, name) { this.uri = name === undefined ? dir : `${dir.uri}/${name}`; }
@@ -17,6 +21,7 @@ class File {
   copy(file) { if (copyFailed) throw Error('Copy unavailable'); copies.push({ from: this.uri, to: file.uri }); }
   static async downloadFileAsync(url, file, options) {
     downloads.push({ url, options });
+    if (downloadGate) await downloadGate;
     if (failed) throw Error('Download unavailable');
     return file;
   }
@@ -25,7 +30,7 @@ const previous = Module._load;
 Module._load = function (name, parent, main) {
   if (name === 'react-native') return { Platform: platform,
     Linking: { openURL: async (uri) => opened.push(uri) },
-    Share: { share: async (data) => shared.push(data) } };
+    Share: { share: async (data) => { shared.push(data); if (shareGate) await shareGate; } } };
   if (name === 'expo-file-system') return { File, Directory, Paths: { cache: 'file:///cache' } };
   if (name === 'expo-sharing') return { shareAsync: async (uri, options) => {
     if (sharingFailed) throw Error('Sharing unavailable');
@@ -38,7 +43,7 @@ Module._load = function (name, parent, main) {
   } };
   return previous.call(this, name, parent, main);
 };
-const { openFile } = require('../src/open-file.ts');
+const { openFile, clearExternalFiles } = require('../src/open-file.ts');
 const document = { path: '/dummy/report.pdf', name: 'report.pdf' };
 const host = { host: '192.0.2.1', port: 8790, token: 'dummy-device-token' };
 (async () => {
@@ -46,6 +51,7 @@ const host = { host: '192.0.2.1', port: 8790, token: 'dummy-device-token' };
   assert.deepEqual(opened, ['file:///dummy/local.pdf']);
   assert.equal(downloads.length, 0);
   await openFile(document, host);
+  assert.equal(cached.size, 0, 'Completed iOS handoffs release the downloaded copy');
   assert.equal(downloads[0].url, 'http://192.0.2.1:8790/files?path=%2Fdummy%2Freport.pdf');
   assert.deepEqual(downloads[0].options, { headers: { Authorization: 'Bearer dummy-device-token' } });
   assert(shared[0].url.startsWith('file:///cache/external-files/'));
@@ -59,7 +65,7 @@ const host = { host: '192.0.2.1', port: 8790, token: 'dummy-device-token' };
   const count = shared.length;
   await assert.rejects(openFile(document, linked), /Download unavailable/);
   assert.equal(shared.length, count);
-  assert.equal(removed, 1);
+  assert.equal(cached.size, 0);
   bridgeFailed = true;
   const attempts = downloads.length;
   await assert.rejects(openFile(document, linked), /Bridge unavailable/);
@@ -94,7 +100,37 @@ const host = { host: '192.0.2.1', port: 8790, token: 'dummy-device-token' };
   copyFailed = true;
   await assert.rejects(openFile({ ...document, localUri: 'content://dummy-provider/report' }, null), /Copy unavailable/);
   assert.equal(attachments.length, handoffs);
-  assert.equal(removed, 3);
+  assert.equal(cached.size, 0);
+  copyFailed = false;
+  await openFile(document, host);
+  assert.equal(cached.size, 1, 'Android keeps the file through the external handoff');
+  const previousCopy = [...cached.keys()][0];
+  await openFile(document, host);
+  assert.equal(cached.size, 1);
+  assert(!cached.has(previousCopy), 'The next open clears a completed Android handoff');
+  clearExternalFiles();
+  assert.equal(cached.size, 0, 'Startup and host removal clear old external copies');
+  platform.OS = 'ios';
+  let releaseShare;
+  shareGate = new Promise(resolve => { releaseShare = resolve; });
+  const inUse = openFile(document, host);
+  await new Promise(setImmediate);
+  assert.equal(cached.size, 1);
+  clearExternalFiles();
+  assert.equal(cached.size, 1, 'An active share keeps its file until native completion');
+  releaseShare(); await inUse; shareGate = null;
+  assert.equal(cached.size, 0);
+  let releaseDownload;
+  downloadGate = new Promise(resolve => { releaseDownload = resolve; });
+  const downloading = openFile(document, host);
+  await new Promise(setImmediate);
+  const beforeRemoval = shared.length;
+  clearExternalFiles();
+  releaseDownload();
+  await assert.rejects(downloading, /file could not be opened/);
+  downloadGate = null;
+  assert.equal(shared.length, beforeRemoval, 'Removed-host downloads cannot open after cleanup');
+  assert.equal(cached.size, 0);
   platform.OS = 'web';
   global.fetch = async (url, options) => {
     assert(!url.includes(host.token));

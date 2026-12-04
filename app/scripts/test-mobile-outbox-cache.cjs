@@ -27,6 +27,12 @@ function rig(storage = OUTBOX_STORAGE) {
 }
 async function main() {
   reset();
+  const startupRoot = new Directory(Paths.cache, 'external-files');
+  startupRoot.create();
+  const startupCopy = new File(startupRoot, 'old-share.pdf');
+  startupCopy.write('fixture');
+  await useStore.getState().init();
+  assert.equal(startupCopy.exists, false, 'Startup purges previous-session copies');
   const old = new File(Paths.document, 'outbox.json');
   old.write('[]');
   const fixture = JSON.stringify([{ client_id: 'fixture', host: 'a', chat_id: 'chat', text: 'fixture', attachments: [], at: 1, state: 'sending' }]);
@@ -110,6 +116,10 @@ async function main() {
   C.diagramSizes.set('dummy-diagram', { w: 1, h: 2 });
   C.mediaSizes.set('dummy-photo', { w: 3, h: 4 });
 
+  const external = new Directory(Paths.cache, 'external-files');
+  external.create();
+  const sharedCopy = new File(external, 'old-share.pdf');
+  sharedCopy.write('fixture');
   // The actual host-removal action owns both cache and queue cleanup.
   const host = { id: 'a', device_id: 'a', host: 'dummy.invalid', port: 8790, token: 'dummy', name: 'Fixture' };
   useStore.setState({ ready: true, host, hosts: [host], activeHostId: 'a' });
@@ -151,6 +161,7 @@ async function main() {
   assert.equal(await history.load('a', 'chat'), null, 'retry finishes transcript cleanup too');
   assert.equal(C.diagramSizes.size + C.mediaSizes.size + C.mediaPosters.size, 0);
   assert.equal(disposed, 1);
+  assert.equal(sharedCopy.exists, false, 'Host removal purges completed external copies');
   C.diagramSizes.set('account fixture', { w: 1, h: 1 });
   await useStore.getState().deleteAccount('dummy-account');
   assert.equal(C.diagramSizes.size, 0);

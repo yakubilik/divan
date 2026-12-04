@@ -14,6 +14,7 @@ import { missed, opening, took, type Open, type Say } from './card';
 import { filed, NO_DRAFT, type ComposeDraft, type Filing } from './compose';
 import { delivered, Outbox, type OutMsg } from './outbox';
 import { OUTBOX_STORAGE } from './outbox-storage';
+import { clearExternalFiles } from './open-file';
 import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
 import { keepPacksIn, setPacks, type Pack } from './lang';
@@ -1047,6 +1048,7 @@ export const useStore = create<State>((set, get) => {
     if (running) return running;
     const work = (async () => {
       try {
+        clearExternalFiles();
         await outbox.forgetHost(id);
         await history.forgetHost(id, true);
         await SecureStore.setItemAsync(HOSTS_KEY, storedHosts(get().hosts, id));
@@ -1118,6 +1120,7 @@ export const useStore = create<State>((set, get) => {
     chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
 
     init: async () => {
+      try { clearExternalFiles(); } catch (e) { console.warn('external files: cleanup failed', e); }
       void history.prune();
       const saved = await loadJSON<(StoredHost | RemovedHost)[]>(HOSTS_KEY, []);
       let hosts = Array.isArray(saved) ? saved.filter((h): h is StoredHost => !('removed' in h)) : [];
