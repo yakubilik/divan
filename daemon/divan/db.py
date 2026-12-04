@@ -273,9 +273,12 @@ class DB:
 
     def delivery_state(self, seq: int, state: str, turn_id: str | None = None) -> dict | None:
         with self._lock, self._c:
-            self._c.execute("UPDATE deliveries SET state=?, turn_id=?, "
+            changed = self._c.execute("UPDATE deliveries SET state=?, turn_id=?, "
                             "attempts=attempts+CASE WHEN ?='running' THEN 1 ELSE 0 END "
-                            "WHERE seq=?", (state, turn_id, state, seq))
+                            "WHERE seq=? AND state IN ('pending', 'held', 'running')",
+                            (state, turn_id, state, seq))
+            if not changed.rowcount:
+                return None
             row = self._c.execute("SELECT chat_id FROM deliveries WHERE seq=?", (seq,)).fetchone()
             return self._delivery_event(row["chat_id"], [{"seq": seq, "state": state}]) if row else None
 

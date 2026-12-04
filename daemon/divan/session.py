@@ -205,6 +205,7 @@ class ChatSession:
         self._owned_deliveries: set[int] = set()
         self._turn_id: str | None = None
         self._stopped = asyncio.Event()
+        self._interrupting = 0
         # When the last message from the phone still owed a push was sent
         # (`_finish`). Read back from disk, so a turn that outlives a daemon
         # restart is still pushed: one newer than the chat's last idle was
@@ -830,15 +831,16 @@ class ChatSession:
             # before accepting an idle send; a refusal leaves its original ID
             # and outbox bubble usable, without granting automatic recovery.
             self._stopped.clear()
-            await self._prepare_delivery(text, attachments, None,
-                                         announce=None if silent else said, views_locked=views_locked)
+            if not await self._prepare_delivery(text, attachments, None,
+                                                announce=None if silent else said, views_locked=views_locked):
+                return False
             self._unsaid = text if silent else None
             self.running = asyncio.create_task(self._run(text, attachments))
         return False
 
     async def _prepare_delivery(self, text: str, attachments: list[dict] | None,
                                 seq: int | None, announce: dict | None = None, *,
-                                views_locked: bool = False) -> None:
+                                views_locked: bool = False) -> bool:
         try:
             await self._prepare(text, attachments)
             chat = self.db.get_chat(self.chat_id)
@@ -887,7 +889,10 @@ class ChatSession:
                     self._recap_now()
         except Exception:
             log.exception("could not update metadata for an admitted message")
-        await self._start_delivery(seq)
+        started = await self._start_delivery(seq)
+        if not started:
+            await self._finish(last_preview="Stopped")
+        return started
 
     async def _broadcast_delivery(self, event: dict | None) -> None:
         if event is not None:
@@ -896,13 +901,17 @@ class ChatSession:
             except Exception:
                 log.exception("could not broadcast delivery state; reconnect will replay it")
 
-    async def _start_delivery(self, seq: int | None) -> None:
+    async def _start_delivery(self, seq: int | None) -> bool:
         if self._stopped.is_set():
-            return
+            return False
         self._turn_id = new_id()
         if seq is not None:
-            await self._broadcast_delivery(self.db.delivery_state(seq, "running", self._turn_id))
+            event = self.db.delivery_state(seq, "running", self._turn_id)
+            if event is None:
+                return False
+            await self._broadcast_delivery(event)
             self._owned_deliveries.add(seq)
+        return True
 
     async def hold(self, text: str, attachments: list[dict] | None,
                    client_id: str | None = None, phone: bool = False) -> tuple[str, list[dict]]:
@@ -929,7 +938,8 @@ class ChatSession:
                 self.queued.append((text, attachments or [], seq))
                 return True
             self._stopped.clear()
-            await self._prepare_delivery(text, attachments, seq)
+            if not await self._prepare_delivery(text, attachments, seq):
+                return False
             self.running = asyncio.create_task(self._run(text, attachments))
             return True
 
@@ -1196,6 +1206,8 @@ class ChatSession:
                 continue
             while True:
                 async with self.lock:
+                    if self._interrupting:
+                        return
                     if not self.queued:
                         # Nothing was asked, but the model may have carried on by
                         # itself while this turn ran — a background agent that
@@ -1213,7 +1225,8 @@ class ChatSession:
                 # A queued message was already announced when it arrived; it only
                 # needs the provider and the status that a fresh send would set up.
                 try:
-                    await self._prepare_delivery(text, attachments, seq)
+                    if not await self._prepare_delivery(text, attachments, seq):
+                        continue
                 except Exception as exc:
                     log.exception("queued turn could not start")
                     await self._finish(last_preview=f"Error: {exc}"[:200])
@@ -1477,13 +1490,19 @@ class ChatSession:
             await self.notify("done", self.db.get_chat(self.chat_id) or {})
 
     async def interrupt(self) -> None:
-        self._stopped.set()
-        self._handover = None
-        # Stopping means stopping: what was waiting in line never asked to be
-        # sent to an agent the user just cut off.
-        async with self.lock:
-            self.queued.clear()
-            await self._broadcast_delivery(self.db.cancel_deliveries(self.chat_id))
+        self._interrupting += 1
+        try:
+            self._stopped.set()
+            self._handover = None
+            # Stopping means stopping: what was waiting in line never asked to be
+            # sent to an agent the user just cut off.
+            async with self.lock:
+                # A fresh send may have cleared the flag while Stop waited here.
+                self._stopped.set()
+                self.queued.clear()
+                await self._broadcast_delivery(self.db.cancel_deliveries(self.chat_id))
+        finally:
+            self._interrupting -= 1
         for fut in self.pending.values():
             if not fut.done():
                 fut.set_result("deny")
