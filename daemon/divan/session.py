@@ -1207,6 +1207,8 @@ class ChatSession:
             while True:
                 async with self.lock:
                     if self._interrupting:
+                        self.queued.clear()
+                        await self._finish(last_preview="Stopped")
                         return
                     if not self.queued:
                         # Nothing was asked, but the model may have carried on by

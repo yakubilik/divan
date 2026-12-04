@@ -52,6 +52,7 @@ def test_stop_during_queue_transition(rig):
         print("Stop during queued turn:",stopped_state,"->",final, "provider:",calls)
         assert stopped_state == final == 'cancelled'
         assert calls == ['First dummy']
+        assert host.db.get_chat(cid)['status'] == 'idle'
     asyncio.run(asyncio.wait_for(exercise(),4))
 
 
