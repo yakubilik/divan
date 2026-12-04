@@ -632,6 +632,9 @@ class ChatSession:
         in its preview, so the list says why nothing is happening and when it
         will. Whatever is queued behind the turn waits with it.
         """
+        stopped = getattr(self, "_stopped", None)
+        if stopped is not None and stopped.is_set():
+            return False
         self._wake = asyncio.Event()
         try:
             at = time.strftime("%H:%M", time.localtime(until))
@@ -654,8 +657,6 @@ class ChatSession:
         again: the account that came back may not be the one the chat is on.
         """
         for _ in range(MAX_WAITS):
-            if self._stopped.is_set():
-                return None
             if not isinstance(plan, Wait):
                 break
             if not await self._wait_for_reset(plan.until, plan.stay):
@@ -663,14 +664,20 @@ class ChatSession:
             chat = self.db.get_chat(self.chat_id) or chat
             # A CLI process that sat through a long sleep is not one to trust.
             self.dirty = True
+            if self._stopped.is_set():
+                return None
             try:
                 plan = await self.pool_pick(chat) if self.pool_pick else None
+                if self._stopped.is_set():
+                    return None
             except Exception:
                 log.exception("the pool could not choose an account after the wait")
                 plan = None
         if isinstance(plan, str) and plan != chat.get("account_id"):
+            if self._stopped.is_set():
+                return None
             chat = await self._rebind(chat, plan, reason)
-        return chat
+        return None if self._stopped.is_set() else chat
 
     async def _rebind(self, chat: dict, account_id: str, reason: str) -> dict:
         """Point the chat at another sign-in, and say so on the timeline.
@@ -973,6 +980,9 @@ class ChatSession:
         chat = await self._pool_before_turn(chat)
         if self.dirty:
             await self._rebuild()
+        if self.resolve_account:
+            # A credential replacement fences already-built idle providers too.
+            self.resolve_account(chat)
         if self.provider is None:
             self.provider = self._build_provider(chat)
             self._recap_pending = True
