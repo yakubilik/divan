@@ -515,7 +515,7 @@ def stub_host(db, accounts, sessions, **settings):
     host._sweep_later = host.swept.append
     for name in ("_limit_rows", "_sessions_on", "_pool_next", "_pool_next_for", "_pool_plan",
                  "_pool_on", "_pool_pick", "_pool_sweep", "_remember_limits", "_fresh_usage",
-                 "_recheck_blocked"):
+                 "_recheck_blocked", "_pool_codex"):
         setattr(host, name, getattr(Server, name).__get__(host))
     host._learn_steps = Server._learn_steps          # a staticmethod, not bound
     host.pool = Pool(Settings.from_dict({"enabled": True, **settings}),
@@ -1188,6 +1188,57 @@ async def scenario_auth(db) -> None:
         session_mod.AUTH_RETRY_DELAY_S = real_delay
 
 
+async def scenario_codex_when_spent(db) -> None:
+    """Every Claude sign-in spent for hours: a chat that has never run opens on
+    Codex instead of waiting; one with a conversation still waits (4 Dec 2026)."""
+    print("\na new chat goes to Codex when Claude is spent")
+    import divan.server as server_mod
+    real_refresh = server_mod.acct.refresh
+    server_mod.acct.refresh = lambda a: (setattr(a, "logged_in", True), a)[1]
+    try:
+        accounts = {
+            "acct-2": Account(id="acct-2", provider="claude", label="second", home="/tmp/a2", created_at=2),
+            "acct-3": Account(id="acct-3", provider="claude", label="third", home="/tmp/a3", created_at=3),
+            "cx": Account(id="cx", provider="codex", label="codex", home="/tmp/cx", created_at=4),
+        }
+        spent = {"five_hour": {"window": "five_hour", "status": "rejected", "utilization": 1.0,
+                               "resets_at": time.time() + 4 * HOUR, "at": time.time()}}
+
+        async def first_message(ran_before: bool):
+            chat = db.create_chat(title="t", provider="claude", model="opus", effort="high",
+                                  perm_mode="ask", cwd="/tmp", account_id="acct-2")
+            if ran_before:
+                db.append_event(chat["id"], "turn.done", {})
+            sessions: dict = {}
+            host = stub_host(db, accounts, sessions, order={"claude": ["acct-2", "acct-3"]})
+            host.limits.update({"acct-2": spent, "acct-3": spent})
+            s, built, events, _ = make_session(db, chat, host._pool_pick, host._pool_next_for)
+            sessions[chat["id"]] = s
+            await s.send("hello", None)
+            for _ in range(50):
+                if (built and built[-1].prompts) or any(e == "pool.waiting" for e, _ in events):
+                    break
+                await asyncio.sleep(0.02)
+            return s, db.get_chat(chat["id"]), built, events
+
+        s, chat, built, events = await first_message(False)
+        await asyncio.wait_for(s.running, 2)
+        check(chat["provider"] == "codex" and chat["account_id"] == "cx",
+              "a chat that never ran moves to Codex", f"{chat['provider']} {chat['account_id']}")
+        check(chat["model"] != "opus" and chat["effort"] == "high", "with a Codex model, same effort",
+              f"{chat['model']} {chat['effort']}")
+        check(not any(e == "pool.waiting" for e, _ in events) and built and built[-1].prompts,
+              "and runs now instead of waiting")
+
+        s, chat, built, events = await first_message(True)
+        check(chat["provider"] == "claude" and any(e == "pool.waiting" for e, _ in events),
+              "a chat with a conversation still waits for Claude")
+        await s.interrupt()
+        await asyncio.wait_for(s.running, 2)
+    finally:
+        server_mod.acct.refresh = real_refresh
+
+
 async def main() -> None:
     scenario_reading()
     scenario_never_spend()
@@ -1204,6 +1255,7 @@ async def main() -> None:
         await scenario_stop_first(db)
         await scenario_nowhere_to_go(db)
         await scenario_wait_it_out(db)
+        await scenario_codex_when_spent(db)
         await scenario_killed(db)
         await scenario_auth(db)
     print()

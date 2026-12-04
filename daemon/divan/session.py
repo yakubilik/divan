@@ -614,11 +614,11 @@ class ChatSession:
             except Exception:
                 log.exception("the pool could not choose an account after the wait")
                 plan = None
-        if isinstance(plan, str) and plan != chat.get("account_id"):
+        if isinstance(plan, (str, dict)) and plan != chat.get("account_id"):
             chat = await self._rebind(chat, plan, reason)
         return chat
 
-    async def _rebind(self, chat: dict, account_id: str, reason: str) -> dict:
+    async def _rebind(self, chat: dict, account_id: str | dict, reason: str) -> dict:
         """Point the chat at another sign-in, and say so on the timeline.
 
         The resume id stays behind with the old account. It names a transcript
@@ -627,11 +627,12 @@ class ChatSession:
         instead of waking up blank behind a long conversation.
         """
         was = chat.get("account_id")
-        updated = self.db.update_chat(self.chat_id, account_id=account_id,
-                                      provider_session_id=None) or chat
+        # A dict from the pool also moves the chat to another provider.
+        fields = account_id if isinstance(account_id, dict) else {"account_id": account_id}
+        updated = self.db.update_chat(self.chat_id, provider_session_id=None, **fields) or chat
         await self.emit("account.switched", {
-            "from": was, "to": account_id, "reason": reason,
-            "provider": chat.get("provider"),
+            "from": was, "to": fields["account_id"], "reason": reason,
+            "provider": updated.get("provider"),
         }, True)
         self.dirty = True
         return updated
