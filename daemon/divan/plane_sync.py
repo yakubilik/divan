@@ -257,7 +257,8 @@ class PlaneSync:
             batch = {"items": items, "watermark": watermark}
             self.state["pending"][pid] = batch
             self._save()
-        elif any(item.get("queue_retry") or item.get("http_retry") for item in batch["items"]):
+        elif any(item.get("queue_retry") or item.get("http_retry") or item.get("item_retry")
+                 for item in batch["items"]):
             # Retry one card without stopping intake for its project. Keep HTTP
             # progress (such as a completed return PATCH) when newer edits arrive.
             fresh, watermark = await self._changed(c, pid, batch["watermark"])
@@ -286,6 +287,12 @@ class PlaneSync:
                             "removed" if complete else "retry", error)
                 if not complete:
                     item["http_retry"] = True
+            except Exception as error:
+                # Local validation and malformed remote data are card failures,
+                # too. Keep any completed side effects and admit newer edits.
+                complete = False
+                item["item_retry"] = True
+                log.warning("plane item %s retry: %s", item["id"], error)
             batch["items"].pop(0)
             if not complete:
                 batch["items"].append(item)
