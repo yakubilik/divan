@@ -9,13 +9,14 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 
-async def run(home):
+async def run(home, silent=False):
     from divan.config import Config
     from divan.db import DB
     from divan.providers.base import TurnResult
     from divan.providers.demo import DemoProvider
     from divan.session import ChatSession
 
+    home.mkdir()
     db = DB(home / 'events.db')
     chat = db.create_chat(cwd=str(home), title='Queue fixture')
     cfg = Config()
@@ -38,14 +39,15 @@ async def run(home):
         return TurnResult(None, None, None, 1, 1)
 
     def snapshot(name, expected):
-        snapshots.append({'name': name, 'events': copy.deepcopy(emitted), 'expected': expected})
+        snapshots.append({'name': ('silent ' if silent else '') + name, 'events': copy.deepcopy(emitted),
+                          'expected': expected[1:] if silent else expected})
 
     session = ChatSession(chat, db, cfg, record, AsyncMock())
     for name in ('_recap_now', '_rename_if_due', '_review_if_due', '_note_skills'):
         setattr(session, name, lambda: None)
     try:
         with patch.object(DemoProvider, 'run', provider_run):
-            await session.send('First dummy', [], client_id='first')
+            await session.send('First dummy', [], client_id='first', silent=silent)
             await asyncio.wait_for(entered[0].wait(), 5)
             assert await session.send('Second dummy', [], client_id='second')
             assert await session.send('Third dummy', [], client_id='third')
@@ -53,6 +55,8 @@ async def run(home):
             gates[0].set()
             await asyncio.wait_for(entered[1].wait(), 5)
             snapshot('second started', [False, False, True])
+            await session.emit('message.assistant', {'text': 'Second turn still working', 'segment': 0}, True)
+            snapshot('second still working', [False, False, True])
             gates[1].set()
             await asyncio.wait_for(entered[2].wait(), 5)
             snapshot('third started', [False, False, False])
@@ -68,8 +72,8 @@ async def run(home):
             gates[3].set()
             await asyncio.wait_for(session.running, 5)
             snapshots.append({'name': 'cold completed history', 'events': db.events(chat['id']),
-                              'expected': [False, False, False, False]})
-        print(json.dumps(snapshots))
+                              'expected': [False] * (3 if silent else 4)})
+        return snapshots
     finally:
         for gate in gates:
             gate.set()
@@ -77,6 +81,10 @@ async def run(home):
         db._c.close()
 
 
+async def fixtures(home):
+    return [*await run(home / 'normal'), *await run(home / 'silent', silent=True)]
+
+
 with tempfile.TemporaryDirectory(prefix='divan-queue-wire-') as directory:
     os.environ['DIVAN_HOME'] = directory
-    asyncio.run(run(Path(directory)))
+    print(json.dumps(asyncio.run(fixtures(Path(directory)))))

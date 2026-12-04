@@ -8,7 +8,7 @@ import type { ConnStatus } from './ws';
  *  which is the only description of a chat that exists: there is no message
  *  table, just `events` ordered by seq. */
 export type Item =
-  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean; legacy?: 'active' | 'pending' | 'done' }
+  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean; legacy?: 'active' | 'pending' | 'blocked' | 'done' }
   | { kind: 'assistant'; id: string; ts: number; segment: number; text: string; done: boolean; attachments?: any[];
       /** Set on what an agent's routine delivered on its own (docs/RESIDENTS.md). */
       origin?: { kind: string; title?: string; status?: string } }
@@ -86,13 +86,18 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
   // boundaries, never when the answer to an earlier message arrives.
   const active = items.some((item) => item.kind === 'user' && item.legacy === 'active');
   const terminal = ev.event === 'turn.done' || ev.event === 'turn.error';
+  const pendingAt = items.findIndex((item) => item.kind === 'user' && item.legacy === 'pending');
   const starts = ev.event === 'turn.started' ||
-    ((ev.event === 'message.assistant' || ev.event === 'text.delta') && !d.origin &&
-      items.some((item) => item.kind === 'user' && item.legacy === 'done'));
+    ((ev.event === 'message.assistant' || ev.event === 'text.delta') && !d.origin && pendingAt >= 0 &&
+      items.slice(pendingAt + 1).some((item) => item.kind === 'turn' || item.kind === 'error'));
   if (terminal || (starts && !active)) {
     let consumed = false;
     items = items.map((item) => {
       if (item.kind !== 'user' || !item.legacy || item.legacy === 'done') return item;
+      if (item.legacy === 'blocked' && d.stop_reason !== 'interrupted') {
+        consumed = true;
+        return terminal ? { ...item, legacy: 'pending' } : item;
+      }
       if (terminal && d.stop_reason === 'interrupted' || terminal && item.legacy === 'active' ||
           !active && !consumed && item.legacy === 'pending') {
         consumed = true;
@@ -106,7 +111,8 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
       return [...items, {
         kind: 'user', id, ts, text: d.text ?? '',
         attachments: d.attachments ?? [],
-        legacy: d.delivery_state == null ? (d.queued ? 'pending' : 'active') : undefined,
+        legacy: d.delivery_state == null ? (!d.queued ? 'active' : d.held ||
+          items.some((item) => item.kind === 'user' && item.legacy && item.legacy !== 'done') ? 'pending' : 'blocked') : undefined,
         queued: d.delivery_state == null ? !!d.queued : d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held'),
       }];
 

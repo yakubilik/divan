@@ -753,6 +753,7 @@ export const useStore = create<State>((set, get) => {
           const last = list[list.length - 1];
           set({ events: { ...s.events, [cid]: [...list.slice(0, -1),
             { ...last, data: { ...last.data, _clientTurnStarted: true } }] } });
+          saveSoon(cid);
         }
         set({ busy: { ...s.busy, [cid]: true }, live: { ...s.live, [cid]: null },
               progress: { ...s.progress, [cid]: null }, thinking: { ...s.thinking, [cid]: '' } });
@@ -1988,7 +1989,7 @@ export interface TimelineItem {
   key: string;
   kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch' | 'learned';
   data: any;
-  legacy?: 'active' | 'pending' | 'done';
+  legacy?: 'active' | 'pending' | 'blocked' | 'done';
   result?: any;
   decision?: string | null;
   /** Why an `expired` approval expired: 'timeout', or 'restart' when the daemon dropped it. */
@@ -2005,12 +2006,20 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   function legacyBoundary(event: string, data: any) {
     const active = items.some((item) => item.legacy === 'active');
     const terminal = event === 'turn.done' || event === 'turn.error';
-    const starts = event === 'turn.started' || (event === 'message.assistant' && !data?.origin &&
-      items.some((item) => item.legacy === 'done'));
+    const pendingAt = items.findIndex((item) => item.legacy === 'pending');
+    const starts = event === 'turn.started' || (event === 'message.assistant' && !data?.origin && pendingAt >= 0 &&
+      items.slice(pendingAt + 1).some((item) => item.kind === 'done' || item.kind === 'error'));
     if (!terminal && !(starts && !active)) return;
     let consumed = false;
     for (const item of items) {
       if (!item.legacy || item.legacy === 'done') continue;
+      // A silent or truncated preceding turn has no active user bubble. Its
+      // completion only unblocks the first arrival; it did not process it.
+      if (item.legacy === 'blocked' && data?.stop_reason !== 'interrupted') {
+        consumed = true;
+        if (terminal) item.legacy = 'pending';
+        continue;
+      }
       if (terminal && data?.stop_reason === 'interrupted' || terminal && item.legacy === 'active' ||
           !active && !consumed && item.legacy === 'pending') {
         consumed = true;
@@ -2034,7 +2043,8 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
       case 'message.user':
         if (ev.seq != null) userIdx.set(ev.seq, items.length);
         items.push({ key: `u${ev.seq}`, kind: 'user',
-          legacy: ev.data?.delivery_state == null ? (ev.data?.queued ? 'pending' : 'active') : undefined,
+          legacy: ev.data?.delivery_state == null ? (!ev.data?.queued ? 'active' : ev.data?.held ||
+            items.some((item) => item.legacy && item.legacy !== 'done') ? 'pending' : 'blocked') : undefined,
           data: { ...ev.data, queued: ev.data?.delivery_state == null ? !!ev.data?.queued :
             ev.data?.queued !== false && (ev.data?.delivery_state === 'pending' || ev.data?.delivery_state === 'held') } }); break;
       case 'message.assistant': items.push({ key: `a${ev.seq}`, kind: 'assistant', data: ev.data, ts: ev.ts }); break;

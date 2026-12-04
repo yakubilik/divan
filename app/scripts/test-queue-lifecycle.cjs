@@ -46,7 +46,7 @@ legacy.push(event(7, 'turn.done', {}));
 badges(legacy, [false, false, true]);
 legacy.push(event(8, 'turn.done', {}));
 badges(legacy, [false, false, false]);
-badges([user(1, 'Held dummy'), event(null, 'turn.started', {})], [false]);
+badges([event(1, 'message.user', { text: 'Held dummy', queued: true, held: true }), event(null, 'turn.started', {})], [false]);
 badges([user(1, 'Cancelled dummy'), event(2, 'turn.done', { stop_reason: 'interrupted' })], [false]);
 badges([user(1, 'Completed dummy', 'done'), user(2, notice, 'done')], [false, false]);
 // Both reducers consume the same real Session.send/_run events. Only the

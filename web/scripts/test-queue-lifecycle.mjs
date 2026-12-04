@@ -61,7 +61,7 @@ try {
   feed(event(8, 'turn.done', {})); await badges([false, false, false]);
   items = cold; feed(event(6, 'message.assistant', { text: 'Second answer' })); await badges([false, false, true]);
   feed(event(7, 'turn.done', {})); feed(event(8, 'turn.done', {})); await badges([false, false, false]);
-  items = []; feed(user(1, 'Held dummy')); feed(event(null, 'turn.started', {})); await badges([false]);
+  items = []; feed(event(1, 'message.user', { text: 'Held dummy', queued: true, held: true })); feed(event(null, 'turn.started', {})); await badges([false]);
   items = []; feed(user(1, 'Cancelled dummy')); feed(event(2, 'turn.done', { stop_reason: 'interrupted' })); await badges([false]);
   items = []; [user(1, 'Completed dummy', 'done'), user(2, notice, 'done')].forEach(feed); await badges([false, false]);
   // Exercise the real log store's reconnect paging and buffered live dispatch.
