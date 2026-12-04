@@ -983,7 +983,23 @@ class Server:
         await self._recheck_blocked(provider, [current])
         if not self.pool.state(current, provider).blocked:
             return None
-        return await self._pool_plan(provider, current)
+        plan = await self._pool_plan(provider, current)
+        if isinstance(plan, poolmod.Stop) or (isinstance(plan, poolmod.Wait) and not plan.stay):
+            return await self._pool_codex(chat) or plan
+        return plan
+
+    async def _pool_codex(self, chat: dict) -> dict | None:
+        """A Claude chat that has never run opens on Codex when every Claude
+        sign-in is spent (Yakup, 4 Dec 2026). It has no conversation a move
+        could lose; waiting hours for a reset is what lost the 3 Dec posts."""
+        if (chat.get("provider") or "claude") != "claude" or self.db.tail_events(chat["id"], ("turn.done",), 1):
+            return None
+        aid = await self._pool_next("codex", set())
+        if not aid:
+            return None
+        from .providers import codex
+        return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
+                "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None}
 
     async def _recheck_blocked(self, provider: str, keys: list[str]) -> None:
         """Ask the service again about every one of these sign-ins whose stored
