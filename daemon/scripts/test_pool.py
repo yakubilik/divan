@@ -518,6 +518,7 @@ def stub_host(db, accounts, sessions, **settings):
                  "_recheck_blocked", "_pool_codex"):
         setattr(host, name, getattr(Server, name).__get__(host))
     host._learn_steps = Server._learn_steps          # a staticmethod, not bound
+    host.CODEX_PERM, host.SPOKEN = Server.CODEX_PERM, Server.SPOKEN
     host.pool = Pool(Settings.from_dict({"enabled": True, **settings}),
                      lambda: accounts, host._limit_rows)
     return host
@@ -1230,6 +1231,9 @@ async def scenario_codex_when_spent(db) -> None:
         check(not any(e == "pool.waiting" for e, _ in events) and built and built[-1].prompts,
               "and runs now instead of waiting")
 
+        check(chat["perm_mode"] == "suggest", "a chat that asks first still asks first on Codex",
+              str(chat["perm_mode"]))
+
         s, chat, built, events = await first_message(True)
         check(chat["provider"] == "claude" and any(e == "pool.waiting" for e, _ in events),
               "a chat with a conversation still waits for Claude")
@@ -1237,6 +1241,86 @@ async def scenario_codex_when_spent(db) -> None:
         await asyncio.wait_for(s.running, 2)
     finally:
         server_mod.acct.refresh = real_refresh
+
+
+async def scenario_codex_edges(db) -> None:
+    """Where a never-run chat must not go to Codex, or must arrive right."""
+    print("\nthe edges of a new chat going to Codex")
+    import divan.server as server_mod
+    real_refresh, real_find = server_mod.acct.refresh, server_mod.agents.find
+    signed_out: set[str] = set()
+
+    def refresh(a):
+        a.logged_in = a.id not in signed_out
+        return a
+
+    server_mod.acct.refresh = refresh
+    try:
+        def world(**cx):
+            return {
+                "acct-2": Account(id="acct-2", provider="claude", label="second", home="/tmp/a2", created_at=2),
+                "acct-3": Account(id="acct-3", provider="claude", label="third", home="/tmp/a3", created_at=3),
+                "cx": Account(id="cx", provider="codex", label="codex", home="/tmp/cx", created_at=4, **cx),
+            }
+
+        def spent(hours: float) -> dict:
+            return {"five_hour": {"window": "five_hour", "status": "rejected", "utilization": 1.0,
+                                  "resets_at": time.time() + hours * HOUR, "at": time.time()}}
+
+        async def pick(events=(), accounts=None, limits=None, perm="ask", agent_id=None, **settings):
+            chat = db.create_chat(title="t", provider="claude", model="opus", effort="max",
+                                  perm_mode=perm, cwd="/tmp", account_id="acct-2", agent_id=agent_id)
+            for e in events:
+                db.append_event(chat["id"], e, {})
+            host = stub_host(db, accounts or world(), {}, **settings)
+            host.limits.update(limits or {"acct-2": spent(4), "acct-3": spent(4)})
+            return await host._pool_pick(chat)
+
+        def stays(plan) -> bool:
+            return isinstance(plan, poolmod.Wait)
+
+        # A first turn that ended in an error, or was taken off its sign-in
+        # mid-way, wrote no turn.done; it has a conversation all the same.
+        check(stays(await pick(("message.assistant", "turn.error"))),
+              "a chat whose first turn answered, then failed, still waits")
+        check(stays(await pick(("tool.use",))),
+              "a chat stopped mid-way through its first turn still waits")
+        plan = await pick(("turn.error",))
+        check(isinstance(plan, dict) and plan["provider"] == "codex",
+              "a first turn refused before a word was said still moves", str(plan))
+        check(plan["effort"] is None, "an effort Codex does not have is dropped", str(plan))
+
+        # Codex has to be able to take it.
+        signed_out.add("cx")
+        check(stays(await pick()), "a signed-out Codex sign-in is not moved to")
+        signed_out.clear()
+        check(stays(await pick(limits={"acct-2": spent(4), "acct-3": spent(4), "cx": spent(2)})),
+              "a Codex sign-in that is spent too is not moved to")
+
+        # The person's own settings.
+        check(stays(await pick(accounts=world(api_key="sk-test"), use_overage="never")),
+              "a Codex key that bills per call is not used where spending is 'never'")
+        plan = await pick(accounts=world(api_key="sk-test"))
+        check(isinstance(plan, dict) and plan["account_id"] == "cx",
+              "…and is, where spending past a plan is allowed", str(plan))
+        check(stays(await pick(limits={"acct-2": spent(4), "acct-3": spent(0.1)}, wait_under_s=900)),
+              "a limit back within the wait the person accepts is waited out, not left")
+        plan = await pick(perm="plan")
+        check(isinstance(plan, dict) and plan["perm_mode"] == "suggest",
+              "a planning chat does not get write access on Codex", str(plan))
+        plan = await pick(perm="bypass")
+        check(isinstance(plan, dict) and plan["perm_mode"] == "bypass",
+              "a chat run without asking stays that way", str(plan))
+
+        # An agent's chat goes only where its agent is.
+        server_mod.agents.find = lambda *a, **k: None
+        check(stays(await pick(agent_id="account:hermes")),
+              "an agent the Codex sign-in does not have keeps the chat waiting")
+        server_mod.agents.find = lambda *a, **k: {"id": "user:coach"}
+        plan = await pick(agent_id="user:coach")
+        check(isinstance(plan, dict), "an agent Codex has too moves with it", str(plan))
+    finally:
+        server_mod.acct.refresh, server_mod.agents.find = real_refresh, real_find
 
 
 async def main() -> None:
@@ -1256,6 +1340,7 @@ async def main() -> None:
         await scenario_nowhere_to_go(db)
         await scenario_wait_it_out(db)
         await scenario_codex_when_spent(db)
+        await scenario_codex_edges(db)
         await scenario_killed(db)
         await scenario_auth(db)
     print()
