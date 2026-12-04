@@ -8,7 +8,7 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 const saved = new Map(), calls = [], notices = [];
 let forgetFails = false, verified = true, bridgeFails = false, port = 43210;
 let guardedExport = true, oldDaemon = false, loseAck = false, receiptDone = false, invalidAck = false;
-let sourceCredential = 'original';
+let sourceCredential = 'original', readFails = false, deleteFails = false;
 const cleanupToken = 'a'.repeat(64);
 const source = { id: 'source', name: 'Source', host: 'relay.example.invalid', port: 443,
   token: 'dummy-device-token', link: { fp: 'dummy-pin' } };
@@ -19,9 +19,9 @@ let secureStore;
 Module._load = function (name, parent, main) {
   if (name === 'expo-secure-store') return secureStore;
   if (name === './ExpoSecureStore') return { __esModule: true, default: {
-    getValueWithKeyAsync: async (key) => saved.get(key) ?? null,
+    getValueWithKeyAsync: async (key) => { if (readFails) throw Error('Storage locked'); return saved.get(key) ?? null; },
     setValueWithKeyAsync: async (value, key) => saved.set(key, value),
-    deleteValueWithKeyAsync: async (key) => saved.delete(key),
+    deleteValueWithKeyAsync: async (key) => { if (deleteFails) throw Error('Storage locked'); return saved.delete(key); },
   } };
   if (name === '../modules/link') return { openLink: async () => {
     if (bridgeFails) throw Error('Bridge unavailable');
@@ -66,7 +66,7 @@ R.store.set({ hosts: [source, target], activeHostId: target.id, host: target,
 let view;
 const mount = async () => TR.act(async () => { view = TR.create(R.React.createElement(Move)); });
 const unmount = async () => TR.act(async () => view.unmount());
-const button = () => view.root.findByType('Button');
+const button = () => view.root.findAllByType('Button')[0];
 const move = async () => {
   await TR.act(async () => button().props.onPress());
   await TR.act(async () => {
@@ -199,6 +199,41 @@ const move = async () => {
   assert(await readCleanup('target'), 'An unrecognized success response cannot erase the receipt');
   saved.clear();
   invalidAck = false;
+
+  // Lost pairings, legacy records and unreadable storage all have a local-only
+  // escape, gated by explicit manual review rather than destructive RPC fallback.
+  for (const situation of ['gone', 'fingerprint', 'address', 'legacy', 'corrupt', 'read-error']) {
+    const record = situation === 'legacy' ? legacy : situation === 'address' ? directPending : pending;
+    saved.set('rac.signin-cleanup.target', situation === 'corrupt' ? '{broken' : JSON.stringify(record));
+    readFails = situation === 'read-error';
+    const other = situation === 'fingerprint' ? { ...source, link: { fp: 'new-pin' } }
+      : situation === 'address' ? { ...direct, port: 8791 } : source;
+    R.store.set({ hosts: situation === 'gone' ? [target] : [other, target], activeHostId: target.id, host: target });
+    await mount();
+    assert.equal(button().props.disabled, false);
+    if (readFails) {
+      assert.equal(button().props.title, 'tryAgain');
+      readFails = false;
+      await TR.act(async () => { button().props.onPress(); await new Promise(setImmediate); });
+      assert.equal(button().props.title, 'moveRetryCleanup');
+    }
+    const beforeReview = calls.length;
+    const review = view.root.findAllByType('Button').find((b) => b.props.title === 'moveCleanupReview');
+    assert(review);
+    await TR.act(async () => review.props.onPress());
+    assert(saved.size > 0, 'Showing the confirmation must retain the proof');
+    const confirmReview = notices.at(-1)[2][1].onPress;
+    deleteFails = true;
+    await TR.act(async () => { confirmReview(); await new Promise(setImmediate); });
+    assert(saved.size > 0, 'Failed deletion remains recoverable');
+    deleteFails = false;
+    await TR.act(async () => { confirmReview(); await new Promise(setImmediate); });
+    assert.equal(saved.size, 0);
+    assert.equal(button().props.title, 'moveButton');
+    assert.equal(calls.length, beforeReview, 'Manual review never contacts or deletes a source login');
+    assert.equal(sourceCredential, 'new sign-in');
+    await unmount();
+  }
 
   // Old export ignores request fields: detect missing response capability
   // before creating or importing anything on the destination.

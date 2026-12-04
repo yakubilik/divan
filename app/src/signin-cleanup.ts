@@ -48,6 +48,13 @@ export async function readCleanup(targetHostId: string, hosts: (HostConfig & { i
   }
   if (!raw) return null;
   const pending: SignInCleanup = JSON.parse(raw);
+  if (!pending || ['sourceHostId', 'sourceHostName', 'sourceAccountId', 'targetAccountId']
+      .some((field) => typeof (pending as any)[field] !== 'string')) throw new Error(t('moveCleanupUnreadable'));
+  const identity = pending.sourceComputer;
+  if (identity && !(('fp' in identity && typeof identity.fp === 'string') ||
+      ('host' in identity && typeof identity.host === 'string' && Number.isInteger(identity.port)))) {
+    throw new Error(t('moveCleanupUnreadable'));
+  }
   const source = !pending.sourceComputer && cleanupSource(pending, hosts);
   if (source) {
     pending.sourceComputer = cleanupComputer(source);
@@ -72,5 +79,12 @@ export async function finishCleanup(targetHostId: string, pending: SignInCleanup
     if (/unknown (type|method)/i.test(e?.message ?? '')) throw new Error(t('moveCleanupUpgrade'));
     throw e;
   }
+  await clearCleanup(targetHostId);
+}
+
+/** Acknowledging a manual review only clears local bookkeeping, never a login. */
+export async function clearCleanup(targetHostId: string): Promise<void> {
+  const old = legacyKey(targetHostId);
+  if (old) await SecureStore.deleteItemAsync(old);
   await SecureStore.deleteItemAsync(key(targetHostId));
 }

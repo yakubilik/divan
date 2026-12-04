@@ -7,7 +7,7 @@ import { em, useColors } from '../src/theme';
 import { BackBar, Button, Card, Icon, Label, Note, Radio, Spinner, Text } from '../src/components/ui';
 import { alert } from '../src/components/overlay';
 import { callHost } from '../src/reach';
-import { cleanupComputer, cleanupSource, finishCleanup, readCleanup, type SignInCleanup } from '../src/signin-cleanup';
+import { clearCleanup, cleanupComputer, cleanupSource, finishCleanup, readCleanup, type SignInCleanup } from '../src/signin-cleanup';
 import type { CliAccount, Provider } from '../src/protocol';
 
 const NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
@@ -29,6 +29,8 @@ export default function MoveSignIn() {
   const [step, setStep] = useState<Step>('idle');
   const [pending, setPending] = useState<SignInCleanup | null>(null);
   const [cleanupLoaded, setCleanupLoaded] = useState(false);
+  const [cleanupError, setCleanupError] = useState(false);
+  const [cleanupReload, setCleanupReload] = useState(0);
   const moving = useRef(false);
   const verifyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const here = hostInfo?.name?.replace('.local', '') || host?.name || T('computer');
@@ -38,11 +40,15 @@ export default function MoveSignIn() {
   useEffect(() => {
     let alive = true;
     setCleanupLoaded(false);
+    setPending(null);
+    setCleanupError(false);
     if (activeHostId) readCleanup(activeHostId, hosts).then((saved) => {
       if (alive) { setPending(saved); setCleanupLoaded(true); }
-    }).catch((e) => { if (alive) alert(T('moveFailed'), e.message); });
+    }).catch(() => {
+      if (alive) { setCleanupError(true); setCleanupLoaded(true); }
+    });
     return () => { alive = false; };
-  }, [activeHostId]);
+  }, [activeHostId, cleanupReload]);
 
   // Every other computer is asked what it is signed in to. One that is off or
   // unreachable simply contributes nothing — it must not hold up the list.
@@ -86,7 +92,7 @@ export default function MoveSignIn() {
 
   const move = useCallback(async (src: Source) => {
     const srcHost = hosts.find((h) => h.id === src.hostId);
-    if (!srcHost || moving.current || pending || !cleanupLoaded) return;
+    if (!srcHost || moving.current || pending || cleanupError || !cleanupLoaded) return;
     moving.current = true;
     const prov = src.account.provider;
     setStep('export');
@@ -128,7 +134,27 @@ export default function MoveSignIn() {
     } finally {
       moving.current = false;
     }
-  }, [hosts, id, host?.name, pending, cleanupLoaded, activeHostId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hosts, id, host?.name, pending, cleanupError, cleanupLoaded, activeHostId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function acknowledgeCleanup() {
+    const target = activeHostId;
+    if (!target || moving.current) return;
+    alert(T('moveCleanupReview'), T('moveCleanupReviewBody'), [
+      { text: T('cancel'), style: 'cancel' },
+      { text: T('moveCleanupReviewed'), onPress: () => {
+        if (moving.current) return;
+        moving.current = true;
+        setStep('cleanup');
+        void clearCleanup(target).then(() => {
+          setPending(null);
+          setCleanupError(false);
+        }).catch((e) => alert(T('moveFailed'), e.message)).finally(() => {
+          moving.current = false;
+          setStep('idle');
+        });
+      } },
+    ]);
+  }
 
   function confirm() {
     const src = sources.find((s) => `${s.hostId}:${s.account.id}` === picked);
@@ -195,12 +221,15 @@ export default function MoveSignIn() {
           </View>
         )}
 
+        {cleanupError && <Note icon="warning" style={{ marginHorizontal: 16, marginTop: 16 }}>{T('moveCleanupUnreadable')}</Note>}
         {pending && <Note icon="warning" style={{ marginHorizontal: 16, marginTop: 16 }}>{T('moveCleanupBody', { host: pending.sourceHostName })}</Note>}
 
         <View style={{ marginTop: 'auto', paddingTop: 24, paddingHorizontal: 16, paddingBottom: insets.bottom + 10 }}>
-          <Button title={busy ? T('moveWorking') : pending ? T('moveRetryCleanup') : T('moveButton')} kind={busy ? 'busy' : 'primary'}
-            onPress={pending ? () => { if (!moving.current) { moving.current = true; void cleanup(pending).finally(() => { moving.current = false; }); } } : confirm}
-            disabled={busy || !cleanupLoaded || (!pending && !picked)} />
+          <Button title={busy ? T('moveWorking') : cleanupError ? T('tryAgain') : pending ? T('moveRetryCleanup') : T('moveButton')} kind={busy ? 'busy' : 'primary'}
+            onPress={cleanupError ? () => setCleanupReload((n) => n + 1) : pending ? () => { if (!moving.current) { moving.current = true; void cleanup(pending).finally(() => { moving.current = false; }); } } : confirm}
+            disabled={busy || !cleanupLoaded || (!cleanupError && !pending && !picked)} />
+          {(pending || cleanupError) && <Button title={T('moveCleanupReview')} kind="outline"
+            onPress={acknowledgeCleanup} disabled={busy} style={{ marginTop: 12 }} />}
         </View>
       </ScrollView>
     </View>
