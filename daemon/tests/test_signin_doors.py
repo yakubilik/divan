@@ -50,6 +50,8 @@ def ws_call(client: TestClient, token: str, typ: str, data: dict, headers: dict 
 @pytest.fixture()
 def setup(monkeypatch):
     monkeypatch.setattr(acct, "_keychain_read", lambda *args: None)
+    monkeypatch.setattr(acct, "_keychain_exists", lambda *args: False)
+    monkeypatch.setattr(acct, "_keychain_delete", lambda *args: None)
     monkeypatch.setattr(acct, "_transfer_snapshot", lambda a: {"file": acct._cred_path(a).read_text()})
     monkeypatch.setattr(servermod.tools, "version", lambda _: "dummy")
     # conftest may have pointed config at its own home before this module ran.
@@ -67,6 +69,7 @@ def setup(monkeypatch):
     acct._write_credentials(account, BLOB)
     calls: list[tuple[str, str]] = []
     original_export, original_import = acct.export_credentials, acct.import_credentials
+    original_write = acct._write_credentials
 
     def refresh(a):
         a.logged_in = True
@@ -80,18 +83,25 @@ def setup(monkeypatch):
         calls.append(("import", a.home))
         return original_import(a, blob)
 
+    def write(a, blob):
+        calls.append(("write", a.home))
+        return original_write(a, blob)
+
     def verify(a):
         calls.append(("verify", a.home))
         assert a is not account and a.home != account.home
+        assert ("write", account.home) not in calls
         assert original_export(account) == BLOB
         assert original_export(a) == BLOB
         acct._write_credentials(a, RENEWED_BLOB)
+        calls.append(("verified", a.home))
         return True, ""
 
     monkeypatch.setattr(servermod.acct, "refresh", refresh)
     monkeypatch.setattr(servermod.acct, "export_credentials", export)
     monkeypatch.setattr(servermod.acct, "import_credentials", import_)
     monkeypatch.setattr(servermod.acct, "verify_signed_in", verify)
+    monkeypatch.setattr(servermod.acct, "_write_credentials", write)
     monkeypatch.setattr(srv, "_save_accounts", lambda: None)
     # The tunnel's header is believed only from this machine (cloudflared runs
     # here), so the test client speaks from loopback.
@@ -121,10 +131,18 @@ def test_tailnet_device_moves_a_signin_as_before(setup):
     out = ws_call(client, phone_tok, "account.import", {"account_id": "acc1", "credentials": BLOB})
     assert out["type"] == "ok" and out["data"]["verified"] is True, out
     active_home = str(Path(HOME) / "acc1")
-    staged_home = calls[1][1]
+    writes = [(index, home) for index, (kind, home) in enumerate(calls) if kind == "write"]
+    first_write, staged_home = writes[0]
     assert staged_home != active_home
-    assert calls == [("export", active_home), ("import", staged_home),
-                     ("verify", staged_home), ("export", staged_home)]
+    # Export and the destination fingerprint can both read the active home.
+    # The first mutation must still be staged, and validation must finish
+    # before the destination's original credentials are replaced.
+    assert all(home == active_home for kind, home in calls[:first_write] if kind == "export")
+    assert ("import", staged_home) in calls[:first_write]
+    verified = calls.index(("verified", staged_home))
+    active_writes = [index for index, home in writes if home == active_home]
+    assert len(active_writes) == 1 and active_writes[0] > verified
+    assert ("export", staged_home) in calls[verified:active_writes[0]]
     assert not Path(staged_home).exists()
     assert json.loads((Path(active_home) / ".credentials.json").read_text()) == RENEWED_BLOB
 
