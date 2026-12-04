@@ -1,24 +1,25 @@
-"""The talk engine: a process that hears, decides what to say, and says it.
+"""The talk engine: a process that hears, and says what the daemon answers.
 
     python -m divan.talk.engine --socket /path/to/talk.sock
 
-One connection is one call. The engine is given the call's prompt, examples and
-word lists when the call opens, so it reads no language pack and no daemon
-state, and one engine can serve the daemons of everyone on a shared computer:
-the models are loaded once and the GPU is queued rather than fought over.
+One connection is one call. The engine is given the call's word lists when the
+call opens, so it reads no language pack and no daemon state, and one engine
+can serve the daemons of everyone on a shared computer: the models are loaded
+once and the GPU is queued rather than fought over. What to answer is decided
+by the daemon, on its owner's own Claude sign-in (`talker.py`), and streamed
+back here a clause at a time (`reply`).
 
 What happens after the caller stops speaking, in audio time (docs/TALK.md):
 
      0 ms  last speech window
     64 ms  two silent windows: recognition starts on what was said so far,
            and the end-of-turn model reads the audio
-   ~430 ms  the words are known; the answering model starts on them (its prompt
-           up to the caller's words was evaluated while they spoke)
-           the turn is committed once the silence is long enough for what the
-           end-of-turn model said: 288 ms when it heard a finished sentence,
-           1 s when it did not
-   ~560 ms  the first clause of the answer exists and is given to the voice
-   ~700 ms  first audio leaves for the phone
+   ~400 ms  the words are known; the turn is committed once the silence is
+           long enough for what the end-of-turn model said: 288 ms when it
+           heard a finished sentence, 1 s when it did not. `heard` goes to
+           the daemon, which asks the answering model
+           the first clause of the answer comes back and is given to the voice
+           first audio leaves for the phone about 100 ms later
 
 Speech that resumes before the commit cancels all of it and nothing was said.
 """
@@ -60,7 +61,6 @@ PREROLL_WINDOWS = 10
 MAX_UTT_S = 28
 ON, OFF = 0.5, 0.35
 MIN_SPEECH_MS = 200
-HISTORY = 6
 # The recogniser's hint (the names of the chats and projects) helps it spell
 # names, but it costs a short answer its confidence: a call's "yes" was heard
 # at -1.02 with a hint ending in a clipped chat title and -0.21 without one,
@@ -68,16 +68,16 @@ HISTORY = 6
 # two has no names to spell, so while a proposal waits for its yes (the only
 # time the confidence decides anything) a short utterance heard below this is
 # heard once more without the hint, on the clip as it stands at the commit,
-# and that hearing's confidence is the one kept. In talk mode no answer would
-# be waiting for it, and the answering model would hold up the commit.
+# and that hearing's confidence is the one kept. In talk mode it would hold up
+# the commit for nothing.
 RECHECK_WORDS = 4
 RECHECK_BELOW = -0.5
 
 
 class Gpu:
     """The one thread MLX runs on. Lower `prio` first: hearing before
-    answering before warming, so a caller who has stopped speaking never waits
-    behind somebody else's prompt being warmed."""
+    speaking, so a caller who has stopped speaking never waits behind
+    somebody else's answer being voiced."""
 
     def __init__(self):
         self._heap: list = []
@@ -128,7 +128,6 @@ class Engine:
         self.ready = asyncio.Event()
         self.error: str | None = None
         self.stt: models.Stt | None = None
-        self.brain: models.Brain | None = None
         self.turn: models.TurnModel | None = None
         self.english: models.EnglishVoice | None = None
         self.turkish: queue.Queue = queue.Queue()
@@ -144,15 +143,9 @@ class Engine:
         def gpu_models():
             self.stt = models.Stt()
             self.stt.hear(np.zeros(models.RATE, np.float32), ("en",), "en", None)
-            self.brain = models.Brain()
             # Once through each, on something of a real size: the first use of
             # a model compiles its kernels, and that is a second nobody on a
             # call should be the one to wait for.
-            mind = self.brain.mind()
-            ids = self.brain.render([{"role": "system", "content": "Reply with one line: SAY and a short answer. " * 40},
-                                     {"role": "user", "content": "SAID: are you there"}])
-            self.brain.warm(mind, ids[:-12], ids[:-6])
-            self.brain.answer(mind, ids[:-12], ids, lambda text: None, lambda: False, max_tokens=24)
             self.stt.hear(np.zeros(3 * models.RATE, np.float32), ("en", "tr"), "en", {"en": "A call about the chats."})
             try:
                 self.english = models.EnglishVoice()
@@ -226,9 +219,6 @@ class Line:
         self.id = str(cfg.get("call") or "?")
         self.lang = cfg.get("lang") or "en"
         self.langs = tuple(cfg.get("langs") or (self.lang,))
-        self.system = cfg.get("system") or ""
-        self.shots = cfg.get("shots") or []
-        self.state = cfg.get("state") or ""
         self.hints = cfg.get("hints") or {}
         self.voices = cfg.get("voices") or {}
         self.pron = cfg.get("pronunciations") or {}
@@ -238,9 +228,6 @@ class Line:
         self.dec = codecs.decoder(cfg.get("codec") or "opus", wire.UP_RATE)
         self.enc = codecs.encoder(cfg.get("codec") or "opus", wire.DOWN_RATE)
         self.vad = models.Vad()
-        self.mind = engine.brain.mind() if engine.brain else None
-        self.static: list[int] | None = None
-        self.history: list[tuple[str, str]] = []
         self.rest = np.zeros(0, np.float32)
         self.preroll: deque = deque(maxlen=PREROLL_WINDOWS)
         self.utt: list[np.ndarray] = []
@@ -254,9 +241,9 @@ class Line:
         self.rechecking = False
         self.heard: models.Heard | None = None
         self.turn_p: float | None = None
-        self.answer: asyncio.Future | None = None
-        self.partial = ""
-        self.partial_evt = asyncio.Event()
+        self.turn_of: dict[int, dict] = {}   # a committed utterance's numbers, for the answer's first sound
+        self.replies: dict = {}              # answers being spoken: n -> {"utt", "pieces", "spoken"}
+        self.over: set = set()               # answers no longer wanted: spoken over, or answered past
         self.utt_n = 0
         self.out_seq = 0
         self.speaking: dict | None = None    # {"utt", "text", "until"}
@@ -268,7 +255,6 @@ class Line:
         self.tasks: set[asyncio.Task] = set()
         self.closed = False
         self._spawn(self._say_loop())
-        self._warm()
 
     # ── plumbing ──────────────────────────────────────────────────────────
     def _spawn(self, coro) -> asyncio.Task:
@@ -291,49 +277,6 @@ class Line:
         self.spec += 1
         for t in list(self.tasks):
             t.cancel()
-
-    # ── the prompt ────────────────────────────────────────────────────────
-    def _messages(self, said: str, lang: str) -> list[dict]:
-        msgs = [{"role": "system", "content": self.system}]
-        for i, (u, a) in enumerate(self.shots):
-            msgs += [{"role": "user", "content": u}, {"role": "assistant", "content": a}]
-        for u, a in self.history[-HISTORY:]:
-            msgs += [{"role": "user", "content": "SAID: " + u}, {"role": "assistant", "content": a}]
-        msgs.append({"role": "user", "content": f"{self.state}\nLANG: {lang}\nSAID: {said}"})
-        return msgs
-
-    def _static(self) -> list[int]:
-        """The tokens every prompt of this call begins with: the rules and the examples."""
-        if self.static is None:
-            brain, keep = self.e.brain, (self.history, self.state)
-            try:
-                self.history, self.state = [], "A"
-                a = brain.render(self._messages("a", "en"))
-                self.history, self.state = [("b", "SAY b")], "B"
-                b = brain.render(self._messages("b", "tr"))
-            finally:
-                self.history, self.state = keep
-            k = 0
-            while k < min(len(a), len(b)) and a[k] == b[k]:
-                k += 1
-            self.static = a[:k]
-        return self.static
-
-    def _warm(self) -> None:
-        """Evaluate the prompt up to the caller's words, ahead of them."""
-        if not self.mind:
-            return
-        brain, mind, lang = self.e.brain, self.mind, self.lang
-
-        def job():
-            static = self._static()
-            a, b = brain.render(self._messages("a", lang)), brain.render(self._messages("b c", lang))
-            k = 0
-            while k < min(len(a), len(b)) and a[k] == b[k]:
-                k += 1
-            brain.warm(mind, static, a[:max(k, len(static))])
-        fut = self.e.gpu.submit(2, job, alive=lambda: not self.closed)
-        fut.add_done_callback(lambda f: f.exception() and log.warning("warm failed: %s", f.exception()))
 
     # ── hearing ───────────────────────────────────────────────────────────
     def feed(self, t_ms: int, packet: bytes) -> None:
@@ -368,7 +311,6 @@ class Line:
                     self.held = True
                     self.gate.clear()
                     self.emit("hold", utt=self.speaking["utt"] if self.speaking else self.utt_n)
-                self._warm()
             return
         if self.phase == "full":
             # The clip is as long as the recogniser takes and is being read.
@@ -408,9 +350,7 @@ class Line:
     def _speculate(self, force: bool = False) -> None:
         self.spec += 1
         sid = self.spec
-        self.heard = self.turn_p = self.answer = None
-        self.partial = ""
-        self.partial_evt.clear()
+        self.heard = self.turn_p = None
         if force:
             self.turn_p = 1.0
         audio = np.concatenate(self.utt)
@@ -449,21 +389,6 @@ class Line:
             t = t.lower()
             heard.text = t[:1].replace("i", "\u0130").upper() + t[1:] if heard.lang == "tr" else t.capitalize()
         self.heard = heard
-        if self.mode == "talk" and self.mind and self._screen(heard) is None:
-            ids_for = (heard.text, heard.lang)
-            brain, mind = e.brain, self.mind
-
-            def on_text(text: str) -> None:
-                def put():
-                    if sid == self.spec:
-                        self.partial = text
-                        self.partial_evt.set()
-                self.loop.call_soon_threadsafe(put)
-
-            def job():
-                return brain.answer(mind, self._static(), brain.render(self._messages(*ids_for)), on_text,
-                                    lambda: sid != self.spec)
-            self.answer = e.gpu.submit(1, job, alive=lambda: sid == self.spec and not self.closed)
         self._maybe_commit()
 
     def _lost(self) -> None:
@@ -546,10 +471,10 @@ class Line:
         self.emit("speech", on=False)
         conf = {"avg_logprob": round(heard.avg_logprob, 3), "no_speech": round(heard.no_speech, 3),
                 "speech_ms": speech_ms, "words": len(heard.text.split())}
-        turn = {"eos_t": self.eos_t, "stt_ms": heard.ms, "turn_p": round(self.turn_p or 0.0, 2),
-                "silence_ms": waited, "speech_ms": speech_ms}
+        turn = {"n": sid, "eos_t": self.eos_t, "stt_ms": heard.ms, "turn_p": round(self.turn_p or 0.0, 2),
+                "silence_ms": waited, "speech_ms": speech_ms, "_wall": self.eos_wall}
         self.emit("heard", text=heard.text, lang=heard.lang, conf=conf, eos_t=self.eos_t, dropped=drop,
-                  mode=self.mode)
+                  mode=self.mode, n=sid)
         was_held, self.held = self.held, False
         if drop:
             self.spec += 1
@@ -561,9 +486,9 @@ class Line:
             self._cut()
         if heard.lang in self.langs:
             self.lang = heard.lang
-        if self.mode != "talk" or self.answer is None:
-            return
-        self._spawn(self._reply(sid, heard, turn))
+        # New words: an answer still being written to the last ones is not wanted.
+        self._drop_replies()
+        self.turn_of = {sid: turn}
 
     def _cut(self) -> None:
         """Stop what is being said: the caller spoke over it."""
@@ -572,67 +497,47 @@ class Line:
             self.speaker.cancel()
         while not self.say_q.empty():
             self.say_q.get_nowait()
+        self._drop_replies()
         self.speaking = None
         self.gate.set()
         self.emit("flush", utt=utt)
 
-    # ── answering ─────────────────────────────────────────────────────────
-    async def _reply(self, sid: int, heard: models.Heard, turn: dict) -> None:
-        answer, t0 = self.answer, time.monotonic()
-        spoken, utt, pieces = 0, None, None
-        while not answer.done():
-            self.partial_evt.clear()
-            text = self.partial
-            if text.startswith("SAY ") and utt is None:
-                cut = models.first_clause(text[4:])
-                if cut and text[4:4 + cut].strip() not in ("?", ""):
-                    utt, pieces = self._open_utt(heard.lang, turn)
-                    piece = text[4:4 + cut]
-                    mid = piece.rstrip()[-1:] not in ".!?…,;:"
-                    pieces.put_nowait(piece.rstrip() + models.TurkishVoice.SOFT if mid else piece)
-                    spoken = 4 + cut
-            waiter = asyncio.ensure_future(self.partial_evt.wait())
-            await asyncio.wait({waiter, answer}, return_when=asyncio.FIRST_COMPLETED)
-            waiter.cancel()
-        if sid != self.spec:
-            if pieces:
-                pieces.put_nowait(None)
+    # ── answering ──────────────────────────────────────────────────────────
+    def _reply(self, n, text: str, done: bool, lang: str) -> None:
+        """The daemon's answer to utterance `n` (or to something that happened
+        in a chat), as it is being written: its first clause is spoken as soon
+        as it exists, the rest once the answer is whole."""
+        if n in self.over:
             return
-        if answer.result() is None:
-            return
-        line, first, fed = answer.result()
-        turn.update(llm_first_ms=first, llm_fed=fed, llm_ms=int((time.monotonic() - t0) * 1000))
-        self.history.append((heard.text, line))
-        del self.history[:-HISTORY]
-        if line.startswith("SAY"):
-            body = line[3:].strip()
-            if body in ("?", ""):
-                if pieces:
-                    pieces.put_nowait(None)
-                self.history.pop()
-                self.emit("line", kind="unclear", said=heard.text, lang=heard.lang, turn=turn)
+        r = self.replies.setdefault(n, {"utt": None, "pieces": None, "spoken": 0})
+        if r["utt"] is None:
+            cut = len(text) if done else models.first_clause(text)
+            if not cut or not text[:cut].strip():
+                if done:
+                    self._end_reply(n)
                 return
-            if utt is None:
-                utt, pieces = self._open_utt(heard.lang, turn)
-                spoken = 0
-                rest = body
-            else:
-                rest = line[spoken:].strip()
+            r["utt"], r["pieces"] = self._open_utt(lang, self.turn_of.get(n))
+            piece = text[:cut]
+            mid = not done and piece.rstrip()[-1:] not in ".!?…,;:"
+            r["pieces"].put_nowait(piece.rstrip() + models.TurkishVoice.SOFT if mid else piece)
+            r["spoken"] = cut
+        if done:
+            rest = text[r["spoken"]:].strip()
             if rest:
-                pieces.put_nowait(rest)
-            pieces.put_nowait(None)
-            self.emit("line", kind="say", text=body, said=heard.text, lang=heard.lang, utt=utt, turn=turn)
-        else:
-            if pieces:
-                pieces.put_nowait(None)
-            m = re.match(r"DO\s+(\w+)\s*([^|]*?)\s*(?:\|\s*(.*))?$", line)
-            if not m:
-                self.history.pop()
-                self.emit("line", kind="unclear", said=heard.text, lang=heard.lang, turn=turn)
-                return
-            self.emit("line", kind="do", verb=m.group(1).lower(), target=m.group(2).strip(),
-                      text=(m.group(3) or "").strip(), said=heard.text, lang=heard.lang, turn=turn)
-        self._warm()
+                r["pieces"].put_nowait(rest)
+            self._end_reply(n)
+
+    def _end_reply(self, n) -> None:
+        r = self.replies.pop(n, None)
+        if r and r["pieces"]:
+            r["pieces"].put_nowait(None)
+        self.over.add(n)
+        if len(self.over) > 256:
+            self.over = set(list(self.over)[-64:])
+
+    def _drop_replies(self) -> None:
+        for n in list(self.replies):
+            self._end_reply(n)
 
     # ── speaking ──────────────────────────────────────────────────────────
     def _open_utt(self, lang: str, turn: dict | None = None, tag: str | None = None):
@@ -729,7 +634,7 @@ class Line:
                         for pkt in self.enc.encode(pcm[i:i + n]):
                             if first is None:
                                 first = time.monotonic()
-                                wait = int((first - self.eos_wall) * 1000) if turn else None
+                                wait = int((first - turn.pop("_wall", self.eos_wall)) * 1000) if turn else None
                                 if turn is not None:
                                     turn.update(tts_first_ms=int((first - t0) * 1000), out_ms=wait)
                                 self.emit("utt", utt=utt, text=said, lang=lang, tag=tag,
@@ -754,45 +659,20 @@ class Line:
     def op(self, m: dict) -> None:
         op = m.get("op")
         if op == "state":
-            self.state = m.get("text") or ""
             if "hints" in m:
                 self.hints = m.get("hints") or {}
-            if self.phase == "idle":
-                self._warm()
         elif op == "mode":
             self.mode = "confirm" if m.get("mode") == "confirm" else "talk"
         elif op == "say":
             self.say(m.get("text") or "", m.get("lang"), m.get("tag"))
-        elif op == "note":
-            self.history.append((m.get("said") or "", m.get("reply") or ""))
-            del self.history[:-HISTORY]
         elif op == "played":
             s = self.speaking
             if s and s["utt"] == m.get("utt"):
                 s["until"] = time.monotonic() + 0.25
-        elif op == "respond":
-            self._spawn(self._respond(m.get("text") or "", m.get("lang") or self.lang, m.get("eos_t") or 0))
+        elif op == "reply":
+            self._reply(m.get("n"), m.get("text") or "", bool(m.get("done")), m.get("lang") or self.lang)
         elif op == "cut":
             self._cut()
-
-    async def _respond(self, text: str, lang: str, eos_t: int) -> None:
-        """Answer words the daemon hands back (said while a confirmation was pending)."""
-        self.spec += 1
-        sid = self.spec
-        self.partial, self.eos_wall = "", time.monotonic()
-        self.partial_evt.clear()
-        brain, mind = self.e.brain, self.mind
-
-        def on_text(t: str) -> None:
-            def put():
-                if sid == self.spec:
-                    self.partial = t
-                    self.partial_evt.set()
-            self.loop.call_soon_threadsafe(put)
-        self.answer = self.e.gpu.submit(1, lambda: brain.answer(
-            mind, self._static(), brain.render(self._messages(text, lang)), on_text, lambda: sid != self.spec))
-        heard = models.Heard(text, lang, 0.0, 0.0, 1.0)
-        await self._reply(sid, heard, {"eos_t": eos_t, "respond": True})
 
 
 async def serve(path: str, idle_exit: float = 0.0) -> None:

@@ -1,7 +1,7 @@
 """What a call says and listens for: English here, other languages from a pack.
 
 A pack is `<lang dir>/<lang>/daemon/talk.json` (divan/lang.py) with any of the
-keys of `ENGLISH`: `templates`, `yes`, `no`, `noise`, `trailing`, `examples`
+keys of `ENGLISH`: `templates`, `yes`, `no`, `noise`, `trailing`, `farewell`
 and `pronunciations`. A language without a pack is spoken to in English.
 """
 from __future__ import annotations
@@ -10,60 +10,46 @@ import re
 
 from .. import lang as langpacks
 
-RULES = """You are the voice of Divan, on a phone call with the owner of this computer. Divan runs coding-agent chats on the computer.
+RULES = """You are Divan, the voice on a phone call with the owner of this computer. Divan runs agent chats here (Claude, Codex, Hermes): a chat can write code, use the files and the web, and research for minutes on end. You are who the owner talks to meanwhile.
 
-Each turn you get the current STATE, the caller's language as LANG, and what the caller SAID. SAID is speech recognition output: it may contain errors, noise or half sentences.
+Talk like a sharp, friendly person on the phone: short, natural, warm, in the language LANG. Spoken words only: no lists, no markdown, no ids like c1 (name a chat by its title).
 
-Reply with exactly one line, in one of these forms:
-SAY <one or two short spoken sentences, in the language LANG>
-DO send <chat> | <the instruction for that chat, in the caller's own words and language, complete>
-DO start <project> | <the instruction for the new chat, in the caller's own words and language>
+Each turn you get STATE when it changed since your last turn (the chats, projects and approvals on the computer right now; for each chat what it was last asked and what it last said: the last STATE you saw holds until a new one comes), NOTE lines for what the computer did meanwhile, LANG, and either SAID (what the caller just said, from speech recognition: it can have errors) or EVENT (something that happened in a chat).
+
+Reply with exactly one line, one of:
+SAY <one to three short spoken sentences>
+DO start <project> | <the task for a new chat, complete and self-contained, in the caller's words and language>
+DO send <chat> | <the message for that chat, in the caller's words and language>
+DO stop <chat>
 DO approve <chat>
 DO deny <chat>
-DO stop <chat>
 DO bye
 
-Rules:
-- SAY answers questions from STATE: what is running, what a chat is doing, what waits for approval. Plain speech: no lists, no markdown, no ids like c1, use the chat's title. Never invent chats, projects or facts that are not in STATE.
-- DO only when the caller clearly asks for that action. The computer reads it back and asks the caller to confirm, so do not ask for confirmation yourself and never claim something was done.
-- <chat> is an id from STATE (c1, c2, ...). If it is unclear which chat or project is meant, SAY a short question instead.
+How to decide:
+- When the caller asks for something to be done (work started, a chat told something, a chat stopped or cancelled, an approval answered), reply with the DO line itself, never with a SAY about doing it: only a DO line does anything, and the computer then says what it did.
+- Work that needs tools, files, code, the internet or more than a few seconds of thought is never done by you: DO start it in the project it belongs to (- for none), or DO send it to the chat it continues. It runs in the background, the conversation goes on, and you are told when it answers.
+- "Cancel that" means the work handed off last. Chats marked handed-off are the ones this call gave work to.
+- Small talk is small talk: greet back, say how you are, ask back. Do not report on the chats unless asked.
+- Answer what you can yourself, from what you know and from the conversation so far: quick facts, advice, opinions, follow-ups.
+- Questions about the computer are answered from STATE only, in your own words; never invent chats, progress or results. A running chat is still working; a finished one has its answer in said.
+- EVENT: tell the caller in one or two sentences what the chat found or did (the chat did it, not you), from its said in STATE.
 - An approval marked app-only cannot be answered by voice: SAY that it must be answered in the app.
-- If SAID is noise, a fragment, or not addressed to you, reply: SAY ?
-- DO bye when the caller says goodbye or wants to hang up."""
-
-EXAMPLE_STATE = """STATE
-projects: shop, blog
-c1 "Checkout bug" project=shop status=running doing="fixing the tax rounding, running tests"
-c2 "New post layout" project=blog status=awaiting_approval approval="pip install markdown"
-c3 "Wipe build cache" project=shop status=awaiting_approval approval="rm -rf ~/cache" (app-only)"""
+- Ask with SAY when the chat, the project or what to do is unclear. A bare yes answers your last question: if that offered an action, reply with its DO line.
+- If SAID is noise, a fragment, or not said to you: SAY ?
+- DO bye only when the caller says goodbye."""
 
 ENGLISH = {
-    "examples": [
-        ["what's going on right now", "SAY Checkout bug is running, it is fixing the tax rounding. New post layout and Wipe build cache are waiting for your approval."],
-        ["tell the checkout chat to also update the changelog when it's done", "DO send c1 | Also update the changelog when you are done."],
-        ["start something new in blog, add an RSS feed", "DO start blog | Add an RSS feed."],
-        ["allow the pip install", "DO approve c2"],
-        ["deny the request in new post layout", "DO deny c2"],
-        ["approve wiping the cache", "SAY That one can only be answered in the app, it deletes files."],
-        ["stop the checkout chat", "DO stop c1"],
-        ["tell the chat to fix it", "SAY Which chat do you mean, and what should it fix?"],
-        ["thanks for watching", "SAY ?"],
-        ["okay that's all, bye", "DO bye"],
-    ],
     "templates": {
         # Given to the recogniser as what was said just before: the words it should expect.
         "hint": "We are talking about the chats, projects and approvals in Divan: {names}.",
         "greeting": "I'm listening.",
         "greeting_chat": "I'm listening, in {title}.",
-        "readback_send": "To {title}: {text}",
-        "readback_start": "A new chat in {project}: {text}",
         "readback_approve": "{title} wants to run: {what}. Allow it?",
         "readback_deny": "Deny what {title} is asking for: {what}?",
         "readback_stop": "Stop {title}?",
-        "ask_send": "Shall I send it?",
-        "ask_start": "Shall I start it?",
-        "done_send": "Sent.",
-        "done_start": "Started.",
+        # Work is handed off at once, without a read-back: these say what was done.
+        "handed_start": "I've handed that to a new chat in {project}. I'll tell you when it's back.",
+        "handed_send": "I've passed that on to {title}. I'll tell you what it says.",
         "done_approve": "Allowed.",
         "done_deny": "Denied.",
         "done_stop": "Stopped.",
@@ -80,8 +66,6 @@ ENGLISH = {
         "lost_words": "Sorry, I lost what you just said. Please say it again.",
         "bye": "Goodbye.",
         "not_running": "{title} is not running.",
-        "note_done": "{title} has finished.",
-        "note_reply": "{title} says: {text}",
         "note_approval": "{title} is asking for approval: {what}.",
     },
     # No bare imperative ("send it", "allow it"): "don't send it" with its
@@ -113,7 +97,8 @@ def faithful(text: str, said: str) -> str:
     sometimes writes an instruction nobody spoke. So its words are checked
     against the caller's, by their first letters (a suffix may change, a stem
     may not): when fewer than two in three were said, what was actually said
-    goes instead, and that is what is read back.
+    goes instead. Work is handed off without a read-back, so this is the
+    check that what a chat is sent is what the caller asked for.
     """
     def stems(t: str) -> list[str]:
         return [w[:4] for w in _norm(t).split() if len(w) > 2]
@@ -176,18 +161,4 @@ class Phrases:
         out: dict = {}
         for code in self.langs:
             out.update((self.packs.get(code) or {}).get("pronunciations") or {})
-        return out
-
-    def shots(self) -> list[list[str]]:
-        """The examples as chat turns, languages interleaved so neither is last."""
-        rows = [ENGLISH["examples"]] + [(self.packs.get(c) or {}).get("examples") or [] for c in self.langs if c != "en"]
-        codes = ["en"] + [c for c in self.langs if c != "en"]
-        out, first = [], True
-        for i in range(max(len(r) for r in rows)):
-            for code, r in zip(codes, rows):
-                if i < len(r):
-                    said, reply = r[i]
-                    head = EXAMPLE_STATE + "\n" if first else ""
-                    out.append([f"{head}LANG: {code}\nSAID: {said}", reply])
-                    first = False
         return out
