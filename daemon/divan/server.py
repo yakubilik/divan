@@ -1217,7 +1217,9 @@ class Server:
         for f in got:
             if f["chat"] and self.db.get_chat(f["chat"]):
                 try:
-                    await self.sessions.get(f["chat"]).send(ustabasimod.follow_message(f), None)
+                    await self.h_chat_send(None, {"chat_id": f["chat"],
+                                                  "text": ustabasimod.follow_message(f),
+                                                  "client_id": f"ticket-notification:{f['id']}"})
                     log.info("ticket #%s %s: told chat %s", f["ticket"], f["kind"], f["chat"])
                 except Exception:
                     log.exception("could not tell chat %s about ticket #%s", f["chat"], f["ticket"])
