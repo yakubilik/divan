@@ -259,65 +259,72 @@ computer does not rely on it alone:
 
 ## Where the time goes
 
-From the caller's last word, in a call on this machine (medians of the turn
-log; the phone's own measurement is the last line):
+From the caller's last word, in a call on this machine with the GPU free
+(medians of the turn log, 4 December; the phone's own measurement is the last
+line):
 
 | at | what |
 |---|---|
 | 0 ms | last speech window |
 | 64 ms | two silent windows: recognition starts; the end-of-turn model runs beside it (23 ms) |
-| ~390 ms | the words are known (Whisper, 300-355 ms); the answering model starts on them |
-| ~500 ms | its first token (110 ms with the prompt already evaluated) |
-| ~590 ms | the first clause exists (earlier for a short answer, later for a long one) |
-| ~690 ms | first audio leaves the engine (Yazgi, 97 ms) |
+| ~390 ms | the words are known (Whisper, about 330 ms); a finished sentence is committed (288 ms of silence have passed), and the daemon asks Claude |
+| ~960 ms | Claude's first words (median 573 ms, 401 to 1254, over 26 turns) |
+| ~1110 ms | the first clause is complete, and goes to the voice |
+| ~1230 ms | first audio leaves the engine (Yazgi, about 120 ms) |
 | + one round trip | the network, there and back |
 | + 40 ms | the phone's playout buffer |
+
+A sentence the end-of-turn model thinks unfinished waits a second of silence
+instead of 288 ms before it is committed, and that second is added. Claude
+could be asked on the words before the commit; it was not done, because for
+a finished sentence the words arrive after the commit point anyway.
 
 ### What was measured
 
 With `talk_phone.py` (the phone's protocol, buffer and clock, fed recordings
 of a synthetic Turkish caller), against a throwaway daemon, the models warm.
 "ms" is what the phone reports: the caller's last word to the first sound at
-the speaker. The old call, on the installed build, reported a median of
-2183 ms on one real call.
+the speaker.
 
 | Condition | answers | median | p90 | worst | gaps heard |
 |---|---|---|---|---|---|
-| loopback, one 40-turn call | 30 | **841 ms** | 856 | 884 | none |
-| loopback, eight scenarios | 10 | 877 ms | 895 | 895 | none |
-| 110 ms round trip, ±15 ms jitter, 1 % loss (last night's kind of line) | 11 | **1055 ms** | 1086 | 1299 | 140 ms in all |
-| 240 ms, ±60 ms, 5 % loss (late November's) | 11 | 1282 ms | 1504 | 1515 | 760 ms in all |
-| 380 ms, ±80 ms, 6 % loss (its worst) | 10 | 1720 ms | 2630 | 2630 | 2.2 s in all |
-| three callers speaking at once | 8 | 1321 ms | 1682 | 1682 | none |
-| another process decoding Whisper back to back on the same GPU | 12 | 2042 ms | 3120 | 4326 | none |
-| a Blender render started by somebody else on the same GPU | 8 | 4-6 s | | 6110 | |
-| Release build in the simulator, real microphone, through the air | 3 | 776 ms | | | |
+| loopback, one caller, GPU free (two runs) | 18 | **1321 ms** | 1829 | 2279 | none |
+| loopback, every scenario, with another job on the GPU during three of them | 25 | 1762 ms | 3831 | 6288 | 30 ms |
+| 110 ms round trip, ±15 ms jitter, 1 % loss, GPU free | 4 | 1507 ms | | 2088 | none |
+| three callers speaking at once | 9 | 1943 ms | | 2751 | 12 s in all |
+| the owner's call of 4 December, before this (local model, an image model rendering on the same GPU) | 5 | 3767 ms | 4607 | 4607 | 16 s in all |
+| loopback, one caller, before this (local model, GPU free) | 30 | 841 ms | 856 | 884 | none |
 
 Read plainly:
 
-* **The target, well under a second on that kind of path, was missed.** On
-  this machine the chain takes about 0.85 s before the network is added; a
-  110 ms line makes it about 1.05 s. That is half the old 2.2 s, and it is
-  not "well under 1 s". After these runs the first words of a long answer
-  were made to start sooner (about 0.80 s on loopback in the few turns
-  measured before the GPU was taken by another job); it does not change the
-  conclusion.
-* **Where the second goes** is the table above it: recognition is 40 % of
-  it, and nothing measured that is faster is accurate enough. The honest
-  ways to get under a second are a faster recogniser of the same accuracy,
-  a faster or shorter-winded answering model, or the smaller Turkish voice
-  (about 70 ms); none is free.
-* **The GPU is shared and the call has no priority on it.** Three people
-  talking at the same instant cost each of them half a second; a render on
-  the same GPU makes a call unusable while it runs.
-* **A bad line is heard as late, and at 5 % loss also as gaps**: three
-  quarters of a second of silence spread over twenty utterances, after the
-  playout buffer was made to follow the line (it was 1.4 s with a fixed
-  one). This is the cost of TCP that WebRTC would not have paid.
-* Hanging up and calling again: the line is open 6 to 11 ms after dialling
-  and the greeting's first sound is at 130 to 195 ms, as long as the engine
-  is still up (fifteen minutes); a cold engine takes about ten seconds, and
-  the phone says so.
+* **Claude costs about half a second, and the target of 1.2 s was missed.**
+  One caller on loopback hears the first words about 1.3 s after their own,
+  where the small local model took 0.85 s; on a 110 ms line, about 1.5 s.
+  The half second is Claude's first words (0.57 s median, warm process and
+  cache) against a local model's 0.12 s; nothing around it got slower.
+* **Under load it is now better, not worse.** The owner's call of 4
+  December was slow because an image model (FLUX, via mflux, for another
+  job) was rendering on the same GPU through all of it: Whisper took 0.7 to
+  1.4 s instead of 0.33, the local model's answer stalled, the phone ran dry
+  mid-sentence, and when the caller said "and?" into the silence the rest of
+  the answer was dropped. The missing `llm_*` numbers of that call were the
+  log's fault: they were written only with an answer's first sound, and a
+  slow answer finished after it (fixed). With Claude answering, only the
+  recogniser and the voices share the GPU: in the runs where the image job
+  rendered, Whisper took 1.4 to 3.4 s and Claude's first words still came in
+  0.5 to 0.6 s.
+* **Three callers at once** cost each other about 0.6 s, and long answers
+  are heard with gaps: two Turkish voices serve all calls, and an answer
+  spoken a clause at a time can wait for a voice between its clauses.
+* **A bad line is heard as late, and at 5 % loss also as gaps**, as measured
+  with the previous model (three quarters of a second of silence over twenty
+  utterances at 240 ms and 5 % loss): this is the cost of TCP that WebRTC
+  would not have paid, and the answering model does not change it.
+* Hanging up and calling again: the line is open 13 to 24 ms after dialling
+  and the greeting's first sound is at 101 to 142 ms, as long as the engine
+  is still up (fifteen minutes); a cold engine takes about eight seconds, and
+  the phone says so. Claude starts beside the greeting (about 1.3 s) and has
+  been asked once before the caller's first words are.
 * A socket dropped mid-call is taken up again by the same call, with what
   was said so far and anything pending.
 

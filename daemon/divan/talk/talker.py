@@ -6,7 +6,7 @@ same as `naming.call`), and speaks stream-json to it both ways until it ends.
 The conversation is the process's own, so a turn sends only what is new (the
 caller's words, and the state of the computer when it changed) and the prompt
 cache stays warm: measured on this computer, the first words of an answer come
-in about 0.7 s this way (docs/TALK.md, "Answering").
+in about 0.55 s this way (docs/TALK.md, "Answering").
 
 The process starts when the call opens and is asked one throwaway question
 then, while the greeting plays, so the caller's first question does not pay

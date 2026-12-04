@@ -93,8 +93,8 @@ def faithful(text: str, said: str) -> str:
     the caller said, the caller's own words if it is not.
 
     The answering model turns "tell it to run the tests too" into "Run the
-    tests too", which is what a chat should be sent. It is a small model and
-    sometimes writes an instruction nobody spoke. So its words are checked
+    tests too", which is what a chat should be sent, and sometimes writes an
+    instruction nobody spoke, or more than was spoken. So its words are checked
     against the caller's, by their first letters (a suffix may change, a stem
     may not): when fewer than two in three were said, what was actually said
     goes instead. Work is handed off without a read-back, so this is the

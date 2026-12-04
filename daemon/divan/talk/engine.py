@@ -473,17 +473,19 @@ class Line:
                 "speech_ms": speech_ms, "words": len(heard.text.split())}
         turn = {"n": sid, "eos_t": self.eos_t, "stt_ms": heard.ms, "turn_p": round(self.turn_p or 0.0, 2),
                 "silence_ms": waited, "speech_ms": speech_ms, "_wall": self.eos_wall}
+        was_held, self.held = self.held, False
+        if was_held and not drop:
+            # Before the words: a read-back spoken over was not heard, and the
+            # daemon must know that when it weighs a yes said over it.
+            self._cut()
         self.emit("heard", text=heard.text, lang=heard.lang, conf=conf, eos_t=self.eos_t, dropped=drop,
                   mode=self.mode, n=sid)
-        was_held, self.held = self.held, False
         if drop:
             self.spec += 1
             if was_held:
                 self.gate.set()
                 self.emit("resume", utt=self.speaking["utt"] if self.speaking else self.utt_n)
             return
-        if was_held:
-            self._cut()
         if heard.lang in self.langs:
             self.lang = heard.lang
         # New words: an answer still being written to the last ones is not wanted.

@@ -515,3 +515,41 @@ def test_an_answer_is_spoken_from_its_first_clause_and_not_once_the_caller_spoke
         assert opened[1].empty() and len(opened) == 2
         line.close()
     asyncio.run(go())
+
+
+def test_words_spoken_over_a_read_back_arrive_after_the_cut(monkeypatch):
+    """The daemon weighs a yes by whether the read-back it answers was heard
+    out. The cut used to be sent after the words: a yes spoken over the
+    read-back was taken as unclear ("was that a yes?") before the daemon
+    knew the read-back was cut, and the caller needed three yeses."""
+    monkeypatch.setattr(models, "Vad", _Switch)
+    events = []
+
+    class Stt:
+        def hear(self, pcm, langs, prefer, hints):
+            return models.Heard("Yes.", "en", -0.2, 0.0, 1.0, 10)
+
+    async def go():
+        import json
+        e = engine_mod.Engine(0)
+        e.stt, e.turn = Stt(), SimpleNamespace(complete=lambda audio: 0.9)
+
+        def send(data):
+            if data[4] == wire.J:
+                events.append(json.loads(data[5:]))
+        line = engine_mod.Line(e, send, {"call": "t", "lang": "en", "codec": "pcm16"})
+        line.mode = "confirm"
+        line.speaking = {"utt": 3, "text": "Stop the checkout chat?", "until": time.monotonic() + 30}
+        frame = (np.ones(320) * 3000).astype("<i2").tobytes()
+        t = 0
+        for on, seconds in ((True, 0.6), (False, 1.0)):
+            _Switch.on = on
+            for i in range(int(seconds * 50)):
+                line.feed(t, frame)
+                t += 20
+                await asyncio.sleep(0.005)
+        await asyncio.sleep(0.1)
+        line.close()
+    asyncio.run(go())
+    kinds = [ev["ev"] for ev in events if ev.get("ev") in ("hold", "flush", "heard")]
+    assert kinds == ["hold", "flush", "heard"], kinds
