@@ -885,7 +885,11 @@ already used`). So the order is:
    identity. A failed installation retains a verified request marker so that the
    same login request can retry; incomplete or differently addressed attempts
    start a fresh login. Wrong-account login leaves the previous sign-in intact.
-   Explicit logout removes active and recovery credentials from files and Keychain.
+   Retry markers also identify the destination's previous sign-in: later
+   replacements cannot resurrect an older staged token. Successful replacement
+   removes superseded staging. A verified browser candidate survives a transient
+   status-check failure. Explicit logout and source transfer cleanup remove both
+   active and recovery credentials from files and Keychain.
    Installing a copied Claude sign-in also removes the target account's old
    Keychain item so it cannot override the new file. A failed removal restores
    the previous file and reports `cleanup_failed`. A locked or unavailable

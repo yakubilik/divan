@@ -492,7 +492,8 @@ def test_catalog_helper_is_reaped_on_every_exit(monkeypatch, outcome):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('model,effort,expected', [('haiku', 'high', ('haiku', None)),
+@pytest.mark.parametrize('model,effort,expected', [(None, None, ('opus', 'high')),
+                                                  ('haiku', 'high', ('haiku', None)),
                                                   ('retired', 'ultra', ('opus', 'high'))])
 def test_resident_saved_model_and_effort_are_normalized(server, model, effort, expected):
     async def go():

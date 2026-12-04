@@ -1512,3 +1512,81 @@ def test_auxiliary_calls_respect_the_credential_write_fence(host, tmp_path, monk
         ask.assert_not_awaited()
         review.assert_not_awaited()
     asyncio.run(go())
+
+
+def test_successful_key_replacement_discards_both_staged_signins(host, tmp_path, monkeypatch):
+    async def go():
+        a = host.accounts['a']
+        stages = [replace(a, home=str(Path(a.home) / name))
+                  for name in ('.divan-login', '.divan-import')]
+        for candidate in stages:
+            acct._write_credentials(candidate, {'claudeAiOauth': {'accessToken': 'dummy-staged'}})
+        monkeypatch.setattr(acct, 'check_api_key', lambda *_: (True, ''))
+        deleted = Mock()
+        monkeypatch.setattr(acct, '_keychain_delete', deleted)
+        await host.h_account_login(None, {'account_id': 'a', 'method': 'api_key',
+                                         'api_key': 'dummy-new-key'}, None)
+        assert host.accounts['a'].api_key == 'dummy-new-key'
+        assert all(not Path(candidate.home).exists() for candidate in stages)
+        assert {call.args[0] for call in deleted.call_args_list} == {
+            acct.keychain_service(candidate) for candidate in stages}
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize('operation', [acct.logout, acct.forget_credentials])
+def test_local_signout_discards_staged_files_and_keychain(monkeypatch, tmp_path, operation):
+    a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'), imported=True)
+    candidates = [a, *(replace(a, home=str(Path(a.home) / name))
+                       for name in ('.divan-login', '.divan-import'))]
+    for candidate in candidates:
+        acct._write_credentials(candidate, {'claudeAiOauth': {'accessToken': 'dummy-staged'}})
+    deleted = Mock()
+    monkeypatch.setattr(acct, '_keychain_delete', deleted)
+    operation(a)
+    assert all(not acct._cred_path(candidate).exists() for candidate in candidates)
+    assert {call.args[0] for call in deleted.call_args_list} == {
+        acct.keychain_service(candidate) for candidate in candidates}
+
+
+def test_verified_browser_retry_survives_temporary_status_failure(monkeypatch, tmp_path):
+    async def go():
+        a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'), logged_in=True)
+        candidate = replace(a, home=str(Path(a.home) / '.divan-login'))
+        acct._write_credentials(a, {'claudeAiOauth': {'accessToken': 'dummy-previous'}})
+        acct._write_credentials(candidate, {'claudeAiOauth': {'accessToken': 'dummy-new'}})
+        login = acct.LoginSession(a, AsyncMock(), install=AsyncMock(side_effect=acct.Err('busy', 'Dummy')))
+        login._candidate = candidate
+        await login._finish()
+        monkeypatch.setattr(acct.tools, 'find_cli', lambda _: '/dummy/cli')
+        monkeypatch.setattr(acct, '_spawn_pty', Mock(side_effect=AssertionError('Must retain verified retry')))
+        monkeypatch.setattr(acct, 'refresh', lambda c: setattr(c, 'logged_in', False) or c)
+        failed = acct.LoginSession(a, AsyncMock())
+        await failed.start()
+        assert not failed.ok and acct._cred_path(candidate).exists()
+        monkeypatch.setattr(acct, 'refresh', lambda c: setattr(c, 'logged_in', True) or c)
+        retried = acct.LoginSession(a, AsyncMock())
+        await retried.start()
+        assert retried.ok
+        assert acct.export_credentials(a)['claudeAiOauth']['accessToken'] == 'dummy-new'
+    asyncio.run(go())
+
+
+def test_verified_browser_retry_cannot_restore_a_superseded_signin(monkeypatch, tmp_path):
+    async def go():
+        a = acct.Account('a', 'claude', 'Dummy', home=str(tmp_path / 'active'), logged_in=True)
+        candidate = replace(a, home=str(Path(a.home) / '.divan-login'))
+        acct._write_credentials(a, {'claudeAiOauth': {'accessToken': 'dummy-previous'}})
+        acct._write_credentials(candidate, {'claudeAiOauth': {'accessToken': 'dummy-staged'}})
+        login = acct.LoginSession(a, AsyncMock(), install=AsyncMock(side_effect=acct.Err('busy', 'Dummy')))
+        login._candidate = candidate
+        await login._finish()
+        latest = {'claudeAiOauth': {'accessToken': 'dummy-later-login'}}
+        acct._write_credentials(a, latest)
+        monkeypatch.setattr(acct.tools, 'find_cli', lambda _: '/dummy/cli')
+        spawn = Mock(side_effect=RuntimeError('Dummy fresh browser login'))
+        monkeypatch.setattr(acct, '_spawn_pty', spawn)
+        with pytest.raises(RuntimeError, match='fresh browser login'):
+            await acct.LoginSession(a, AsyncMock()).start()
+        spawn.assert_called_once()
+        assert acct.export_credentials(a) == latest
+    asyncio.run(go())

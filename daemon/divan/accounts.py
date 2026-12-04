@@ -501,6 +501,7 @@ class LoginSession:
                 request = None
             if request == self._signin_request():
                 # Only a verified attempt for this identity may skip login.
+                self._keep_candidate = True
                 await self._finish()
                 return
             await asyncio.to_thread(self._cleanup_candidate)
@@ -757,6 +758,7 @@ class LoginSession:
             log.warning("login account mismatch account=%s asked=%s got=%s",
                         self.account.id, expected, candidate.detail)
             self.ok = False
+            self._keep_candidate = False
             self.error = f"signed in as {candidate.detail}, not {expected}"
             self.error_code = "wrong_account"
             candidate.expected_email = expected
@@ -812,12 +814,14 @@ class LoginSession:
 
     def _signin_request(self) -> dict:
         return {"provider": self.account.provider, "method": self.method,
-                "email": (self.email or self.account.expected_email or "").casefold()}
+                "email": (self.email or self.account.expected_email or "").casefold(),
+                "destination": _signin_identity(self.account)}
 
     def _cleanup_candidate(self) -> None:
         if self._candidate is not None and not self._keep_candidate:
             forget_credentials(self._candidate)
-            shutil.rmtree(self._candidate.home)
+            if Path(self._candidate.home).exists():
+                shutil.rmtree(self._candidate.home)
             self._candidate = None
 
     def _kill(self) -> None:
@@ -911,11 +915,7 @@ def logout(acc: Account) -> None:
     signing out. Asking the CLI as well would sign out whatever login the
     account's folder holds, which for this computer's own account is the
     computer's own login."""
-    for name in (".divan-login", ".divan-import"):
-        home = _cred_path(acc).parent / name
-        if home.is_dir():
-            forget_credentials(replace(acc, home=str(home)))
-            shutil.rmtree(home)
+    discard_staged_signins(acc)
     if acc.api_key:
         acc.api_key = None
         refresh(acc)
@@ -1028,10 +1028,33 @@ def _keychain_exists(service: str) -> bool:
     return result.returncode == 0
 
 
+def _signin_identity(acc: Account) -> str:
+    """A retry must not resurrect staging from before a later replacement."""
+    try:
+        blob = export_credentials(acc)
+    except Err as exc:
+        if exc.code not in ("no_credentials", "bad_credentials"):
+            raise
+        blob = None
+    return hashlib.sha256(json.dumps([acc.api_key, blob], sort_keys=True).encode()).hexdigest()
+
+
+def discard_staged_signins(acc: Account) -> None:
+    for name in (".divan-login", ".divan-import"):
+        home = _cred_path(acc).parent / name
+        if home.is_dir():
+            candidate = replace(acc, home=str(home))
+            _cred_path(candidate).unlink(missing_ok=True)
+            if acc.provider == "claude":
+                _keychain_delete(keychain_service(candidate))
+            shutil.rmtree(home)
+
+
 def forget_credentials(acc: Account) -> Account:
     """Drop the stored sign-in locally without telling the service. Used on the
     computer a sign-in was moved AWAY from: a real logout would revoke the token
     the destination is now using."""
+    discard_staged_signins(acc)
     try:
         _cred_path(acc).unlink(missing_ok=True)
     except OSError as exc:
@@ -1325,19 +1348,24 @@ def verified_import(acc: Account, blob: dict) -> tuple[Account, bool, str]:
     # succeeds. Verification can consume a single-use refresh token even when
     # the subsequent file swap or Keychain operation fails.
     home = Path(acc.home) / ".divan-import"
-    source = hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
+    source = {"source": hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest(),
+              "destination": _signin_identity(acc)}
     marker = home / "source"
     candidate = replace(acc, home=str(home), api_key=None, auth_failed_at=None,
                         expected_email=None, imported=True)
     if home.exists():
-        if not marker.exists() or marker.read_text() != source:
+        try:
+            previous = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            previous = None
+        if previous != source:
             raise Err("busy", "A previous sign-in import needs recovery; retry that transfer first.")
         refresh(candidate)
     else:
         home.mkdir(parents=True, mode=0o700)
         try:
             import_credentials(candidate, blob)
-            marker.write_text(source)
+            marker.write_text(json.dumps(source))
         except BaseException:
             shutil.rmtree(home)
             raise

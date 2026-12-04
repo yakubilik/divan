@@ -3804,6 +3804,7 @@ class Server:
                     self._replace_account_quota(a.id, previous_identity)
                     self._save_accounts()
                     await self._refresh_account_chats(a.id)
+                    await self._discard_staged_signins(a)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -3819,6 +3820,7 @@ class Server:
                 self._replace_account_quota(a.id, previous_identity)
                 self._save_accounts()
                 await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(self.accounts[a.id])
 
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
                               captchas=self.captchas, install=install)
@@ -3896,6 +3898,7 @@ class Server:
                 self._replace_account_quota(a.id, previous_identity)
                 self._save_accounts()
                 await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(a)
         if ok:
             log.warning("sign-in imported: account=%s provider=%s device=%s",
                         a.id, a.provider, dev.name)
@@ -4523,6 +4526,14 @@ class Server:
             self.limits.pop(account_id, None)
         self._usage_asked.pop(account_id, None)
 
+    async def _discard_staged_signins(self, account: acct.Account) -> None:
+        try:
+            await asyncio.to_thread(acct.discard_staged_signins, account)
+        except (Err, OSError):
+            # The replacement is already persisted. Leftover recovery markers
+            # name the previous destination, so they cannot restore that login.
+            log.exception("could not remove superseded sign-in staging for %s", account.id)
+
     @asynccontextmanager
     async def _credential_write(self, account: acct.Account):
         """No CLI may write an old identity over a newly installed sign-in."""
@@ -4916,8 +4927,10 @@ class Server:
         chat runs without the agent's prompt, and so does its routine, rather
         than not at all."""
         spec = {k: v for k, v in spec.items() if v}
-        cat = self.catalog()[spec.get("provider", "claude")]
-        if not any(spec.get("model") in (m["id"], m.get("model_id")) for m in cat["models"]):
+        cat = self.catalog().get(spec.get("provider", "claude"))
+        if cat is None:
+            raise Err("unknown_provider", "unknown tool")
+        if not spec.get("model") or not any(spec["model"] in (m["id"], m.get("model_id")) for m in cat["models"]):
             spec["model"] = cat["models"][0]["id"]
         spec["effort"] = model_effort(cat, spec["model"], spec.get("effort"))
         try:
