@@ -192,6 +192,9 @@ def test_a_store_hermes_has_turned_off_is_not_in_the_prompt(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("install", ["none", "unknown launcher", "cannot serve"])
 def test_without_an_install_it_knows_the_chat_is_what_it_was(monkeypatch, tmp_path, install):
+    # The provider passes its own environment on: a shell that already turns
+    # Claude Code's memory off (a chat this runs inside) must not answer for it.
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", raising=False)
     if install == "none":
         _no_install(monkeypatch)
     elif install == "unknown launcher":
