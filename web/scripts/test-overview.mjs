@@ -678,7 +678,7 @@ group('a sentence in the bar starts a chat on the page it was typed on');
   // A chat that could not open in the product is told which product it is
   // about, because the agent cannot see the chat's own title.
   ok('a product with no repository is said out loud in the first message instead',
-    /\(This is about \$\{project\}\.\)/.test(src('src/lib/tell.ts'))
+    /projectHint\(project\)/.test(src('src/lib/tell.ts'))
     && /project: at\.project && !at\.cwd \? at\.project : null/.test(src('src/lib/tell.ts')));
 
   const NOWS = Math.floor(NOW);
