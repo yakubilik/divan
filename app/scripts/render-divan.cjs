@@ -94,6 +94,8 @@ function host(tag, kind) {
     const { style, children, ...rest } = props;
     const attrs = { 'data-rn': kind, 'data-style': JSON.stringify(flatten(style)) };
     if (rest.accessibilityLabel) attrs['data-label'] = rest.accessibilityLabel;
+    // A picture's address, so a photograph of the markup can draw it.
+    if (kind === 'Image' && typeof rest.source?.uri === 'string') attrs['data-src'] = rest.source.uri;
     if (rest.numberOfLines) attrs['data-lines'] = String(rest.numberOfLines);
     // An empty box's only words. They are a prop rather than a child, so without
     // this a check cannot tell a composer from an empty view.

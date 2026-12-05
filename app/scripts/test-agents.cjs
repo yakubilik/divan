@@ -386,7 +386,7 @@ const ready = (async () => {
   }
 })();
 
-module.exports = { ready, checks };
+module.exports = { ready, checks, stand };
 
 if (require.main === module) {
   ready.then(() => {
