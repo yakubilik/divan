@@ -442,7 +442,9 @@ class ClaudeProvider(Provider):
         opts.resume, opts.fork_session = self._session_id, True
         opts.max_turns = hermes.REVIEW_MAX_STEPS
         opts.extra_args = {**(opts.extra_args or {}), "no-session-persistence": None}
-        opts.mcp_servers = {**(opts.mcp_servers or {}), hermes.SERVER: {"type": "stdio", **server}}
+        # Not the widgets: a review draws nothing for anybody.
+        opts.mcp_servers = {**{k: v for k, v in (opts.mcp_servers or {}).items() if k != widgets.SERVER},
+                            hermes.SERVER: {"type": "stdio", **server}}
         opts.include_partial_messages = False
 
         def allowed(tool: str) -> bool:

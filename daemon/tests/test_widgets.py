@@ -67,7 +67,7 @@ def test_the_server_speaks_mcp_over_stdio():
                          capture_output=True, text=True, timeout=30, env={**srv["env"]})
     replies = [json.loads(line) for line in out.stdout.splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3]
-    assert replies[0]["result"]["serverInfo"]["name"] == "widgets"
+    assert replies[0]["result"]["serverInfo"]["name"] == "divan-widgets"
     assert "recipe_display_v0" in {t["name"] for t in replies[1]["result"]["tools"]}
     assert replies[2]["result"]["isError"] is False
 
@@ -77,7 +77,7 @@ def test_a_claude_chat_gets_the_widgets_unasked(tmp_path):
     asyncio.run(p._prepare())
     srv = p._options().mcp_servers[widgets.SERVER]
     assert srv["type"] == "stdio" and srv["args"] == ["-m", "divan.widgets"]
-    assert p._session_allow == {f"mcp__widgets__{t}" for t in widgets.TOOLS}
+    assert p._session_allow == {f"mcp__divan-widgets__{t}" for t in widgets.TOOLS}
 
 
 def test_a_codex_chat_gets_the_widgets_unasked(tmp_path, monkeypatch):
@@ -104,8 +104,8 @@ def test_a_codex_chat_gets_the_widgets_unasked(tmp_path, monkeypatch):
         assert flag == "-c"
         key, _, value = pair.partition("=")
         given[key] = tomllib.loads(f"v = {value}")["v"]
-    assert given["mcp_servers.widgets.args"] == ["-m", "divan.widgets"]
-    assert given["mcp_servers.widgets.default_tools_approval_mode"] == "approve"
+    assert given["mcp_servers.divan-widgets.args"] == ["-m", "divan.widgets"]
+    assert given["mcp_servers.divan-widgets.default_tools_approval_mode"] == "approve"
 
 
 def test_a_codex_widget_call_reaches_the_clients_as_claude_names_it(tmp_path):
@@ -118,10 +118,10 @@ def test_a_codex_widget_call_reaches_the_clients_as_claude_names_it(tmp_path):
 
     p = codex.CodexProvider(_cfg(tmp_path), emit, None)
     p._started_items, p._seg_text, p._segment, p._streamed, p._carried = set(), [], 0, 0, False
-    item = {"type": "mcpToolCall", "id": "i1", "server": "widgets", "tool": "recipe_display_v0",
+    item = {"type": "mcpToolCall", "id": "i1", "server": "divan-widgets", "tool": "recipe_display_v0",
             "arguments": RECIPE}
     asyncio.run(p._item(item, started=True))
-    assert ("tool.use", {"id": "i1", "tool": "mcp__widgets__recipe_display_v0", "input": RECIPE}) in events
+    assert ("tool.use", {"id": "i1", "tool": "mcp__divan-widgets__recipe_display_v0", "input": RECIPE}) in events
 
 
 def test_every_chat_is_told_the_widgets_are_there(tmp_path):
@@ -131,3 +131,55 @@ def test_every_chat_is_told_the_widgets_are_there(tmp_path):
     for tool in ("claude", "codex"):
         text = preamble.build(Config(), _cfg(tmp_path), tool)
         assert text.count(preamble.WIDGETS_LINE) == 1, tool
+
+
+def test_the_server_reads_and_writes_utf8_whatever_the_locale():
+    """A Windows console's code page cannot decode every UTF-8 byte (0x81 is
+    nothing in cp1252): a draft with one such letter used to end the server."""
+    srv = widgets.server()
+    body = "Ma\u0101ori draft"  # UTF-8 C4 81: 0x81 is no character in cp1252
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": "nope_display_v0", "arguments": {"body": body}}}
+    out = subprocess.run([srv["command"], *srv["args"]], input=(json.dumps(msg, ensure_ascii=False) + "\n").encode(),
+                         capture_output=True, timeout=30, env={**srv["env"], "PYTHONIOENCODING": "cp1252"})
+    reply = json.loads(out.stdout.decode("utf-8"))
+    assert reply["id"] == 1 and reply["result"]["isError"] is True, out.stderr
+
+
+def test_a_reader_without_cards_gets_the_card_as_text(tmp_path, monkeypatch):
+    """Another agent reading the chat through the bridge sees what the card said."""
+    import sqlite3
+    from divan import mcp_bridge as mb
+
+    monkeypatch.setenv("DIVAN_HOME", str(tmp_path))
+    db = sqlite3.connect(tmp_path / "db.sqlite")
+    db.executescript("""
+        CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT);
+        CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT, provider TEXT, status TEXT,
+          archived INTEGER, cwd TEXT, task TEXT, done TEXT, last_preview TEXT,
+          created_at REAL, updated_at REAL, project_id TEXT);
+        CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT,
+          type TEXT, payload TEXT, ts REAL);
+        INSERT INTO chats VALUES ('wid00001', 'dinner', 'claude', 'idle', 0, '/x', '', '', '', 1, 2, NULL);
+    """)
+    rows = [("message.user", {"text": "a recipe please"}),
+            ("tool.use", {"id": "t1", "tool": f"mcp__{widgets.SERVER}__recipe_display_v0", "input": RECIPE}),
+            ("tool.use", {"id": "t2", "tool": "Bash", "input": {"command": "ls"}}),
+            ("message.assistant", {"text": "Menemen, the card is above."}),
+            ("turn.done", {})]
+    for i, (typ, data) in enumerate(rows):
+        db.execute("INSERT INTO events (chat_id, type, payload, ts) VALUES (?,?,?,?)",
+                   ("wid00001", typ, json.dumps(data), i + 1))
+    db.commit()
+    db.close()
+    texts = [m["text"] for m in mb.read_chat("wid00001")["messages"]]
+    assert len(texts) == 3 and texts[1].startswith("[recipe card: Menemen]") and "egg" in texts[1]
+    assert mb.chat_result("wid00001")["answer"].startswith("[recipe card: Menemen]")
+
+
+def test_a_hermes_review_is_not_given_the_widgets(tmp_path):
+    p = ClaudeProvider(_cfg(tmp_path), _emit, None)
+    asyncio.run(p._prepare())
+    p._session_id = "s1"
+    review = p._review_options({"command": "hermes-python", "args": ["host.py", "serve"], "env": {}})
+    assert widgets.SERVER not in review.mcp_servers

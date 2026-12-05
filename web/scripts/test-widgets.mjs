@@ -2,8 +2,10 @@
 /** A widget tool call is drawn in the panel as its card (`components/Widget.tsx`).
  *
  *  Every card renders through the real Timeline from the phone's fixtures; a
- *  call whose input cannot be drawn, or that the server refused, stays a step;
- *  an option clicked is sent as the person's message, its label as the text. */
+ *  call not answered yet, refused, or whose input (an optional field included)
+ *  has the wrong shape stays a step, and so does a card that throws; a link
+ *  that is not http(s) is text; an option clicked is sent through the screen's
+ *  send, held only until it is accepted, and an answered card stays closed. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -36,7 +38,7 @@ const call = (tool, input, bad = false) => {
   const id = `x${seq}`;
   return [ev('tool.use', { id, tool, input }), ev('tool.result', { id, output: bad ? 'Not shown' : 'Shown', is_error: bad })];
 };
-const P = 'mcp__widgets__';
+const P = 'mcp__divan-widgets__';
 const keys = Object.keys(F);
 const events = keys.flatMap((k) => call(P + (k.startsWith('chart_') ? 'chart_display_v0' : k), F[k]));
 let items = events.reduce((acc, e) => apply(acc, e), []);
@@ -58,15 +60,61 @@ await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: 
 assert.equal(document.querySelectorAll('[data-widget]').length, 0);
 assert.ok(!document.getElementById('root').textContent.includes('Refused draft'));
 
-// An option clicked is the person's next message.
+// Not answered yet: a step until the server has checked the input.
+items = [ev('tool.use', { id: 'r', tool: P + 'recipe_display_v0', input: F.recipe_display_v0 })].reduce((acc, e) => apply(acc, e), []);
+await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {} })));
+assert.equal(document.querySelectorAll('[data-widget]').length, 0, 'a running call is not a card yet');
+
+// A wrong-typed optional field: a step, and the panel still standing.
+const quiet = console.error; console.error = () => {};
+items = [...call(P + 'message_compose_v1', { body: 'Typed wrong', to: 'sam@example.com' }),
+         ...call(P + 'weather_display_v0', { location: 'Oslo', current: { temp: 3 }, hourly: 'sunny' })].reduce((acc, e) => apply(acc, e), []);
+await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {} })));
+assert.equal(document.querySelectorAll('[data-widget]').length, 0, 'malformed optional fields are steps');
+// …and a card that throws anyway is its step, not "The panel stopped".
+const { CardBoundary } = await import(pathToFileURL(join(out, 'src/components/Widget.js')));
+const Throws = () => { throw new Error('unforeseen'); };
+await act(async () => root.render(h(CardBoundary, { fallback: h('p', null, 'the step') }, h(Throws))));
+assert.equal(document.getElementById('root').textContent, 'the step');
+console.error = quiet;
+
+// A link that is not http(s) is text: nothing the panel's origin would run.
+await act(async () => root.render(h(Widget, { tool: P + 'link_preview_display_v0', shown: true, hostKey: 'h',
+  input: { links: [{ url: 'javascript:alert(document.cookie)', title: 'Bad' }, { url: 'https://example.org/ok', title: 'Good' }] } })));
+const hrefs = [...document.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+assert.deepEqual(hrefs, ['https://example.org/ok']);
+assert.ok(document.getElementById('root').textContent.includes('Bad'), 'the bad one is still shown, as text');
+
+// An option clicked is the person's next message, through the screen's send.
+const opts = F.options_card_display_v0;
 const sent = [];
-await act(async () => root.render(h(Widget, { tool: P + 'options_card_display_v0', input: F.options_card_display_v0, hostKey: 'h', onSend: (t) => sent.push(t) })));
+let fail = false;
+const onSend = async (t) => { sent.push(t); if (fail) throw Object.assign(new Error('offline'), { code: 'not_connected' }); };
+await act(async () => root.render(h(Widget, { tool: P + 'options_card_display_v0', input: opts, shown: true, hostKey: 'h', onSend })));
+fail = true;
 await act(async () => document.querySelector('[data-option="1"]').click());
 assert.deepEqual(sent, ['SQLite']);
-assert.ok(document.querySelector('[data-option="0"]').disabled, 'one choice only');
+assert.ok(document.querySelector('[role="alert"]'), 'a failed send says so');
+assert.ok(!document.querySelector('[data-option="0"]').disabled, 'and the card is open again');
+fail = false;
+await act(async () => document.querySelector('[data-option="1"]').click());
+assert.deepEqual(sent, ['SQLite', 'SQLite']);
+assert.ok(document.querySelector('[data-option="0"]').disabled, 'one choice only, once accepted');
+// Answered in the conversation (a reload): closed, with the answer marked.
+items = [...call(P + 'options_card_display_v0', opts), ev('message.user', { text: 'SQLite', attachments: [] })]
+  .reduce((acc, e) => apply(acc, e), []);
+sent.length = 0;
+await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {}, onSend })));
+assert.ok([...document.querySelectorAll('[data-option]')].every((b) => b.disabled), 'an answered card stays closed');
+await act(async () => document.querySelector('[data-option="0"]').click());
+assert.deepEqual(sent, []);
+// Not answered yet: open.
+items = call(P + 'options_card_display_v0', opts).reduce((acc, e) => apply(acc, e), []);
+await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {}, onSend })));
+assert.ok(!document.querySelector('[data-option="0"]').disabled);
 
 // The quiz is checked here.
-await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input: F.quiz_display_v0, hostKey: 'h' })));
+await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input: F.quiz_display_v0, shown: true, hostKey: 'h' })));
 await act(async () => document.querySelector('[data-option="1"]').click());
 assert.ok(document.getElementById('root').textContent.includes('Lisbon has been the capital'), 'explanation after an answer');
 

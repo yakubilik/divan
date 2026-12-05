@@ -31,7 +31,7 @@ from urllib.parse import urlparse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import secrets, ustabasi
+from . import secrets, ustabasi, widgets
 from .config import resolve_home
 
 #: One message is cut at this many characters, a chat preview much shorter.
@@ -133,8 +133,13 @@ def _summary(r: sqlite3.Row) -> dict:
 
 
 def _text(payload: str) -> str:
+    """A message's text; a widget call's card, as text (`widgets.as_text`)."""
     try:
-        return json.loads(payload).get("text") or ""
+        data = json.loads(payload)
+        tool = data.get("tool")
+        if isinstance(tool, str) and tool.startswith(f"mcp__{widgets.SERVER}__"):
+            return widgets.as_text(tool.rsplit("__", 1)[-1], data.get("input"))
+        return data.get("text") or ""
     except (ValueError, AttributeError):
         return ""
 
@@ -169,8 +174,9 @@ def read_chat(chat_id: str, last: int = 10) -> dict:
         r = _chat_row(conn, chat_id)
         events = conn.execute(
             "SELECT type, payload, ts FROM events WHERE chat_id = ? "
-            "AND type IN ('message.user', 'message.assistant') ORDER BY seq DESC LIMIT ?",
-            (r["id"], last)).fetchall()
+            "AND (type IN ('message.user', 'message.assistant') OR type = 'tool.use' AND payload LIKE ?) "
+            "ORDER BY seq DESC LIMIT ?",
+            (r["id"], f'%"mcp__{widgets.SERVER}__%', last)).fetchall()
     messages = [{
         "from": "user" if e["type"] == "message.user" else "agent",
         "at": _when(e["ts"]),
@@ -189,8 +195,9 @@ def chat_result(chat_id: str) -> dict:
             "ORDER BY seq DESC LIMIT 1", (r["id"],)).fetchone()
         since = asked["seq"] if asked else 0
         answers = conn.execute(
-            "SELECT payload, ts FROM events WHERE chat_id = ? AND type = 'message.assistant' "
-            "AND seq > ? ORDER BY seq", (r["id"], since)).fetchall()
+            "SELECT payload, ts FROM events WHERE chat_id = ? AND (type = 'message.assistant' "
+            "OR type = 'tool.use' AND payload LIKE ?) AND seq > ? ORDER BY seq",
+            (r["id"], f'%"mcp__{widgets.SERVER}__%', since)).fetchall()
         ended = conn.execute(
             "SELECT type, ts FROM events WHERE chat_id = ? AND type IN ('turn.done', 'turn.error') "
             "AND seq > ? ORDER BY seq DESC LIMIT 1", (r["id"], since)).fetchone()

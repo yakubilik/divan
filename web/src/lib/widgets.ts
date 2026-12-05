@@ -1,7 +1,7 @@
 /** Which tool calls are cards, whether one can be drawn yet, and the small
  *  sums the cards do — the phone's and the panel's.
  *
- *  The daemon's `widgets` server (`daemon/divan/widgets.py`) gives every chat
+ *  The daemon's `divan-widgets` server (`daemon/divan/widgets.py`) gives every chat
  *  tools that draw cards: the call's input is the card. This file decides,
  *  from the call alone, whether it is drawn as its card or as the ordinary
  *  tool row: a card drawn from half an input is worse than the row.
@@ -11,7 +11,7 @@
  *  `app/scripts/test-widgets.cjs`. Change one, copy it over the other.
  *  Everything here is pure. */
 
-export const WIDGET_PREFIX = 'mcp__widgets__';
+export const WIDGET_PREFIX = 'mcp__divan-widgets__';
 
 export type WidgetName =
   | 'chart_display_v0' | 'quiz_display_v0' | 'recipe_display_v0' | 'message_compose_v1'
@@ -22,31 +22,50 @@ export type WidgetName =
 const str = (v: any): v is string => typeof v === 'string' && v.trim() !== '';
 const num = (v: any): v is number => typeof v === 'number' && Number.isFinite(v);
 const list = (v: any, each: (x: any) => boolean, min = 1): boolean =>
-  Array.isArray(v) && v.length >= min && v.every((x) => !!x && each(x));
+  Array.isArray(v) && v.length >= min && v.every((x) => x != null && each(x));
 const opt = (v: any, ok: (x: any) => boolean) => v == null || ok(v);
+// The optional fields, typed: a card reads them without asking again, and a
+// string where a list belongs must not reach a `.map`.
+const os = (v: any) => v == null || typeof v === 'string';
+const on = (v: any) => v == null || num(v);
+const ol = (v: any, each: (x: any) => boolean) => v == null || list(v, each, 0);
+const obj = (v: any) => !!v && typeof v === 'object' && !Array.isArray(v);
+const each = (v: any, keys: string[], check: (x: any) => boolean) => keys.every((k) => check(v[k]));
 
-/** What each card needs before it is drawn: the schema's required fields,
- *  and the lengths that must line up. */
+/** What each card needs before it is drawn: every field it reads, of the type
+ *  it reads it as, and the lengths that must line up. */
 const DRAWABLE: Record<WidgetName, (i: any) => boolean> = {
-  chart_display_v0: (i) => ['line', 'bar', 'pie', 'donut'].includes(i.type) && list(i.labels, str)
-    && list(i.series, (s) => list(s.values, num) && s.values.length === i.labels.length),
-  quiz_display_v0: (i) => (i.questions != null || i.cards != null)
-    && opt(i.questions, (q) => list(q, (x) => str(x.question) && list(x.options, str, 2)
+  chart_display_v0: (i) => ['line', 'bar', 'pie', 'donut'].includes(i.type) && each(i, ['title', 'unit'], os)
+    && list(i.labels, str)
+    && list(i.series, (s) => obj(s) && os(s.name) && list(s.values, num) && s.values.length === i.labels.length),
+  quiz_display_v0: (i) => (i.questions != null || i.cards != null) && os(i.title)
+    && opt(i.questions, (q) => list(q, (x) => obj(x) && str(x.question) && os(x.explanation) && list(x.options, str, 2)
       && Number.isInteger(x.answer) && x.answer >= 0 && x.answer < x.options.length))
-    && opt(i.cards, (c) => list(c, (x) => str(x.front) && str(x.back))),
-  recipe_display_v0: (i) => str(i.title) && list(i.ingredients, (x) => str(x.name))
-    && list(i.steps, (x) => str(x.text)),
-  message_compose_v1: (i) => str(i.body),
-  weather_display_v0: (i) => str(i.location) && !!i.current && num(i.current.temp),
-  link_preview_display_v0: (i) => list(i.links, (x) => str(x.url)),
-  step_card_display_v0: (i) => list(i.steps, (x) => str(x.title)),
-  options_card_display_v0: (i) => list(i.options, (x) => str(x.label)),
-  comparison_card_display_v0: (i) => list(i.criteria, str)
-    && list(i.items, (x) => str(x.name) && Array.isArray(x.values) && x.values.length === i.criteria.length, 2),
-  itinerary_display_v0: (i) => list(i.days, (d) => str(d.label) && list(d.items, (x) => str(x.title))),
-  places_list_display_v0: (i) => list(i.places, (x) => str(x.name)),
-  image_display_v0: (i) => list(i.images, (x) => str(x.src)),
-  translation_display_v0: (i) => str(i.source_text) && str(i.translated_text),
+    && opt(i.cards, (c) => list(c, (x) => obj(x) && str(x.front) && str(x.back))),
+  recipe_display_v0: (i) => str(i.title) && each(i, ['description', 'time'], os) && on(i.servings)
+    && ol(i.images, (x) => typeof x === 'string')
+    && list(i.ingredients, (x) => obj(x) && str(x.name) && on(x.amount) && os(x.unit))
+    && list(i.steps, (x) => obj(x) && str(x.text) && on(x.timer_seconds)),
+  message_compose_v1: (i) => str(i.body) && each(i, ['kind', 'subject'], os)
+    && ol(i.to, str) && ol(i.cc, str)
+    && ol(i.variants, (v) => obj(v) && str(v.label) && str(v.body) && os(v.subject)),
+  weather_display_v0: (i) => str(i.location) && os(i.units) && obj(i.current) && num(i.current.temp)
+    && os(i.current.condition) && each(i.current, ['code', 'high', 'low', 'feels_like'], on)
+    && ol(i.hourly, (h) => obj(h) && str(h.time) && num(h.temp) && on(h.code))
+    && ol(i.daily, (d) => obj(d) && str(d.day) && each(d, ['high', 'low', 'code'], on)),
+  link_preview_display_v0: (i) => list(i.links, (x) => obj(x) && str(x.url) && each(x, ['title', 'description', 'image', 'site'], os)),
+  step_card_display_v0: (i) => os(i.title) && list(i.steps, (x) => obj(x) && str(x.title) && os(x.detail)),
+  options_card_display_v0: (i) => os(i.question) && list(i.options, (x) => obj(x) && str(x.label) && os(x.description)),
+  comparison_card_display_v0: (i) => os(i.title) && on(i.pick) && list(i.criteria, str)
+    && list(i.items, (x) => obj(x) && str(x.name)
+      && list(x.values, (v) => typeof v === 'string' || num(v), 0) && x.values.length === i.criteria.length, 2),
+  itinerary_display_v0: (i) => os(i.title) && list(i.days, (d) => obj(d) && str(d.label)
+    && list(d.items, (x) => obj(x) && str(x.title) && each(x, ['time', 'place', 'note'], os))),
+  places_list_display_v0: (i) => os(i.title)
+    && list(i.places, (x) => obj(x) && str(x.name) && on(x.rating) && each(x, ['address', 'note', 'url'], os)),
+  image_display_v0: (i) => list(i.images, (x) => obj(x) && str(x.src) && os(x.caption)),
+  translation_display_v0: (i) => str(i.source_text) && str(i.translated_text)
+    && each(i, ['source_lang', 'target_lang', 'pronunciation', 'notes'], os),
 };
 
 /** The card a tool call is, or null when it is not one of the widgets. */
@@ -57,11 +76,53 @@ export function widgetName(tool: string | undefined | null): WidgetName | null {
 }
 
 /** The card to draw for a call, or null to draw the tool row: not a widget,
- *  an input a card cannot be drawn from, or a call the server refused. */
-export function widgetOf(tool: string | undefined | null, input: any, failed?: boolean): WidgetName | null {
+ *  not `shown` yet (the server answers only after it has checked the input,
+ *  and a refusal is an error), or an input a card cannot be drawn from. */
+export function widgetOf(tool: string | undefined | null, input: any, shown: boolean): WidgetName | null {
   const name = widgetName(tool);
-  if (!name || failed || !input || typeof input !== 'object') return null;
+  if (!name || !shown || !obj(input)) return null;
   try { return DRAWABLE[name](input) ? name : null; } catch { return null; }
+}
+
+/** A link a card may open: http(s) only. Anything else the model wrote
+ *  (`javascript:`, `file:`, a bare word) is shown as text and opens nothing. */
+export function safeUrl(url: any): string | null {
+  return typeof url === 'string' && /^https?:\/\/[^\s]+$/i.test(url.trim()) ? url.trim() : null;
+}
+
+/** How an options card was answered, read from the conversation: the person's
+ *  next message after it. `next` is that message's text, or undefined when
+ *  nothing has been said since. Returns whether the card can still be tapped
+ *  and which option the answer was (-1: something else was said). */
+export function optionsAnswer(options: { label: string }[], next: string | undefined): { open: boolean; picked: number } {
+  if (next === undefined) return { open: true, picked: -1 };
+  const said = next.trim();
+  return { open: false, picked: options.findIndex((o) => o.label.trim() === said) };
+}
+
+/** The most points a chart draws, and slices a pie keeps before "Other". */
+export const CHART_POINTS = 60;
+export const PIE_SLICES = 8;
+
+/** A chart cut to what a card can draw: a long series sampled down to
+ *  CHART_POINTS evenly (the last point kept), a pie's smallest slices summed
+ *  into one named `other`. */
+export function chartData(i: { type: string; labels: string[]; series: { name?: string; values: number[] }[] },
+                          other = 'Other'): { labels: string[]; series: { name?: string; values: number[] }[] } {
+  const pie = i.type === 'pie' || i.type === 'donut';
+  if (pie) {
+    const s = i.series[0];
+    if (i.labels.length <= PIE_SLICES) return { labels: i.labels, series: [s] };
+    const order = i.labels.map((_, k) => k).sort((a, b) => s.values[b] - s.values[a]);
+    const keep = order.slice(0, PIE_SLICES - 1).sort((a, b) => a - b);
+    const rest = order.slice(PIE_SLICES - 1).reduce((a, k) => a + Math.max(0, s.values[k]), 0);
+    return { labels: [...keep.map((k) => i.labels[k]), other],
+             series: [{ ...s, values: [...keep.map((k) => s.values[k]), rest] }] };
+  }
+  const n = i.labels.length;
+  if (n <= CHART_POINTS) return { labels: i.labels, series: i.series };
+  const at = Array.from({ length: CHART_POINTS }, (_, k) => Math.round((k * (n - 1)) / (CHART_POINTS - 1)));
+  return { labels: at.map((k) => i.labels[k]), series: i.series.slice(0, 8).map((s) => ({ ...s, values: at.map((k) => s.values[k]) })) };
 }
 
 /** An amount for `servings`, from one written for `base`: 0.375 is "0.38",

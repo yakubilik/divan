@@ -31,7 +31,7 @@ const { Widget } = require(path.join(root, 'src/components/widget.tsx'));
 const { View } = require('react-native');
 
 const F = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/widgets.json'), 'utf8'));
-const tool = (k) => `mcp__widgets__${k.startsWith('chart_') ? 'chart_display_v0' : k}`;
+const tool = (k) => `mcp__divan-widgets__${k.startsWith('chart_') ? 'chart_display_v0' : k}`;
 const PAGES = {
   'recipe-quiz': ['recipe_display_v0', 'quiz_display_v0'],
   'charts-compose': ['chart_line', 'chart_pie', 'message_compose_v1'],

@@ -10,15 +10,26 @@ import { ChartCard } from './widget-chart';
 import { QuizCard } from './widget-quiz';
 import { RecipeCard } from './widget-recipe';
 import {
-  composeUrl, draftText, mapsUrl, siteOf, skyOf, SKY_GLYPH, widgetOf,
+  composeUrl, draftText, mapsUrl, optionsAnswer, safeUrl, siteOf, skyOf, SKY_GLYPH, widgetOf,
 } from '../widgets';
+
+/** A card that throws while it is drawn is the tool row it would otherwise
+ *  have been (`fallback`), not a chat screen that stopped. */
+export class CardBoundary extends React.Component<{ fallback: React.ReactNode; children: React.ReactNode }, { broken: boolean }> {
+  state = { broken: false };
+  static getDerivedStateFromError() { return { broken: true }; }
+  componentDidCatch(e: unknown) { if (__DEV__) console.warn('widget card failed', e); }
+  render() { return this.state.broken ? this.props.fallback : this.props.children; }
+}
 
 /** A widget tool call, drawn as its card (`src/widgets.ts` says which calls
  *  are cards). `onSend` sends a message as the person: an options card's tap. */
-export function Widget({ tool, input, failed, onSend }: {
-  tool: string; input: any; failed?: boolean; onSend?: (text: string) => void;
+export function Widget({ tool, input, shown, answer, onSend }: {
+  tool: string; input: any; shown: boolean;
+  /** An options card's answer: the person's next message, undefined while there is none. */
+  answer?: string; onSend?: (text: string) => Promise<unknown> | void;
 }) {
-  switch (widgetOf(tool, input, failed)) {
+  switch (widgetOf(tool, input, shown)) {
     case 'chart_display_v0': return <ChartCard input={input} />;
     case 'quiz_display_v0': return <QuizCard input={input} />;
     case 'recipe_display_v0': return <RecipeCard input={input} />;
@@ -26,7 +37,7 @@ export function Widget({ tool, input, failed, onSend }: {
     case 'weather_display_v0': return <WeatherCard input={input} />;
     case 'link_preview_display_v0': return <LinksCard input={input} />;
     case 'step_card_display_v0': return <StepsCard input={input} />;
-    case 'options_card_display_v0': return <OptionsCard input={input} onSend={onSend} />;
+    case 'options_card_display_v0': return <OptionsCard input={input} answer={answer} onSend={onSend} />;
     case 'comparison_card_display_v0': return <ComparisonCard input={input} />;
     case 'itinerary_display_v0': return <ItineraryCard input={input} />;
     case 'places_list_display_v0': return <PlacesCard input={input} />;
@@ -126,21 +137,25 @@ function LinksCard({ input }: { input: any }) {
   const c = useColors();
   return (
     <View style={{ gap: 8 }}>
-      {input.links.map((l: any, i: number) => (
-        <Pressable key={i} onPress={() => open(l.url)} accessibilityRole="link"
+      {input.links.map((l: any, i: number) => {
+        const url = safeUrl(l.url);
+        const image = safeUrl(l.image);
+        return (
+        <Pressable key={i} disabled={!url} onPress={() => url && open(url)} accessibilityRole={url ? 'link' : undefined}
           style={({ pressed }) => [{ flexDirection: 'row', gap: 12, padding: 12, backgroundColor: c.card,
             borderWidth: 1, borderColor: c.line, borderRadius: 14 }, pressed && { opacity: 0.7 }]}>
-          {/^https?:\/\//.test(l.image ?? '') && (
-            <Image source={{ uri: l.image }} style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill }} />
+          {!!image && (
+            <Image source={{ uri: image }} style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: c.fill }} />
           )}
           <View style={{ flex: 1, gap: 2 }}>
             <Text numberOfLines={2} style={{ fontSize: 14, fontWeight: '600' }}>{l.title || l.url}</Text>
             {!!l.description && <Muted lines={2}>{l.description}</Muted>}
             <Text numberOfLines={1} style={{ fontSize: 12, color: c.faint }}>{l.site || siteOf(l.url)}</Text>
           </View>
-          <Icon name="open_in_new" size={16} color={c.faint} />
+          {!!url && <Icon name="open_in_new" size={16} color={c.faint} />}
         </Pressable>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -181,18 +196,32 @@ function StepsCard({ input }: { input: any }) {
   );
 }
 
-export function OptionsCard({ input, onSend }: { input: any; onSend?: (text: string) => void }) {
+/** Choices to tap. What was chosen is read from the conversation (`answer`),
+ *  so a card scrolled back to, or opened after a reload, is not open again;
+ *  between the tap and the message showing up it is held by `sending`. */
+export function OptionsCard({ input, answer, onSend }: {
+  input: any; answer?: string; onSend?: (text: string) => Promise<unknown> | void;
+}) {
   const c = useColors();
-  const [picked, setPicked] = useState<number | null>(null);
+  const [sending, setSending] = useState<number | null>(null);
+  const said = optionsAnswer(input.options, answer);
+  const picked = said.open ? sending : said.picked < 0 ? null : said.picked;
+  const closed = !said.open || sending != null || !onSend;
+  const tap = (i: number) => {
+    if (closed) return;
+    setSending(i);
+    // Taken back if the send failed (the screen says why): the card is open again.
+    Promise.resolve(onSend?.(input.options[i].label)).catch(() => setSending(null));
+  };
   return (
     <Frame gap={8}>
       {!!input.question && <Title size={15}>{input.question}</Title>}
       {input.options.map((o: any, i: number) => (
-        <Pressable key={i} disabled={picked != null || !onSend} accessibilityRole="button" testID={`option-${i}`}
-          onPress={() => { setPicked(i); onSend?.(o.label); }}
+        <Pressable key={i} disabled={closed} accessibilityRole="button" testID={`option-${i}`}
+          onPress={() => tap(i)}
           style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 10,
             borderWidth: 1, borderColor: picked === i ? c.ink : c.line },
-            picked != null && picked !== i && { opacity: 0.45 }, pressed && { backgroundColor: c.fill }]}>
+            closed && picked !== i && { opacity: 0.45 }, pressed && { backgroundColor: c.fill }]}>
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ fontSize: 15, fontWeight: '500' }}>{o.label}</Text>
             {!!o.description && <Muted>{o.description}</Muted>}

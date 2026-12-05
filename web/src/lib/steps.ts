@@ -28,7 +28,7 @@ export type Lang = 'tr' | 'en';
 export function blocks(items: Item[]): Block[] {
   const out: Block[] = [];
   for (const item of items) {
-    if (item.kind === 'tool' && widgetOf(item.tool, item.input, item.isError)) {
+    if (item.kind === 'tool' && widgetOf(item.tool, item.input, !item.running && !item.isError)) {
       out.push({ kind: 'card', item });
       continue;
     }

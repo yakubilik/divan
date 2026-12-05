@@ -84,7 +84,7 @@ const en = {
   wgScore: '{n} of {total} correct', wgAgain: 'Start over',
   wgServings: 'Servings', wgIngredients: 'Ingredients', wgSteps: 'Steps',
   wgViewAll: 'View all {n} steps', wgShowLess: 'Show less',
-  wgHighLow: 'H {h} · L {l}', wgFeels: 'Feels like {t}', wgPick: 'Pick',
+  wgHighLow: 'H {h} · L {l}', wgFeels: 'Feels like {t}', wgPick: 'Pick', wgOther: 'Other',
   loginTypeThisCode: 'Type this code on the page',
   creatingAccount: 'Adding\u2026',
   pickMethod: 'Choose how this account signs in.', otherWay: 'Another way', continueBtn: 'Continue',

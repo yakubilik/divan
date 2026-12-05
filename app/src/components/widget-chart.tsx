@@ -4,7 +4,8 @@ import Svg, { Circle, G, Line, Path, Polyline, Rect, Text as SvgText } from 'rea
 import { useColors } from '../theme';
 import { CHART_COLORS } from '../mermaid-page';
 import { Text } from './ui';
-import { axisOf, shortNumber, slices } from '../widgets';
+import { axisOf, chartData, shortNumber, slices } from '../widgets';
+import { useT } from '../store';
 import { Frame, Title } from './widget-kit';
 
 const H = 180;
@@ -17,9 +18,12 @@ const X_LABELS = 6;
 export function ChartCard({ input }: { input: any }) {
   const c = useColors();
   const [w, setW] = useState(300);
+  const T = useT();
   const pie = input.type === 'pie' || input.type === 'donut';
-  const series: { name?: string; values: number[] }[] = pie ? input.series.slice(0, 1) : input.series;
-  const labels: string[] = input.labels;
+  // Capped: a thousand points would be a thousand shapes on a phone (`chartData`).
+  const data = chartData(input, T('wgOther'));
+  const series = data.series;
+  const labels = data.labels;
   const unit = input.unit ?? '';
   const color = (i: number) => CHART_COLORS[i % CHART_COLORS.length];
   const legend = pie

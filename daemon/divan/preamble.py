@@ -92,11 +92,14 @@ DIAGRAM_LINE = (
 
 # The widgets server's cards (widgets.py). Without this a model that has the
 # tools still answers "give me a recipe" with a page of Markdown.
+# The sentence of text is what is left of the card for every reader that does
+# not draw it: a notification, a call, another agent reading the chat.
 WIDGETS_LINE = (
-    "The `widgets` tools draw cards in the app: a recipe, a quiz, a draft message, a chart, "
-    "the weather, choices to tap, links, places, steps, a comparison, an itinerary, images, a "
-    "translation. When your answer has one of these shapes, call the tool instead of writing "
-    "it out, and add at most a sentence of text."
+    "The `divan-widgets` tools draw cards in the app: a recipe, a quiz, a draft message, a "
+    "chart, the weather, choices to tap, links, places, steps, a comparison, an itinerary, "
+    "images, a translation. When your answer has one of these shapes, call the tool instead "
+    "of writing it all out, and always also write one short plain sentence that carries the "
+    "gist (what the card is and its headline, e.g. the recipe's name), saying the card is above."
 )
 
 

@@ -32,7 +32,7 @@ const ev = (event: string, data: any) => ({ event, seq: ++seq, ts: t0 + seq, dat
 const events: any[] = [ev('message.user', { text: 'Show me every card you can draw.', attachments: [] })];
 for (const [key, input] of Object.entries(F as Record<string, any>)) {
   const id = `w${seq}`;
-  const tool = `mcp__widgets__${key.startsWith('chart_') ? 'chart_display_v0' : key}`;
+  const tool = `mcp__divan-widgets__${key.startsWith('chart_') ? 'chart_display_v0' : key}`;
   events.push(ev('tool.use', { id, tool, input }), ev('tool.result', { id, output: 'Shown', is_error: false }));
 }
 const items = events.reduce<Item[]>((acc, e) => apply(acc, e), []);

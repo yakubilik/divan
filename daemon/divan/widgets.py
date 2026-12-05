@@ -32,8 +32,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-#: The server's name in both tools, so the tools are `mcp__widgets__<name>`.
-SERVER = "widgets"
+#: The server's name in both tools, so the tools are `mcp__divan-widgets__<name>`.
+#: Not plain `widgets`: a person's own server of that name would be replaced on
+#: Claude Code and merged into this one on Codex.
+SERVER = "divan-widgets"
 VERSION = "1"
 
 INSTRUCTIONS = ("Cards drawn in the person's chat app. Prefer one over a long text answer "
@@ -42,6 +44,9 @@ INSTRUCTIONS = ("Cards drawn in the person's chat app. Prefer one over a long te
 S = {"type": "string"}
 N = {"type": "number"}
 I = {"type": "integer"}
+#: The most points a chart is given: what a phone can draw legibly, and a cap
+#: on what one call can make a client draw.
+MAX_POINTS = 120
 #: The icon is drawn from this, not from the condition's words, which are in
 #: the person's language.
 WMO = {"type": "integer", "description": "WMO weather code (open-meteo `weather_code`)"}
@@ -66,8 +71,10 @@ TOOLS: dict[str, tuple[str, dict]] = {
         "Draw a line, bar, pie or donut chart. Use for numbers compared across categories or "
         "over time; one or two numbers are better as text.",
         _obj({"type": {"enum": ["line", "bar", "pie", "donut"]}, "title": S,
-              "labels": _d(_arr(S, minItems=1), "x-axis categories, or slice names for pie/donut"),
-              "series": _d(_arr(_obj({"name": S, "values": _arr(N)}, ("values",)), minItems=1),
+              "labels": _d(_arr(S, minItems=1, maxItems=MAX_POINTS),
+                           "x-axis categories, or slice names for pie/donut"),
+              "series": _d(_arr(_obj({"name": S, "values": _arr(N, maxItems=MAX_POINTS)}, ("values",)),
+                                minItems=1, maxItems=8),
                            "one value per label; pie/donut use the first series"),
               "unit": _d(S, "suffix for values, e.g. '%', ' kg'")},
              ("type", "labels", "series"))),
@@ -207,6 +214,32 @@ def call(name: str, args: Any) -> tuple[str, bool]:
     return "Shown to the person as a card; do not repeat its content as text.", False
 
 
+def as_text(name: str, args: Any) -> str:
+    """A card as a line or two of text, for whoever reads a transcript without
+    drawing it (another agent through `mcp_bridge`, a summary)."""
+    a = args if isinstance(args, dict) else {}
+    kind = name.split("_display_")[0].split("_compose_")[0].replace("_", " ")
+    head = next((str(a[k]) for k in ("title", "question", "location", "subject") if isinstance(a.get(k), str)), "")
+    parts: list[str] = []
+    for k in ("labels", "options", "ingredients", "steps", "links", "places", "items", "days", "images",
+              "questions", "cards"):
+        v = a.get(k)
+        if isinstance(v, list) and v:
+            names = [x if isinstance(x, str) else next((str(x[f]) for f in ("label", "name", "title", "text", "url",
+                                                                               "src", "question", "front")
+                                                         if isinstance(x, dict) and isinstance(x.get(f), str)), "")
+                     for x in v[:8]]
+            parts.append(f"{k}: " + ", ".join(n for n in names if n) + (" ..." if len(v) > 8 else ""))
+    for k in ("body", "translated_text"):
+        if isinstance(a.get(k), str):
+            parts.append(a[k])
+    cur = a.get("current")
+    if isinstance(cur, dict) and "temp" in cur:
+        parts.append(f"{cur.get('temp')} {cur.get('condition') or ''}".strip())
+    text = f"[{kind} card{': ' + head if head else ''}]" + ("\n" + "\n".join(parts) if parts else "")
+    return text[:1500]
+
+
 def answer(msg: dict) -> dict | None:
     """The reply to one JSON-RPC message, or None for a notification."""
     if "id" not in msg:
@@ -232,19 +265,21 @@ def answer(msg: dict) -> dict | None:
 
 
 def serve(stdin=None, stdout=None) -> None:
-    stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
-    for line in stdin:
-        if not line.strip():
+    """Bytes in and out, as UTF-8 whatever the locale: the text streams are in
+    the code page on Windows, where one letter outside it in a draft killed the server."""
+    stdin, stdout = stdin or sys.stdin.buffer, stdout or sys.stdout.buffer
+    for raw in stdin:
+        if not raw.strip():
             continue
         try:
-            msg = json.loads(line)
+            msg = json.loads(raw.decode("utf-8"))
         except ValueError:
             reply: dict | None = {"jsonrpc": "2.0", "id": None,
                                   "error": {"code": -32700, "message": "parse error"}}
         else:
             reply = answer(msg) if isinstance(msg, dict) else None
         if reply is not None:
-            stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
+            stdout.write((json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
             stdout.flush()
 
 

@@ -355,7 +355,7 @@ const en = {
   wgServings: 'Servings', wgIngredients: 'Ingredients', wgSteps: 'Steps', wgStartCooking: 'Start cooking',
   wgStepOf: 'Step {n} of {total}', wgDone: 'Done',
   wgViewAll: 'View all {n} steps', wgShowLess: 'Show less',
-  wgHighLow: 'H {h} · L {l}', wgFeels: 'Feels like {t}', wgPick: 'Pick',
+  wgHighLow: 'H {h} · L {l}', wgFeels: 'Feels like {t}', wgPick: 'Pick', wgOther: 'Other',
   outFailedTitle: 'Message not sent', outRetry: 'Try again', outDiscard: 'Delete message',
   online: 'online',
   openDevicePage: 'Open device page',

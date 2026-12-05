@@ -1,22 +1,32 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Component, useEffect, useMemo, useState } from 'react';
 import { C, R, chartPalette, useTheme } from '../lib/theme';
 import { Btn, Icon, P, Segment, mono } from '../ui/kit';
 import { fileUrl } from '../lib/actions';
-import { t } from '../lib/i18n';
+import { sendError, t } from '../lib/i18n';
 import {
-  axisOf, clockOf, composeUrl, draftText, flashcards, imageSource, mapsUrl, scaled, shortNumber,
-  siteOf, skyOf, slices, SKY_GLYPH, widgetOf,
+  axisOf, chartData, clockOf, composeUrl, draftText, flashcards, imageSource, mapsUrl, optionsAnswer, safeUrl,
+  scaled, shortNumber, siteOf, skyOf, slices, SKY_GLYPH, widgetOf,
 } from '../lib/widgets';
+
+/** A card that throws while it is drawn is the step it would otherwise have
+ *  been (`fallback`): the panel's one boundary would stop the whole panel. */
+export class CardBoundary extends Component<{ fallback: React.ReactNode; children: React.ReactNode }, { broken: boolean }> {
+  state = { broken: false };
+  static getDerivedStateFromError() { return { broken: true }; }
+  render() { return this.state.broken ? this.props.fallback : this.props.children; }
+}
 
 /** A widget tool call, drawn as its card: the phone's cards
  *  (`app/src/components/widget.tsx`), one size up and a little plainer.
  *  `lib/widgets.ts` says which calls are cards. `onSend` sends a message as
  *  the person: an options card's tap. */
-export function Widget({ tool, input, failed, hostKey, onSend }: {
-  tool: string; input: any; failed?: boolean; hostKey: string; onSend?: (text: string) => void;
+export function Widget({ tool, input, shown, hostKey, answer, onSend }: {
+  tool: string; input: any; shown: boolean; hostKey: string;
+  /** An options card's answer: the person's next message, undefined while there is none. */
+  answer?: string; onSend?: (text: string) => Promise<unknown>;
 }) {
   const img = (src: string) => imageSource(src, (p) => fileUrl(hostKey, p));
-  switch (widgetOf(tool, input, failed)) {
+  switch (widgetOf(tool, input, shown)) {
     case 'chart_display_v0': return <Chart input={input} />;
     case 'quiz_display_v0': return <Quiz input={input} />;
     case 'recipe_display_v0': return <Recipe input={input} img={img} />;
@@ -24,7 +34,7 @@ export function Widget({ tool, input, failed, hostKey, onSend }: {
     case 'weather_display_v0': return <Weather input={input} />;
     case 'link_preview_display_v0': return <Links input={input} />;
     case 'step_card_display_v0': return <Steps input={input} />;
-    case 'options_card_display_v0': return <Options input={input} onSend={onSend} />;
+    case 'options_card_display_v0': return <Options input={input} answer={answer} onSend={onSend} />;
     case 'comparison_card_display_v0': return <Comparison input={input} />;
     case 'itinerary_display_v0': return <Itinerary input={input} />;
     case 'places_list_display_v0': return <Places input={input} />;
@@ -62,8 +72,8 @@ function Chart({ input }: { input: any }) {
   const colors = chartPalette(scheme);
   const color = (i: number) => colors[i % colors.length];
   const pie = input.type === 'pie' || input.type === 'donut';
-  const series: { name?: string; values: number[] }[] = pie ? input.series.slice(0, 1) : input.series;
-  const labels: string[] = input.labels;
+  // Capped: a thousand points would be a thousand shapes (`chartData`).
+  const { series, labels } = chartData(input, t('wgOther'));
   const unit = input.unit ?? '';
   const W = 560, H = 220, L = 44, B = 24;
   const total = series[0].values.reduce((a, v) => a + Math.max(0, v), 0);
@@ -196,7 +206,7 @@ function Timer({ seconds }: { seconds: number }) {
   }, [running]);
   useEffect(() => { if (left === 0) setRunning(false); }, [left]);
   return (
-    <button type="button" onClick={() => { if (left === 0) setLeft(seconds); setRunning(!running && left > 0); }}
+    <button type="button" onClick={() => { if (left === 0) setLeft(seconds); setRunning(left === 0 || !running); }}
       style={{ ...row, ...mono, gap: 6, alignSelf: 'flex-start', fontSize: 12, padding: '3px 10px', borderRadius: 999, border: 'none', cursor: 'pointer',
                background: running ? C.accent : left === 0 ? C.warnBg : C.surface2, color: running ? C.onAccent : C.text }}>
       <Icon path={running ? P.stop : P.play} size={11} color={running ? C.onAccent : C.text} />{clockOf(left)}
@@ -316,17 +326,25 @@ function Weather({ input }: { input: any }) {
 function Links({ input }: { input: any }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 640 }}>
-      {input.links.map((l: any, i: number) => (
-        <a key={i} href={l.url} target="_blank" rel="noopener noreferrer" style={{ ...frame, ...link, flexDirection: 'row', padding: 12 }}>
-          {/^https?:\/\//.test(l.image ?? '') && <img src={l.image} alt="" style={{ width: 56, height: 56, borderRadius: 8, objectFit: 'cover' }} />}
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{l.title || l.url}</div>
-            {l.description && <div style={muted}>{l.description}</div>}
-            <div style={{ fontSize: 12, color: C.faint }}>{l.site || siteOf(l.url)}</div>
-          </div>
-          <Icon path={P.external} size={14} />
-        </a>
-      ))}
+      {input.links.map((l: any, i: number) => {
+        // Only http(s) becomes a link: a `javascript:` one would run in the panel's own origin.
+        const url = safeUrl(l.url), image = safeUrl(l.image);
+        const body = (
+          <>
+            {image && <img src={image} alt="" style={{ width: 56, height: 56, borderRadius: 8, objectFit: 'cover' }} />}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{l.title || l.url}</div>
+              {l.description && <div style={muted}>{l.description}</div>}
+              <div style={{ fontSize: 12, color: C.faint }}>{l.site || siteOf(l.url)}</div>
+            </div>
+            {url && <Icon path={P.external} size={14} />}
+          </>
+        );
+        const box = { ...frame, ...link, flexDirection: 'row' as const, padding: 12 };
+        return url
+          ? <a key={i} href={url} target="_blank" rel="noopener noreferrer" style={box}>{body}</a>
+          : <div key={i} style={box}>{body}</div>;
+      })}
     </div>
   );
 }
@@ -347,22 +365,36 @@ function Steps({ input }: { input: any }) {
   );
 }
 
-function Options({ input, onSend }: { input: any; onSend?: (text: string) => void }) {
-  const [picked, setPicked] = useState<number | null>(null);
+/** Choices to click. What was chosen is read from the conversation (`answer`),
+ *  so a card opened again later is not open again; a click is held only until
+ *  the send is accepted, and a send that fails says why and opens the card. */
+function Options({ input, answer, onSend }: { input: any; answer?: string; onSend?: (text: string) => Promise<unknown> }) {
+  const [sending, setSending] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const said = optionsAnswer(input.options, answer);
+  const picked = said.open ? sending : said.picked < 0 ? null : said.picked;
+  const closed = !said.open || sending != null || !onSend;
+  const pick = async (i: number) => {
+    if (closed || !onSend) return;
+    setSending(i); setError(null);
+    try { await onSend(input.options[i].label); }
+    catch (e) { setSending(null); setError(sendError(e)); }
+  };
   return (
     <Card gap={8}>
       {input.question && <div style={{ ...title, fontSize: 15 }}>{input.question}</div>}
       {input.options.map((o: any, i: number) => (
-        <button key={i} type="button" disabled={picked != null || !onSend} data-option={i}
-          onClick={() => { setPicked(i); onSend?.(o.label); }}
-          style={{ ...row, textAlign: 'left', padding: '10px 12px', borderRadius: R.btn, cursor: picked == null ? 'pointer' : 'default',
+        <button key={i} type="button" disabled={closed} data-option={i}
+          onClick={() => void pick(i)}
+          style={{ ...row, textAlign: 'left', padding: '10px 12px', borderRadius: R.btn, cursor: closed ? 'default' : 'pointer',
                    border: `1px solid ${picked === i ? C.text : C.border}`, background: 'transparent',
                    // the ones not taken go quiet in colour: the panel fades nothing
-                   color: picked != null && picked !== i ? C.mute : C.text }}>
+                   color: closed && picked !== i ? C.mute : C.text }}>
           <span style={{ flex: 1 }}><div style={{ fontSize: 14, fontWeight: 500 }}>{o.label}</div>{o.description && <div style={muted}>{o.description}</div>}</span>
           <Icon path={picked === i ? P.check : P.chevronRight} size={14} />
         </button>
       ))}
+      {error && <div role="alert" style={{ fontSize: 12, color: C.danger }}>{error}</div>}
     </Card>
   );
 }

@@ -8,8 +8,8 @@ import type { Item } from '../lib/timeline';
 import { Bubble, Prose, withSecrets } from './Bubble';
 import { Lightbox, type Shot } from './Lightbox';
 import { ShareContext } from './ShareChip';
-import { fileUrl, send } from '../lib/actions';
-import { Widget } from './Widget';
+import { fileUrl } from '../lib/actions';
+import { CardBoundary, Widget } from './Widget';
 import { bubbleSize, isPhoto, isVideo, viewerSources } from '../lib/media-size';
 import { filedBy, type Filed } from '../lib/filed';
 import { NOTICE_WORD, ticketNotice, type TicketNotice } from '../lib/notice';
@@ -761,13 +761,16 @@ function Waiting({ lang, since }: { lang: Lang; since: number }) {
   );
 }
 
-export function Timeline({ items, hostKey, chatId, onRespond, tickets, busy = false }: {
+export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, busy = false }: {
   items: Item[];
   hostKey: string;
   /** The chat these items are from: a key an agent shared in it can be copied.
    *  Absent, a shared key is only its name. */
   chatId?: string;
   onRespond: Respond;
+  /** Says something in this chat as the person, through the screen's own send:
+   *  an options card's click. Rejects when the send was not accepted. */
+  onSend?: (text: string) => Promise<unknown>;
   /** Where a card this conversation filed is opened. Absent, no link is drawn. */
   tickets?: TicketLink | null;
   /** A turn is running: the last run of steps is still going, even in the
@@ -788,6 +791,18 @@ export function Timeline({ items, hostKey, chatId, onRespond, tickets, busy = fa
 
   const [mounted] = useState(() => Date.now() / 1000);
   const rows = useMemo(() => blocks(items), [items]);
+  // What the person said next after each tool call: how an options card was
+  // answered, read from the conversation rather than kept by the card.
+  const answers = useMemo(() => {
+    const out = new Map<string, string>();
+    let next: string | undefined;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.kind === 'user') next = it.text;
+      else if (it.kind === 'tool' && next !== undefined) out.set(it.id, next);
+    }
+    return out;
+  }, [items]);
   const lang = useMemo(() => langOf(items), [items]);
 
   // `anywhere`, not `break-word`: a link or a path with no space in it has to
@@ -830,8 +845,12 @@ export function Timeline({ items, hostKey, chatId, onRespond, tickets, busy = fa
         }
         prevTs = b.item.ts;
         if (b.kind === 'card') {
-          return <Widget key={b.item.id} tool={b.item.tool} input={b.item.input} failed={b.item.isError} hostKey={hostKey}
-                         onSend={chatId ? (text) => { void send(hostKey, chatId, text).catch(() => {}); } : undefined} />;
+          return (
+            <CardBoundary key={b.item.id} fallback={<Steps steps={[b.item]} live={false} lang={lang} prevTs={before} link={link} />}>
+              <Widget tool={b.item.tool} input={b.item.input} shown hostKey={hostKey}
+                      answer={answers.get(b.item.id)} onSend={onSend} />
+            </CardBoundary>
+          );
         }
         return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before} />;
       })}

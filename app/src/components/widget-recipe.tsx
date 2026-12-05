@@ -110,7 +110,7 @@ function StepTimer({ seconds }: { seconds: number }) {
   const over = left === 0;
   return (
     <Pressable accessibilityRole="button" testID="step-timer"
-      onPress={() => { if (over) setLeft(seconds); setRunning(!running && !over); }}
+      onPress={() => { if (over) setLeft(seconds); setRunning(over || !running); }}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 4, paddingHorizontal: 10,
                borderRadius: 999, backgroundColor: running ? c.ink : over ? c.warnBg : c.fill }}>
       <Icon name={over ? 'refresh' : running ? 'pause' : 'play_arrow'} size={14} color={running ? c.onInk : c.ink} />

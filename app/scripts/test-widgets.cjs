@@ -2,8 +2,12 @@
  *
  *   · the decision is one pure file kept twice, byte for byte, for the phone
  *     and the panel (`src/widgets.ts`, `web/src/lib/widgets.ts`);
- *   · a call is a card only once its input can be drawn and the server did not
- *     refuse it; otherwise it is the ordinary tool row;
+ *   · a call is a card only once the server answered it without an error and
+ *     every field it reads has the type it reads (an optional one included);
+ *     otherwise it is the ordinary tool row, and a card that throws anyway is
+ *     the tool row too;
+ *   · a link opens only over http(s);
+ *   · an options card's answer is read from the conversation, not kept by it;
  *   · every card renders from its minimal input, in both themes, and says what
  *     it was given;
  *   · a tap on an option is sent as the person's message, its label as the text;
@@ -54,18 +58,20 @@ const names = Object.keys(MINIMAL);
 check('every widget the server offers has a card', names.length === 13 && names.every((n) => W.widgetName(P + n) === n));
 
 for (const [name, [input, word]] of Object.entries(MINIMAL)) {
-  check(`${name}: drawable from its minimal input`, W.widgetOf(P + name, input) === name);
+  check(`${name}: drawable from its minimal input`, W.widgetOf(P + name, input, true) === name);
   for (const scheme of ['light', 'dark']) {
     let markup = '';
-    try { markup = R.render(scheme, h(Widget, { tool: P + name, input, onSend: () => {} })); }
+    try { markup = R.render(scheme, h(Widget, { tool: P + name, input, shown: true, onSend: () => {} })); }
     catch (e) { markup = `threw: ${e && e.stack}`; }
     check(`${name}: renders in ${scheme}`, markup.includes(word), markup.slice(0, 300));
   }
 }
 
 // ── not a card: the tool row ────────────────────────────────────────────────
-check('another tool is not a card', W.widgetOf('Bash', { body: 'x' }) === null && W.widgetOf('mcp__other__recipe_display_v0', MINIMAL.recipe_display_v0[0]) === null);
-check('a refused call is the tool row', W.widgetOf(P + 'message_compose_v1', { body: 'x' }, true) === null);
+const recipe = MINIMAL.recipe_display_v0[0];
+check('another tool is not a card', W.widgetOf('Bash', { body: 'x' }, true) === null && W.widgetOf('mcp__widgets__recipe_display_v0', recipe, true) === null);
+check('a call the server has not answered yet, or refused, is the tool row',
+  W.widgetOf(P + 'recipe_display_v0', recipe, false) === null);
 check('half an input is the tool row', [
   [P + 'recipe_display_v0', { title: 'x', ingredients: [] , steps: [{ text: 'a' }] }],
   [P + 'chart_display_v0', { type: 'line', labels: ['a', 'b'], series: [{ values: [1] }] }],
@@ -73,16 +79,65 @@ check('half an input is the tool row', [
   [P + 'weather_display_v0', { location: 'x', current: {} }],
   [P + 'options_card_display_v0', { options: 'Tea' }],
   [P + 'message_compose_v1', null],
-].every(([t, i]) => W.widgetOf(t, i) === null));
+].every(([t, i]) => W.widgetOf(t, i, true) === null));
 check('the chat screen draws nothing for a call that is not a card',
-  R.render('light', h(Widget, { tool: P + 'message_compose_v1', input: {} })) === '');
+  R.render('light', h(Widget, { tool: P + 'message_compose_v1', input: {}, shown: true })) === '');
+// The optional fields a card reads without asking again: a wrong type is the row, not a crash.
+const malformed = [
+  [P + 'message_compose_v1', { body: 'hi', to: 'sam@example.com' }],
+  [P + 'weather_display_v0', { location: 'x', current: { temp: 3 }, hourly: 'sunny all day' }],
+  [P + 'recipe_display_v0', { ...recipe, title: { text: 'Menemen' } }],
+  [P + 'recipe_display_v0', { ...recipe, images: 'https://example.org/a.png' }],
+  [P + 'step_card_display_v0', { steps: [{ title: 'a', detail: { x: 1 } }] }],
+  [P + 'link_preview_display_v0', { links: [{ url: 'https://a.b', title: ['x'] }] }],
+  [P + 'places_list_display_v0', { places: [{ name: 'a', rating: 'great' }] }],
+];
+check('a wrong-typed optional field is the tool row', malformed.every(([t, i]) => W.widgetOf(t, i, true) === null),
+  JSON.stringify(malformed.filter(([t, i]) => W.widgetOf(t, i, true) !== null)));
+let markups = '';
+for (const [t, i] of malformed) {
+  try { markups += R.render('light', h(Widget, { tool: t, input: i, shown: true })); } catch (e) { markups += 'THREW'; }
+}
+check('…and draws nothing, without throwing', markups === '', markups.slice(0, 200));
+// A card that throws for a reason the checks did not foresee: the boundary's
+// fallback, under the test renderer (static rendering has no boundaries).
+const { CardBoundary } = require(path.join(root, 'src/components/widget.tsx'));
+const RN = require('react-native');
+function Throws() { throw new Error('a field the checks did not foresee'); }
+const TR = require('react-test-renderer');
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const [quiet, quietWarn] = [console.error, console.warn]; console.error = console.warn = () => {};
+let tree;
+R.React.act(() => { tree = TR.create(h(CardBoundary, { fallback: h(RN.Text, null, 'tool row') }, h(Throws))); });
+console.error = quiet; console.warn = quietWarn;
+check('a card that throws anyway falls back to the tool row', JSON.stringify(tree.toJSON()).includes('tool row'), JSON.stringify(tree.toJSON()));
+
+// ── links open over http(s) only ────────────────────────────────────────────
+const opened = [];
+RN.Linking.openURL = (u) => { opened.push(u); return Promise.resolve(); };
+R.render('light', h(Widget, { tool: P + 'link_preview_display_v0', shown: true,
+  input: { links: [{ url: 'javascript:alert(document.cookie)', title: 'Bad' }, { url: 'https://example.org/ok', title: 'Good' }] } }));
+for (const x of R.presses()) x.press();
+check('a javascript: link opens nothing, an https one opens', JSON.stringify(opened) === '["https://example.org/ok"]', JSON.stringify(opened));
+check('safeUrl takes http(s) only', W.safeUrl('https://a.b/c') === 'https://a.b/c' && W.safeUrl('javascript:x') === null
+  && W.safeUrl('file:///etc/passwd') === null && W.safeUrl('  HTTP://a.b ') === 'HTTP://a.b' && W.safeUrl(3) === null);
 
 // ── an option tapped is the person's next message ───────────────────────────
+const options = MINIMAL.options_card_display_v0[0];
 const sent = [];
-R.render('light', h(Widget, { tool: P + 'options_card_display_v0', input: MINIMAL.options_card_display_v0[0],
-                               onSend: (t) => sent.push(t) }));
+R.render('light', h(Widget, { tool: P + 'options_card_display_v0', input: options, shown: true,
+                               onSend: (t) => { sent.push(t); return Promise.resolve(); } }));
 R.pressOn('Coffee');
 check('tapping an option sends its label as the message', JSON.stringify(sent) === '["Coffee"]', JSON.stringify(sent));
+// Answered in the conversation (a reload, or the card scrolled back to): closed, the answer marked.
+sent.length = 0;
+const answered = R.render('light', h(Widget, { tool: P + 'options_card_display_v0', input: options, shown: true,
+                                                answer: 'Coffee', onSend: (t) => { sent.push(t); } }));
+for (const x of R.presses()) x.press();
+check('an answered card cannot be tapped again', sent.length === 0, JSON.stringify(sent));
+check('…and shows the option that was said', W.optionsAnswer(options.options, 'Coffee').picked === 1
+  && W.optionsAnswer(options.options, 'something else').picked === -1 && !W.optionsAnswer(options.options, 'x').open
+  && W.optionsAnswer(options.options, undefined).open && answered.includes('Coffee'));
 
 // ── a card stays out in the open ────────────────────────────────────────────
 const ev = (seq, event, data) => ({ seq, event, data, ts: seq });
@@ -108,6 +163,12 @@ check('a local picture goes through the file route, a bare name nowhere',
   W.imageSource('/Users/x/a.png', (p) => `F${p}`) === 'F/Users/x/a.png' && W.imageSource('a.png', () => 'F') === null);
 const axis = W.axisOf([3, 17]);
 check('the value axis holds every value from zero', axis.min === 0 && axis.max >= 17 && axis.ticks[0] === 0);
+const many = { type: 'line', labels: Array.from({ length: 500 }, (_, k) => `d${k}`), series: [{ values: Array.from({ length: 500 }, (_, k) => k) }] };
+const cut = W.chartData(many);
+check('a long series is cut to what a card draws', cut.labels.length === W.CHART_POINTS && cut.series[0].values.at(-1) === 499);
+const pie = W.chartData({ type: 'pie', labels: 'abcdefghijkl'.split(''), series: [{ values: [9, 1, 8, 1, 7, 1, 6, 1, 5, 1, 4, 1] }] }, 'Rest');
+check('a pie keeps its biggest slices and sums the rest', pie.labels.length === W.PIE_SLICES && pie.labels.at(-1) === 'Rest'
+  && pie.series[0].values.reduce((a, v) => a + v, 0) === 45);
 check('a weather code is a sky', W.skyOf(0) === 'clear' && W.skyOf(63) === 'rain' && W.skyOf(95) === 'storm' && W.skyOf(undefined) === null);
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nall widget checks passed');
