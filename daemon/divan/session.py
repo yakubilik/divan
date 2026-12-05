@@ -920,6 +920,18 @@ class ChatSession:
         chat = self.db.get_chat(self.chat_id)
         if chat is None:
             raise Err("no_chat", "no such chat")
+        if self.resolve_account:
+            # A sign-in replacement refuses the message before it is written
+            # down: chat.send answers a resent client_id that is already in the
+            # timeline as accepted, so a refused bubble would never run. Other
+            # account problems wait for the pool, which may move the chat.
+            try:
+                self.resolve_account(chat)
+            except Err as exc:
+                if exc.code == "busy":
+                    raise
+            except Exception:
+                pass
         if announce:
             await self.emit("message.user", {"text": text, "attachments": attachments or [], **(said or {})}, True)
         # Asked before the provider exists, because the answer decides which

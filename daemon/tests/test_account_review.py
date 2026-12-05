@@ -1656,3 +1656,29 @@ def test_fenced_send_leaves_no_reset_wait_for_the_next_message(host, tmp_path):
         assert provider.run.await_args.args[0].endswith('Second try.')
         await s.close()
     asyncio.run(go())
+
+
+def test_send_refused_by_replacement_fence_is_not_written_down(host, tmp_path):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        s.pool_pick = host._pool_pick
+        s.resolve_account = host._resolve_account_home
+        provider = SimpleNamespace(run=AsyncMock(return_value=TurnResult('dummy-new', None, None, None, None, False)),
+                                   close=AsyncMock(), has_pending=lambda: False, interrupt=AsyncMock())
+        s._make_provider = Mock(return_value=provider)
+        async with host._credential_write(host.accounts['a']):
+            with pytest.raises(acct.Err) as caught:
+                await s.send('Run this once.', None, client_id='dummy-client')
+            assert caught.value.code == 'busy'
+        # The phone resends a refused message under the same client id, and
+        # chat.send answers a client id already in the timeline as accepted
+        # without running it. A refusal must leave nothing there.
+        said = host.db.tail_events(chat['id'], ('message.user',), limit=10)
+        assert said == []
+        await s.send('Run this once.', None, client_id='dummy-client')
+        await s.running
+        said = host.db.tail_events(chat['id'], ('message.user',), limit=10)
+        assert [e['data']['client_id'] for e in said] == ['dummy-client']
+        assert provider.run.await_args.args[0].endswith('Run this once.')
+        await s.close()
+    asyncio.run(go())
