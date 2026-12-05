@@ -85,8 +85,10 @@ ENGLISH = {
     "noise": ["thank you", "thanks for watching", "thank you for watching", "thanks for watching!", "you", "bye",
               "thank you very much", "subtitles by the amara.org community", "please subscribe", "so", "okay",
               "i'm sorry", "the end"],
-    # A sentence that ends on one of these is not over.
-    "trailing": ["and", "but", "or", "so", "because", "to", "the", "a", "then", "with", "that", "also", "um", "uh"],
+    # A sentence that ends on one of these is not over. An entry may be
+    # several words; the sentence must end on all of them.
+    "trailing": ["and", "but", "or", "so", "because", "to", "the", "a", "then", "with", "that", "also", "um", "uh",
+                 "such as", "as well as", "and then", "in order to"],
     "pronunciations": {},
 }
 
