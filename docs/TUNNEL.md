@@ -387,7 +387,10 @@ host and port + 1: the gateway serves nothing without a pass on any door.
 One sign-in: `divan plane-login <person> <email>` makes a Plane session for
 that person with Plane's own Django shell (`[plane] shell`, e.g.
 `ssh me@plane-host docker exec -i plane-api-1 python manage.py shell`) and keeps
-it in the keychain as `rac-secret-plane-session-<person>`. The pass names whose
+it in the keychain as `rac-secret-plane-session-v2-<identity hash>`, using the
+exact configured person name. Legacy entries are migrated only when their
+folded name belongs to one configured person; colliding names need separate
+`plane-login` calls. The pass names whose
 device asked, and a request with no Plane session of its own is signed in as
 that person on its way to Plane. The session itself never reaches the browser.
 A person with none sees Plane's own sign-in.
@@ -405,3 +408,35 @@ upgrade moves the create form, only the greyed Save is lost.
 an item with the queue's label moved to In Progress is filed with ustabasi (number on the
 item, a comment), an item with no label moved there goes back to Todo, and what
 the queue finishes moves its item to Done.
+
+The poll checkpoint distinguishes a downloaded batch from a processed watermark.
+Pending items and ticket links live in `plane-sync.json`; each acknowledged step
+is saved atomically before continuing. A restart retries unfinished items with
+the queue's stable idempotency key. Plane links, status changes and comments are
+acknowledged before their delivery records advance; a failed write retains the
+record. Comments are read back before retrying a POST whose response may have
+been lost. An unreadable checkpoint pauses this sync until repaired, without
+resetting the board baseline or stopping the daemon.
+Keyed filing requires a CLI that supports `add --require-idempotency` (the
+bundled queue does). An older CLI rejects the request before filing; pending
+work resumes after `USTABASI_CLI` is pointed at a compatible installation.
+
+## Applying Plane's logo patch
+
+`sh ops/plane/apply.sh` uploads logos, covers and patch scripts into a fresh
+`~/plane/divan-patch/releases/` directory on `PLANE_HOST` (the ThinkPad by default).
+It extracts the pristine frontend image and finishes the patched site before
+changing any active mount. Compose resolves the installation's existing file
+list and overrides; Divan adds only its web mount in `docker-compose.divan.yml`.
+The general `docker-compose.override.yml` is left untouched.
+Every Compose invocation keeps the installation as its project directory, so
+relative mounts in a previous Divan override resolve there during rollback.
+
+The web container is recreated and checked with Compose's wait option and an
+HTTP request inside the container. A failed activation restores the previous
+Divan Compose file and recreates the previous service. Previous HTML and assets
+remain on disk, including on failure, so an unsuccessful rollback can be repaired
+from the retained release and configuration. Old releases are not pruned by the
+patch script. A later manual Compose invocation must include the same operator
+files followed by `-f docker-compose.divan.yml` to retain the patch; rerun the
+patch script after upgrading Plane's image.

@@ -142,7 +142,7 @@ def test_a_revoked_phone_cannot_confirm_and_its_call_is_closed(tmp_path):
         call, server, engine = make_call(tmp_path)
         await propose_stop(call)
         server.paired = False                                # `divan revoke`, in another process
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         assert server.stopped == [] and call.closing == "revoked"
         # and the sweep that closes a revoked device's sockets closes its calls
         call, server, engine = make_call(tmp_path)
@@ -166,11 +166,11 @@ def test_a_read_back_the_caller_spoke_over_was_not_heard_out(tmp_path):
         await call._event({"ev": "utt_end", "utt": 7, "tag": "readback", "cut": True})
         await call.from_phone_message({"t": "played", "utt": 7})           # what a phone reports of a dropped utterance
         assert call.pending.played is False
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         assert server.stopped == []
         assert engine.said()[-1] == "readback", "it is read out again, so that it can be heard this time"
         utt = await read_back(call)
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         assert server.stopped == ["chat1"] and utt
     run(go())
 
@@ -289,7 +289,8 @@ def test_a_daemon_does_not_call_on_an_engine_of_another_protocol():
         async def handle(r, w):
             m = json.loads((await wire.read_frame(r))[1])
             opens.append(m)
-            w.write(wire.jframe(first_reply if m.get("build") else {"ev": "ready", "voices": {}}))
+            w.write(wire.jframe(first_reply if m.get("build") else {"ev": "ready", "voices": {},
+                                                                   "capabilities": [wire.CONFIRM_TIMELINE]}))
             await w.drain()
             await asyncio.sleep(0.2)
             w.close()
@@ -455,7 +456,7 @@ def test_a_recognition_that_fails_at_the_cap_does_not_deafen_the_call(monkeypatc
 def test_the_caller_is_told_when_their_words_were_lost(tmp_path):
     async def go():
         call, server, engine = make_call(tmp_path)
-        await call._event(heard("", dropped="lost", mode="talk"))
+        await call._event(heard("", dropped="lost", mode="talk", proposal=call.pending.id if call.pending else None))
         assert engine.said()[-1] == "lost_words"
     run(go())
 
@@ -472,7 +473,7 @@ def test_a_flush_that_names_a_later_utterance_cuts_the_read_back_before_it(tmp_p
         await call._event({"ev": "flush", "utt": 8})
         await call.from_phone_message({"t": "played", "utt": 7})
         assert call.pending.played is False and call.pending.cut is True
-        await call._event(heard("Yes."))
+        await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
         assert server.stopped == [] and engine.said()[-1] == "readback"
     run(go())
 

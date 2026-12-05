@@ -437,8 +437,16 @@ class Desk:
         c = self.get(cid)
         if c.state != "open":
             raise CaptchaError("closed", "that captcha is already done")
-        box = c.shown.get(int(frame)) if frame else None
-        box = box or c.box
+        if frame is not None:
+            box = c.shown.get(frame) if type(frame) is int else None
+            if box is None:
+                # Never reinterpret an expired frame using a different crop.
+                # Invalidate unchanged-image suppression so polling can replace
+                # the viewer's expired frame even when the image is still.
+                c.sent.clear()
+                raise CaptchaError("stale_frame", "that frame has expired; wait for a fresh frame")
+        else:
+            box = c.box  # Older clients omit the optional frame identifier.
         if not box:
             raise CaptchaError("no_frame", "no frame has been shown yet")
 

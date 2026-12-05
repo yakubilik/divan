@@ -73,3 +73,37 @@ def test_refuses_short_or_ambiguous_ids(home):
 def test_database_is_opened_read_only(home):
     with mb._connect() as conn, pytest.raises(sqlite3.OperationalError):
         conn.execute("DELETE FROM chats")
+
+
+def test_ticket_preserves_queue_shape_and_masks_all_strings_before_truncation(monkeypatch):
+    dummy = "sk-ant-api03-" + "A" * 140
+    events = [{"kind": "start", "ts": 1, "msg": "worker round 1 pid 42 model dummy account fixture"},
+              {"kind": "failed", "ts": 2, "msg": "Dummy failure " + dummy}]
+    steps = mb.ustabasi._steps(events, "failed")
+    row = {"id": 7, "title": "Fixture " + dummy, "status": "failed", "stage": "worker", "round": 1,
+           "repo": "/fixture", "branch": dummy, "created_at": 1, "updated_at": 2,
+           "started_at": 1, "finished_at": 2, "escalation": "", "notes": "[]",
+           "card": json.dumps({"goal": dummy, "summary": "Fixture summary"}),
+           "verdict": json.dumps({"ok": False, "findings": [{"note": dummy}], dummy: "Dummy"})}
+    with sqlite3.connect(":memory:") as conn:
+        conn.row_factory = sqlite3.Row
+        stored = conn.execute("SELECT " + ", ".join(f"? AS {k}" for k in row), list(row.values())).fetchone()
+        ticket = mb.ustabasi._ticket(stored, events[-1], [(1, 1)], dummy, steps, git=False)
+    monkeypatch.setattr(mb.ustabasi, "snapshot", lambda **kwargs: {"available": True, "tickets": [ticket]})
+    result = mb.ticket(7)
+    assert result["verdict"]["ok"] is False
+    assert result["steps"][0]["stage"] == "worker"
+    assert result["steps"][0]["outcome"] == "failed"
+    assert result["steps"][0]["round"] == 1 and result["steps"][0]["pid"] == 42
+    assert result["steps"][0]["at"] == 1 and result["steps"][0]["ended_at"] == 2
+    assert "sk-ant-api03-" not in json.dumps([result, mb.list_tickets(), steps])
+    assert "secret" in result["steps"][0]["note"]
+
+
+def test_chat_metadata_is_masked_too(home):
+    dummy = "sk-ant-api03-" + "B" * 90
+    with sqlite3.connect(home / "db.sqlite") as conn:
+        conn.execute("UPDATE projects SET name = ?", (dummy,))
+        conn.execute("UPDATE chats SET cwd = ?", (dummy,))
+    for result in (mb.list_chats(), mb.read_chat("abcd1111"), mb.chat_result("abcd1111")):
+        assert "sk-ant-api03-" not in json.dumps(result)

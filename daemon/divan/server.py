@@ -15,15 +15,19 @@ import sqlite3
 import subprocess
 import sys
 import time
+import tempfile
 from collections import deque
 from urllib.parse import unquote, urlsplit
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from . import __version__
 from .supervisor import supervisor
@@ -42,11 +46,12 @@ from . import agents, projectmarks, tools
 from . import fleet as fleetmod
 from . import link_peer
 from .push import send_push
-from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available
+from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available, Busy as TranscriberBusy
 from .transcribe import known as transcribe_known, disable as transcribe_disable
-from .attachments import KINDS, media_type_of, normalize_image, peaks, served_inert, sniff
+from .attachments import KINDS, discard_views, media_type_of, normalize_image, peaks, served_inert, sniff
 from .security import (ACCESS_EMAIL, SOCKET_PEER, ForgedTunnel, PathPolicy, TunnelAccess, TunnelGate,
                        TunnelLock, tunnel_via)
+from . import workers
 from . import screen as screenmod
 from .office import DivanOffice, OfficeTap
 from . import captcha as captchamod
@@ -54,7 +59,6 @@ from . import term as termmod
 from . import ustabasi as ustabasimod
 from . import residents as residentsmod
 from . import divan as divanmod
-from .session import HELD_SENDS
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
                       approval_gone, plain,
                       with_project)
@@ -133,9 +137,14 @@ if isinstance(_TR.get("tunnel_push"), dict):
 # that cannot keep up is closed rather than waited for: it reconnects and asks
 # for what it missed, which is a round trip, not a dead chat.
 OUTBOX_MAX = 1024
+REQUESTS_MAX = 32
 # The largest attachment /upload takes, and the size it is read in.
 UPLOAD_MAX = 100 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
+UPLOAD_OVERHEAD = 1024 * 1024
+UPLOAD_SLOTS = 4
+UPLOAD_WAITERS = 4
+UPLOAD_IDLE_SECONDS = 60
 SEND_TIMEOUT_S = 20.0
 # The longest message sent to a client that asked for parts (`?parts=1`) in
 # one frame. Anything longer goes as consecutive `part` frames of at most this
@@ -154,6 +163,15 @@ PART_CHARS = 32 * 1024
 # Answers that say "this socket is alive" and nothing else. They go out ahead of
 # whatever is queued for the client (see Outbox).
 URGENT_TYPES = {"ping"}
+
+
+async def _body_chunks(request: Request, limit: int):
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(413, "request body too large")
+        yield chunk
 
 
 class Outbox:
@@ -178,7 +196,7 @@ class Outbox:
         self._ready = asyncio.Event()
 
     def qsize(self) -> int:
-        return len(self._normal)
+        return len(self._normal) + len(self._urgent)
 
     def put_nowait(self, msg: str, urgent: bool = False, label: str = "?") -> None:
         (self._urgent if urgent else self._normal).append((msg, label))
@@ -325,14 +343,18 @@ class Server:
         self.outbox: dict[WebSocket, Outbox] = {}
         self.writers: dict[WebSocket, asyncio.Task] = {}
         self._dispatches: set[asyncio.Task] = set()   # requests being answered
+        self._send_dispatches: dict[str, set[asyncio.Task]] = {}  # survives socket reconnects
         self.conns: dict[WebSocket, Conn] = {}
         # device id -> when each of its recent `client.note`s arrived (monotonic).
         self._notes: dict[str, list[float]] = {}
         # (chat id, client id) -> the answer `chat.send` gave, or will give, for
         # that message: a resend of one the phone never heard the answer to is
         # answered from here instead of being run again (#292). Oldest first,
-        # bounded; the timeline itself is asked past that (see h_chat_send).
+        # bounded; the delivery ledger is asked past that (see h_chat_send).
         self._sent: dict[tuple[str, str], asyncio.Future] = {}
+        self._recovery: asyncio.Task | None = None
+        self._recovery_chats: dict[str, asyncio.Task] = {}
+        self._send_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.accounts: dict[str, acct.Account] = {}
         self._notice_state: dict | None = None
         self._notice_lock = asyncio.Lock()
@@ -382,7 +404,6 @@ class Server:
         self.peers = fleetmod.Directory(CONFIG_DIR / "peers.json")
         # A port on loopback for every peer reached through its link door.
         self.link_peers = link_peer.Forwarder(self.peers)
-        self.failed_auth: dict[str, list[float]] = {}
         self.tunnel_lock = TunnelLock()
         self.tunnel_access = TunnelAccess()
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
@@ -405,7 +426,9 @@ class Server:
         self.app.websocket("/talk")(self.talk.endpoint)
         self.app.get("/health")(lambda: {"ok": True, "version": __version__})
         self.app.get("/lan/proof")(self.lan_proof)
-        self.app.post("/upload")(self.upload)
+        self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
+        self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
+        self.app.post("/upload")(self.upload_request)
         # Dictation, which is an upload with nothing to upload: see `dictate`.
         self.app.post("/dictate")(self.dictate)
         self.app.post("/dictate/warm")(self.dictate_warm)
@@ -413,6 +436,8 @@ class Server:
         # The board's face: a pass for the Plane gateway on port + 1
         # (plane_gateway.py), and where that gateway answers for this page.
         self.app.get("/plane/pass")(self.plane_pass)
+        from .peer_plane import Endpoint
+        self.app.mount("/plane/forward", Endpoint(self))
         # Frames go over HTTP rather than the socket: a phone draws one with
         # <Image> and a browser with <img>, and neither wants base64 in a
         # websocket frame five times a second.
@@ -1175,10 +1200,6 @@ class Server:
     # (launchd with KeepAlive, start.ps1 on Windows) brings the daemon back on
     # the new code within seconds, and the clients reconnect on their own.
 
-    # Long enough for the clients to be back on their sockets, so they watch
-    # the turn start again instead of finding it already under way.
-    RESUME_DELAY_S = 3.0
-
     FOLLOW_EVERY_S = 30.0
     FOLLOW_STATE = CONFIG_DIR / "ustabasi-follow.json"
     #: Which chat each queue notification went to, and which chat each ticket
@@ -1235,7 +1256,9 @@ class Server:
         for f in got:
             if f["chat"] and self.db.get_chat(f["chat"]):
                 try:
-                    await self.sessions.get(f["chat"]).send(ustabasimod.follow_message(f), None)
+                    await self.h_chat_send(None, {"chat_id": f["chat"],
+                                                  "text": ustabasimod.follow_message(f),
+                                                  "client_id": f"ticket-notification:{f['id']}"})
                     log.info("ticket #%s %s: told chat %s", f["ticket"], f["kind"], f["chat"])
                 except Exception:
                     log.exception("could not tell chat %s about ticket #%s", f["chat"], f["ticket"])
@@ -1368,27 +1391,48 @@ class Server:
                                      (brief or {}).get("repo") or "")
         return {"chat_id": cid}
 
-    async def resume_interrupted(self) -> None:
-        """Carry on with the turns the process before this one was running.
+    async def resume_interrupted(self, chat_id: str | None = None) -> None:
+        """Handoff precedes fresh sends in that chat, without blocking other chats."""
+        if self._recovery is None:
+            from . import held
+            if held.enabled():
+                held.clear_detaching()
+            ids = {p["chat_id"] for p in self.db.to_resume}
+            ids.update(self.db.live_at_start)
+            ids.update(self.db.held_at_start)
+            ids.update(m["chat_id"] for m in self.db.deliveries())
+            self._recovery_chats = {cid: asyncio.create_task(self._recover_chat(cid)) for cid in ids}
+            self._recovery = asyncio.create_task(self._recover())
+        task = self._recovery if chat_id is None else self._recovery_chats.get(chat_id)
+        if chat_id is not None and task is not None and task.done() and (
+                task.cancelled() or task.exception() is not None):
+            # An ownership lookup can fail temporarily. Retry reconciliation,
+            # never bypass it: the old holder may still be executing the turn.
+            task = self._recovery_chats[chat_id] = asyncio.create_task(self._recover_chat(chat_id))
+        if task is not None:
+            await asyncio.shield(task)
 
-        A restart used to end every turn in flight with a line telling the
-        phone to send its message again. The message is already on disk and the
-        session it was asked in can be resumed, so nobody needs telling: the
-        work starts itself.
-        """
-        # First the chats whose CLI never stopped: a holder kept it through the
-        # restart (`held.py`), and the turn it was in carries on here.
-        lost = await self.attach_held()
-        plans = list(getattr(self.db, "to_resume", None) or []) + lost
-        if not plans and not self.db.meta_get(self.HELD_KEY):
-            return
-        await asyncio.sleep(self.RESUME_DELAY_S)
-        try:
-            await self._resume_plans(plans)
-        finally:
-            await self.deliver_held()
+    async def _recover(self) -> None:
+        tasks = list(self._recovery_chats.items())
+        results = await asyncio.gather(*(task for _, task in tasks), return_exceptions=True)
+        for (cid, _), result in zip(tasks, results):
+            if isinstance(result, BaseException):
+                log.warning("recovery of %s is waiting for another attempt: %s", cid, result)
 
-    async def attach_held(self) -> list[dict]:
+    async def _recover_chat(self, chat_id: str) -> None:
+        lost = await self.attach_held(chat_id)
+        messages = {}
+        for plan in self.db.to_resume + lost:
+            if plan["chat_id"] == chat_id:
+                messages.update({m[2]: m for m in plan["messages"]})
+        # attach() reconciles running rows against the holder's receipts. A
+        # request it never saw is now pending, even if it had no startup plan.
+        for m in self.db.deliveries(chat_id, ("held", "pending")):
+            messages[m["seq"]] = (m["text"], m["attachments"], m["seq"])
+        if messages:
+            await self._resume_plans([{"chat_id": chat_id, "messages": [messages[k] for k in sorted(messages, key=lambda seq: seq or 0)]}])
+
+    async def attach_held(self, chat_id: str | None = None) -> list[dict]:
         """Take back every CLI a holder kept; resume plans for the ones that failed.
 
         All at once: one CLI that does not answer used to hold up every chat
@@ -1413,15 +1457,20 @@ class Server:
                 return None
             except Exception:
                 log.warning("could not take back the held CLI of %s; stopping it", cid, exc_info=True)
-            await held.stop(cid)
-            return cid if state and state.get("in_turn") else None
+            if not await held.stop(cid):
+                raise RuntimeError("Could not confirm that the previous provider stopped; retry this send.")
+            return cid if (state or {}).get("in_turn") or self.db.deliveries(cid, ("running", "pending")) else None
 
-        live = held.live_keys()
+        live = [c for c in held.live_keys() if chat_id is None or c == chat_id]
         lost = [c for c in await asyncio.gather(*(one(c) for c in live)) if c]
         # Running when the last daemon stopped, held when this one opened the
         # database, and gone by now: its CLI died in the restart, and only a
         # resume will finish its turn.
-        lost += [c for c in getattr(self.db, "held_at_start", []) if c not in live and c not in lost]
+        lost += [c for c in getattr(self.db, "held_at_start", [])
+                 if (chat_id is None or c == chat_id) and c not in live and c not in lost]
+        lost += [c for c in self.db.live_at_start
+                 if (chat_id is None or c == chat_id) and c not in live and c not in lost
+                 and self.db.deliveries(c, ("running", "pending"))]
         return self.db._plan_resumes(lost) if lost else []
 
     async def _resume_plans(self, plans: list[dict]) -> None:
@@ -1431,15 +1480,15 @@ class Server:
                 sess = self.sessions.get(cid)
             except KeyError:
                 continue                      # the chat was deleted meanwhile
-            try:
-                await sess.resume(plan["messages"])
-                log.info("picked up the interrupted turn in %s (%d message(s))",
-                         cid, len(plan["messages"]))
-            except Exception:
-                # The note the old process could not write. Better a chat that
-                # says what happened than one that silently never answers.
-                log.warning("could not pick up %s again", cid, exc_info=True)
-                self.db.close_interrupted_turn(cid)
+            for message in plan["messages"]:
+                try:
+                    await sess.resume([message])
+                except Err as exc:
+                    # Only a recorded preparation failure is safe to skip.
+                    # Storage/ownership failures must still stop this handoff.
+                    if exc.code != "delivery_failed":
+                        raise
+                    log.warning("could not prepare a message in %s", cid, exc_info=True)
 
     DRAIN_TIMEOUT_S = 180
     DRAIN_POLL_S = 1.0
@@ -1606,9 +1655,6 @@ class Server:
         q = self.outbox.get(ws)
         if q is None:
             return
-        if urgent:
-            q.put_nowait(msg, urgent=True, label=label)
-            return
         if q.qsize() >= OUTBOX_MAX:
             # Hopelessly behind. Closing it is kinder than growing the queue:
             # the client reconnects and replays from its last seq.
@@ -1616,7 +1662,7 @@ class Server:
             self._mark_dropped(ws, "behind")
             self._drop(ws)
             return
-        q.put_nowait(msg, label=label)
+        q.put_nowait(msg, urgent=urgent, label=label)
 
     async def send_to(self, ws: WebSocket, payload: dict, urgent: bool = False,
                       label: str | None = None) -> None:
@@ -1647,6 +1693,7 @@ class Server:
         """
         self.clients.pop(ws, None)
         self.outbox.pop(ws, None)
+        screenmod.release_soon(ws)
         self.terms.detach(ws)
         t = self.writers.pop(ws, None)
         if t is not None:
@@ -1776,6 +1823,7 @@ class Server:
         except asyncio.CancelledError:
             pass
         finally:
+            screenmod.release_soon(ws)
             self.clients.pop(ws, None)
             self.outbox.pop(ws, None)
             self.writers.pop(ws, None)
@@ -1796,7 +1844,7 @@ class Server:
         return list(by_token.values())
 
     async def notify(self, kind: str, chat: dict) -> None:
-        title = chat.get("title", "Chat")
+        title = "Divan"
         if kind == "done" and chat.get("archived"):
             # Put out of the list while it worked (the publication repairs, 20 Nov 2026:
             # a chat that does not need the owner should not message them): its end is not news.
@@ -1806,7 +1854,7 @@ class Server:
                 body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["approval"]
             elif kind == "report" and d.push_done:
                 # Something an agent did on its own: a routine's result in
-                # its home chat. The banner names the chat, never the words.
+                # its home chat. The banner carries no conversation content.
                 body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["report"]
             elif kind == "done" and d.push_done:
                 # Sent to connected phones too. A phone that is looking at this
@@ -1856,8 +1904,70 @@ class Server:
         task.add_done_callback(self._alerts.discard)
 
     # ── uploads (attachments) ──────────────────────────────────────────────
+    async def upload_request(self, request: Request, authorization: str = Header(default=""),
+                             cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        # Authenticate and admit before FastAPI can spool any multipart data.
+        self._device(authorization, cf_connecting_ip)
+        cap = UPLOAD_MAX + UPLOAD_OVERHEAD
+        length = request.headers.get("content-length")
+        if length is not None:
+            try:
+                size = int(length)
+            except ValueError:
+                raise HTTPException(400, "invalid content length")
+            if size < 0:
+                raise HTTPException(400, "invalid content length")
+            if size > cap:
+                raise HTTPException(413, "request body too large")
+        if self._upload_admission.locked():
+            raise HTTPException(503, "uploads busy; try again later", headers={"Retry-After": "1"})
+
+        async def receive():
+            try:
+                async with asyncio.timeout(UPLOAD_IDLE_SECONDS):
+                    return await request.receive()
+            except TimeoutError:
+                raise HTTPException(408, "upload stalled") from None
+
+        async with self._upload_admission, self._uploads:
+            stream = Request(request.scope, receive)
+            parser = MultiPartParser(request.headers, _body_chunks(stream, cap),
+                                     max_files=1, max_fields=1)
+            try:
+                form = await parser.parse()
+                file, chat_id = form.get("file"), form.get("chat_id", "")
+                if not isinstance(file, StarletteUploadFile) or not isinstance(chat_id, str):
+                    raise HTTPException(422, "expected file and optional chat_id")
+                out = await self._save_upload(file, chat_id, authorization, cf_connecting_ip)
+            except MultiPartException as exc:
+                raise HTTPException(400, exc.message)
+            finally:
+                # Older Starlette versions only close these on multipart errors,
+                # not on body limits or cancellation. Keep ownership in all cases.
+                def close_spools():
+                    for spool in parser._files_to_close_on_error:
+                        spool.close()
+                await workers.thread(close_spools)
+        return await self._transcribe_upload(out)
+
     async def upload(self, file: UploadFile = File(...), chat_id: str = Form(""), authorization: str = Header(default=""),
                      cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        out = await Server._save_upload(self, file, chat_id, authorization, cf_connecting_ip)
+        return await Server._transcribe_upload(self, out)
+
+    async def _transcribe_upload(self, out: dict) -> dict:
+        try:
+            if out["kind"] == "audio":
+                t = await transcribe(Path(out["path"]))
+                if t:
+                    out["transcript"] = t["text"]
+            return out
+        except BaseException:
+            await workers.run(Path(out["path"]).unlink, True)
+            raise
+
+    async def _save_upload(self, file: UploadFile, chat_id: str, authorization: str,
+                           cf_connecting_ip: str | None) -> dict:
         self._device(authorization, cf_connecting_ip)
         safe_chat = "".join(c for c in (chat_id or "misc") if c.isalnum())[:32] or "misc"
         # The name arrives percent-encoded. Without decoding it the `%` was then
@@ -1866,51 +1976,48 @@ class Server:
         name = Path(unquote(file.filename or "file")).name
         stem = "".join(("-" if c in " " else c) for c in Path(name).stem if c.isalnum() or c in " -_")[:40] or "file"
         ext = Path(name).suffix.lower()[:12]
-        # Read in chunks and stop at the cap, so a body over it is refused
-        # without first being held whole in memory.
-        chunks, size = [], 0
-        while chunk := await file.read(UPLOAD_CHUNK):
-            size += len(chunk)
-            if size > UPLOAD_MAX:
-                raise HTTPException(status_code=413, detail=f"file too large ({UPLOAD_MAX // (1024 * 1024)}MB)")
-            chunks.append(chunk)
-        data = b"".join(chunks)
-        del chunks
-        # What it is, decided by what is in it. A screenshot shared from another
-        # app can arrive with no extension at all, or with the tail of a dotted
-        # name ('… 21.48.33') read as one; by the name alone both became "file",
-        # and a picture the person can see turned into a grey chip.
-        found = sniff(data[:64])
-        if found:
-            kind, real_ext = found
-            if KINDS.get(ext) != kind:
-                ext = real_ext
-        else:
-            kind = KINDS.get(ext, "file")
-        target_dir = UPLOAD_DIR / safe_chat
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f"{int(time.time())}-{stem}{ext}"
-        n = 1
-        while target.exists():
-            # Two of one name in one second: the first may still be being
-            # re-encoded, and must not have its file written over under it.
-            n += 1
-            target = target_dir / f"{int(time.time())}-{stem}-{n}{ext}"
-        target.write_bytes(data)
-        if kind == "image":
-            # Off the loop: re-encoding is a subprocess, seconds long on a busy
-            # computer, and every socket waited for it.
-            target = await asyncio.to_thread(normalize_image, target)
-        out = {"path": str(target), "name": target.name, "size": target.stat().st_size, "kind": kind,
-               "url": f"/files?path={target}"}
-        if kind == "audio":
-            shape = await asyncio.to_thread(peaks, target)
-            if shape:
-                out["peaks"] = shape
-            t = await transcribe(target)
-            if t:
-                out["transcript"] = t["text"]
-        return out
+        created: list[Path] = []
+
+        def save():
+            target_dir = UPLOAD_DIR / safe_chat
+            target_dir.mkdir(parents=True, exist_ok=True)
+            head = file.file.read(UPLOAD_CHUNK)
+            found = sniff(head[:64])
+            kind, real_ext = found or (KINDS.get(ext, "file"), ext)
+            suffix = real_ext if found and KINDS.get(ext) != kind else ext
+            # Exclusive creation also covers concurrent uploads of the same name.
+            with tempfile.NamedTemporaryFile(prefix="", suffix=f"-{stem}{suffix}",
+                                             dir=target_dir, delete=False) as out:
+                target = Path(out.name)
+                created.append(target)
+                size = len(head)
+                if size > UPLOAD_MAX:
+                    raise HTTPException(413, "file too large")
+                out.write(head)
+                while chunk := file.file.read(UPLOAD_CHUNK):
+                    size += len(chunk)
+                    if size > UPLOAD_MAX:
+                        raise HTTPException(413, "file too large")
+                    out.write(chunk)
+            if kind == "image":
+                target = normalize_image(target)
+                created.append(target)
+            result = {"path": str(target), "name": target.name, "size": target.stat().st_size, "kind": kind,
+                      "url": f"/files?path={target}"}
+            if kind == "audio":
+                shape = peaks(target)
+                if shape:
+                    result["peaks"] = shape
+            return result
+
+        try:
+            return await workers.run(save)
+        except BaseException:
+            def discard():
+                for path in created:
+                    path.unlink(missing_ok=True)
+            await workers.run(discard)
+            raise
 
     # ── dictation ──────────────────────────────────────────────────────────
     #
@@ -1956,9 +2063,9 @@ class Server:
         self._device(authorization, cf_connecting_ip)
         if not await self.learn_transcription():
             raise HTTPException(status_code=503, detail="no transcriber on this computer")
-        data = await request.body()
-        if len(data) > self.MAX_DICTATION_BYTES:
-            raise HTTPException(status_code=413, detail="that is more than ten minutes of audio")
+        data = bytearray()
+        async for chunk in _body_chunks(request, self.MAX_DICTATION_BYTES):
+            data.extend(chunk)
         # The names on your own board, sent by the panel as the text whisper
         # should imagine came before the audio — it is how the queue's name and a
         # repository nobody has heard of come back spelled right. A prompt can
@@ -1985,8 +2092,16 @@ class Server:
         # tag that is not a language at all is dropped rather than refused:
         # detection is a worse answer than being told, not a wrong one.
         lang = lang.strip().lower().split("-")[0]
-        t = await dictate(data, lead, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None,
-                          peek=peek == "1")
+        try:
+            t = await dictate(data, lead, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None,
+                              peek=peek == "1")
+        except TranscriberBusy:
+            # The panel retries a finished phrase after Retry-After and then
+            # tells the speaker it was not written; an empty 200 lost it.
+            raise HTTPException(status_code=429, detail="transcriber busy",
+                                headers={"Retry-After": "2"})
+        except TimeoutError:
+            raise HTTPException(status_code=504, detail="dictation took too long")
         text = (t or {}).get("text", "").strip()
         if prompt and text and text.rstrip(".") in prompt:
             text = ""
@@ -2092,7 +2207,7 @@ class Server:
             return await self.h_chat_send(dev, {"chat_id": chat_id, "text": text,
                                                 "client_id": str(body.get("client_id") or "")[:100] or None})
         except Err as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            return JSONResponse({"code": exc.code, "detail": str(exc)}, status_code=409)
 
     async def office_archive(self, request: Request, authorization: str = Header(default=""),
                              token: str = Query(default=""),
@@ -2200,11 +2315,15 @@ class Server:
         on = bool(d.get("enabled"))
         if on and not screenmod.available()["control"]:
             raise Err("unsupported", "clicking is not implemented on this platform yet")
-        if on != self.cfg.remote_control:
+        changed = on != self.cfg.remote_control
+        if changed:
             self.cfg.remote_control = on
             self.cfg.save()
             log.warning("remote control %s by device %s (%s)",
                         "ENABLED" if on else "disabled", dev.name, dev.id)
+        if not on:
+            await screenmod.release_inputs()
+        if changed:
             await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
                                   "data": self.host_info(), "ts": time.time()})
         return {"enabled": self.cfg.remote_control}
@@ -2276,7 +2395,7 @@ class Server:
     async def h_term_list(self, dev: Device, d: dict, ws: WebSocket) -> dict:
         return {"terms": self.terms.list(await self._term_owner(dev), ws), "max": termmod.MAX_TERMS}
 
-    async def h_screen_input(self, dev: Device, d: dict) -> dict:
+    async def h_screen_input(self, dev: Device, d: dict, ws: WebSocket | None = None) -> dict:
         """Move, click, scroll or type. Coordinates are 0..1 across the whole
         desktop, so no client ever has to learn the resolution."""
         self._control_gate()
@@ -2290,7 +2409,9 @@ class Server:
         try:
             display = d.get("display") or None
             for action in (d.get("actions") or [d]):
-                await screenmod.act(action, action.get("display") or display)
+                await screenmod.act(action, action.get("display") or display, owner=ws or dev.id,
+                                    allowed=lambda: self.cfg.remote_control and self._still_paired(dev.id)
+                                    and (ws is None or ws in self.clients))
         except screenmod.ScreenError as exc:
             raise Err("screen_failed", str(exc))
         return {"ok": True}
@@ -2415,12 +2536,13 @@ class Server:
 
     # ── the board (Plane) ──────────────────────────────────────────────────
     def plane_gateway(self, binds: list[str]):
-        """The Plane gateway for port + 1, or None when this machine has no
-        Plane. The panel's own origins are the only ones that may frame it."""
+        """Local and registered peers' boards on port + 1.
+
+        Only the panel's own origins may frame it. This listener also serves
+        peers when the gateway itself has no Plane configured.
+        """
         upstream = str(self.cfg.plane.get("url") or "").strip()
-        if not upstream.startswith(("http://", "https://")):
-            return None
-        from .plane_gateway import PlaneGateway
+        from .peer_plane import Boards, LocalBoard
         ancestors = [f"http://{b}:{self.cfg.port}" for b in binds]
         # On the tunnel the panel is a sibling of the gateway's public name
         # (divan.example.dev beside plane.example.dev).
@@ -2429,9 +2551,11 @@ class Server:
         if parent.count(".") >= 1:
             ancestors.append(f"https://*.{parent}")
         from .plane_sync import labels
-        return PlaneGateway(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
-                            labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane),
-                            holder_of=self.plane_holder)
+        local = (LocalBoard(upstream, self.plane_key, ancestors, session_for=plane_gw.stored_session,
+                              labels=labels(self.cfg.plane), via=plane_gw.via_of(self.cfg.plane),
+                              holder_of=self.plane_holder)
+                 if upstream.startswith(("http://", "https://")) else None)
+        return Boards(self, local, ancestors)
 
     def plane_holder(self, device_id: str) -> str | None:
         """Whose a board pass is, asked again on every request through the
@@ -2451,36 +2575,20 @@ class Server:
         person = self.cfg.person_of(dev.id) or ""
         upstream = str(self.cfg.plane.get("url") or "").strip().rstrip("/")
         if not upstream:
-            return {"base": "", "upstream": ""}
-        host = (request.headers.get("host") or "").split(":")[0]
+            return {"base": "", "upstream": "", "forward": False}
+        return {"base": self._plane_base(request, cf_connecting_ip), "upstream": upstream,
+                "ticket": plane_gw.ticket(self.plane_key, person, dev.id),
+                "forward": upstream.startswith(("http://", "https://"))}
+
+    def _plane_base(self, request: Request, cf_connecting_ip: str | None) -> str:
+        host = request.url.hostname or ""
         if cf_connecting_ip:
-            # The frame must be the same site as the panel, or the browser
-            # keeps no cookie it is given.
             base = str(self.cfg.plane.get("public") or "").strip().rstrip("/")
-            dom = plane_gw.shared_domain(host, urlsplit(base).hostname or "") if base else ""
-            if not base or not dom:
-                return {"base": "", "upstream": upstream}
-        else:
-            h = f"[{host}]" if ":" in host else host
-            base = f"http://{h}:{self.cfg.port + 1}"
-        return {"base": base, "upstream": upstream,
-                "ticket": plane_gw.ticket(self.plane_key, person, dev.id)}
+            return base if base and plane_gw.shared_domain(host, urlsplit(base).hostname or "") else ""
+        h = f"[{host}]" if ":" in host else host
+        return f"http://{h}:{self.cfg.port + 1}"
 
     # ── auth ───────────────────────────────────────────────────────────────
-    def _rate_limited(self, ip: str) -> bool:
-        """Whether this address has already failed five times in ten minutes.
-
-        Off the tunnel nothing acts on the answer: the caller only uses it to
-        stop the history growing, so this is a count, not a throttle. The
-        address is the socket's, and a phone that roams or a daemon behind
-        `tailscale serve` shares one with everybody — locking it would lock
-        them. The tunnel's count is `TunnelLock`, which does act.
-        """
-        now = time.time()
-        hist = [t for t in self.failed_auth.get(ip, []) if now - t < 600]
-        self.failed_auth[ip] = hist
-        return len(hist) >= 5
-
     def _admit(self, token: str, via: str | None, peer: str | None = None) -> tuple[Device | None, str]:
         """The device a token belongs to, if it may come in by this door.
 
@@ -2500,8 +2608,6 @@ class Server:
         if via is None:
             if dev is not None and not dev.tunnel:
                 return dev, ""
-            if peer is not None and not self._rate_limited(peer):
-                self.failed_auth.setdefault(peer, []).append(time.time())
             return None, self.refusal(token, dev)
         key = self.cfg.tunnel_key(via)
         until = self.tunnel_lock.locked_until(key)
@@ -2600,7 +2706,11 @@ class Server:
     # ── the machine directory and its gateway (fleet.py) ───────────────────
     #: The HTTP routes a peer is reached on through `/peer/<id>/…`. Only these:
     #: the gateway is a door to a Divan daemon, not a proxy to anything on it.
-    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm"}
+    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm", "plane/pass",
+                 "office/stream", "office/poll", "office/chat", "office/status",
+                 "office/send", "office/archive", "office/report"}
+    PEER_OFFICE_ASSETS = {"", "index.html", "office.js", "pixtuoid_web.js",
+                          "pixtuoid_web_bg.wasm", "fusion-pixel-8px.woff2"}
     # What of a peer's answer reaches the browser. The body is relayed as the
     # peer sent it (`aiter_raw`), so its length and encoding are the peer's too.
     PEER_HTTP_HEADERS = {"content-type", "content-disposition", "cache-control", "content-length",
@@ -2791,13 +2901,23 @@ class Server:
             log.info("device %s (%s) left peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
 
     async def peer_http(self, request: Request, peer_id: str, rest: str) -> Response:
-        """`/upload`, `/files`, `/screen.jpg` and dictation on a peer, relayed.
+        """Files, dictation, Office and a board pass on a peer, relayed.
 
         The browser's token is checked here; the peer gets this daemon's
         credential in a header instead, and never sees the browser's. The
         peer refusing it is answered 502, not 401: a 401 tells the panel its
         own token is no good, and that token is fine.
         """
+        # These are the gateway's public build assets, identical for every
+        # peer. Module/font requests do not inherit the frame's token query.
+        if rest.startswith("office/") and rest[7:] in self.PEER_OFFICE_ASSETS:
+            return FileResponse(Path(__file__).parent / "office_page" / (rest[7:] or "index.html"),
+                                headers={"Cache-Control": "no-cache"})
+        if rest == "office-steps.js":
+            path = Path(__file__).parent / "webui" / "office-steps.js"
+            if not path.is_file():
+                raise HTTPException(404, "panel build unavailable")
+            return FileResponse(path, headers={"Cache-Control": "no-cache"})
         if rest not in self.PEER_HTTP:
             raise HTTPException(status_code=404, detail="not found")
         dev = self._device(request.headers.get("authorization", ""),
@@ -2822,7 +2942,9 @@ class Server:
         for h in ("range", "if-range"):
             if request.headers.get(h):
                 headers[h.title()] = request.headers[h]
-        body = await request.body()
+        # Multipart overhead is bounded too; the peer enforces the file cap.
+        cap = UPLOAD_MAX + UPLOAD_OVERHEAD if rest == "upload" else self.MAX_DICTATION_BYTES
+        body = _body_chunks(request, cap)
         # A linked peer's port is on this machine, and so is never a proxy's to dial.
         client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=fleetmod.CONNECT_TIMEOUT_S),
                                    trust_env=not peer.link)
@@ -2830,9 +2952,33 @@ class Server:
             r = await client.send(client.build_request(
                 request.method, f"{fleetmod.http_base(peer)}/{rest}",
                 params=params, content=body, headers=headers), stream=True)
-        except httpx.HTTPError:
+        except BaseException as exc:
             await client.aclose()
-            raise HTTPException(status_code=504, detail="that computer did not answer")
+            if isinstance(exc, httpx.HTTPError):
+                raise HTTPException(status_code=504, detail="that computer did not answer") from exc
+            raise
+
+        if rest == "plane/pass":
+            try:
+                await r.aread()
+                if r.status_code != 200:
+                    return Response(status_code=502)
+                remote = r.json()
+                # Legacy peers issue direct tickets but have no forwarding
+                # mount. Keep the external-link fallback until they opt in.
+                if remote.get("forward") is not True:
+                    return JSONResponse({"base": "", "upstream": remote.get("upstream", ""),
+                                         "forward": False}, headers={"Cache-Control": "no-store"})
+                from .peer_plane import ticket
+                return JSONResponse({
+                    "base": self._plane_base(request, request.headers.get("cf-connecting-ip")),
+                    "upstream": remote.get("upstream", ""),
+                    "forward": True,
+                    "ticket": ticket(self, peer.id, dev.id), "ticket_param": "divan_peer_pass",
+                }, headers={"Cache-Control": "no-store"})
+            finally:
+                await r.aclose()
+                await client.aclose()
 
         async def close() -> None:
             await r.aclose()
@@ -2916,6 +3062,17 @@ class Server:
         await self.send_to(ws, {"type": "event", "event": "host.status", "chat_id": None,
                                 "seq": None, "data": self.host_info(), "ts": time.time()})
         code, reason = None, ""
+        pending: set[asyncio.Task] = set()
+        sends: set[asyncio.Task] = set()
+
+        def sent(task):
+            sends.discard(task)
+            owned = self._send_dispatches.get(dev.id)
+            if owned is not None:
+                owned.discard(task)
+                if not owned:
+                    self._send_dispatches.pop(dev.id, None)
+
         try:
             while True:
                 raw = await ws.receive_text()
@@ -2927,7 +3084,7 @@ class Server:
                 # that is not a string used to raise inside the task, outside its
                 # try, and the phone got no answer while the log got "Task
                 # exception was never retrieved".
-                if not isinstance(req, dict) or not isinstance(req.get("type", ""), str):
+                if not isinstance(req, dict) or not isinstance(req.get("type"), str):
                     rid = req.get("id") if isinstance(req, dict) else None
                     await self.send_to(ws, {"id": rid, "type": "error", "data": {
                         "message": "a request is an object with a string type", "code": "bad_request"}})
@@ -2938,15 +3095,39 @@ class Server:
                     break
                 # Held until done: the loop keeps only a weak reference to a
                 # task, so one nobody holds can be collected mid-flight.
+                if ((len(pending) >= REQUESTS_MAX and req["type"] not in URGENT_TYPES)
+                        or (req["type"] == "chat.send"
+                            and len(self._send_dispatches.get(dev.id, ())) >= REQUESTS_MAX)):
+                    await self.send_to(ws, {"id": req.get("id"), "type": "error", "data": {
+                        "code": "busy", "message": "too many requests in progress; try again"}})
+                    continue
                 task = asyncio.create_task(self._dispatch(ws, dev, req))
+                pending.add(task)
+                task.add_done_callback(pending.discard)
                 self._dispatches.add(task)
                 task.add_done_callback(self._dispatches.discard)
+                if req["type"] == "chat.send":
+                    sends.add(task)
+                    self._send_dispatches.setdefault(dev.id, set()).add(task)
+                    task.add_done_callback(sent)
+                if req["type"] in URGENT_TYPES:
+                    # Keep heartbeats tracked, with at most one beyond the
+                    # normal request limit while this receive loop waits.
+                    await task
         except WebSocketDisconnect as exc:
             code, reason = exc.code, exc.reason or ""
         except Exception as exc:
             log.warning("ws loop error: %s", exc)
             code, reason = "error", str(exc)
         finally:
+            # A socket owns reads, but the daemon owns an accepted send. Losing
+            # its ack must not cancel preparation or steering halfway through.
+            # These tasks stay in _dispatches: shutdown can still cancel them
+            # before detaching sessions, without waiting on this socket.
+            cancelled = pending - sends
+            for task in cancelled:
+                task.cancel()
+            await asyncio.gather(*cancelled, return_exceptions=True)
             self._drop(ws)
             self.conns.pop(ws, None)
             dev.last_seen = time.time()
@@ -3494,7 +3675,11 @@ class Server:
         return chat
 
     async def h_chat_delete(self, dev: Device, d: dict) -> dict:
-        cid = d["chat_id"]
+        requested = d.get("chat_id")
+        chat = self.db.get_chat(requested) if isinstance(requested, str) and requested else None
+        if chat is None:
+            raise Err("no_chat", "no such chat")
+        cid = chat["id"]
         # A chat with no agent that had routines was their agent: they go with it.
         if self.db.residents.resident(f"chat:{cid}"):
             for r in self.db.residents.routines(f"chat:{cid}"):
@@ -3503,79 +3688,94 @@ class Server:
             self._presence.pop(f"chat:{cid}", None)
             self.resident_changed(f"chat:{cid}")
         await self.sessions.drop(cid)
-        self.db.delete_chat(cid)
-        shutil.rmtree(UPLOAD_DIR / "".join(c for c in cid if c.isalnum())[:32], ignore_errors=True)
+        async with self.db.view_lock:
+            unused = self.db.delete_chat(cid)
+            # Only the canonical row's own direct directory can be removed. Never
+            # normalize an id into another chat's directory or a shared namespace.
+            target = UPLOAD_DIR / cid
+            if (cid.isascii() and cid.isalnum() and len(cid) <= 32 and cid not in {"shown", "misc"}
+                    and not target.is_symlink() and target.resolve().parent == UPLOAD_DIR.resolve()):
+                await workers.run(shutil.rmtree, target, True)
+            await workers.run(discard_views, unused)
         await self.broadcast({"seq": None, "chat_id": cid, "event": "chat.deleted",
                               "data": {"id": cid}, "ts": time.time()})
         return {}
 
     # How many accepted client ids are remembered in memory. A phone resends
-    # within seconds or minutes; anything older is found in the timeline.
+    # within seconds or minutes; anything older is found in the delivery ledger.
     SENT_KEEP = 2000
-    # …and how far back the timeline is searched for one, in user messages.
-    SENT_LOOKBACK = 200
 
     async def h_chat_send(self, dev: Device, d: dict) -> dict:
         text = str(d.get("text") or "").strip()
         if not text:
             raise Err("empty_message", "empty message")
         chat_id = d["chat_id"]
-        # The phone names every message it sends and sends it again until it
-        # hears this answer (#292). The socket can die after the message got
-        # here and before the answer got back; the second copy is that same
-        # message, and is answered as the first was rather than run again. A
-        # client that names nothing — an older phone, the panel — sends as ever.
         client_id = str(d.get("client_id") or "")[:100] or None
+        key = (chat_id, client_id)
+        answer = None
         if client_id:
-            key = (chat_id, client_id)
             first = self._sent.get(key)
-            if first is not None:
-                log.info("chat.send %s: %s already accepted, not run again", chat_id, client_id)
+            failed = self.db.delivery(chat_id, client_id)
+            if first is not None and (not first.done() or not failed or failed["state"] != "failed"):
                 return dict(await asyncio.shield(first))
-            for ev in self.db.tail_events(chat_id, ("message.user",), limit=self.SENT_LOOKBACK):
-                if (ev["data"] or {}).get("client_id") == client_id:
-                    log.info("chat.send %s: %s already in the timeline, not run again", chat_id, client_id)
-                    return {"accepted": True, "queued": bool(ev["data"].get("queued")), "client_id": client_id}
-        await self._route_first(chat_id, text)
-        s = self.sessions.get(chat_id)
-        # Restarting: taken, written down, and run once the restart is over. It
-        # used to be refused, and a restart that waited ten minutes on a busy
-        # chat was ten minutes in which no chat on the computer could be
-        # written to (7 Nov 2026). The queue is memory and this process is
-        # leaving, so the message goes to disk as well as into the timeline.
-        # Written from a phone that takes pushes, not by an agent, a routine,
-        # another computer or the panel: only that is worth a push at the end.
-        phone = dev is not None and bool(dev.push_token)
-        if self.draining:
-            return await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone)
-        # A person writing into a chat has read it: whatever it had finished
-        # is seen. Not a message the daemon sends itself (no device) — a
-        # notice dropped into a chat is not somebody looking at it. The status
-        # the send is about to set carries this out to the lists.
-        if dev is not None and (prev := self.db.get_chat(chat_id)) \
-                and (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
-            self.db.mark_chat(chat_id, seen_at=time.time())
-        if not client_id:
-            # `silent`: a script opening a chat (the morning coach) starts the
-            # turn without a user bubble; the chat opens on the agent's answer.
-            queued = await s.send(text, d.get("attachments"), silent=bool(d.get("silent")), phone=phone)
-            return {"accepted": True, "queued": queued}
-        answer: asyncio.Future = asyncio.get_running_loop().create_future()
-        self._sent[key] = answer
-        while len(self._sent) > self.SENT_KEEP:
-            self._sent.pop(next(iter(self._sent)))
+            # Claim before routing, recovery or any other await. Pending
+            # claims are never evicted by the bounded completed-answer cache.
+            answer = asyncio.get_running_loop().create_future()
+            self._sent[key] = answer
         try:
-            queued = await s.send(text, d.get("attachments"), client_id=client_id, phone=phone)
+            await self.resume_interrupted(chat_id)
+            async with self._send_locks.setdefault(chat_id, asyncio.Lock()):
+                s = self.sessions.get(chat_id)
+                phone = dev is not None and bool(dev.push_token)
+                existing = self.db.delivery(chat_id, client_id) if client_id else None
+                if existing:
+                    if existing["state"] == "failed":
+                        raise Err("delivery_failed", "This message could not start. Send it again to retry.")
+                    if existing["state"] in ("pending", "running", "held") and not self.draining:
+                        older = [(m["text"], m.get("attachments") or [], m["seq"])
+                                 for m in self.db.deliveries(chat_id, ("pending", "held", "running"))
+                                 if m["seq"] < existing["seq"]]
+                        if older:
+                            await self._resume_plans([{"chat_id": chat_id, "messages": older}])
+                        await s.release(existing["text"], existing.get("attachments") or [], existing["seq"])
+                    ack = {"accepted": True, "queued": bool(existing.get("queued")), "client_id": client_id}
+                    if existing.get("held"):
+                        ack["held"] = True
+                    if existing.get("ack"):
+                        ack = json.loads(existing["ack"])
+                else:
+                    await self._route_first(chat_id, text)
+                    if self.draining:
+                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone)
+                    else:
+                        # Older unstarted work keeps its order, but a failed
+                        # preparation must not block or revive on a fresh send.
+                        older = [(m["text"], m.get("attachments") or [], m["seq"])
+                                 for m in self.db.deliveries(chat_id, ("pending", "held", "running"))]
+                        if older:
+                            await self._resume_plans([{"chat_id": chat_id, "messages": older}])
+                        if dev is not None and (prev := self.db.get_chat(chat_id)) and \
+                                (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
+                            self.db.mark_chat(chat_id, seen_at=time.time())
+                        queued = await s.send(text, d.get("attachments"), client_id=client_id,
+                                              silent=bool(d.get("silent")) and not client_id, phone=phone)
+                        ack = {"accepted": True, "queued": queued,
+                               **({"client_id": client_id} if client_id else {})}
+            if answer is not None:
+                self.db.delivery_ack(chat_id, client_id, ack)
         except BaseException as exc:
-            # Not accepted, so not a message to remember: the next copy is a
-            # fresh attempt, and one waiting on this one hears the same refusal.
-            self._sent.pop(key, None)
-            if not answer.done():
+            if answer is not None:
+                self._sent.pop(key, None)
                 answer.set_exception(exc if isinstance(exc, Exception) else Err("cancelled", "cancelled"))
-                answer.exception()                      # retrieved: no "never retrieved" warning
+                answer.exception()
             raise
-        ack = {"accepted": True, "queued": queued, "client_id": client_id}
-        answer.set_result(ack)
+        if answer is not None:
+            answer.set_result(ack)
+            for old in list(self._sent):
+                if len(self._sent) <= self.SENT_KEEP:
+                    break
+                if self._sent[old].done():
+                    self._sent.pop(old)
         return dict(ack)
 
     #: The agents a chat's first message may be handed over from: none, or
@@ -3609,37 +3809,32 @@ class Server:
         await self.broadcast({"seq": None, "chat_id": chat_id, "event": "chat.updated",
                               "data": chat, "ts": time.time()})
 
-    #: Where the messages taken during a restart wait, on disk: the queue is
-    #: memory, and the process holding it is the one about to stop.
-    HELD_KEY = HELD_SENDS
-
     async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None,
                     phone: bool = False) -> dict:
-        text, attachments = await s.hold(text, attachments, client_id=client_id, phone=phone)
-        held = list(self.db.meta_get(self.HELD_KEY) or [])
-        held.append({"chat_id": chat_id, "text": text, "attachments": attachments, "at": time.time()})
-        self.db.meta_set(self.HELD_KEY, held)
-        log.info("chat.send %s: held until the restart is over (%d held)", chat_id, len(held))
+        await s.hold(text, attachments, client_id=client_id, phone=phone)
         return {"accepted": True, "queued": True, "held": True,
                 **({"client_id": client_id} if client_id else {})}
 
     async def deliver_held(self) -> None:
-        """Run the messages taken while this computer was restarting, in the
-        order they came: after the restart, or as soon as it was called off."""
-        held = list(self.db.meta_get(self.HELD_KEY) or [])
-        if not held:
-            return
-        self.db.meta_set(self.HELD_KEY, [])
-        for m in held:
+        """Release held work in order, skipping only terminal preparation failures."""
+        delivered = 0
+        failed = set()
+        for m in self.db.deliveries():
+            if m["chat_id"] in failed:
+                continue
             try:
                 sess = self.sessions.get(m["chat_id"])
             except KeyError:
-                continue                      # the chat was deleted meanwhile
+                continue
             try:
-                await sess.release(m["text"], m.get("attachments") or [])
-            except Exception:
+                delivered += await sess.release(m["text"], m.get("attachments") or [], m["seq"])
+            except Exception as exc:
+                # Only a recorded preparation failure leaves no execution
+                # owner to reconcile before the next message can start.
+                if not isinstance(exc, Err) or exc.code != "delivery_failed":
+                    failed.add(m["chat_id"])
                 log.exception("could not deliver a held message to %s", m["chat_id"])
-        log.info("delivered %d message(s) held during the restart", len(held))
+        log.info("adopted %d message(s) held during the restart", delivered)
 
     async def h_chat_seen(self, dev: Device, d: dict) -> dict:
         """Somebody has looked at the chat, on whichever screen.

@@ -35,17 +35,17 @@ def test_a_send_during_a_restart_is_held_then_delivered():
         assert ack["accepted"] and ack["held"] and ack["client_id"] == "m-1"
         users = [e for e in srv.db.tail_events(cid, ("message.user",), limit=10)]
         assert any((e["data"] or {}).get("held") and e["data"]["text"] == "a long thought" for e in users)
-        assert srv.db.meta_get(Server.HELD_KEY)[0]["text"] == "a long thought"
+        assert srv.db.deliveries()[0]["text"] == "a long thought"
         sess = srv.sessions.peek(cid)
         assert sess is not None and not sess.is_busy() and not sess.queued   # nothing started
         # The same message sent again is the same message, not a second one.
         again = await srv.h_chat_send(None, {"chat_id": cid, "text": "a long thought", "client_id": "m-1"})
-        assert again["accepted"] and len(srv.db.meta_get(Server.HELD_KEY)) == 1
+        assert again["accepted"] and len(srv.db.deliveries()) == 1
         # …and it is not part of an interrupted turn to pick up at the next start.
         assert srv.db._unanswered_messages(cid) == []
         srv.draining = None
         await srv.deliver_held()
-        assert srv.db.meta_get(Server.HELD_KEY) == []
+        assert srv.db.deliveries() == []
         assert sess.running is not None                                   # it runs now
         users = srv.db.tail_events(cid, ("message.user",), limit=10)
         assert len(users) == 1                                            # announced once, not twice

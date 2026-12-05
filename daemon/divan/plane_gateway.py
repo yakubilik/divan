@@ -237,8 +237,11 @@ def valid(key: bytes, value: str | None, now: float | None = None) -> bool:
 
 
 def session_name(person: str) -> str:
-    """The keychain name a person's Plane session is kept under:
-    `rac-secret-plane-session-<person>`, the person folded to a-z0-9-."""
+    """A keychain-safe identity for the exact configured person name."""
+    return "plane-session-v2-" + hashlib.sha256(person.encode("utf-8")).hexdigest()[:40]
+
+
+def _legacy_session_name(person: str) -> str:
     import unicodedata
     # The dotless small i (U+0131) and the dotted capital I (U+0130) are the
     # two letters NFKD does not fold to ASCII.
@@ -249,7 +252,25 @@ def session_name(person: str) -> str:
 
 def stored_session(person: str) -> str | None:
     from . import secret_share
-    return secret_share.read(secret_share.service_for(session_name(person)))
+    from .config import Config
+    name = session_name(person)
+    current = secret_share.read(secret_share.service_for(name))
+    if current:
+        return current
+    # A legacy slug cannot say which of two colliding people signed in.
+    # Only migrate an unambiguous entry; the others must sign in separately.
+    legacy = _legacy_session_name(person)
+    people = Config.load().person_names()
+    if person not in people or sum(_legacy_session_name(p) == legacy for p in people) != 1:
+        return None
+    try:
+        service = secret_share.service_for(legacy)
+    except ValueError:
+        return None
+    previous = secret_share.read(service)
+    if previous:
+        secret_share.put(name, previous)
+    return previous
 
 
 # The Django shell script that makes a session for one Plane user, run where
@@ -372,7 +393,8 @@ class PlaneGateway:
     def __init__(self, upstream: str, key: bytes, ancestors: list[str],
                  session_for: Callable[[str], str | None] | None = None,
                  labels: tuple[str, str] = (BOT, HUMAN), via: str = "",
-                 holder_of: Callable[[str], str | None] | None = None) -> None:
+                 holder_of: Callable[[str], str | None] | None = None,
+                 trust_env: bool = True) -> None:
         u = urlsplit(upstream.rstrip("/"))
         # The queue's label and the person label (plane_sync.labels).
         self.labels = labels
@@ -392,7 +414,7 @@ class PlaneGateway:
         self.ancestors = " ".join(sorted(set(a.rstrip("/") for a in ancestors if a)))
         self.via = via
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0),
-                                        follow_redirects=False, transport=Via(via) if via else None)
+                                        follow_redirects=False, transport=Via(via) if via else None, trust_env=trust_env)
         # One client, everybody's requests: a cookie Plane sets for one person
         # must not be kept and sent along with the next person's.
         self.client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))

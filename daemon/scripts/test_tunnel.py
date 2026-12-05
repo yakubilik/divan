@@ -509,8 +509,7 @@ def main() -> None:
         key = srv.cfg.tunnel_key(GUESSER)
         check(key not in lock.failed and not lock.locked(key) and not lock.failed,
               "none of it is counted by the lock", repr(lock.failed))
-        check(not any(p in srv.failed_auth for p in (TAILNET, LAN, "testclient")),
-              "nor by the tailnet's own count", repr(srv.failed_auth))
+        check(not hasattr(srv, "failed_auth"), "no unused tailnet failure history is retained")
         check(sent == [], "and nobody is told", repr(sent))
         said = [ln for ln in logged if "CF-Connecting-IP" in ln]
         check(len(said) == 3 and all(any(p in ln for ln in said) for p in (TAILNET, LAN, "testclient")),

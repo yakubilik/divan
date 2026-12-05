@@ -54,7 +54,7 @@ def test_a_turn_prepared_during_a_rebuild_keeps_a_fresh_provider():
         db.update_chat(s.chat_id, model="opus")
         closing = asyncio.create_task(s.reconfigure())
         await asyncio.sleep(0)                      # the old CLI is being closed
-        await s._prepare("go on", None, announce=False)
+        await s._prepare("go on", None)
         fresh = s.provider
         assert fresh is not old and built == ["opus"]
         gate.set_result(None)

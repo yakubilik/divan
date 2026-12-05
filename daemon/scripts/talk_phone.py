@@ -198,7 +198,7 @@ class Phone:
                     await asyncio.sleep(0.01)
         self.bump_ms = max(0, self.bump_ms - 10)
         u["played_at"] = self.now_ms()
-        await self.send(t="played", utt=utt)
+        await self.send(t="played", utt=utt, t_ms=self.now_ms())
 
     async def send(self, **m) -> None:
         try:

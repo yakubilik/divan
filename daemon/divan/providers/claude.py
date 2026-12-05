@@ -5,6 +5,7 @@ import asyncio
 import os
 import logging
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +117,7 @@ class ClaudeProvider(Provider):
     def __init__(self, cfg: ProviderConfig, emit, approval):
         super().__init__(cfg, emit, approval)
         self._client: ClaudeSDKClient | None = None
+        self._held_key: str | None = None
         self._session_allow: set[str] = set()
         # Destructive asks answered "allow for this chat": the same reason is not
         # put to the phone again in this chat (1 Nov 2026). Money always asks.
@@ -132,7 +134,7 @@ class ClaudeProvider(Provider):
         self._interrupted = False
         # One reader for the life of the client, and the queue it fills.
         self._reader: asyncio.Task | None = None
-        self._inbox: asyncio.Queue = asyncio.Queue()
+        self._inbox: asyncio.Queue = asyncio.Queue(maxsize=256)
         self._reader_error: Exception | None = None
         self._turn_active = False
         self._idle_notified = False
@@ -541,7 +543,7 @@ class ClaudeProvider(Provider):
                 log.warning("held CLI of %s did not answer; starting a fresh one", self.cfg.chat_id)
                 client = await self._connect()
             self._client = client
-            self._inbox = asyncio.Queue()
+            self._inbox = asyncio.Queue(maxsize=256)
             self._reader_error = None
             self._idle_notified = False
             self._spoken = 0
@@ -567,7 +569,9 @@ class ClaudeProvider(Provider):
         without a detach marker stops the held CLI with it.
         """
         await self._prepare()
-        client = ClaudeSDKClient(options=self._options(fresh))
+        options = self._options(fresh)
+        key = options.env.get(held.ENV_KEY)
+        client = ClaudeSDKClient(options=options)
         try:
             await client.connect()
         except Exception:
@@ -576,9 +580,10 @@ class ClaudeProvider(Provider):
                 await asyncio.wait_for(client.disconnect(), timeout=5)
             except Exception:
                 pass
-            if self.survives_restart:
-                await held.stop(self.cfg.chat_id)
+            if key:
+                await held.stop(key)
             raise
+        self._held_key = key
         return client
 
     #: The CLI is held outside the daemon: a restart does not end its turn.
@@ -606,6 +611,8 @@ class ClaudeProvider(Provider):
             raise
 
     async def close(self) -> None:
+        key, self._held_key = self._held_key, None
+        detach = held.is_detaching()
         # Disconnect first: the SDK stops its own reader as part of it, and
         # cancelling ours out from under it left it tearing down a transport
         # that was already half gone.
@@ -615,6 +622,10 @@ class ClaudeProvider(Provider):
             except Exception as exc:
                 log.warning("disconnect failed: %s", exc)
             self._client = None
+        # SDK teardown can fail before the relay receives EOF. Only a client
+        # that actually connected through a relay owns a holder to stop.
+        if key and not detach:
+            await held.stop(key)
         if self._reader is not None:
             self._reader.cancel()
             try:
@@ -625,6 +636,10 @@ class ClaudeProvider(Provider):
         # A turn waiting on the reader must be told the reader is gone. Without
         # this it waits on a queue nobody will fill again and the chat stays
         # "running" for good.
+        # Closing discards buffered output; the waiter must always see EOF.
+        while not self._inbox.empty():
+            self._inbox.get_nowait()
+        self._spoken = 0
         self._inbox.put_nowait(_STREAM_BROKEN)
         # What ran in the background ran inside the CLI, and the CLI is gone.
         if self._tasks:
@@ -632,9 +647,9 @@ class ClaudeProvider(Provider):
             await self._tasks_changed()
 
     async def interrupt(self) -> None:
+        self._interrupted = True
         if self._client is None:
             return
-        self._interrupted = True
         try:
             await asyncio.wait_for(self._client.interrupt(), timeout=3)
         except Exception as exc:
@@ -664,19 +679,21 @@ class ClaudeProvider(Provider):
                 if isinstance(msg, SystemMessage):
                     await self._track_task(msg)
                 speech = self._starts_a_turn(msg)
+                if not self._turn_active and not self._idle_notified and not speech:
+                    # Preserve account/session state without retaining idle
+                    # housekeeping until somebody opens another turn.
+                    if isinstance(msg, RateLimitEvent):
+                        await self.emit("limits", self._limits(msg.rate_limit_info), False)
+                    elif isinstance(msg, SystemMessage) and msg.subtype == "init":
+                        self._session_id = (msg.data or {}).get("session_id") or self._session_id
+                    continue
                 if speech:
                     self._spoken += 1
+                if speech and not self._turn_active and not self._idle_notified and self.on_idle_output:
+                    # Start the consumer before a full queue can suspend us.
+                    self._idle_notified = True
+                    self._pending_notify = asyncio.create_task(self.on_idle_output())
                 await self._inbox.put(msg)
-                if self._turn_active or self._idle_notified:
-                    continue
-                cb = self.on_idle_output
-                if cb is None or not speech:
-                    continue
-                # Told once per idle spell, and never awaited here: the handler
-                # only starts the turn, and a reader that waited for a turn it
-                # started would be a reader that stopped reading.
-                self._idle_notified = True
-                self._pending_notify = asyncio.create_task(cb())
             # The stream ended with no error: the CLI is gone all the same. A
             # turn waiting on the inbox must hear it, or it waits for good —
             # a chat sat "running" 19 h with its messages queued (24 Nov 2026).
@@ -806,21 +823,47 @@ class ClaudeProvider(Provider):
         return self._spoken > 0
 
     # ── the turn ───────────────────────────────────────────────────────────
+    async def _query_delivery(self, client, prompt: str, *, delivery_id: str | None = None) -> None:
+        identity = delivery_id or self.delivery_id
+        if identity is None:
+            await client.query(prompt)
+            return
+
+        async def message():
+            yield {"type": "user", "uuid": identity,
+                   "message": {"role": "user", "content": prompt},
+                   "parent_tool_use_id": None}
+
+        await client.query(message())
+        if delivery_id is None:
+            self.submitted_delivery_id = identity
+
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         # Claimed before the client exists: connecting emits hook events and
         # `init` straight away, and a reader that saw those with no turn in
         # flight would report the connection itself as something the model had
         # said unasked.
         self._turn_active = True
+        interrupted = self._interrupted
+        self._interrupted = False
+        if interrupted:
+            # Stop leaves background replies on the old stream. They carry no
+            # query identity and may arrive even after the next query, so an
+            # inbox flush cannot separate them. Resume on a fresh connection
+            # after the interrupted turn has finished draining.
+            await self.close()
         client = await self._ensure_client()
         started = time.monotonic()
-        self._interrupted = False
+
+        if self._interrupted or (self.stop_event is not None and self.stop_event.is_set()):
+            self._turn_active = False
+            return TurnResult(self._session_id, None, None, None, None, stop_reason="interrupted")
 
         if attachments:
             prompt = f"{prompt}\n\n{describe_attachments(attachments)}"
 
         try:
-            await client.query(prompt)
+            await self._query_delivery(client, prompt)
         except Exception as first:
             # The CLI died while the chat sat idle — killed from outside, most
             # often. The session is on disk: connect again and ask once more
@@ -829,7 +872,10 @@ class ClaudeProvider(Provider):
             await self.close()
             try:
                 client = await self._ensure_client()
-                await client.query(prompt)
+                if self._interrupted or (self.stop_event is not None and self.stop_event.is_set()):
+                    self._turn_active = False
+                    return TurnResult(self._session_id, None, None, None, None, stop_reason="interrupted")
+                await self._query_delivery(client, prompt)
             except Exception as exc:
                 self._turn_active = False
                 await self.close()
@@ -837,7 +883,7 @@ class ClaudeProvider(Provider):
 
         return await self._drain(started)
 
-    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool:
+    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool | str:
         # Only into a turn this provider is draining: with none in flight the
         # CLI would open a turn nobody is reading, and the message belongs in
         # the session's queue instead. The CLI delivers it right after the
@@ -848,12 +894,13 @@ class ClaudeProvider(Provider):
             return False
         if attachments:
             prompt = f"{prompt}\n\n{describe_attachments(attachments)}"
+        identity = str(uuid.uuid4())
         try:
-            await self._client.query(prompt)
+            await self._query_delivery(self._client, prompt, delivery_id=identity)
         except Exception as exc:
             log.warning("steer failed, queueing instead: %s", exc)
             return False
-        return True
+        return identity
 
     async def run_continuation(self) -> TurnResult:
         """Drain a turn the model began on its own. Nothing is asked of it."""

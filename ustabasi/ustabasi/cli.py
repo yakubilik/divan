@@ -188,6 +188,10 @@ def cmd_add(a) -> None:
                      "done_criteria": a.done or [], "verify_cmd": a.verify,
                      "constraints": a.constraint or [], "allowed": a.allow or []},
         }
+    if getattr(a, "require_idempotency", False):
+        key = spec.get("idempotency_key")
+        if not isinstance(key, str) or not key.strip():
+            sys.exit("--require-idempotency needs a nonempty idempotency_key in the JSON spec")
     card = spec["card"]
     # a missing check is allowed (the repo default may fill it); a blank one is a check
     # that fails every round with exit 126/127 and is refused here like in `edit`
@@ -247,7 +251,8 @@ def cmd_add(a) -> None:
             sys.exit(f"--depends {depends_on}: no such ticket")
         tid = db.add_ticket(conn, title=spec["title"], repo=spec["repo"], card=card,
                             base_branch=spec.get("base_branch", "main"), priority=spec.get("priority", 5),
-                            deadline_hours=spec.get("deadline_hours"), lane=lane, depends_on=depends_on)
+                            deadline_hours=spec.get("deadline_hours"), lane=lane, depends_on=depends_on,
+                            idempotency_key=spec.get("idempotency_key"))
     cfg = config.load()
     w = supervisor.resolve_model(cfg, card, "worker"); v = supervisor.resolve_model(cfg, card, "verifier")
     queue = "".join([f", lane {lane}" if lane else "", f", after #{depends_on}" if depends_on else ""])
@@ -941,6 +946,8 @@ def main(argv=None) -> None:
 
     p = sp.add_parser("add", help="queue a ticket")
     p.add_argument("--json", help="ticket spec file ('-' for stdin)")
+    p.add_argument("--require-idempotency", action="store_true",
+                   help="require durable deduplication using the JSON spec's idempotency_key")
     p.add_argument("--repo"); p.add_argument("--title"); p.add_argument("--goal")
     p.add_argument("--summary", help="three or four plain sentences saying what the work is,"
                                      " for the person reading the board (not the worker)")

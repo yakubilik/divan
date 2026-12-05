@@ -14,6 +14,7 @@ import gc
 import io
 import json
 import logging
+import tempfile
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -33,8 +34,11 @@ def served():
     _, token = cfg.add_device("robust-phone")
     cfg.save()
     srv = Server(Config.load())
+    # These protocol checks never need to launch either provider CLI.
+    srv._versions = {"claude": None, "codex": None}
     with TestClient(srv.app) as client:
         yield client, srv, token
+    srv.db._c.close()
 
 
 def _answer(ws):
@@ -110,14 +114,14 @@ def test_upload_over_the_limit_is_413_and_reads_no_further(served, monkeypatch):
     monkeypatch.setattr(servermod, "UPLOAD_MAX", 4096)
     monkeypatch.setattr(servermod, "UPLOAD_CHUNK", 1024)
     reads: list[int] = []
-    from starlette.datastructures import UploadFile
-    orig = UploadFile.read
+    # Uploads read the multipart spool in a worker, not through the async wrapper.
+    orig = tempfile.SpooledTemporaryFile.read
 
-    async def counted(self, size=-1):
+    def counted(self, size=-1):
         reads.append(size)
-        return await orig(self, size)
+        return orig(self, size)
 
-    monkeypatch.setattr(UploadFile, "read", counted)
+    monkeypatch.setattr(tempfile.SpooledTemporaryFile, "read", counted)
     before = _uploads()
     body = b"x" * 50_000
     r = client.post("/upload", files={"file": ("big.bin", body)}, data={"chat_id": "robust"},

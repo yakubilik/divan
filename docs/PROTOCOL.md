@@ -76,8 +76,8 @@ socket, not as the device connecting and disconnecting.
 | `chat.create` | `{provider, model?, effort?, perm_mode?, cwd?, group_id?, title?, max_turns?, max_budget_usd?, pool_pinned?}` | chat. An omitted `cwd` is the computer's default folder (`host.default_cwd`); other omitted fields take the first thing the tool offers — except `perm_mode` on a chat with an `agent_id`, which defaults to `bypass`: an agent is work handed over, and a delegated turn that stops on the first prompt has been stopped rather than delegated. Sending `perm_mode` still decides it; this is only what happens when nobody does |
 | `chat.get` | `{chat_id, since_seq?, before_seq?, limit?}` | `{chat, events, pending_approvals, busy, more, truncated}` — `events` are shaped like the envelope's events (`{event, chat_id, seq, data, ts}`). At most `limit` (500) at a time, and **which end** depends on the ask: `since_seq: 0` is a cold open and is answered from the *tail*, with `truncated: true` when there is older history above it; a `since_seq` is a catch-up and is answered forward, with `more: true` while events remain. A client that stops on `more` leaves a hole in its own timeline — the live feed only ever appends — so it asks again from the last seq it got until `more` is false. `before_seq` reads back instead: the `limit` events just above that seq, oldest first, with `truncated: true` while older history remains — how a client that opened on a short tail gets the rest. A daemon from before this ignores the field and answers with the tail again, so a client takes from the page only what is above what it holds |
 | `chat.update` | `{chat_id, ...fields}` | chat (changing model/perm/cwd rebuilds the provider; the resume id survives) |
-| `chat.delete` | `{chat_id}` | – |
-| `chat.send` | `{chat_id, text, attachments?: [{path}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — remembered in memory, and found in the timeline's last 200 user messages after a restart. Without one, every send is a new message, as before |
+| `chat.delete` | `{chat_id}` | –; `no_chat` if the id does not identify a stored chat. Removes only that chat's uploads and generated views with no remaining chat references |
+| `chat.send` | `{chat_id, text, attachments?: [{path, kind?, transcript?}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer; the web panel keeps the same id, created chat and uploaded references for a failed draft's retry across reloads, and clears that draft only after `accepted: true`; browser files not yet uploaded need reselection after reload): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — claimed before asynchronous routing and stored in a durable delivery ledger with a unique `(chat_id, client_id)` key. The ledger retains the acknowledgement across restarts without a history lookback limit. An idle send validates its provider and recap before admission: a failure returns `delivery_failed` without publishing `message.user` or reserving its ID, so older phones retain their Retry bubble and may retry the same ID after the cause is fixed. Once `message.user` commits, optional broadcast/title/status failures cannot revoke admission; the validated work starts once. A previously accepted queued or held message whose later preparation fails is retained as failed; all duplicate sends return `delivery_failed`, including after a lost acknowledgement or restart. Only a deliberate resend with a new ID can retry that accepted failure. Newer clients allocate that ID after `delivery_failed`, never for a transport error. Independent messages and restarts do not revive failed preparations; older unstarted messages are attempted in order, and a preparation failure does not block later messages. Failed holder reconciliation is retried on the next send before any request can run. Without one, every send is a new message, as before |
 | `chat.interrupt` | `{chat_id}` | – |
 | `chat.seen` | `{chat_id}` | `{chat}` — somebody is looking at the chat, on any screen: `seen_at` is stamped and every screen gets a `chat.updated`, so the list's "finished, not seen" light goes out on the phone and the panel alike. Nothing is stamped or broadcast when nothing has ended since the last look. `updated_at` does not move. A `chat.send` from a device counts as a look too |
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
@@ -89,7 +89,7 @@ socket, not as the device connecting and disconnecting.
 | `ustabasi.run` | `{id, cursor?}` | `{available, reason, run, events, cursor, reset, live, caught_up, size}` — what the agent on that ticket has printed, a page at a time. Every run writes the model's stream-json to a file that is hundreds of kilobytes long by the time a worker is done, so a first open (no cursor, or one naming another run) answers with the **end** of it and `reset: true`; every later call with the cursor it gave back answers with what has been appended since, and a poll that finds nothing is a couple of hundred bytes and an empty `events`. A page is capped in records **and** in bytes, and a reader that has fallen further behind than one page is moved up to the end with `reset: true` rather than made to read its way there. `cursor` is `<run directory name>:<byte offset>` and carries no path. `live` is a run that is still being written — the ticket is running and the queue has not written its exit code. `reason` is the silence, where there is one: `no_queue`, `no_ticket`, `never_run` (nobody has been handed this ticket yet), `no_log`; each answers the same shape, with no events, no cursor and `caught_up: true`. Read-only |
 | `update.status` | `{refresh?}` | `{repo, auto, behind, ahead, busy, error, checked_at, local, remote, web, release, latest, last_update, blockers}` — where this computer stands against `origin/main`. `refresh` costs a `git fetch`, so clients only send it when someone is looking. `local` and `remote` are commits, not version numbers: the package version is a constant and cannot tell two computers apart. `web` is the bundle the browser is being served (below). `blockers` is why an update cannot run right now, in words a phone can show — `already up to date`, `uncommitted changes`, `unpushed commits`, `a turn is running` |
 | `daemon.status` | – | `{started_at, uptime_s, restarts, pending, draining, last_restart, supervisor}` — what a restart would cost right now. `pending` is one row per chat holding work a stop would destroy: `{chat_id, busy, queued}` |
-| `daemon.restart` | `{reason?, force?, timeout_s?}` | `{ok, draining, pending, deadline, reason, supervisor}` — stop, so the supervisor starts us again on whatever is on disk. **Drains first:** new `chat.send`s are refused with `restarting`, turns in flight are allowed to finish, and only then does the process exit. Each chat's CLI is a child of this process, so killing it kills every turn mid-sentence — that is what the draining is for. When the deadline passes the restart is **abandoned**, not forced: `daemon.restarting {state: "cancelled"}` and the daemon carries on. `force` waives the waiting and only that. Refused with `no_supervisor` where nothing would bring the process back, unless `force` — doubt is not refusal, a platform this daemon cannot read goes ahead |
+| `daemon.restart` | `{reason?, force?, timeout_s?}` | `{ok, draining, pending, deadline, reason, supervisor}` — stop, so the supervisor starts us again on whatever is on disk. **Drains first:** new `chat.send`s are accepted durably with `{accepted: true, queued: true, held: true, client_id?}` and run after restart or cancellation of the restart. Each held delivery is transferred individually; a preparation failure retains it for explicit retry. Turns in flight are allowed to finish, and only then does the process exit. Each chat's CLI is a child of this process, so killing it kills every turn mid-sentence — that is what the draining is for. When the deadline passes the restart is **abandoned**, not forced: `daemon.restarting {state: "cancelled"}` and the daemon carries on. `force` waives the waiting and only that. Refused with `no_supervisor` where nothing would bring the process back, unless `force` — doubt is not refusal, a platform this daemon cannot read goes ahead |
 | `daemon.restart.cancel` | – | `{ok}` — changed your mind while it was still waiting |
 | `term.open` | `{cols?, rows?, cwd?}` | `{term_id, pid, cwd, shell, cols, rows, created_at, attached}` — a real shell on this computer: the user's login shell (`$SHELL -l`) on a fresh pty, in `$HOME` unless `cwd` names a folder inside the allowed roots (`cwd_outside`, `no_such_folder`). Size defaults to 80×24, each side 1–1000 (`bad_size`). At most eight are open at once, every device together (`too_many_terms`). The opening socket is attached to it. See *Terminal* |
 | `term.write` | `{term_id, data}` | `{written}` — `data` is text, typed as is: `"echo hi\n"`, `"\u0003"` for ^C. `no_term` for one that has ended or is not yours |
@@ -396,7 +396,7 @@ computers and relays to them (`daemon/divan/fleet.py`).
 * **ownership.** A peer belongs to the person (`people` in config.toml) whose
   device registered it; other people's devices neither see nor reach it.
 * **the gateway.** `/peer/<id>/ws` and `/peer/<id>/{upload,files,screen.jpg,
-  dictate,dictate/warm}` on the panel's own origin. The browser's token is
+  dictate,dictate/warm,plane/pass}` and the named Office routes on the panel's own origin. The browser's token is
   checked exactly as on `/ws` — same doors, tunnel lock and Access sign-in; a bad
   one is a 4401. The peer is then reached with the gateway's credential, which
   the browser never sees. A peer that is unknown, someone else's, asleep or
@@ -407,6 +407,44 @@ computers and relays to them (`daemon/divan/fleet.py`).
   `account.export` and `account.import` are refused there as well, answered
   `forbidden` by the gateway itself and never forwarded: a sign-in is moved
   from the phone over the tailnet, not by whoever holds the gateway.
+
+The peer Office frame uses `/peer/<id>/office/`. Its JS, WASM, font and
+`/peer/<id>/office-steps.js` are public build assets served by the gateway.
+Only `office/{stream,poll,chat,status,send,archive,report}` are forwarded;
+these require the browser's gateway token and the same peer ownership check.
+The gateway removes that token and authenticates upstream with the registered
+peer's credential. Office sends carry a stable `client_id` across retries. A send refused with HTTP 409 includes `{code, detail}`; `delivery_failed` refuses the attempt; an already accepted identity stays permanently refused, while a pre-admission refusal has not reserved the identity. An explicit retry after this response uses a new id, while transport failures keep the same id.
+
+`GET /plane/pass` includes `forward: true` when the configured Plane can be
+served through this daemon's authenticated `/plane/forward/` mount. This is
+an additive capability field; older direct clients can ignore it.
+`GET /peer/<id>/plane/pass` returns `{base, upstream, forward, ticket, ticket_param}`.
+The gateway issues a peer ticket only when the remote pass explicitly reports
+`forward: true`. An absent or false capability (including a legacy peer or a
+peer without Plane) returns `forward: false`, an empty `base`, and no ticket,
+so clients retain the external-link fallback. Legacy direct passes without
+this field remain usable at their own board origin.
+`base` is the gateway's board origin, `upstream` is the selected peer's Plane
+origin, and `ticket_param` is `divan_peer_pass` (direct board passes continue to
+use `divan_pass`). The short-lived ticket binds the peer to the requesting
+paired device. The board listener on the gateway's port + 1 exchanges it for
+an HttpOnly pass and rechecks device pairing and peer ownership on requests.
+The selected board is remembered at that board origin; each peer document also
+pins its own signed `divan_peer_context` for navigation and subresources, and
+`x-divan-board-pass` for fetch requests. Another tab opening a different peer
+does not retarget that document's API calls or sockets. These fields are removed
+before requests reach Plane. Opening the local board with its own ticket switches back. Peer Plane session cookies are kept apart
+from the local board's and other peers' session cookies.
+
+Plane uses root paths, so the peer board is served on the separate board origin,
+not underneath `/peer/`. HTTP and WebSocket traffic reaches only the registered
+peer's authenticated `/plane/forward/` mount on its daemon port, including for
+link peers. That mount serves only the peer's configured Plane, with the peer's
+normal session, framing and work-item rules. Both daemons need this route.
+Through a public tunnel the gateway still needs a same-site `[plane] public`
+address pointing to its board listener; a missing public address leaves `base`
+empty and clients retain the external Plane link. No private Plane address
+needs to be reachable from the browser when the board gateway is configured.
 
 ## Resident agents
 
@@ -531,7 +569,8 @@ than on the list.
 | `host.status` | – | host information (on connect). Among it `terminal`: whether this computer answers `term.*` at all (`terminal` in its config.toml, see *Terminal*); absent on a daemon from before the switch, which always did |
 | `chat.created` / `chat.updated` / `chat.deleted` | – | chat |
 | `groups.changed` / `chats.changed` | – | `{groups}` / `{chats}` — the full list, when another device changes a group |
-| `message.user` | ✓ | `{text, attachments}` |
+| `message.user` | ✓ | `{text, attachments, delivery_state?, queued?}` — `delivery_state` is the current per-message ledger state; `queued` is its compatibility projection |
+| `message.delivery` | ✓ | `{deliveries: [{seq, state}]}` — updates only the user rows with these event sequence numbers, including messages without a client ID |
 | `turn.started` | – | – |
 | `text.delta` | – | `{segment, text}` — the same `segment` appends to the same bubble |
 | `thinking.delta` | – | `{text}` |
@@ -565,6 +604,21 @@ may cache `_clientTurnStarted` in the preceding event's data as local evidence;
 it is never sent as a request or assigned a synthetic durable sequence.
 
 Chat `status`: `idle | running | awaiting_approval`.
+
+Delivery states are `pending | held | running | done | cancelled | failed | unknown`.
+Only explicit `pending` and `held` can mean queued. A newly admitted idle send
+sets `queued: false` on its live user event while dispatch is being published;
+clients suppress the badge for that brief admission boundary. The original arrival boolean is
+not evidence of a current queue: new clients connected to older daemons omit
+that badge when the state is unavailable. Older clients ignore delivery events;
+their next history load receives a corrected `queued` projection. Completion
+and error events also carry optional `deliveries: [{seq, state}]` for their own
+turn, never the next queued message. Dispatch, cancellation and preparation
+failure persist targeted delivery events, so reconnect catch-up can update a
+previously loaded bubble. All history reads project the current ledger state
+onto user rows and delivery updates, including older pages and migrated rows;
+replaying history cannot restore a past pending state. No message is resent or
+modified to repair presentation.
 
 What the chat lists light a row with, on the chat (not per device), none of it moving `updated_at`:
 `done_at` — when a turn last ended; `done_failed` — `1` if it ended in an error;
@@ -613,7 +667,7 @@ Phone to daemon:
 |---|---|---|
 | `hello` | `{v: 1, kind: "general" \| "chat", chat_id?, lang, codecs, resume?}` | first frame. `lang` is the language the caller is expected to speak (`tr`, `en`); English is always understood too. `resume` is a call id from an earlier `ready`: the same call is taken up again if it is still alive (25 s after a socket is lost) |
 | `first` | `{utt, ms}` | the first sound of utterance `utt` reached the speaker `ms` after the caller's last word (`eos_t` of that `utt`), on the phone's clock. Logged per call by the daemon |
-| `played` | `{utt}` | utterance `utt` was played to its end. A proposal can be confirmed only after the phone has said this of its read-back |
+| `played` | `{utt, t_ms?}` | utterance `utt` finished playing at `t_ms` on the microphone capture clock, including output latency. Voice confirmation must start after that time and belong to the same proposal. Older clients without the timestamp use a conservative 500 ms capture margin and may need to repeat an immediate answer |
 | `confirm` | `{yes, id}` | the caller tapped yes or no on what is `pending`. `id` is that proposal's; a tap that names another, or none, is ignored |
 | `stats` | `{...}` | the phone's own numbers for the call, sent before `bye` and written into the call log as they are |
 | `ping` | `{n}` | answered with `pong {n}` |
@@ -708,6 +762,15 @@ it is there and fall back to `path`; `path` is still what the message says, what
 a download opens, and what the text is matched against. Without this a chat
 scrolled back to shows a file name where a screenshot was, because the agent
 cleaned up after itself.
+
+Generated views are immutable, addressed by their content and conversion version,
+and published atomically. Replacing a source image creates a new view; existing
+messages keep their copy. Stored attachments own views through either `view` or
+`path`, including older stored references. Deleting the last referring chat removes
+the copy; deleting one of several referring chats leaves it available to the others.
+New references and deletion share an ownership lock. If the last owner was already
+deleted, a send referring to the missing view returns `delivery_failed` and asks
+the sender to attach the image again, before recording or submitting the message.
 
 ## Codex mapping
 
@@ -867,3 +930,81 @@ Respond with `decision: allow` and `response: {content: {...}}` for MCP forms,
 Invalid answers leave the request pending so the client can correct them.
 Answer values are forwarded to Codex but omitted from persisted `approval.resolved`
 events. Unsupported forms produce a visible error and cancel the tool request.
+
+### Delivery recovery
+
+The daemon records each accepted user message separately from its execution
+state (`held`, `pending`, `running`, `done`, `failed`, or `cancelled`). A failed
+preparation of already accepted work stays terminal for that message ID across reconnects and restarts. An idle send refused before admission has no user event or delivery row and can reuse its ID; an unrelated send or restart cannot revive that unaccepted draft. Queued messages
+remain unfinished until their own turn ends; tool traffic and earlier turn
+completions cannot hide them. Startup handoff precedes fresh sends in the same
+chat; unrelated chats remain available. A surviving
+CLI keeps ownership only of deliveries matching its native request receipts
+(Claude message UUID or Codex request ID). An idle CLI closes only matching
+completed deliveries; unclaimed deliveries remain pending across another restart.
+Holders from older versions lack these receipts, so uncertain deliveries are
+retried rather than silently marked complete. A lost CLI's interrupted turn
+gets at most one recovery attempt. Pending messages do not spend that attempt
+until started. Stop cancels the current turn, queued deliveries and retry waits.
+If provider connection setup is still pending, its completion cannot submit a
+stopped attempt; the adapter checks cancellation before sending the prompt.
+
+This guarantees idempotent acceptance and handoff, not exactly-once external
+side effects: after a CLI dies mid-turn, recovery may repeat provider work whose
+completion never reached the daemon.
+
+## Read-only MCP bridge
+
+The separate MCP bridge exposes `divan_list_chats`, `divan_read_chat`,
+`divan_chat_result`, `divan_list_tickets` and `divan_ticket`. Every returned
+string, including nested values and metadata, passes through the daemon's
+secret masker. Text limits apply after masking.
+
+`divan_ticket` keeps the queue's structured `verdict` (object, legacy text,
+or null) and its `steps` shape: `{stage, round, at, ended_at?, outcome?, pid?,
+model?, account?, note?}`. Verdict text leaves are limited to 4,000 characters;
+step notes are masked before the queue shortens them to 120 characters.
+
+### Runtime admission and cleanup
+
+Each normal socket accepts at most 32 concurrent requests. Further requests receive
+`busy` and can be retried after outstanding requests finish. Pings still answer;
+normal and priority replies share the 1024-message outbox cap. Disconnect cancels
+unfinished request handlers; work already handed to a chat keeps its own lifetime.
+
+Up to four uploads stream concurrently. Four more can wait for a slot before
+their request bodies are read. Further requests receive HTTP 503 with Retry-After.
+An upload waiting 60 seconds for its next chunk ends with HTTP 408. The complete multipart body is limited
+to 100 MiB plus 1 MiB overhead, including when Content-Length is absent or wrong.
+The form accepts one `file` and an optional `chat_id`. Files are copied in bounded
+chunks (100 MiB per file); dictation rejects an oversized body while reading it.
+Peer HTTP uploads stream through the gateway
+with a cap of 100 MiB plus 1 MiB multipart overhead; peer dictation uses the
+same ten-minute PCM cap as local dictation.
+
+Remote screen buttons belong to their connection. Disconnect, revocation, control
+disable and shutdown release them. A held button also expires after 15 seconds
+without pointer activity. Cleanup releases do not require control to remain enabled.
+
+Manual and scheduled routine starts share three execution slots; a manual start
+returns `busy` when they are occupied. Pending report deliveries survive restart
+and retry on scheduler ticks with backoff from 20 seconds to 15 minutes. At most
+three deliveries run together, and retrying a run reuses its persisted chat event.
+Conversation notifications use the fixed title `Divan` with generic status text.
+
+The local Talk engine's `ready` handshake advertises `capabilities`, including
+`confirmation-timeline-v1` for proposal IDs and capture-clock speech onset.
+Engines missing this capability are refused with an update/restart error,
+including after a build mismatch. Compatible builds may still share an engine.
+
+Short-lived CLI helpers own a process group on POSIX and a kill-on-close Job
+Object on Windows. The Windows bootstrap joins its job before launching the CLI;
+cleanup retains descendants even after the initial process exits. Pipe drainage
+and process waits have deadlines, including when a pipe never closes.
+
+`captcha.input` accepts an optional integer `frame` from `captcha.frame`. When
+supplied, it must still be in the retained frame history; an expired, unknown or
+invalid identifier returns `stale_frame` before sending any page input. The next
+normal frame poll resends the image even if its pixels have not changed. Clients
+must wait for that refresh and must not automatically retry the rejected input.
+Older clients that omit `frame` retain the current-box behavior.

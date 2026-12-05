@@ -92,7 +92,7 @@ async def main() -> None:
     print("\nand the rest of the notification is unchanged")
     sent = await bodies([device("d1", "tr")], "approval")
     check(len(sent) == 1, "one push", repr(sent))
-    check(sent[0]["title"] == "ledger · Fix it", "the chat title is the title",
+    check(sent[0]["title"] == "Divan", "the title carries no conversation content",
           repr(sent[0]["title"]))
     check(sent[0]["tokens"] == ["ExponentPushToken[d1]"], "to that device's token",
           repr(sent[0]["tokens"]))

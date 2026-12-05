@@ -105,12 +105,13 @@ class CodexProvider(Provider):
     def __init__(self, cfg: ProviderConfig, emit, approval):
         super().__init__(cfg, emit, approval)
         self._proc: asyncio.subprocess.Process | None = None
+        self._held_key: str | None = None
         self._reader: asyncio.Task | None = None
         self._stderr_reader: asyncio.Task | None = None
         self._stderr_tail = ""
         self._requests: set[asyncio.Task] = set()
         self._rid = 0
-        self._pending: dict[int, asyncio.Future] = {}
+        self._pending: dict[int | str, asyncio.Future] = {}
         self._thread_id: str | None = cfg.session_id
         self._turn_id: str | None = None
         self._turn_done: asyncio.Event | None = None
@@ -244,9 +245,11 @@ class CodexProvider(Provider):
             # Hermes's memory is the chat's only one, as on Claude Code.
             extra += ["-c", "features.memories=false"]
         argv = [cli, "app-server", *extra]
+        key = None
         # Held outside the daemon (`held.py`): the relay stands in for
         # `codex app-server`, and the app-server outlives a daemon restart.
         if self.cfg.chat_id and held.enabled():
+            key = self.cfg.chat_id
             env.update(held.relay_env(self.cfg.chat_id, "codex", cli))
             argv = [sys.executable, "-m", "divan.held", "relay", "app-server", *extra]
         self._proc = await asyncio.create_subprocess_exec(
@@ -256,6 +259,7 @@ class CodexProvider(Provider):
             # A resumed thread includes history in one JSON line.
             limit=32 * 1024 * 1024,
         )
+        self._held_key = key
         self._stderr_tail = ""
         self._stderr_reader = asyncio.create_task(self._read_stderr())
         self._reader = asyncio.create_task(self._read_loop())
@@ -297,11 +301,13 @@ class CodexProvider(Provider):
 
     async def _call(self, method: str, params: dict, timeout: float = 60) -> Any:
         self._rid += 1
-        rid = self._rid
+        rid = self.delivery_id if method == "turn/start" and self.delivery_id else self._rid
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
         try:
             await self._send({"id": rid, "method": method, "params": params})
+            if method == "turn/start":
+                self.submitted_delivery_id = self.delivery_id
             return await asyncio.wait_for(fut, timeout=timeout)
         except asyncio.TimeoutError:
             raise RuntimeError(f"Codex {method} timed out after {timeout:g}s") from None
@@ -442,7 +448,12 @@ class CodexProvider(Provider):
         self._streamed = 0
 
     async def _notification(self, method: str, p: dict) -> None:
-        if method == "item/agentMessage/delta":
+        if method == "turn/started":
+            # A restart can attach after the request was written but before
+            # its response arrived. The notification identifies that turn
+            # even when the response belonged to the previous daemon.
+            self._turn_id = (p.get("turn") or {}).get("id")
+        elif method == "item/agentMessage/delta":
             d = p.get("delta") or ""
             if d:
                 self._seg_text.append(d)
@@ -539,6 +550,8 @@ class CodexProvider(Provider):
         self._turn_done = asyncio.Event()
         self._turn_result, self._turn_error = None, None
 
+        if self.stop_event is not None and self.stop_event.is_set():
+            return TurnResult(self._thread_id, None, None, None, None, stop_reason="interrupted")
         inputs: list[dict] = [{"type": "text", "text": prompt, "text_elements": []}]
         for a in attachments or []:
             if a.get("path"):
@@ -612,6 +625,8 @@ class CodexProvider(Provider):
             log.warning("codex interrupt failed: %s", exc)
 
     async def close(self) -> None:
+        key, self._held_key = self._held_key, None
+        detach = held.is_detaching()
         requests = list(self._requests)
         for task in requests:
             task.cancel()
@@ -633,6 +648,8 @@ class CodexProvider(Provider):
                 except Exception:
                     pass
         self._proc = None
+        if key and not detach:
+            await held.stop(key)
         if self._stderr_reader:
             self._stderr_reader.cancel()
             await asyncio.gather(self._stderr_reader, return_exceptions=True)
