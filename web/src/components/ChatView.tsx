@@ -143,9 +143,9 @@ function ProjectTitle({ name, onDashboard }: { name: string; onDashboard: () => 
   );
 }
 
-function Header({ chat, agent, resident, groupName, project, onDashboard, count, accountLabel, accountLimits, context, now,
+function Header({ chat, hostKey, agent, resident, groupName, project, onDashboard, count, accountLabel, accountLimits, context, now,
                  onEdit, onRename, onMenu, onDetails, detailsOpen, onCloseView }: {
-  chat: Chat; groupName: string | null; count: number; accountLabel: string | null;
+  chat: Chat; hostKey: string | null; groupName: string | null; count: number; accountLabel: string | null;
   /** Which agent is answering: the first thing asked of a chat that could be
    *  Hermes or the coach (23 Nov 2026). Null for a plain chat. */
   agent?: AgentMark | null;
@@ -183,7 +183,7 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
           and a floor of 120 so it never collapses away entirely. */}
       {resident && (
         // An agent's home: the agent itself, as the roster draws it.
-        <AgentFigure r={resident} height={64} state={(resident.presence?.state ?? 'idle') as PresenceState} />
+        <AgentFigure hostKey={hostKey ?? ''} r={resident} height={64} state={(resident.presence?.state ?? 'idle') as PresenceState} />
       )}
       <div className="dv-chatname" style={{ flex: '1 1 0', minWidth: 120 }}>
         {/* An agent's home is called what the agent is called. */}
@@ -397,7 +397,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg }}>
       <div style={{ position: 'relative', flexShrink: 0 }}>
         <Header
-          chat={chat} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount} accountLabel={accountLabel}
+          chat={chat} hostKey={hostKey} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount} accountLabel={accountLabel}
           accountLimits={accountLimits} now={now} onRename={(title) => onUpdate({ title })}
           context={contextUse(log.items.filter((i) => i.kind === 'turn') as any[], liveContext)}
           onEdit={onEdit} onMenu={() => { setDetails(false); setMenu(true); }}
@@ -445,7 +445,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
             // An agent's home on its first day: what it is for, and the first
             // thing worth asking it.
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '48px 20px', textAlign: 'center' }}>
-              <AgentFigure r={resident} height={128} state="idle" />
+              <AgentFigure hostKey={hostKey ?? ''} r={resident} height={128} state="idle" />
               <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{resident.label}</div>
               <div style={{ fontSize: 13, color: C.text2, maxWidth: 440 }}>
                 {resident.description ? `${resident.description}. ` : ''}
