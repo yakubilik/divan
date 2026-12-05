@@ -260,7 +260,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
       }
       const caption = !chat ? words : words
         || attached.map((a) => a.transcript).filter(Boolean).join('\n')
-        || 'Have a look at this.';
+        || t('lookAtFile');
       await onSend(caption, attached, clientId);
       if (latestIntent.current === intent) {
         useDrafts.getState().acknowledge(key, text, pending);
