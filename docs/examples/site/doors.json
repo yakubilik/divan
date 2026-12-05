@@ -1,0 +1,8 @@
+{
+  "team": "saltmarsh",
+  "aud": "4f1c0d2a9b8e7f6a5d4c3b2a1908f7e6d5c4b3a291807f6e5d4c3b2a1908f7e6",
+  "people": {
+    "mira@saltmarsh.example": 8801,
+    "theo@saltmarsh.example": 8803
+  }
+}
