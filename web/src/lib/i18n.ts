@@ -1893,6 +1893,8 @@ const en = {
   fleetApprovalResolved: 'approval {decision}',
   fleetTurnError: 'error · {message}',
   errNothingToSend: 'Nothing to send',
+  // Under the first message of a chat about a product with no repository (`lib/tell.ts`).
+  aboutProject: '(This is about {project}.)',
   errNoComputerPaired: 'No computer is paired',
   errNoChatDefaultsYet: '{name} has not said what it can open a chat on yet',
   decisionAllow: 'allow',
