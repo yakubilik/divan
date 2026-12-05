@@ -302,6 +302,23 @@ def cmd_routine(args: argparse.Namespace) -> None:
         print(_routine_line(call("routine.update", data)))
 
 
+def cmd_chat(args: argparse.Namespace) -> None:
+    """`divan chat send --to CHAT [--from-chat CHAT] TEXT`: one agent writes to
+    another agent's chat. The message is marked as coming from the sending
+    chat, so the screens fold it into one line and its turn sends no push."""
+    sender = args.from_chat or os.environ.get("DIVAN_CHAT_ID")
+    if not sender:
+        raise SystemExit("run this from inside a Divan chat, or name the sending chat with --from-chat")
+    text = " ".join(args.text).strip()
+    if text == "-" or not text:
+        text = sys.stdin.read().strip()
+    if not text:
+        raise SystemExit("empty message; nothing was sent")
+    r = asyncio.run(_protocol(Config.load(), "chat.send",
+                              {"chat_id": args.to, "text": text, "from_chat": sender}))
+    print(f"sent to {args.to}" + (" (queued behind its running turn)" if r.get("queued") else ""))
+
+
 def cmd_resident(args: argparse.Namespace) -> None:
     """`divan resident set|show`: how forward the agent is, and when it keeps quiet."""
     cfg = Config.load()
@@ -1160,6 +1177,13 @@ def main() -> None:
         if name == "list":
             q.add_argument("--runs", action="store_true", help="the newest runs too")
     s.set_defaults(fn=cmd_routine)
+    s = sub.add_parser("chat", help="write to another agent's chat, marked as a note from this one")
+    ch = s.add_subparsers(dest="what", required=True)
+    q = ch.add_parser("send")
+    q.add_argument("--to", required=True, help="the id of the chat to write to")
+    q.add_argument("--from-chat", help="the sending chat, when DIVAN_CHAT_ID is not set")
+    q.add_argument("text", nargs="*", help="the message; '-' or nothing reads stdin")
+    s.set_defaults(fn=cmd_chat)
     s = sub.add_parser("resident", help="an agent's proactivity, quiet hours and pause")
     rs = s.add_subparsers(dest="what", required=True)
     for name in ("set", "show"):
