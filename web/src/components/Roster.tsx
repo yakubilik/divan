@@ -584,7 +584,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
 
 // ── making one ──────────────────────────────────────────────────────────────
 
-function CharacterGrid({ hostKey, value, onPick, used = {}, size = 64 }: {
+export function CharacterGrid({ hostKey, value, onPick, used = {}, size = 64 }: {
   hostKey: string; value: string; onPick: (c: string) => void; used?: Record<string, string>; size?: 32 | 64;
 }) {
   const looks = useLooks(hostKey);
