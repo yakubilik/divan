@@ -16,12 +16,18 @@ What happens after the caller stops speaking, in audio time (docs/TALK.md):
            and the end-of-turn model reads the audio
    ~400 ms  the words are known; the turn is committed once the silence is
            long enough for what the end-of-turn model said: 288 ms when it
-           heard a finished sentence, 1 s when it did not. `heard` goes to
-           the daemon, which asks the answering model
-           the first clause of the answer comes back and is given to the voice
-           first audio leaves for the phone about 100 ms later
+           heard a finished sentence, 1 s when it did not or when the words
+           end on one that promises more. `heard` goes to the daemon, which
+           asks the answering model
+   ~960 ms  the first clause of the answer comes back and is given to the voice
+   hold     no sound of it leaves before the caller has been silent this long
+           (`hold.HOLD_MS` to begin with, longer for a caller who gets cut
+           off); then `settled` tells the daemon the turn stands
 
 Speech that resumes before the commit cancels all of it and nothing was said.
+Speech that resumes after the commit but inside the hold drops the answer
+unheard (`retract`), and the turn goes on: what is committed next is the whole
+of it, earlier words and new ones, as one turn that `merges` the dropped one.
 """
 from __future__ import annotations
 
@@ -46,6 +52,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from . import codec as codecs
+from . import hold as holds
 from . import models, wire
 
 log = logging.getLogger("divan.talk.engine")
@@ -221,7 +228,15 @@ class Line:
         self.voices = cfg.get("voices") or {}
         self.pron = cfg.get("pronunciations") or {}
         self.noise = {_norm(x) for x in cfg.get("noise") or []}
-        self.trailing = {_norm(x) for x in cfg.get("trailing") or []}
+        # Each as its words: "or else" is two, and a sentence ends on it when its last two are those.
+        self.trailing = {tuple(_norm(x).split()) for x in cfg.get("trailing") or []} - {()}
+        self.hold_ms = holds.clamp(cfg.get("hold_ms") or holds.HOLD_MS)
+        self.cutoffs = 0
+        self.pend: dict | None = None        # a committed turn whose answer is held back
+        self.merging: dict | None = None     # the turn the utterance being heard continues
+        self.barge_cutoff = False
+        self.release = asyncio.Event()       # clear while an answer is held back
+        self.release.set()
         self.mode = "talk"
         self.proposal = None
         self.speech_proposal = None
@@ -297,6 +312,8 @@ class Line:
         return bool(s) and time.monotonic() < s["until"]
 
     def _window(self, w: np.ndarray, p: float) -> None:
+        if self.phase == "idle" and self.pend is not None:
+            return self._holding(w, p)
         if self.phase == "idle":
             self.preroll.append(w)
             if p >= ON and self.run == 0:
@@ -310,6 +327,13 @@ class Line:
                 self.preroll.clear()
                 self.emit("speech", on=True, speech_t=self.speech_t, proposal=self.speech_proposal)
                 if self._is_speaking() or (self.speaker and not self.speaker.done()):
+                    s = self.speaking
+                    # Spoken over this soon after an answer to a few words began:
+                    # the caller had not finished. Counted once the words are in.
+                    self.barge_cutoff = bool(
+                        s and s.get("first") and s.get("asked_ms") is not None
+                        and s["asked_ms"] <= holds.CUT_SHORT_MS
+                        and (time.monotonic() - need * WIN_MS / 1000 - s["first"]) * 1000 <= holds.CUT_SOON_MS)
                     self.held = True
                     self.gate.clear()
                     self.emit("hold", utt=self.speaking["utt"] if self.speaking else self.utt_n)
@@ -348,6 +372,63 @@ class Line:
         self.resume = 0
         self.sil += 1
         self._maybe_commit()
+
+    def _holding(self, w: np.ndarray, p: float) -> None:
+        """A window while a committed turn's answer is held back."""
+        pd = self.pend
+        pd["tail"].append(w)
+        self.preroll.append(w)
+        if p >= ON:
+            self.run += 1
+            if self.run >= RESUME_WINDOWS:
+                self._resume()
+            return
+        self.run = 0
+        pd["sil"] += 1
+        if pd["sil"] * WIN_MS >= self.hold_ms:
+            self._release()
+
+    def _release(self) -> None:
+        """The caller stayed silent for the hold: the turn stands, and its
+        answer may be heard."""
+        pd, self.pend = self.pend, None
+        self.release.set()
+        self.emit("settled", n=pd["n"], hold_ms=self.hold_ms)
+
+    def _resume(self) -> None:
+        """The caller spoke again inside the hold: they were not done. The
+        answer is dropped before a sound of it was heard, and the turn goes on
+        from where it was, the words before the pause included."""
+        pd, self.pend = self.pend, None
+        self._retract(pd["n"])
+        self._cut_off("resumed")
+        self.phase, self.utt = "speech", pd["utt"] + pd["tail"]
+        self.speech_windows, self.sil, self.run = pd["speech_windows"] + self.run, 0, 0
+        self.speech_t, self.speech_proposal = pd["speech_t"], pd["proposal"]
+        self.merging = {"n": pd["n"], "parts": pd["parts"]}
+        self.preroll.clear()
+        self.emit("speech", on=True, speech_t=self.speech_t, proposal=self.speech_proposal)
+
+    def _retract(self, n) -> None:
+        """Drop whatever waits to be said, silently: nothing of it was heard,
+        so there is no flush for the phone and no barge-in."""
+        dropped = []
+        while not self.say_q.empty():
+            dropped.append(self.say_q.get_nowait())
+        if self.speaker and not self.speaker.done():
+            self.speaker.cancel()
+        self._drop_replies()
+        self.speaking = None
+        self.release.set()
+        self.emit("retract", n=n)
+        for item in dropped:
+            self.emit("utt_end", utt=item[0], text="", ms=0, tag=item[4], cut=True, spoke=False)
+
+    def _cut_off(self, why: str) -> None:
+        """The caller was cut off: they get a longer hold, this call and next."""
+        self.cutoffs += 1
+        self.hold_ms = holds.grow(self.hold_ms)
+        self.emit("hold_ms", ms=self.hold_ms, why=why, cutoffs=self.cutoffs)
 
     def _speculate(self, force: bool = False) -> None:
         self.spec += 1
@@ -401,8 +482,10 @@ class Line:
         self.phase, self.utt, self.run, self.sil = "idle", [], 0, 0
         self.heard = None
         self.vad.reset()
+        merged, self.merging, self.barge_cutoff = self.merging, None, False
         self.emit("speech", on=False)
-        self.emit("heard", text="", lang=self.lang, conf={}, eos_t=self.eos_t, dropped="lost", mode=self.mode)
+        self.emit("heard", text="", lang=self.lang, conf={}, eos_t=self.eos_t, dropped="lost", mode=self.mode,
+                  merges=merged["n"] if merged else None)
         if was_held:
             self.gate.set()
             self.emit("resume", utt=self.speaking["utt"] if self.speaking else self.utt_n)
@@ -433,29 +516,43 @@ class Line:
             return
         if self.phase == "full":
             return self._commit()
-        words = _norm(self.heard.text).split()
-        done = (self.turn_p or 0.0) >= 0.5 and not (words and words[-1] in self.trailing)
+        done = (self.turn_p or 0.0) >= 0.5 and not self._trails(self.heard.text)
         if self.sil >= (SHORT_WINDOWS if done else LONG_WINDOWS):
             self._commit()
 
+    def _trails(self, text: str) -> bool:
+        """Whether `text` ends on an entry of the trailing list, all its words."""
+        words = tuple(_norm(text).split())
+        return any(len(t) <= len(words) and words[-len(t):] == t for t in self.trailing)
+
     def _commit(self) -> None:
-        heard, sid = self.heard, self.spec
+        heard, sid, utt, sil = self.heard, self.spec, self.utt, self.sil
         speech_ms, waited = self.speech_windows * WIN_MS, self.sil * WIN_MS
         drop = self._screen(heard)
+        merged, self.merging = self.merging, None
+        barged, self.barge_cutoff = self.barge_cutoff, False
         self.phase, self.utt, self.run, self.sil = "idle", [], 0, 0
         self.vad.reset()
         self.emit("speech", on=False)
         conf = {"avg_logprob": round(heard.avg_logprob, 3), "no_speech": round(heard.no_speech, 3),
                 "speech_ms": speech_ms, "words": len(heard.text.split())}
-        turn = {"n": sid, "eos_t": self.eos_t, "stt_ms": heard.ms, "turn_p": round(self.turn_p or 0.0, 2),
-                "silence_ms": waited, "speech_ms": speech_ms, "_wall": self.eos_wall}
         was_held, self.held = self.held, False
         if was_held and not drop:
             # Before the words: a read-back spoken over was not heard, and the
             # daemon must know that when it weighs a yes said over it.
             self._cut()
+            if barged:
+                self._cut_off("barged")
+        # A clip closed at the cap is not held: the caller is still speaking,
+        # and going on would only grow it past the cap again, once a window.
+        capped = len(utt) * WIN_MS >= MAX_UTT_S * 1000
+        hold = self.mode == "talk" and not drop and not capped
+        turn = {"n": sid, "eos_t": self.eos_t, "stt_ms": heard.ms, "turn_p": round(self.turn_p or 0.0, 2),
+                "silence_ms": waited, "speech_ms": speech_ms, "hold_ms": self.hold_ms if hold else 0,
+                "merged": merged["parts"] if merged else 0, "_wall": self.eos_wall}
         self.emit("heard", text=heard.text, lang=heard.lang, conf=conf, eos_t=self.eos_t, dropped=drop,
-                  mode=self.mode, n=sid, speech_t=self.speech_t, proposal=self.speech_proposal)
+                  mode=self.mode, n=sid, speech_t=self.speech_t, proposal=self.speech_proposal,
+                  merges=merged["n"] if merged else None, hold_ms=self.hold_ms if hold else 0)
         if drop:
             self.spec += 1
             if was_held:
@@ -467,6 +564,15 @@ class Line:
         # New words: an answer still being written to the last ones is not wanted.
         self._drop_replies()
         self.turn_of = {sid: turn}
+        if hold:
+            # Nothing is heard of the answer until the caller has been silent
+            # for the hold; if they speak on inside it, this turn goes on.
+            self.release.clear()
+            self.pend = {"n": sid, "utt": utt, "tail": [], "sil": sil, "speech_windows": self.speech_windows,
+                         "speech_t": self.speech_t, "proposal": self.speech_proposal,
+                         "parts": (merged["parts"] if merged else 0) + 1}
+            if sil * WIN_MS >= self.hold_ms:
+                self._release()
 
     def _cut(self) -> None:
         """Stop what is being said: the caller spoke over it."""
@@ -598,7 +704,9 @@ class Line:
         n, first, sent_ms, said = wire.DOWN_RATE // 50, None, 0, ""
         tail = np.zeros(0, np.int16)
         t0 = time.monotonic()
-        self.speaking = {"utt": utt, "text": "", "until": time.monotonic() + 30}
+        me = self.speaking = {"utt": utt, "text": "", "until": time.monotonic() + 30,
+                              "asked_ms": turn.get("speech_ms") if turn else None}
+        held_s = 0.0
         try:
             while True:
                 text = await pieces.get()
@@ -616,12 +724,19 @@ class Line:
                     tail = pcm[k:]
                     for i in range(0, k, n):
                         await self.gate.wait()
+                        if not self.release.is_set():
+                            # Held back: the caller may not be done yet.
+                            h0 = time.monotonic()
+                            await self.release.wait()
+                            held_s += time.monotonic() - h0
                         for pkt in self.enc.encode(pcm[i:i + n]):
                             if first is None:
                                 first = time.monotonic()
+                                me["first"] = first
                                 wait = int((first - turn.pop("_wall", self.eos_wall)) * 1000) if turn else None
                                 if turn is not None:
-                                    turn.update(tts_first_ms=int((first - t0) * 1000), out_ms=wait)
+                                    turn.update(tts_first_ms=int((first - t0) * 1000), out_ms=wait,
+                                                held_ms=int(held_s * 1000))
                                 self.emit("utt", utt=utt, text=said, lang=lang, tag=tag,
                                           eos_t=turn["eos_t"] if turn else None, turn=turn)
                             self.out_seq += 1
