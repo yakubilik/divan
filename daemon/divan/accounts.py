@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 from .config import CONFIG_DIR, machine_home, machine_home_moved
 from .errors import Err
 from . import claude_memory, mail_signin, tools
+from . import keychain as keychain_file
 
 log = logging.getLogger("rac.accounts")
 
@@ -982,7 +983,8 @@ def _cred_written_at(acc: Account) -> float | None:
     if sys.platform != "darwin" or acc.provider != "claude" or acc.api_key:
         return None
     try:
-        r = subprocess.run(["security", "find-generic-password", "-s", keychain_service(acc)],
+        r = subprocess.run(["security", "find-generic-password", "-s", keychain_service(acc),
+                            *keychain_file.args()],
                            capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1004,7 +1006,7 @@ def _keychain_delete(service: str) -> None:
     if sys.platform != "darwin":
         return
     try:
-        result = subprocess.run(["security", "delete-generic-password", "-s", service],
+        result = subprocess.run(["security", "delete-generic-password", "-s", service, *keychain_file.args()],
                                 capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.SubprocessError) as exc:
         raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup") from exc
@@ -1019,7 +1021,7 @@ def _keychain_exists(service: str) -> bool:
     if sys.platform != "darwin":
         return False
     try:
-        result = subprocess.run(["security", "find-generic-password", "-s", service],
+        result = subprocess.run(["security", "find-generic-password", "-s", service, *keychain_file.args()],
                                 capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.SubprocessError) as exc:
         raise Err("cleanup_failed", "the stored sign-in could not be checked; unlock the Keychain and retry") from exc
@@ -1069,7 +1071,7 @@ def _keychain_read(service: str = KEYCHAIN_SERVICE) -> str | None:
     if sys.platform != "darwin":
         return None
     try:
-        r = subprocess.run(["security", "find-generic-password", "-s", service, "-w"],
+        r = subprocess.run(["security", "find-generic-password", "-s", service, "-w", *keychain_file.args()],
                            capture_output=True, text=True, timeout=15)
         return r.stdout.strip() or None
     except Exception:
@@ -1191,9 +1193,10 @@ def _transfer_snapshot(acc: Account) -> dict:
     keychain = None
     if acc.provider == "claude" and sys.platform == "darwin":
         command = ["security", "find-generic-password", "-s", keychain_service(acc)]
-        metadata = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        metadata = subprocess.run([*command, *keychain_file.args()], capture_output=True, text=True, timeout=15)
         if metadata.returncode == 0:
-            secret = subprocess.run([*command, "-w"], capture_output=True, text=True, timeout=15)
+            secret = subprocess.run([*command, "-w", *keychain_file.args()], capture_output=True, text=True,
+                                    timeout=15)
             if secret.returncode != 0 or not secret.stdout.strip():
                 raise Err("cleanup_failed", "Unlock the Keychain and retry source cleanup.")
             keychain = hashlib.sha256((metadata.stdout + secret.stdout).encode()).hexdigest()

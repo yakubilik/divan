@@ -193,7 +193,13 @@ Not in the frames: the roster above the chat list, an agent's sheet, the New age
 dialog and the Agents row on the Dashboard (`components/Roster.tsx`, docs/RESIDENTS.md).
 They send `agent.create`, `agent.get`, `agent.update`, `agent.remove_resident`, `resident.home`, `resident.set`,
 `resident.list`, `routine.list`, `routine.run`, `routine.update` and `routine.remove`, and
-redraw from `agent.presence` and `routines.changed`.
+redraw from `agent.presence` and `routines.changed`. The pictures are the computer's:
+`agent.looks` lists them, and `/agent-art` serves each one (docs/AGENT-ART.md).
+
+On the phone the same roster is the agent strip under the computer card, an agent's
+page and its home chat's header (`app/src/components/agents.tsx`, `app/app/agent.tsx`).
+They send the panel's requests for what they show, and no `agent.create` or
+`agent.update`: an agent is not made or edited on the phone (`app/scripts/test-agents.cjs`).
 
 ## Where a screen departs from its frame, and why
 

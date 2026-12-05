@@ -59,6 +59,25 @@ It tars every memory folder it changes into `~/.divan/rollback/` first, keeps
 both copies of a file that differs (the account's renamed with its id, and
 listed), unions `MEMORY.md`, and on a second run changes nothing.
 
+### A person's daemon run as a LaunchDaemon
+
+A daemon started by launchd as a LaunchDaemon with `UserName=<person>` has no
+login session: `security list-keychains` shows only the System keychain and
+cannot be changed, so a keychain item the person owns is not found
+(`find-generic-password` exits 44). Set `DIVAN_KEYCHAIN` to the keychain file
+the daemon should use, already unlocked, and every keychain read and write the
+daemon makes (shared secrets, keys moved out of transcripts, the Board's
+sign-in, the MCP password, account sign-ins) names that file. The chats it
+starts inherit the variable, and their instructions name the file in the
+command they use to read a key. Unset, nothing changes.
+
+The script that starts such a daemon unlocks the keychain and then, before it
+runs `divan serve`, exports the same path:
+
+```sh
+export DIVAN_KEYCHAIN="$HOME/Library/Keychains/divan.keychain-db"
+```
+
 ## Commands
 
 ```

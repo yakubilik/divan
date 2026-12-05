@@ -709,3 +709,81 @@ export interface DivanCardDetail {
   ticket: Ticket | null;
   run: RunPage | null;
 }
+
+// ── resident agents (docs/RESIDENTS.md) ─────────────────────────────────────
+// The web's `web/src/lib/protocol.ts` types of the same names, for the same
+// requests: `resident.list`, `agent.presence`, `routine.list`, `agent.looks`.
+
+/** What a resident agent is doing now, worst news first. */
+export type PresenceState = 'paused' | 'needs_you' | 'thinking' | 'working' | 'failed' | 'news' | 'resting' | 'idle';
+export interface Presence {
+  agent_id: string;
+  state: PresenceState;
+  detail: string;
+  since: number | null;
+  home_chat_id: string | null;
+  /** The step it is on, in words ("Reading server.py"), while it works. */
+  step?: string;
+}
+
+export interface Resident {
+  agent_id: string;
+  home_chat_id: string | null;
+  provider: string | null;
+  account_id: string | null;
+  proactivity: 'off' | 'low' | 'normal' | 'high';
+  /** `"22:00-08:00"`, or null. */
+  quiet_hours: string | null;
+  paused: boolean;
+  /** Deciding on its own routines, in the first run of its life. */
+  settling?: boolean;
+  /** How many routines are switched on. */
+  routines: number;
+  label?: string;
+  description?: string;
+  /** The id of the look it is drawn as (`agent.looks`). */
+  character?: string | null;
+  /** The home chat's last line. */
+  last?: string;
+  presence?: Presence;
+}
+
+export interface Routine {
+  id: string;
+  agent_id: string;
+  title: string;
+  schedule: string;
+  kind: 'check' | 'task';
+  enabled: boolean;
+  next_run_at: number | null;
+  last_run_at: number | null;
+  last_status: string | null;
+  fail_streak: number;
+  created_by: string | null;
+  /** What holds it at its next time, and when it really runs. */
+  held?: string | null;
+  next_effective?: number | null;
+}
+
+export interface RoutineRun {
+  id: number;
+  routine_id: string;
+  status: 'running' | 'quiet' | 'reported' | 'failed' | 'skipped';
+  started_at: number | null;
+  ended_at: number | null;
+  chat_id: string | null;
+  note: string | null;
+  delivered: number;
+  title: string | null;
+}
+
+/** One look an agent can be drawn as: file names `/agent-art` serves. */
+export interface AgentLook {
+  id: string;
+  label: string;
+  posed: boolean;
+  head: string;
+  /** `face` always; `front`, `back`, `walk-front` where a posed look has them. */
+  poses: Record<string, string>;
+}
+export interface AgentLooks { version: string; looks: AgentLook[] }
