@@ -19,6 +19,7 @@ import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
 import { widgetName } from './widgets';
 import { keepPacksIn, setPacks, type Pack } from './lang';
+import { brandVersion, keepBrandIn, setBrand, type BrandAnswer } from './brand';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
 
 const HOSTS_KEY = 'rac.hosts';
@@ -35,6 +36,17 @@ void keepPacksIn({
   },
   write: (text) => {
     try { const f = langFile(); if (!f.exists) f.create(); f.write(text); } catch { /* this launch only */ }
+  },
+});
+
+/** The brand pack, kept the same way (brand.ts): the next launch is drawn in it. */
+const brandFile = () => new File(Paths.document, 'brand-pack.json');
+void keepBrandIn({
+  read: async () => {
+    try { const f = brandFile(); return f.exists ? await f.text() : null; } catch { return null; }
+  },
+  write: (text) => {
+    try { const f = brandFile(); if (!f.exists) f.create(); f.write(text); } catch { /* this launch only */ }
   },
 });
 
@@ -628,6 +640,11 @@ export const useStore = create<State>((set, get) => {
       // computer's (lang.ts). A daemon from before lang.get just says no.
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
         .then((r) => setPacks('tr', r?.packs))
+        .catch(() => {});
+      // The computer's brand pack, if it has one (brand.ts). `have` spares
+      // the fonts a second trip; an empty answer keeps the brand the phone has.
+      client.call<BrandAnswer>('brand.get', { have: brandVersion() || undefined })
+        .then((r) => setBrand(r))
         .catch(() => {});
       // What the computer already knows about the plan, so the ring is filled
       // in before the first turn rather than after it.
