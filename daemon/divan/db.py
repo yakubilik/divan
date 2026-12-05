@@ -20,7 +20,7 @@ from . import divan as divanmod
 from . import residents as residentsmod
 from . import lang
 from .providers.base import DROPPED_NOTE, EXPIRED
-from . import attachments, filing
+from . import attachments, filing, secret_values
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS groups (
@@ -760,6 +760,8 @@ class DB:
     def append_event(self, chat_id: str, type_: str, payload: dict,
                      turn_id: str | None = None) -> dict:
         ts = time.time()
+        # Nothing stored holds the value of a keychain item the daemon knows.
+        payload = secret_values.scrub_obj(payload)
         with self._lock, self._c:
             origin = payload.get("origin") or {}
             if type_ == "message.assistant" and origin.get("kind") == "routine" and origin.get("run_id"):

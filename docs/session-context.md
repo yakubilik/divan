@@ -108,6 +108,31 @@ With `bypass_asks = false` in `config.toml`, `bypass` asks nothing at all.
 `ask_for` in `config.toml` narrows the list to the categories named —
 `["money"]` on Yakup's Mac (28 Oct 2026), so there only spending asks.
 
+## sudo and keychain values
+
+When you need root, use `sudo -A …` (`sudo -A -v` to check it works). With
+`sudo_secret` set in `config.toml` (`sudo_secret = "password-eda746de"` names
+the keychain item `rac-secret-password-eda746de`), the daemon writes an askpass
+script into its home and gives every chat `SUDO_ASKPASS` pointing at it: sudo
+reads its password from there and you never see it (`daemon/divan/askpass.py`).
+Never use `sudo -S`, never pipe a password into anything, never read the
+sudo item yourself and never run `$SUDO_ASKPASS` by hand: the command guard
+refuses all of these. Unset, there is no `SUDO_ASKPASS` and nothing changes.
+
+Besides the shape-based redaction (`security.redact`, the families in
+`secrets.py`), the daemon keeps in memory the current values of the
+`rac-secret-` items it may hand out — the sudo item and every item a chat
+names, a `[secret-share …]` token included — and blanks every exact
+occurrence of six characters or more in tool results, assistant text, stored
+events, what clients are sent and push text, before anything is stored
+(`daemon/divan/secret_values.py`). It reads them the way `secret.copy` does,
+never with a dialog, and again every five minutes.
+
+Not covered: the provider CLI's own transcript (Claude Code's
+`~/.claude/projects/*.jsonl`, Codex's session files) is written by the CLI,
+outside the daemon, and keeps whatever a tool printed. So the rule stays: never
+print a key or a password, not even to check it.
+
 ## Where the session's own instructions come from
 
 * `daemon/divan/preamble.py` — builds the `<session-context>` block

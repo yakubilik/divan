@@ -15,7 +15,7 @@ from .accounts import DEFAULT_ID
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
-from . import attachments, hermes, naming, preamble, recap, residents, secrets, structured_approval
+from . import askpass, attachments, hermes, naming, preamble, recap, residents, secret_values, secrets, structured_approval
 from .pool import Stop, Wait
 from .security import PathPolicy
 from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, ProviderConfig
@@ -282,6 +282,13 @@ class ChatSession:
 
     async def emit(self, type_: str, payload: dict, persist: bool,
                    require_broadcast: bool = True, *, views_locked: bool = False) -> dict | None:
+        # A `rac-secret-` item named here for the first time (a share, the token
+        # `divan secret put` prints, a command reading one) is read now, before
+        # this payload is stored or sent, and its value is blanked from then on.
+        new = secret_values.watch_in(payload)
+        if new:
+            await workers.run(secret_values.refresh, new)
+        payload = secret_values.scrub_obj(payload)
         if persist:
             # This decision belongs to the queue as it stood before any
             # broadcast can yield and admit a newer request.
@@ -460,6 +467,7 @@ class ChatSession:
             max_turns=chat.get("max_turns"), max_budget_usd=chat.get("max_budget_usd"),
             chat_id=self.chat_id, bypass_asks=self.cfg.bypass_asks,
             ask_for=self.cfg.ask_for, approval_timeout_s=self.cfg.approval_timeout_s,
+            extra_env=askpass.configure(self.cfg),
         )
         pc.preamble = preamble.build(self.cfg, pc, chat["provider"])
         # A settings edit can change the chat row while this provider is still

@@ -199,6 +199,7 @@ class CodexProvider(Provider):
             env.update(legacy.chat_env(self.cfg.chat_id))
             # its own scratch folder: mktemp, tempfile and the tools land there, not in /tmp
             env["TMPDIR"] = self.scratch_dir()
+        env.update(self.cfg.extra_env or {})
         return env
 
     def _own_servers(self) -> set[str]:

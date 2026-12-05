@@ -38,7 +38,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
-from . import hermes, secret_share
+from . import askpass, hermes, secret_share, secret_values
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -1755,8 +1755,10 @@ class Server:
                 # The phone keys its ring by slot too; retired readings must
                 # enforce the old turn without redrawing the new account.
                 return
+        # Nothing a client is sent holds the value of a keychain item the daemon knows.
         msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
-                          "seq": event.get("seq"), "data": event.get("data"), "ts": event.get("ts")},
+                          "seq": event.get("seq"), "data": secret_values.scrub_obj(event.get("data")),
+                          "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
         label = f"event {event['event']}"
         for ws in list(self.outbox):
@@ -5240,9 +5242,11 @@ class Server:
         # Started here because it starts with the daemon: Starlette 1.x has no
         # on_startup, and the office has to be listening before anybody looks.
         await self._start_office()
+        await self._keep_secret_values()
         while True:
             await asyncio.sleep(60)
             await self._start_office()
+            await self._keep_secret_values()
             try:
                 await self.sessions.reap_idle()
             except Exception as exc:
@@ -5259,6 +5263,17 @@ class Server:
             # other chores do not wait for it.
             if self._hermes_upkeep is None or self._hermes_upkeep.done():
                 self._hermes_upkeep = asyncio.create_task(self.hermes_upkeep())
+
+    async def _keep_secret_values(self) -> None:
+        """Follow `sudo_secret` (askpass.py) and read the watched keychain items
+        again when it is time (secret_values.py), off the loop."""
+        try:
+            self.cfg.refresh_tunnel()
+            await asyncio.to_thread(askpass.configure, self.cfg)
+            if secret_values.due():
+                await asyncio.to_thread(secret_values.refresh)
+        except Exception as exc:
+            log.warning("secret values: %s", type(exc).__name__)
 
     async def hermes_upkeep(self) -> None:
         """Hermes Agent's own upkeep, once an hour: the chats taken into its
