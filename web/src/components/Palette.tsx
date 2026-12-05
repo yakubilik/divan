@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { SHADOW, T } from '../lib/theme';
-import { Icon, P, Pulse, mono } from '../ui/kit';
+import { Icon, P, mono } from '../ui/kit';
+import { AgentOrb } from '../ui/orb';
 import { Card, Row, SectionHeader, StatusDot, Tag, Write } from '../ui/divan';
 import { tilde } from '../lib/format';
 import { useFleet } from '../lib/fleet';
@@ -161,7 +162,7 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
                         />}
                     right={
                       <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        {r.running && <Pulse color={T.run} />}
+                        {r.running && <AgentOrb state="working" />}
                         {r.shortcut && <Tag label={r.shortcut} />}
                       </span>
                     }

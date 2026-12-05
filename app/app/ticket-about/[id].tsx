@@ -8,6 +8,7 @@ import { useNow, useQueue } from '../../src/queue';
 import { LOCALE } from '../../src/i18n';
 import { useColors } from '../../src/theme';
 import { BackBar, EmptyState, Icon, Spinner, Text } from '../../src/components/ui';
+import { AgentOrb } from '../../src/components/orb';
 import { TicketHeader, tone } from '../../src/components/ticket';
 import { marks, stepAge, stepLine, stepMark, VOICE_KEY, type StepMark } from '../../src/tickets';
 import type { TicketStep } from '../../src/protocol';
@@ -206,8 +207,8 @@ function Step({ s, now }: { s: TicketStep; now: number }) {
   return (
     <Pressable onPress={() => s.note && setOpen((o) => !o)} disabled={!s.note}
       style={{ flexDirection: 'row', gap: 9, alignItems: 'flex-start' }}>
-      <View style={{ width: 18, paddingTop: 1, alignItems: 'center' }}>
-        {mark === 'now' ? <Spinner size={12} color={c.ink} />
+      <View style={{ width: mark === 'now' ? 20 : 18, paddingTop: 1, alignItems: 'center' }}>
+        {mark === 'now' ? <AgentOrb state="working" />
                         : <Icon name={MARK_ICON[mark]} size={15} color={colour} />}
       </View>
       <View style={{ flex: 1, gap: 2 }}>

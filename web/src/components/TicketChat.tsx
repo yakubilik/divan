@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { C, R, type ToneFace } from '../lib/theme';
 import { Dot, Icon, Label, P, Spinner, mono } from '../ui/kit';
+import { AgentOrb } from '../ui/orb';
 import { uptime } from '../lib/format';
 import { Bubble, Prose } from './Bubble';
 import {
@@ -240,8 +241,8 @@ function StepRow({ step, ago, children }: {
   const note = stepNote(step);
   return (
     <div style={{ display: 'flex', gap: 10, minWidth: 0 }}>
-      <span style={{ ...mono, flex: 'none', width: 14, fontSize: 13, color: colour, lineHeight: '22px' }}>
-        {step.state === 'running' ? <Spinner size={11} /> : STEP_MARK[step.state]}
+      <span style={{ ...mono, flex: 'none', width: step.state === 'running' ? 20 : 14, fontSize: 13, color: colour, lineHeight: '22px' }}>
+        {step.state === 'running' ? <AgentOrb state="working" style={{ marginTop: 1 }} /> : STEP_MARK[step.state]}
       </span>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>

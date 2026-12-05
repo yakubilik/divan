@@ -9,6 +9,7 @@ import { useDivanView, useQueue, useRun } from '../../src/queue';
 import { LOCALE, type Key } from '../../src/i18n';
 import { em, useColors } from '../../src/theme';
 import { BackBar, Dot, EmptyState, Icon, SelectableText, Spinner, Text, TextInput } from '../../src/components/ui';
+import { AgentOrb } from '../../src/components/orb';
 import { AssistantText, ToolCard, UserBubble } from '../../src/components/chat';
 import { TicketPage, fromOf, tone } from '../../src/components/ticket';
 import { cardForTicket } from '../../src/card';
@@ -171,7 +172,7 @@ function TicketScreen() {
         </Pressable>
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            {t.status === 'running' ? <Spinner size={11} color={c.ink} /> : <Dot color={ph.color} size={7} />}
+            {t.status === 'running' ? <AgentOrb state="working" /> : <Dot color={ph.color} size={7} />}
             <Text mono style={{ fontSize: 12, fontWeight: '600', color: ph.color }}>#{t.id}</Text>
             <Text numberOfLines={1} style={{ flex: 1, fontSize: 16, fontWeight: '600', letterSpacing: em(16, -0.01) }}>{t.title}</Text>
           </View>
@@ -399,7 +400,7 @@ function Run({ run }: { run: ReturnType<typeof useRun> }) {
       {run.turns.map((turn) => <RunTurn key={turn.id} turn={turn} />)}
       {run.live && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-          <Spinner size={11} color={c.ink} />
+          <AgentOrb state="working" label={T('runLive')} />
           <Text mono style={{ fontSize: 11, color: c.muted }}>{T('runLive')}</Text>
         </View>
       )}

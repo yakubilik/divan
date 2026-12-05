@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../lib/i18n';
 import { Button } from '../ui/divan';
 import { C, R, SHADOW } from '../lib/theme';
-import { Dot, Icon, P, Pulse, mono } from '../ui/kit';
+import { Dot, Icon, P, mono } from '../ui/kit';
+import { AgentOrb } from '../ui/orb';
+import { ORB_CONNECTING } from '../lib/orb';
 import { ago, titleParts, uptime } from '../lib/format';
 import { hostAddr, hostName, useFleet, type HostSlot } from '../lib/fleet';
 import { createGroup, deleteChat, deleteGroup, renameGroup, updateChat } from '../lib/actions';
@@ -150,12 +152,14 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
           <div style={{
             fontSize: 11, color: C.mute, display: 'flex', alignItems: 'center', gap: 5, marginTop: 2,
           }}>
-            <Dot
-              color={allHosts
-                ? (onlineCount ? C.ok : C.faint)
-                : online ? C.ok : slot.status === 'unauthorized' ? C.danger : C.faint}
-              live={allHosts ? onlineCount > 0 : online} size={5}
-            />
+            {!allHosts && slot.status === 'connecting'
+              ? <AgentOrb state={ORB_CONNECTING} label={hostDetail(slot)} />
+              : <Dot
+                  color={allHosts
+                    ? (onlineCount ? C.ok : C.faint)
+                    : online ? C.ok : slot.status === 'unauthorized' ? C.danger : C.faint}
+                  live={allHosts ? onlineCount > 0 : online} size={5}
+                />}
             <span
               title={!allHosts && slot.status === 'unauthorized' ? refusalText(slot.refusal).long : undefined}
               style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
@@ -202,7 +206,9 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
               borderTop: `1px solid ${C.border}`, cursor: 'pointer', textAlign: 'left',
             }}
           >
-            <Dot color={s.status === 'online' ? C.ok : C.faint} live={s.status === 'online'} size={5} />
+            {s.status === 'connecting'
+              ? <AgentOrb state={ORB_CONNECTING} label={hostDetail(s)} />
+              : <Dot color={s.status === 'online' ? C.ok : C.faint} live={s.status === 'online'} size={5} />}
             <span style={{
               flex: 1, fontSize: 12, color: C.text2, whiteSpace: 'nowrap',
               overflow: 'hidden', textOverflow: 'ellipsis',
@@ -404,7 +410,7 @@ function ChatRow({ chat, mark, projectMark, selected, onPick, onDrag, onArchive,
             color: C.warn, background: C.warnBg,
             border: `1px solid ${C.warnLine}`, borderRadius: R.badge, padding: '2px 6px',
           }}>APPROVE</span>
-        ) : running ? <Pulse /> : (
+        ) : running ? <AgentOrb state="working" label="running" /> : (
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontSize: 11, color: light === 'unread' || light === 'failed' ? C.text : C.faint }}>
               {ago(chat.updated_at)}

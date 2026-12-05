@@ -17,8 +17,10 @@ import { useStore, useT } from '../../src/store';
 import { useNavGuard } from '../../src/nav';
 import { LOCALE } from '../../src/i18n';
 import { em, useColors } from '../../src/theme';
-import { BreathingDot, Chip, Dot, EmptyState, Icon, ProviderBadge, SkeletonCard, SmallButton, Spinner, SwipeActions, SwipeScrollLock, Text, TextInput } from '../../src/components/ui';
+import { Chip, Dot, EmptyState, Icon, ProviderBadge, SkeletonCard, SmallButton, Spinner, SwipeActions, SwipeScrollLock, Text, TextInput } from '../../src/components/ui';
 import { bgWhat, chatLight } from '../../src/light';
+import { AgentOrb } from '../../src/components/orb';
+import { orbOfCount } from '../../src/orb';
 import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
 import { Shell } from '../../src/components/shell';
 import { HostCard } from '../../src/components/host-card';
@@ -631,7 +633,8 @@ const ChatRow = React.memo(function ChatRow({ chat, onPress, onLongPress, onArch
           </View>
           {light === 'background' ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <BreathingDot color={c.ink} />
+              {/* One task in the background is `working`; several at once, `weaving`. */}
+              <AgentOrb state={orbOfCount(bg.count)} />
               <Text numberOfLines={1} style={{ fontSize: 13, color: c.text2, flexShrink: 1 }}>
                 {bg.count > 1 ? T('bgMany', { n: bg.count }) : bg.label ? T('bgOne', { what: bg.label })
                   : T(bg.agent ? 'bgAgent' : 'bgTask')}
@@ -639,7 +642,7 @@ const ChatRow = React.memo(function ChatRow({ chat, onPress, onLongPress, onArch
             </View>
           ) : running ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Spinner size={11} />
+              <AgentOrb state="working" label={statusLine(chat, T)} />
               <Text numberOfLines={1} style={{ fontSize: 13, color: c.text2, flexShrink: 1 }}>{statusLine(chat, T)}</Text>
             </View>
           ) : waiting ? (

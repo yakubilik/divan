@@ -1,7 +1,8 @@
 import type { ApprovalResponse } from '../lib/approval-input';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { C, R, SHADOW, T } from '../lib/theme';
-import { Chip, Dot, Icon, P, Pulse, Spinner, mono, Empty } from '../ui/kit';
+import { Chip, Dot, Icon, P, Spinner, mono, Empty } from '../ui/kit';
+import { AgentOrb } from '../ui/orb';
 import { Timeline, type TicketLink } from './Timeline';
 import { ChatComposer } from './ChatComposer';
 import { ChatMenu } from './ChatMenu';
@@ -196,7 +197,7 @@ function Header({ chat, hostKey, agent, resident, groupName, project, onDashboar
           <span style={{
             minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>{sub}</span>
-          {running && <><Pulse /><span style={{ color: C.accent }}>running</span></>}
+          {running && <><AgentOrb state="working" label="running" /><span style={{ color: C.accent }}>running</span></>}
           {awaiting && <>
             <Icon path={P.warn} size={11} color={C.warn} />
             <span style={{ color: C.warn }}>awaiting approval</span>

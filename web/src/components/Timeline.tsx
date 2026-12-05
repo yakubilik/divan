@@ -2,7 +2,9 @@ import { ApprovalForm } from './ApprovalForm';
 import { structuredInput, type ApprovalResponse } from '../lib/approval-input';
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import { C, MEDIA, R } from '../lib/theme';
-import { Elapsed, Icon, Loader, P, Shimmer, mono } from '../ui/kit';
+import { Elapsed, Icon, P, Shimmer, mono } from '../ui/kit';
+import { AgentOrb } from '../ui/orb';
+import { ORB_QUEUED, liveStep, orbOfStep, orbOfWaiting } from '../lib/orb';
 import { cost, duration, tokens, toolSummary, clock } from '../lib/format';
 import type { Item } from '../lib/timeline';
 import { Bubble, Prose, withSecrets } from './Bubble';
@@ -274,7 +276,9 @@ function UserBubble({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; 
   return (
     <Bubble>
       {item.queued && (
-        <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4 }}>queued</div>
+        <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <AgentOrb state={ORB_QUEUED} label="queued" />queued
+        </div>
       )}
       <Attachments list={item.attachments} hostKey={hostKey} />
       {withSecrets(item.text)}
@@ -322,6 +326,7 @@ function Notice({ notice, queued }: { notice: TicketNotice; queued: boolean }) {
           flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           color: C.text,
         }}>{notice.title}</span>
+        {queued && <AgentOrb state={ORB_QUEUED} label="queued" />}
         {queued && <span style={{ ...mono, flexShrink: 0, fontSize: 11, color: C.mute }}>queued</span>}
         <Icon path={open ? P.chevronDown : P.chevronRight} size={12} color={C.faint} />
       </button>
@@ -445,7 +450,7 @@ function StepRow({ step, open, onToggle }: { step: Step; open: boolean; onToggle
         onClick={() => onToggle(step.id)}
       >
         <span className="dv-step-mark">
-          {running ? <Loader /> : (
+          {running ? <AgentOrb state={orbOfStep(step)} label={face.label} /> : (
             <>
               <span className="dv-step-ico">
                 <Icon path={glyph} size={13} color={bad ? C.danger : C.faint} fill={work === 'think' && !bad} width={bad ? 2.6 : 2} />
@@ -702,7 +707,8 @@ const Steps = memo(function Steps({ steps, live, lang, prevTs, link }: {
           cursor: 'pointer', textAlign: 'left', color: C.mute, fontSize: 13, lineHeight: '19px',
         }}
       >
-        {live ? <Loader /> : <Icon path={P.check} size={13} color={C.faint} width={2.6} />}
+        {live ? <AgentOrb state={orbOfStep(liveStep(steps))} label={told.text} />
+          : <Icon path={P.check} size={13} color={C.faint} width={2.6} />}
         <span style={{
           minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           color: C.mute, fontWeight: live ? 500 : 400,
@@ -745,18 +751,23 @@ const Steps = memo(function Steps({ steps, live, lang, prevTs, link }: {
   && a.steps.length === b.steps.length && a.steps.every((s, i) => s === b.steps[i]));
 
 /** The turn is running and no step has shown yet: the steps row's own look,
- *  turning, so a sent message is answered by something moving at once. */
-function Waiting({ lang, since }: { lang: Lang; since: number }) {
+ *  turning, so a sent message is answered by something moving at once. And
+ *  while the answer is being written (`writing`, the reply still streaming),
+ *  the same row says so. */
+function Waiting({ lang, since, writing = null }: {
+  lang: Lang; since: number; writing?: Extract<Item, { kind: 'assistant' }> | null;
+}) {
+  const said = doingNow(writing ? [writing] : [], lang);
   return (
     <div
-      role="status" data-waiting
+      role="status" data-waiting={writing ? 'writing' : true}
       style={{
         display: 'flex', alignItems: 'center', gap: 8, minHeight: 28,
         color: C.mute, fontSize: 13, lineHeight: '19px', fontWeight: 500,
       }}
     >
-      <Loader />
-      <Shimmer>{doingNow([], lang)}</Shimmer>
+      <AgentOrb state={orbOfWaiting(!!writing)} label={said} />
+      <Shimmer>{said}</Shimmer>
       <Elapsed since={since} />
     </div>
   );
@@ -825,6 +836,9 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
   const waiting = busy && !toolRunning && !(top?.kind === 'steps')
     && !(top?.kind === 'item' && (top.item.kind === 'approval'
       || (top.item.kind === 'assistant' && !top.item.done)));
+  // The answer is streaming in: nothing else says the turn is still going.
+  const writing = busy && !toolRunning && top?.kind === 'item' && top.item.kind === 'assistant' && !top.item.done
+    ? top.item : null;
   let prevTs: number | null = null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0, overflowWrap: 'anywhere' }}>
@@ -848,6 +862,7 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
         return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before} />;
       })}
       {waiting && <Waiting lang={lang} since={prevTs ?? mounted} />}
+      {writing && <Waiting lang={lang} since={writing.ts} writing={writing} />}
     </div>
   );
 }

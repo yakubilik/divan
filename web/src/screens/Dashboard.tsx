@@ -7,6 +7,8 @@
  *  the page rather than empty — and a zero is said in words.
  */
 import { useState } from 'react';
+import { AgentOrb } from '../ui/orb';
+import { orbOfCount } from '../lib/orb';
 import type { DivanView, MergedCard, MergedProject } from '../lib/divan';
 import { useDivanStore } from '../lib/divan';
 import { moveCard, ticketNote } from '../lib/actions';
@@ -47,7 +49,10 @@ export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz,
           <p className="dv-summary" data-summary="">
             {said.map((s) => (
               <span key={s.key} data-said={s.key}>
-                {s.key === 'working' && s.n > 0 && <i className="dv-dot dv-dot--run" aria-hidden="true" />}
+                {/* One agent at work is `working`; several at once, `weaving`. */}
+                {s.key === 'working' && s.n > 0 && (
+                  <AgentOrb state={orbOfCount(s.n)} style={{ display: 'inline-block', verticalAlign: 'middle', marginRight: 6 }} />
+                )}
                 {s.key === 'stuck' && s.n > 0 && <i className="dv-dot dv-dot--stuck" aria-hidden="true" />}
                 {s.n > 0 ? <><b>{s.n}</b>{s.text.slice(String(s.n).length)}</> : s.text}
               </span>
@@ -276,7 +281,8 @@ function ProjectCard({ project: p, now, dim, chats, onOpen, onCard, onChat }: {
                 <span className="n">chat</span><span className="t">{chat.title || 'Chat'}</span>
               </button>
               <span className={`dv-status ${chat.status === 'awaiting_approval' ? 'dv-status--ask' : 'dv-status--run'}`}>
-                <i />{chat.status === 'awaiting_approval' ? 'asks' : 'working'}
+                {chat.status === 'awaiting_approval' ? <i /> : <AgentOrb state="working" label="working" />}
+                {chat.status === 'awaiting_approval' ? 'asks' : 'working'}
               </span>
             </li>
           ))}
