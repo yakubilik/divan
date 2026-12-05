@@ -7,6 +7,7 @@
  *  Change one, copy it over the other. Everything here is pure: chats in,
  *  sections out, no clock read and no storage touched. */
 import type { Chat, Group } from './protocol';
+import { unseen } from './light';
 
 /** `group` is the only kind somebody made, and so the only one with a name to
  *  change or a heading to take away. `project` is a product the chats were
@@ -43,10 +44,12 @@ export interface ListHost {
 export const CURRENT_S = 6 * 3600;
 
 /** Whether a chat is still part of today. One that is pinned was put there to
- *  stay, and one that is working or waiting on an answer is the opposite of
- *  gone quiet, however long ago its last line was. */
+ *  stay, one that is working or waiting on an answer is the opposite of gone
+ *  quiet, and one whose result nobody has read waits for its reader, as the
+ *  daemon's auto-archive does (Yakup, 5 Dec 2026), however long ago its last
+ *  line was. */
 export const isCurrent = (c: Chat, now: number) =>
-  !c.archived && (!!c.pinned || c.status !== 'idle' || c.updated_at > now - CURRENT_S);
+  !c.archived && (!!c.pinned || c.status !== 'idle' || unseen(c) || c.updated_at > now - CURRENT_S);
 
 const rank = (c: Chat) => (c.pinned ? 0 : 1);
 /** Pinned first, then the most recently active. Sorts in place. */
