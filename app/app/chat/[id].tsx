@@ -33,6 +33,7 @@ import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
 import { anchorKey, nameOf, stateOf } from '../../src/roster';
+import { useDictation } from '../../src/use-dictation';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
@@ -191,6 +192,18 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     const v = Math.max(0, Math.min(1, (m + 50) / 50));
     levels.current = [...levels.current.slice(-27), v];
   }, [rec.durationMillis, recording]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The mic dictates into the box where the computer can (use-dictation.ts):
+  // a tap starts it with a sound, words appear as they are said, a second
+  // tap stops it. Holding the mic still records a voice note.
+  // Development: `?dictateFile=/path/to.wav` dictates a recording, as the
+  // call screen's `file` does (daemon/scripts/dictate_phone.py is the same
+  // thing without a phone).
+  const { dictateFile } = useLocalSearchParams<{ dictateFile?: string }>();
+  const dictation = useDictation({
+    chatId: id, text, setText, audioFile: __DEV__ && typeof dictateFile === 'string' ? dictateFile : null,
+    onProblem: (why) => alert(T('error'), why === 'microphone' ? T('talkNoMic') : why === 'lost' ? T('dictateLost') : T('dictateFailed', { why })),
+  });
 
   // A transcript that fails to arrive used to leave the screen on its loading
   // skeleton for good: nothing retried, nothing said so, and `chat` stayed
@@ -948,7 +961,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: c.ink }} />
                 </Pressable>
               )}
-              {canSend ? (
+              {dictation.active ? (
+                // Dictating: the mic is the stop button, whatever the box holds.
+                <Pressable key="dictating" accessibilityLabel={T('dictateStop')} onPress={dictation.stop} hitSlop={10}
+                  disabled={dictation.phase === 'finishing'}
+                  style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center', opacity: dictation.phase === 'finishing' ? 0.6 : 1 }}>
+                  {dictation.phase === 'opening' || dictation.phase === 'finishing'
+                    ? <Spinner size={16} track="rgba(255,255,255,0.35)" color="#FFFFFF" />
+                    : <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: '#FFFFFF', transform: [{ scale: dictation.phase === 'hearing' ? 1.25 : 1 }] }} />}
+                </Pressable>
+              ) : canSend ? (
                 // Its own key: the mic below is a different button, not this
                 // one with other handlers. The View is what hears the touches
                 // whatever becomes of the press (press.ts), and both reach a
@@ -966,7 +988,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   </Pressable>
                 </View>
               ) : (
-                <Pressable key="mic" accessibilityLabel={T('record')} onPress={() => void startRecording()} disabled={!online || uploading > 0} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
+                <Pressable key="mic" accessibilityLabel={dictation.available ? T('dictate') : T('record')}
+                  accessibilityHint={dictation.available ? T('dictateHold') : undefined}
+                  onPress={() => void (dictation.available ? dictation.start() : startRecording())}
+                  onLongPress={dictation.available ? () => void startRecording() : undefined}
+                  disabled={!online || uploading > 0} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
                   <Icon name="mic" size={22} color={c.muted} />
                 </Pressable>
               )}

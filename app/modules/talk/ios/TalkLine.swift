@@ -241,6 +241,53 @@ final class Playout {
   }
 }
 
+// MARK: - Dictation's start and stop sounds
+
+/// The two sounds dictation makes: Claude Desktop's own cues for its voice
+/// input, the start one as the microphone opens and the stop one as it
+/// closes. They are decoded once, ahead of the first tap (`load`), and played
+/// through the line's own audio graph, so the echo canceller takes them out
+/// of what the microphone hears and they never come back as words.
+enum Cues {
+  private static let lock = NSLock()
+  private static var buffers: [String: AVAudioPCMBuffer] = [:]
+  private static let loader = DispatchQueue(label: "dev.divan.talk.cues", qos: .utility)
+
+  /// `start` and `stop` are what the JavaScript bundle resolved the sound
+  /// files to: a file in the app, or the development server's URL.
+  static func load(start: String, stop: String) {
+    loader.async {
+      for (name, where_) in [("start", start), ("stop", stop)] {
+        if let b = decode(where_) {
+          lock.lock(); buffers[name] = b; lock.unlock()
+        } else {
+          log.error("cue \(name, privacy: .public) could not be read from \(where_, privacy: .public)")
+        }
+      }
+    }
+  }
+
+  static func buffer(_ name: String) -> AVAudioPCMBuffer? {
+    lock.lock(); defer { lock.unlock() }
+    return buffers[name]
+  }
+
+  private static func decode(_ where_: String) -> AVAudioPCMBuffer? {
+    guard let url = where_.hasPrefix("/") ? URL(fileURLWithPath: where_) : URL(string: where_) else { return nil }
+    var fileURL = url
+    if !url.isFileURL {
+      // The development server: fetched once into this app's own temporary folder.
+      guard let data = try? Data(contentsOf: url) else { return nil }
+      fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("divan-cue-\(abs(where_.hashValue)).mp3")
+      guard (try? data.write(to: fileURL)) != nil else { return nil }
+    }
+    guard let file = try? AVAudioFile(forReading: fileURL),
+          let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+          (try? file.read(into: buf)) != nil else { return nil }
+    return buf
+  }
+}
+
 // MARK: - The call
 
 final class TalkLine: NSObject, URLSessionWebSocketDelegate {
@@ -250,6 +297,9 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     var chatId: String?
     var lang: String
     var audioFile: String?
+    /// "call", or "dictate": words back into the text box and nothing said
+    /// (docs/PROTOCOL.md, "Dictation").
+    var mode: String = "call"
   }
 
   /// Which call this is. Every event carries it: a line that is ending while
@@ -299,6 +349,15 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private var ticks = 0
   private var fileSamples: [Int16] = []
   private var filePos = 0
+  // Dictation.
+  private var dictating: Bool { opt.mode == "dictate" }
+  private var cuePlayer: AVAudioPlayerNode?
+  /// Frames the microphone heard before the computer said `ready`: a person
+  /// starts talking at the start sound, not when the socket is up.
+  private var early: [([Int16], UInt32)] = []
+  private var ending = false
+  private var endCueUntil: TimeInterval = 0
+  private var listenedAt: TimeInterval = 0
 
   init(id: Int, options: Options, emit: @escaping ([String: Any]) -> Void) {
     self.id = id
@@ -319,6 +378,12 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       } catch {
         self.finish("audio", "\(error.localizedDescription)")
         return
+      }
+      if self.dictating {
+        // The microphone is open: the start sound now, not when the socket is.
+        self.listenedAt = ProcessInfo.processInfo.systemUptime
+        self.playCue("start")
+        self.emit(["type": "listening", "ms": Int((self.listenedAt - self.began) * 1000)])
       }
       self.setPhase("connecting")
       self.dial()
@@ -341,6 +406,47 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       self.sendJSON(["t": "bye"])
       self.q.asyncAfter(deadline: .now() + .milliseconds(120)) { self.finish("hangup", nil) }
     }
+  }
+
+  /// Dictation: the microphone was tapped off. The stop sound plays at once
+  /// and nothing more is sent; the computer finishes the phrase being said,
+  /// sends its final words and `done`, and the line ends then (or after four
+  /// seconds, whatever the computer is doing), never before the sound has
+  /// played out.
+  func end() {
+    q.async {
+      guard self.dictating, !self.ended, !self.ending else { return }
+      self.ending = true
+      self.playCue("stop")
+      self.endCueUntil = ProcessInfo.processInfo.systemUptime + (Cues.buffer("stop").map {
+        Double($0.frameLength) / $0.format.sampleRate } ?? 0)
+      // Before `ready` the frames heard so far have not gone yet: they go
+      // first, and the end after them (below, in `control`).
+      if self.ready { self.sendJSON(["t": "end"]) }
+      self.q.asyncAfter(deadline: .now() + 4) { self.finishDictation("timeout") }
+    }
+  }
+
+  private func finishDictation(_ reason: String) {
+    guard !ended else { return }
+    let left = endCueUntil - ProcessInfo.processInfo.systemUptime
+    if left > 0 {
+      q.asyncAfter(deadline: .now() + left) { self.finish(reason, nil) }
+    } else {
+      finish(reason, nil)
+    }
+  }
+
+  private func playCue(_ name: String) {
+    guard let buf = Cues.buffer(name), engine.isRunning else { return }
+    if cuePlayer == nil {
+      let p = AVAudioPlayerNode()
+      engine.attach(p)
+      engine.connect(p, to: engine.mainMixerNode, format: buf.format)
+      cuePlayer = p
+    }
+    cuePlayer?.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
+    cuePlayer?.play()
   }
 
   private func emit(_ event: [String: Any]) {
@@ -428,6 +534,8 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     engine.stop()
     if let sink { engine.detach(sink) }
     if let source { engine.detach(source) }
+    if let cuePlayer { engine.detach(cuePlayer) }
+    cuePlayer = nil
     // The echo canceller: without it the computer hears its own voice from
     // the speaker and takes it for the caller. It must be on before the
     // engine starts. The simulator has none; a call still works there.
@@ -530,22 +638,34 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       var peak: Int16 = 0
       for i in stride(from: 0, to: n, by: 4) { peak = max(peak, abs(frame[i] == Int16.min ? Int16.max : frame[i])) }
       micPeak = max(micPeak, Float(peak) / 32768)
-      guard ready, !muted else { continue }
-      let packet: Data?
-      if codec == "opus" {
-        packet = opus?.encode(frame)
-      } else {
-        packet = frame.withUnsafeBufferPointer { Data(buffer: $0) }
+      if dictating && ending { continue }
+      guard ready, !muted else {
+        if dictating && !muted {
+          // Kept as heard: the codec is known only once the computer says `ready`.
+          early.append((frame, tMs))
+          if early.count > 150 { early.removeFirst() }      // three seconds is plenty to wait for a socket
+        }
+        continue
       }
-      guard let packet else { continue }
-      seq &+= 1
-      var head = Data(capacity: 9 + packet.count)
-      head.append(0x01)
-      withUnsafeBytes(of: seq.bigEndian) { head.append(contentsOf: $0) }
-      withUnsafeBytes(of: tMs.bigEndian) { head.append(contentsOf: $0) }
-      head.append(packet)
-      task?.send(.data(head)) { _ in }
+      sendUp(frame, tMs)
     }
+  }
+
+  private func sendUp(_ frame: [Int16], _ tMs: UInt32) {
+    let packet: Data?
+    if codec == "opus" {
+      packet = opus?.encode(frame)
+    } else {
+      packet = frame.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+    guard let packet else { return }
+    seq &+= 1
+    var head = Data(capacity: 9 + packet.count)
+    head.append(0x01)
+    withUnsafeBytes(of: seq.bigEndian) { head.append(contentsOf: $0) }
+    withUnsafeBytes(of: tMs.bigEndian) { head.append(contentsOf: $0) }
+    head.append(packet)
+    task?.send(.data(head)) { _ in }
   }
 
   /// Development: a recording in the microphone's place, in real time.
@@ -594,6 +714,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     var hello: [String: Any] = ["t": "hello", "v": 1, "kind": opt.kind, "lang": opt.lang,
                                 "codecs": opus != nil ? ["opus", "pcm16"] : ["pcm16"]]
     if let c = opt.chatId { hello["chat_id"] = c }
+    if dictating { hello["mode"] = "dictate" }
     if let id = callId { hello["resume"] = id }
     sendJSON(hello)
     receive(t)
@@ -631,6 +752,8 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   /// The socket went and nobody said goodbye: come back to the same call.
   private func lost() {
     guard !ended, retryAt == 0 else { return }
+    // A dictation is not taken up again: its words so far are in the box.
+    if dictating { finish("lost", nil); return }
     let now = ProcessInfo.processInfo.systemUptime
     if lostAt == 0 { lostAt = now; reconnects += 1 }
     if now - lostAt > 22 || callId == nil && now - began > 12 {
@@ -680,6 +803,11 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       ready = true
       lostAt = 0
       setPhase("listening")
+      if dictating {
+        for (frame, tMs) in early { sendUp(frame, tMs) }
+        early.removeAll()
+        if ending { sendJSON(["t": "end"]) }
+      }
     case "state":
       if let s = m["s"] as? String, !(s == "listening" && playout.speaking) { setPhase(s) }
     case "utt":
@@ -710,6 +838,16 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
         if rtts.count > 8 { rtts.removeFirst() }
         retune()
       }
+    case "words":
+      var e: [String: Any] = ["type": "words", "n": m["n"] ?? 0, "text": m["text"] ?? "",
+                              "final": (m["final"] as? Bool) ?? false]
+      if let eos = m["eos_t"] as? Int, clockZero > 0 {
+        // From the end of the phrase at the microphone to its words here.
+        e["ms"] = Int((ProcessInfo.processInfo.systemUptime - clockZero) * 1000) - eos
+      }
+      emit(e)
+    case "done":
+      finishDictation("done")
     case "error":
       finish("error", m["message"] as? String)
     case "bye":
