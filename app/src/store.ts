@@ -639,11 +639,6 @@ export const useStore = create<State>((set, get) => {
       const hello = await client.call('hello', { device_name: 'iPhone', push_token: get().pushToken ?? undefined, reconnect, lang: activeLang() });
       if (get().activeHostId !== host || get().host?.historyDenied) return;
       set({ hostInfo: hello.host, catalog: hello.catalog, device: hello.device ?? null });
-      // The computer may name the language for a phone whose person picked
-      // none; the push text follows what the phone then shows.
-      const shown = activeLang();
-      setComputerLang(hello.host?.default_lang);
-      if (activeLang() !== shown) void client.call('device.prefs', { lang: activeLang() }).catch(() => {});
       // Turkish is the one other language the phone speaks; its words are the
       // computer's (lang.ts). A daemon from before lang.get just says no.
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
@@ -2067,7 +2062,13 @@ export const useStore = create<State>((set, get) => {
 
 // The language the computer in use names for a phone whose person picked none
 // follows the computer: another computer, or none, and it goes with it.
-useStore.subscribe((s, prev) => { if (s.hostInfo !== prev.hostInfo) setComputerLang(s.hostInfo?.default_lang); });
+// The push text follows what the phone then shows.
+useStore.subscribe((s, prev) => {
+  if (s.hostInfo === prev.hostInfo) return;
+  const shown = activeLang();
+  setComputerLang(s.hostInfo?.default_lang);
+  if (activeLang() !== shown && client.status === 'online') void client.call('device.prefs', { lang: activeLang() }).catch(() => {});
+});
 
 function guessMime(name: string) {
   const ext = name.split('.').pop()?.toLowerCase();

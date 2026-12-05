@@ -2069,10 +2069,10 @@ export function setBrowserLocale(tag: string | null | undefined): void {
 /** The computer's `default_lang` (host_info), what `system` opens in when set. */
 export function setComputerLang(v: unknown): void {
   const next: Lang | null = v === 'en' || v === 'tr' ? v : null;
+  if (next === computer) return;
   try {
     if (next) localStorage.setItem(DEFAULT_KEY, next); else localStorage.removeItem(DEFAULT_KEY);
   } catch { /* private mode: this tab only */ }
-  if (next === computer) return;
   computer = next;
   langChanged();
 }
