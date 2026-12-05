@@ -408,8 +408,8 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
         {advanced && (
           <div style={{ display: 'flex', gap: 12 }}>
             {[
-              { label: 'max_turns', value: maxTurns, set: setMaxTurns, ph: 'unlimited' },
-              { label: 'max_budget_usd', value: budget, set: setBudget, ph: 'unlimited' },
+              { label: 'max_turns', value: maxTurns, set: setMaxTurns, ph: t('unlimited') },
+              { label: 'max_budget_usd', value: budget, set: setBudget, ph: t('unlimited') },
             ].map((f) => (
               <div key={f.label} style={{
                 flex: 1, display: 'flex', alignItems: 'center', gap: 8, height: 38, padding: '0 12px',

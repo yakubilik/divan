@@ -20,7 +20,7 @@
 import type { AgentStatus, DivanAgentFace, DivanCardFull } from './protocol';
 import { stuck, type MergedCard, type MergedProject } from './divan';
 import { clock, executorWord, type Ago } from './overview';
-import { conversation, type Msg, type Ticket } from './ustabasi';
+import { conversation, statusWord, type Msg, type Ticket } from './ustabasi';
 import { STATE_TONE, type State, type Tone } from './theme';
 import { answers } from './sessions';
 import type { Turn } from './transcript';
@@ -180,8 +180,8 @@ export function liveHead(ticket: Ticket | null, now: number, ago: Ago):
   return {
     state,
     note: ticket.status === 'running' && since != null
-      ? `running ${ago(Math.max(0, now - since))}`
-      : ticket.status,
+      ? tl('ticketRunningFor', { ago: ago(Math.max(0, now - since)) })
+      : statusWord(ticket.status),
   };
 }
 
@@ -235,7 +235,7 @@ export function details(card: MergedCard, project: MergedProject | null,
 function stamp(at: number | null, now: number, ago: Ago): string {
   if (at == null || !at) return '';
   const since = Math.max(0, now - at);
-  return since < 12 * 3600 ? clock(at) : `${ago(since)} ago`;
+  return since < 12 * 3600 ? clock(at) : tl('agoWords', { ago: ago(since) });
 }
 
 /** The mark in the corner of the page head: what the mirror says is happening to
@@ -304,7 +304,7 @@ export function steps(turns: Turn[], said: Said[], stamps: Record<string, number
   const timed: Step[] = [
     ...after,
     ...run.filter((r) => r.at != null),
-    ...said2.map((x) => ({ id: x.id, at: x.at, text: `You: ${x.text}`, tone: 'amber' as Tone, mine: true })),
+    ...said2.map((x) => ({ id: x.id, at: x.at, text: tl('youSaid', { text: x.text }), tone: 'amber' as Tone, mine: true })),
   ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
   return [...before, ...quiet, ...timed];
 }
@@ -358,14 +358,14 @@ export function side(card: MergedCard, now: number, ago: Ago): SideRow[] {
   const repo = card.repo ? card.repo.split(/[/\\]/).filter(Boolean).pop() || '' : '';
   const moved = stamp(card.updated_at, now, ago);
   return [
-    { key: 'column', label: tl('ticketColumn'), value: column, note: `#${card.position + 1} in column` },
+    { key: 'column', label: tl('ticketColumn'), value: column, note: tl('positionInColumn', { n: card.position + 1 }) },
     { key: 'executor', label: tl('ticketExecutor'), value: executorWord(card.executor) },
     { key: 'machine', label: tl('shellMachine'), value: card.machine, mono: true,
       note: card.stale ? tl('ticketNotAnswering') : undefined },
     { key: 'branch', label: tl('overviewBranch'), value: card.branch || 'engineering', note: repo || undefined },
-    { key: 'alone', label: tl('ticketRunsAlone'), value: 'off' },
+    { key: 'alone', label: tl('ticketRunsAlone'), value: tl('wordOff') },
     { key: 'opened', label: tl('ticketOpened'), value: day(card.created_at), mono: true,
-      note: moved ? `updated ${moved}` : undefined },
+      note: moved ? tl('updatedAgo', { moved }) : undefined },
   ];
 }
 

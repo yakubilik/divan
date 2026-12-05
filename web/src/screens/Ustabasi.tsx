@@ -276,7 +276,7 @@ export function Ustabasi({ header, open: asked = null, onOpen }: {
     ? new Date(snap.queue.paused_until * 1000) : null;
 
   const sendNote = useCallback(async (id: number, text: string) => {
-    if (!focus) throw new Error('no computer');
+    if (!focus) throw new Error(tl('errNoComputer'));
     const r = await call(focus, 'ustabasi.note', { id, text }) as { message?: string };
     await load();
     return r?.message || tl('ustabasiNoteAdded');
@@ -295,7 +295,7 @@ export function Ustabasi({ header, open: asked = null, onOpen }: {
           {header}
           <SectionHeader
             kind="page" title="Ustabasi"
-            note={`${counts.running || 0} running · `
+            note={`${tl('nRunning', { n: counts.running || 0 })} · `
               + tl('ustabasiWantAPerson', { v1: (counts.blocked || 0) + (counts.failed || 0) })}
           />
           {/* Whether the queue is alive at all. Tiles cannot tell you this:

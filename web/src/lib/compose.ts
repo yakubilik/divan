@@ -87,9 +87,9 @@ export function summary(view: Pick<DivanView, 'totals'>): { key: string; n: numb
   const { needsYou, running, stuck } = view.totals;
   return [
     { key: 'needs', n: needsYou,
-      text: needsYou === 0 ? t('composeNothingNeedsYou') : needsYou === 1 ? '1 thing needs you' : t('composeThingsNeedYou', { needsYou }) },
-    { key: 'working', n: running, text: running === 0 ? t('composeNothingWorking') : `${running} working` },
-    { key: 'stuck', n: stuck, text: stuck === 0 ? t('composeNothingIsStuck') : `${stuck} stuck` },
+      text: needsYou === 0 ? t('composeNothingNeedsYou') : needsYou === 1 ? t('composeOneThingNeedsYou') : t('composeThingsNeedYou', { needsYou }) },
+    { key: 'working', n: running, text: running === 0 ? t('composeNothingWorking') : t('nWorking', { n: running }) },
+    { key: 'stuck', n: stuck, text: stuck === 0 ? t('composeNothingIsStuck') : t('nStuck', { n: stuck }) },
   ];
 }
 
@@ -97,20 +97,20 @@ export function summary(view: Pick<DivanView, 'totals'>): { key: string; n: numb
  *  age of its newest commit. */
 export function quietFor(seconds: number, queued: number): string {
   const days = Math.floor(seconds / 86400);
-  const span = days >= 60 ? `${Math.floor(days / 30)} months`
-    : days >= 14 ? `${Math.floor(days / 7)} weeks` : `${days} days`;
-  return t('composeQuietFor', { span, v1: queued ? `${queued} queued.` : t('composeNothingQueued') });
+  const span = days >= 60 ? t('nMonths', { n: Math.floor(days / 30) })
+    : days >= 14 ? t('nWeeks', { n: Math.floor(days / 7) }) : t('nDays', { n: days });
+  return t('composeQuietFor', { span, v1: queued ? t('nQueuedSentence', { n: queued }) : t('composeNothingQueued') });
 }
 
 /** A short age for a tile's corner: `14m`, `3h`, `5w`, `2mo`. */
 export function short(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
-  if (s < 3600) return `${Math.max(1, Math.floor(s / 60))}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  if (s < 3600) return t('durM', { n: Math.max(1, Math.floor(s / 60)) });
+  if (s < 86400) return t('durH', { n: Math.floor(s / 3600) });
   const d = Math.floor(s / 86400);
-  if (d < 14) return `${d}d`;
-  if (d < 60) return `${Math.floor(d / 7)}w`;
-  return `${Math.floor(d / 30)}mo`;
+  if (d < 14) return t('durD', { n: d });
+  if (d < 60) return t('durW', { n: Math.floor(d / 7) });
+  return t('durMo', { n: Math.floor(d / 30) });
 }
 
 // ── the four chips ──────────────────────────────────────────────────────────

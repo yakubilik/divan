@@ -338,6 +338,25 @@ export function sortTickets(tickets: Ticket[]): Ticket[] {
   });
 }
 
+/** A verifier's verdict (`pass`, `fail`) in the panel's language. */
+export function verdictWord(v: string): string {
+  return v === 'pass' ? tl('verdictPass') : v === 'fail' ? tl('verdictFail') : v;
+}
+
+/** A queue status (`queued`, `running`, `blocked`, `done`, `failed`,
+ *  `cancelled`) in the panel's language; anything else as it came. */
+export function statusWord(status: string): string {
+  switch (status) {
+    case 'queued': return tl('wordQueued');
+    case 'running': return tl('wordRunning');
+    case 'blocked': return tl('wordBlocked');
+    case 'done': return tl('endedDone');
+    case 'failed': return tl('endedFailed');
+    case 'cancelled': return tl('endedCancelled');
+    default: return status;
+  }
+}
+
 /** The project a ticket is work on. The daemon names it — `quire/app` is
  *  quire — and the folder name is the fallback for a repository its path
  *  policy has nothing to say about. */
@@ -345,7 +364,7 @@ export function projectName(t: Ticket): string {
   const named = (t.project || '').trim();
   if (named) return named;
   const parts = (t.repo || '').split('/').filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : 'unfiled';
+  return parts.length ? parts[parts.length - 1] : tl('unfiledProject');
 }
 
 export interface Group { project: string; tickets: Ticket[] }
@@ -382,7 +401,7 @@ export function groupByProject(tickets: Ticket[]): Group[] {
  *  for an age, with seconds only while there is nothing else to say. */
 function span(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
-  return s < 60 ? `${s}s` : uptime(s);
+  return s < 60 ? tl('durS', { n: s }) : uptime(s);
 }
 
 /** How long this has been a ticket — the figure a person means by "how long has
@@ -390,8 +409,8 @@ function span(seconds: number): string {
 export function totalAge(t: Ticket, now: number): string {
   const end = closedAt(t);
   return end
-    ? `took ${span(end - t.created_at)}`
-    : `open ${span(now - t.created_at)}`;
+    ? tl('ageTook', { span: span(end - t.created_at) })
+    : tl('ageOpen', { span: span(now - t.created_at) });
 }
 
 /** How long the current round has been going, which is the smaller figure and
@@ -413,7 +432,7 @@ export function stageLine(t: Ticket): string {
 export function commitCount(t: Ticket): string | null {
   const n = t.git?.commits;
   if (!n) return null;
-  return `${n} ${n === 1 ? 'commit' : 'commits'}`;
+  return n === 1 ? tl('oneCommit') : tl('nCommits', { n });
 }
 
 /** The line under the title: what last happened here, in words.

@@ -128,7 +128,7 @@ export function Machines({ view, onView, onFocus }: {
           {lines.map((m) => {
             const h = view.hosts.find((x) => x.key === m.key)!;
             const never = h.missing && h.age == null;
-            const says = h.reachable ? 'online' : never ? t('machineNeverAnswered') : 'unreachable';
+            const says = h.reachable ? t('wordOnline') : never ? t('machineNeverAnswered') : t('wordUnreachable');
             return (
               <article key={m.key} className="dv-glass dv-machine" data-machine={m.machine}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -265,8 +265,8 @@ export function runningSentence(view: DivanView, h: HostView): string {
 /** `seen just now`, `seen 4m ago`, `last seen 3h ago`. */
 export function seenWords(h: HostView): string {
   if (h.age == null) return t('machinesNeverSeen');
-  const when = h.age < 60 ? t('machinesJustNow') : `${uptime(h.age)} ago`;
-  return h.reachable ? `seen ${when}` : t('machinesLastSeen', { when });
+  const when = h.age < 60 ? t('machinesJustNow') : t('agoWords', { ago: uptime(h.age) });
+  return h.reachable ? t('seenWhen', { when }) : t('machinesLastSeen', { when });
 }
 
 /** What `pair` is run as on the computer being added. The panel does not print

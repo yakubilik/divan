@@ -164,8 +164,8 @@ function readTail(chat: Chat, log: ChatLog): Tail {
 function metaLine(chat: Chat, t: Tail, now: number): string {
   if (t.phase === 'working') {
     const bits = [t.startedAt ? duration((now - t.startedAt) * 1000) : null];
-    if (t.tools) bits.push(`${t.tools} ${t.tools === 1 ? 'tool' : 'tools'}`);
-    return bits.filter(Boolean).join(' · ') || 'starting…';
+    if (t.tools) bits.push(t.tools === 1 ? tl('oneTool') : tl('nTools', { n: t.tools }));
+    return bits.filter(Boolean).join(' · ') || tl('wordStarting');
   }
   if (t.phase === 'approval') return t.approval?.tool ?? tl('terminalWaitingOnYou');
   if (t.phase === 'error') return t.error ?? tl('terminalTheTurnFailed');

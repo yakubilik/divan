@@ -50,7 +50,7 @@ function isLocal(host: string): boolean {
  *  shown to tell two computers apart, never enough to dial it. */
 function maskHost(host: string): string {
   if (!host) return '';
-  if (isLocal(host)) return 'local';
+  if (isLocal(host)) return t('wordLocal');
   const ip = host.match(/^(\d{1,3})\.\d{1,3}\.\d{1,3}\.(\d{1,3})$/);
   if (ip) return `${ip[1]}.•••.•••.${ip[2]}`;
   const [first, ...rest] = host.split('.');
@@ -70,10 +70,10 @@ function elapsed(seconds: number): string {
 
 /** A connection, in the design's own six states and its own words. */
 function connOf(slot: HostSlot): { says: string; state: 'running' | 'asking' | 'stuck' | 'quiet'; tone: Tone } {
-  if (slot.status === 'online') return { says: 'online', state: 'running', tone: 'run' };
-  if (slot.status === 'connecting') return { says: 'connecting…', state: 'asking', tone: 'amber' };
+  if (slot.status === 'online') return { says: t('wordOnline'), state: 'running', tone: 'run' };
+  if (slot.status === 'connecting') return { says: `${t('connecting')}…`, state: 'asking', tone: 'amber' };
   if (slot.status === 'unauthorized') return { says: refusalText(slot.refusal).short, state: 'stuck', tone: 'red' };
-  return { says: 'offline', state: 'quiet', tone: 'ink3' };
+  return { says: t('offline'), state: 'quiet', tone: 'ink3' };
 }
 
 /** How full a plan window is, in the three tones the design gives a reading:
@@ -115,23 +115,23 @@ const EMPTY_LIVE: Live = { tool: null, detail: '', approval: null, since: null, 
 /** W12's tracks, with the columns a session has that a machine does not. */
 const COMPUTERS: Column[] = [
   { width: '34px' },
-  { label: 'machine', width: 'minmax(0, 1.3fr)' },
-  { label: 'state', width: '120px' },
-  { label: 'uptime', width: '110px' },
-  { label: 'running', width: '130px' },
-  { label: 'tools', width: 'minmax(0, 150px)' },
-  { label: 'address', width: '120px' },
+  { get label() { return t('colMachine'); }, width: 'minmax(0, 1.3fr)' },
+  { get label() { return t('colState'); }, width: '120px' },
+  { get label() { return t('colUptime'); }, width: '110px' },
+  { get label() { return t('colRunning'); }, width: '130px' },
+  { get label() { return t('colTools'); }, width: 'minmax(0, 150px)' },
+  { get label() { return t('colAddress'); }, width: '120px' },
 ];
 
 const SESSIONS: Column[] = [
   { width: '24px' },
-  { label: 'chat', width: 'minmax(0, 1.6fr)' },
-  { label: 'machine', width: '100px' },
-  { label: 'model', width: 'minmax(0, 150px)' },
+  { get label() { return t('colChat'); }, width: 'minmax(0, 1.6fr)' },
+  { get label() { return t('colMachine'); }, width: '100px' },
+  { get label() { return t('colModel'); }, width: 'minmax(0, 150px)' },
   { get label() { return t('fleetMayDo'); }, width: '110px' },
   { get label() { return t('executorDoingNow'); }, width: 'minmax(0, 1.3fr)' },
-  { label: 'time', width: '72px' },
-  { label: 'cost', width: '72px' },
+  { get label() { return t('colTime'); }, width: '72px' },
+  { get label() { return t('colCost'); }, width: '72px' },
   { width: '96px' },
 ];
 
@@ -140,7 +140,7 @@ function sessionRow(r: Running, live: Live, now: number,
   const chat = r.chat;
   const awaiting = chat.status === 'awaiting_approval';
   const since = live.since ?? chat.updated_at;
-  const doing = live.tool ? `${live.tool} ${live.detail}`.trim() : 'running…';
+  const doing = live.tool ? `${live.tool} ${live.detail}`.trim() : t('wordRunningEllipsis');
   return {
     key: `${r.hostKey}/${chat.id}`,
     tone: 'amber' as Tone,

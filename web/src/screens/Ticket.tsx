@@ -45,6 +45,7 @@ import { appendSpeech } from '../lib/dictate';
 import { useDivanStore, type MergedCard, type MergedProject } from '../lib/divan';
 import type { DivanCardFull, DivanExecutor } from '../lib/protocol';
 import type { Ticket as QueueTicket } from '../lib/ustabasi';
+import { statusWord } from '../lib/ustabasi';
 import { t } from '../lib/i18n';
 
 /** What came back from the machine that holds the card, and nothing invented
@@ -590,7 +591,7 @@ function Queue({ host, id, ticket, onChanged }: {
 
   return (
     <section aria-labelledby="t-queue" data-queue="">
-      <div className="dv-sec"><h3 id="t-queue">{t('ticketTheQueueSTicket')}</h3><span className="dv-meta">#{id} · {ticket.status}</span></div>
+      <div className="dv-sec"><h3 id="t-queue">{t('ticketTheQueueSTicket')}</h3><span className="dv-meta">#{id} · {statusWord(ticket.status)}</span></div>
       <div className="dv-wait-actions">
         {acts.map((a) => (
           <button key={a} type="button" disabled={!!doing}

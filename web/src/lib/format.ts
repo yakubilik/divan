@@ -43,10 +43,10 @@ export function duration(ms: number | null | undefined): string {
   const n = Number(ms);
   if (!Number.isFinite(n)) return '—';
   const s = Math.round(n / 1000);
-  if (s < 60) return `${s}s`;
+  if (s < 60) return tl('durS', { n: s });
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${s % 60}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
+  if (m < 60) return `${tl('durM', { n: m })} ${tl('durS', { n: s % 60 })}`;
+  return `${tl('durH', { n: Math.floor(m / 60) })} ${tl('durM', { n: m % 60 })}`;
 }
 
 export function uptime(seconds: number | null | undefined): string {
@@ -55,9 +55,9 @@ export function uptime(seconds: number | null | undefined): string {
   const d = Math.floor(n / 86400);
   const h = Math.floor((n % 86400) / 3600);
   const m = Math.floor((n % 3600) / 60);
-  if (d) return `${d}d ${h}h`;
-  if (h) return `${h}h ${m}m`;
-  return `${m}m`;
+  if (d) return `${tl('durD', { n: d })} ${tl('durH', { n: h })}`;
+  if (h) return `${tl('durH', { n: h })} ${tl('durM', { n: m })}`;
+  return tl('durM', { n: m });
 }
 
 /** Wall-clock, for the event feed where the exact second matters. */
@@ -72,10 +72,10 @@ export function ago(ts: number | null | undefined): string {
   const n = Number(ts);
   if (!Number.isFinite(n) || n <= 0) return '';
   const diff = Date.now() / 1000 - n;
-  if (diff < 60) return 'now';
-  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
-  if (diff < 172800) return 'yesterday';
+  if (diff < 60) return tl('now');
+  if (diff < 3600) return tl('durM', { n: Math.floor(diff / 60) });
+  if (diff < 86400) return tl('durH', { n: Math.floor(diff / 3600) });
+  if (diff < 172800) return tl('agoYesterday');
   return new Date(n * 1000).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' });
 }
 
@@ -84,19 +84,19 @@ export function until(ts: number | null | undefined): string {
   const n = Number(ts);
   if (!Number.isFinite(n)) return '';
   const diff = n - Date.now() / 1000;
-  return diff <= 0 ? 'now' : uptime(diff);
+  return diff <= 0 ? tl('now') : uptime(diff);
 }
 
-const WINDOW_LABEL: Record<string, string> = {
-  five_hour: '5-hour',
-  seven_day: '7-day',
-  seven_day_opus: '7-day · Opus',
-  seven_day_sonnet: '7-day · Sonnet',
-  overage: 'overage',
+const WINDOW_LABEL: Record<string, () => string> = {
+  five_hour: () => tl('window5h'),
+  seven_day: () => tl('window7d'),
+  seven_day_opus: () => `${tl('window7d')} · Opus`,
+  seven_day_sonnet: () => `${tl('window7d')} · Sonnet`,
+  overage: () => tl('windowOverage'),
 };
 
 export function windowName(w: string): string {
-  return WINDOW_LABEL[w] ?? w.replace(/_/g, ' ');
+  return WINDOW_LABEL[w]?.() ?? w.replace(/_/g, ' ');
 }
 
 /** The bit of a tool call worth showing on one line. */

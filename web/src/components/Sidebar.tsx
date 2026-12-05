@@ -101,10 +101,10 @@ export function ProviderMark({ provider, dim, size = 30, agent, project }: {
 }
 
 function hostDetail(slot: HostSlot): string {
-  if (slot.status === 'online') return 'online';
-  if (slot.status === 'connecting') return 'connecting…';
+  if (slot.status === 'online') return t('wordOnline');
+  if (slot.status === 'connecting') return `${t('connecting')}…`;
   if (slot.status === 'unauthorized') return refusalText(slot.refusal).short;
-  return slot.lastOnline ? `offline · ${ago(slot.lastOnline / 1000)}` : 'offline';
+  return slot.lastOnline ? `${t('offline')} · ${ago(slot.lastOnline / 1000)}` : t('offline');
 }
 
 function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {

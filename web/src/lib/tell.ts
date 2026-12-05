@@ -212,14 +212,14 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
   // Files with nothing typed still say something: the line a chat's own box
   // gives an attachment sent on its own.
   const words = (text || '').trim() || (files.length ? 'Have a look at this.' : '');
-  if (!words) throw new Error('Nothing to send');
+  if (!words) throw new Error(tl('errNothingToSend'));
   const fleet = useFleet.getState();
   // A page about one product opens the chat in that product; anywhere else it
   // is the computer in focus and its own usual folder.
   const at = whereFor(scope, fleet.hosts, fleet.focus);
   const host = at.host;
   const slot = host ? fleet.hosts[host] : null;
-  if (!host || !slot) throw new Error('No computer is paired');
+  if (!host || !slot) throw new Error(tl('errNoComputerPaired'));
   // Use the selected provider and its account; Hermes can accompany either.
   const prefs = usePrefs.getState().defaults;
   const open = picks.provider
@@ -227,7 +227,7 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
     : toldDefaults(slot, prefs, host);
   if (!open) {
     const name = slot.info?.name ?? slot.cfg?.name ?? host;
-    throw new Error(`${name} has not said what it can open a chat on yet`);
+    throw new Error(tl('errNoChatDefaultsYet', { name }));
   }
   const cwd = picks.cwd ?? at.cwd ?? open.cwd;
   const account = picks.account_id ?? open.account_id;

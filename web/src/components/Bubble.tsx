@@ -40,8 +40,8 @@ export const SECRET = /\[secret ([a-z]+) (rac-secret-[a-z]+-[0-9a-f]{8})( — no
 const SECRET_NAME: Record<string, string> = {
   get openai() { return t('bubbleOpenaiKey'); }, get anthropic() { return t('bubbleAnthropicKey'); }, get github() { return t('bubbleGithubToken'); }, get aws() { return t('bubbleAwsKey'); },
   get google() { return t('bubbleGoogleKey'); }, get stripe() { return t('bubbleStripeKey'); }, get resend() { return t('bubbleResendKey'); }, get posthog() { return t('bubblePosthogKey'); },
-  get sentry() { return t('bubbleSentryToken'); }, get slack() { return t('bubbleSlackToken'); }, get telegram() { return t('bubbleTelegramBotToken'); }, jwt: 'token',
-  get pem() { return t('bubblePrivateKey'); }, secret: 'secret', password: 'password', get apppassword() { return t('bubbleAppPassword'); },
+  get sentry() { return t('bubbleSentryToken'); }, get slack() { return t('bubbleSlackToken'); }, get telegram() { return t('bubbleTelegramBotToken'); }, get jwt() { return t('bubbleToken'); },
+  get pem() { return t('bubblePrivateKey'); }, get secret() { return t('bubbleSecret'); }, get password() { return t('bubblePassword'); }, get apppassword() { return t('bubbleAppPassword'); },
 };
 
 export function SecretChip({ kind, service, saved }: { kind: string; service: string; saved: boolean }) {

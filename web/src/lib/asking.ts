@@ -236,8 +236,8 @@ export function phase(t: Thread, view: DivanView,
 }
 
 export const PHASE_WORD: Record<Phase, string> = {
-  asking: 'asking', get working() { return tl('askingWorkingOnIt'); }, stopped: 'stopped',
-  withdrawn: 'withdrawn', quiet: 'idle',
+  get asking() { return tl('wordAsking'); }, get working() { return tl('askingWorkingOnIt'); }, get stopped() { return tl('wordStopped'); },
+  get withdrawn() { return tl('wordWithdrawn'); }, get quiet() { return tl('wordIdle'); },
 };
 
 // ── the question, as the points it makes ────────────────────────────────────

@@ -352,7 +352,7 @@ export function App() {
     : project && card
       ? (from
         ? { label: placeName(from, divan), onBack: () => history.back() }
-        : { label: `${scopedName ?? t('workProject')} · Board`, onBack: () => { setCard(null); setTab('board'); } })
+        : { label: `${scopedName ?? t('workProject')} · ${t('wordBoard')}`, onBack: () => { setCard(null); setTab('board'); } })
         : project && (tab === 'board' || (tab === 'chat' && sel))
           ? { label: scopedName ?? t('workProject'), onBack: () => setTab('overview') }
           : project
@@ -665,7 +665,7 @@ export function App() {
   }, [peek, palette, field, blocking]);
 
   const doSend = async (text: string, attachments: any[] = [], clientId?: string) => {
-    if (!sel) throw new Error('No chat open');
+    if (!sel) throw new Error(t('errNoChatOpen'));
     setSending(true);
     try { await send(sel.hostKey, sel.chatId, text, attachments, clientId); }
     finally { setSending(false); }
@@ -674,7 +674,7 @@ export function App() {
   // The upload happens as the file is chosen; the send waits for the composer,
   // so a picture can be looked at (and captioned) before the agent gets it.
   const doUpload = async (f: File) => {
-    if (!sel) throw new Error('No chat open');
+    if (!sel) throw new Error(t('errNoChatOpen'));
     return upload(sel.hostKey, sel.chatId, f);
   };
 
@@ -798,7 +798,7 @@ export function App() {
     onUpload: doUpload,
     onInterrupt: () => { if (sel) interrupt(sel.hostKey, sel.chatId).catch(() => {}); },
     onRespond: (rid: string, d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => {
-      if (!sel) return Promise.reject(new Error('Chat unavailable'));
+      if (!sel) return Promise.reject(new Error(t('errChatUnavailable')));
       return respond(sel.hostKey, sel.chatId, rid, d, response);
     },
     onEdit: setField,
@@ -865,7 +865,7 @@ export function App() {
       list.push({
         id: 'all-hosts',
         label: fleet.allHosts ? t('appShowOneComputer') : t('appShowEveryComputer'),
-        hint: fleet.allHosts ? (slot?.info?.name ?? undefined) : `${fleet.order.length} paired`,
+        hint: fleet.allHosts ? (slot?.info?.name ?? undefined) : t('nPaired', { n: fleet.order.length }),
         run: () => { fleet.setAllHosts(!fleet.allHosts); goView(PLACE_VIEW.chat); },
       });
     }
@@ -875,7 +875,7 @@ export function App() {
       list.push({
         id: 'stop-all',
         label: t('appStopEverySession'),
-        hint: `${running.length} running`,
+        hint: t('nRunning', { n: running.length }),
         danger: true,
         run: () => { for (const r of running) interrupt(r.k, r.c.id).catch(() => {}); },
       });

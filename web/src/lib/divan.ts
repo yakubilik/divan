@@ -46,6 +46,7 @@ import { useFleet, type HostSlot } from './fleet';
 import { limitsKey } from './compose';
 import { usePrefs } from './prefs';
 import { toldDefaults } from './tell';
+import { t } from './i18n';
 import type {
   DivanAgent, DivanBranch, DivanCard, DivanColumn, DivanMilestone, DivanOpenItem, DivanProject, DivanQuota,
   DivanSnapshot, RepoActivity,
@@ -809,7 +810,7 @@ const inFlight = new Set<string>();
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('That computer did not answer')), ms);
+    const timer = setTimeout(() => reject(new Error(t('errComputerDidNotAnswer'))), ms);
     p.then((v) => { clearTimeout(timer); resolve(v); },
            (e) => { clearTimeout(timer); reject(e); });
   });

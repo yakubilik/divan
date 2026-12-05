@@ -13,6 +13,7 @@ import { MicButton, MicNote, useMic } from './Mic';
 import { appendSpeech } from '../lib/dictate';
 import { cancelTicket, deleteTicket, editTicket, prioritiseTicket, restartTicket } from '../lib/actions';
 import { locale as uiLocale, t as tl } from '../lib/i18n';
+import { verdictWord } from '../lib/ustabasi';
 
 /** One ticket, opened.
  *
@@ -79,7 +80,7 @@ function Details({ t }: { t: Ticket }) {
         </span>
         <span style={{ ...mono, fontSize: 11, color: C.faint }}>
           {t.done_criteria.length} {t.done_criteria.length === 1 ? tl('ticketChCriterion') : tl('ticketChCriteria')}
-          {t.verdict?.verdict ? ` · ${t.verdict.verdict}` : ''}
+          {t.verdict?.verdict ? ` · ${verdictWord(t.verdict.verdict)}` : ''}
         </span>
       </button>
       {open && (

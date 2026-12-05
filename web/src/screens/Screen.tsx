@@ -259,7 +259,7 @@ export function Screen() {
   const pasteToRemote = useCallback(async (text: string) => {
     if (!key) return;
     if (text.length > CLIPBOARD_MAX) {
-      setError(`That is ${text.length.toLocaleString(uiLocale())} characters; the clipboard takes ${CLIPBOARD_MAX.toLocaleString(uiLocale())} at most.`);
+      setError(tl('screenClipboardTooLong', { n: text.length.toLocaleString(uiLocale()), max: CLIPBOARD_MAX.toLocaleString(uiLocale()) }));
       return;
     }
     if (text) {

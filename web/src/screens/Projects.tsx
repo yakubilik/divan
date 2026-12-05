@@ -64,10 +64,10 @@ interface Row {
 /** W12's tracks, with the two columns this page has that a machine does not. */
 const COLUMNS: Column[] = [
   { width: '34px' },
-  { label: 'folder', width: 'minmax(0, 1.3fr)' },
-  { label: 'git', width: 'minmax(0, 1fr)' },
+  { get label() { return t('colFolder'); }, width: 'minmax(0, 1.3fr)' },
+  { get label() { return t('colGit'); }, width: 'minmax(0, 1fr)' },
   { get label() { return t('projectsLastCommit'); }, width: 'minmax(0, 1.2fr)' },
-  { label: 'chats', width: '110px' },
+  { get label() { return t('colChats'); }, width: '110px' },
   { width: '150px' },
 ];
 

@@ -16,6 +16,7 @@ import { T } from '../lib/theme';
 import { mono } from '../ui/kit';
 import { Prose } from './Bubble';
 import { t as tl } from '../lib/i18n';
+import { verdictWord } from '../lib/ustabasi';
 
 export function Report({ host, ticket, status }: { host: string; ticket: number; status: string }) {
   const [rep, setRep] = useState<TicketReport | null>(null);
@@ -44,7 +45,7 @@ export function Report({ host, ticket, status }: { host: string; ticket: number;
           borderRadius: 12, background: T.s1, boxShadow: `0 0 0 1px ${T.line}`,
         }}>
           <span style={{ ...mono, fontSize: 11, color: T.ink3, marginRight: 8 }}>
-            {tl('reportVerifier')}{' '}{rep.verdict || '—'}
+            {tl('reportVerifier')}{' '}{rep.verdict ? verdictWord(rep.verdict) : '—'}
           </span>
           <Prose text={rep.verdict_summary} />
         </div>

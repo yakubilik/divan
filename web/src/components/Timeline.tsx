@@ -174,7 +174,7 @@ function Attachments({ list, hostKey }: { list: any[]; hostKey: string }) {
   const dl = (a: any) => {
     try { return fileUrl(hostKey, a.path, true); } catch { return ''; }
   };
-  const name = (a: any) => a.name ?? a.path?.split(/[/\\]/).pop() ?? 'file';
+  const name = (a: any) => a.name ?? a.path?.split(/[/\\]/).pop() ?? tl('wordFile');
 
   // Every photo and video in this message, photos first as they are drawn, so
   // one can be opened and the rest stepped through without closing anything.
@@ -497,9 +497,9 @@ function Approval({ item, onRespond }: {
     try { await onRespond(d); setError(''); } catch (e: any) { setError(sendError(e)); }
   }
   const settled = item.decision != null;
-  const word = item.decision === 'allow' ? 'allowed'
+  const word = item.decision === 'allow' ? tl('wordAllowed')
     : item.decision === 'allow_session' ? tl('timelineAlwaysAllowedThisSession')
-    : item.decision === 'deny' ? 'denied'
+    : item.decision === 'deny' ? tl('wordDenied')
     // Nobody said no: it ran out of time, or a restart dropped it — and it did not run.
     : item.decision === 'expired'
       ? item.why === 'restart' ? tl('timelineDroppedWhenTheDaemon')
@@ -562,7 +562,7 @@ function btn(kind: 'ghost' | 'primary') {
 function TurnSummary({ item }: { item: Extract<Item, { kind: 'turn' }> }) {
   const bits = [
     duration(item.durationMs),
-    item.usage ? `${tokens((item.usage.input_tokens ?? 0) + (item.usage.output_tokens ?? 0))} token` : null,
+    item.usage ? tl('nTokens', { n: tokens((item.usage.input_tokens ?? 0) + (item.usage.output_tokens ?? 0)) }) : null,
     cost(item.costUsd),
     item.stopReason && item.stopReason !== 'end_turn' ? item.stopReason : null,
   ].filter(Boolean);

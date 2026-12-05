@@ -28,11 +28,11 @@ import { t } from '../lib/i18n';
  *  does nothing, so the table is the six columns that say something. */
 const COLUMNS: Column[] = [
   { width: '30px' },
-  { label: 'executor', width: '110px' },
+  { get label() { return t('colExecutor'); }, width: '110px' },
   { get label() { return t('executorWhatItIsFor'); }, width: 'minmax(0, 1.3fr)' },
-  { label: 'machine', width: '90px' },
+  { get label() { return t('colMachine'); }, width: '90px' },
   { get label() { return t('executorDoingNow'); }, width: 'minmax(0, 1.2fr)' },
-  { label: 'state', width: '110px' },
+  { get label() { return t('colState'); }, width: '110px' },
 ];
 
 export function Executors({ view, onView, machine }: {

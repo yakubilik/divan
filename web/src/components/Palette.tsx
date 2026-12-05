@@ -196,7 +196,7 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
               hollow={focused?.status !== 'online'} size={6}
             />
             {focused
-              ? `${focused.info?.name ?? focused.cfg.name} ${focused.status === 'online' ? 'online' : 'offline'}`
+              ? `${focused.info?.name ?? focused.cfg.name} ${focused.status === 'online' ? t('wordOnline') : t('offline')}`
               : t('paletteNoComputerPaired')}
           </span>
         </div>

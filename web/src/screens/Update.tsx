@@ -47,8 +47,8 @@ function stamp(ts: number | null | undefined): string {
  *  is the honest answer on an install with no git to ask — and is marked as
  *  such, because a constant is exactly what cannot tell two computers apart. */
 function versionLabel(rel: Release | null | undefined, packaged: string | undefined): string {
-  if (rel?.version) return rel.version + (rel.dirty ? ' · dirty' : '');
-  if (rel && rel.commit) return 'untagged';
+  if (rel?.version) return rel.version + (rel.dirty ? ` · ${t('wordDirty')}` : '');
+  if (rel && rel.commit) return t('wordUntagged');
   return packaged ? t('updateVPackaged', { packaged }) : t('updateNoVersionReported');
 }
 
@@ -58,7 +58,7 @@ function versionLabel(rel: Release | null | undefined, packaged: string | undefi
 interface Verdict { tone: Tone; text: string }
 
 function daemonVerdict(st: UpdateStatus | null, slot: HostSlot): Verdict {
-  if (slot.status !== 'online') return { tone: 'ink3', text: 'offline' };
+  if (slot.status !== 'online') return { tone: 'ink3', text: t('offline') };
   if (!st) return { tone: 'ink3', text: t('updateNotCheckedYet') };
   if (!st.repo) return { tone: 'ink3', text: t('updateNotAGitCheckout') };
   if (st.local?.dirty) {
@@ -223,8 +223,8 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
   const version = versionLabel(st?.release ?? slot.info?.release, slot.info?.daemon_version);
 
   const origin: Verdict = !online ? { tone: 'ink3', text: t('updateNotAskedWhileOffline') }
-    : st?.error ? { tone: 'red', text: 'unreachable' }
-      : st?.remote ? { tone: 'run', text: 'reachable' }
+    : st?.error ? { tone: 'red', text: t('wordUnreachable') }
+      : st?.remote ? { tone: 'run', text: t('wordReachable') }
         : { tone: 'ink3', text: t('updateNotCheckedYet') };
 
   return (
@@ -233,9 +233,9 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
         first
         lead={<StatusDot state={online ? 'running' : 'quiet'} hollow={!online} />}
         title={name} mark
-        note={detail(version, !online ? 'offline'
-          : slot.info ? `up ${uptime(slot.info.uptime_s)}` : t('updateNoUptimeReported'),
-          st?.checked_at && `checked ${ago(st.checked_at)}`,
+        note={detail(version, !online ? t('offline')
+          : slot.info ? t('upFor', { span: uptime(slot.info.uptime_s) }) : t('updateNoUptimeReported'),
+          st?.checked_at && t('checkedAgo', { ago: ago(st.checked_at) }),
           st?.auto === false && t('updateAutoUpdateOff'))}
         right={
           <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -262,14 +262,14 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
 
       <Row
         icon={P.layout} title={t('updateWebPanel')} meta={pv.text} tone={pv.tone}
-        note={detail(web?.sha ?? (web?.built ? 'unstamped' : null),
-          web?.built_at && `built ${ago(web.built_at)}`,
+        note={detail(web?.sha ?? (web?.built ? t('wordUnstamped') : null),
+          web?.built_at && t('builtAgo', { ago: ago(web.built_at) }),
           web && !web.npm && t('updateNpmMissing')) || t('updateThisComputerHasNot')}
       />
 
       <Row
         icon={IC.cloud} title={t('updateOriginMain')} meta={origin.text} tone={origin.tone}
-        note={detail(st?.remote?.commit, st?.latest && `latest ${st.latest}`, st?.remote?.subject)
+        note={detail(st?.remote?.commit, st?.latest && t('latestVersion', { v: st.latest }), st?.remote?.subject)
           || t('updateNothingHasBeenRead')}
       />
 
@@ -291,10 +291,10 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
           : online ? t('machineNotReported') : t('offline')}
         tone={slot.info?.started_at ? 'run' : 'ink3'}
         note={detail(stamp(slot.info?.started_at),
-          slot.info ? `up ${uptime(slot.info.uptime_s)}` : t('updateNoUptimeReported'),
+          slot.info ? t('upFor', { span: uptime(slot.info.uptime_s) }) : t('updateNoUptimeReported'),
           // Counted on the way back in, so it is every start this database has
           // ever seen — including the ones an update asked for.
-          slot.info?.restarts && `start #${slot.info.restarts}`,
+          slot.info?.restarts && t('startNumber', { n: slot.info.restarts }),
           // …and what pressing the button beside this would cost, before it is
           // pressed: the chats with work in them, and whether anything would
           // bring the daemon back afterwards.
@@ -313,7 +313,7 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '14px 18px' }}>
           {draining && (
             <Note tone="amber" icon={P.warn} title={t('updateWaitingForWorkTo')}
-              body={`${restart!.pending.length} chat${restart!.pending.length === 1 ? '' : 's'} `
+              body={`${restart!.pending.length === 1 ? t('oneChat') : t('nChats', { n: restart!.pending.length })} `
                 + t('updateStillRunningNewMessages')} />
           )}
           {stopping && (

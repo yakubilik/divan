@@ -61,8 +61,8 @@ export function headline(w: Waiting): string {
   const tasks = w.plate.length;
   if (!answers && !tasks) return t('projectNothingIsWaitingOn');
   const parts = [
-    answers ? `${answers} ${answers === 1 ? 'answer' : 'answers'}` : '',
-    tasks ? `${tasks} ${tasks === 1 ? 'task' : 'tasks'}` : '',
+    answers ? (answers === 1 ? t('oneAnswer') : t('nAnswers', { n: answers })) : '',
+    tasks ? (tasks === 1 ? t('oneTask') : t('nTasks', { n: tasks })) : '',
   ].filter(Boolean);
   return `${parts.join(', ')}.`;
 }

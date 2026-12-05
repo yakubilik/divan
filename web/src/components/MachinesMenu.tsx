@@ -9,6 +9,15 @@ import { useEffect, useRef, useState } from 'react';
 import type { DivanView, HostView } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
 import { ago } from '../lib/format';
+
+/** `just now`, `yesterday`, `3h ago`: `seen` is `ago(at)`, which is a bare
+ *  word for the first two and a span for the rest. */
+function seenWords(at: number, seen: string): string {
+  const diff = Date.now() / 1000 - at;
+  if (diff < 60) return tl('machinesJustNow');
+  if (diff >= 86400 && diff < 172800) return seen;
+  return tl('agoWords', { ago: seen });
+}
 import { T, SHADOW } from '../lib/theme';
 import { mono } from '../ui/kit';
 import { t as tl } from '../lib/i18n';
@@ -17,7 +26,7 @@ import { t as tl } from '../lib/i18n';
  *  and how many agents it has going. */
 export function runningLine(h: HostView): string {
   const os = [h.os, h.osVersion].filter(Boolean).join(' ');
-  const agents = h.missing ? '' : h.running ? `${h.running} running` : tl('overviewNothingRunning');
+  const agents = h.missing ? '' : h.running ? tl('nRunning', { n: h.running }) : tl('overviewNothingRunning');
   return [os, agents].filter(Boolean).join(' · ');
 }
 
@@ -91,7 +100,7 @@ export function MachinesMenu({ fleet, here, needsYou, onAll }: {
                   <div style={{
                     ...mono, fontSize: 11, color: T.ink3, marginTop: 3, lineHeight: 1.45,
                   }}>
-                    {[runningLine(h), seen ? `seen ${seen === 'now' ? tl('machinesJustNow') : seen === 'yesterday' ? seen : `${seen} ago`}` : tl('machinesNeverSeen')]
+                    {[runningLine(h), seen ? tl('seenWhen', { when: seenWords(h.at!, seen) }) : tl('machinesNeverSeen')]
                       .filter(Boolean).join(' · ')}
                   </div>
                 </div>

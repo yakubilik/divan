@@ -64,7 +64,7 @@ export function cardMark(card: MergedCard, now: number, ago: Ago): CardMark | nu
     return faced('stuck', `${card.agent_status === 'failed' ? tl('noticeFailed') : tl('overviewStuck')}${since}`);
   }
   if (card.agent_status === 'asking') return faced('asking', tl('boardAskingYou'));
-  if (card.agent_status === 'running') return faced('running', `Running${since}`);
+  if (card.agent_status === 'running') return faced('running', `${tl('overviewRunning')}${since}`);
   if (card.agent_status === 'verified') return faced('done', tl('boardPassedReview'));
   if (card.agent_status === 'cancelled') return faced('quiet', tl('boardCancelled'));
   // Dragged into In Progress, and the queue has been told to take it next —
@@ -121,20 +121,20 @@ export interface Status { kind: StatusKind; word: string }
  *  counts a verifier's checks. A card in Ice Box carries none. */
 export function status(card: MergedCard): Status | null {
   if (card.column === 'done') {
-    if (card.agent_status === 'cancelled') return { kind: 'idle', word: 'cancelled' };
-    return { kind: 'done', word: 'done' };
+    if (card.agent_status === 'cancelled') return { kind: 'idle', word: tl('endedCancelled') };
+    return { kind: 'done', word: tl('endedDone') };
   }
-  if (card.agent_status === 'failed') return { kind: 'stuck', word: 'failed' };
-  if (card.agent_status === 'blocked') return { kind: 'stuck', word: 'stuck' };
-  if (card.agent_status === 'asking') return { kind: 'ask', word: 'asking' };
-  if (card.column === 'review') return { kind: 'review', word: 'testing' };
-  if (card.agent_status === 'running') return { kind: 'run', word: 'running' };
-  if (card.agent_status === 'verified') return { kind: 'done', word: 'passed' };
-  if (card.agent_status === 'cancelled') return { kind: 'idle', word: 'cancelled' };
-  if (card.column === 'in_progress' && card.executor === 'human') return { kind: 'idle', word: 'yours' };
+  if (card.agent_status === 'failed') return { kind: 'stuck', word: tl('endedFailed') };
+  if (card.agent_status === 'blocked') return { kind: 'stuck', word: tl('wordStuck') };
+  if (card.agent_status === 'asking') return { kind: 'ask', word: tl('wordAsking') };
+  if (card.column === 'review') return { kind: 'review', word: tl('wordTesting') };
+  if (card.agent_status === 'running') return { kind: 'run', word: tl('wordRunning') };
+  if (card.agent_status === 'verified') return { kind: 'done', word: tl('wordPassed') };
+  if (card.agent_status === 'cancelled') return { kind: 'idle', word: tl('endedCancelled') };
+  if (card.column === 'in_progress' && card.executor === 'human') return { kind: 'idle', word: tl('chipYours') };
   // Dropped into In Progress and filed with the queue, which has not started it.
   if (card.column === 'in_progress' && card.ustabasi_id != null) return { kind: 'idle', word: tl('boardNextUp2') };
-  if (card.column === 'queued') return { kind: 'idle', word: 'waiting' };
+  if (card.column === 'queued') return { kind: 'idle', word: tl('wordWaiting') };
   return null;
 }
 
@@ -175,9 +175,9 @@ export function ticket(card: MergedCard, now: number, ago: Ago): Ticket {
  *  checking; to a person that card is still In Progress, and its status says
  *  `testing` — the column is the intent and the status is what is true. */
 export const BOARD: { key: DivanColumn; label: string; sub: string }[] = [
-  { key: 'ice_box', get label() { return tl('overviewIceBox'); }, sub: 'someday' },
-  { key: 'queued', get label() { return tl('overviewQueued'); }, sub: 'top = next' },
-  { key: 'in_progress', get label() { return tl('overviewInProgress'); }, sub: 'drop here = start' },
+  { key: 'ice_box', get label() { return tl('overviewIceBox'); }, get sub() { return tl('boardSubSomeday'); } },
+  { key: 'queued', get label() { return tl('overviewQueued'); }, get sub() { return tl('boardSubTopNext'); } },
+  { key: 'in_progress', get label() { return tl('overviewInProgress'); }, get sub() { return tl('boardSubDropStart'); } },
   { key: 'done', get label() { return tl('loginDone'); }, get sub() { return tl('boardThisMonth'); } },
 ];
 
@@ -223,7 +223,7 @@ export function columns(p: MergedProject, now: number, ago: Ago, moved: Moves = 
       count: cards.length + hidden,
       sub,
       live: cards.some((c) => c.agent_status === 'running'),
-      more: hidden ? `+ ${hidden} more` : '',
+      more: hidden ? tl('plusNMore', { n: hidden }) : '',
     };
   });
 }

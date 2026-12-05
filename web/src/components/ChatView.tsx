@@ -168,7 +168,7 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
    *  page again. Only navigation — the chat, its history and its agent stay. */
   onCloseView?: () => void;
 }) {
-  const sub = [groupName, chat.cwd.split(/[/\\]/).pop(), `${count} ${count === 1 ? 'message' : 'messages'}`].filter(Boolean).join(' · ');
+  const sub = [groupName, chat.cwd.split(/[/\\]/).pop(), (count === 1 ? t('oneMessage') : t('nMessages', { n: count }))].filter(Boolean).join(' · ');
   const running = chat.status === 'running';
   const awaiting = chat.status === 'awaiting_approval';
   // With a product in the middle the two sides are given the same width, which

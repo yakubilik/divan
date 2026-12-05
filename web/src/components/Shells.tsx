@@ -105,9 +105,9 @@ export function Shells({ header }: { header: React.ReactNode }) {
 function ShellTab({ shell, on, onSelect, onClose }: {
   shell: Shell; on: boolean; onSelect: () => void; onClose: () => void;
 }) {
-  const note = shell.state === 'opening' ? 'opening…'
-    : shell.state === 'failed' ? 'failed'
-      : shell.state === 'ended' ? 'ended' : null;
+  const note = shell.state === 'opening' ? t('shellOpening')
+    : shell.state === 'failed' ? t('endedFailed')
+      : shell.state === 'ended' ? t('shellEnded') : null;
   return (
     <span style={{
       display: 'flex', alignItems: 'center', gap: 2, height: 32, padding: '0 4px 0 12px',

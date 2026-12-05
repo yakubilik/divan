@@ -76,7 +76,7 @@ const METHOD: Record<string, { label: string; body: string }> = {
   console: { get label() { return t('mConsole'); }, get body() { return t('preferenPayAsYouGo'); } },
   sso: { get label() { return t('mSso'); }, get body() { return t('mSsoBody'); } },
   api_key: { get label() { return t('mApiKey'); }, get body() { return t('preferenPasteTheKeyNo'); } },
-  device: { get label() { return t('mDevice'); }, body: 'A page opens; you type the code it gives you.' },
+  device: { get label() { return t('mDevice'); }, get body() { return t('mDeviceBodyPanel'); } },
   browser_here: { get label() { return t('preferenThatComputerSBrowser'); }, get body() { return t('preferenCompletesOnItsOwn'); } },
 };
 
@@ -85,10 +85,10 @@ function methodName(id: string): string { return METHOD[id]?.label ?? id; }
 function err(e: any): string { return errText(e?.code, e?.message); }
 
 function hostDetail(slot: HostSlot): string {
-  if (slot.status === 'online') return 'online';
-  if (slot.status === 'connecting') return 'connecting…';
+  if (slot.status === 'online') return t('wordOnline');
+  if (slot.status === 'connecting') return `${t('connecting')}…`;
   if (slot.status === 'unauthorized') return refusalText(slot.refusal).short;
-  return slot.lastOnline ? `offline · ${ago(slot.lastOnline / 1000)}` : 'offline';
+  return slot.lastOnline ? `${t('offline')} · ${ago(slot.lastOnline / 1000)}` : t('offline');
 }
 
 /** A connection as one of the six states the design colours. */
@@ -605,7 +605,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
 /** A computer's own address; one reached through another's gateway says so. */
 function addrText(cfg: HostConfig): string {
   const a = hostAddr(cfg);
-  return `${a.host}:${a.port}` + (cfg.via ? ` · through ${cfg.host}` : '');
+  return `${a.host}:${a.port}` + (cfg.via ? ` · ${t('throughHost', { host: cfg.host })}` : '');
 }
 
 /* ── sections ─────────────────────────────────────────────────────────── */
@@ -768,7 +768,7 @@ function AccountCard({ slot, account, now, onLogin, onLogout, onRename, onDelete
             const u = Math.max(0, Math.min(1, w.utilization ?? 0));
             return (
               <Tag key={w.window} tone={u >= 0.6 ? limitTone(u) : 'ink3'}
-                label={`${windowName(w.window)} ${pct(u)}${w.resets_at ? ` · resets ${until(w.resets_at)}` : ''}`} />
+                label={`${windowName(w.window)} ${pct(u)}${w.resets_at ? ` · ${t('resetsIn', { until: until(w.resets_at) })}` : ''}`} />
             );
           })}
         </div>
@@ -950,7 +950,7 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
                 setInstalled(null);
                 run(async () => {
                   const r: any = await installTool(hostKey, p);
-                  setInstalled(r?.already ? t('preferenWasAlreadyThere', { p }) : `${p} installed ${r?.version ?? ''}`.trim());
+                  setInstalled(r?.already ? t('preferenWasAlreadyThere', { p }) : t('toolInstalled', { p, version: r?.version ?? '' }).trim());
                 }).finally(() => { setInstalling(null); onTools?.(); });
               }} />}
           />
@@ -1458,8 +1458,8 @@ function DictationRows() {
         <Setting title={t('preferenDictationRunsOn')}>
           <Choice
             label={t('preferenEngine')} value={engine}
-            options={[{ key: 'computer' as const, label: 'computer' },
-                      { key: 'browser' as const, label: 'browser' }]}
+            options={[{ key: 'computer' as const, label: t('engineComputer') },
+                      { key: 'browser' as const, label: t('engineBrowser') }]}
             onChange={pickEngine}
           />
         </Setting>

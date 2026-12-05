@@ -249,7 +249,7 @@ function Said({ line: l }: { line: { from: 'agent' | 'you'; text: string; at: nu
       display: 'flex', flexDirection: 'column', gap: 4,
     }}>
       <span style={{ ...mono, fontSize: 10.5, color: T.ink3, textAlign: mine ? 'right' : 'left' }}>
-        {[mine ? 'you' : 'asked', l.at ? clock(l.at) : ''].filter(Boolean).join(' · ')}
+        {[mine ? tl('wordYou') : tl('wordAsked'), l.at ? clock(l.at) : ''].filter(Boolean).join(' · ')}
       </span>
       <div style={{
         background: mine ? T.s2 : 'transparent', borderRadius: RADIUS.quote,

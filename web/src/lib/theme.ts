@@ -15,6 +15,7 @@
  */
 
 import { useEffect, useReducer } from 'react';
+import { t as tl } from './i18n';
 
 export type Scheme = 'light' | 'dark';
 
@@ -296,13 +297,13 @@ export interface ExecutorFace {
 }
 
 export const EXECUTORS: Record<string, ExecutorFace> = {
-  coder: { mark: '</>', fill: '#48528F', round: false, dashed: false, kind: 'writes code · opens PRs' },
-  unassigned: { mark: '</>', fill: null, round: false, dashed: true, kind: 'next free one takes it' },
-  seo: { mark: 'S', fill: '#007083', round: false, dashed: false, kind: 'branch agent · SEO' },
-  analyst: { mark: 'An', fill: '#3E6084', round: false, dashed: false, kind: 'branch agent · analytics' },
-  research: { mark: 'R', fill: '#7A4475', round: true, dashed: false, kind: 'research assistant' },
-  divan: { mark: 'D', fill: null, round: true, dashed: false, kind: 'the house agent' },
-  you: { mark: 'Y', fill: null, round: true, dashed: false, kind: 'you · no machine' },
+  coder: { mark: '</>', fill: '#48528F', round: false, dashed: false, get kind() { return tl('execKindCoder'); } },
+  unassigned: { mark: '</>', fill: null, round: false, dashed: true, get kind() { return tl('execKindUnassigned'); } },
+  seo: { mark: 'S', fill: '#007083', round: false, dashed: false, get kind() { return tl('execKindSeo'); } },
+  analyst: { mark: 'An', fill: '#3E6084', round: false, dashed: false, get kind() { return tl('execKindAnalyst'); } },
+  research: { mark: 'R', fill: '#7A4475', round: true, dashed: false, get kind() { return tl('execKindResearch'); } },
+  divan: { mark: 'D', fill: null, round: true, dashed: false, get kind() { return tl('execKindDivan'); } },
+  you: { mark: 'Y', fill: null, round: true, dashed: false, get kind() { return tl('execKindYou'); } },
 };
 
 /** The colours a chart in an answer is drawn in (`components/Diagram.tsx`):

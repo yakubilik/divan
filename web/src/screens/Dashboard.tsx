@@ -21,6 +21,7 @@ import { pending, useAsking } from '../lib/asking';
 import { Asking } from '../components/Asking';
 import { AgentsStrip } from '../components/Roster';
 import { t as tl } from '../lib/i18n';
+import { stageWord } from '../lib/project';
 
 export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz, composer, empty }: {
   view: DivanView;
@@ -123,10 +124,10 @@ function AskRow({ session: s, view }: { session: Session; view: DivanView }) {
 }
 
 const STATUS: Record<Session['kind'], { cls: string; word: string }> = {
-  question: { cls: 'dv-status--ask', word: 'asking' },
+  question: { cls: 'dv-status--ask', get word() { return tl('wordAsking'); } },
   decision: { cls: 'dv-status--ask', get word() { return tl('progressYourCall'); } },
-  stuck: { cls: 'dv-status--stuck', word: 'stuck' },
-  yours: { cls: 'dv-status--idle', word: 'yours' },
+  stuck: { cls: 'dv-status--stuck', get word() { return tl('wordStuck'); } },
+  yours: { cls: 'dv-status--idle', get word() { return tl('chipYours'); } },
 };
 
 /** One thing waiting, answered with one press: the answer the worker proposed
@@ -238,7 +239,7 @@ function ProjectCard({ project: p, now, dim, chats, onOpen, onCard, onChat }: {
         <span className="dv-mono dv-mono--sm" aria-hidden="true">{p.name.charAt(0).toUpperCase()}</span>
         <a className="dv-tile-name dv-pcard-name" href={`/p/${encodeURIComponent(p.key)}`} data-tile={p.key}
           onClick={(e) => { e.preventDefault(); onOpen(); }}>{p.name}</a>
-        <span className="dv-tile-stage" data-stage={pr.stage ?? ''}>{pr.stage ?? tl('dashboarStageNotSet')}</span>
+        <span className="dv-tile-stage" data-stage={pr.stage ?? ''}>{pr.stage ? stageWord(pr.stage) : tl('dashboarStageNotSet')}</span>
       </div>
       {pr.summary
         ? <p className="dv-tile-now" data-project-summary="">{pr.summary}</p>

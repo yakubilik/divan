@@ -112,7 +112,7 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
           background: C.bg, border: `1px solid ${C.border}`, borderRadius: R.card,
           overflow: 'hidden', marginBottom: 16,
         }}>
-          <Line label={t('chatMenu')} value={chat?.title || 'Chat'} right={pending.tool} />
+          <Line label={t('chatMenu')} value={chat?.title || t('chatMenu')} right={pending.tool} />
           <Line label={t('folder')} value={tilde(chat?.cwd ?? '')} />
           <div style={{
             display: 'flex', alignItems: 'center', gap: 12, height: 38, padding: '0 12px',

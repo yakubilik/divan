@@ -306,8 +306,17 @@ function when(t: number | null): string {
   const d = new Date(t * 1000);
   const today = new Date();
   const time = d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
-  if (d.toDateString() === today.toDateString()) return `today ${time}`;
+  if (d.toDateString() === today.toDateString()) return tl('todayAt', { time });
   return `${d.toLocaleDateString(uiLocale(), { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
+}
+
+const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+/** `mon` as the panel's language writes a weekday short (1 Jan 2024 was a Monday). */
+function weekday(x: string): string {
+  const i = WEEKDAYS.indexOf(x.toLowerCase());
+  if (i < 0) return x[0].toUpperCase() + x.slice(1);
+  return new Date(2024, 0, 1 + i).toLocaleDateString(uiLocale(), { weekday: 'short' });
 }
 
 /** A schedule as a person says it. */
@@ -316,15 +325,15 @@ function sayAt(schedule: string): string {
   let m = /^every\s+(\d+(?:\.\d+)?)\s*(m|min|h|d)$/i.exec(s);
   if (m) {
     const n = Number(m[1]); const u = m[2].toLowerCase();
-    const unit = u === 'h' ? 'hour' : u === 'd' ? 'day' : 'minute';
+    const unit = u === 'h' ? tl('unitHour') : u === 'd' ? tl('unitDay') : tl('unitMinute');
     return n === 1 ? tl('rosterEvery', { unit }) : tl('rosterEveryS', { n, unit });
   }
   m = /^(daily|weekdays|weekends)\s+(\d{1,2}:\d{2})$/i.exec(s);
-  if (m) return `${{ daily: tl('rosterEveryDay'), weekdays: tl('rosterWeekdays'), weekends: tl('rosterWeekends') }[m[1].toLowerCase() as 'daily']} at ${m[2]}`;
+  if (m) return tl('whenAtTime', { when: { daily: tl('rosterEveryDay'), weekdays: tl('rosterWeekdays'), weekends: tl('rosterWeekends') }[m[1].toLowerCase() as 'daily'], time: m[2] });
   m = /^at\s+(\d{4}-\d{2}-\d{2})[ t](\d{1,2}:\d{2})$/i.exec(s);
   if (m) return tl('rosterOnceAt', { v1: new Date(`${m[1]}T${m[2].padStart(5, '0')}`).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' }), v2: m[2] });
   m = /^([a-z]{3}(?:,[a-z]{3})*)\s+(\d{1,2}:\d{2})$/i.exec(s);
-  if (m) return `${m[1].split(',').map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} at ${m[2]}`;
+  if (m) return tl('whenAtTime', { when: m[1].split(',').map(weekday).join(', '), time: m[2] });
   return s;
 }
 
@@ -495,7 +504,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
                   : tl('rosterNext', { when: when(x.next_run_at) })}
                 {' · '}{x.kind === 'check' ? tl('rosterSpeaksOnlyIfIt') : tl('rosterReportsEveryTime')}
                 {x.created_by === 'self' ? tl('rosterItsOwnIdea') : ''}
-                {x.fail_streak > 0 ? tl('rosterInARow', { plural: plural(x.fail_streak, 'failure', 'failures') }) : ''}
+                {x.fail_streak > 0 ? tl('rosterInARow', { plural: x.fail_streak === 1 ? tl('oneFailure') : tl('nFailures', { n: x.fail_streak }) }) : ''}
               </div>
             </div>
             {removing === x.id ? (
@@ -532,7 +541,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
             <span style={{ width: 128, flexShrink: 0 }}>{when(x.started_at)}</span>
             <span style={{ color: C.text, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.title}</span>
             <span style={{ color: x.status === 'failed' ? C.danger : x.status === 'reported' ? C.ok : C.mute }}>
-              {{ quiet: tl('rosterNothingToSay'), reported: 'reported', failed: 'failed', running: 'running', skipped: 'skipped' }[x.status]}
+              {{ quiet: tl('rosterNothingToSay'), reported: tl('runReported'), failed: tl('endedFailed'), running: tl('wordRunning'), skipped: tl('runSkipped') }[x.status]}
             </span>
           </div>
         ))}

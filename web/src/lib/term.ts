@@ -149,7 +149,7 @@ export const useShells = create<ShellsState>((set, get) => {
       const id = `sh${++seq}`;
       const n = get().shells.filter((x) => x.hostKey === hostKey).length + 1;
       const shell: Shell = {
-        id, hostKey, termId: null, state: 'opening', title: `shell ${n}`,
+        id, hostKey, termId: null, state: 'opening', title: t('shellN', { n }),
         cols, rows, error: null, code: null,
       };
       set((s) => ({ shells: [...s.shells, shell], active: { ...s.active, [hostKey]: id } }));
@@ -238,7 +238,7 @@ function ended(hostKey: string, termId: string, code: number | null) {
   useShells.setState((s) => ({
     shells: s.shells.map((x) => (x.id === sh.id ? { ...x, state: 'ended', code } : x)),
   }));
-  emit(sh.id, t('term2mShellEnded0m', { v1: code != null ? ` with ${code}` : '' }));
+  emit(sh.id, t('term2mShellEnded0m', { v1: code != null ? t('withCode', { code }) : '' }));
 }
 
 /** Where `term.output` and `term.exit` from every computer come in. Exported so

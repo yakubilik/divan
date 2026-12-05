@@ -125,9 +125,9 @@ export function usageFace(usage: TicketUsage | null | undefined, now: number): U
   const rows: UsageRow[] = [
     {
       key: 'run', label: going ? tl('usageCurrentRun') : tl('usageLastRun'),
-      scope: `${shown.stage} · round ${shown.round}`,
+      scope: tl('stageRound', { stage: shown.stage, round: shown.round }),
       value: took == null ? UNAVAILABLE : span(took), missing: took == null,
-      tag: going ? 'running' : undefined,
+      tag: going ? tl('wordRunning') : undefined,
     },
     {
       key: 'active', label: tl('usageTimeRunning'),
@@ -164,10 +164,10 @@ export function usageFace(usage: TicketUsage | null | undefined, now: number): U
       const s = runSeconds(r, now);
       return {
         id: r.run,
-        what: `${r.stage} · round ${r.round}`,
+        what: tl('stageRound', { stage: r.stage, round: r.round }),
         time: s == null ? UNAVAILABLE : span(s),
         // A check is a shell: it has no tokens to report, which is not a gap.
-        tokens: !r.model ? '' : r.tokens ? tokens(total(r.tokens)) : r.live ? 'pending' : UNAVAILABLE,
+        tokens: !r.model ? '' : r.tokens ? tokens(total(r.tokens)) : r.live ? tl('wordPending') : UNAVAILABLE,
         cost: !r.model ? '' : r.cost_usd != null ? cost(r.cost_usd) : r.live ? '' : UNAVAILABLE,
         live: r.live,
       };

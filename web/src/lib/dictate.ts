@@ -38,7 +38,7 @@
  *  `scripts/test-dictate.mjs` is about those.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { t } from './i18n';
+import { locale as uiLocale, t } from './i18n';
 
 export function cloudSpeechAllowed(): boolean {
   try { return localStorage.getItem('rac.cloud-speech') === 'allowed'; } catch { return false; }
@@ -311,7 +311,7 @@ export function setDictateLang(lang: string): void {
  *  itself where the browser cannot name it. */
 export function langName(tag: string): string {
   try {
-    const dn = new (Intl as any).DisplayNames(['en'], { type: 'language' });
+    const dn = new (Intl as any).DisplayNames([uiLocale()], { type: 'language' });
     return dn.of(tag) || tag;
   } catch { return tag; }
 }

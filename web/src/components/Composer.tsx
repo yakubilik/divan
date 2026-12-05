@@ -271,16 +271,16 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
               <span className="val">{project?.name ?? lock}</span>
             </span>
           ) : (
-            <Picker name="Project" value={project ? project.name : 'auto'}
+            <Picker name="Project" label={t('pickProject')} value={project ? project.name : t('wordAuto')}
               changed={picks.project !== undefined && picks.project !== home}
               open={menu === 'project'} onOpen={() => setMenu(menu === 'project' ? null : 'project')}
               onReset={() => reset('project')}>
-              <Menu label={t('shellProjects')} options={[{ value: '', label: 'auto' }, ...projectOptions]}
+              <Menu label={t('shellProjects')} options={[{ value: '', label: t('wordAuto') }, ...projectOptions]}
                 value={scoped ?? ''} empty={t('composerNoProjectOnAny')}
                 onPick={(v) => pick({ project: v || null })} />
             </Picker>
           )}
-          <Picker name="Agent" value={agentLabel} changed={picks.agent !== undefined}
+          <Picker name="Agent" label={t('pickAgent')} value={agentLabel} changed={picks.agent !== undefined}
             open={menu === 'agent'} onOpen={() => setMenu(menu === 'agent' ? null : 'agent')}
             onReset={() => reset('agent')}>
             <Menu label={t('agentsTab')} options={agentOptions}
@@ -288,14 +288,14 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
               empty={agents === null ? t('draftHeaReadingTheAgents') : t('draftHeaNoAgentInstalled')}
               onPick={(v) => pick({ agent: v || null })} />
           </Picker>
-          <Picker name="Account" value={accountLabel} changed={picks.account !== undefined}
+          <Picker name="Account" label={t('pickAccount')} value={accountLabel} changed={picks.account !== undefined}
             open={menu === 'account'} onOpen={() => setMenu(menu === 'account' ? null : 'account')}
             onReset={() => reset('account')}
             warn={low ? t('composerLowQuota') : null}>
             <Menu label={t('accounts')} options={accounts} value={account}
               empty={t('draftHeaNoSignInReported')} onPick={(v) => pick({ account: v })} />
           </Picker>
-          <Picker name="Model" value={modelLabel} changed={picks.model !== undefined}
+          <Picker name="Model" label={t('pickModel')} value={modelLabel} changed={picks.model !== undefined}
             open={menu === 'model'} onOpen={() => setMenu(menu === 'model' ? null : 'model')}
             onReset={() => reset('model')}>
             <Menu label={t('draftHeaModels')} options={models} value={model ?? ''}
@@ -344,22 +344,23 @@ function Thumb({ file }: { file: File }) {
 
 /** One of the four: `Agent Hermes ⌄`, quiet while it is the default, in ink with
  *  an × once it is not. */
-function Picker({ name, value, changed, open, onOpen, onReset, warn, children }: {
-  name: string; value: string; changed: boolean; open: boolean;
+function Picker({ name, label = name, value, changed, open, onOpen, onReset, warn, children }: {
+  /** The chip's handle for the code (`data-picker`); `label` is what it shows. */
+  name: string; label?: string; value: string; changed: boolean; open: boolean;
   onOpen: () => void; onReset: () => void; warn?: string | null; children: React.ReactNode;
 }) {
   return (
     <span data-menu-root="" data-picker={name} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
       <button type="button" className="dv-chip dv-picker dv-hit" aria-haspopup="menu" aria-expanded={open}
         data-changed={changed ? 'true' : undefined} onClick={onOpen}
-        aria-label={`${name}: ${value}${warn ? `, ${warn}` : ''}`}>
-        <span className="lbl">{name}</span>
+        aria-label={`${label}: ${value}${warn ? `, ${warn}` : ''}`}>
+        <span className="lbl">{label}</span>
         <span className="val">{value}</span>
         {!!warn && <><i className="dv-dot dv-dot--ask" aria-hidden="true" /><span className="warn">{warn}</span></>}
         {ARROW}
       </button>
       {changed && (
-        <button type="button" className="dv-icon-btn dv-picker-x dv-hit" aria-label={t('composerBackToTheDefault', { name })}
+        <button type="button" className="dv-icon-btn dv-picker-x dv-hit" aria-label={t('composerBackToTheDefault', { name: label })}
           onClick={onReset}>{CROSS}</button>
       )}
       {open && children}

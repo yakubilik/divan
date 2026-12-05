@@ -330,7 +330,7 @@ export const MACHINE_TABS: MachineTab[] = [
 /** What a page is called in the row under its tab, where that differs from
  *  its row in the old drawer. */
 const SUB_LABEL: Partial<Record<View, string>> = {
-  get machines() { return tl('shellComputers'); }, get fleet() { return tl('shellSessions'); }, accounts: 'Sign-ins', get screen() { return tl('shellRemoteScreen'); },
+  get machines() { return tl('shellComputers'); }, get fleet() { return tl('shellSessions'); }, get accounts() { return tl('subSignIns'); }, get screen() { return tl('shellRemoteScreen'); },
   get settings() { return tl('shellGeneral'); }, get about() { return tl('shellThisComputer'); },
 };
 

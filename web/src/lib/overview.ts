@@ -71,7 +71,7 @@ export function staleness(view: DivanView): Staleness | null {
  *  that what is below is what they last said. One machine and several are
  *  different sentences, because "it" and "they" are. */
 export function staleWords(old: Staleness, ago: Ago): string {
-  const list = old.machines.map((m) => `${m.machine} for ${ago(m.age)}`).join(' · ');
+  const list = old.machines.map((m) => t('overviewMachineQuietFor', { machine: m.machine, ago: ago(m.age) })).join(' · ');
   return old.machines.length === 1
     ? t('overviewHasBeenQuietFor', { machine: old.machines[0].machine, ago: ago(old.machines[0].age) })
       + t('overviewWhatItLastSaid')
@@ -170,13 +170,13 @@ export interface Chip {
 export function chip(p: MergedProject, now: number, ago: Ago): Chip {
   const fell = p.cards.filter(stuck).length;
   const asking = p.cards.filter((c) => c.agent_status === 'asking').length;
-  if (fell) return { mark: STATE_MARK.stuck, text: `${fell} stuck`, tone: 'red' };
-  if (asking) return { mark: STATE_MARK.asking, text: `${asking} asks`, tone: 'amber' };
-  if (p.waiting > 0) return { mark: STATE_MARK.yours, text: 'yours', tone: 'amber' };
-  if (p.stale) return { mark: '◌', text: `stale ${ago(staleFor(p, now))}`, tone: 'amber' };
-  if (p.paused > 0) return { mark: '⏸', text: `${p.paused} paused`, tone: 'red' };
-  if (p.running > 0) return { mark: STATE_MARK.running, text: `${p.running} running`, tone: 'run' };
-  return { mark: '', text: 'quiet', tone: 'ink3' };
+  if (fell) return { mark: STATE_MARK.stuck, text: t('nStuck', { n: fell }), tone: 'red' };
+  if (asking) return { mark: STATE_MARK.asking, text: t('nAsks', { n: asking }), tone: 'amber' };
+  if (p.waiting > 0) return { mark: STATE_MARK.yours, text: t('chipYours'), tone: 'amber' };
+  if (p.stale) return { mark: '◌', text: t('chipStale', { ago: ago(staleFor(p, now)) }), tone: 'amber' };
+  if (p.paused > 0) return { mark: '⏸', text: t('nPaused', { n: p.paused }), tone: 'red' };
+  if (p.running > 0) return { mark: STATE_MARK.running, text: t('nRunning', { n: p.running }), tone: 'run' };
+  return { mark: '', text: t('chipQuiet'), tone: 'ink3' };
 }
 
 /** How long the quiet machine under a product has been quiet — measured from
@@ -193,10 +193,10 @@ export function line(p: MergedProject, now: number): string {
   if (p.running > 0) {
     const on = p.machines.join(', ');
     const one = p.running === 1;
-    const agents = one ? '1 agent' : `${p.running} agents`;
+    const agents = one ? t('oneAgent') : t('nAgents', { n: p.running });
     return p.unknown >= p.running
       ? t('overviewOnStateUnknown', { on, agents })
-      : `on ${on} · ${agents}`;
+      : t('overviewOnAgents', { on, agents });
   }
   if (dormant(p, now)) return t('overviewQuietForDays', { floor: Math.floor(age(p, now)! / 86400) });
   return t('overviewNothingRunning');
@@ -214,7 +214,7 @@ export function freshness(p: MergedProject): string | null {
   // The product's own clock and not the fleet's: on a fleet where one computer
   // is spent and another still has room, the fleet's figure belongs to the
   // machine that never stopped.
-  if (p.paused > 0 && p.pausedUntil != null) return `resume ${clock(p.pausedUntil)}`;
+  if (p.paused > 0 && p.pausedUntil != null) return t('overviewResumeAt', { clock: clock(p.pausedUntil) });
   return null;
 }
 
@@ -340,9 +340,9 @@ export function agentLine(row: AgentRow, now: number, ago: Ago): string {
 export function marks(p: MergedProject): { state: State; label: string }[] {
   const out: { state: State; label: string }[] = [];
   const asking = Math.max(0, p.waiting - p.stuck);
-  if (p.stuck > 0) out.push({ state: 'stuck', label: `${p.stuck} stuck` });
-  if (asking > 0) out.push({ state: 'asking', label: `${asking} asking` });
-  if (p.running > 0) out.push({ state: 'running', label: `${p.running} running` });
+  if (p.stuck > 0) out.push({ state: 'stuck', label: t('nStuck', { n: p.stuck }) });
+  if (asking > 0) out.push({ state: 'asking', label: t('nAsking', { n: asking }) });
+  if (p.running > 0) out.push({ state: 'running', label: t('nRunning', { n: p.running }) });
   return out;
 }
 

@@ -12,7 +12,7 @@ import type {
 
 function slot(key: string) {
   const s = useFleet.getState().hosts[key];
-  if (!s) throw new Error('No such computer');
+  if (!s) throw new Error(t('errNoSuchComputer'));
   return s;
 }
 
@@ -291,10 +291,10 @@ export async function upload(key: string, chatId: string, file: File): Promise<a
     body,
   });
   if (!r.ok) {
-    if (r.status === 413) throw new Error('File is too large (100 MB max)');
-    if (r.status === 415) throw new Error('That file type is not supported');
+    if (r.status === 413) throw new Error(t('errFileTooLarge100'));
+    if (r.status === 415) throw new Error(t('errFileTypeUnsupported'));
     if (r.status === 401) throw new Error(refusalText(await noteRefusal(cfg.token, r)).long);
-    throw new Error(`Upload failed (${r.status})`);
+    throw new Error(t('errUploadFailedStatus', { status: r.status }));
   }
   return r.json();
 }
@@ -340,10 +340,10 @@ export async function dictate(key: string, pcm: Int16Array, prompt: string, lang
     if (!r.ok) {
       if (r.status === 429) throw new Error(t('dictationBusy'));
       if (r.status === 504) throw new Error(t('dictationExpired'));
-      if (r.status === 503) throw new Error('That computer has no transcriber installed.');
-      if (r.status === 413) throw new Error('That is more than ten minutes of audio.');
+      if (r.status === 503) throw new Error(t('errNoTranscriber'));
+      if (r.status === 413) throw new Error(t('errAudioTooLong'));
       if (r.status === 401) throw new Error(refusalText(await noteRefusal(cfg.token, r)).long);
-      throw new Error(`Dictation failed (${r.status})`);
+      throw new Error(t('errDictationFailedStatus', { status: r.status }));
     }
     return String((await r.json()).text ?? '');
   }
@@ -438,7 +438,7 @@ export function parsePairing(input: string): HostConfig | null {
  *  a daemon from before directories) does this browser pair on its own. */
 export async function pairComputer(link: string): Promise<string> {
   const cfg = parsePairing(link);
-  if (!cfg) throw new Error('That is not a pairing link. It starts divan://pair?');
+  if (!cfg) throw new Error(t('errNotPairingLink'));
   const fleet = useFleet.getState();
   const home = directoryKey(fleet);
   if (home && fleet.hosts[home]?.status === 'online') {

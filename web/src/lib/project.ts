@@ -86,9 +86,9 @@ export function nowLine(view: DivanView, p: MergedProject): Line {
     const where = names(held.map((a) => a.machine)) || on;
     clauses.push({
       text: p.pausedUntil == null
-        ? t('projectOnStopped', { v1: n === 1 ? '1 agent' : `${n} agents`, where, v2: n === 1 ? 'is' : 'are' })
+        ? t('projectOnStopped', { v1: n === 1 ? t('oneAgent') : t('nAgents', { n }), where, v2: n === 1 ? 'is' : 'are' })
           + t('projectWhereTheQuotaRan', { v1: n === 1 ? t('projectItStood') : t('projectTheyStood') })
-        : t('projectOnStopped', { v1: n === 1 ? '1 agent' : `${n} agents`, where, v2: n === 1 ? 'is' : 'are' })
+        : t('projectOnStopped', { v1: n === 1 ? t('oneAgent') : t('nAgents', { n }), where, v2: n === 1 ? 'is' : 'are' })
           + t('projectUntilTheQuotaRan', { clock: clock(p.pausedUntil) }),
       tone: 'red',
     });
@@ -212,6 +212,14 @@ export function blankBody(): string {
  *  that is none of them is a product nobody has said, which draws no rail. */
 export const STAGES = ['idea', 'build', 'beta', 'live', 'growth'] as const;
 
+/** A stage in the panel's language: `Idea` on the rail, `idea` in a line.
+ *  A stage somebody wrote that is not one of the five stays as written. */
+export function stageWord(stage: string, capital = true): string {
+  const w = stage === 'idea' ? t('stageIdea') : stage === 'build' ? t('stageBuild') : stage === 'beta' ? t('stageBeta')
+    : stage === 'live' ? t('stageLive') : stage === 'growth' ? t('stageGrowth') : stage;
+  return capital ? w.charAt(0).toLocaleUpperCase(uiLocale()) + w.slice(1) : w;
+}
+
 export type Stage = typeof STAGES[number];
 
 export interface Step {
@@ -230,7 +238,7 @@ export function rail(p: MergedProject): Step[] | null {
   if (at < 0) return null;
   return STAGES.map((key, i) => ({
     key,
-    label: key[0].toUpperCase() + key.slice(1),
+    label: stageWord(key),
     passed: i <= at,
     here: i === at,
   }));
@@ -268,7 +276,7 @@ export function standing(p: MergedProject): Standing {
   if (!steps || !here) return { kind: 'unknown', word };
   return {
     kind: 'set', stage: here.key, label: here.label, means: STAGE_MEANS[here.key], steps,
-    position: `step ${STAGES.indexOf(here.key) + 1} of ${STAGES.length}`,
+    position: t('stepOf', { n: STAGES.indexOf(here.key) + 1, of: STAGES.length }),
   };
 }
 
@@ -288,16 +296,18 @@ export function month(at: number | null | undefined): string {
 /** How long ago, in the units a product's life is measured in: `1 yr 6 mo`,
  *  `4 mo`, `12 days`, `today`. Not `uptime`, which counts in days and hours
  *  because it is for machines that have been up since Tuesday. */
+const wholeDays = (seconds: number) => Math.floor(Math.max(0, Math.round(seconds)) / DAY);
+
 export function span(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   const days = Math.floor(s / DAY);
-  if (days < 1) return 'today';
-  if (days < 31) return `${days} day${days === 1 ? '' : 's'}`;
+  if (days < 1) return t('wordToday');
+  if (days < 31) return days === 1 ? t('oneDay') : t('nDays', { n: days });
   const months = Math.round(days / 30.44);
-  if (months < 12) return `${months} mo`;
+  if (months < 12) return t('nMo', { n: months });
   const years = Math.floor(months / 12);
   const rest = months % 12;
-  return rest ? t('projectYrMo', { years, rest }) : `${years} yr`;
+  return rest ? t('projectYrMo', { years, rest }) : t('nYr', { n: years });
 }
 
 /** One of the three things said beside the rail: what it is, what it says, and
@@ -327,7 +337,7 @@ export function facts(p: MergedProject, now: number): Fact[] {
   if (p.started_at != null) {
     out.push({
       key: 'started', label: t('projectStarted'), value: day(p.started_at),
-      note: `${span(now - p.started_at)} ago`, tone: null,
+      note: t('agoWords', { ago: span(now - p.started_at) }), tone: null,
     });
   }
   const live = history.find((m) => m.kind === 'live');
@@ -341,7 +351,7 @@ export function facts(p: MergedProject, now: number): Fact[] {
     const away = span(next.at - now);
     out.push({
       key: 'next', label: t('projectNextMilestone'), value: day(next.at),
-      note: `${next.title} · ${away === 'today' ? 'today' : `in ${away}`}`,
+      note: `${next.title} · ${wholeDays(next.at - now) < 1 ? t('wordToday') : t('inSpan', { span: away })}`,
       tone: next.at - now < 7 * DAY ? 'amber' : null,
     });
   }
@@ -468,7 +478,7 @@ export function timeline(p: MergedProject, now: number): Moment[] {
  *  Null where there is no history to be since. */
 export function since(p: MergedProject): string | null {
   const first = milestones(p)[0];
-  return first ? `since ${month(first.at)}` : null;
+  return first ? t('sinceMonth', { month: month(first.at) }) : null;
 }
 
 /** The meta line under a product's name (HANDOVER §4.2): its stage as one
@@ -479,7 +489,7 @@ export function metaLine(p: MergedProject): string {
   const stage = (p.stage || '').trim().toLowerCase();
   const reached = stage ? milestones(p).filter((m) => m.kind === stage).pop() : undefined;
   return [
-    stage ? (reached ? `${stage} since ${day(reached.at)}` : stage) : '',
+    stage ? (reached ? t('stageSince', { stage: stageWord(stage, false), day: day(reached.at) }) : stageWord(stage, false)) : '',
     p.machines.length ? t('projectRunsOn', { v1: p.machines.join(', ') }) : '',
   ].filter(Boolean).join(' · ');
 }
@@ -542,8 +552,8 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
       area: o.area,
       comments: o.comments ?? [],
       thread: o.comments?.length
-        ? `${o.comments.length} note${o.comments.length === 1 ? '' : 's'}` : '',
-      since: at ? `${state === 'done' ? 'closed' : 'open'} ${forDays(now - at, ago)}` : '',
+        ? (o.comments.length === 1 ? t('oneNote') : t('nNotes', { n: o.comments.length })) : '',
+      since: at ? (state === 'done' ? t('closedFor', { span: forDays(now - at, ago) }) : t('ageOpen', { span: forDays(now - at, ago) })) : '',
       done: state === 'done',
     };
   });
@@ -554,7 +564,7 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
  *  worth saying on the first day. */
 function forDays(seconds: number, ago: Ago): string {
   const days = Math.floor(Math.max(0, seconds) / 86_400);
-  return days ? `${days} day${days === 1 ? '' : 's'}` : ago(Math.max(0, seconds));
+  return days ? (days === 1 ? t('oneDay') : t('nDays', { n: days })) : ago(Math.max(0, seconds));
 }
 
 /** The line beside the heading: what is stopping work, and what is merely
@@ -563,8 +573,8 @@ function forDays(seconds: number, ago: Ago): string {
 export function openLine(rows: OpenRow[]): string {
   const n = (state: DivanOpenState) => rows.filter((r) => r.state === state).length;
   const parts = [
-    n('blocked') ? `${n('blocked')} blocked` : '',
-    n('waiting') ? `${n('waiting')} waiting` : '',
+    n('blocked') ? t('nBlocked', { n: n('blocked') }) : '',
+    n('waiting') ? t('nWaiting', { n: n('waiting') }) : '',
     n('todo') ? t('projectToDo3', { n: n('todo') }) : '',
   ].filter(Boolean);
   return parts.join(' · ');

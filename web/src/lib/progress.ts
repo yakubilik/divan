@@ -24,13 +24,13 @@ export type TicketStage = 'stuck' | 'asking' | 'yours' | 'running' | 'review' | 
  *  `asking` is only the word: the question itself is read in the floating chat
  *  and the Needs you row, never repeated on a project card. */
 export const STAGE_WORD: Record<TicketStage, { word: string; pill: string; state: State | null }> = {
-  stuck: { word: 'stopped', pill: 'dv-status--stuck', state: 'stuck' },
+  stuck: { get word() { return tl('wordStopped'); }, pill: 'dv-status--stuck', state: 'stuck' },
   asking: { get word() { return tl('chatPaneAsksYou'); }, pill: 'dv-status--ask', state: 'asking' },
   yours: { get word() { return tl('progressYourCall'); }, pill: 'dv-status--ask', state: 'yours' },
-  running: { word: 'working', pill: 'dv-status--run', state: 'running' },
+  running: { get word() { return tl('wordWorking'); }, pill: 'dv-status--run', state: 'running' },
   review: { get word() { return tl('progressInReview'); }, pill: 'dv-status--review', state: null },
   started: { get word() { return tl('progressInProgress'); }, pill: '', state: null },
-  queued: { word: 'queued', pill: 'dv-status--idle', state: null },
+  queued: { get word() { return tl('wordQueued'); }, pill: 'dv-status--idle', state: null },
 };
 
 const RANK: TicketStage[] = ['stuck', 'asking', 'yours', 'running', 'review', 'started', 'queued'];
@@ -126,8 +126,8 @@ function statusLine(p: MergedProject, now: number,
   if (n.open) {
     const bits: string[] = [];
     if (n.needs) bits.push(tl('progressNeedYou', { needs: n.needs, v1: n.needs === 1 ? 's' : '' }));
-    if (n.working) bits.push(`${n.working} working`);
-    if (n.queued) bits.push(`${n.queued} queued`);
+    if (n.working) bits.push(tl('nWorking', { n: n.working }));
+    if (n.queued) bits.push(tl('nQueued', { n: n.queued }));
     const rest = n.open - n.needs - n.working - n.queued;
     if (rest) bits.push(tl('progressInProgress2', { rest }));
     return bits.join(' · ');

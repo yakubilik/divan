@@ -19,9 +19,9 @@ import { grouped, knownGroup, shotsOf, usePool, type PoolTool, type Shot } from 
 import { t as tl } from '../lib/i18n';
 
 const STATUS_WORD: Record<string, { word: string; cls: string }> = {
-  verified: { word: 'verified', cls: 'dv-hv-st--verified' },
-  installed: { word: 'installed', cls: 'dv-hv-st--installed' },
-  catalogued: { word: 'catalogued', cls: 'dv-hv-st--catalogued' },
+  verified: { get word() { return tl('havuzVerified'); }, cls: 'dv-hv-st--verified' },
+  installed: { get word() { return tl('havuzInstalled'); }, cls: 'dv-hv-st--installed' },
+  catalogued: { get word() { return tl('havuzCatalogued'); }, cls: 'dv-hv-st--catalogued' },
 };
 
 export function Havuz({ group, onGroup }: { group: string | null; onGroup: (g: string | null) => void }) {

@@ -375,9 +375,9 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
   }, [reload]);
 
   const cancel = (f: Flight) => ask(f, 'cancelled', tl('workCancelling'), async () =>
-    ((await cancelTicket(f.host, f.ticket.id))?.message || '').trim() || `#${f.ticket.id} cancelled`);
+    ((await cancelTicket(f.host, f.ticket.id))?.message || '').trim() || tl('ticketCancelledMsg', { id: f.ticket.id }));
   const restart = (f: Flight) => ask(f, 'queued', tl('workBackToQueue'), async () =>
-    ((await restartTicket(f.host, f.ticket.id))?.message || '').trim() || `#${f.ticket.id} back in the queue`);
+    ((await restartTicket(f.host, f.ticket.id))?.message || '').trim() || tl('ticketBackInQueueMsg', { id: f.ticket.id }));
   /** First in line, which is what starting a ticket is: the queue decides
    *  when a slot takes it, and its next pass is within a minute. */
   const start = (f: Flight) => ask(f, 'running', tl('wStarting'), async () =>
@@ -391,7 +391,7 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
         const r = await prioritiseTicket(f.host, c.id, c.priority);
         if (c.id === f.ticket.id) mine = (r?.message || '').trim();
       }
-      return mine || `#${f.ticket.id} priority ${calls[0].priority}`;
+      return mine || tl('ticketPriorityMsg', { id: f.ticket.id, priority: calls[0].priority });
     });
   };
 

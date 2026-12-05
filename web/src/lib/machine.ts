@@ -99,9 +99,9 @@ export function machineLines(view: DivanView, ago: Ago, t: Thresholds): MachineL
       detail: [[h.os, h.osVersion].filter(Boolean).join(' '), h.error]
         .filter(Boolean).join(' · '),
       state,
-      says: h.reachable ? 'reachable' : never ? tl('machineNeverAnswered') : 'unreachable',
+      says: h.reachable ? tl('wordReachable') : never ? tl('machineNeverAnswered') : tl('wordUnreachable'),
       tone: h.reachable ? 'run' : never ? 'ink3' : 'amber',
-      contact: h.age == null ? '' : `${ago(h.age)} ago`,
+      contact: h.age == null ? '' : tl('agoWords', { ago: ago(h.age) }),
       running: runningWords(h),
       // Spent is not 100% used: a machine with nothing left says so in words.
       quota: outOfQuota(h) ? tl('machineNoneLeft')
@@ -119,10 +119,10 @@ export function machineLines(view: DivanView, ago: Ago, t: Thresholds): MachineL
  *  has gone quiet was running something when it was last heard and nobody can
  *  say what it is doing now, which is the frame's `1 · unknown`. */
 function runningWords(h: HostView): string {
-  if (h.missing) return 'unknown';
-  if (!h.running) return h.reachable ? 'idle' : '0 · unknown';
-  const tasks = `${h.running} task${h.running === 1 ? '' : 's'}`;
-  return h.reachable ? tasks : `${h.running} · unknown`;
+  if (h.missing) return tl('wordUnknown');
+  if (!h.running) return h.reachable ? tl('wordIdle') : `0 · ${tl('wordUnknown')}`;
+  const tasks = h.running === 1 ? tl('oneTask') : tl('nTasks', { n: h.running });
+  return h.reachable ? tasks : `${h.running} · ${tl('wordUnknown')}`;
 }
 
 /** Which tone one machine's plan is read in — the thresholds applied to one
@@ -155,6 +155,8 @@ export interface ExecutorLine {
   /** What it is on right now. */
   doing: string;
   says: string;
+  /** What `says` says, as a word the code reads: it orders the rows. */
+  status: 'unavailable' | 'paused' | 'busy' | 'idle' | 'waiting';
   tone: Tone;
 }
 
@@ -163,12 +165,17 @@ export interface ExecutorLine {
  *  gone quiet is the one fact on this page that wants a person. */
 const EXEC_RANK: Record<string, number> = { unavailable: 0, waiting: 1, busy: 2, idle: 3 };
 
+const EXEC_SAYS = {
+  get unavailable() { return tl('wordUnavailable'); }, get paused() { return tl('wordPaused'); },
+  get busy() { return tl('wordBusy'); }, get idle() { return tl('wordIdle'); },
+};
+
 export function executorLines(view: DivanView): ExecutorLine[] {
   const stopped = spent(view);
   const out: ExecutorLine[] = [];
 
   for (const a of view.agents) {
-    const says = a.unknown ? 'unavailable' : stopped.has(a.host) ? 'paused' : 'busy';
+    const status = a.unknown ? 'unavailable' : stopped.has(a.host) ? 'paused' : 'busy';
     const branch = (a.branch || '').trim();
     out.push({
       key: `${a.host}:${a.card_id}`,
@@ -179,8 +186,9 @@ export function executorLines(view: DivanView): ExecutorLine[] {
       kind: kindOf(a.executor, branch),
       machine: a.machine,
       doing: [a.title, (a.detail || '').trim()].filter(Boolean).join(' · '),
-      says,
-      tone: says === 'unavailable' ? 'amber' : says === 'paused' ? 'red' : 'run',
+      says: EXEC_SAYS[status],
+      status,
+      tone: status === 'unavailable' ? 'amber' : status === 'paused' ? 'red' : 'run',
     });
   }
 
@@ -198,7 +206,8 @@ export function executorLines(view: DivanView): ExecutorLine[] {
       kind: kindOf('coding_agent'),
       machine: h.machine,
       doing: free ? tl('machineNothingAssigned') : h.reachable ? tl('machineNoQuotaLeft') : tl('machineMachineSilent'),
-      says: free ? 'idle' : 'unavailable',
+      says: free ? EXEC_SAYS.idle : EXEC_SAYS.unavailable,
+      status: free ? 'idle' : 'unavailable',
       tone: free ? 'ink3' : 'amber',
     });
   }
@@ -213,14 +222,15 @@ export function executorLines(view: DivanView): ExecutorLine[] {
     kind: kindOf('human'),
     machine: '',
     doing: mine.length ? youDoing(mine) : tl('machineNothingWaiting'),
-    says: mine.length ? `${mine.length} waiting` : 'idle',
+    says: mine.length ? tl('nWaiting', { n: mine.length }) : EXEC_SAYS.idle,
+    status: mine.length ? 'waiting' : 'idle',
     tone: mine.length ? 'amber' : 'ink3',
   });
 
   return out.sort((a, b) => rank(a) - rank(b));
 }
 
-const rank = (l: ExecutorLine) => EXEC_RANK[l.says] ?? (l.says.endsWith('waiting') ? 1 : 2);
+const rank = (l: ExecutorLine) => EXEC_RANK[l.status] ?? 2;
 
 function youDoing(cards: MergedCard[]): string {
   return cards.slice(0, 2).map((c) => c.title).join(' · ')
@@ -391,7 +401,7 @@ export function signIns(sources: SignInSource[], now: number, ago: Ago, stamp: S
 }
 
 function usedWords(chats: number, isDefault: boolean, machine: string): string {
-  if (chats) return `${chats} chat${chats === 1 ? '' : 's'} · ${machine}`;
+  if (chats) return `${chats === 1 ? tl('oneChat') : tl('nChats', { n: chats })} · ${machine}`;
   return isDefault ? tl('machineNewChats', { machine }) : tl('machineNothingYet', { machine });
 }
 
@@ -504,7 +514,7 @@ export function quotaVerdict(q: MergedQuota, t: Thresholds): QuotaVerdict {
     };
   }
   const left = q.left ?? 0;
-  const says = `${pct(left)} left`;
+  const says = tl('pctLeft', { pct: pct(left) });
   if (left <= t.stop) {
     return { state: 'stop', says, tone: 'red',
       body: tl('machineUnderTheYouSet', { pct: pct(t.stop) }) };
@@ -582,8 +592,8 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
       key: 'update',
       title: tl('shellUpdate'),
       note: tl('machineTheDaemonOnThis'),
-      says: !s.online ? 'offline'
-        : s.update ? (s.behind > 0 ? `${s.behind} behind` : tl('machinePanelBehindTheDaemon'))
+      says: !s.online ? tl('offline')
+        : s.update ? (s.behind > 0 ? tl('nBehind', { n: s.behind }) : tl('machinePanelBehindTheDaemon'))
         : s.version || tl('machineUpToDate'),
       tone: s.update ? 'amber' : 'ink3',
       action: tl('machineOpen'),
@@ -593,7 +603,7 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
       key: 'logs',
       title: tl('machineAgentLogs'),
       note: tl('machineEveryStepEveryAgent'),
-      says: `${s.chats} session${s.chats === 1 ? '' : 's'}`,
+      says: s.chats === 1 ? tl('oneSession') : tl('nSessions', { n: s.chats }),
       tone: 'ink3',
       action: tl('machineOpen'),
       goes: 'terminal',
@@ -604,7 +614,7 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
       note: tl('shellWhatTheAgentsWork'),
       says: s.signIns == null ? tl('machineNotReadYet')
         : s.wantingSignIns ? tl('machineWantYou', { wantingSignIns: s.wantingSignIns })
-        : `${s.signIns} connected`,
+        : tl('nConnected', { n: s.signIns }),
       tone: s.wantingSignIns ? 'amber' : 'ink3',
       action: tl('machineManage'),
       goes: 'accounts',
@@ -613,7 +623,7 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
       key: 'folders',
       title: tl('shellFolders'),
       note: tl('machineTheRepositoriesOnThis'),
-      says: `${s.folders} folder${s.folders === 1 ? '' : 's'}`,
+      says: s.folders === 1 ? tl('oneFolder') : tl('nFolders', { n: s.folders }),
       tone: 'ink3',
       action: tl('machineOpen'),
       goes: 'projects',
@@ -622,7 +632,7 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
       key: 'roots',
       title: tl('machineWhatAnAgentMay'),
       note: tl('machineTheFoldersOutsideWhich'),
-      says: s.roots ? `${s.roots} root${s.roots === 1 ? '' : 's'}` : tl('machineNotReported'),
+      says: s.roots ? (s.roots === 1 ? tl('oneRoot') : tl('nRoots', { n: s.roots })) : tl('machineNotReported'),
       tone: s.roots ? 'ink3' : 'amber',
       action: tl('machineChange'),
       goes: 'preferences',
