@@ -52,6 +52,7 @@ from . import link_peer
 from .push import send_push
 from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available, Busy as TranscriberBusy
 from .transcribe import known as transcribe_known, disable as transcribe_disable
+from . import attachments, config
 from .attachments import KINDS, discard_views, media_type_of, normalize_image, peaks, served_inert, sniff
 from .security import (ACCESS_EMAIL, SOCKET_PEER, ForgedTunnel, PathPolicy, TunnelAccess, TunnelGate,
                        TunnelLock, tunnel_via)
@@ -2609,6 +2610,12 @@ class Server:
         something the agent wants the person to see — a screenshot it took, a
         PDF it built. The second kind lives wherever the agent put it, so the
         rule is the path policy's: inside an allowed root and not a secret.
+        A third kind is a file in a chat's own TMPDIR (its scratch folder,
+        which the policy keeps out with the rest of the divan home): served
+        only when that same chat showed it, i.e. one of its messages carries
+        it as an attachment, and only while it is still inside that chat's
+        folder. Another chat's folder, the scratch root and the rest of the
+        home stay refused.
         `download=1` asks the browser to save rather than display. Anything
         that is not a picture, a recording, a PDF or plain text is a download
         whatever was asked, and nothing is shown with a way to run (see
@@ -2617,13 +2624,22 @@ class Server:
         self._device(authorization, cf_connecting_ip, token)
         p = Path(path).expanduser().resolve()
         uploaded = UPLOAD_DIR.resolve() in p.parents and p.is_file()
-        if not uploaded and not self.policy.is_servable(p):
+        if not uploaded and not self.policy.is_servable(p) and not self._shown_from_scratch(p):
             raise HTTPException(status_code=404, detail="not found")
         # Starlette's own guess, made here so that the decision is made on it.
         mt = media_type_of(p) or mimetypes.guess_type(p.name)[0] or "text/plain"
         inline, headers = served_inert(mt)
         return FileResponse(str(p), media_type=mt, headers=headers,
                             filename=p.name if download or not inline else None)
+
+    def _shown_from_scratch(self, p: Path) -> bool:
+        """A file in a chat's scratch folder that this same chat showed."""
+        try:
+            if config.SCRATCH_DIR.resolve() not in p.parents:
+                return False
+        except OSError:
+            return False
+        return any(attachments.in_chat_scratch(p, cid) for cid in self.db.chats_that_showed(str(p)))
 
     # ── the board (Plane) ──────────────────────────────────────────────────
     def plane_gateway(self, binds: list[str]):
