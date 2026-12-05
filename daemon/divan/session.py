@@ -936,6 +936,10 @@ class ChatSession:
             if seq is not None:
                 await self._broadcast_delivery(self.db.delivery_state(seq, "failed"))
                 self._owned_deliveries.discard(seq)
+            if isinstance(exc, Err) and exc.code == "busy":
+                # A sign-in being replaced lasts seconds, and nothing of this
+                # message was written down: a resend under the same id runs.
+                raise
             event = self.db.append_event(self.chat_id, "turn.error", {
                 "message": f"This message could not start. Send it again to retry: {exc}"})
             try:
