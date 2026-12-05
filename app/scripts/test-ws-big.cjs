@@ -41,6 +41,12 @@ const kit = require('./ws-live-kit.cjs');
 // between it and the daemon; loopback, even with the buffers pinned, holds
 // ~470 KB, so the rate is lower here for the same wait in the daemon.
 const RATE = 30 * 1024;
+// For the bare socket of part 1 only. macOS autotunes the loopback receive
+// buffer past the size slow_line pins: on 5 Dec 2026 a reader at 30 KB/s let a
+// sender get 0.7-1 MB ahead in 20 s, so the 1.36 MB list left under 20 s of
+// waiting in the daemon and nothing was dropped. At 4 KB/s even 1.2 MB held in
+// the buffers leaves the daemon waiting longer than its limit.
+const STALL = 4 * 1024;
 const FAST = 512 * 1024;             // for the 3 MB timeline: slow, but not 100 s slow
 const CHATS = 1000;
 
@@ -127,7 +133,7 @@ async function run() {
   const phones = [];
   try {
     const { token, chat_id: chat, big_chat: big, big_chars: bigChars } = peer.info;
-    px = await slowLine(py, peer.port, RATE);
+    px = await slowLine(py, peer.port, STALL);
 
     // ── 1 · before: the list in one frame ─────────────────────────────────
     // A bare socket that asks the way every build before #726 did — no parts —
@@ -153,6 +159,7 @@ async function run() {
     check('before: the drop line names the list, its size and what was sent before it',
       !!line && /chat\.list ok/.test(line) && /stuck_bytes=\d+/.test(line) && /sent_bytes=\d+/.test(line), line);
     if (line) console.log(`  before: ${line.replace(/^.*?WARNING /, '')}`);
+    px.rate(RATE);
 
     // ── 2 · after: the same list, in parts ────────────────────────────────
     const phone = kit.phone();
