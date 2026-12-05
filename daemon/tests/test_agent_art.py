@@ -177,3 +177,25 @@ def test_the_route_serves_the_pack_in_this_home(served):
         assert agent_art.PACK.parent == Path(os.environ["DIVAN_HOME"])
     finally:
         (agent_art.PACK / "avatar-5.png").unlink()
+
+
+def test_the_list_request_has_the_pack_in_this_home(served):
+    """`agent.looks`, as both clients ask it: the defaults, then a look this
+    home's pack adds, with a version that moves when the pack does."""
+    import asyncio
+
+    client, _ = served
+    # The server the route belongs to: the one this app was made by.
+    srv = next(r.endpoint.__self__ for r in client.app.routes if getattr(r, "path", "") == "/agent-art")
+    before = asyncio.run(srv.h_agent_looks(None, {}))
+    agent_art.PACK.mkdir(parents=True, exist_ok=True)
+    try:
+        (agent_art.PACK / "looks.json").write_text(json.dumps({"looks": [{"id": "pirate", "label": "Pirate"}]}))
+        (agent_art.PACK / "pirate.png").write_bytes(png("arr"))
+        after = asyncio.run(srv.h_agent_looks(None, {}))
+        assert [x["id"] for x in after["looks"]][-1] == "pirate"
+        assert [x["id"] for x in before["looks"]] == [x["id"] for x in after["looks"]][:-1]
+        assert after["version"] != before["version"]
+    finally:
+        (agent_art.PACK / "looks.json").unlink()
+        (agent_art.PACK / "pirate.png").unlink()
