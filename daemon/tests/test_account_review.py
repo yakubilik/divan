@@ -1691,12 +1691,17 @@ def test_released_chats_move_to_a_subscription_not_a_metered_default(host, tmp_p
         chat, _ = chat_session(host, tmp_path)
         await host._release_chats('a')
         assert host.db.get_chat(chat['id'])['account_id'] == 'b'
-        # With no subscription left, the chat is unbound as before.
+        # A spent subscription is still better than the key: the pool waits.
+        block(host, 'b')
         other = host.db.create_chat(provider='claude', model='dummy', cwd=str(tmp_path),
-                                    account_id='b', title='Dummy')
+                                    account_id='a', title='Dummy')
+        await host._release_chats('a')
+        assert host.db.get_chat(other['id'])['account_id'] == 'b'
+        # With no subscription left, the chat keeps the released id and
+        # refuses to run rather than falling to the key.
         host.accounts.pop('a')
         await host._release_chats('b')
-        assert host.db.get_chat(other['id'])['account_id'] is None
+        assert host.db.get_chat(other['id'])['account_id'] == 'b'
     asyncio.run(go())
 
 
@@ -1715,4 +1720,16 @@ def test_held_message_refused_by_replacement_fence_reports_its_failure(host, tmp
         assert caught.value.code == 'delivery_failed'
         assert host.db.tail_events(chat['id'], ('turn.error',), 1)
         await s.close()
+    asyncio.run(go())
+
+
+def test_an_agent_made_without_an_account_is_not_put_on_a_metered_default(host):
+    async def go():
+        host.accounts['default-claude'] = replace(host.accounts['default-claude'], api_key='dummy-metered')
+        host._signed_in = AsyncMock(return_value=True)
+        assert await host._live_account({'provider': 'claude', 'account_id': None}) is None
+        assert await host._unmetered_account('claude') in ('a', 'b')
+        for aid in ('a', 'b'):
+            host.accounts.pop(aid)
+        assert await host._unmetered_account('claude') is None
     asyncio.run(go())

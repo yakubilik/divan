@@ -1134,6 +1134,24 @@ class Server:
                 return aid
         return None
 
+    async def _unmetered_account(self, provider: str, exclude: set[str] = frozenset()) -> str | None:
+        """The best signed-in subscription of this tool, for work nobody chose
+        an account for: one with room first, a spent one rather than none (the
+        pool waits for its reset), never a key that bills per call. None when
+        there is none."""
+        if aid := await self._first_signed_in(provider, set(exclude)):
+            return aid
+        for aid in self.pool.order(provider):
+            a = self.accounts.get(aid)
+            if (aid not in exclude and a is not None and self.pool.allows_fallback(aid)
+                    and await self._signed_in(a) and self.pool.allows_fallback(aid)):
+                return aid
+        return None
+
+    def _default_metered(self, provider: str) -> bool:
+        a = self.accounts.get(acct.DEFAULT_ID + "-" + provider)
+        return a is not None and acct.is_metered(a)
+
     async def _live_account(self, chat: dict, failed: bool = False) -> str | None:
         """The sign-in a chat should run on instead of its own, or None to stay.
 
@@ -4833,7 +4851,8 @@ class Server:
         sign-in left — a resume id from one account is meaningless under
         another. Unbound, it would fall to the computer's own account, which
         may be a key that bills per call, and that is never chosen for the
-        person. With no subscription left it is unbound, as before."""
+        person: with no subscription left the chat keeps the released id and
+        refuses to run until one is chosen."""
         moved_to: dict[str, str | None] = {}
         for chat in self.db.list_chats(include_archived=True):
             if chat.get("account_id") != account_id:
@@ -4844,7 +4863,8 @@ class Server:
             await self.sessions.drop(chat["id"])
             provider = chat.get("provider") or "claude"
             if provider not in moved_to:
-                moved_to[provider] = await self._first_signed_in(provider, {account_id})
+                to = await self._unmetered_account(provider, {account_id})
+                moved_to[provider] = to or (account_id if self._default_metered(provider) else None)
             to = moved_to[provider]
             updated = self.db.update_chat(chat["id"], account_id=to, provider_session_id=None)
             await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
@@ -5298,6 +5318,11 @@ class Server:
         account_id = d.get("account_id") or None
         if not account_id and not self.cfg.demo:
             account_id = await self._live_account({"provider": provider, "account_id": None}) or None
+            if not account_id and self._default_metered(provider):
+                # Nobody chose this computer's own key for the agent.
+                account_id = await self._unmetered_account(provider)
+                if not account_id:
+                    raise Err("no_account", "Choose an account for this agent: there is no subscription sign-in to run it on.")
         quiet = None
         if d.get("quiet_hours"):
             try:
