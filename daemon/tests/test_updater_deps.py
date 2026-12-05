@@ -13,6 +13,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -607,3 +609,34 @@ def test_interrupted_merge_restores_revision_before_returning(env, repos, monkey
         assert not asyncio.run(u.apply())["ok"]
     assert _git(repos.work, "rev-parse", "HEAD") == repos.start
     assert not u.state["busy"]
+
+
+def test_cancel_during_environment_switch_keeps_code_and_environment_together(
+        env, repos, monkeypatch):
+    py = _fake_python(env.bin, env.log, pip=True)
+    target = _commit_dep(repos.other, "b")
+    u = _updater(repos.work, py, [])
+    switching = threading.Event()
+    real_activate = u._activate_environment
+    def slow_activate(staged):
+        switching.set()
+        time.sleep(.3)
+        real_activate(staged)
+    monkeypatch.setattr(u, "_activate_environment", slow_activate)
+    async def run():
+        task = asyncio.create_task(u.apply())
+        while not switching.is_set():
+            await asyncio.sleep(.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    try:
+        asyncio.run(run())
+        # The switch completed, so the checkout keeps the code it was made for.
+        assert _git(repos.work, "rev-parse", "HEAD") == target
+        assert py.parent.parent.is_symlink()
+        assert not u.state["busy"]
+    finally:
+        if u._environment_lock is not None:
+            os.close(u._environment_lock)
+            u._environment_lock = None

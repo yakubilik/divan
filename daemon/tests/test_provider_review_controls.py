@@ -477,7 +477,9 @@ def test_catalog_helper_is_reaped_on_every_exit(monkeypatch, outcome):
         spawn = AsyncMock(return_value=proc)
         monkeypatch.setattr(codex.asyncio, 'create_subprocess_exec', spawn)
         monkeypatch.setattr(codex, '_live_models', None)
-        task = asyncio.create_task(codex.live_models(timeout=.01))
+        # A cancel must arrive before the timeout, even on a loaded machine.
+        task = asyncio.create_task(codex.live_models(
+            timeout=30 if outcome == 'cancel' else .01))
         if outcome == 'cancel':
             # The CLI is looked up in a thread first; cancel once the helper runs.
             while not spawn.await_count:

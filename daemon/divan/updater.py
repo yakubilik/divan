@@ -876,7 +876,9 @@ class Updater:
                 return {"ok": True}
         except BaseException as exc:
             detail = str(exc) or type(exc).__name__
-            if merged:
+            # A cancellation that arrives while the switch runs lets it
+            # finish; the new code then stays with the new environment.
+            if merged and not activated:
                 rolled_back = await self._rollback(before, target)
                 if not rolled_back:
                     detail += "; checkout rollback refused to preserve concurrent work"
