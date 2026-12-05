@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import time
 import tomllib
@@ -114,8 +115,10 @@ def targets(home: Path) -> list[Path]:
                     continue
                 # A folder can be readable but not searchable (a device dump
                 # in a chat's scratch): its names list, but none can be stat'ed.
+                # os.lstat, not Path.is_symlink: from Python 3.14 the latter
+                # answers False instead of raising when it cannot stat.
                 try:
-                    if p.is_symlink():
+                    if stat.S_ISLNK(os.lstat(p).st_mode):
                         continue
                 except OSError:
                     continue
