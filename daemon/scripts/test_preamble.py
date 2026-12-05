@@ -98,6 +98,27 @@ def offline() -> None:
     finally:
         preamble.STYLE_PATH = real
 
+    print("\nlonger work starts with one line, and tool calls are not recapped")
+    flat = " ".join(text.split())
+    style = " ".join(preamble.house_style().split())
+    for where, body in (("the preamble", flat), ("the house style", style)):
+        for label, needle in [
+            ("before work longer than a second or two",
+             "Before work that takes more than a second or two"),
+            ("and on the first reply of a chat that uses tools",
+             "on the first reply of a chat that uses tools"),
+            ("one short line in the person's language",
+             "one short line in the person's language saying what you are starting"),
+            ("one line only, no plan", "One line, no plan"),
+        ]:
+            check(needle.lower() in body.lower(), f"{where}: {label}", f"missing {needle!r}")
+    check("recapping them after they ran is noise" in flat,
+          "the preamble still bans recapping tool calls")
+    check("no recap of the tool calls once they ran" in style,
+          "the house style still bans it too")
+    check("Narrating them back is noise" not in flat and "One clause at most" not in style,
+          "the old rules that made agents start silently are gone")
+
     print("\nan account that is the computer's own login still reads")
     anon = preamble.build(a_config(), a_provider_config(account_id=None), "claude")
     check("the computer's own login" in anon, "it says so rather than showing None")

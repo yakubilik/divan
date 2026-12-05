@@ -1,0 +1,14 @@
+{
+  "looks": [
+    {"id": "doctor", "label": "Doctor", "poses": ["face", "front", "back", "walk-front"]},
+    {"id": "engineer", "label": "Engineer", "poses": ["face", "front", "back", "walk-front"]},
+    {"id": "avatar-1", "label": "Student 1"},
+    {"id": "avatar-2", "label": "Student 2"},
+    {"id": "avatar-3", "label": "Student 3"},
+    {"id": "avatar-4", "label": "Student 4"},
+    {"id": "avatar-5", "label": "Student 5"},
+    {"id": "avatar-6", "label": "Student 6"},
+    {"id": "avatar-7", "label": "Student 7"},
+    {"id": "avatar-8", "label": "Student 8"}
+  ]
+}

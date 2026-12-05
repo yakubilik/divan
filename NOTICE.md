@@ -29,10 +29,11 @@ the user asks for them.
 
 ## Agent characters
 
-The pictures in `web/public/agents/` are Skola Labs' student characters from
+The pictures in `daemon/divan/agent_art/` are Skola Labs' student characters from
 Evren (evren.skolalabs.com), used here with Skola Labs' permission. They are not
 covered by this repository's MIT licence; using them elsewhere needs Skola
-Labs' own permission.
+Labs' own permission. A pack a person puts in their own daemon's home
+(docs/AGENT-ART.md) is theirs and outside this notice.
 
 ## Code adapted from other projects
 
