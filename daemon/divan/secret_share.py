@@ -25,7 +25,7 @@ import re
 import subprocess
 import time
 
-from . import secrets
+from . import keychain, secrets
 
 TTL_S = 3600
 SERVICE = r"rac-secret-[a-z0-9][a-z0-9-]{1,80}"
@@ -95,7 +95,8 @@ def read(service: str, timeout: float = 10.0) -> str | None:
     if not valid_service(service):
         return None
     try:
-        r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", service, "-g"],
+        r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", service, "-g",
+                            *keychain.args()],
                            capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
