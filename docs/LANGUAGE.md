@@ -32,6 +32,10 @@ the English of their string tables.
 | Push notifications | `PUSH_TEXT`, `LINK_PUSH_TEXT`, `TUNNEL_PUSH_TEXT`, `CAPTCHA_PUSH_TEXT` in `daemon/divan/server.py` | `<lang>/daemon/server.json`: `push_text`, `link_push`, `tunnel_push`, `captcha_push` |
 | The queue's pushes | `PUSH_LINE` in `ustabasi/ustabasi/notify.py` | `<lang>/daemon/server.json`: `ustabasi_push` |
 
+A queue push is the ticket's title and the words for what happened (`PUSH_LINE`);
+a title too long for the banner is shortened, never those words, so a phone
+in another language always gets them in its own (`ustabasi/bin/divan_push.py`).
+
 The app and the panel `{"strings": {key: text}}` packs reach the clients
 through `lang.get` (docs/PROTOCOL.md). A pushed notification is worded on the
 computer, in the language of the phone it goes to: the app sends its language
@@ -82,6 +86,12 @@ It exits 0 when nothing is missing and no placeholder is unknown, and 1
 otherwise. The suites check the same thing when the machine running them has
 the pack (`app/scripts/test-language.cjs`, `web/scripts/test-language.mjs`);
 without one, as on GitHub, they skip that part.
+
+A key in the table only helps if the screens read it. `web/scripts/test-language-ui.mjs`
+(`npm run test:ui` in `web/`) opens every page of the panel in a browser with a
+made-up pack that wraps each key's English in `«…»`, and fails on any visible
+text the panel wrote without the markers: English written straight into a
+screen. With English chosen, or no pack, it checks that no marker shows at all.
 
 ## Writing Turkish
 
