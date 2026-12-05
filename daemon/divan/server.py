@@ -46,7 +46,7 @@ from . import agents, projectmarks, tools
 from . import fleet as fleetmod
 from . import link_peer
 from .push import send_push
-from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available
+from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available, Busy as TranscriberBusy
 from .transcribe import known as transcribe_known, disable as transcribe_disable
 from .attachments import KINDS, discard_views, media_type_of, normalize_image, peaks, served_inert, sniff
 from .security import (ACCESS_EMAIL, SOCKET_PEER, ForgedTunnel, PathPolicy, TunnelAccess, TunnelGate,
@@ -2092,8 +2092,16 @@ class Server:
         # tag that is not a language at all is dropped rather than refused:
         # detection is a worse answer than being told, not a wrong one.
         lang = lang.strip().lower().split("-")[0]
-        t = await dictate(data, lead, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None,
-                          peek=peek == "1")
+        try:
+            t = await dictate(data, lead, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None,
+                              peek=peek == "1")
+        except TranscriberBusy:
+            # The panel retries a finished phrase after Retry-After and then
+            # tells the speaker it was not written; an empty 200 lost it.
+            raise HTTPException(status_code=429, detail="transcriber busy",
+                                headers={"Retry-After": "2"})
+        except TimeoutError:
+            raise HTTPException(status_code=504, detail="dictation took too long")
         text = (t or {}).get("text", "").strip()
         if prompt and text and text.rstrip(".") in prompt:
             text = ""

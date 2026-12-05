@@ -57,14 +57,30 @@ _audio_admission: WeakValueDictionary = WeakValueDictionary()
 _audio_tasks: set[asyncio.Task] = set()
 
 
-async def _audio_work(fn, *args, timeout: float, peek=False, source: Path | None = None):
+class Busy(Exception):
+    """Every audio slot is taken. Dictation says so (the panel retries or
+    tells the speaker) instead of answering with no words."""
+
+
+async def _audio_work(fn, *args, timeout: float, peek=False, wait=False,
+                      source: Path | None = None):
+    """`peek` gives up quietly (None) when whisper is busy at all; `wait`
+    queues for a slot until the deadline; anything else raises `Busy` when
+    every slot is taken."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     gate = _audio_gates.setdefault(loop, asyncio.Lock())
     slots = _audio_admission.setdefault(loop, asyncio.Semaphore(workers.LIMIT))
-    if slots.locked() or (peek and gate.locked()):
+    if peek and (slots.locked() or gate.locked()):
         return None
-    await slots.acquire()
+    if wait:
+        # Waiting here holds no thread and no file copy: a voice note keeps
+        # its turn rather than being stored without a transcript.
+        await asyncio.wait_for(slots.acquire(), timeout=max(0, deadline - loop.time()))
+    elif slots.locked():
+        raise Busy
+    else:
+        await slots.acquire()
     private: list[Path] = []
 
     def snapshot():
@@ -252,16 +268,16 @@ def _transcribe_sync(path: Path, prompt: str | None = None) -> dict | None:
 async def transcribe(path: Path, prompt: str | None = None) -> dict | None:
     deadline = asyncio.get_running_loop().time() + 900
     try:
-        if not await _audio_work(available, timeout=900):
+        if not await _audio_work(available, timeout=900, wait=True):
             return None
         remaining = deadline - asyncio.get_running_loop().time()
-        backend = await _audio_work(_backend, timeout=remaining)
+        backend = await _audio_work(_backend, timeout=remaining, wait=True)
         if backend is None:
             return None
         # The very first call may have to download the model; give it longer.
         timeout = 240 if backend == "mlx" or _fw_model is not None else 900
         remaining = deadline - asyncio.get_running_loop().time()
-        return await _audio_work(_transcribe_sync, prompt, source=path,
+        return await _audio_work(_transcribe_sync, prompt, source=path, wait=True,
                                  timeout=min(timeout, remaining))
     except Exception as exc:
         log.warning("transcription failed: %s", exc)
@@ -366,7 +382,11 @@ PEEK_MODEL = os.environ.get("DIVAN_VOICE_STT_MODEL", "").strip() or "mlx-communi
 async def dictate(data: bytes, prompt: str | None = None, language: str | None = None,
                   peek: bool = False) -> dict | None:
     """`peek` is a look at a phrase still being spoken: the small model, and
-    nothing at all rather than a wait when whisper is busy."""
+    nothing at all rather than a wait when whisper is busy.
+
+    A finished phrase is never answered with silence it did not contain:
+    `Busy` when every audio slot is taken and `TimeoutError` past the
+    deadline reach the caller, which tells the panel (429 and 504)."""
     deadline = asyncio.get_running_loop().time() + 300
     try:
         if not await _audio_work(available, peek=peek, timeout=300):
@@ -374,6 +394,10 @@ async def dictate(data: bytes, prompt: str | None = None, language: str | None =
         return await _audio_work(
             pcm, data, prompt, language, PEEK_MODEL if peek else None, not peek, peek=peek,
             timeout=deadline - asyncio.get_running_loop().time())
+    except (Busy, TimeoutError):
+        if peek:
+            return None
+        raise
     except Exception as exc:
         log.warning("dictation failed: %s", exc)
         return None

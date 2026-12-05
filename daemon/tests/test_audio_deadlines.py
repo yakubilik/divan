@@ -1,6 +1,8 @@
 """Audio deadlines release requests while workers retain their own inputs."""
 import asyncio
+import json
 import threading
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -93,7 +95,10 @@ def test_dictation_deadline_includes_backend_probe(monkeypatch, stage):
         try:
             assert await asyncio.to_thread(entered.wait, 1)
             done, _ = await asyncio.wait({task}, timeout=.2)
-            assert done and await task is None
+            # Past the deadline the panel must hear so (504), not get no words.
+            assert done
+            with pytest.raises(TimeoutError):
+                await task
         finally:
             finish.set()
             await asyncio.gather(task, return_exceptions=True)
@@ -116,7 +121,7 @@ def test_expired_audio_keeps_one_model_worker_and_bounded_admission(monkeypatch)
             assert len(done) == len(jobs)
             results = await asyncio.gather(*jobs, return_exceptions=True)
             assert sum(isinstance(result, TimeoutError) for result in results) == workers.LIMIT
-            assert sum(result is None for result in results) == workers.LIMIT * 2
+            assert sum(isinstance(result, transcribe.Busy) for result in results) == workers.LIMIT * 2
             await asyncio.sleep(0)
             assert len(transcribe._audio_tasks) == 1 and calls == [0]
             assert await workers.run(lambda: True)
@@ -229,4 +234,96 @@ def test_expired_before_dispatch_still_removes_private_snapshot(tmp_path, monkey
         await asyncio.gather(*transcribe._audio_tasks, return_exceptions=True)
         assert not list(tmp_path.glob("divan-transcribe-*"))
         assert not transcribe._audio_tasks
+    asyncio.run(run())
+
+
+async def dictate_request(srv, query=b""):
+    messages = []
+    sent = []
+    async def receive():
+        if sent:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        sent.append(1)
+        return {"type": "http.request", "body": b"\0\0" * 160, "more_body": False}
+    await srv.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                   "method": "POST", "path": "/dictate", "raw_path": b"/dictate",
+                   "query_string": query, "scheme": "http",
+                   "headers": [(b"content-type", b"application/octet-stream")],
+                   "client": ("127.0.0.1", 1234), "server": ("dummy", 80)},
+                  receive, AsyncMock(side_effect=messages.append))
+    start = next(m for m in messages if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
+    return start["status"], dict(start["headers"]), body
+
+
+def hold_every_audio_slot(finish, entered):
+    def slow(*args):
+        entered.set()
+        assert finish.wait(3)
+        return {"text": "Dummy"}
+    return [asyncio.create_task(transcribe._audio_work(slow, timeout=5))
+            for _ in range(workers.LIMIT)]
+
+
+def test_dictation_refused_for_full_audio_slots_answers_429(upload_server, monkeypatch):
+    finish, entered = threading.Event(), threading.Event()
+    monkeypatch.setattr(transcribe, "available", lambda: True)
+    monkeypatch.setattr(transcribe, "pcm", lambda *a: pytest.fail("Refused phrase must not run"))
+    upload_server.learn_transcription = AsyncMock(return_value=True)
+    async def run():
+        holders = hold_every_audio_slot(finish, entered)
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            status, headers, _ = await dictate_request(upload_server)
+            # An empty 200 here lost the phrase; the panel retries on 429.
+            assert status == 429 and headers[b"retry-after"] == b"2"
+            # A look at a phrase still being spoken stays quiet.
+            status, _, body = await dictate_request(upload_server, b"peek=1")
+            assert status == 200 and json.loads(body)["text"] == ""
+        finally:
+            finish.set()
+            await asyncio.gather(*holders, return_exceptions=True)
+            await asyncio.gather(*transcribe._audio_tasks, return_exceptions=True)
+    asyncio.run(run())
+
+
+def test_dictation_past_its_deadline_answers_504(upload_server, monkeypatch):
+    finish = threading.Event()
+    monkeypatch.setattr(transcribe, "available", lambda: True)
+    monkeypatch.setattr(transcribe, "pcm", lambda *a: finish.wait(3))
+    wait_for = asyncio.wait_for
+    monkeypatch.setattr(transcribe.asyncio, "wait_for", lambda aw, timeout: wait_for(aw, .03))
+    upload_server.learn_transcription = AsyncMock(return_value=True)
+    async def run():
+        try:
+            status, _, _ = await dictate_request(upload_server)
+            assert status == 504
+            status, _, body = await dictate_request(upload_server, b"peek=1")
+            assert status == 200 and json.loads(body)["text"] == ""
+        finally:
+            finish.set()
+            await asyncio.gather(*transcribe._audio_tasks, return_exceptions=True)
+    asyncio.run(run())
+
+
+def test_voice_note_waits_for_a_full_audio_slot_instead_of_no_transcript(tmp_path, monkeypatch):
+    source = tmp_path / "voice.wav"
+    source.write_bytes(b"dummy recording")
+    finish, entered = threading.Event(), threading.Event()
+    monkeypatch.setattr(transcribe, "available", lambda: True)
+    monkeypatch.setattr(transcribe, "_backend", lambda: "mlx")
+    monkeypatch.setattr(transcribe, "_transcribe_sync", lambda path, prompt: {"text": "Dummy note"})
+    async def run():
+        holders = hold_every_audio_slot(finish, entered)
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            note = asyncio.create_task(transcribe.transcribe(source))
+            await asyncio.sleep(.05)
+            assert not note.done(), "A voice note queues for a slot, it is not refused"
+            finish.set()
+            assert await asyncio.wait_for(note, 2) == {"text": "Dummy note"}
+        finally:
+            finish.set()
+            await asyncio.gather(*holders, return_exceptions=True)
+            await asyncio.gather(*transcribe._audio_tasks, return_exceptions=True)
     asyncio.run(run())

@@ -343,6 +343,17 @@ def test_words_begun_before_a_proposal_are_still_answered(tmp_path):
     asyncio.run(run())
 
 
+def test_a_no_begun_before_a_proposal_still_cancels_it(tmp_path):
+    async def run():
+        call, srv, _ = make_call(tmp_path)
+        await call._line(do("stop", "c1"))
+        await read_back(call)
+        assert call.pending is not None
+        await call._event(heard("No.", proposal=None))
+        assert srv.stopped == [] and call.pending is None
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("caller", ["tools", "queue"])
 @pytest.mark.parametrize("ending", ["cancel", "timeout"])
 def test_helper_callers_reap_owned_processes(tmp_path, monkeypatch, caller, ending):
@@ -691,5 +702,7 @@ def test_voice_work_does_not_occupy_chat_workers(tmp_path, monkeypatch):
             assert await asyncio.wait_for(workers.run(lambda: True), timeout=.5)
         finally:
             finish.set()
-            await asyncio.gather(*jobs)
+            results = await asyncio.gather(*jobs, return_exceptions=True)
+        # Dictation may be told the slots are full; nothing else may fail.
+        assert all(r is None or isinstance(r, transcribe.Busy) for r in results)
     asyncio.run(run())
