@@ -440,3 +440,9 @@ from the retained release and configuration. Old releases are not pruned by the
 patch script. A later manual Compose invocation must include the same operator
 files followed by `-f docker-compose.divan.yml` to retain the patch; rerun the
 patch script after upgrading Plane's image.
+
+## A dev server through the tunnel
+
+`divan preview <port> --at <hostname>` prints a link to a dev server on this
+computer's loopback, served under `/preview/<port>/` by the same door and
+held to the same rules as `/files`. See [PREVIEW.md](PREVIEW.md).

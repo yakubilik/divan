@@ -226,6 +226,11 @@ class Config:
     # phone's own TLS is inside, and the tunnel reads none of it. Empty is none.
     link_tunnel: str = ""
     tunnel_allow_ips: list[str] = field(default_factory=list)
+    # The loopback ports `/preview/<port>/` may reach (preview.py,
+    # docs/PREVIEW.md), "LO-HI". Empty is this macOS user's own hundred on a
+    # shared Mac: 20000 + (uid - 500) * 100 and the 99 after it. Written by
+    # hand and re-read like the tunnel's settings; a typo allows no port.
+    preview_ports: str = ""
     # Cloudflare Access in front of the tunnel's hostname: a sign-in at the
     # edge, which then puts a signed token on every request it lets through.
     # The team is the name in `<team>.cloudflareaccess.com` and the aud is the
@@ -425,6 +430,8 @@ class Config:
             "tunnel_access_team": self.tunnel_access_team,
             "tunnel_access_aud": self.tunnel_access_aud,
             "tunnel_access_emails": self.tunnel_access_emails,
+            # Only when somebody wrote one: the default is a formula, not a value.
+            **({"preview_ports": self.preview_ports} if self.preview_ports else {}),
             "people": self.people,
             "allowed_roots": self.allowed_roots,
             "default_cwd": self.default_cwd,
@@ -658,6 +665,8 @@ class Config:
         people = raw.get("people", {})
         if isinstance(people, dict):
             self.people = people
+        ports = raw.get("preview_ports", "")
+        self.preview_ports = ports if isinstance(ports, str) else ""
         # Plane is written by hand as well, and the same save would undo it.
         plane = raw.get("plane", {})
         if isinstance(plane, dict):

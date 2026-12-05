@@ -259,6 +259,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             await screen.close_inputs()
             await srv.terms.close_all()
             await srv.talk.stop()
+            await srv.preview_close()
 
     asyncio.run(main())
 
@@ -523,6 +524,65 @@ def cmd_web(args: argparse.Namespace) -> None:
     if not args.no_open and not args.at:
         import webbrowser
         webbrowser.open(url)
+
+
+def cmd_preview(args: argparse.Namespace) -> None:
+    """Print a link that shows a dev server on this computer's loopback through
+    the daemon (`/preview/<port>/`, docs/PREVIEW.md), and the base path the dev
+    server has to be started with.
+
+    The link is good once and for ten minutes; opening it leaves a cookie for
+    twelve hours. It belongs to a device of its own, `Preview` (or `--name`),
+    made the first time and reused after, so `divan revoke` on it ends every
+    preview it opened. With `--at` the device is the tunnel's and the link is
+    the tunnel's hostname, as for `divan web --at`.
+    """
+    from . import preview as pv
+    from .config import tailscale_ip
+    cfg = Config.load()
+    port = args.port
+    rng = pv.allowed_range(cfg.preview_ports)
+    if pv.port_of(str(port), cfg.preview_ports) is None:
+        where = f"{rng[0]}-{rng[1]}" if rng else "none (set preview_ports in config.toml)"
+        print(f"Port {port} is not open to previews. This computer's preview ports: {where}",
+              file=sys.stderr)
+        sys.exit(2)
+    if not _already_serving(cfg.port):
+        print(f"Nothing answers on port {cfg.port}. Start it first: divan serve", file=sys.stderr)
+        sys.exit(2)
+    tunnel = bool(args.at)
+    dev = next((d for d in cfg.devices.values() if d.name == args.name and d.tunnel == tunnel), None)
+    if dev is None:
+        # Its token is never shown: the preview cookie names the device, and
+        # nothing else ever has to present it.
+        dev, _ = cfg.add_device(args.name, tunnel=tunnel)
+    ticket = pv.mint_ticket(pv.load_key(pv.key_path(CONFIG_DIR)), port, dev.id, keep=args.keep_prefix)
+    if args.at:
+        origin = f"https://{args.at}"
+    else:
+        binds = [b for b in cfg.resolve_bind() if not b.startswith("127.")]
+        host = tailscale_ip() or (binds[0] if binds else "127.0.0.1")
+        origin = f"http://{host}:{cfg.port}"
+    base = pv.prefix(port) + "/"
+    print(f"Device: {dev.name} ({dev.id})")
+    print(f"Link (good once, for {pv.TICKET_TTL_S // 60} minutes):")
+    print(f"{origin}{base}?{pv.TICKET_PARAM}={ticket}")
+    print(f"Base path: {base}")
+    if args.keep_prefix:
+        print(f"This link asks the dev server for {base}<path> as it is. Start it with that base")
+        print("path, so it serves there and its pages link to it:")
+        print(f"  vite --host 127.0.0.1 --port {port} --base {base}")
+        print(f"  next dev -H 127.0.0.1 -p {port}   with basePath: '{pv.prefix(port)}' in next.config.js")
+    else:
+        print(f"This link asks the dev server for {base}<path> as /<path>. Its pages must link")
+        print(f"under {base}: relative links, or absolute ones built from X-Forwarded-Prefix.")
+        print("A dev server started with the base path (vite --base, Next basePath) wants the")
+        print(f"path kept instead: divan preview {port} --keep-prefix" + (f" --at {args.at}" if args.at else ""))
+    if not pv.listening(port):
+        print(f"\nNote: nothing is listening on 127.0.0.1:{port} yet; the link answers 502 until it is.")
+    if args.at and not cfg.tunnel_allow_ips and cfg.tunnel_access() is None:
+        print("\nNote: tunnel_allow_ips is empty, so the tunnel will refuse this"
+              "\naddress along with every other. See docs/TUNNEL.md.")
 
 
 def _device_line(d) -> str:
@@ -1163,6 +1223,14 @@ def main() -> None:
     s.add_argument("--at", metavar="HOSTNAME",
                    help="a tunnel's hostname: print a link for a browser elsewhere (docs/TUNNEL.md)")
     s.set_defaults(fn=cmd_web)
+    s = sub.add_parser("preview", help="a link to a dev server on this computer's loopback (docs/PREVIEW.md)")
+    s.add_argument("port", type=int)
+    s.add_argument("--at", metavar="HOSTNAME",
+                   help="a tunnel's hostname: the link is for a browser elsewhere (docs/TUNNEL.md)")
+    s.add_argument("--name", default="Preview", help="the device the link belongs to (default: Preview)")
+    s.add_argument("--keep-prefix", action="store_true",
+                   help="ask the dev server for /preview/PORT/<path> unchanged: one started with that base path")
+    s.set_defaults(fn=cmd_preview)
     _project_parser(sub)
     s = sub.add_parser("demo-seed", help="put a sample product, cards and chat on a demo machine")
     s.set_defaults(fn=cmd_demo_seed)

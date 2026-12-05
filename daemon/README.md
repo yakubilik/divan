@@ -69,6 +69,7 @@ divan web                  # open the desktop panel, paired
 divan devices              # every paired device: tunnel or not, last seen, last address
 divan revoke <id>          # cut one off
 divan unlock <ip>          # lift a tunnel lock on an address, no restart (docs/TUNNEL.md)
+divan preview <port>       # a link to a dev server on loopback, through this door (docs/PREVIEW.md)
 divan project list         # the board's products, and what is unclaimed
 divan project create NAME --repo PATH --kind app --purpose "..." --started 2026-03-01
 divan project update NAME --purpose "..." --repo PATH   # or an id, or a slug

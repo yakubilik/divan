@@ -49,6 +49,7 @@ from .errors import Err
 from . import agents, projectmarks, tools
 from . import fleet as fleetmod
 from . import link_peer
+from . import preview as previewmod
 from .push import send_push
 from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available, Busy as TranscriberBusy
 from .transcribe import known as transcribe_known, disable as transcribe_disable
@@ -143,6 +144,9 @@ if isinstance(_TR.get("tunnel_push"), dict):
 # for what it missed, which is a round trip, not a dead chat.
 OUTBOX_MAX = 1024
 REQUESTS_MAX = 32
+#: Every method a dev server may be asked with through /preview/<port>/.
+PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
 # The largest attachment /upload takes, and the size it is read in.
 UPLOAD_MAX = 100 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
@@ -488,6 +492,15 @@ class Server:
         # that computer (fleet.py). Before the panel, which would take any path.
         self.app.websocket("/peer/{peer_id}/ws")(self.peer_ws)
         self.app.api_route("/peer/{peer_id}/{rest:path}", methods=["GET", "POST"])(self.peer_http)
+        # A dev server on this computer's loopback, through this door
+        # (preview.py, docs/PREVIEW.md). Before the panel, which would take any path.
+        self.preview_key = previewmod.load_key(previewmod.key_path(CONFIG_DIR))
+        self.preview_used = previewmod.Used()
+        self.preview_clock = time.time
+        self._preview_client: tuple[asyncio.AbstractEventLoop, object] | None = None
+        self.app.api_route("/preview/{port}", methods=PREVIEW_METHODS)(self.preview_bare)
+        self.app.api_route("/preview/{port}/{rest:path}", methods=PREVIEW_METHODS)(self.preview_http)
+        self.app.websocket("/preview/{port}/{rest:path}")(self.preview_ws)
         self._mount_panel()
         # The board mirror runs one at a time (`_mirrored_queue`): two of them
         # over one database connection is what left the board a poll behind
@@ -2678,6 +2691,183 @@ class Server:
             return base if base and plane_gw.shared_domain(host, urlsplit(base).hostname or "") else ""
         h = f"[{host}]" if ":" in host else host
         return f"http://{h}:{self.cfg.port + 1}"
+
+    # ── previews (preview.py) ──────────────────────────────────────────────
+    async def h_preview_open(self, dev: Device, d: dict) -> dict:
+        """A link that opens the dev server on `port` for this device: good
+        once, for ten minutes, through the door this device uses."""
+        try:
+            port = int(d.get("port"))
+        except (TypeError, ValueError):
+            raise Err("bad_request", "port must be a number")
+        if self._preview_port(str(port)) is None:
+            raise Err("forbidden", f"port {port} is not in this computer's preview range")
+        now = self.preview_clock()
+        keep = d.get("keep_prefix") is True
+        ticket = previewmod.mint_ticket(self.preview_key, port, dev.id, now, keep=keep)
+        base = previewmod.prefix(port) + "/"
+        return {"port": port, "base": base, "keep_prefix": keep, "path": f"{base}?{previewmod.TICKET_PARAM}={ticket}",
+                "ticket": ticket, "expires_at": int(now) + previewmod.TICKET_TTL_S,
+                "listening": await asyncio.to_thread(previewmod.listening, port)}
+
+    def _preview_port(self, text: str) -> int | None:
+        """The port in a preview path if `preview_ports` allows it, read as the
+        file says now: a hand edit needs no restart."""
+        self.cfg.refresh_tunnel()
+        return previewmod.port_of(text, self.cfg.preview_ports)
+
+    def _preview_door(self, device_id: str | None, via: str | None) -> Device | None:
+        """The device a ticket or cookie was made for, if it is still paired and
+        this request came in by its door: a tunnel device only through the
+        tunnel and not while the address is locked, any other only off it —
+        the rule `_admit` holds a token to."""
+        if not device_id:
+            return None
+        self.cfg.reload_devices()
+        dev = self.cfg.devices.get(device_id)
+        if dev is None:
+            return None
+        if via is None:
+            return None if dev.tunnel else dev
+        if self.tunnel_lock.locked_until(self.cfg.tunnel_key(via)) is not None:
+            return None
+        return dev if dev.tunnel else None
+
+    def _preview_http_client(self):
+        """One connection pool per event loop: a test client runs each on its own."""
+        import httpx
+        loop = asyncio.get_running_loop()
+        if self._preview_client is None or self._preview_client[0] is not loop:
+            # No proxy from the environment (trust_env), no redirect followed:
+            # the only place this client goes is 127.0.0.1.
+            self._preview_client = (loop, httpx.AsyncClient(
+                trust_env=False, follow_redirects=False,
+                timeout=httpx.Timeout(connect=5.0, read=None, write=None, pool=30.0),
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16)))
+        return self._preview_client[1]
+
+    async def preview_close(self) -> None:
+        """Let go of the dev servers' connections, at shutdown."""
+        held, self._preview_client = self._preview_client, None
+        if held is not None and held[0] is asyncio.get_running_loop():
+            await held[1].aclose()
+
+    def _is_device_token(self, token: str) -> bool:
+        return bool(token) and (self.cfg.find_device_by_token(token) is not None
+                                or self.cfg.was_revoked(token))
+
+    @staticmethod
+    def _preview_refused(status: int, text: str) -> Response:
+        return Response(text + "\n", status_code=status, media_type="text/plain",
+                        headers={"Cache-Control": "no-store"})
+
+    async def preview_bare(self, request: Request, port: str) -> Response:
+        """`/preview/5173` is `/preview/5173/`: the cookie's path ends in a slash."""
+        if self._preview_port(port) is None:
+            return self._preview_refused(403, f"port {port} is not open to previews")
+        qs = request.url.query
+        return Response(status_code=308, headers={
+            "Location": f"/preview/{port}/" + (f"?{qs}" if qs else ""), "Cache-Control": "no-store"})
+
+    async def preview_http(self, request: Request, port: str, rest: str) -> Response:
+        p = self._preview_port(port)
+        if p is None:
+            return self._preview_refused(403, f"port {port} is not open to previews")
+        peer = request.client.host if request.client else None
+        try:
+            via = tunnel_via(request.headers.get("cf-connecting-ip"), peer)
+        except ForgedTunnel:
+            return self._preview_refused(403, "forbidden")
+        proto = "https" if via is not None or request.url.scheme == "https" else "http"
+        now = self.preview_clock()
+        ticket = request.query_params.get(previewmod.TICKET_PARAM)
+        if ticket is not None and request.method in ("GET", "HEAD"):
+            got = previewmod.read_ticket(self.preview_key, ticket, now)
+            # A ticket minted before this daemon started may already have been
+            # spent with the one before it, which kept the record of that.
+            if got is None or got.port != p or got.minted < int(self.started) \
+                    or not self.preview_used.spend(got.nonce, got.minted, now):
+                return self._preview_refused(401, "this preview link was used or has expired: "
+                                                  f"run `divan preview {p}` again")
+            dev = self._preview_door(got.device, via)
+            if dev is None:
+                return self._preview_refused(401, "this preview link is not for this device or door")
+            log.info("preview of port %d opened by %s (%s)", p, dev.name, dev.id)
+            clean = previewmod.clean_query(request.url.query)
+            path = (request.scope.get("raw_path") or request.url.path.encode()).decode("latin-1")
+            cookie = (f"{previewmod.COOKIE}={previewmod.mint_cookie(self.preview_key, p, dev.id, now, keep=got.keep)}; "
+                      f"Path={previewmod.prefix(p)}/; Max-Age={previewmod.COOKIE_TTL_S}; HttpOnly; "
+                      f"SameSite=Lax" + ("; Secure" if proto == "https" else ""))
+            return Response(status_code=303, headers={
+                "Location": path + (f"?{clean}" if clean else ""),
+                "Set-Cookie": cookie, "Cache-Control": "no-store"})
+        held = request.cookies.get(previewmod.COOKIE) or ""
+        got = previewmod.read_cookie(self.preview_key, held, p, now) if held else None
+        dev = self._preview_door(got[0], via) if got else None
+        if dev is None:
+            return self._preview_refused(401, f"open this preview with a fresh link: divan preview {p}")
+        import httpx
+        client = self._preview_http_client()
+        headers = previewmod.upstream_headers(
+            request.headers.items(), p, proto=proto, host=request.headers.get("host", ""),
+            client=via or peer, is_device_token=self._is_device_token)
+        has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
+        url = httpx.URL(f"http://127.0.0.1:{p}/").copy_with(raw_path=previewmod.target(request.scope, port, got[1]))
+        req = client.build_request(request.method, url, headers=headers,
+                                   content=request.stream() if has_body else None)
+        try:
+            r = await client.send(req, stream=True)
+        except httpx.ConnectError:
+            return self._preview_refused(502, f"nothing is listening on port {p}")
+        except httpx.HTTPError as exc:
+            return self._preview_refused(502, f"the dev server on port {p} did not answer ({type(exc).__name__})")
+
+        async def body():
+            try:
+                async for chunk in r.aiter_raw():
+                    yield chunk
+            finally:
+                await r.aclose()
+
+        out = StreamingResponse(body(), status_code=r.status_code)
+        out.raw_headers = previewmod.downstream_headers(r.headers.multi_items(), p)
+        return out
+
+    async def preview_ws(self, ws: WebSocket, port: str, rest: str) -> None:
+        """A dev server's WebSocket (hot reload), by the same cookie and door."""
+        import websockets
+        p = self._preview_port(port)
+        peer = ws.client.host if ws.client else None
+        try:
+            via = tunnel_via(ws.headers.get("cf-connecting-ip"), peer)
+        except ForgedTunnel:
+            via, p = None, None
+        held = ws.cookies.get(previewmod.COOKIE) or ""
+        got = previewmod.read_cookie(self.preview_key, held, p, self.preview_clock()) if p and held else None
+        dev = self._preview_door(got[0], via) if got else None
+        if dev is None:
+            await ws.close(code=1008)
+            return
+        proto = "https" if via is not None or ws.url.scheme == "wss" else "http"
+        skip = {"sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions",
+                "sec-websocket-protocol", "host"}
+        headers = [(k, v) for k, v in previewmod.upstream_headers(
+            ws.headers.items(), p, proto=proto, host=ws.headers.get("host", ""),
+            client=via or peer, is_device_token=self._is_device_token) if k.lower() not in skip]
+        url = f"ws://127.0.0.1:{p}" + previewmod.target(ws.scope, port, got[1]).decode("latin-1")
+        protocols = list(ws.scope.get("subprotocols") or [])
+        extra = {"proxy": None} if plane_gw.PROXY_ARG else {}
+        try:
+            up = await websockets.connect(url, additional_headers=headers, subprotocols=protocols or None,
+                                          user_agent_header=None, open_timeout=10, ping_interval=None,
+                                          max_size=None, **extra)
+        except Exception as exc:  # noqa: BLE001 - any failure is "the dev server does not answer"
+            log.info("preview websocket to port %d refused: %s", p, exc)
+            await ws.close(code=1011)
+            return
+        await ws.accept(subprotocol=up.subprotocol)
+        dev_id = dev.id
+        await previewmod.pump_ws(ws, up, lambda: self._preview_door(dev_id, via) is not None)
 
     # ── auth ───────────────────────────────────────────────────────────────
     def _admit(self, token: str, via: str | None, peer: str | None = None) -> tuple[Device | None, str]:
