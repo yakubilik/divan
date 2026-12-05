@@ -97,6 +97,8 @@ export function useDictation(o: DictationOptions) {
       if (e.type === 'listening') {
         setPhase('listening');
         console.log(`[dictation] listening ${Date.now() - tappedAt.current} ms after the tap (native ${e.ms} ms)`);
+      } else if (e.type === 'cue') {
+        console.log(`[dictation] ${e.name} sound played out: began ${e.ms} ms after the tap, ${e.played_ms} ms long`);
       } else if (e.type === 'phase') {
         if (e.phase === 'hearing') setPhase((p) => (p === 'finishing' ? p : 'hearing'));
         else if (e.phase === 'listening' || e.phase === 'thinking') setPhase((p) => (p === 'finishing' || p === 'opening' ? p : 'listening'));

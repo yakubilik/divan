@@ -267,6 +267,23 @@ enum Cues {
     }
   }
 
+  /// The part of `b` from frame `offset` on.
+  static func tail(_ b: AVAudioPCMBuffer, from offset: AVAudioFramePosition) -> AVAudioPCMBuffer? {
+    let n = AVAudioFrameCount(max(0, AVAudioFramePosition(b.frameLength) - offset))
+    guard n > 0, let src = b.floatChannelData,
+          let out = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: n), let dst = out.floatChannelData else { return nil }
+    out.frameLength = n
+    let stride = b.stride
+    for ch in 0..<Int(b.format.channelCount) {
+      if b.format.isInterleaved {
+        dst[0].update(from: src[0] + Int(offset) * stride, count: Int(n) * stride)
+        break
+      }
+      dst[ch].update(from: src[ch] + Int(offset), count: Int(n))
+    }
+    return out
+  }
+
   static func buffer(_ name: String) -> AVAudioPCMBuffer? {
     lock.lock(); defer { lock.unlock() }
     return buffers[name]
@@ -356,6 +373,12 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   /// starts talking at the start sound, not when the socket is up.
   private var early: [([Int16], UInt32)] = []
   private var ending = false
+  private var doneSeen = false
+  private var pendingCue: String?
+  /// The cue playing: its name, when it was asked for, when this part of it
+  /// started and from which frame. Read when the graph is rebuilt under it.
+  private var cue: (name: String, asked: TimeInterval, at: TimeInterval, offset: AVAudioFramePosition)?
+  private var cueGen = 0
   private var endCueUntil: TimeInterval = 0
   private var listenedAt: TimeInterval = 0
 
@@ -383,7 +406,9 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
         // The microphone is open: the start sound now, not when the socket is.
         self.listenedAt = ProcessInfo.processInfo.systemUptime
         self.playCue("start")
-        self.emit(["type": "listening", "ms": Int((self.listenedAt - self.began) * 1000)])
+        let ms = Int((self.listenedAt - self.began) * 1000)
+        log.notice("dictation listening \(ms) ms after the tap")
+        self.emit(["type": "listening", "ms": ms])
       }
       self.setPhase("connecting")
       self.dial()
@@ -437,16 +462,48 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
-  private func playCue(_ name: String) {
-    guard let buf = Cues.buffer(name), engine.isRunning else { return }
-    if cuePlayer == nil {
-      let p = AVAudioPlayerNode()
-      engine.attach(p)
-      engine.connect(p, to: engine.mainMixerNode, format: buf.format)
-      cuePlayer = p
+  /// Plays a cue, or the rest of it from frame `offset` when a rebuilt graph
+  /// cut it off (`buildGraph`); `asked` is when it was first asked for.
+  private func playCue(_ name: String, from offset: AVAudioFramePosition = 0, asked first: TimeInterval? = nil) {
+    if !engine.isRunning, cuePlayer != nil {
+      // Voice processing can leave the engine stopped just after it started,
+      // until the graph is rebuilt for the new route (`reconfigured`): the
+      // sound plays then, a moment later, rather than not at all.
+      if (try? engine.start()) == nil || !engine.isRunning {
+        log.notice("cue \(name, privacy: .public) waits for the audio graph")
+        pendingCue = name
+        return
+      }
     }
-    cuePlayer?.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
-    cuePlayer?.play()
+    pendingCue = nil
+    guard let whole = Cues.buffer(name), let player = cuePlayer, engine.isRunning,
+          whole.format == player.outputFormat(forBus: 0),
+          let buf = offset > 0 ? Cues.tail(whole, from: offset) : whole else {
+      log.error("cue \(name, privacy: .public) not played: loaded \(Cues.buffer(name) != nil), engine running \(self.engine.isRunning)")
+      return
+    }
+    let now = ProcessInfo.processInfo.systemUptime
+    let asked = first ?? now
+    cueGen &+= 1
+    let gen = cueGen
+    cue = (name, asked, now, offset)
+    // `.dataPlayedBack`: called once the output has rendered the last of it,
+    // not when it was queued, so the log says the sound was heard and when.
+    // A player taken out of a rebuilt graph calls it too, early: that one is
+    // a newer generation's to finish.
+    player.scheduleBuffer(buf, at: nil, options: .interrupts, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+      guard let self else { return }
+      let done = ProcessInfo.processInfo.systemUptime
+      self.q.async {
+        guard self.cueGen == gen else { return }
+        self.cue = nil
+        let since = Int((asked - self.began) * 1000), took = Int((done - asked) * 1000)
+        log.notice("cue \(name, privacy: .public) played: started \(since) ms after the tap, played out in \(took) ms")
+        self.emit(["type": "cue", "name": name, "ms": since, "played_ms": took])
+      }
+    }
+    player.play()
+    log.notice("cue \(name, privacy: .public) playing \(Int((asked - self.began) * 1000)) ms after the tap, from frame \(offset)")
   }
 
   private func emit(_ event: [String: Any]) {
@@ -531,6 +588,15 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   }
 
   private func buildGraph() throws {
+    // A cue being played is cut off by the rebuild: where it got to is
+    // worked out here and the rest plays once the graph is up again.
+    var resume: (String, AVAudioFramePosition, TimeInterval)?
+    if let c = cue, let whole = Cues.buffer(c.name) {
+      let at = c.offset + AVAudioFramePosition((ProcessInfo.processInfo.systemUptime - c.at) * whole.format.sampleRate)
+      if at < AVAudioFramePosition(whole.frameLength) { resume = (c.name, at, c.asked) }
+      cue = nil
+      cueGen &+= 1
+    }
     engine.stop()
     if let sink { engine.detach(sink) }
     if let source { engine.detach(source) }
@@ -569,11 +635,21 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       engine.connect(engine.inputNode, to: sinkNode, format: hw)
     }
     engine.connect(sourceNode, to: engine.mainMixerNode, format: out)
+    if dictating {
+      // The sounds' player is in the graph before it starts: one attached to
+      // a running engine was cut off after a few milliseconds.
+      let p = AVAudioPlayerNode()
+      engine.attach(p)
+      engine.connect(p, to: engine.mainMixerNode, format: Cues.buffer("start")?.format
+                     ?? AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!)
+      cuePlayer = p
+    }
     sink = sinkNode
     source = sourceNode
     engine.prepare()
     try engine.start()
     if let path = opt.audioFile, fileTimer == nil { startFile(path) }
+    if let name = pendingCue { playCue(name) } else if let (name, at, asked) = resume { playCue(name, from: at, asked: asked) }
   }
 
   @objc private func interrupted(_ note: Notification) {
@@ -589,6 +665,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   @objc private func reconfigured(_ note: Notification) {
     q.async {
       guard !self.ended else { return }
+      log.notice("audio graph reconfigured")
       try? self.buildGraph()
     }
   }
@@ -753,7 +830,9 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
   private func lost() {
     guard !ended, retryAt == 0 else { return }
     // A dictation is not taken up again: its words so far are in the box.
-    if dictating { finish("lost", nil); return }
+    // After `done` the computer closes the socket: the line is already
+    // ending, once the stop sound has played out.
+    if dictating { if !doneSeen { finishDictation("lost") }; return }
     let now = ProcessInfo.processInfo.systemUptime
     if lostAt == 0 { lostAt = now; reconnects += 1 }
     if now - lostAt > 22 || callId == nil && now - began > 12 {
@@ -847,6 +926,7 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       }
       emit(e)
     case "done":
+      doneSeen = true
       finishDictation("done")
     case "error":
       finish("error", m["message"] as? String)

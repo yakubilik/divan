@@ -53,7 +53,10 @@ export type TalkEvent = { line: number } & (
   | { type: 'listening'; ms: number }
   /** Dictation: words of phrase `n`, a preview or its final text. `ms`, on a
    *  final, is from the end of the phrase at the microphone to its words here. */
-  | { type: 'words'; n: number; text: string; final: boolean; ms?: number });
+  | { type: 'words'; n: number; text: string; final: boolean; ms?: number }
+  /** Dictation: a start or stop sound has played out. `ms`: from the tap to
+   *  its start; `played_ms`: how long it took to play. */
+  | { type: 'cue'; name: 'start' | 'stop'; ms: number; played_ms: number });
 
 interface Native {
   start(options: TalkStart): Promise<number>;
