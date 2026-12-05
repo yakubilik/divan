@@ -246,6 +246,9 @@ class TalkCall:
         # answers instead: calls never spend on their own.
         try:
             account = self.server._account(None, "claude")
+            # Only the CLI knows a Console login bills per call; ask it first.
+            if signed_in := getattr(self.server, "_signed_in", None):
+                await signed_in(account)
             metered = getattr(self.server, "_default_metered", None)
             if metered and metered("claude"):
                 aid = await self.server._unmetered_account("claude")
