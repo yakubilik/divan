@@ -790,6 +790,55 @@ const en = {
   capSolved: 'Solved. The agent carries on.', capClosed: 'This captcha is no longer waiting.',
   capWaiting: 'Waiting for the box…', capBanner: 'A captcha is waiting for you', capOpen: 'Solve',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
+  // errors whose daemon text names the specific thing: English keeps the
+  // daemon's own words, another language reads these (see ERR_GENERAL)
+  errAgentExists: 'An agent with that name is already here.',
+  errAgentFetchFailed: 'That agent could not be downloaded.',
+  errAgentNotYours: 'That agent was not made here, so it is not changed here.',
+  errAgentTooBig: 'That file is too large to be an agent.',
+  errApprovalCancelled: 'The agent stopped waiting for this answer.',
+  errBackgroundChat: "A routine's run does not make or change routines.",
+  errBadAgent: 'That is not a valid agent.',
+  errBadCard: 'That card is not valid.',
+  errBadCredentials: 'The stored sign-in could not be read.',
+  errBadData: 'That data is not valid.',
+  errBadExecutor: 'That executor setting is not valid.',
+  errBadHours: 'That number of hours is not valid.',
+  errBadMailReply: 'Paste the code or the link from the e-mail.',
+  errBadMilestone: 'That milestone is not valid.',
+  errBadMove: 'That move is not possible.',
+  errBadName: 'A name is 1 to 60 printable characters.',
+  errBadOpenItem: 'That open item is not valid.',
+  errBadPriority: 'A priority is a number.',
+  errBadProactivity: 'That proactivity level is not valid.',
+  errBadProject: 'That project is not valid.',
+  errBadRequest: 'The computer could not read that request.',
+  errBadSize: 'That terminal size is not valid.',
+  errCancelled: 'Cancelled.',
+  errCharacterTaken: 'Another agent already looks like that.',
+  errControlDisabled: 'Remote control is turned off on this computer.',
+  errControlUnavailable: 'Remote control is not available on this computer.',
+  errCredentialsLocked: 'The tool is using that file. Close it and try again.',
+  errForbidden: 'That is not allowed from this device.',
+  errInvalidApprovalResponse: 'That answer does not fit the question.',
+  errNoAccount: 'Choose an account for this agent.',
+  errNoAgent: 'That agent is not on this computer.',
+  errNoCredentials: 'That account is not signed in on this computer.',
+  errNoPeer: 'There is no such computer.',
+  errNoPerson: 'Nobody by that name shares this computer.',
+  errNoProject: 'There is no such project.',
+  errNoResident: 'There is no such agent.',
+  errNoSuchCard: 'There is no such card.',
+  errNoSuchProject: 'There is no such project.',
+  errNoTerm: 'That terminal has ended.',
+  errPeerIsSelf: 'That link is for this computer.',
+  errScreenFailed: 'The screen could not be reached.',
+  errTermBusy: 'The terminal is not reading its input.',
+  errTermUnsupported: 'A terminal is not available on this computer.',
+  errTooLarge: 'That is too large.',
+  errTooManyTerms: 'Too many terminals are open.',
+  errUnsupported: 'That is not supported on this computer yet.',
+  errWrongProvider: 'That sign-in belongs to a different tool.',
   couldNotSendRetry: 'Could not send. Please try again.',
   // the language setting (Settings)
   sgLanguage: 'language', language: 'Language', langSystem: 'System', langEn: 'English',
@@ -937,9 +986,67 @@ const ERR_KEYS: Record<string, Key> = {
   // and a sentence of ours in its place would say less than it does.
 };
 
+/** Daemon error codes whose English text is already the best thing to show
+ *  (it names the agent, the number, the platform): in English it is shown as
+ *  sent, as before; in another language this general sentence is read from the
+ *  pack, and the daemon's English only where the pack has none. */
+const ERR_GENERAL: Record<string, Key> = {
+  agent_exists: 'errAgentExists',
+  agent_fetch_failed: 'errAgentFetchFailed',
+  agent_not_yours: 'errAgentNotYours',
+  agent_too_big: 'errAgentTooBig',
+  approval_cancelled: 'errApprovalCancelled',
+  background_chat: 'errBackgroundChat',
+  bad_agent: 'errBadAgent',
+  bad_card: 'errBadCard',
+  bad_credentials: 'errBadCredentials',
+  bad_data: 'errBadData',
+  bad_executor: 'errBadExecutor',
+  bad_hours: 'errBadHours',
+  bad_mail_reply: 'errBadMailReply',
+  bad_milestone: 'errBadMilestone',
+  bad_move: 'errBadMove',
+  bad_name: 'errBadName',
+  bad_open_item: 'errBadOpenItem',
+  bad_priority: 'errBadPriority',
+  bad_proactivity: 'errBadProactivity',
+  bad_project: 'errBadProject',
+  bad_request: 'errBadRequest',
+  bad_size: 'errBadSize',
+  cancelled: 'errCancelled',
+  character_taken: 'errCharacterTaken',
+  control_disabled: 'errControlDisabled',
+  control_unavailable: 'errControlUnavailable',
+  credentials_locked: 'errCredentialsLocked',
+  forbidden: 'errForbidden',
+  invalid_approval_response: 'errInvalidApprovalResponse',
+  no_account: 'errNoAccount',
+  no_agent: 'errNoAgent',
+  no_credentials: 'errNoCredentials',
+  no_peer: 'errNoPeer',
+  no_person: 'errNoPerson',
+  no_project: 'errNoProject',
+  no_resident: 'errNoResident',
+  no_such_card: 'errNoSuchCard',
+  no_such_project: 'errNoSuchProject',
+  no_term: 'errNoTerm',
+  peer_is_self: 'errPeerIsSelf',
+  screen_failed: 'errScreenFailed',
+  term_busy: 'errTermBusy',
+  term_unsupported: 'errTermUnsupported',
+  too_large: 'errTooLarge',
+  too_many_terms: 'errTooManyTerms',
+  unsupported: 'errUnsupported',
+  wrong_provider: 'errWrongProvider',
+};
+
 export function errText(code?: string | null, fallback?: string | null): string {
   const key = code ? ERR_KEYS[code] : undefined;
-  return key ? t(key) : (fallback || t('error'));
+  if (key) return t(key);
+  const general = code ? ERR_GENERAL[code] : undefined;
+  const lang = activeLang();
+  if (general && lang !== 'en' && packText(lang, general)) return t(general);
+  return fallback || t('error');
 }
 
 /** What an answer that did not go through says. A request the daemon no longer

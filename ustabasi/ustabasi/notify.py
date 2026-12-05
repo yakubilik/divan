@@ -116,7 +116,10 @@ def _rac_payload(ticket_id: int | None, title: str | None, kind: str) -> str:
     head = f"ustabasi #{ticket_id}" if ticket_id else "ustabasi"
     first_line = ((title or "").strip().splitlines() or [""])[0].strip()
     body = " — ".join(x for x in (first_line, PUSH_LINE.get(kind, kind)) if x)
+    # `line` is the English words for `kind` the body ends with, so the push
+    # script can put a phone's own language in their place (divan_push.py).
     return json.dumps({"title": f"{ICONS.get(kind, '•')} {head}", "body": body[:140],
+                       "line": PUSH_LINE.get(kind, kind) if len(body) <= 140 else "",
                        "data": {"source": "ustabasi", "ticket": ticket_id, "kind": kind,
                                 "screen": "ustabasi"}},
                       ensure_ascii=False)
