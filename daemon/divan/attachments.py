@@ -12,8 +12,15 @@ a person can read.
 
 Only a file the path policy would serve is lifted (inside an allowed root,
 not a secret), plus anything under the uploads folder, which the phone sent
-in the first place. A path that fails the policy is simply not an attachment;
-the text still says it, and `/files` would refuse it anyway.
+in the first place, plus anything in the answering chat's own TMPDIR (its
+scratch folder, `<divan home>/scratch/<chat id>`): that is where the chat was
+told to put what it makes, so a screenshot written there has to show. Only
+that one chat's folder counts, after symlinks are resolved: another chat's
+folder, the scratch root itself and the rest of the divan home (config, db,
+accounts) stay out. A path that fails all of this is simply not an
+attachment; the text still says it, and `/files` would refuse it anyway.
+`/files` serves a file in a chat's scratch folder only when that chat lifted
+it (see `in_chat_scratch` and the server's `/files`).
 
 A picture also gets a copy of itself kept here (`view`), because a screenshot
 belongs to the transcript and the file it was read from does not: the agent
@@ -34,8 +41,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import config
 from .config import UPLOAD_DIR
-from .security import PathPolicy
+from .security import UNSERVABLE_DIRS, UNSERVABLE_NAMES, PathPolicy
 
 log = logging.getLogger("rac.attachments")
 
@@ -160,8 +168,33 @@ def _candidates(text: str) -> list[str]:
     return out
 
 
-def extract(text: str, policy: PathPolicy) -> list[dict]:
-    """The attachments named in one assistant message, in order of mention."""
+def in_chat_scratch(path: str | Path, chat_id: str | None) -> bool:
+    """Is this a regular file inside this chat's own scratch folder (its TMPDIR)?
+
+    Both the file and the folder are resolved first, so a symlink or a `..`
+    that leads into another chat's folder, the scratch root or anywhere else
+    under the divan home is not inside. A chat folder that is itself a symlink
+    out of the scratch root does not count either. The names that hold
+    secrets stay unservable here as everywhere else.
+    """
+    if not chat_id:
+        return False
+    try:
+        scratch = config.SCRATCH_DIR.resolve(strict=True)
+        own = (config.SCRATCH_DIR / config.chat_scratch_name(chat_id)).resolve(strict=True)
+        p = Path(path).expanduser().resolve(strict=True)
+    except Exception:
+        return False
+    if own.parent != scratch or own not in p.parents or not p.is_file():
+        return False
+    if UNSERVABLE_NAMES.match(p.name):
+        return False
+    return not any(part in UNSERVABLE_DIRS for part in p.relative_to(own).parts)
+
+
+def extract(text: str, policy: PathPolicy, chat_id: str | None = None) -> list[dict]:
+    """The attachments named in one assistant message, in order of mention.
+    `chat_id` is the chat that wrote it: a file in its own TMPDIR is lifted too."""
     if not text or "](" not in text:
         return []
     out: list[dict] = []
@@ -173,7 +206,7 @@ def extract(text: str, policy: PathPolicy) -> list[dict]:
             continue
         if not p.is_file():
             continue
-        if not (uploads in p.parents or policy.is_servable(p)):
+        if not (uploads in p.parents or policy.is_servable(p) or in_chat_scratch(p, chat_id)):
             continue
         out.append({"path": str(p), "name": p.name, "size": p.stat().st_size,
                     "kind": kind_of(p), "url": f"/files?path={p}"})
