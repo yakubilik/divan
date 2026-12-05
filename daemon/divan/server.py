@@ -2846,7 +2846,8 @@ class Server:
         client = self._preview_http_client()
         headers = previewmod.upstream_headers(
             request.headers.items(), p, proto=proto, host=request.headers.get("host", ""),
-            client=via or peer, is_device_token=self._is_device_token)
+            client=via or peer, is_device_token=self._is_device_token,
+            preview_host=self.cfg.preview_host)
         has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
         url = httpx.URL(f"http://127.0.0.1:{p}/").copy_with(raw_path=previewmod.target(request.scope, port, got[1]))
         req = client.build_request(request.method, url, headers=headers,
@@ -2889,7 +2890,8 @@ class Server:
                 "sec-websocket-protocol", "host"}
         headers = [(k, v) for k, v in previewmod.upstream_headers(
             ws.headers.items(), p, proto=proto, host=ws.headers.get("host", ""),
-            client=via or peer, is_device_token=self._is_device_token) if k.lower() not in skip]
+            client=via or peer, is_device_token=self._is_device_token,
+            preview_host=self.cfg.preview_host) if k.lower() not in skip]
         url = f"ws://127.0.0.1:{p}" + previewmod.target(ws.scope, port, got[1]).decode("latin-1")
         protocols = list(ws.scope.get("subprotocols") or [])
         extra = {"proxy": None} if plane_gw.PROXY_ARG else {}

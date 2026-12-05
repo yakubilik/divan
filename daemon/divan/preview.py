@@ -285,7 +285,8 @@ def strip_cookie_header(value: str) -> str:
 
 
 def upstream_headers(items: list[tuple[str, str]], port: int, *, proto: str, host: str,
-                     client: str | None, is_device_token) -> list[tuple[str, str]]:
+                     client: str | None, is_device_token,
+                     preview_host: str = "") -> list[tuple[str, str]]:
     """The request's headers as the dev server gets them.
 
     Hop-by-hop headers go, and so does anything the daemon itself is let in
@@ -295,6 +296,8 @@ def upstream_headers(items: list[tuple[str, str]], port: int, *, proto: str, hos
     in `X-Forwarded-Host`, with the prefix and the scheme beside it. An
     `Origin` that is the preview's own page is turned into the dev server's
     origin for the same reason, so a same-origin request still looks like one.
+    The page is known by `host` or, behind a door that replaces `Host` with
+    loopback (the shared Mac's), by an `Origin` on `preview_host`.
     """
     named = set()
     for k, v in items:
@@ -314,7 +317,8 @@ def upstream_headers(items: list[tuple[str, str]], port: int, *, proto: str, hos
             v = strip_cookie_header(v)
             if not v:
                 continue
-        if low == "origin" and v.rstrip("/") == own_origin:
+        if low == "origin" and (v.rstrip("/") == own_origin
+                                or (preview_host and is_host(origin_host(v), preview_host))):
             v = f"http://127.0.0.1:{port}"
         out.append((k, v))
     out += [("host", f"127.0.0.1:{port}"), ("x-forwarded-prefix", prefix(port)),

@@ -93,6 +93,13 @@ async def ws_echo(ws) -> None:
         return
 
 
+async def ws_origin(ws) -> None:
+    """Says which `Origin` reached it, as a dev server that checks it would see."""
+    await ws.accept()
+    await ws.send_text(ws.headers.get("origin") or "")
+    await ws.close()
+
+
 UPSTREAM = Starlette(routes=[
     Route("/echo", echo, methods=["GET", "POST", "PUT"]),
     Route("/base/preview/{port}/echo", echo),
@@ -100,6 +107,7 @@ UPSTREAM = Starlette(routes=[
     Route("/stream", stream),
     Route("/redirect", redirect),
     WebSocketRoute("/ws", ws_echo),
+    WebSocketRoute("/ws-origin", ws_origin),
     WebSocketRoute("/preview/{port}/ws", ws_echo),
 ])
 
@@ -431,6 +439,25 @@ def test_daemon_credentials_never_reach_the_dev_server(env):
     seen = dict(r.json()["headers"])
     assert seen["x-forwarded-proto"] == "https" and "cookie" not in seen and "authorization" not in seen
     assert env.tunnel_tok not in json.dumps(r.json())
+
+
+def test_a_websocket_through_the_door_reaches_the_dev_server_as_its_own_origin(env):
+    """The shared Mac's door hands the daemon `Host: 127.0.0.1`; the browser's
+    `Origin` is still the preview hostname. A dev server that checks Origin
+    on its hot-reload socket (newer Next.js) must see its own."""
+    configure(preview_host="preview.example.dev")
+    tcookie = open_link(env, env.up, env.tunnel, via=TUNNEL_IP, Host="preview.example.dev")
+    url = f"{env.base.replace('http', 'ws')}/preview/{env.up}/ws-origin"
+    h = {"CF-Connecting-IP": TUNNEL_IP, "Cookie": tcookie}
+    for origin in ("https://preview.example.dev", "https://preview.example.dev:443"):
+        with ws_connect(url, additional_headers={**h, "Origin": origin}, open_timeout=5) as ws:
+            assert ws.recv(5) == f"http://127.0.0.1:{env.up}", origin
+    # Opened on the preview host itself, the page's Origin is the same.
+    with ws_connect(url, additional_headers={**h, "Host": "preview.example.dev",
+                                             "Origin": "http://preview.example.dev"}, open_timeout=5) as ws:
+        assert ws.recv(5) == f"http://127.0.0.1:{env.up}"
+    # A socket with neither Host nor Origin on the preview host is not a preview's.
+    assert refused_ws(url, **h)
 
 
 @pytest.mark.parametrize("to,want", [

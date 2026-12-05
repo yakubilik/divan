@@ -167,8 +167,12 @@ other device only off it, just as their tokens do.
 * `Host` is `127.0.0.1:<port>`, because Vite and Next refuse a host they do not
   know. The browser's host is in `X-Forwarded-Host`, the scheme it used in
   `X-Forwarded-Proto`, the prefix in `X-Forwarded-Prefix: /preview/<port>`, its
-  address in `X-Forwarded-For`. An `Origin` that is the preview's own page is
-  rewritten to `http://127.0.0.1:<port>`; any other is passed as it came.
+  address in `X-Forwarded-For`. An `Origin` that is the preview's own page
+  (on the request's `Host`, or on `preview_host` when a door such as the
+  shared Mac's has replaced `Host` with loopback) is rewritten to
+  `http://127.0.0.1:<port>`, on plain requests and WebSockets alike, so a dev
+  server that checks it on its hot-reload socket accepts it; any other is
+  passed as it came.
 * A `Location` that points at the dev server's own origin
   (`http://localhost:<port>/x`, `http://127.0.0.1:<port>/x`) or at an absolute
   path (`/login`) is moved under `/preview/<port>`. One that is already there,
