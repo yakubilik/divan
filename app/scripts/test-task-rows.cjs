@@ -58,6 +58,14 @@ const checks = [];
     && st([card(5, 'in_progress')], null).round === null]);
   checks.push(['state: a notice\'s state is its own', S.NOTICE_ROW.done === 'done'
     && S.NOTICE_ROW.failed === 'failed' && S.NOTICE_ROW.blocked === 'blocked']);
+  const board = (detail, o = {}) => [{ ustabasi_id: 5, column: 'in_progress', agent_status: 'running', title: 'T',
+    agent_detail: detail, summary: 'S', ...o }, { ustabasi_id: null, column: 'queued', title: 'not a ticket', agent_detail: 'x' }];
+  checks.push(['the chat redraws a row when only its card\'s latest detail changes, and not for a card with no ticket',
+    S.cardWords(board('Writing tests')) !== S.cardWords(board('Running checks'))
+    && S.cardWords(board('')) !== S.cardWords(board('', { summary: 'Other' }))
+    && S.cardWords(board('Writing tests')) === S.cardWords(board('Writing tests', {}))
+    && S.cardWords(board('a', { title: 'T2' })) !== S.cardWords(board('a'))
+    && !S.cardWords(board('a')).includes('not a ticket')]);
   const m = S.motion(false);
   const still = S.motion(true);
   checks.push(['motion: the reference\'s timings, and none of them under Reduce Motion',
@@ -112,7 +120,7 @@ const ready = (async () => {
     checks.push(['running: a turning ring with round 2 inside, one turn every 1.1 s',
       find('task-ring-running').length === 1 && /"2"/.test(text()) && !!loop]);
 
-    for (const [state, word] of [['done', 'Done'], ['failed', 'Failed'], ['blocked', 'Needs an answer'], ['cancelled', 'Cancelled']]) {
+    for (const [state, word] of [['done', 'Completed'], ['failed', 'Failed'], ['blocked', 'Needs an answer'], ['cancelled', 'Cancelled']]) {
       await mount(link(state));
       const badge = find(`task-badge-${state}`).length;
       const pill = find(`task-pill-${state}`)[0];
@@ -163,6 +171,18 @@ const ready = (async () => {
     checks.push(['close: the dropdown goes back in 300 ms and is gone',
       started.some((s) => s.kind === 'timing' && s.toValue === 0 && s.duration === 300) && find('task-rail').length === 0
       && row().props.accessibilityState.expanded === false]);
+
+    // Open, and the card's latest detail changes under it: the open row says the new one.
+    const said = (detail) => h(R.theme.ForceScheme, { scheme: 'dark' }, h(View, null,
+      h(CardLink, { ticket: 178, column: 'In Progress', status: { state: 'running', round: 1 }, title: 'A floating chat', detail, onPress() {} })));
+    await act(async () => { page = TR.create(said('Writing the tests')); });
+    await act(async () => { row().props.onPress(); });
+    const firstSaid = /Writing the tests/.test(text());
+    await act(async () => { page.update(said('Running the browser checks')); });
+    checks.push(['open: the card\'s latest detail is a line, and when only it changes the open row shows the new one',
+      firstSaid && /Running the browser checks/.test(text()) && !/Writing the tests/.test(text())
+      && row().props.accessibilityState.expanded === true]);
+    await act(async () => page.unmount());
 
     // A notice, opened.
     const notice = { ticket: 157, state: 'done', title: 'Match mobile chat grouping to the web', report: 'It is merged.',

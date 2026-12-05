@@ -656,8 +656,9 @@ const en = {
   // A ticket filed from this chat ended (docs/ticket-notices.md); the words match the web.
   tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnQueued: 'queued',
   tnNoReport: 'No report came with it.', tnReport: 'Ticket #{n} report',
-  // The pill on a ticket's row in a chat (src/task-row.ts): the three words above, and this one.
-  trCancelled: 'Cancelled',
+  // The pill on a ticket's row in a chat (src/task-row.ts): a finished ticket's word, the
+  // notice's two other words above, and a cancelled one's.
+  trCompleted: 'Completed', trCancelled: 'Cancelled',
   dayToday: 'today', dayYesterday: 'yesterday',
   // Machine › Machines (Mobile11 S15): one card per computer, and the quota
   // that belongs to the account rather than to any of them over the top.

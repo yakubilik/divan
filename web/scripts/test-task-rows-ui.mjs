@@ -205,7 +205,7 @@ try {
   const pops = await all('.dv-task-badge', 'animation-name');
   ok('done, failed and blocked: their badges pop in', pops.length === 6 && pops.every((p) => p === 'dv-task-pop'), JSON.stringify(pops));
   const pills = await evaluate(`return [...document.querySelectorAll('.dv-task-stack [data-pill]')].map((p) => p.innerText.trim());`);
-  ok('and say Done, Failed, Needs an answer', JSON.stringify(pills) === '["Done","Failed","Needs an answer"]', JSON.stringify(pills));
+  ok('and say Completed, Failed, Needs an answer', JSON.stringify(pills) === '["Completed","Failed","Needs an answer"]', JSON.stringify(pills));
   await wait(900);
   await picture('web-task-rows.png');
 
@@ -219,15 +219,16 @@ try {
   const lines = await all(`${row(183)} .dv-task-line`, 'animation-delay');
   ok('Enter opens it: aria-expanded, and the dropdown drops in 300ms on the reference curve',
     (await expanded(183)) === 'true' && drop === `dv-task-open / 0.3s / ${EASE}`, drop);
-  ok('its lines follow one another, 100ms apart', JSON.stringify(lines) === '["0.12s","0.22s","0.32s"]', JSON.stringify(lines));
+  ok('its lines follow one another, 100ms apart', JSON.stringify(lines) === '["0.12s","0.22s","0.32s","0.42s"]', JSON.stringify(lines));
   await wait(500);
   const openShape = await computed(row(183), ['border-top-left-radius']);
   const chev = await computed(`${row(183)} .dv-task-chev svg`, ['transform']);
   ok('open: the corners tighten to 14px and the chevron has turned over',
     openShape?.['border-top-left-radius'] === '14px' && chev?.transform === 'matrix(-1, 0, 0, -1, 0, 0)', JSON.stringify({ openShape, chev }));
   const text = (await region(183))?.text ?? '';
-  ok('it holds where the ticket is, its number, its title, and Go details',
-    /In Progress\s+#183 · Quire/.test(text) && text.includes('floating chat on the dashboard') && text.includes('Go details'), text);
+  ok('it holds where the ticket is, its number, its title, the latest detail, and Go details',
+    /In Progress\s+#183 · Quire/.test(text) && text.includes('floating chat on the dashboard')
+    && text.includes('wiring the floating chat to the questions feed') && text.includes('Go details'), text);
   await page('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   await page('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   await press('Enter');

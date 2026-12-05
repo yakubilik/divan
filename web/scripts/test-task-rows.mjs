@@ -68,6 +68,8 @@ const S = await import(pathToFileURL(join(out, 'src/lib/task-row.js')));
   const c = S.describeWithQueue({ column: 'In Progress', title: 'T', card: { column: 'in_progress', agent_status: 'running' } },
     { id: 9, status: 'running', round: 4 });
   assert.deepEqual([c.column, c.status.state, c.status.round], ['In Progress', 'running', 4], 'a card keeps its word, the queue adds the round');
+  const d = S.describeWithQueue({ column: 'In Progress', detail: 'Writing the tests', card: { column: 'in_progress' } }, undefined);
+  assert.equal(d.detail, 'Writing the tests', "the card's latest detail is passed on");
 }
 
 // ── each state, drawn ──
@@ -89,13 +91,16 @@ const events = [
 const items = events.reduce((acc, e) => apply(acc, e), []);
 const STATES = { 201: ['queued', null], 202: ['running', 2], 203: ['done', null], 204: ['failed', null], 205: ['blocked', null], 206: ['unknown', null] };
 const opened = [];
-const tickets = {
+// What the board card of #203 last said; the screen above rebuilds `tickets` on each render.
+let detail203 = 'Writing the tests';
+const ticketsNow = () => ({
   open: (id) => opened.push(id),
   describe: (id) => (STATES[id][0] === 'unknown' ? null
-    : { column: `word ${id}`, status: { state: STATES[id][0], round: STATES[id][1] } }),
-};
+    : { column: `word ${id}`, ...(id === 203 ? { detail: detail203 } : {}), status: { state: STATES[id][0], round: STATES[id][1] } }),
+});
 const root = createRoot(document.getElementById('root'));
-await act(async () => root.render(h(Timeline, { items, hostKey: 'test', onRespond: () => {}, tickets })));
+const draw = () => act(async () => root.render(h(Timeline, { items, hostKey: 'test', onRespond: () => {}, tickets: ticketsNow() })));
+await draw();
 const row = (id) => document.querySelector(`[data-filed="${id}"]`);
 const head = (id) => row(id).querySelector('button[aria-expanded]');
 
@@ -116,7 +121,7 @@ for (const [id, [state, round]] of Object.entries(STATES)) {
   }
   if (round) assert.equal(r.querySelector('.dv-task-round')?.textContent, String(round), `#${id}: round ${round} in the ring`);
 }
-assert.equal(row(203).querySelector('[data-pill]').textContent, 'Done');
+assert.equal(row(203).querySelector('[data-pill]').textContent, 'Completed');
 assert.equal(row(205).querySelector('[data-pill]').textContent, 'Needs an answer');
 assert.equal(row(204).querySelector('[data-pill]').textContent, 'Failed');
 assert.ok(row(204).querySelector('[data-pill] svg path[d*="2.64-6.36"]'), 'the failed pill carries a retry glyph');
@@ -158,6 +163,25 @@ assert.deepEqual(notices.map((n) => [n.dataset.notice, n.dataset.state, n.queryS
   assert.equal(b.getAttribute('aria-expanded'), 'false');
   assert.ok(!document.getElementById(b.getAttribute('aria-controls')), 'where nothing can move, shut is gone at once');
 }
+
+// ── the card's latest detail, in the dropdown, and kept current ──
+{
+  const b = head(203);
+  await act(async () => b.click());
+  const region = () => document.getElementById(b.getAttribute('aria-controls'));
+  const said = () => region().querySelector('[data-filed-detail="203"]')?.textContent;
+  assert.equal(said(), 'Writing the tests', "open: the card's latest detail is a line of its own");
+  const lines = [...region().querySelectorAll('.dv-task-line')];
+  assert.equal(lines.length, 4, 'where, the title, the latest detail, Go details');
+  assert.ok(lines[2].querySelector('[data-filed-detail]') && lines[3].querySelector('[data-go-details]'), 'the detail sits above Go details');
+  detail203 = 'Running the browser checks';
+  await draw();
+  assert.equal(b.getAttribute('aria-expanded'), 'true', 'still open');
+  assert.equal(said(), 'Running the browser checks', 'only the detail changed, and the open row says the new one');
+  assert.ok(!region202Detail(), 'a card that said nothing has no detail line');
+  await act(async () => b.click());
+}
+function region202Detail() { return document.querySelector('[data-filed-detail="202"]'); }
 
 await act(async () => root.unmount());
 dom.window.close();

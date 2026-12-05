@@ -155,10 +155,17 @@ export function DetailLine({ label, meta }: { label: string; meta?: string }) {
   );
 }
 
-export function TaskRow({ state, round = null, title, meta, label, regionLabel, index = 0, after, details }: {
+/** Text in the row that takes no room and shows nothing: the row's own label
+ *  is what a screen reader says. */
+const HIDDEN = { position: 'absolute', width: 1, height: 1, opacity: 0, overflow: 'hidden' } as const;
+
+export function TaskRow({ state, round = null, title, meta, word, label, regionLabel, index = 0, after, details }: {
   state: RowState; round?: number | null; title: string;
   /** `#n`, in mono beside the title. */
   meta: string;
+  /** The state in words (a finished notice's `Done`), carried by the badge
+   *  without being drawn, as the web's row does; the pill says `Completed`. */
+  word?: string;
   /** What a screen reader says for the closed row. */
   label: string;
   /** …and for the opened dropdown. */
@@ -219,6 +226,7 @@ export function TaskRow({ state, round = null, title, meta, label, regionLabel, 
         style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, height: ROW_HEIGHT, paddingHorizontal: 10,
                                    backgroundColor: pressed ? c.fill : undefined })}>
         <Slot state={state} round={round} still={reduced} />
+        {!!word && <Text accessibilityElementsHidden importantForAccessibility="no" style={HIDDEN}>{word}</Text>}
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: '500', color: c.ink }}>{title}</Text>
         {after}
         <Text mono style={{ fontSize: 12.5, color: c.text2, flexShrink: 0 }}>{meta}</Text>

@@ -55,14 +55,26 @@ export function filedStatus(
   return { state, round };
 }
 
+/** Everything a filed ticket's row draws from the board, as one string: the
+ *  chat redraws its rows when this changes and only then. A row's ring and pill
+ *  read the column and agent status; its dropdown, the title and the latest
+ *  detail (what the agent last said, else the summary). */
+export function cardWords(
+  cards: { ustabasi_id: number | null; column: DivanColumn; agent_status?: AgentStatus | null; title?: string; agent_detail?: string; summary?: string }[],
+): string {
+  return JSON.stringify(cards.filter((c) => c.ustabasi_id != null)
+    .map((c) => [c.ustabasi_id, c.column, c.agent_status ?? '', c.title ?? '', c.agent_detail || c.summary || '']));
+}
+
 /** A notice is a ticket that ended: its state is the notice's own. */
 export const NOTICE_ROW: Record<NoticeState, RowState> = { done: 'done', blocked: 'blocked', failed: 'failed' };
 
-/** The pill's word: an ended ticket's is the notice's own word (`Done`,
- *  `Failed`, `Needs an answer`), the one both clients and the notice docs
- *  already use. A queued or running ticket has none: its ring says it. */
+/** The pill's word: `Completed` for a finished ticket, the notice's own word
+ *  for the others (`Failed`, `Needs an answer`). The notice's spoken word for a
+ *  finished one stays `Done`. A queued or running ticket has no pill: its ring
+ *  says it. */
 export const PILL: Partial<Record<RowState, Key>> = {
-  done: 'tnDone', failed: 'tnFailed', blocked: 'tnBlocked', cancelled: 'trCancelled',
+  done: 'trCompleted', failed: 'tnFailed', blocked: 'tnBlocked', cancelled: 'trCancelled',
 };
 
 /** The movements, in milliseconds, after the reference the owner picked. */

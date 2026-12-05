@@ -49,9 +49,10 @@ export const NOTICE_ROW: Record<NoticeState, RowState> = { done: 'done', blocked
 /** The notice's own word for each way a ticket ends, as the row says it. */
 export const NOTICE_KEY: Record<NoticeState, Key> = { done: 'tnDone', blocked: 'tnBlocked', failed: 'tnFailed' };
 
-/** The pill: an ended ticket's word. A queued or running one has none. */
+/** The pill: `Completed` for a finished ticket, the notice's word for the
+ *  others. A queued or running one has none. */
 export const PILL: Partial<Record<RowState, Key>> = {
-  done: 'tnDone', failed: 'tnFailed', blocked: 'tnBlocked', cancelled: 'trCancelled',
+  done: 'trCompleted', failed: 'tnFailed', blocked: 'tnBlocked', cancelled: 'trCancelled',
 };
 
 /** A ticket with no card, by its status in the queue: the phone's words. */
@@ -76,9 +77,9 @@ export interface QueueTicket { id: number; status: string; round?: number }
  *  board has a card for comes from the card, and the queue gives its round; one
  *  with no card is described by its status in the queue alone. */
 export function describeWithQueue(
-  base: { column: string; title?: string; project?: string | null; card?: { column: string; agent_status?: string | null } | null } | null,
+  base: { column: string; title?: string; project?: string | null; detail?: string | null; card?: { column: string; agent_status?: string | null } | null } | null,
   ticket: QueueTicket | undefined,
-): { column: string; title?: string; project?: string | null; status: RowStatus } | null {
+): { column: string; title?: string; project?: string | null; detail?: string | null; status: RowStatus } | null {
   const status = filedStatus(base?.card ?? null, ticket);
   if (base) return { ...base, status };
   const key = ticket ? STATUS_KEY[ticket.status] : undefined;

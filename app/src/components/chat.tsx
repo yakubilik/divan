@@ -110,7 +110,7 @@ export function TicketNoticeRow({ notice, queued, onTicket, index = 0 }: {
   const T = useT();
   const word = T(NOTICE_TONE[notice.state].word);
   return (
-    <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} index={index}
+    <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word} index={index}
       label={`${word} #${notice.ticket}: ${notice.title}`} regionLabel={T('tnReport', { n: notice.ticket })}
       after={queued ? <Text mono style={{ fontSize: 11, color: c.faint, flexShrink: 0 }}>{T('tnQueued')}</Text> : undefined}
       details={[
@@ -772,7 +772,7 @@ export function CardLink({ ticket, column, status, title, detail, onPress, index
   const c = useColors();
   const T = useT();
   return (
-    <TaskRow state={status.state} round={status.round} title={title} meta={`#${ticket}`} index={index}
+    <TaskRow state={status.state} round={status.round} title={title} meta={`#${ticket}`} word={column} index={index}
       label={`${column}: ${title}`} regionLabel={T('chCardOpen', { n: ticket })}
       details={[
         <DetailLine label={column} meta={`#${ticket}`} />,

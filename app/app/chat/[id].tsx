@@ -29,7 +29,7 @@ import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
 import { filedBy, filedLabel, filedUnder, ticketRoute } from '../../src/filed';
-import { filedStatus } from '../../src/task-row';
+import { cardWords, filedStatus } from '../../src/task-row';
 import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
@@ -585,9 +585,8 @@ export function Conversation({ id }: { id: string }) {
   // ticket's status does, which is when a chip has a new word to show.
   const queueWords = useMemo(() => (queue?.tickets ?? []).map((t) => `${t.id}:${t.status}:${t.round}`).join(','), [queue]);
   // …and the same for a board card a ticket has: its column and its agent's
-  // status are what the row's ring and pill are drawn from.
-  const cardWords = useMemo(() => view.cards.filter((c) => c.ustabasi_id != null)
-    .map((c) => `${c.ustabasi_id}:${c.column}:${c.agent_status ?? ''}`).join(','), [view.cards]);
+  // status (the ring and pill), its title and its latest detail (the dropdown).
+  const boardWords = useMemo(() => cardWords(view.cards), [view.cards]);
   const links = (results: any[]) => {
     const rows = results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
       .filter((f): f is NonNullable<typeof f> => !!f)
@@ -652,7 +651,7 @@ export function Conversation({ id }: { id: string }) {
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, cardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
   const meta = !online ? (conn === 'connecting' ? T('connecting') : T('offline')) : chat?.perm_mode;

@@ -210,7 +210,7 @@ const en = {
   // A ticket in a chat, as a task row (lib/task-row.ts); the words match the phone.
   tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnQueued: 'queued',
   tnNoReport: 'No report came with it.', tnReport: 'Ticket #{n} report',
-  trCancelled: 'Cancelled', trTicket: 'Ticket #{n}', trGoDetails: 'Go details',
+  trCompleted: 'Completed', trCancelled: 'Cancelled', trTicket: 'Ticket #{n}', trGoDetails: 'Go details',
   tsQueued: 'queued', tsRunning: 'working', tsDone: 'done', tsBlocked: 'waiting on you', tsFailed: 'waiting on you',
   tsCancelled: 'cancelled',
 };

@@ -14,8 +14,9 @@ import { themeCss } from '../src/lib/theme';
 import type { RowState } from '../src/lib/task-row';
 import { BLOCKED_139, DONE_157, FAILED } from './notice-fixture.js';
 
-const TICKETS: Record<number, { title: string; state: RowState; round?: number; column: string }> = {
-  183: { title: 'Show pending agent questions as a floating chat on the dashboard', state: 'running', round: 2, column: 'In Progress' },
+const TICKETS: Record<number, { title: string; state: RowState; round?: number; column: string; detail?: string }> = {
+  183: { title: 'Show pending agent questions as a floating chat on the dashboard', state: 'running', round: 2, column: 'In Progress',
+         detail: 'Round 2: wiring the floating chat to the questions feed' },
   184: { title: 'Draft the onboarding email sequence', state: 'queued', column: 'Queued' },
   185: { title: 'Refund policy page', state: 'done', column: 'Done' },
   186: { title: 'Rebuild the panel bundle', state: 'failed', column: 'In Progress' },
@@ -57,7 +58,7 @@ createRoot(root).render(
         open: (id) => { window.opened.push(id); },
         describe: (id) => {
           const k = TICKETS[id];
-          return k ? { column: k.column, title: k.title, project: 'Quire', status: { state: k.state, round: k.round ?? null } } : null;
+          return k ? { column: k.column, title: k.title, project: 'Quire', detail: k.detail ?? null, status: { state: k.state, round: k.round ?? null } } : null;
         },
       }} />
   </div>,

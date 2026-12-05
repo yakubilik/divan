@@ -576,6 +576,8 @@ export interface TicketLink {
    *  words, its title where a board has a card for it, and its status. */
   describe: (id: number) => {
     column: string; title?: string; project?: string | null;
+    /** The card's latest word: what the agent last said, else its summary. */
+    detail?: string | null;
     /** The board card's own state, which the status is read from. */
     card?: { column: string; agent_status?: string | null } | null;
     status?: RowStatus;
@@ -597,6 +599,7 @@ function CardLink({ filed, link, index }: { filed: Filed; link: TicketLink; inde
       details={[
         <DetailLine label={column} meta={`#${filed.id}${known?.project ? ` · ${known.project}` : ''}`} />,
         <div className="dv-task-text">{title}</div>,
+        known?.detail ? <div className="dv-task-text is-quiet" data-filed-detail={filed.id}>{known.detail}</div> : null,
         <button type="button" className="dv-btn dv-btn--primary dv-hit" data-go-details={filed.id}
           onClick={() => link.open(filed.id)}>{t('trGoDetails')}</button>,
       ]} />
