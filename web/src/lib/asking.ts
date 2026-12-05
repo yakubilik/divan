@@ -36,6 +36,7 @@ import { create } from 'zustand';
 import type { Chat } from './protocol';
 import { cardAt, type DivanView, type MergedCard } from './divan';
 import { idOf, sessions, type Session } from './sessions';
+import { t as tl } from './i18n';
 
 // ── what is asking right now ────────────────────────────────────────────────
 
@@ -84,7 +85,7 @@ export function pending(view: DivanView, hosts: Record<string, { chats?: Chat[] 
       if (c.status !== 'awaiting_approval' || c.archived) continue;
       out.push({
         id: chatThread(host, c.id), kind: 'chat', host,
-        project: c.project || 'Chat', who: c.title || 'Chat', title: c.title || 'Chat',
+        project: c.project || tl('chatMenu'), who: c.title || tl('chatMenu'), title: c.title || tl('chatMenu'),
         question: '', at: c.updated_at || 0, chatId: c.id,
       });
     }
@@ -235,7 +236,7 @@ export function phase(t: Thread, view: DivanView,
 }
 
 export const PHASE_WORD: Record<Phase, string> = {
-  asking: 'asking', working: 'working on it', stopped: 'stopped',
+  asking: 'asking', get working() { return tl('askingWorkingOnIt'); }, stopped: 'stopped',
   withdrawn: 'withdrawn', quiet: 'idle',
 };
 

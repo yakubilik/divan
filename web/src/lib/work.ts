@@ -24,7 +24,7 @@ import {
   answerable, cardLine, projectName, question, roundAge, stageLine, totalAge, type Ticket,
 } from './ustabasi';
 import { answers } from './sessions';
-import { locale as uiLocale } from './i18n';
+import { locale as uiLocale, t as tl } from './i18n';
 
 /** Where a ticket stands, in the order the page puts them: the ones that want
  *  a person first, then what is moving, then what is parked, then what is
@@ -105,14 +105,14 @@ export function parked(t: Ticket, snap: QueueSnap, now: number): string | null {
   if (t.status !== 'queued') return null;
   const x = t as Ticket & Extra;
   const kind = t.last_event?.kind;
-  if ((x.wake_at && x.wake_at > now) || kind === 'waiting') return 'worker waiting';
-  if (kind === 'limit' || (snap.queue?.paused_until && snap.queue.paused_until > now)) return 'usage limit';
+  if ((x.wake_at && x.wake_at > now) || kind === 'waiting') return tl('workWorkerWaiting');
+  if (kind === 'limit' || (snap.queue?.paused_until && snap.queue.paused_until > now)) return tl('inboxUsageLimit');
   if (x.depends_on) {
     const dep = snap.tickets.find((o) => o.id === x.depends_on);
-    if (!dep || dep.status !== 'done') return `waits for #${x.depends_on}`;
+    if (!dep || dep.status !== 'done') return tl('workWaitsFor', { v1: x.depends_on });
   } else if (kind === 'depends') {
     const n = /#(\d+)/.exec(t.last_event?.msg || '')?.[1];
-    return n ? `waits for #${n}` : 'waits for another ticket';
+    return n ? tl('workWaitsFor2', { n }) : tl('workWaitsForAnotherTicket');
   }
   return null;
 }
@@ -129,29 +129,29 @@ export function startBlock(t: Ticket, snap: QueueSnap, now: number): string | nu
   const x = t as Ticket & Extra;
   const ev = t.last_event;
   const until = (msg: string | undefined) => /until (\d{1,2}:\d{2})/.exec(msg || '')?.[1];
-  if (x.wake_at && x.wake_at > now) return `the worker asked to wait until ${hm(x.wake_at)}`;
+  if (x.wake_at && x.wake_at > now) return tl('workTheWorkerAskedTo', { hm: hm(x.wake_at) });
   if (ev?.kind === 'waiting') {
     const u = until(ev.msg);
-    return u ? `the worker asked to wait until ${u}` : 'the worker asked to wait';
+    return u ? tl('workTheWorkerAskedTo2', { u }) : tl('workTheWorkerAskedTo3');
   }
   if (x.depends_on) {
     const dep = snap.tickets.find((o) => o.id === x.depends_on);
-    if (!dep || dep.status !== 'done') return `waits for #${x.depends_on}`;
+    if (!dep || dep.status !== 'done') return tl('workWaitsFor', { v1: x.depends_on });
   } else if (ev?.kind === 'depends') {
     const n = /#(\d+)/.exec(ev.msg || '')?.[1];
-    return n ? `waits for #${n}` : 'waits for another ticket';
+    return n ? tl('workWaitsFor2', { n }) : tl('workWaitsForAnotherTicket');
   }
   if (x.lane) {
     const holder = snap.tickets.find((o) => o.id !== t.id && o.status === 'running' && (o as Ticket & Extra).lane === x.lane);
-    if (holder) return `waits for #${holder.id} (lane ${x.lane})`;
+    if (holder) return tl('workWaitsForLane', { id: holder.id, lane: x.lane });
   }
   const paused = snap.queue?.paused_until;
-  if (paused && paused > now) return `usage limit until ${hm(paused)}`;
+  if (paused && paused > now) return tl('workUsageLimitUntil', { hm: hm(paused) });
   if (ev?.kind === 'limit') {
     const u = until(ev.msg);
-    return u ? `usage limit until ${u}` : 'usage limit';
+    return u ? tl('workUsageLimitUntil2', { u }) : tl('inboxUsageLimit');
   }
-  if (snap.queue?.disk_low_since) return 'the disk is nearly full, so the queue starts nothing';
+  if (snap.queue?.disk_low_since) return tl('workTheDiskIsNearly');
   const slots = snap.queue?.slots || SLOTS;
   const running = snap.tickets.filter((o) => o.status === 'running').length;
   if (running >= slots) return `all ${slots} slots are busy; it starts next`;
@@ -217,7 +217,7 @@ export function flights(host: string, snap: QueueSnap | null | undefined, now: n
   return (snap.tickets || []).filter(inFlight).map((t) => {
     const hold = parked(t, snap, now);
     const phase: Phase = t.status === 'blocked' ? 'red' : t.status === 'running' ? 'running' : hold ? 'waiting' : 'queued';
-    const word = t.status === 'blocked' ? 'needs you'
+    const word = t.status === 'blocked' ? tl('rosterNeedsYou')
       : phase === 'running' ? 'running'
       : hold ?? 'queued';
     const tone = t.status === 'blocked' ? 'ask' : phase === 'running' ? 'run' : 'idle';
@@ -227,7 +227,7 @@ export function flights(host: string, snap: QueueSnap | null | undefined, now: n
       host, key: `${host}:${t.id}`, ticket: t, project, phase, ended: null, word, tone,
       at: lastMoved(t), when: '', merged: false,
       meta: [project, stageLine(t), round, totalAge(t, now)].filter(Boolean).join(' · '),
-      line: cardLine(t) || 'nothing has happened yet',
+      line: cardLine(t) || tl('workNothingHasHappenedYet'),
       startBlock: startBlock(t, snap, now),
     };
   });
@@ -249,7 +249,7 @@ export function finished(host: string, snap: QueueSnap | null | undefined, now: 
       word: ended, tone: ended === 'done' ? 'done' : ended === 'failed' ? 'stuck' : 'idle',
       at, when, merged,
       meta: [project, `${ended} ${when}`, merged ? 'merged' : '', stageLine(t)].filter(Boolean).join(' · '),
-      line: cardLine(t) || 'nothing happened',
+      line: cardLine(t) || tl('workNothingHappened'),
       startBlock: null,
     };
   });
@@ -277,13 +277,13 @@ function byQueue(a: Flight, b: Flight): number {
 export type ColumnKey = 'queued' | 'waiting' | 'running' | 'blocked' | 'done' | 'failed' | 'cancelled';
 
 export const COLUMNS: { key: ColumnKey; title: string; holds: (f: Flight) => boolean }[] = [
-  { key: 'queued', title: 'Queued', holds: (f) => f.phase === 'queued' },
-  { key: 'waiting', title: 'Waiting', holds: (f) => f.phase === 'waiting' },
-  { key: 'running', title: 'In progress', holds: (f) => f.phase === 'running' },
-  { key: 'blocked', title: 'Needs you', holds: (f) => f.phase === 'red' },
-  { key: 'done', title: 'Done', holds: (f) => f.ended === 'done' },
-  { key: 'failed', title: 'Failed', holds: (f) => f.ended === 'failed' },
-  { key: 'cancelled', title: 'Cancelled', holds: (f) => f.ended === 'cancelled' },
+  { key: 'queued', get title() { return tl('overviewQueued'); }, holds: (f) => f.phase === 'queued' },
+  { key: 'waiting', get title() { return tl('projectWaiting'); }, holds: (f) => f.phase === 'waiting' },
+  { key: 'running', get title() { return tl('workInProgress'); }, holds: (f) => f.phase === 'running' },
+  { key: 'blocked', get title() { return tl('overviewNeedsYou'); }, holds: (f) => f.phase === 'red' },
+  { key: 'done', get title() { return tl('loginDone'); }, holds: (f) => f.ended === 'done' },
+  { key: 'failed', get title() { return tl('noticeFailed'); }, holds: (f) => f.ended === 'failed' },
+  { key: 'cancelled', get title() { return tl('boardCancelled'); }, holds: (f) => f.ended === 'cancelled' },
 ];
 
 /** One column per status, every column drawn; Queued in the queue's own
@@ -336,12 +336,12 @@ export interface Talk {
 export function talkOf(f: Flight): Talk {
   const t = f.ticket;
   const asked = answerable(t.status) ? question(t) : '';
-  const says = t.status === 'blocked' ? 'asks you'
+  const says = t.status === 'blocked' ? tl('chatPaneAsksYou')
     : t.status === 'failed' ? 'stopped'
     : f.phase === 'running' ? 'working'
     : f.word;
   const tone = t.status === 'blocked' ? 'amber' : t.status === 'failed' ? 'red' : f.phase === 'running' ? 'run' : 'ink3';
-  return { who: 'Coder', says, tone, question: asked, answers: asked ? answers(asked) : [] };
+  return { who: tl('overviewCoder'), says, tone, question: asked, answers: asked ? answers(asked) : [] };
 }
 
 /** The head line, in words: `3 running · 1 needs you · 2 waiting · 2 queued ·
@@ -367,7 +367,7 @@ export function headLine(rows: Flight[], range: string | null = null): string {
 
 /** The page with nothing on it, in one sentence. */
 export function nothing(range: string | null = null): string {
-  return `Nothing moved and nothing finished ${rangeWords(range)}.`;
+  return tl('workNothingMovedAndNothing', { rangeWords: rangeWords(range) });
 }
 
 // ── the date picker ─────────────────────────────────────────────────────────
@@ -379,7 +379,7 @@ export interface Span { from: number; end: number; first: string; last: string }
 /** The presets beside the two dates, by the value they put in the address;
  *  null is the default, the last seven days. */
 export const PRESETS: { key: string | null; label: string }[] = [
-  { key: 'today', label: 'Today' }, { key: null, label: '7 days' }, { key: '30d', label: '30 days' },
+  { key: 'today', get label() { return tl('timelineToday'); } }, { key: null, label: '7 days' }, { key: '30d', label: '30 days' },
 ];
 
 /** A day as an `<input type="date">` writes it, where the person is. */
@@ -429,10 +429,10 @@ export function rangeWords(range: string | null): string {
   const two = range ? /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(range) : null;
   if (two) {
     const say = (k: string) => new Date((dayStart(k) ?? 0) * 1000).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' });
-    return two[1] === two[2] ? `on ${say(two[1])}` : `between ${say(two[1])} and ${say(two[2])}`;
+    return two[1] === two[2] ? `on ${say(two[1])}` : tl('workBetweenAnd', { say: say(two[1]), say2: say(two[2]) });
   }
   const n = Number(/^(\d+)d$/.exec(range || '')?.[1] || 7);
-  return `in the last ${n} days`;
+  return tl('workInTheLastDays', { n });
 }
 
 // ── the search box ──────────────────────────────────────────────────────────
@@ -476,10 +476,10 @@ export type Move =
 
 /** Why a column takes nothing from a person: the queue puts tickets there. */
 const REFUSED: Partial<Record<ColumnKey, string>> = {
-  done: 'Only the queue marks a ticket done, once its work has passed and been merged.',
-  blocked: 'Only a worker puts a ticket on you, by asking you something.',
+  get done() { return tl('workOnlyTheQueueMarks'); },
+  get blocked() { return tl('workOnlyAWorkerPuts'); },
   waiting: 'Waiting is the queue holding a ticket back; nothing can be put there.',
-  failed: 'Only the queue marks a ticket failed.',
+  get failed() { return tl('workOnlyTheQueueMarks2'); },
 };
 
 export function moveOf(f: Flight, to: ColumnKey): Move {
@@ -508,7 +508,7 @@ export function moveOf(f: Flight, to: ColumnKey): Move {
     }
     return { kind: 'restart' };
   }
-  return { kind: 'refuse', reason: REFUSED[to] ?? 'The queue cannot make that move.' };
+  return { kind: 'refuse', reason: REFUSED[to] ?? tl('workTheQueueCannotMake') };
 }
 
 /** The `ustabasi priority` calls that put `f` at `index` of the Queued column

@@ -12,7 +12,7 @@ import { RunLog } from './RunLog';
 import { MicButton, MicNote, useMic } from './Mic';
 import { appendSpeech } from '../lib/dictate';
 import { cancelTicket, deleteTicket, editTicket, prioritiseTicket, restartTicket } from '../lib/actions';
-import { locale as uiLocale } from '../lib/i18n';
+import { locale as uiLocale, t as tl } from '../lib/i18n';
 
 /** One ticket, opened.
  *
@@ -40,7 +40,7 @@ function when(ts: number): string {
   if (!ts) return '';
   const d = new Date(ts * 1000);
   const time = d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
-  if (new Date().toDateString() === d.toDateString()) return `Today ${time}`;
+  if (new Date().toDateString() === d.toDateString()) return tl('ticketChToday', { time });
   return `${d.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' })} ${time}`;
 }
 
@@ -50,7 +50,7 @@ function Who({ from, ts, right }: { from: string; ts: number; right?: boolean })
       ...mono, fontSize: 11, color: C.faint, display: 'flex', gap: 6,
       justifyContent: right ? 'flex-end' : 'flex-start', marginBottom: 4,
     }}>
-      <span style={{ color: VOICE_COLOR[from] ?? C.faint }}>{from === 'you' ? 'You' : from}</span>
+      <span style={{ color: VOICE_COLOR[from] ?? C.faint }}>{from === 'you' ? tl('ustabasiYou') : from}</span>
       <span>· {when(ts)}</span>
     </div>
   );
@@ -75,10 +75,10 @@ function Details({ t }: { t: Ticket }) {
       >
         <Icon path={open ? P.chevronDown : P.chevronRight} size={13} color={C.faint} />
         <span style={{ ...mono, fontSize: 12.5, color: C.mute, flex: 1, textAlign: 'left' }}>
-          Details
+          {tl('chatViewDetails')}
         </span>
         <span style={{ ...mono, fontSize: 11, color: C.faint }}>
-          {t.done_criteria.length} {t.done_criteria.length === 1 ? 'criterion' : 'criteria'}
+          {t.done_criteria.length} {t.done_criteria.length === 1 ? tl('ticketChCriterion') : tl('ticketChCriteria')}
           {t.verdict?.verdict ? ` · ${t.verdict.verdict}` : ''}
         </span>
       </button>
@@ -158,7 +158,7 @@ function Composer({ t, hostKey, busy, error, onSend }: {
           ref={ref} name={`ustabasi-note-${t.id}`} value={shown} rows={1}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
-          placeholder={mic.state === 'listening' ? 'Listening…' : `Answer #${t.id}…`}
+          placeholder={mic.state === 'listening' ? tl('micListening') : tl('ticketChAnswer', { id: t.id })}
           style={{
             flex: 1, minWidth: 0, alignSelf: 'center', boxSizing: 'border-box', maxHeight: 160, resize: 'none',
             background: 'transparent', border: 'none', outline: 'none',
@@ -170,7 +170,7 @@ function Composer({ t, hostKey, busy, error, onSend }: {
         />
         <MicButton mic={mic} />
         <button
-          type="button" onClick={submit} disabled={busy || (!ready && mic.state === 'idle')} title="Send"
+          type="button" onClick={submit} disabled={busy || (!ready && mic.state === 'idle')} title={tl('divanSend')}
           style={{
             width: 36, height: 36, borderRadius: 18, flexShrink: 0,
             cursor: ready && !busy ? 'pointer' : 'default',
@@ -215,7 +215,7 @@ function Flow({ rounds, ago, under, children }: {
       {rounds.map((r) => (
         <div key={r.round} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {rounds.length > 1 && (
-            <div style={{ ...mono, fontSize: 11, color: C.faint }}>round {r.round}</div>
+            <div style={{ ...mono, fontSize: 11, color: C.faint }}>{tl('ticketChRound', { round: r.round })}</div>
           )}
           {r.steps.map((s) => (
             <StepRow key={`${r.round}:${s.stage}`} step={s} ago={ago}>
@@ -307,22 +307,22 @@ function CardEditor({ t, busy, onSave, onClose }: {
       borderRadius: R.card, background: C.surface, border: `1px solid ${C.border}`,
       padding: 12, marginRight: 32, display: 'flex', flexDirection: 'column', gap: 10,
     }}>
-      <Label>what this ticket asks for</Label>
+      <Label>{tl('ticketChWhatThisTicketAsks')}</Label>
       <input value={title} onChange={(e) => setTitle(e.target.value)}
-        aria-label="Ticket title" placeholder="title" style={field} />
+        aria-label={tl('ticketChTicketTitle')} placeholder={tl('ticketChTitle')} style={field} />
       <textarea value={goal} onChange={(e) => setGoal(e.target.value)}
-        aria-label="Goal" placeholder="goal" rows={3} style={{ ...field, resize: 'vertical' }} />
+        aria-label={tl('ticketChGoal')} placeholder={tl('ticketChGoal2')} rows={3} style={{ ...field, resize: 'vertical' }} />
       <textarea value={criteria} onChange={(e) => setCriteria(e.target.value)}
-        aria-label="Done criteria" placeholder="done when… (one a line)" rows={4}
+        aria-label={tl('ticketChDoneCriteria')} placeholder={tl('ticketChDoneWhenOneA')} rows={4}
         style={{ ...field, resize: 'vertical' }} />
       <input value={verify} onChange={(e) => setVerify(e.target.value)}
-        aria-label="Verify command" placeholder="the command that proves it" style={{ ...field, ...mono, fontSize: 12.5 }} />
+        aria-label={tl('ticketChVerifyCommand')} placeholder={tl('ticketChTheCommandThatProves')} style={{ ...field, ...mono, fontSize: 12.5 }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ ...mono, fontSize: 11, color: C.faint, flex: 1 }}>
-          {lines.length} {lines.length === 1 ? 'criterion' : 'criteria'}
+          {lines.length} {lines.length === 1 ? tl('ticketChCriterion') : tl('ticketChCriteria')}
         </span>
-        <Act label="Cancel" onClick={onClose} />
-        <Act label={busy ? 'Saving…' : 'Save'} busy={busy}
+        <Act label={tl('cancel')} onClick={onClose} />
+        <Act label={busy ? tl('ticketChSaving') : tl('save')} busy={busy}
           onClick={() => onSave({ title: title.trim(), goal: goal.trim(),
                                   done_criteria: lines, verify_cmd: verify.trim() })} />
       </div>
@@ -419,7 +419,7 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
       onChanged?.();
       after?.();
     } catch (e: any) {
-      setError(e?.message || `the queue refused to ${what}`);
+      setError(e?.message || tl('ticketChTheQueueRefusedTo', { what }));
     } finally {
       setDoing(null);
     }
@@ -466,7 +466,7 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
       // A note the queue refused is not in the conversation, whatever the
       // screen said for a second.
       setPending((p) => p.filter((x) => x.id !== mark.id));
-      setError(e?.message || 'the queue refused that note');
+      setError(e?.message || tl('ticketChTheQueueRefusedThat'));
     } finally {
       setBusy(false);
     }
@@ -518,26 +518,26 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
           {!!hostKey && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               {t.status === 'running' && (
-                <Act label={doing === 'stop' ? 'Stopping…' : 'Stop'} danger busy={!!doing}
+                <Act label={doing === 'stop' ? tl('ticketChStopping') : tl('chatCompStop')} danger busy={!!doing}
                   onClick={() => act('stop', () => cancelTicket(hostKey, t.id))} />
               )}
               {t.status === 'queued' && (
-                <Act label={doing === 'run next' ? 'Moving…' : 'Run next'} busy={!!doing}
-                  onClick={() => act('run next', () => prioritiseTicket(hostKey, t.id))} />
+                <Act label={doing === 'run next' ? tl('ticketChMoving') : tl('ticketChRunNext')} busy={!!doing}
+                  onClick={() => act(tl('ticketChRunNext2'), () => prioritiseTicket(hostKey, t.id))} />
               )}
               {t.status !== 'running' && t.status !== 'queued' && (
-                <Act label={doing === 'restart' ? 'Queueing…' : 'Restart'} busy={!!doing}
+                <Act label={doing === 'restart' ? tl('ticketChQueueing') : tl('loginRestart')} busy={!!doing}
                   onClick={() => act('restart', () => restartTicket(hostKey, t.id))} />
               )}
               {t.status !== 'running' && (
-                <Act label="Edit" busy={!!doing} onClick={() => { setAsking(null); setEditing((e) => !e); }} />
+                <Act label={tl('rosterEdit')} busy={!!doing} onClick={() => { setAsking(null); setEditing((e) => !e); }} />
               )}
-              <Act label="Delete" danger busy={!!doing}
+              <Act label={tl('delete')} danger busy={!!doing}
                 onClick={() => { setEditing(false); setAsking(asking ? null : 'delete'); }} />
             </div>
           )}
           <button
-            type="button" onClick={onClose} title="Back to the wall (Esc)" aria-label="Back to the wall"
+            type="button" onClick={onClose} title={tl('ticketChBackToTheWall')} aria-label={tl('ticketChBackToTheWall2')}
             style={{
               width: 28, height: 28, borderRadius: R.btn, cursor: 'pointer', flexShrink: 0,
               background: C.surface2, border: `1px solid ${C.border}`,
@@ -578,7 +578,7 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
                 <Prose text={asked} />
                 {!!record && (
                   <details style={{ marginTop: 8 }}>
-                    <summary style={{ ...mono, fontSize: 11, color: C.mute, cursor: 'pointer' }}>Details</summary>
+                    <summary style={{ ...mono, fontSize: 11, color: C.mute, cursor: 'pointer' }}>{tl('chatViewDetails')}</summary>
                     <div style={{ marginTop: 6, fontSize: 13, color: C.text2 }}><Prose text={record} /></div>
                   </details>
                 )}
@@ -619,12 +619,11 @@ export function TicketChat({ t, tone, hostKey, onClose, onNote, onChanged }: {
                 padding: 12, marginRight: 32, display: 'flex', flexDirection: 'column', gap: 8,
               }}>
                 <span style={{ fontSize: 13.5, lineHeight: '20px', color: C.text }}>
-                  Delete #{t.id} and everything the queue wrote down about it? A branch with
-                  work nobody merged is kept — the queue says so when it does.
+                  {tl('ticketChDeleteAndEverythingThe', { id: t.id })}
                 </span>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <Act label="Keep it" onClick={() => setAsking(null)} />
-                  <Act label={doing === 'delete' ? 'Deleting…' : 'Delete it'} danger busy={!!doing}
+                  <Act label={tl('ticketChKeepIt')} onClick={() => setAsking(null)} />
+                  <Act label={doing === 'delete' ? tl('ticketChDeleting') : tl('ticketChDeleteIt')} danger busy={!!doing}
                     onClick={() => act('delete', () => deleteTicket(hostKey!, t.id),
                       () => { setAsking(null); onClose(); })} />
                 </div>

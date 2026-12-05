@@ -24,7 +24,7 @@ import { conversation, type Msg, type Ticket } from './ustabasi';
 import { STATE_TONE, type State, type Tone } from './theme';
 import { answers } from './sessions';
 import type { Turn } from './transcript';
-import { locale as uiLocale } from './i18n';
+import { locale as uiLocale, t as tl } from './i18n';
 
 // ── 1 · the human face ──────────────────────────────────────────────────────
 
@@ -52,7 +52,7 @@ export function human(card: { title: string; summary: string }): Human {
   return {
     title: (card.title || '').trim(),
     summary,
-    label: 'What to do · title + 3 sentences',
+    label: tl('ticketWhatToDoTitle'),
     count: `${summary.length} / ${SUMMARY_MAX}`,
     bare: !summary,
   };
@@ -174,7 +174,7 @@ export function live(ticket: Ticket | null): LiveLine[] {
  *  would go on growing. */
 export function liveHead(ticket: Ticket | null, now: number, ago: Ago):
   { state: State; note: string } {
-  if (!ticket) return { state: 'quiet', note: 'no ticket' };
+  if (!ticket) return { state: 'quiet', note: tl('ticketNoTicket') };
   const state = STATUS_STATE[ticket.status] ?? 'quiet';
   const since = ticket.round_started_at ?? ticket.started_at;
   return {
@@ -190,7 +190,7 @@ export function liveHead(ticket: Ticket | null, now: number, ago: Ago):
  *  and a box that pretended otherwise would swallow an answer. */
 export function sayTo(card: MergedCard): string | null {
   if (card.ustabasi_id == null) return null;
-  return `Say one sentence to the ${executorWord(card.executor)}…`;
+  return tl('ticketSayOneSentenceTo', { executorWord: executorWord(card.executor) });
 }
 
 // ── 4 · the details beside it ───────────────────────────────────────────────
@@ -211,22 +211,22 @@ export function details(card: MergedCard, project: MergedProject | null,
                         now: number, ago: Ago): Detail[] {
   const out: Detail[] = [];
   out.push({
-    label: 'Executor',
+    label: tl('ticketExecutor'),
     value: executorWord(card.executor),
     note: card.machine || undefined,
   });
-  if (card.ustabasi_id != null) out.push({ label: 'Ticket', value: `#${card.ustabasi_id}` });
+  if (card.ustabasi_id != null) out.push({ label: tl('ticketTicket'), value: `#${card.ustabasi_id}` });
   // A moment nobody recorded is no row: a label against an empty value reads as
   // a field that failed rather than as a fact nobody has.
   const made = stamp(card.created_at, now, ago);
-  if (made) out.push({ label: 'Created', value: made });
+  if (made) out.push({ label: tl('ticketCreated'), value: made });
   const moved = stamp(card.updated_at, now, ago);
-  if (moved) out.push({ label: 'Updated', value: moved });
-  out.push({ label: 'Branch', value: card.branch || 'engineering' });
+  if (moved) out.push({ label: tl('ticketUpdated'), value: moved });
+  out.push({ label: tl('overviewBranch'), value: card.branch || 'engineering' });
   if (card.repo) {
-    out.push({ label: 'Repository', value: card.repo.split(/[/\\]/).filter(Boolean).pop() || '' });
+    out.push({ label: tl('ticketRepository'), value: card.repo.split(/[/\\]/).filter(Boolean).pop() || '' });
   }
-  if (project) out.push({ label: 'Product', value: project.name });
+  if (project) out.push({ label: tl('ticketProduct'), value: project.name });
   return out;
 }
 
@@ -243,8 +243,8 @@ function stamp(at: number | null, now: number, ago: Ago): string {
 export function nowMark(status: AgentStatus | null): { state: State; label: string } | null {
   if (!status) return null;
   const state = STATUS_STATE[status] ?? null;
-  if (status === 'asking') return { state: 'asking', label: 'Asking you' };
-  if (status === 'verified') return { state: 'done', label: 'Passed review' };
+  if (status === 'asking') return { state: 'asking', label: tl('boardAskingYou') };
+  if (status === 'verified') return { state: 'done', label: tl('boardPassedReview') };
   if (!state) return null;
   return { state, label: status[0].toUpperCase() + status.slice(1) };
 }
@@ -315,7 +315,7 @@ function flat(text: string): string {
 
 function line(turn: Turn, now: boolean): Step {
   if (turn.kind === 'ended') {
-    return { id: turn.id, at: null, text: turn.failed ? 'The run ended with an error' : 'The run ended',
+    return { id: turn.id, at: null, text: turn.failed ? tl('ticketTheRunEndedWith') : tl('ticketTheRunEnded'),
              tone: turn.failed ? 'red' : 'ink3' };
   }
   const text = turn.kind === 'did'
@@ -358,19 +358,19 @@ export function side(card: MergedCard, now: number, ago: Ago): SideRow[] {
   const repo = card.repo ? card.repo.split(/[/\\]/).filter(Boolean).pop() || '' : '';
   const moved = stamp(card.updated_at, now, ago);
   return [
-    { key: 'column', label: 'Column', value: column, note: `#${card.position + 1} in column` },
-    { key: 'executor', label: 'Executor', value: executorWord(card.executor) },
-    { key: 'machine', label: 'Machine', value: card.machine, mono: true,
-      note: card.stale ? 'not answering' : undefined },
-    { key: 'branch', label: 'Branch', value: card.branch || 'engineering', note: repo || undefined },
-    { key: 'alone', label: 'Runs alone', value: 'off' },
-    { key: 'opened', label: 'Opened', value: day(card.created_at), mono: true,
+    { key: 'column', label: tl('ticketColumn'), value: column, note: `#${card.position + 1} in column` },
+    { key: 'executor', label: tl('ticketExecutor'), value: executorWord(card.executor) },
+    { key: 'machine', label: tl('shellMachine'), value: card.machine, mono: true,
+      note: card.stale ? tl('ticketNotAnswering') : undefined },
+    { key: 'branch', label: tl('overviewBranch'), value: card.branch || 'engineering', note: repo || undefined },
+    { key: 'alone', label: tl('ticketRunsAlone'), value: 'off' },
+    { key: 'opened', label: tl('ticketOpened'), value: day(card.created_at), mono: true,
       note: moved ? `updated ${moved}` : undefined },
   ];
 }
 
 const COLUMN_WORD: Record<string, string> = {
-  ice_box: 'Ice Box', queued: 'Queued', in_progress: 'In Progress', review: 'In Progress', done: 'Done',
+  get ice_box() { return tl('overviewIceBox'); }, get queued() { return tl('overviewQueued'); }, get in_progress() { return tl('overviewInProgress'); }, get review() { return tl('overviewInProgress'); }, get done() { return tl('loginDone'); },
 };
 
 /** `5 Oct`. Empty where nothing was recorded. */
@@ -397,5 +397,5 @@ export function queueActs(status: string | null | undefined): QueueAct[] {
 }
 
 export const QUEUE_WORD: Record<QueueAct, string> = {
-  stop: 'Stop', next: 'Run next', restart: 'Restart', edit: 'Edit', delete: 'Delete',
+  get stop() { return tl('chatCompStop'); }, get next() { return tl('ticketChRunNext'); }, get restart() { return tl('loginRestart'); }, get edit() { return tl('rosterEdit'); }, get delete() { return tl('delete'); },
 };

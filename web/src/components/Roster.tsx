@@ -15,7 +15,7 @@ import { Icon, P } from '../ui/kit';
 import { Modal } from './Modal';
 import { useFleet } from '../lib/fleet';
 import type { Presence, PresenceState, Resident, Routine, RoutineRun } from '../lib/protocol';
-import { locale as uiLocale } from '../lib/i18n';
+import { locale as uiLocale, t as tl } from '../lib/i18n';
 
 export const CHARACTERS = ['doctor', 'engineer', 'avatar-1', 'avatar-2', 'avatar-3', 'avatar-4', 'avatar-5',
   'avatar-6', 'avatar-7', 'avatar-8'] as const;
@@ -36,14 +36,14 @@ export function spriteFor(character: string | null | undefined, state: PresenceS
 }
 
 const SAYS: Record<PresenceState, string> = {
-  paused: 'Paused',
-  needs_you: 'Needs you',
-  thinking: 'Thinking',
-  working: 'Working',
-  failed: 'Something did not run',
-  news: 'Has news for you',
-  resting: 'Quiet hours',
-  idle: 'Free',
+  get paused() { return tl('overviewPaused'); },
+  get needs_you() { return tl('overviewNeedsYou'); },
+  get thinking() { return tl('rosterThinking'); },
+  get working() { return tl('rosterWorking'); },
+  get failed() { return tl('rosterSomethingDidNotRun'); },
+  get news() { return tl('rosterHasNewsForYou'); },
+  get resting() { return tl('rosterQuietHours'); },
+  get idle() { return tl('rosterFree'); },
 };
 
 /** Worst news first: the order the roster stands in. */
@@ -82,8 +82,8 @@ export function AgentFace({ r, state, size = 22 }: { r: Pick<Resident, 'characte
         className="dv-agent-moves"
         style={{
           display: 'block', borderRadius: 6, background: C.surface2, imageRendering: 'pixelated',
-          animation: state === 'working' || state === 'thinking' ? 'dv-agent-hop 0.8s steps(2) infinite' : undefined,
-          filter: state === 'paused' ? 'grayscale(1) brightness(0.8)' : undefined,
+          animation: state === 'working' || state === 'thinking' ? tl('rosterDvAgentHop0') : undefined,
+          filter: state === 'paused' ? tl('rosterGrayscale1Brightness0') : undefined,
         }} />
     </div>
   );
@@ -95,7 +95,7 @@ function StateTag({ state }: { state: PresenceState }) {
     return <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, flexShrink: 0, marginRight: 6,
                                               background: state === 'news' ? C.ok : C.danger }} />;
   }
-  const word = { needs_you: 'needs you', working: 'working', thinking: 'thinking', resting: 'quiet', paused: 'paused' }[state as string];
+  const word = { needs_you: tl('rosterNeedsYou'), working: 'working', thinking: 'thinking', resting: 'quiet', paused: 'paused' }[state as string];
   if (!word) return null;
   return <span style={{ fontSize: 11.5, flexShrink: 0, marginRight: 4, color: state === 'needs_you' ? C.warn : C.mute,
                         fontWeight: state === 'needs_you' ? 600 : 400 }}>{word}</span>;
@@ -114,8 +114,8 @@ export function AgentFigure({ r, height = 64, state, ring = C.surface }: {
         className="dv-agent-moves"
         style={{
           display: 'block', imageRendering: 'pixelated',
-          animation: state === 'working' ? 'dv-agent-hop 0.8s steps(2) infinite' : undefined,
-          filter: state === 'paused' ? 'grayscale(1) brightness(0.8)' : undefined,
+          animation: state === 'working' ? tl('rosterDvAgentHop0') : undefined,
+          filter: state === 'paused' ? tl('rosterGrayscale1Brightness0') : undefined,
         }}
       />
       <Mark state={state === 'thinking' && !plain ? 'idle' : state} ring={ring} />
@@ -179,16 +179,16 @@ export function Roster({ hostKey, selected, onOpen }: {
           cursor: 'pointer', color: C.mute, fontSize: 11, fontWeight: 600, letterSpacing: 0.6,
         }}>
           <Icon path={shut ? P.chevronRight : P.chevronDown} size={12} color={C.mute} />
-          AGENTS
+          {tl('rosterAgents')}
         </button>
         <span style={{ color: C.faint, fontSize: 11 }}>{residents.length || ''}</span>
         {waiting > 0 && (
-          <span title={`${plural(waiting, 'agent needs', 'agents need')} you`} style={{
+          <span title={tl('rosterYou', { plural: plural(waiting, tl('rosterAgentNeeds'), tl('rosterAgentsNeed')) })} style={{
             fontSize: 10, fontWeight: 600, color: C.onWarn, background: C.warn, borderRadius: 8, padding: '0 6px', lineHeight: '15px',
           }}>? {waiting}</span>
         )}
         <div style={{ flex: 1 }} />
-        <button type="button" title="New agent" aria-label="New agent" onClick={() => setMaking(true)} style={{
+        <button type="button" title={tl('rosterNewAgent')} aria-label={tl('rosterNewAgent')} onClick={() => setMaking(true)} style={{
           width: 22, height: 22, display: 'flex', alignItems: 'center', justifyContent: 'center',
           background: 'none', border: 'none', cursor: 'pointer', padding: 0,
         }}>
@@ -202,7 +202,7 @@ export function Roster({ hostKey, selected, onOpen }: {
           display: 'flex', alignItems: 'center', gap: 10,
         }}>
           <AgentFigure r={{ character: 'doctor' }} state="idle" />
-          An agent lives here, works on its own and comes to you when something needs you. Make one.
+          {tl('rosterAnAgentLivesHere')}
         </button>
       )}
       {!shut && residents.map((r) => {
@@ -214,7 +214,7 @@ export function Roster({ hostKey, selected, onOpen }: {
         const lit = hover === r.agent_id || focused === r.agent_id;
         return (
           <div key={r.agent_id} role="button" tabIndex={0} aria-keyshortcuts="Shift+Enter"
-            aria-label={`${r.label || r.agent_id}: ${lineOf(r)}. Shift+Enter for its settings.`}
+            aria-label={tl('rosterShiftEnterForIts', { v1: r.label || r.agent_id, lineOf: lineOf(r) })}
             title={lineOf(r)}
             style={{
               display: 'flex', alignItems: 'center', gap: 9, height: 32, padding: '0 6px', borderRadius: R.btn,
@@ -236,7 +236,7 @@ export function Roster({ hostKey, selected, onOpen }: {
               {r.label || r.agent_id}
             </span>
             {lit ? (
-              <button type="button" title={`About ${r.label || 'this agent'}`} aria-label="About this agent"
+              <button type="button" title={tl('rosterAbout', { v1: r.label || tl('rosterThisAgent') })} aria-label={tl('rosterAboutThisAgent')}
                 onClick={(e) => { e.stopPropagation(); setSheet(r.agent_id); }} style={{
                   width: 22, height: 22, display: 'flex', alignItems: 'center', justifyContent: 'center',
                   background: 'none', border: 'none', cursor: 'pointer', padding: 0, borderRadius: R.btn, flexShrink: 0,
@@ -280,10 +280,10 @@ const iconBtn = {
 } as const;
 
 const SPEAKS: { id: Resident['proactivity']; label: string; note: string }[] = [
-  { id: 'off', label: 'Only when asked', note: 'Its own checks do not run. What you scheduled still does.' },
-  { id: 'low', label: 'Rarely', note: 'Comes to you only for what needs you today.' },
-  { id: 'normal', label: 'Sometimes', note: 'Comes to you with what is new and matters.' },
-  { id: 'high', label: 'Often', note: 'Also tells you what is worth knowing.' },
+  { id: 'off', get label() { return tl('rosterOnlyWhenAsked'); }, get note() { return tl('rosterItsOwnChecksDo'); } },
+  { id: 'low', get label() { return tl('rosterRarely'); }, get note() { return tl('rosterComesToYouOnly'); } },
+  { id: 'normal', get label() { return tl('rosterSometimes'); }, get note() { return tl('rosterComesToYouWith'); } },
+  { id: 'high', get label() { return tl('rosterOften'); }, get note() { return tl('rosterAlsoTellsYouWhat'); } },
 ];
 
 function SpeaksUp({ value, onPick }: { value: Resident['proactivity']; onPick: (v: Resident['proactivity']) => void }) {
@@ -317,12 +317,12 @@ function sayAt(schedule: string): string {
   if (m) {
     const n = Number(m[1]); const u = m[2].toLowerCase();
     const unit = u === 'h' ? 'hour' : u === 'd' ? 'day' : 'minute';
-    return n === 1 ? `Every ${unit}` : `Every ${n} ${unit}s`;
+    return n === 1 ? tl('rosterEvery', { unit }) : tl('rosterEveryS', { n, unit });
   }
   m = /^(daily|weekdays|weekends)\s+(\d{1,2}:\d{2})$/i.exec(s);
-  if (m) return `${{ daily: 'Every day', weekdays: 'Weekdays', weekends: 'Weekends' }[m[1].toLowerCase() as 'daily']} at ${m[2]}`;
+  if (m) return `${{ daily: tl('rosterEveryDay'), weekdays: tl('rosterWeekdays'), weekends: tl('rosterWeekends') }[m[1].toLowerCase() as 'daily']} at ${m[2]}`;
   m = /^at\s+(\d{4}-\d{2}-\d{2})[ t](\d{1,2}:\d{2})$/i.exec(s);
-  if (m) return `Once, ${new Date(`${m[1]}T${m[2].padStart(5, '0')}`).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' })} at ${m[2]}`;
+  if (m) return tl('rosterOnceAt', { v1: new Date(`${m[1]}T${m[2].padStart(5, '0')}`).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' }), v2: m[2] });
   m = /^([a-z]{3}(?:,[a-z]{3})*)\s+(\d{1,2}:\d{2})$/i.exec(s);
   if (m) return `${m[1].split(',').map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} at ${m[2]}`;
   return s;
@@ -394,20 +394,20 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
             {r.description && <div style={{ fontSize: 13, color: C.text2, marginTop: 2 }}>{r.description}</div>}
             <div style={{ fontSize: 12, color: lineColour(st), marginTop: 6 }}>
               {st === 'idle' || st === 'news' ? SAYS[st] : lineOf(r)}
-              {lastReport ? ` · last report ${when(lastReport.ended_at)}` : ''}
+              {lastReport ? tl('rosterLastReport', { when: when(lastReport.ended_at) }) : ''}
             </div>
             {r.last && (
               <div style={{
                 fontSize: 12, color: C.mute, marginTop: 2, display: '-webkit-box', WebkitLineClamp: 2,
                 WebkitBoxOrient: 'vertical', overflow: 'hidden',
-              }}>Last said: {r.last}</div>
+              }}>{tl('rosterLastSaid', { last: r.last })}</div>
             )}
             <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-              <button type="button" onClick={() => onOpenChat(r)} style={btn(true)}>Open chat</button>
-              {!editing && <button type="button" onClick={() => void startEdit()} style={btn()}>Edit</button>}
+              <button type="button" onClick={() => onOpenChat(r)} style={btn(true)}>{tl('rosterOpenChat')}</button>
+              {!editing && <button type="button" onClick={() => void startEdit()} style={btn()}>{tl('rosterEdit')}</button>}
             </div>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" style={{ background: 'none', border: 'none', cursor: 'pointer', alignSelf: 'flex-start' }}>
+          <button type="button" onClick={onClose} aria-label={tl('divanClose')} style={{ background: 'none', border: 'none', cursor: 'pointer', alignSelf: 'flex-start' }}>
             <Icon path={P.x} size={16} color={C.mute} />
           </button>
         </div>
@@ -416,15 +416,15 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
           <div style={{ marginTop: 16, padding: 14, border: `1px solid ${C.border}`, borderRadius: R.card }}>
             {!editing.editable ? (
               <>
-                <Label first>LOOK</Label>
+                <Label first>{tl('rosterLook')}</Label>
                 <CharacterGrid value={editing.character ?? r.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} used={usedByOthers} size={32} />
-                <Label>NAME</Label>
+                <Label>{tl('rosterName')}</Label>
                 <input value={editing.label ?? name} onChange={(e) => setEditing({ ...editing, label: e.target.value })} style={field} />
                 <div style={{ fontSize: 12, color: C.mute, marginTop: 8 }}>
-                  {name} was installed, not made here: its name and look on the roster are yours to choose, its instructions are not changed.
+                  {tl('rosterWasInstalledNotMade', { name })}
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-                  <button type="button" onClick={() => setEditing(null)} style={btn()}>Cancel</button>
+                  <button type="button" onClick={() => setEditing(null)} style={btn()}>{tl('cancel')}</button>
                   <button type="button" style={btn(true)} onClick={() => {
                     call(hostKey, 'agent.update', {
                       agent_id: agentId,
@@ -432,52 +432,52 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
                       ...(editing.character && editing.character !== r.character ? { character: editing.character } : {}),
                     })
                       .then(() => setEditing(null)).catch(fail);
-                  }}>Save</button>
+                  }}>{tl('save')}</button>
                 </div>
               </>
             ) : (
               <>
-                <Label first>LOOK</Label>
+                <Label first>{tl('rosterLook')}</Label>
                 <CharacterGrid value={editing.character ?? r.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} used={usedByOthers} size={32} />
-                <Label>NAME</Label>
+                <Label>{tl('rosterName')}</Label>
                 <input value={editing.label ?? ''} onChange={(e) => setEditing({ ...editing, label: e.target.value })} style={field} />
-                <Label>WHAT IT IS FOR</Label>
+                <Label>{tl('rosterWhatItIsFor')}</Label>
                 <input value={editing.description ?? ''} onChange={(e) => setEditing({ ...editing, description: e.target.value })} style={field} />
-                <Label>PERSONALITY</Label>
+                <Label>{tl('rosterPersonality')}</Label>
                 <textarea rows={4} value={editing.persona ?? ''} onChange={(e) => setEditing({ ...editing, persona: e.target.value })}
                   style={{ ...field, resize: 'vertical' }} />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-                  <button type="button" onClick={() => setEditing(null)} style={btn()}>Cancel</button>
-                  <button type="button" onClick={() => void saveEdit()} style={btn(true)}>Save</button>
+                  <button type="button" onClick={() => setEditing(null)} style={btn()}>{tl('cancel')}</button>
+                  <button type="button" onClick={() => void saveEdit()} style={btn(true)}>{tl('save')}</button>
                 </div>
               </>
             )}
           </div>
         )}
 
-        <Label>SPEAKS UP</Label>
+        <Label>{tl('rosterSpeaksUp')}</Label>
         <SpeaksUp value={r.proactivity} onPick={(v) => void set({ proactivity: v })} />
 
-        <Label>QUIET HOURS</Label>
+        <Label>{tl('rosterQuietHours2')}</Label>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: C.text }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
             <input type="checkbox" checked={!!quiet}
               onChange={(e) => void set({ quiet_hours: e.target.checked ? `${from}-${to}` : null })} />
-            Keep quiet from
+            {tl('rosterKeepQuietFrom')}
           </label>
           <input type="time" value={from} disabled={!quiet} onChange={(e) => setFrom(e.target.value)}
             onBlur={() => quiet && void set({ quiet_hours: `${from}-${to}` })} style={{ ...field, width: 110 }} />
-          to
+          {tl('rosterTo')}
           <input type="time" value={to} disabled={!quiet} onChange={(e) => setTo(e.target.value)}
             onBlur={() => quiet && void set({ quiet_hours: `${from}-${to}` })} style={{ ...field, width: 110 }} />
         </div>
-        <div style={{ fontSize: 12, color: C.mute, marginTop: 6 }}>No check-ins during these hours. What you scheduled still runs.</div>
+        <div style={{ fontSize: 12, color: C.mute, marginTop: 6 }}>{tl('rosterNoCheckInsDuring')}</div>
 
-        <Label>ROUTINES</Label>
+        <Label>{tl('rosterRoutines')}</Label>
         {routines.length === 0 && (
           <div style={{ fontSize: 12, color: C.mute }}>
-            {r.settling ? `${name} is deciding what to keep an eye on.`
-              : <>None yet. Ask {name} in its chat, for example: “every morning at 8, tell me what changed in my projects”.</>}
+            {r.settling ? tl('rosterIsDecidingWhatTo', { name })
+              : <>{tl('rosterNoneYetAskIn', { name })}</>}
           </div>
         )}
         {routines.map((x) => (
@@ -488,32 +488,32 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600, color: x.enabled ? C.text : C.mute }}>{x.title}</div>
               <div style={{ fontSize: 12, color: C.mute }}>
-                {sayAt(x.schedule)} · {!x.enabled ? 'paused'
-                  : x.held === 'quiet_hours' ? (x.next_effective ? `next ${when(x.next_effective)}, after quiet hours` : 'held by quiet hours')
-                  : x.held === 'proactivity_off' ? 'held: speaks up only when asked'
-                  : x.held === 'paused' ? `held: ${name} is paused`
-                  : `next ${when(x.next_run_at)}`}
-                {' · '}{x.kind === 'check' ? 'speaks only if it matters' : 'reports every time'}
-                {x.created_by === 'self' ? ' · its own idea' : ''}
-                {x.fail_streak > 0 ? ` · ${plural(x.fail_streak, 'failure', 'failures')} in a row` : ''}
+                {sayAt(x.schedule)} · {!x.enabled ? tl('rosterPaused')
+                  : x.held === 'quiet_hours' ? (x.next_effective ? tl('rosterNextAfterQuietHours', { when: when(x.next_effective) }) : tl('rosterHeldByQuietHours'))
+                  : x.held === 'proactivity_off' ? tl('rosterHeldSpeaksUpOnly')
+                  : x.held === 'paused' ? tl('rosterHeldIsPaused', { name })
+                  : tl('rosterNext', { when: when(x.next_run_at) })}
+                {' · '}{x.kind === 'check' ? tl('rosterSpeaksOnlyIfIt') : tl('rosterReportsEveryTime')}
+                {x.created_by === 'self' ? tl('rosterItsOwnIdea') : ''}
+                {x.fail_streak > 0 ? tl('rosterInARow', { plural: plural(x.fail_streak, 'failure', 'failures') }) : ''}
               </div>
             </div>
             {removing === x.id ? (
               <>
-                <button type="button" onClick={() => setRemoving(null)} style={btn()}>Keep</button>
+                <button type="button" onClick={() => setRemoving(null)} style={btn()}>{tl('rosterKeep')}</button>
                 <button type="button" onClick={() => { setRemoving(null); void routine('routine.remove', { id: x.id }); }}
-                  style={{ ...btn(), color: C.danger }}>Remove</button>
+                  style={{ ...btn(), color: C.danger }}>{tl('remove')}</button>
               </>
             ) : (
               <>
-                <button type="button" title="Run now" aria-label="Run now" onClick={() => void routine('routine.run', { id: x.id })} style={iconBtn}>
+                <button type="button" title={tl('rosterRunNow')} aria-label={tl('rosterRunNow')} onClick={() => void routine('routine.run', { id: x.id })} style={iconBtn}>
                   <Icon path={P.bolt} size={13} color={C.text} />
                 </button>
                 <button type="button" onClick={() => void routine('routine.update', { id: x.id, enabled: !x.enabled })}
                   style={{ ...btn(), height: 28, padding: '0 10px', fontSize: 12 }}>
-                  {x.enabled ? 'Pause' : 'Resume'}
+                  {x.enabled ? tl('rosterPause') : tl('rosterResume')}
                 </button>
-                <button type="button" title="Remove" aria-label="Remove" onClick={() => setRemoving(x.id)} style={iconBtn}>
+                <button type="button" title={tl('remove')} aria-label={tl('remove')} onClick={() => setRemoving(x.id)} style={iconBtn}>
                   <Icon path={P.trash} size={13} color={C.danger} />
                 </button>
               </>
@@ -521,9 +521,9 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
           </div>
         ))}
 
-        {runs.length > 0 && <Label>RECENT RUNS</Label>}
+        {runs.length > 0 && <Label>{tl('rosterRecentRuns')}</Label>}
         {runs.slice(0, 8).map((x) => (
-          <div key={x.id} title={x.note ?? (x.chat_id ? 'Open this run' : '')} role={x.chat_id ? 'button' : undefined}
+          <div key={x.id} title={x.note ?? (x.chat_id ? tl('rosterOpenThisRun') : '')} role={x.chat_id ? 'button' : undefined}
             onClick={() => { if (x.chat_id) onOpenRun(x.chat_id); }}
             style={{ display: 'flex', gap: 8, fontSize: 12, color: C.mute, padding: '3px 4px', borderRadius: R.btn,
                      cursor: x.chat_id ? 'pointer' : 'default' }}
@@ -532,7 +532,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
             <span style={{ width: 128, flexShrink: 0 }}>{when(x.started_at)}</span>
             <span style={{ color: C.text, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.title}</span>
             <span style={{ color: x.status === 'failed' ? C.danger : x.status === 'reported' ? C.ok : C.mute }}>
-              {{ quiet: 'nothing to say', reported: 'reported', failed: 'failed', running: 'running', skipped: 'skipped' }[x.status]}
+              {{ quiet: tl('rosterNothingToSay'), reported: 'reported', failed: 'failed', running: 'running', skipped: 'skipped' }[x.status]}
             </span>
           </div>
         ))}
@@ -540,22 +540,22 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
         <div style={{ borderTop: `1px solid ${C.border}`, marginTop: 18, paddingTop: 14, display: 'flex', alignItems: 'center', gap: 12 }}>
           {dropping ? (
             <>
-              <div style={{ flex: 1, fontSize: 12, color: C.text }}>Remove {name} and its routines? Its chat stays.</div>
-              <button type="button" onClick={() => setDropping(false)} style={btn()}>Keep</button>
+              <div style={{ flex: 1, fontSize: 12, color: C.text }}>{tl('rosterRemoveAndItsRoutines', { name })}</div>
+              <button type="button" onClick={() => setDropping(false)} style={btn()}>{tl('rosterKeep')}</button>
               <button type="button" style={{ ...btn(), color: C.danger }} onClick={() => {
                 call(hostKey, 'agent.remove_resident', { agent_id: agentId }).then(onClose).catch(fail);
-              }}>Remove</button>
+              }}>{tl('remove')}</button>
             </>
           ) : (
-            <button type="button" onClick={() => setDropping(true)} style={{ ...btn(), color: C.danger }}>Remove</button>
+            <button type="button" onClick={() => setDropping(true)} style={{ ...btn(), color: C.danger }}>{tl('remove')}</button>
           )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
           <div style={{ flex: 1, fontSize: 12, color: C.mute }}>
-            {r.paused ? `${name} is paused: none of its routines run.` : 'Stops all its routines until you resume.'}
+            {r.paused ? tl('rosterIsPausedNoneOf', { name }) : tl('rosterStopsAllItsRoutines')}
           </div>
           <button type="button" onClick={() => void set({ paused: !r.paused })} style={btn(r.paused)}>
-            {r.paused ? `Resume ${name}` : `Pause ${name}`}
+            {r.paused ? tl('rosterResume2', { name }) : tl('rosterPause2', { name })}
           </button>
         </div>
         {err && <div style={{ color: C.danger, fontSize: 12, marginTop: 10 }}>{err}</div>}
@@ -574,10 +574,10 @@ function CharacterGrid({ value, onPick, used = {}, size = 64 }: {
       {CHARACTERS.map((c) => (
         <button key={c} type="button" onClick={() => { if (!used[c] || c === value) onPick(c); }}
           disabled={!!used[c] && c !== value}
-          title={used[c] && c !== value ? `${used[c]} already looks like this` : ''}
+          title={used[c] && c !== value ? tl('rosterAlreadyLooksLikeThis', { v1: used[c] }) : ''}
           style={{
             padding: 4, borderRadius: R.card, cursor: used[c] && c !== value ? 'not-allowed' : 'pointer', position: 'relative',
-            filter: used[c] && c !== value ? 'grayscale(1) brightness(0.6)' : undefined,
+            filter: used[c] && c !== value ? tl('rosterGrayscale1Brightness02') : undefined,
             background: value === c ? C.accentTint : C.surface2,
             border: `2px solid ${value === c ? C.accentRing : 'transparent'}`,
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, width: (size * 3) / 4 + 12,
@@ -628,50 +628,50 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
         <div style={{ width: 190, flexShrink: 0, background: C.surface2, padding: 20, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
           <div style={{ marginTop: 12 }}><AgentFigure r={{ character }} height={128} state="idle" ring={C.surface2} /></div>
           <div style={{ fontSize: 17, fontWeight: 600, color: name ? C.text : C.faint, marginTop: 10, textAlign: 'center', wordBreak: 'break-word' }}>
-            {name || 'Your agent'}
+            {name || tl('rosterYourAgent')}
           </div>
           {about && <div style={{ fontSize: 12, color: C.text2, textAlign: 'center', marginTop: 4 }}>{about}</div>}
         </div>
         <div style={{ flex: 1, minWidth: 0, padding: 20, overflowY: 'auto', maxHeight: 'calc(100vh - 140px)' }}>
-          <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>New agent</div>
+          <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{tl('rosterNewAgent')}</div>
           <div style={{ fontSize: 12, color: C.mute, marginTop: 4, marginBottom: 16 }}>
-            It gets a chat of its own that never resets, works on its own schedule, and comes to you when something needs you.
+            {tl('rosterItGetsAChat')}
           </div>
-          <Label first>LOOK</Label>
+          <Label first>{tl('rosterLook')}</Label>
           <CharacterGrid value={character} onPick={setCharacter} used={used} />
-          <Label>NAME</Label>
-          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Give it a name" style={field} />
-          <Label>WHAT IT IS FOR</Label>
-          <input value={about} onChange={(e) => setAbout(e.target.value)} placeholder="Keeps an eye on my projects and my day" style={field} />
+          <Label>{tl('rosterName')}</Label>
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={tl('rosterGiveItAName')} style={field} />
+          <Label>{tl('rosterWhatItIsFor')}</Label>
+          <input value={about} onChange={(e) => setAbout(e.target.value)} placeholder={tl('rosterKeepsAnEyeOn')} style={field} />
           {personaOpen ? (
             <>
-              <Label>PERSONALITY</Label>
+              <Label>{tl('rosterPersonality')}</Label>
               <textarea autoFocus value={persona} onChange={(e) => setPersona(e.target.value)} rows={4}
-                placeholder="How it talks, what it cares about, what it must never do. Plain words are fine."
+                placeholder={tl('rosterHowItTalksWhat')}
                 style={{ ...field, resize: 'vertical' }} />
             </>
           ) : (
             <button type="button" onClick={() => setPersonaOpen(true)} style={{
               background: 'none', border: 'none', padding: 0, marginTop: 10, cursor: 'pointer', color: C.text2, fontSize: 12, textDecoration: 'underline',
-            }}>Add a personality</button>
+            }}>{tl('rosterAddAPersonality')}</button>
           )}
-          <Label>WORKS IN</Label>
+          <Label>{tl('rosterWorksIn')}</Label>
           <select value={cwd} onChange={(e) => setCwd(e.target.value)} style={field}>
-            <option value="">{home ? `The usual folder (${home.split('/').pop()})` : 'The usual folder'}</option>
+            <option value="">{home ? tl('rosterTheUsualFolder', { pop: home.split('/').pop() }) : tl('rosterTheUsualFolder2')}</option>
             {projects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
           </select>
-          <Label>SPEAKS UP</Label>
+          <Label>{tl('rosterSpeaksUp')}</Label>
           <SpeaksUp value={speaks} onPick={setSpeaks} />
           <div style={{ fontSize: 12, color: C.mute, marginTop: 12 }}>
-            {speaks === 'off' ? 'It sets no routines of its own.'
-              : 'Once made, it decides what to keep an eye on and sets its own routines.'}
+            {speaks === 'off' ? tl('rosterItSetsNoRoutines')
+              : tl('rosterOnceMadeItDecides')}
           </div>
           {err && <div style={{ color: C.danger, fontSize: 12, marginTop: 10 }}>{err}</div>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-            <button type="button" onClick={onClose} style={btn()}>Cancel</button>
+            <button type="button" onClick={onClose} style={btn()}>{tl('cancel')}</button>
             <button type="button" disabled={busy || !name.trim()} onClick={() => void make()} style={{
               ...btn(true), cursor: busy || !name.trim() ? 'default' : 'pointer', opacity: busy || !name.trim() ? 0.5 : 1,
-            }}>{busy ? 'Creating…' : 'Create agent'}</button>
+            }}>{busy ? tl('rosterCreating') : tl('rosterCreateAgent')}</button>
           </div>
         </div>
       </div>
@@ -700,8 +700,8 @@ export function AgentsStrip({ onChat }: { onChat?: (host: string, chatId: string
   return (
     <section style={{ marginTop: 32 }} aria-labelledby="agents">
       <div className="dv-sec">
-        <h3 id="agents">Agents</h3>
-        <span className="dv-meta">{attention ? `${attention} for you` : `${all.length}`}</span>
+        <h3 id="agents">{tl('agentsTab')}</h3>
+        <span className="dv-meta">{attention ? tl('rosterForYou', { attention }) : `${all.length}`}</span>
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
         {all.map(({ k, r }) => {

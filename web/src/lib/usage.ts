@@ -18,6 +18,7 @@
  *      called an estimate wherever it is drawn.
  */
 import { cost, duration, tokens } from './format';
+import { t as tl } from './i18n';
 
 export interface UsageTokens {
   input: number;
@@ -102,9 +103,9 @@ export function runSeconds(r: UsageRun, now: number): number | null {
 const span = (seconds: number) => duration(seconds * 1000);
 
 const BASIS: Record<string, { tag: string; fine: string }> = {
-  estimate: { tag: 'estimate', fine: 'API list-price equivalent. This ran on a subscription, so nothing was charged.' },
-  api: { tag: 'API usage', fine: 'What the provider reported for API-key usage.' },
-  mixed: { tag: 'partly estimate', fine: 'Some runs used an API key; the rest ran on a subscription and are list-price estimates, not charges.' },
+  estimate: { tag: 'estimate', get fine() { return tl('usageApiListPriceEquivalent'); } },
+  api: { get tag() { return tl('usageApiUsage'); }, get fine() { return tl('usageWhatTheProviderReported'); } },
+  mixed: { get tag() { return tl('usagePartlyEstimate'); }, fine: 'Some runs used an API key; the rest ran on a subscription and are list-price estimates, not charges.' },
 };
 
 /** The box. `now` is the daemon's clock, so a run that is going is timed
@@ -123,41 +124,41 @@ export function usageFace(usage: TicketUsage | null | undefined, now: number): U
 
   const rows: UsageRow[] = [
     {
-      key: 'run', label: going ? 'Current run' : 'Last run',
+      key: 'run', label: going ? tl('usageCurrentRun') : tl('usageLastRun'),
       scope: `${shown.stage} · round ${shown.round}`,
       value: took == null ? UNAVAILABLE : span(took), missing: took == null,
       tag: going ? 'running' : undefined,
     },
     {
-      key: 'active', label: 'Time running',
-      scope: `whole ticket · ${runs.length} ${runs.length === 1 ? 'run' : 'runs'}`,
+      key: 'active', label: tl('usageTimeRunning'),
+      scope: tl('usageWholeTicket', { length: runs.length, v1: runs.length === 1 ? 'run' : 'runs' }),
       value: span(active), missing: false,
     },
     {
-      key: 'tokens', label: 'Tokens', scope: 'whole ticket',
+      key: 'tokens', label: tl('usageTokens'), scope: tl('usageWholeTicket2'),
       value: t ? tokens(total(t)) : UNAVAILABLE, missing: !t,
       fine: t
-        ? `input ${tokens(t.input)} · cached input ${tokens(t.cache_read)} · cache write ${tokens(t.cache_write)} · output ${tokens(t.output)}`
+        ? tl('usageInputCachedInputCache', { tokens: tokens(t.input), tokens2: tokens(t.cache_read), tokens3: tokens(t.cache_write), tokens4: tokens(t.output) })
         : undefined,
     },
     {
-      key: 'cost', label: 'Cost', scope: 'whole ticket',
+      key: 'cost', label: tl('usageCost'), scope: tl('usageWholeTicket2'),
       value: usage.cost_usd == null ? UNAVAILABLE : cost(usage.cost_usd), missing: usage.cost_usd == null,
-      tag: usage.cost_usd == null ? undefined : basis?.tag ?? 'as reported',
+      tag: usage.cost_usd == null ? undefined : basis?.tag ?? tl('usageAsReported'),
       fine: usage.cost_usd == null ? undefined
-        : basis?.fine ?? 'What the provider reported, in US dollars. Whether it was charged is not known.',
+        : basis?.fine ?? tl('usageWhatTheProviderReported2'),
     },
   ];
 
   const left: string[] = [];
-  if (going && going.model && !going.tokens) left.push('the current run reports its tokens and cost when it ends');
+  if (going && going.model && !going.tokens) left.push(tl('usageTheCurrentRunReports'));
   if (usage.unreported > 0) {
-    left.push(`${usage.unreported} finished ${usage.unreported === 1 ? 'run' : 'runs'} left no figures`);
+    left.push(tl('usageFinishedLeftNoFigures', { unreported: usage.unreported, v1: usage.unreported === 1 ? 'run' : 'runs' }));
   }
 
   return {
     rows,
-    caveat: left.length ? `Not in these totals: ${left.join('; ')}.` : null,
+    caveat: left.length ? tl('usageNotInTheseTotals', { v1: left.join('; ') }) : null,
     live: !!going,
     lines: runs.map((r) => {
       const s = runSeconds(r, now);

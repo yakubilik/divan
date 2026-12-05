@@ -17,6 +17,7 @@
  */
 
 import { uptime } from './format';
+import { t as tl } from './i18n';
 
 export type Status = 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled';
 
@@ -78,11 +79,11 @@ export interface Ticket {
 export type Voice = 'you' | 'worker' | 'verifier' | 'triage' | 'supervisor';
 
 export const VOICE: Record<Voice, string> = {
-  you: 'You',
-  worker: 'Worker',
-  verifier: 'Verifier',
-  triage: 'Triage',
-  supervisor: 'Supervisor',
+  get you() { return tl('ustabasiYou'); },
+  get worker() { return tl('ustabasiWorker'); },
+  get verifier() { return tl('ustabasiVerifier'); },
+  get triage() { return tl('ustabasiTriage'); },
+  get supervisor() { return tl('ustabasiSupervisor'); },
 };
 
 export interface Msg {
@@ -106,8 +107,8 @@ export function answerable(s: Status): boolean {
 /** The one line under the box, saying what sending will actually do. The three
  *  answers are the queue's own three answers to `note`. */
 export function noteHint(s: Status): string {
-  if (answerable(s)) return 'This goes back in the queue with your answer, straight away.';
-  if (s === 'done' || s === 'cancelled') return 'This ticket is closed — the note is kept on it.';
+  if (answerable(s)) return tl('ustabasiThisGoesBackIn');
+  if (s === 'done' || s === 'cancelled') return tl('ustabasiThisTicketIsClosed');
   return 'It is working; the note is picked up at the next stage boundary.';
 }
 
@@ -175,16 +176,16 @@ export function question(t: Ticket): string {
   const items = bullets(t.escalation);
   if (!items.length) {
     return failed
-      ? 'This one fell over and it left nothing behind saying why. Do you want me to run it again?'
-      : 'I have stopped and I am waiting on you, but I left no note saying what for. Can you tell me how to carry on?';
+      ? tl('ustabasiThisOneFellOver')
+      : tl('ustabasiIHaveStoppedAnd');
   }
   const body = items.map(sentence).join(' ');
   const lead = failed
-    ? 'This one fell over and I could not get myself past it.'
-    : 'I stopped here, because there is something I need from you.';
+    ? tl('ustabasiThisOneFellOver2')
+    : tl('ustabasiIStoppedHereBecause');
   const close = /\?$/.test(body) ? ''
-    : failed ? ' What do you want me to do with it?'
-    : ' Can you sort that out, or tell me another way round it?';
+    : failed ? tl('ustabasiWhatDoYouWant')
+    : tl('ustabasiCanYouSortThat');
   return `${lead} ${body}${close}`;
 }
 
@@ -193,15 +194,15 @@ export function stateLine(t: Ticket): string {
   const ev = eventLine(t.last_event);
   switch (t.status) {
     case 'running':
-      return ev ? `Still on it — ${ev}` : `Still on it: ${t.stage}, round ${t.round}.`;
+      return ev ? tl('ustabasiStillOnIt', { ev }) : tl('ustabasiStillOnItRound', { stage: t.stage, round: t.round });
     case 'queued':
-      return ev ? `Waiting for a free slot — ${ev}` : 'Waiting for a free slot. Nothing has started yet.';
+      return ev ? tl('ustabasiWaitingForAFree', { ev }) : tl('ustabasiWaitingForAFree2');
     case 'done':
       return ev ? `Finished — ${ev}` : 'Finished.';
     case 'cancelled':
       return ev ? `Cancelled — ${ev}` : 'Cancelled.';
     default:
-      return ev || 'Nothing has happened here yet.';
+      return ev || tl('ustabasiNothingHasHappenedHere');
   }
 }
 
@@ -399,7 +400,7 @@ export function totalAge(t: Ticket, now: number): string {
  *  still in the queue has not had one. */
 export function roundAge(t: Ticket, now: number): string | null {
   if (closedAt(t) || !t.round_started_at) return null;
-  return `${span(now - t.round_started_at)} in this round`;
+  return tl('ustabasiInThisRound', { span: span(now - t.round_started_at) });
 }
 
 /** Whose hands it is in, and for the how-many-th time. */

@@ -1,4 +1,4 @@
-import { locale as uiLocale } from './i18n';
+import { locale as uiLocale, t as tl } from './i18n';
 const HOME = /^\/Users\/[^/]+|^\/home\/[^/]+|^C:\\Users\\[^\\]+/i;
 const HOME_ANYWHERE = /\/Users\/[^/\s'"]+|\/home\/[^/\s'"]+|C:\\Users\\[^\\\s'"]+/gi;
 
@@ -128,11 +128,11 @@ export function titleParts(title: string | null | undefined, cwd: string, projec
 } {
   const text = (title || '').trim();
   const cut = text.indexOf(' · ');
-  if (cut <= 0) return { title: text || 'New chat', head: null };
+  if (cut <= 0) return { title: text || tl('newChat'), head: null };
   const head = text.slice(0, cut);
   const names = cwd.split(/[/\\]/).filter(Boolean).map((n) => n.toLocaleLowerCase('tr'));
   if (project) names.push(project.toLocaleLowerCase('tr'));
   return names.includes(head.toLocaleLowerCase('tr'))
-    ? { title: text.slice(cut + 3).trim() || 'New chat', head }
+    ? { title: text.slice(cut + 3).trim() || tl('newChat'), head }
     : { title: text, head: null };
 }

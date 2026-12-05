@@ -23,31 +23,32 @@ import type { RunRead } from '../lib/run';
 import { Lightbox, type Shot } from './Lightbox';
 import type { RunSilence, Turn } from '../lib/transcript';
 import { Prose } from './Bubble';
+import { t } from '../lib/i18n';
 
 const SILENCE: Record<Exclude<RunSilence, null>, { title: string; body: string }> = {
   neverRun: {
-    title: 'Nothing has run on this ticket yet.',
+    get title() { return t('runLogNothingHasRunOn'); },
     body: 'It is in the queue; the log starts when a worker picks it up.',
   },
   noLog: {
-    title: 'That run has been cleared away.',
-    body: 'The queue keeps a run directory per attempt, and this one is gone. What was decided is in the conversation.',
+    get title() { return t('runLogThatRunHasBeen'); },
+    get body() { return t('runLogTheQueueKeepsA'); },
   },
   noTicket: {
-    title: 'That ticket is not in the queue any more.',
-    body: 'It may have been cancelled, or the queue rebuilt.',
+    get title() { return t('runLogThatTicketIsNot'); },
+    get body() { return t('runLogItMayHaveBeen'); },
   },
   noQueue: {
-    title: 'No ticket queue on this computer.',
+    get title() { return t('runLogNoTicketQueueOn'); },
     body: 'Ustabasi runs on the machine itself; this one does not run it.',
   },
   oldHost: {
-    title: 'This computer cannot hand the log over.',
-    body: 'Its daemon predates the request. Update it and the run appears here.',
+    get title() { return t('runLogThisComputerCannotHand'); },
+    get body() { return t('runLogItsDaemonPredatesThe'); },
   },
   offline: {
-    title: 'That computer did not answer.',
-    body: 'The conversation above is what the queue last wrote down.',
+    get title() { return t('runLogThatComputerDidNot'); },
+    get body() { return t('runLogTheConversationAboveIs'); },
   },
 };
 
@@ -70,7 +71,7 @@ function Shots({ shots, hostKey }: { shots: RunRead['shots']; hostKey: string })
   return (
     <div style={{ marginRight: 32, display: 'flex', flexDirection: 'column', gap: 6 }}>
       <span style={{ ...mono, fontSize: 11, color: C.faint }}>
-        {shots.length === 1 ? 'what it looks like' : `what it looks like · ${shots.length}`}
+        {shots.length === 1 ? t('runLogWhatItLooksLike') : t('runLogWhatItLooksLike2', { length: shots.length })}
       </span>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         {all.map((shot, i) => (
@@ -110,7 +111,7 @@ export function RunLog({ run, hostKey }: { run: RunRead; hostKey?: string | null
     return (
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <Spinner size={12} />
-        <span style={{ ...mono, fontSize: 11, color: C.faint }}>reading the run…</span>
+        <span style={{ ...mono, fontSize: 11, color: C.faint }}>{t('runLogReadingTheRun')}</span>
       </div>
     );
   }
@@ -124,7 +125,7 @@ export function RunLog({ run, hostKey }: { run: RunRead; hostKey?: string | null
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
       {run.jumped && (
         <div style={{ ...mono, fontSize: 11, color: C.faint, textAlign: 'center' }}>
-          the run moved on — this is the end of it
+          {t('runLogTheRunMovedOn')}
         </div>
       )}
       {run.turns.map((turn) => <RunTurn key={turn.id} turn={turn} />)}
@@ -132,7 +133,7 @@ export function RunLog({ run, hostKey }: { run: RunRead; hostKey?: string | null
       {run.live && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
           <Spinner size={11} />
-          <span style={{ ...mono, fontSize: 11, color: C.mute }}>working…</span>
+          <span style={{ ...mono, fontSize: 11, color: C.mute }}>{t('runLogWorking')}</span>
         </div>
       )}
     </div>
@@ -160,7 +161,7 @@ function RunTurn({ turn }: { turn: Turn }) {
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginRight: 32 }}>
       <span style={{ flex: 1, height: 1, background: C.border }} />
       <span style={{ ...mono, fontSize: 11, color: turn.failed ? C.danger : C.faint }}>
-        {turn.failed ? 'the run stopped' : 'the run ended'}
+        {turn.failed ? t('runLogTheRunStopped') : t('runLogTheRunEnded')}
       </span>
       <span style={{ flex: 1, height: 1, background: C.border }} />
     </div>
@@ -203,7 +204,7 @@ function ToolTurn({ turn }: { turn: Extract<Turn, { kind: 'did' }> }) {
           ...mono, fontSize: 12, lineHeight: '18px', margin: 0, padding: '10px 12px',
           borderTop: `1px solid ${C.border}`, color: bad ? C.danger : C.mute,
           whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 300, overflowY: 'auto',
-        }}>{turn.output ?? 'running…'}</pre>
+        }}>{turn.output ?? t('timelineRunning')}</pre>
       )}
     </div>
   );

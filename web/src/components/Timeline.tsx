@@ -14,7 +14,7 @@ import { filedBy, type Filed } from '../lib/filed';
 import { NOTICE_WORD, ticketNotice, type TicketNotice } from '../lib/notice';
 import { blocks, counted, doingNow, langOf, tell, workOf, type Lang, type Step, type Work } from '../lib/steps';
 import { changedFiles, lineDiff, stepFace } from '../lib/step-face';
-import { sendError, locale as uiLocale } from '../lib/i18n';
+import { sendError, locale as uiLocale, t as tl } from '../lib/i18n';
 
 const OK_BG = C.okBg;
 const BAD_BG = C.dangerBg;
@@ -22,7 +22,7 @@ const BAD_BG = C.dangerBg;
 function Divider({ ts }: { ts: number }) {
   const d = new Date(ts * 1000);
   const today = new Date().toDateString() === d.toDateString();
-  const label = `${today ? 'Today' : d.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'long' })} ${d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}`;
+  const label = `${today ? tl('timelineToday') : d.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'long' })} ${d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}`;
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '4px 0' }}>
       <div style={{ flex: 1, height: 1, background: C.border }} />
@@ -43,7 +43,7 @@ function Missing({ name }: { name: string }) {
     }}>
       <Icon path={P.image} size={20} color={C.faint} />
       <span style={{ fontSize: 11, color: C.faint, wordBreak: 'break-all' }}>{name}</span>
-      <span style={{ fontSize: 10, color: C.faint }}>no longer on the computer</span>
+      <span style={{ fontSize: 10, color: C.faint }}>{tl('timelineNoLongerOnThe')}</span>
     </div>
   );
 }
@@ -54,7 +54,7 @@ function Missing({ name }: { name: string }) {
 function Download({ href }: { href: string }) {
   return (
     <a
-      href={href} download title="Download"
+      href={href} download title={tl('lightboxDownload')}
       onClick={(e) => e.stopPropagation()}
       style={{
         width: 26, height: 26, borderRadius: R.btn, flexShrink: 0,
@@ -112,7 +112,7 @@ function SinglePhoto({ src, name, onOpen, onBroken }: {
   const [size, measured] = useMeasured(src);
   const box = bubbleSize(size?.w, size?.h);
   return (
-    <MediaBox width={box.width} height={box.height} title={name} label={`photo ${name}`} onOpen={onOpen}>
+    <MediaBox width={box.width} height={box.height} title={name} label={tl('timelinePhoto', { name })} onOpen={onOpen}>
       <img
         src={src} alt=""
         onLoad={(e) => measured(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
@@ -131,10 +131,10 @@ function VideoBubble({ src, name, onOpen }: { src: string; name: string; onOpen:
   const [gone, setGone] = useState(false);
   const box = bubbleSize(size?.w, size?.h);
   if (gone) {
-    return <MediaBox width={box.width} height={box.height} title={name} label={`video ${name}`}><Missing name={name} /></MediaBox>;
+    return <MediaBox width={box.width} height={box.height} title={name} label={tl('timelineVideo', { name })}><Missing name={name} /></MediaBox>;
   }
   return (
-    <MediaBox width={box.width} height={box.height} title={name} label={`video ${name}`} onOpen={onOpen}>
+    <MediaBox width={box.width} height={box.height} title={name} label={tl('timelineVideo', { name })} onOpen={onOpen}>
       {/* `#t=0.1` asks for a frame a moment in, so the bubble is not a black
           first frame — and Safari only draws any frame when asked. */}
       <video
@@ -193,7 +193,7 @@ function Attachments({ list, hostKey }: { list: any[]; hostKey: string }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: media.length || rest.length ? 8 : 0 }}>
       {photos.length === 1 && (
         broken[photos[0].path]
-          ? <MediaBox width={200} height={150} title={name(photos[0])} label={`photo ${name(photos[0])}`}><Missing name={photos[0].name ?? ''} /></MediaBox>
+          ? <MediaBox width={200} height={150} title={name(photos[0])} label={tl('timelinePhoto', { name: name(photos[0]) })}><Missing name={photos[0].name ?? ''} /></MediaBox>
           : <SinglePhoto
               key={photos[0].path} src={src(photos[0], true)} name={name(photos[0])}
               onOpen={() => open(photos[0])}
@@ -205,7 +205,7 @@ function Attachments({ list, hostKey }: { list: any[]; hostKey: string }) {
         // way the messengers draw an album; the viewer shows each one whole.
         <div style={{ display: 'grid', gap: 4, width: 232, gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
           {photos.map((a, i) => (
-            <MediaBox key={i} width="100%" height={114} title={name(a)} label={`photo ${name(a)}`}
+            <MediaBox key={i} width="100%" height={114} title={name(a)} label={tl('timelinePhoto', { name: name(a) })}
               onOpen={broken[a.path] ? undefined : () => open(a)}>
               {broken[a.path] ? <Missing name={a.name ?? ''} /> : (
                 <img
@@ -272,7 +272,7 @@ function UserBubble({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; 
   return (
     <Bubble>
       {item.queued && (
-        <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4 }}>queued</div>
+        <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4 }}>{tl('timelineQueued')}</div>
       )}
       <Attachments list={item.attachments} hostKey={hostKey} />
       {withSecrets(item.text)}
@@ -320,16 +320,16 @@ function Notice({ notice, queued }: { notice: TicketNotice; queued: boolean }) {
           flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           color: C.text,
         }}>{notice.title}</span>
-        {queued && <span style={{ ...mono, flexShrink: 0, fontSize: 11, color: C.mute }}>queued</span>}
+        {queued && <span style={{ ...mono, flexShrink: 0, fontSize: 11, color: C.mute }}>{tl('timelineQueued')}</span>}
         <Icon path={open ? P.chevronDown : P.chevronRight} size={12} color={C.faint} />
       </button>
       {open && (
-        <div id={detail} role="region" aria-label={`Ticket #${notice.ticket} report`} style={{
+        <div id={detail} role="region" aria-label={tl('timelineTicketReport', { ticket: notice.ticket })} style={{
           borderTop: `1px solid ${C.border}`, padding: '10px 12px 12px',
           display: 'flex', flexDirection: 'column', gap: 8,
         }}>
           <div style={{ fontSize: 14, lineHeight: '21px', whiteSpace: 'pre-wrap', color: C.text }}>
-            {notice.report ? withSecrets(notice.report) : <span style={{ color: C.mute }}>No report came with it.</span>}
+            {notice.report ? withSecrets(notice.report) : <span style={{ color: C.mute }}>{tl('timelineNoReportCameWith')}</span>}
           </div>
           {notice.facts.length > 0 && (
             <div style={{ ...mono, fontSize: 12, lineHeight: '18px', color: C.mute, display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -372,7 +372,7 @@ function Assistant({ item, hostKey, chatId }: { item: Extract<Item, { kind: 'ass
         // that arrived at three in the morning explains itself.
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: item.origin.status === 'failed' ? C.danger : C.mute, marginBottom: 2 }}>
           <Icon path={P.clock} size={12} color={item.origin.status === 'failed' ? C.danger : C.mute} />
-          {item.origin.title ? `${item.origin.title} · ` : ''}{item.origin.status === 'failed' ? 'did not run' : 'on its own'}
+          {item.origin.title ? `${item.origin.title} · ` : ''}{item.origin.status === 'failed' ? tl('timelineDidNotRun') : tl('timelineOnItsOwn')}
         </div>
       )}
       <ShareContext.Provider value={where}><Prose text={stripLocalRefs(item.text, atts)} /></ShareContext.Provider>
@@ -474,7 +474,7 @@ function StepRow({ step, open, onToggle }: { step: Step; open: boolean; onToggle
               ...mono, fontSize: 12, lineHeight: '18px', margin: 0,
               color: bad ? C.danger : C.mute,
               whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 300, overflowY: 'auto',
-            }}>{step.output ?? (running ? 'running…' : '(no output)')}</pre>
+            }}>{step.output ?? (running ? tl('timelineRunning') : tl('timelineNoOutput'))}</pre>
           )}
         </div>
       )}
@@ -498,12 +498,12 @@ function Approval({ item, onRespond }: {
   }
   const settled = item.decision != null;
   const word = item.decision === 'allow' ? 'allowed'
-    : item.decision === 'allow_session' ? 'always allowed this session'
+    : item.decision === 'allow_session' ? tl('timelineAlwaysAllowedThisSession')
     : item.decision === 'deny' ? 'denied'
     // Nobody said no: it ran out of time, or a restart dropped it — and it did not run.
     : item.decision === 'expired'
-      ? item.why === 'restart' ? 'dropped when the daemon restarted, not run'
-        : item.why === 'cancelled' ? 'the agent stopped waiting' : 'timed out, not run'
+      ? item.why === 'restart' ? tl('timelineDroppedWhenTheDaemon')
+        : item.why === 'cancelled' ? tl('timelineTheAgentStoppedWaiting') : tl('timelineTimedOutNotRun')
     : '';
   return (
     <div style={{
@@ -521,7 +521,7 @@ function Approval({ item, onRespond }: {
           fontSize: 13, fontWeight: 600,
           color: settled ? C.mute : item.danger ? C.danger : C.warn,
         }}>
-          {item.danger ? 'Dangerous command' : 'Permission needed'}
+          {item.danger ? tl('timelineDangerousCommand') : tl('timelinePermissionNeeded')}
         </span>
         <span style={{ ...mono, fontSize: 12, color: C.mute }}>{item.tool}</span>
         {settled && <span style={{ marginLeft: 'auto', fontSize: 12, color: C.mute }}>{word}</span>}
@@ -538,10 +538,10 @@ function Approval({ item, onRespond }: {
       {!settled && structuredInput(item.input) && <ApprovalForm key={item.requestId} input={item.input} onDecide={onRespond} />}
       {!settled && !structuredInput(item.input) && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-          <button type="button" onClick={() => void decide('deny')} style={btn('ghost')}>Deny</button>
-          <button type="button" onClick={() => void decide('allow')} style={btn('primary')}>Allow</button>
+          <button type="button" onClick={() => void decide('deny')} style={btn('ghost')}>{tl('deny')}</button>
+          <button type="button" onClick={() => void decide('allow')} style={btn('primary')}>{tl('allow')}</button>
           <button type="button" onClick={() => void decide('allow_session')} style={btn('ghost')}>
-            Always allow this session
+            {tl('timelineAlwaysAllowThisSession')}
           </button>
         </div>
       )}
@@ -616,7 +616,7 @@ function CardLink({ filed, link }: { filed: Filed; link: TicketLink }) {
   const [open, setOpen] = useState(false);
   const known = link.describe(filed.id);
   const title = known?.title ?? filed.title;
-  const column = known?.column ?? 'Queued';
+  const column = known?.column ?? tl('overviewQueued');
   const detail = `ticket-card-${filed.id}-${useId()}`;
   return (
     <div className="dv-filedcard" data-filed={filed.id}>
@@ -628,14 +628,14 @@ function CardLink({ filed, link }: { filed: Filed; link: TicketLink }) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} /></svg>
       </button>
       {open && (
-        <div id={detail} role="region" aria-label={`Ticket #${filed.id}`}
+        <div id={detail} role="region" aria-label={tl('timelineTicket', { id: filed.id })}
           className="dv-glass dv-ticketcard" data-ticket-card={filed.id}>
           <div className="dv-meta">
             #{filed.id} · {column}{known?.project ? ` · ${known.project}` : ''}
           </div>
           <div className="t">{title}</div>
           <button type="button" className="dv-btn dv-btn--primary dv-hit" data-go-details={filed.id}
-            onClick={() => link.open(filed.id)}>Go details</button>
+            onClick={() => link.open(filed.id)}>{tl('timelineGoDetails')}</button>
         </div>
       )}
     </div>
@@ -719,7 +719,7 @@ const Steps = memo(function Steps({ steps, live, lang, prevTs, link }: {
               {files.map((f) => (
                 <button
                   key={f.path} type="button" className="dv-step-file" title={f.path} data-file={f.name}
-                  aria-label={`Show the changes to ${f.name}`}
+                  aria-label={tl('timelineShowTheChangesTo', { name: f.name })}
                   onClick={() => setOpenRows((cur) => {
                     const next = new Set(cur);
                     const shut = f.ids.some((id) => !next.has(id));

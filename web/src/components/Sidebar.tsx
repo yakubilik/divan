@@ -12,7 +12,7 @@ import { DeleteGroupDialog, GroupNameDialog } from './GroupDialogs';
 import type { AgentMark, Chat, ProjectMark } from '../lib/protocol';
 import { bgWhat, chatLight, type Light } from '../lib/light';
 import {
-  EVERYONE, filedProject, fleetSections, hostSections, needle, newChatIn, personCounts, projectSections, reorder, whoseChats, type Section,
+  filedProject, fleetSections, hostSections, needle, newChatIn, personCounts, projectSections, reorder, whoseChats, type Section,
 } from '../lib/chat-list';
 import { fleetOrder, moveHost, saveFleetOrder, savedFleetOrder } from '../lib/fleet-order';
 import { refusalText } from '../lib/refusal';
@@ -24,7 +24,6 @@ const W = 260;
 /** Collapsed, the sidebar is a strip with the way back to the list on it and
  *  the button that starts a chat. Anything narrower stops being a target. */
 const RAIL = 48;
-const ALL_LABEL = 'All computers';
 const NOBODY: string[] = [];
 
 /** The tools' own app icons — the same files the phone draws its rows with
@@ -84,7 +83,7 @@ export function ProviderMark({ provider, dim, size = 30, agent, project }: {
         style={{
           width: size, height: size, borderRadius: R.btn, flexShrink: 0, display: 'block',
           boxSizing: 'border-box', border: `1px solid ${C.border}`, objectFit: 'cover',
-          filter: live ? undefined : 'grayscale(1) contrast(0.6)',
+          filter: live ? undefined : t('sidebarGrayscale1Contrast0'),
         }}
       />
     );
@@ -125,7 +124,7 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
       <div style={{
         border: `1px solid ${C.border}`, borderRadius: R.card, background: C.bg,
         padding: '12px 14px', fontSize: 12, color: C.mute,
-      }}>No computer paired yet</div>
+      }}>{t('sidebarNoComputerPairedYet')}</div>
     );
   }
 
@@ -146,7 +145,7 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
           <div style={{
             fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap',
             overflow: 'hidden', textOverflow: 'ellipsis',
-          }} data-host-name>{allHosts ? ALL_LABEL : hostName(slot)}</div>
+          }} data-host-name>{allHosts ? t('sideAllComputers') : hostName(slot)}</div>
           <div style={{
             fontSize: 11, color: C.mute, display: 'flex', alignItems: 'center', gap: 5, marginTop: 2,
           }}>
@@ -160,7 +159,7 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
               title={!allHosts && slot.status === 'unauthorized' ? refusalText(slot.refusal).long : undefined}
               style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
             >
-              {allHosts ? `${order.length} computers · ${onlineCount} online` : hostDetail(slot)}
+              {allHosts ? t('sidebarComputersOnline', { length: order.length, onlineCount }) : hostDetail(slot)}
             </span>
             {port != null && <span style={{ ...mono, fontSize: 10, color: C.faint, flexShrink: 0 }}>:{port}</span>}
           </div>
@@ -186,7 +185,7 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
           }}
         >
           <Icon path={P.grid} size={13} color={C.accentSoft} />
-          <span style={{ flex: 1, fontSize: 12, color: C.text2 }}>{ALL_LABEL}</span>
+          <span style={{ flex: 1, fontSize: 12, color: C.text2 }}>{t('sideAllComputers')}</span>
           <span style={{ fontSize: 11, color: C.faint }}>{order.length}</span>
         </button>
       )}
@@ -218,7 +217,7 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
 /** Hide or show the chat list: a panel icon, drawn like the top line's other
  *  icons. Hiding is on the top line over the list; showing is on the rail. */
 export function ListToggle({ shown, onClick }: { shown: boolean; onClick: () => void }) {
-  const label = shown ? 'Hide the chat list' : 'Show the chat list';
+  const label = shown ? t('sidebarHideTheChatList') : t('sidebarShowTheChatList');
   return (
     <button type="button" className="dv-icon-btn dv-hit" onClick={onClick}
       title={`${label} (⌘B)`} aria-label={label} data-list-toggle={shown ? 'hide' : 'show'}>
@@ -261,7 +260,7 @@ function PersonCard({ names, who, counts, onPick }: {
     <div style={{ border: `1px solid ${C.border}`, borderRadius: R.card, background: C.bg, overflow: 'hidden' }}>
       <button
         type="button" onClick={() => setOpen((o) => !o)}
-        aria-label="Whose chats" data-person={who ?? 'all'}
+        aria-label={t('sidebarWhoseChats')} data-person={who ?? 'all'}
         style={{
           display: 'flex', alignItems: 'center', gap: 10, width: '100%', height: 34, padding: '0 12px',
           background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left',
@@ -271,11 +270,11 @@ function PersonCard({ names, who, counts, onPick }: {
         <span style={{
           flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap',
           overflow: 'hidden', textOverflow: 'ellipsis',
-        }}>{who ?? EVERYONE}</span>
+        }}>{who ?? t('chatEveryone')}</span>
         <span style={{ fontSize: 11, color: C.faint }}>{who ? (counts[who] ?? 0) : total}</span>
         <Icon path={open ? P.chevronDown : P.chevronRight} size={13} color={C.faint} />
       </button>
-      {open && who && line('__all', EVERYONE, total, null)}
+      {open && who && line('__all', t('chatEveryone'), total, null)}
       {open && names.filter((p) => p !== who).map((p) => line(p, p, counts[p] ?? 0, p))}
     </div>
   );
@@ -295,9 +294,9 @@ function savedOrders(): Record<string, string[]> {
 /** The row's second line while a chat's helper or build is still going. */
 function bgText(chat: Chat): string {
   const bg = bgWhat(chat);
-  if (bg.count > 1) return `${bg.count} tasks in the background`;
-  if (bg.label) return `In the background · ${bg.label}`;
-  return bg.agent ? 'A helper is still working' : 'A task is still running';
+  if (bg.count > 1) return t('sidebarTasksInTheBackground', { count: bg.count });
+  if (bg.label) return t('sidebarInTheBackground', { label: bg.label });
+  return bg.agent ? t('sidebarAHelperIsStill') : t('sidebarATaskIsStill');
 }
 
 /** The dot at the end of a row: breathing while something the chat started is
@@ -305,8 +304,8 @@ function bgText(chat: Chat): string {
  *  looked at, red for one that ended in an error. */
 function LightDot({ light }: { light: Exclude<Light, null> }) {
   const color = light === 'failed' ? C.danger : light === 'unread' ? C.ok : C.accent;
-  const label = light === 'failed' ? 'Ended in an error — not seen yet'
-    : light === 'unread' ? 'Finished — not seen yet' : 'Still working in the background';
+  const label = light === 'failed' ? t('sidebarEndedInAnError')
+    : light === 'unread' ? t('sidebarFinishedNotSeenYet') : t('sidebarStillWorkingInThe');
   return (
     <span title={label} aria-label={label} data-chat-light={light} style={{
       width: 8, height: 8, borderRadius: 4, flexShrink: 0, background: color, display: 'inline-block',
@@ -390,7 +389,7 @@ function ChatRow({ chat, mark, projectMark, selected, onPick, onDrag, onArchive,
             minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
             {light === 'background' ? bgText(chat)
-              : chat.last_preview || (running ? 'Running…' : 'Empty chat')}
+              : chat.last_preview || (running ? t('running') : t('emptyChat'))}
           </span>
         </div>
       </div>
@@ -403,7 +402,7 @@ function ChatRow({ chat, mark, projectMark, selected, onPick, onDrag, onArchive,
             ...mono, fontSize: 10, fontWeight: 600, letterSpacing: 0.4,
             color: C.warn, background: C.warnBg,
             border: `1px solid ${C.warnLine}`, borderRadius: R.badge, padding: '2px 6px',
-          }}>APPROVE</span>
+          }}>{t('sidebarApprove')}</span>
         ) : running ? <Pulse /> : (
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontSize: 11, color: light === 'unread' || light === 'failed' ? C.text : C.faint }}>
@@ -417,8 +416,8 @@ function ChatRow({ chat, mark, projectMark, selected, onPick, onDrag, onArchive,
     {bin && (
       <button
         type="button" onClick={onArchive}
-        title={chat.archived ? 'Unarchive chat' : 'Archive chat'}
-        aria-label={`${chat.archived ? 'Unarchive' : 'Archive'} chat: ${title}`}
+        title={chat.archived ? t('sidebarUnarchiveChat') : t('sidebarArchiveChat')}
+        aria-label={t('sidebarChat', { v1: chat.archived ? t('unarchive') : t('archive'), title })}
         style={{
           position: 'absolute', right: 8 + BIN + 4, top: '50%', marginTop: -BIN / 2,
           width: BIN, height: BIN, borderRadius: R.btn, cursor: 'pointer',
@@ -432,7 +431,7 @@ function ChatRow({ chat, mark, projectMark, selected, onPick, onDrag, onArchive,
     {bin && (
       <button
         type="button" onClick={onDelete}
-        title="Delete chat" aria-label={`Delete chat: ${title}`}
+        title={t('deleteChat')} aria-label={t('sidebarDeleteChat', { title })}
         style={{
           position: 'absolute', right: 8, top: '50%', marginTop: -BIN / 2,
           width: BIN, height: BIN, borderRadius: R.btn, cursor: 'pointer',
@@ -607,7 +606,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
         <ListToggle shown={false} onClick={() => onCollapse?.(false)} />
         <div style={{ flex: 1 }} />
         <button
-          type="button" onClick={onNewChat} title="New chat" aria-label="New chat"
+          type="button" onClick={onNewChat} title={t('newChat')} aria-label={t('newChat')}
           style={{
             width: 32, height: 32, borderRadius: R.btn, cursor: 'pointer',
             background: C.accent, border: `1px solid ${C.accent}`,
@@ -616,7 +615,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
         >
           <Icon path={P.plus} size={15} color={C.onAccent} width={2.6} />
         </button>
-        <div title={slot?.status === 'online' ? 'Online' : 'Offline'} style={{ padding: '6px 0 2px' }}>
+        <div title={slot?.status === 'online' ? t('sidebarOnline') : t('sidebarOffline')} style={{ padding: '6px 0 2px' }}>
           <Dot color={slot?.status === 'online' ? C.ok : C.faint} live={slot?.status === 'online'} size={6} />
         </div>
       </div>
@@ -656,7 +655,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
           }}
         >
           <Icon path={P.plus} size={15} color={C.onAccent} width={2.6} />
-          New chat
+          {t('newChat')}
           <span style={{ ...mono, fontSize: 11 }}>⌘N</span>
         </button>
       </div>
@@ -668,9 +667,9 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
         }}>
           <Icon path={P.search} size={14} color={C.mute} />
           <input
-            ref={searchRef} name="chat-search" aria-label="Search chats"
+            ref={searchRef} name="chat-search" aria-label={t('sidebarSearchChats')}
             value={query} onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search chats"
+            placeholder={t('sidebarSearchChats')}
             style={{
               flex: 1, minWidth: 0, background: 'transparent', border: 'none',
               outline: 'none', fontSize: 13, color: C.text,
@@ -681,7 +680,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
         {canGroup && (
           <button
             type="button" onClick={() => setAsking({ what: 'new' })}
-            title="New group" aria-label="New group"
+            title={t('newGroupTitle')} aria-label={t('newGroupTitle')}
             style={{
               width: 32, height: 32, flexShrink: 0, borderRadius: R.input, cursor: 'pointer',
               background: 'transparent', border: `1px solid ${C.border}`,
@@ -789,7 +788,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
               </button>
               {s.kind === 'group' && (
                 <button
-                  type="button" data-group-menu title="Group menu" aria-label={`Group menu: ${s.title}`}
+                  type="button" data-group-menu title={t('sidebarGroupMenu')} aria-label={t('sidebarGroupMenu2', { title: s.title })}
                   onClick={() => setMenuFor(menuFor === s.key ? null : s.key)}
                   style={{
                     width: 24, height: 24, flexShrink: 0, borderRadius: R.btn, cursor: 'pointer',
@@ -804,7 +803,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
                 const { offered, cwd } = newChatIn(s, hosts[s.hostKey]?.projects);
                 return offered ? (
                   <button
-                    type="button" title={`New chat in ${s.title}`} aria-label={`New chat in ${s.title}`}
+                    type="button" title={t('sidebarNewChatIn', { title: s.title })} aria-label={t('sidebarNewChatIn', { title: s.title })}
                     onClick={() => onNewChatIn(s.hostKey, cwd, s.kind === 'group' ? s.key : undefined)}
                     style={{
                       width: 24, height: 24, flexShrink: 0, borderRadius: R.btn, cursor: 'pointer',
@@ -852,7 +851,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
         ))}
         {(slot || fleetWide || project) && !list.length && (
           <div style={{ padding: '24px 12px', fontSize: 13, color: C.mute, textAlign: 'center' }}>
-            {query ? 'No chat matches' : 'No chats yet'}
+            {query ? t('sidebarNoChatMatches') : t('noChats')}
           </div>
         )}
       </div>
@@ -860,21 +859,21 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
       {!project && <div style={{ borderTop: `1px solid ${C.border}`, padding: '10px 12px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: C.mute }}>
           <Dot color={slot?.status === 'online' ? C.ok : C.faint} live={slot?.status === 'online'} size={5} />
-          <span style={mono}>daemon {slot?.info?.daemon_version ?? '—'}</span>
+          <span style={mono}>{t('sidebarDaemon')}{' '}{slot?.info?.daemon_version ?? '—'}</span>
           {slot?.info && <span style={mono}>· {uptime(slot.info.uptime_s)}</span>}
         </div>
       </div>}
 
       {asking?.what === 'new' && focus && (
         <GroupNameDialog
-          title="New group" confirm="Create"
+          title={t('newGroupTitle')} confirm={t('chatMenuCreate')}
           onSubmit={(name) => createGroup(focus, name)}
           onClose={() => setAsking(null)}
         />
       )}
       {asking?.what === 'rename' && (
         <GroupNameDialog
-          title="Rename group" confirm="Save" initial={asking.name}
+          title={t('sidebarRenameGroup')} confirm={t('save')} initial={asking.name}
           onSubmit={(name) => renameGroup(asking.hostKey, asking.id, name)}
           onClose={() => setAsking(null)}
         />
@@ -944,8 +943,8 @@ function GroupMenu({ onRename, onDelete, onClose }: {
         padding: '6px 0', boxShadow: SHADOW.pop,
       }}
     >
-      {row('Rename', P.pencil, onRename)}
-      {row('Delete group', P.trash, onDelete, true)}
+      {row(t('rename'), P.pencil, onRename)}
+      {row(t('deleteGroup'), P.trash, onDelete, true)}
     </div>
   );
 }

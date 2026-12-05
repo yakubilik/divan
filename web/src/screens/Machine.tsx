@@ -27,6 +27,7 @@ import { Projects } from './Projects';
 import { Screen } from './Screen';
 import { Update } from './Update';
 import { Preferences, type SectionId } from './Preferences';
+import { t as tl } from '../lib/i18n';
 
 export interface MachineProps {
   view: View;
@@ -53,12 +54,12 @@ export interface MachineProps {
  *  and nothing when there is nothing wrong with it. */
 export function machineNote(fleet: DivanView): string {
   const out = fleet.hosts.filter((h) => !h.reachable);
-  if (!fleet.hosts.length) return 'No computer is paired yet.';
+  if (!fleet.hosts.length) return tl('machinesNoComputerIsPaired');
   if (!out.length) {
-    return `${fleet.hosts.length} computer${fleet.hosts.length === 1 ? '' : 's'}, all reachable.`;
+    return tl('machineComputerAllReachable', { length: fleet.hosts.length, v1: fleet.hosts.length === 1 ? '' : 's' });
   }
-  if (out.length === 1) return `${out[0].machine} cannot be reached.`;
-  return `${out.length} of ${fleet.hosts.length} computers cannot be reached.`;
+  if (out.length === 1) return tl('machineCannotBeReached', { machine: out[0].machine });
+  return tl('machineOfComputersCannotBe', { length: out.length, length2: fleet.hosts.length });
 }
 
 /** The pages that stand in this place's own page column, which carries their
@@ -124,7 +125,7 @@ export function Machine(props: MachineProps) {
       <div style={{ flex: 'none', padding: '8px 32px 0' }}>
         <div style={{ maxWidth: 1080, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex' }}>
-          <div className="dv-seg" role="group" aria-label="Machine">
+          <div className="dv-seg" role="group" aria-label={tl('shellMachine')}>
             {MACHINE_TABS.map((t) => {
               const wants = t.pages.map(mark).find((m) => m.count || m.dot);
               return (
@@ -143,7 +144,7 @@ export function Machine(props: MachineProps) {
               window (26 Nov 2026). */}
           {tab.key !== 'machines' && <ComputerPicker />}
           {tab.pages.length > 1 && (
-            <nav aria-label={`Under ${tab.label}`} className="dv-subnav">
+            <nav aria-label={tl('machineUnder', { label: tab.label })} className="dv-subnav">
               {tab.pages.map((v) => {
                 const m = mark(v);
                 return (
@@ -151,7 +152,7 @@ export function Machine(props: MachineProps) {
                     aria-current={v === view || (v === 'about' && (view === 'tools' || view === 'security')) ? 'page' : undefined}
                     onClick={(e) => { e.preventDefault(); if (v !== view) onView(v); }}>
                     <span>{machinePageLabel(v)}</span>
-                    {!!m.count && <b className="dv-badge" aria-label={`${m.count} want you`}>{m.count}</b>}
+                    {!!m.count && <b className="dv-badge" aria-label={tl('machineWantYou2', { count: m.count })}>{m.count}</b>}
                     {!!m.dot && <Mark red={m.red} />}
                   </a>
                 );
@@ -189,13 +190,13 @@ export function ComputerPicker() {
   const name = (k: string) => hosts[k]?.info?.name?.replace(/\.local$/, '') || hosts[k]?.cfg.name || k;
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-      <span className="dv-meta">computer</span>
-      <div className="dv-seg" role="group" aria-label="Computer">
+      <span className="dv-meta">{tl('machineComputer')}</span>
+      <div className="dv-seg" role="group" aria-label={tl('computer')}>
         {order.map((k) => {
           const off = hosts[k]?.status !== 'online';
           return (
             <button key={k} type="button" className="dv-hit" aria-pressed={k === held}
-              title={off ? `${name(k)} is not answering` : undefined}
+              title={off ? tl('machineIsNotAnswering', { name: name(k) }) : undefined}
               onClick={() => { if (k !== held) setFocus(k); }}>
               <i className={`dv-dot${off ? '' : ' dv-dot--run'}`} aria-hidden="true" />
               {name(k)}
@@ -214,7 +215,7 @@ function Mark({ red }: { red?: boolean }) {
   return (
     <>
       <i className={`dv-dot ${red ? 'dv-dot--stuck' : 'dv-dot--ask'}`} aria-hidden="true" />
-      <span className="dv-hidden">{red ? 'unreachable' : 'needs you'}</span>
+      <span className="dv-hidden">{red ? tl('machinesUnreachable') : tl('rosterNeedsYou')}</span>
     </>
   );
 }

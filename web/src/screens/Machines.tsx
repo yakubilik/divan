@@ -54,14 +54,14 @@ export function Machines({ view, onView, onFocus }: {
 
   const pair = async () => {
     if (pairing) return;
-    if (!parsePairing(link)) { setPairError('That is not a pairing link. It starts divan://pair?'); return; }
+    if (!parsePairing(link)) { setPairError(t('machinesThatIsNotA')); return; }
     setPairError(null);
     setPairing(true);
     try {
       await pairComputer(link);
       setLink('');
     } catch (e: any) {
-      setPairError(e?.message || 'That computer could not be paired.');
+      setPairError(e?.message || t('machinesThatComputerCouldNot'));
     } finally {
       setPairing(false);
     }
@@ -104,9 +104,8 @@ export function Machines({ view, onView, onFocus }: {
   if (!view.hosts.length) {
     return (
       <EmptyState
-        title="No computer is paired yet."
-        body="Divan is the computers you pair with it. Run the pairing command on one and it
-              appears here within a few seconds, with everything it is running."
+        title={t('machinesNoComputerIsPaired')}
+        body={t('machinesDivanIsTheComputers')}
         foot={removal ?? PAIR_CMD}
       />
     );
@@ -117,7 +116,7 @@ export function Machines({ view, onView, onFocus }: {
       {removal && <div role="status">{removal}</div>}
       <section>
         <h1 style={{ margin: 0, fontSize: 28, lineHeight: '34px', fontWeight: 600, letterSpacing: '-0.025em' }}>
-          Computers
+          {t('shellComputers')}
         </h1>
         <p style={{ margin: '8px 0 0', fontSize: 15, lineHeight: '22px', color: T.ink2 }}>
           {fleetSentence(view, quota.state)}
@@ -129,7 +128,7 @@ export function Machines({ view, onView, onFocus }: {
           {lines.map((m) => {
             const h = view.hosts.find((x) => x.key === m.key)!;
             const never = h.missing && h.age == null;
-            const says = h.reachable ? 'online' : never ? 'never answered' : 'unreachable';
+            const says = h.reachable ? 'online' : never ? t('machineNeverAnswered') : 'unreachable';
             return (
               <article key={m.key} className="dv-glass dv-machine" data-machine={m.machine}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -146,10 +145,10 @@ export function Machines({ view, onView, onFocus }: {
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {m.actions.map((a) => (
                     <button key={a} type="button" className={`dv-btn dv-hit${a === 'remove' ? ' dv-btn--danger' : ''}`}
-                      aria-label={a === 'remove' ? `Unpair ${m.machine} from this panel` : `${ACTION_LABEL[a]} · ${m.machine}`}
+                      aria-label={a === 'remove' ? t('machinesUnpairFromThisPanel', { machine: m.machine }) : `${ACTION_LABEL[a]} · ${m.machine}`}
                       disabled={a === 'remove' && removing !== null}
                       onClick={() => void act(m.key, a)}>
-                      {a === 'remove' && confirming === m.key ? 'Sure?' : ACTION_LABEL[a]}
+                      {a === 'remove' && confirming === m.key ? t('machinesSure') : ACTION_LABEL[a]}
                     </button>
                   ))}
                 </div>
@@ -160,10 +159,9 @@ export function Machines({ view, onView, onFocus }: {
           })}
 
           <Card>
-            <SectionHeader title="Pair a new computer" />
+            <SectionHeader title={t('machinesPairANewComputer')} />
             <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
-              Run this on the computer you want to add and paste the link it prints. It appears
-              here within a few seconds.
+              {t('machinesRunThisOnThe')}
             </div>
             <Quoted>{PAIR_CMD}</Quoted>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -171,11 +169,11 @@ export function Machines({ view, onView, onFocus }: {
                 <Write
                   value={link} onChange={(v) => { setLink(v); setPairError(null); }}
                   onKeyDown={(e) => { if (e.key === 'Enter') void pair(); }}
-                  label="The pairing link that command printed"
-                  placeholder="divan://pair?host=…"
+                  label={t('machinesThePairingLinkThat')}
+                  placeholder={t('machinesDivanPairHost')}
                 />
               </Quoted>
-              <Button small label={pairing ? 'Pairing…' : 'Pair'} onClick={() => void pair()} disabled={pairing} />
+              <Button small label={pairing ? t('machinesPairing') : t('machinesPair')} onClick={() => void pair()} disabled={pairing} />
             </div>
             {!!pairError && (
               <div style={{ fontSize: 12.5, color: T.amber }}>{pairError}</div>
@@ -183,18 +181,16 @@ export function Machines({ view, onView, onFocus }: {
           </Card>
 
           <Card>
-            <SectionHeader title="When a computer goes quiet" />
+            <SectionHeader title={t('machinesWhenAComputerGoes')} />
             <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
-              After {Math.round(STALE_AFTER_S / 60)} minutes without an answer it is drawn as
-              unreachable, with what it last said. Nothing is moved to another machine: what it
-              was doing, it is still doing.
+              {t('machinesAfterMinutesWithoutAn', { round: Math.round(STALE_AFTER_S / 60) })}
             </div>
           </Card>
         </main>
 
         <aside style={{ gap: 24 }}>
           <section data-quota>
-            <div className="dv-sec"><h3>Quota</h3>{!!resets && <span className="dv-meta">{resets}</span>}</div>
+            <div className="dv-sec"><h3>{t('machinesQuota')}</h3>{!!resets && <span className="dv-meta">{resets}</span>}</div>
             <div className="dv-glass dv-quota">
               {left != null ? (
                 <>
@@ -203,28 +199,28 @@ export function Machines({ view, onView, onFocus }: {
                   <div>
                     <div style={{ font: '500 20px/24px var(--font-mono)' }}>
                       {Math.round(left * 100)}%
-                      {low && <span data-low style={{ color: T.amber, fontFamily: 'var(--font-sans)', fontSize: 13, marginLeft: 8 }}>low</span>}
+                      {low && <span data-low style={{ color: T.amber, fontFamily: 'var(--font-sans)', fontSize: 13, marginLeft: 8 }}>{t('shellLow')}</span>}
                     </div>
-                    <div style={{ fontSize: 13, lineHeight: '19px', color: T.ink2 }}>left of the plan</div>
+                    <div style={{ fontSize: 13, lineHeight: '19px', color: T.ink2 }}>{t('machinesLeftOfThePlan')}</div>
                   </div>
                 </>
               ) : (
                 <div style={{ fontSize: 13, lineHeight: '19px', color: T.ink2 }}>
-                  {quota.state === 'spent' ? 'No quota left. Agents pick up again at reset.' : 'No plan window measured yet.'}
+                  {quota.state === 'spent' ? t('machinesNoQuotaLeftAgents') : t('machinesNoPlanWindowMeasured')}
                 </div>
               )}
             </div>
             <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
               <span className="dv-meta" style={{ alignSelf: 'center' }}>
-                warn {Math.round(thresholds.warn * 100)}% · stop {Math.round(thresholds.stop * 100)}%
+                {t('machinesWarnStop', { round: Math.round(thresholds.warn * 100), round2: Math.round(thresholds.stop * 100) })}
               </span>
-              <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={() => onView('quota')}>Change</button>
+              <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={() => onView('quota')}>{t('machineChange')}</button>
               <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={() => onView('fleet')}
-                title="Every session running anywhere, and the windows each sign-in reports">Plan limits</button>
+                title={t('machinesEverySessionRunningAnywhere')}>{t('machinesPlanLimits')}</button>
             </div>
           </section>
           <section>
-            <div className="dv-sec"><h3>Executors</h3><span className="dv-meta">{workers.length}</span></div>
+            <div className="dv-sec"><h3>{t('shellExecutors')}</h3><span className="dv-meta">{workers.length}</span></div>
             <div className="dv-glass" style={{ borderRadius: 'var(--radius-md)', padding: '2px 14px' }}>
               {workers.map((e) => (
                 <div key={e.key} className="dv-live" style={{ padding: '12px 4px' }}>
@@ -248,11 +244,11 @@ export function Machines({ view, onView, onFocus }: {
 export function fleetSentence(view: DivanView, quota: string): string {
   const n = view.hosts.length;
   const up = view.hosts.filter((h) => h.reachable).length;
-  const head = up === n ? (n === 1 ? 'Reachable.' : `All ${n} reachable.`) : `${up} of ${n} reachable.`;
-  const tail = quota === 'ok' ? ' Enough quota to start work.'
-    : quota === 'warn' ? ' Quota is low.'
-      : quota === 'stop' ? ' Quota is under the stop line: new tickets wait.'
-        : quota === 'spent' ? ' No quota left.' : '';
+  const head = up === n ? (n === 1 ? 'Reachable.' : t('machinesAllReachable', { n })) : t('machinesOfReachable', { up, n });
+  const tail = quota === 'ok' ? t('machinesEnoughQuotaToStart')
+    : quota === 'warn' ? t('machinesQuotaIsLow')
+      : quota === 'stop' ? t('machinesQuotaIsUnderThe')
+        : quota === 'spent' ? t('machinesNoQuotaLeft') : '';
   return head + tail;
 }
 
@@ -261,16 +257,16 @@ export function fleetSentence(view: DivanView, quota: string): string {
 export function runningSentence(view: DivanView, h: HostView): string {
   const titles = view.agents.filter((a) => a.host === h.key).map((a) => a.title).filter(Boolean);
   const list = titles.length ? `${titles.length}: ${titles.join(', ')}.` : '';
-  if (h.reachable) return list ? `Running ${list}` : 'Nothing running.';
-  if (h.missing && h.age == null) return 'It has never answered, so there is nothing to show.';
-  return `${list ? `Was running ${list}` : 'Nothing was running.'} What it last reported may be stale.`;
+  if (h.reachable) return list ? t('machinesRunning', { list }) : t('machinesNothingRunning');
+  if (h.missing && h.age == null) return t('machinesItHasNeverAnswered');
+  return t('machinesWhatItLastReported', { v1: list ? t('machinesWasRunning', { list }) : t('machinesNothingWasRunning') });
 }
 
 /** `seen just now`, `seen 4m ago`, `last seen 3h ago`. */
 export function seenWords(h: HostView): string {
-  if (h.age == null) return 'never seen';
-  const when = h.age < 60 ? 'just now' : `${uptime(h.age)} ago`;
-  return h.reachable ? `seen ${when}` : `last seen ${when}`;
+  if (h.age == null) return t('machinesNeverSeen');
+  const when = h.age < 60 ? t('machinesJustNow') : `${uptime(h.age)} ago`;
+  return h.reachable ? `seen ${when}` : t('machinesLastSeen', { when });
 }
 
 /** What `pair` is run as on the computer being added. The panel does not print

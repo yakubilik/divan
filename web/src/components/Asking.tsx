@@ -28,6 +28,7 @@ import { ExecutorBadge, Panel, PanelHead, Pill, DockTab } from '../ui/divan';
 import { mono } from '../ui/kit';
 import { ChatPanel } from './ChatPanel';
 import { DictatingComposer } from './Mic';
+import { t as tl } from '../lib/i18n';
 
 /** Narrower than this and the window takes the width of the screen. */
 const NARROW = 640;
@@ -106,7 +107,7 @@ export function Asking({ view }: { view: DivanView }) {
           )}
         </div>
       )}
-      <div role="tablist" aria-label="Questions waiting on you" data-asking-tabs="" style={{
+      <div role="tablist" aria-label={tl('askingQuestionsWaitingOnYou')} data-asking-tabs="" style={{
         position: 'fixed', zIndex: 11, right: narrow ? GAP : 24, bottom: narrow ? GAP : 22,
         left: narrow ? GAP : undefined, display: 'flex', gap: GAP, justifyContent: 'flex-end',
         overflowX: 'auto', maxWidth: `calc(100vw - ${2 * GAP}px)`,
@@ -119,7 +120,7 @@ export function Asking({ view }: { view: DivanView }) {
               <DockTab
                 open={open} label={t.title}
                 lead={<ExecutorBadge executor={t.kind === 'chat' ? 'divan' : face(t, view)} size={20} />}
-                title={open ? `Put ${t.title} away` : `${t.project} — ${t.title} (${PHASE_WORD[p]})`}
+                title={open ? tl('askingPutAway', { title: t.title }) : `${t.project} — ${t.title} (${PHASE_WORD[p]})`}
                 onClick={() => (open ? state.minimise(t.id) : state.select(t.id))}
               />
             </span>
@@ -179,7 +180,7 @@ function TicketThread({ thread: t, place, view, live }: {
       // holds it rather than waiting out the poll. The window stays.
       void useDivanStore.getState().load(t.host);
     } catch (e: any) {
-      setError(e?.message ?? 'That did not reach the computer');
+      setError(e?.message ?? tl('chatPaneThatDidNotReach'));
     } finally {
       setBusy(false);
     }
@@ -200,12 +201,12 @@ function TicketThread({ thread: t, place, view, live }: {
       )}
       foot={t.ticket == null ? (
         <div style={{ ...mono, flex: 'none', padding: '0 14px 14px', fontSize: 11, color: T.ink3 }}>
-          no queue behind this card on {machine} — nothing to send an answer to
+          {tl('askingNoQueueBehindThis', { machine })}
         </div>
       ) : p === 'withdrawn' ? null : (
         <DictatingComposer
           hostKey={t.host}
-          placeholder={busy ? 'Sending…' : `Reply to ${t.who}…`} value={text}
+          placeholder={busy ? tl('askingSending') : tl('askingReplyTo', { who: t.who })} value={text}
           onChange={setText}
           onSend={() => { const words = text.trim(); if (words) void answer(words); }}
         />
@@ -216,23 +217,23 @@ function TicketThread({ thread: t, place, view, live }: {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {offered.map((words, i) => (
             <Pill key={words} label={words} face={i === 0 ? 'amber' : 'outline'}
-              title={`Answer ${t.who}: ${words}`} onClick={() => void answer(words)} />
+              title={tl('askingAnswer', { who: t.who, words })} onClick={() => void answer(words)} />
           ))}
         </div>
       )}
       {p !== 'asking' && last?.from === 'you' && p !== 'withdrawn' && (
         <div data-asking-status="" style={{ ...mono, fontSize: 11, color: T.ink3 }}>
-          {STATE_MARK.done} sent · {p === 'stopped'
-            ? 'it stopped — say more here and it goes back in the queue'
-            : 'it is working with your answer; a follow-up lands here'}
+          {tl('askingSent', { done: STATE_MARK.done })}{' '}{p === 'stopped'
+            ? tl('askingItStoppedSayMore')
+            : tl('askingItIsWorkingWith')}
         </div>
       )}
       {p === 'withdrawn' && (
         <div data-asking-status="" style={{ ...mono, fontSize: 11, color: T.ink3 }}>
-          this request was withdrawn — nothing is waiting on an answer
+          {tl('askingThisRequestWasWithdrawn')}
         </div>
       )}
-      {!!error && <div style={{ ...mono, fontSize: 11, color: T.red }}>not sent · {error}</div>}
+      {!!error && <div style={{ ...mono, fontSize: 11, color: T.red }}>{tl('askingNotSent', { error })}</div>}
       <div ref={end} />
     </Panel>
   );

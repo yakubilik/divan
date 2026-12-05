@@ -20,6 +20,7 @@ import { uptime } from '../lib/format';
 import { pending, useAsking } from '../lib/asking';
 import { Asking } from '../components/Asking';
 import { AgentsStrip } from '../components/Roster';
+import { t as tl } from '../lib/i18n';
 
 export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz, composer, empty }: {
   view: DivanView;
@@ -63,11 +64,11 @@ export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz,
         {waiting.length > 0 && (
           <section style={{ marginTop: 40 }} aria-labelledby="needs-you">
             <div className="dv-sec">
-              <h3 id="needs-you">Needs you</h3>
+              <h3 id="needs-you">{tl('overviewNeedsYou')}</h3>
               <span className="dv-meta">{waiting.length}</span>
               {!!onWaiting && (
                 <a href="/waiting" className="dv-btn dv-btn--ghost dv-hit" style={{ height: 28, textDecoration: 'none' }}
-                  onClick={(e) => { e.preventDefault(); onWaiting(); }}>See all</a>
+                  onClick={(e) => { e.preventDefault(); onWaiting(); }}>{tl('dashboarSeeAll')}</a>
               )}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 16 }}>
@@ -112,7 +113,7 @@ function AskRow({ session: s, view }: { session: Session; view: DivanView }) {
           onClick={() => {
             const p = pending(view, hosts).find((x) => x.id === s.id);
             if (p) useAsking.getState().raise(p);
-          }}>{open ? 'Open in chat' : 'Reply'}</button>
+          }}>{open ? tl('dashboarOpenInChat') : tl('dashboarReply')}</button>
         <span className="dv-meta" style={{ marginLeft: 'auto' }}>
           {[s.age == null ? '' : short(s.age), s.machine].filter(Boolean).join(' · ')}
         </span>
@@ -123,7 +124,7 @@ function AskRow({ session: s, view }: { session: Session; view: DivanView }) {
 
 const STATUS: Record<Session['kind'], { cls: string; word: string }> = {
   question: { cls: 'dv-status--ask', word: 'asking' },
-  decision: { cls: 'dv-status--ask', word: 'your call' },
+  decision: { cls: 'dv-status--ask', get word() { return tl('progressYourCall'); } },
   stuck: { cls: 'dv-status--stuck', word: 'stuck' },
   yours: { cls: 'dv-status--idle', word: 'yours' },
 };
@@ -145,7 +146,7 @@ export function Wait({ session: s, onOpen }: { session: Session; onOpen: () => v
       setSent(words);
       void useDivanStore.getState().load(s.host);
     } catch (e: any) {
-      setError(e?.message ?? 'That did not reach the computer');
+      setError(e?.message ?? tl('chatPaneThatDidNotReach'));
     } finally {
       setBusy(false);
     }
@@ -170,16 +171,16 @@ export function Wait({ session: s, onOpen }: { session: Session; onOpen: () => v
           ))}
           {s.kind === 'yours' && (
             <button type="button" className="dv-btn dv-hit" disabled={busy}
-              onClick={() => void act(() => moveCard(s.host, s.card.id, 'done'), 'marked done')}>Mark done</button>
+              onClick={() => void act(() => moveCard(s.host, s.card.id, 'done'), tl('dashboarMarkedDone'))}>{tl('dashboarMarkDone')}</button>
           )}
-          <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={onOpen}>Open</button>
+          <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={onOpen}>{tl('machineOpen')}</button>
         </div>
         <span className="dv-meta" style={{ marginLeft: 'auto' }}>
           {[s.age == null ? '' : short(s.age), s.machine].filter(Boolean).join(' · ')}
         </span>
       </div>
-      {!!sent && <span className="dv-meta">sent · {sent}</span>}
-      {!!error && <span className="dv-meta" style={{ color: 'var(--red)' }}>not sent · {error}</span>}
+      {!!sent && <span className="dv-meta">{tl('dashboarSent', { sent })}</span>}
+      {!!error && <span className="dv-meta" style={{ color: 'var(--red)' }}>{tl('askingNotSent', { error })}</span>}
     </article>
   );
 }
@@ -205,8 +206,8 @@ function Projects({ view, onProject, onCard, onChat, empty }: {
   return (
     <section style={{ marginTop: 40 }} aria-labelledby="projects">
       <div className="dv-sec">
-        <h3 id="projects">Projects</h3>
-        <span className="dv-meta">{view.projects.length}{asleep.length ? ` · ${asleep.length} quiet` : ''}</span>
+        <h3 id="projects">{tl('shellProjects')}</h3>
+        <span className="dv-meta">{view.projects.length}{asleep.length ? tl('dashboarQuiet', { length: asleep.length }) : ''}</span>
       </div>
       <div className="dv-pcards">
         {[...awake, ...asleep].map((p) => (
@@ -237,18 +238,18 @@ function ProjectCard({ project: p, now, dim, chats, onOpen, onCard, onChat }: {
         <span className="dv-mono dv-mono--sm" aria-hidden="true">{p.name.charAt(0).toUpperCase()}</span>
         <a className="dv-tile-name dv-pcard-name" href={`/p/${encodeURIComponent(p.key)}`} data-tile={p.key}
           onClick={(e) => { e.preventDefault(); onOpen(); }}>{p.name}</a>
-        <span className="dv-tile-stage" data-stage={pr.stage ?? ''}>{pr.stage ?? 'stage not set'}</span>
+        <span className="dv-tile-stage" data-stage={pr.stage ?? ''}>{pr.stage ?? tl('dashboarStageNotSet')}</span>
       </div>
       {pr.summary
         ? <p className="dv-tile-now" data-project-summary="">{pr.summary}</p>
-        : <p className="dv-meta" style={{ margin: 0 }} data-project-summary="">No summary written yet.</p>}
+        : <p className="dv-meta" style={{ margin: 0 }} data-project-summary="">{tl('dashboarNoSummaryWrittenYet')}</p>}
       <p className="dv-pcard-status" data-project-status="">
         {!!dot && <i className={`dv-dot ${dot}`} aria-hidden="true" />}
         <span>{pr.status}</span>
         {!!fresh && <span className="dv-meta" data-stale="">{fresh}</span>}
       </p>
       {shown.length > 0 && (
-        <ul className="dv-pcard-list" aria-label={`Active tickets on ${p.name}`}>
+        <ul className="dv-pcard-list" aria-label={tl('dashboarActiveTicketsOn', { name: p.name })}>
           {shown.map((t) => (
             <li key={`${t.card.host}:${t.card.id}`} data-active-ticket={t.card.id} data-ticket-stage={t.stage}>
               <a href={`/p/${encodeURIComponent(p.key)}/c/${encodeURIComponent(t.card.id)}`} data-ticket-link={t.card.id}
@@ -265,18 +266,18 @@ function ProjectCard({ project: p, now, dim, chats, onOpen, onCard, onChat }: {
       {(more > 0 || all) && pr.tickets.length > SHOWN && (
         <button type="button" className="dv-btn dv-btn--ghost dv-hit dv-pcard-more" aria-expanded={all}
           onClick={(e) => { e.stopPropagation(); setAll(!all); }}>
-          {all ? 'Show fewer' : `+${more} more`}
+          {all ? tl('dashboarShowFewer') : tl('dashboarMore', { more })}
         </button>
       )}
       {chats.length > 0 && (
-        <ul className="dv-pcard-list" aria-label={`Chats working on ${p.name}`}>
+        <ul className="dv-pcard-list" aria-label={tl('dashboarChatsWorkingOn', { name: p.name })}>
           {chats.map(({ host, chat }) => (
             <li key={`${host}:${chat.id}`} data-project-chat={`${host}:${chat.id}`}>
               <button type="button" onClick={(e) => { e.stopPropagation(); onChat?.(host, chat.id); }}>
-                <span className="n">chat</span><span className="t">{chat.title || 'Chat'}</span>
+                <span className="n">{tl('dashboarChat')}</span><span className="t">{chat.title || tl('chatMenu')}</span>
               </button>
               <span className={`dv-status ${chat.status === 'awaiting_approval' ? 'dv-status--ask' : 'dv-status--run'}`}>
-                <i />{chat.status === 'awaiting_approval' ? 'asks' : 'working'}
+                <i />{chat.status === 'awaiting_approval' ? tl('dashboarAsks') : tl('dashboarWorking')}
               </span>
             </li>
           ))}
@@ -287,12 +288,12 @@ function ProjectCard({ project: p, now, dim, chats, onOpen, onCard, onChat }: {
           {pr.blockers.slice(0, 2).map((o) => (
             <li key={o.id} data-blocker={o.id}>
               <span className={`dv-status ${o.state === 'blocked' ? 'dv-status--stuck' : 'dv-status--ask'}`}>
-                <i />{o.state === 'blocked' ? 'blocked' : 'waiting'}
+                <i />{o.state === 'blocked' ? tl('dashboarBlocked') : tl('approvalWaiting')}
               </span>
               <span className="t">{o.title}</span>
             </li>
           ))}
-          {pr.blockers.length > 2 && <li className="dv-meta">+{pr.blockers.length - 2} more open items</li>}
+          {pr.blockers.length > 2 && <li className="dv-meta">+{pr.blockers.length - 2}{' '}{tl('dashboarMoreOpenItems')}</li>}
         </ul>
       )}
     </article>
@@ -313,7 +314,7 @@ function PoolTile({ onOpen }: { onOpen: () => void }) {
     <section style={{ marginTop: 40 }} aria-labelledby="havuz" data-havuz-tile="">
       <div className="dv-sec">
         <h3 id="havuz">Havuz</h3>
-        <span className="dv-meta">{tools.length} tools · {groups.length} categories</span>
+        <span className="dv-meta">{tl('dashboarToolsCategories', { length: tools.length, length2: groups.length })}</span>
       </div>
       <a href="/havuz" className="dv-glass dv-tile dv-hv-tile" data-havuz-open=""
         onClick={(e) => { e.preventDefault(); onOpen(); }}>
@@ -321,10 +322,10 @@ function PoolTile({ onOpen }: { onOpen: () => void }) {
           {pics.map((t) => <img key={t.id} src={thumbUrl(load.host, t)} alt="" loading="lazy" />)}
         </div>
         <div className="dv-hv-tile-text">
-          <b>The tool pool</b>
+          <b>{tl('dashboarTheToolPool')}</b>
           <span>{groups.slice(0, 6).map((g) => g.word).join(' · ')}{groups.length > 6 ? ' …' : ''}</span>
         </div>
-        <span className="dv-btn dv-btn--ghost dv-hit" style={{ height: 28 }}>Open</span>
+        <span className="dv-btn dv-btn--ghost dv-hit" style={{ height: 28 }}>{tl('machineOpen')}</span>
       </a>
     </section>
   );

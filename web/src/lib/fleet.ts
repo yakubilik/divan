@@ -457,7 +457,7 @@ export const useFleet = create<FleetState>((set, get) => ({
       } catch (e: any) {
         // Kept on the slot, so whoever draws the list says why it is empty
         // rather than that the computer has no accounts.
-        const why = e?.message || String(e) || 'The accounts could not be read';
+        const why = e?.message || String(e) || t('fleetTheAccountsCouldNot');
         patch(set, key, (s) => ({ ...s, accountsError: why }));
         throw e;
       } finally {
@@ -519,13 +519,13 @@ function activityText(ev: RacEvent): string | null {
   const d = ev.data || {};
   switch (ev.event) {
     case 'tool.use': return `${d.tool} ${firstArg(d.input)}`.trim();
-    case 'tool.result': return d.is_error ? 'the tool errored' : null;
-    case 'approval.request': return `awaiting approval · ${d.tool}`;
+    case 'tool.result': return d.is_error ? t('fleetTheToolErrored') : null;
+    case 'approval.request': return t('fleetAwaitingApproval', { tool: d.tool });
     case 'approval.resolved': return `approval ${d.decision}`;
-    case 'turn.started': return 'turn started';
-    case 'turn.done': { const c = fmtCost(d.cost_usd); return c ? `turn done · ${c}` : 'turn done'; }
+    case 'turn.started': return t('fleetTurnStarted');
+    case 'turn.done': { const c = fmtCost(d.cost_usd); return c ? t('fleetTurnDone', { c }) : t('fleetTurnDone2'); }
     case 'turn.error': return `error · ${String(d.message ?? '').slice(0, 120)}`;
-    case 'message.user': return d.queued ? 'message queued' : 'message sent';
+    case 'message.user': return d.queued ? t('fleetMessageQueued') : t('fleetMessageSent');
     default: return null;
   }
 }

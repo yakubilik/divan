@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import { useFleet } from '../lib/fleet';
 import { copyText } from '../lib/clipboard';
 import { C, R } from '../lib/theme';
+import { t } from '../lib/i18n';
 
 /** A key an agent hands over (`daemon/divan/secret_share.py`), the panel's half.
  *
@@ -67,7 +68,7 @@ export function ShareChip({ service, label }: { service: string; label?: string 
   const text = !where ? `🔒 ${name}`
     : expired ? `🔒 ${name} · expired`
       : state === 'copied' ? '✓ copied'
-        : state === 'failed' ? '⚠︎ could not copy'
+        : state === 'failed' ? t('shareChiCouldNotCopy')
           : state === 'busy' ? `🔑 ${name} …` : `🔑 ${name}`;
   return (
     <button
@@ -75,7 +76,7 @@ export function ShareChip({ service, label }: { service: string; label?: string 
       data-share={service}
       disabled={expired}
       onClick={onClick}
-      title={expired ? undefined : 'Copy to the clipboard'}
+      title={expired ? undefined : t('shareChiCopyToTheClipboard')}
       style={{
         font: 'inherit', fontSize: 14, fontWeight: expired ? 400 : 600,
         padding: '1px 8px', margin: '0 1px', borderRadius: R.badge,

@@ -6,7 +6,7 @@ import { useFleet } from '../lib/fleet';
 import { screenUrl } from '../lib/actions';
 import { refusedFor, refusalText } from '../lib/refusal';
 import { copyText } from '../lib/clipboard';
-import { locale as uiLocale } from '../lib/i18n';
+import { locale as uiLocale, t as tl } from '../lib/i18n';
 import {
   CLIPBOARD_MAX, clipboardChord, clipboardMods, controlBlocker, localIsMac, shortcutKey,
   type ScreenCaps,
@@ -182,7 +182,7 @@ export function Screen() {
     setCaps(null); setError(null); setDisplay('');
     call<Caps>(key, 'screen.info', {})
       .then((r) => { if (!gone) setCaps(r); })
-      .catch((e: any) => !gone && setError(e?.message ?? 'This computer did not answer about its screen'));
+      .catch((e: any) => !gone && setError(e?.message ?? tl('screenThisComputerDidNot')));
     return () => { gone = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -252,7 +252,7 @@ export function Screen() {
   const send = useCallback((...actions: any[]) => {
     if (!key) return;
     call(key, 'screen.input', { actions, display: displayRef.current }).catch(
-      (e: any) => refused(e, 'That did not go through'));
+      (e: any) => refused(e, tl('screenThatDidNotGo')));
   }, [key, call, refused]);
 
   /** Local text onto the other clipboard, then the other computer's paste. */
@@ -266,7 +266,7 @@ export function Screen() {
       try {
         await call(key, 'screen.clipboard.set', { text });
       } catch (e: any) {
-        refused(e, 'The clipboard could not be set');
+        refused(e, tl('screenTheClipboardCouldNot'));
         return;
       }
     }
@@ -283,13 +283,13 @@ export function Screen() {
       await new Promise((r) => window.setTimeout(r, COPY_SETTLE_MS));
       const r = await call<{ text?: string; truncated?: boolean }>(key, 'screen.clipboard.get', {});
       const text = r?.text ?? '';
-      if (!text) { setNote(`The clipboard on ${machineName || 'that computer'} is empty.`); return; }
+      if (!text) { setNote(tl('screenTheClipboardOnIs', { v1: machineName || tl('screenThatComputer') })); return; }
       const ok = await copyText(text);
       setNote(ok
-        ? `Copied ${text.length.toLocaleString(uiLocale())} characters from ${machineName || 'that computer'}${r.truncated ? ' (cut short)' : ''}.`
-        : 'The text came back, but this browser would not let it onto the clipboard.');
+        ? tl('screenCopiedCharactersFrom', { v1: text.length.toLocaleString(uiLocale()), v2: machineName || tl('screenThatComputer'), v3: r.truncated ? tl('screenCutShort') : '' })
+        : tl('screenTheTextCameBack'));
     } catch (e: any) {
-      refused(e, 'The copy did not come back');
+      refused(e, tl('screenTheCopyDidNot'));
     }
   }, [key, call, refused, remoteMods, machineName]);
 
@@ -325,7 +325,7 @@ export function Screen() {
       const r = await call<{ enabled: boolean }>(key, 'screen.enable', { enabled: !caps?.enabled });
       setCaps((c) => (c ? { ...c, enabled: r.enabled } : c));
     } catch (e: any) {
-      setError(e?.message ?? 'Could not change that');
+      setError(e?.message ?? tl('screenCouldNotChangeThat'));
     } finally { setBusy(false); }
   };
 
@@ -445,9 +445,8 @@ export function Screen() {
   if (!slot) {
     return (
       <EmptyState
-        title="No computer to watch."
-        body="The remote screen is one machine's own display, read a frame at a time. Pair a
-              computer under Machines and its screen can be opened from here."
+        title={tl('screenNoComputerToWatch')}
+        body={tl('screenTheRemoteScreenIs')}
       />
     );
   }
@@ -464,14 +463,14 @@ export function Screen() {
           being watched is the fleet's own `focus`, so pressing a chip does
           exactly what choosing from that menu did. */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 14px 10px', flexWrap: 'wrap' }}>
-        <SectionHeader kind="page" title="Remote screen" note={machineName} />
+        <SectionHeader kind="page" title={tl('shellRemoteScreen')} note={machineName} />
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
           {order.filter((k) => hosts[k]).map((k) => (
             <Pill
               key={k} label={hosts[k].info?.name?.replace('.local', '') || hosts[k].cfg.name}
               face={k === key ? 'ink' : 'surface'}
               dot={hosts[k].status === 'online' ? 'running' : null}
-              title={k === key ? undefined : `Watch this computer instead`}
+              title={k === key ? undefined : tl('screenWatchThisComputerInstead')}
               onClick={() => setFocus(k)}
             />
           ))}
@@ -484,37 +483,37 @@ export function Screen() {
           return (
             <Pill
               key={d.id} label={d.label} face={on ? 'ink' : 'surface'}
-              title="Which screen of that computer" onClick={() => pickDisplay(d.id)}
+              title={tl('screenWhichScreenOfThat')} onClick={() => pickDisplay(d.id)}
             />
           );
         })}
         {zoom > 1.01 && (
-          <Pill label={`${zoom.toFixed(1)}×`} onClick={() => setZoom(1)} title="Back to actual size" />
+          <Pill label={`${zoom.toFixed(1)}×`} onClick={() => setZoom(1)} title={tl('screenBackToActualSize')} />
         )}
         <div style={{ flex: 1 }} />
         {caps?.view && (
           <Button
-            small face={live ? 'outline' : 'ink'} label={live ? 'Disconnect' : 'Connect'}
+            small face={live ? 'outline' : 'ink'} label={live ? tl('screenDisconnect') : tl('pairConnect')}
             onClick={live ? stop : start}
           />
         )}
         {caps && caps.control && (
           <Button
             small face={caps.enabled ? 'outline' : 'amber'} disabled={busy}
-            label={busy ? 'Asking…' : caps.enabled ? 'Stop controlling' : 'Take control'}
+            label={busy ? tl('screenAsking') : caps.enabled ? tl('screenStopControlling') : tl('screenTakeControl')}
             onClick={enable}
           />
         )}
         <Button
           small face="outline" icon={fs ? P.shrink : P.expand}
-          label={fs ? 'Leave full screen' : 'Full screen'} onClick={toggleFs}
+          label={fs ? tl('screenLeaveFullScreen') : tl('screenFullScreen')} onClick={toggleFs}
         />
         <span style={{ fontSize: 12.5, color: controllable && live ? T.amber : T.ink3 }}>
-          {blocked ? (caps?.reason ?? 'no screen here')
-            : !live ? 'not connected'
-            : controllable ? 'control is on'
-            : caps?.control === false ? (caps.reason ?? 'view only')
-            : caps ? 'watching · control is off' : 'asking…'}
+          {blocked ? (caps?.reason ?? tl('screenNoScreenHere'))
+            : !live ? tl('screenNotConnected')
+            : controllable ? tl('screenControlIsOn')
+            : caps?.control === false ? (caps.reason ?? tl('screenViewOnly'))
+            : caps ? tl('screenWatchingControlIsOff') : tl('screenAsking2')}
         </span>
       </div>
 
@@ -548,7 +547,7 @@ export function Screen() {
                 }}
                 onError={() => {
                   if (!liveRef.current) return;
-                  setError('The screen could not be read. Is the computer locked?');
+                  setError(tl('screenTheScreenCouldNot'));
                   window.setTimeout(() => nextFrame(), 1500);
                 }}
                 style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
@@ -568,11 +567,11 @@ export function Screen() {
                 so the words on it are the media's own ink and not `ink2`. */}
             <Icon path={P.monitor} size={26} color={MEDIA.inkDim} />
             <div style={{ fontSize: 13.5, color: MEDIA.inkDim, maxWidth: 340, lineHeight: 1.5 }}>
-              {blocked ? (caps?.reason ?? 'There is no screen to show on this computer.')
-                : caps ? 'Nothing is being watched. The picture starts when you ask for it, and stops when you leave.'
-                : 'Asking this computer about its screen…'}
+              {blocked ? (caps?.reason ?? tl('screenThereIsNoScreen'))
+                : caps ? tl('screenNothingIsBeingWatched')
+                : tl('screenAskingThisComputerAbout')}
             </div>
-            {caps?.view && <Button label="Connect" onClick={start} />}
+            {caps?.view && <Button label={tl('pairConnect')} onClick={start} />}
           </div>
         )}
       </div>
@@ -587,11 +586,11 @@ export function Screen() {
           display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap',
           padding: '7px 14px', borderTop: `1px solid ${T.line}`,
         }}>
-          <Cell text={`live screen · ${machineName}`} />
+          <Cell text={tl('screenLiveScreen', { machineName })} />
           {!!size && <Cell text={`${size.w} × ${size.h}`} />}
-          {lag != null && <Cell text={`latency ${lag} ms`} />}
-          <Cell text="quality auto" />
-          <Cell text="no audio" />
+          {lag != null && <Cell text={tl('screenLatencyMs', { lag })} />}
+          <Cell text={tl('screenQualityAuto')} />
+          <Cell text={tl('screenNoAudio')} />
         </div>
       )}
       {/* Why a click will not land, said where the clicking happens. Not only
@@ -616,9 +615,7 @@ export function Screen() {
         <div style={{
           padding: '7px 14px', fontSize: 12.5, color: T.ink3, borderTop: `1px solid ${T.line}`,
         }}>
-          Click, drag and type as if you were sitting at it. Right-click works; ⌃/⌘ shortcuts are passed
-          through; {mac ? '⌘' : 'Ctrl+'}V pastes this computer's text there and {mac ? '⌘' : 'Ctrl+'}C brings
-          its selection back; hold ⌃ and scroll to zoom this view rather than the computer.
+          {tl('screenClickDragAndType')}{' '}{mac ? '⌘' : tl('screenCtrl')}{tl('screenVPastesThisComputer')}{' '}{mac ? '⌘' : tl('screenCtrl')}{tl('screenCBringsItsSelection')}
         </div>
       )}
     </div>

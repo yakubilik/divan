@@ -166,19 +166,19 @@ export function promptFor(phrases: string[]): string {
 export function errorText(code: string): string {
   switch (code) {
     case 'not-allowed':
-      return 'This browser is not letting the page use the microphone. Allow it in the site settings and try again.';
+      return t('dictateThisBrowserIsNot');
     case 'service-not-allowed':
-      return 'This browser will not do speech recognition for a page served this way.';
+      return t('dictateThisBrowserWillNot');
     case 'audio-capture':
-      return 'No microphone answered.';
+      return t('dictateNoMicrophoneAnswered');
     case 'network':
-      return 'The browser could not reach its speech service.';
+      return t('dictateTheBrowserCouldNot');
     case 'language-not-supported':
-      return 'This browser cannot recognise that language.';
+      return t('dictateThisBrowserCannotRecognise');
     case 'bad-grammar':
-      return 'The browser refused the phrase list.';
+      return t('dictateTheBrowserRefusedThe');
     default:
-      return 'Dictation stopped working.';
+      return t('dictateDictationStoppedWorking');
   }
 }
 
@@ -680,7 +680,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
       })
       .catch((e: any) => {
         if (mine !== run.current) return;
-        setError(e?.message ?? 'The computer could not transcribe that.');
+        setError(e?.message ?? t('dictateTheComputerCouldNot'));
         cap.current?.cancel();
         finish();
       });
@@ -692,7 +692,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
     const mine = run.current;
     const w = active.current.whisper;
     if (!wanted.current) return;
-    if (!w) { setError('No way to turn speech into text here.'); finish(); return; }
+    if (!w) { setError(t('dictateNoWayToTurn')); finish(); return; }
     setEngine('whisper');
     w.warm();
     try {
@@ -703,7 +703,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
       if (mine !== run.current) return;
       setError(e?.name === 'NotAllowedError'
         ? errorText('not-allowed')
-        : 'No microphone answered.');
+        : t('dictateNoMicrophoneAnswered'));
       finish();
       return;
     }
@@ -830,7 +830,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
       const now = Date.now();
       restarts.current = [...restarts.current.filter((t) => now - t < 2000), now];
       if (restarts.current.length > 4) {
-        setError('The browser keeps dropping the microphone.');
+        setError(t('dictateTheBrowserKeepsDropping'));
         finish();
         return;
       }
@@ -854,7 +854,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
     setInterim('');
     setSeconds(0);
     if (!s.secure) {
-      setError('A microphone needs a secure page. Open the panel over https, or on the computer itself.');
+      setError(t('dictateAMicrophoneNeedsA'));
       return;
     }
     wanted.current = true;

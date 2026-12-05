@@ -16,6 +16,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ago } from '../lib/format';
 import { grouped, knownGroup, shotsOf, usePool, type PoolTool, type Shot } from '../lib/havuz';
+import { t as tl } from '../lib/i18n';
 
 const STATUS_WORD: Record<string, { word: string; cls: string }> = {
   verified: { word: 'verified', cls: 'dv-hv-st--verified' },
@@ -52,29 +53,29 @@ export function Havuz({ group, onGroup }: { group: string | null; onGroup: (g: s
           <h1 className="dv-greet">Havuz</h1>
           <p className="dv-summary" data-havuz-summary="">
             {load.state === 'ok'
-              ? <><span><b>{tools.length}</b> tools</span><span><b>{groups.length}</b> categories</span><span><b>{ready}</b> on this machine</span></>
-              : load.state === 'loading' ? <span>Reading the pool…</span> : <span>No pool found.</span>}
+              ? <><span><b>{tools.length}</b>{' '}{tl('unitTool')}</span><span><b>{groups.length}</b>{' '}{tl('havuzCategories')}</span><span><b>{ready}</b>{' '}{tl('havuzOnThisMachine')}</span></>
+              : load.state === 'loading' ? <span>{tl('havuzReadingThePool')}</span> : <span>{tl('havuzNoPoolFound')}</span>}
           </p>
           {load.state === 'ok' && (
             <p className="dv-meta" style={{ margin: '8px 0 0' }}>
-              Snapshot {ago(load.pool.generated_at)}{load.pool.catalog_updated ? ` · catalog updated ${load.pool.catalog_updated}` : ''}
+              {tl('havuzSnapshot', { ago: ago(load.pool.generated_at) })}{load.pool.catalog_updated ? tl('havuzCatalogUpdated', { v1: load.pool.catalog_updated }) : ''}
             </p>
           )}
         </section>
 
         {load.state === 'missing' && (
           <section className="dv-glass dv-hv-empty" style={{ marginTop: 32 }}>
-            <p>None of the paired computers has a pool snapshot at <code>~/projects/.havuz/havuz.json</code>.</p>
-            <p className="dv-meta">Make one on the computer that has the shared-tool-pool skill: <code>python3 scripts/havuz-snapshot.py</code></p>
+            <p>{tl('havuzNoneOfThePaired')}{' '}<code>{tl('havuzProjectsHavuzHavuzJson')}</code>.</p>
+            <p className="dv-meta">{tl('havuzMakeOneOnThe')}{' '}<code>{tl('havuzPython3ScriptsHavuzSnapshot')}</code></p>
           </section>
         )}
 
         {load.state === 'ok' && (
           <>
-            <nav className="dv-hv-chips" aria-label="Categories" data-havuz-groups="">
+            <nav className="dv-hv-chips" aria-label={tl('havuzCategories2')} data-havuz-groups="">
               <a href="/havuz" className="dv-hv-chip" aria-current={g == null ? 'page' : undefined}
                 onClick={(e) => { e.preventDefault(); onGroup(null); }}>
-                All <span className="n">{tools.length}</span>
+                {tl('allSources')}{' '}<span className="n">{tools.length}</span>
               </a>
               {groups.map((x) => (
                 <a key={x.key} href={`/havuz?g=${encodeURIComponent(x.key)}`} className="dv-hv-chip"
@@ -85,7 +86,7 @@ export function Havuz({ group, onGroup }: { group: string | null; onGroup: (g: s
               ))}
             </nav>
 
-            <p className="dv-hidden" aria-live="polite" data-havuz-count={count}>{count} tools shown</p>
+            <p className="dv-hidden" aria-live="polite" data-havuz-count={count}>{tl('havuzToolsShown', { count })}</p>
 
             {shown.map((x) => (
               <section key={x.key} style={{ marginTop: 36 }} aria-labelledby={`hv-${x.key}`} data-havuz-section={x.key}>
@@ -105,7 +106,7 @@ export function Havuz({ group, onGroup }: { group: string | null; onGroup: (g: s
         )}
       </div>
       {!!big && (
-        <div className="dv-hv-lb" role="dialog" aria-label={`${big.tool.name} pictures`} data-havuz-lightbox=""
+        <div className="dv-hv-lb" role="dialog" aria-label={tl('havuzPictures', { name: big.tool.name })} data-havuz-lightbox=""
           onClick={(e) => { if (e.target === e.currentTarget) setBig(null); }}>
           <figure>
             <img src={big.shots[big.at].src} alt={big.shots[big.at].alt} />
@@ -117,11 +118,11 @@ export function Havuz({ group, onGroup }: { group: string | null; onGroup: (g: s
           </figure>
           {big.shots.length > 1 && (
             <>
-              <button type="button" className="dv-hv-lb-nav dv-hv-lb-prev" aria-label="Previous picture" onClick={() => step(-1)}>‹</button>
-              <button type="button" className="dv-hv-lb-nav dv-hv-lb-next" aria-label="Next picture" onClick={() => step(1)}>›</button>
+              <button type="button" className="dv-hv-lb-nav dv-hv-lb-prev" aria-label={tl('havuzPreviousPicture')} onClick={() => step(-1)}>‹</button>
+              <button type="button" className="dv-hv-lb-nav dv-hv-lb-next" aria-label={tl('havuzNextPicture')} onClick={() => step(1)}>›</button>
             </>
           )}
-          <button type="button" className="dv-hv-lb-close" aria-label="Close" onClick={() => setBig(null)}>×</button>
+          <button type="button" className="dv-hv-lb-close" aria-label={tl('divanClose')} onClick={() => setBig(null)}>×</button>
         </div>
       )}
     </div>
@@ -142,7 +143,7 @@ function Tool({ tool: t, host, onBig }: {
   return (
     <article className="dv-glass dv-hv-card" data-havuz-tool={t.id} data-status={t.status}>
       <button type="button" className="dv-hv-pic" disabled={!src}
-        aria-label={src ? `Open the pictures of ${t.name}` : undefined}
+        aria-label={src ? tl('havuzOpenThePicturesOf', { name: t.name }) : undefined}
         onClick={() => src && onBig(shots, Math.min(at, shots.length - 1))}>
         {src
           ? <img src={src} alt={cur.alt} loading="lazy" onError={() => setBroken((b) => [...b, src])} />
@@ -150,7 +151,7 @@ function Tool({ tool: t, host, onBig }: {
         {!!cur && <span className="dv-hv-from">{cur.from}{shots.length > 1 ? ` · ${at + 1}/${shots.length}` : ''}</span>}
       </button>
       {shots.length > 1 && (
-        <div className="dv-hv-strip" role="tablist" aria-label={`Pictures of ${t.name}`} data-havuz-strip="">
+        <div className="dv-hv-strip" role="tablist" aria-label={tl('havuzPicturesOf', { name: t.name })} data-havuz-strip="">
           {shots.map((x, i) => (
             <button key={x.src} type="button" role="tab" aria-selected={i === at} aria-label={`${x.from} ${i + 1}`}
               onClick={() => setAt(i)} onMouseEnter={() => setAt(i)}>
@@ -165,22 +166,22 @@ function Tool({ tool: t, host, onBig }: {
           <span className={`dv-status ${st.cls}`} title={t.status_label}><i />{st.word}</span>
         </div>
         {!!t.purpose && <p className="dv-hv-purpose">{t.purpose}</p>}
-        {!!t.project_fit && <p className="dv-hv-fit"><span>Fits</span>{t.project_fit}</p>}
+        {!!t.project_fit && <p className="dv-hv-fit"><span>{tl('havuzFits')}</span>{t.project_fit}</p>}
         <dl className="dv-hv-meta">
-          {!!t.priority && <><dt>Priority</dt><dd data-priority={t.priority}>{t.priority}</dd></>}
-          {!!t.cost_license && <><dt>Cost</dt><dd>{t.cost_license}</dd></>}
-          {!!t.platform && more && <><dt>Platform</dt><dd>{t.platform}</dd></>}
+          {!!t.priority && <><dt>{tl('havuzPriority')}</dt><dd data-priority={t.priority}>{t.priority}</dd></>}
+          {!!t.cost_license && <><dt>{tl('usageCost')}</dt><dd>{t.cost_license}</dd></>}
+          {!!t.platform && more && <><dt>{tl('havuzPlatform')}</dt><dd>{t.platform}</dd></>}
         </dl>
         {more && (
           <div className="dv-hv-more">
-            {!!t.use && <p><span>Use</span>{t.use}</p>}
-            {!!t.setup && <p><span>Setup</span>{t.setup}</p>}
-            {!!t.cautions && <p><span>Careful</span>{t.cautions}</p>}
-            {!!t.status_label && <p><span>Here</span>{t.status_label}</p>}
+            {!!t.use && <p><span>{tl('havuzUse')}</span>{t.use}</p>}
+            {!!t.setup && <p><span>{tl('havuzSetup')}</span>{t.setup}</p>}
+            {!!t.cautions && <p><span>{tl('havuzCareful')}</span>{t.cautions}</p>}
+            {!!t.status_label && <p><span>{tl('havuzHere')}</span>{t.status_label}</p>}
             {!!t.shared?.length && (
-              <p><span>Shared</span>
+              <p><span>{tl('havuzShared')}</span>
                 {t.shared.map((s, i) => (
-                  <a key={i} href={s.link} target="_blank" rel="noopener noreferrer">{s.on ?? 'link'}{i < t.shared!.length - 1 ? ', ' : ''}</a>
+                  <a key={i} href={s.link} target="_blank" rel="noopener noreferrer">{s.on ?? tl('havuzLink')}{i < t.shared!.length - 1 ? ', ' : ''}</a>
                 ))}
               </p>
             )}
@@ -188,10 +189,10 @@ function Tool({ tool: t, host, onBig }: {
         )}
         <div className="dv-hv-foot">
           <button type="button" className="dv-btn dv-btn--ghost dv-hit" aria-expanded={more}
-            onClick={() => setMore(!more)}>{more ? 'Less' : 'More'}</button>
+            onClick={() => setMore(!more)}>{more ? tl('havuzLess') : tl('havuzMore')}</button>
           {!!link && (
             <a className="dv-btn dv-btn--ghost dv-hit" href={link} target="_blank" rel="noopener noreferrer"
-              data-havuz-link="">Source ↗</a>
+              data-havuz-link="">{tl('havuzSource')}</a>
           )}
         </div>
       </div>

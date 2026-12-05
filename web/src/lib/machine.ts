@@ -32,7 +32,7 @@ import { executorWord } from './overview';
 import { executorFace } from './sessions';
 import type { Chat, CliAccount, DivanExecutor, LimitWindow, Provider } from './protocol';
 import { EXECUTORS, type State, type Tone } from './theme';
-import { locale as uiLocale } from './i18n';
+import { locale as uiLocale, t as tl } from './i18n';
 
 /** How long ago, in whole words — the panel's own `uptime` where a duration is
  *  said out loud, and `ago` where a moment is. Passed in rather than chosen
@@ -44,7 +44,7 @@ export type Stamp = (at: number | null) => string;
  *  dash in a column of numbers is a number you cannot read, not an absence you
  *  can. */
 export function pct(share: number | null | undefined): string {
-  return share == null || !Number.isFinite(share) ? 'not measured' : `${Math.round(share * 100)}%`;
+  return share == null || !Number.isFinite(share) ? tl('machineNotMeasured') : `${Math.round(share * 100)}%`;
 }
 
 // ── 1 · the machines table (Web15 W12, Web14 W10) ───────────────────────────
@@ -57,8 +57,8 @@ export function pct(share: number | null | undefined): string {
 export type MachineAction = 'terminal' | 'screen' | 'folders' | 'retry' | 'remove';
 
 export const ACTION_LABEL: Record<MachineAction, string> = {
-  terminal: 'Terminal', screen: 'Screen', folders: 'Folders',
-  retry: 'Try again', remove: 'Remove',
+  get terminal() { return tl('shellTerminal'); }, get screen() { return tl('shellScreen'); }, get folders() { return tl('shellFolders'); },
+  get retry() { return tl('tryAgain'); }, get remove() { return tl('remove'); },
 };
 
 /** One machine, as the table reads it. */
@@ -99,13 +99,13 @@ export function machineLines(view: DivanView, ago: Ago, t: Thresholds): MachineL
       detail: [[h.os, h.osVersion].filter(Boolean).join(' '), h.error]
         .filter(Boolean).join(' · '),
       state,
-      says: h.reachable ? 'reachable' : never ? 'never answered' : 'unreachable',
+      says: h.reachable ? 'reachable' : never ? tl('machineNeverAnswered') : 'unreachable',
       tone: h.reachable ? 'run' : never ? 'ink3' : 'amber',
       contact: h.age == null ? '' : `${ago(h.age)} ago`,
       running: runningWords(h),
       // Spent is not 100% used: a machine with nothing left says so in words.
-      quota: outOfQuota(h) ? 'none left'
-        : h.quota?.left == null ? 'not measured' : pct(1 - h.quota.left),
+      quota: outOfQuota(h) ? tl('machineNoneLeft')
+        : h.quota?.left == null ? tl('machineNotMeasured') : pct(1 - h.quota.left),
       quotaTone: hostQuotaTone(h, t),
       // Remove on every card: the online one too, which is the one a person
       // most often means to unpair (it used to be a side menu away).
@@ -197,7 +197,7 @@ export function executorLines(view: DivanView): ExecutorLine[] {
       who: executorWord('coding_agent'),
       kind: kindOf('coding_agent'),
       machine: h.machine,
-      doing: free ? 'nothing assigned' : h.reachable ? 'no quota left' : 'machine silent',
+      doing: free ? tl('machineNothingAssigned') : h.reachable ? tl('machineNoQuotaLeft') : tl('machineMachineSilent'),
       says: free ? 'idle' : 'unavailable',
       tone: free ? 'ink3' : 'amber',
     });
@@ -212,7 +212,7 @@ export function executorLines(view: DivanView): ExecutorLine[] {
     who: executorWord('human'),
     kind: kindOf('human'),
     machine: '',
-    doing: mine.length ? youDoing(mine) : 'nothing waiting',
+    doing: mine.length ? youDoing(mine) : tl('machineNothingWaiting'),
     says: mine.length ? `${mine.length} waiting` : 'idle',
     tone: mine.length ? 'amber' : 'ink3',
   });
@@ -232,7 +232,7 @@ function youDoing(cards: MergedCard[]): string {
  *  only thing that says what that one is for. */
 export function kindOf(e: DivanExecutor | null, branch = ''): string {
   const known = EXECUTORS[executorFace({ executor: e, branch })];
-  if (!known && e === 'branch_agent' && branch) return `branch agent · ${branch}`;
+  if (!known && e === 'branch_agent' && branch) return tl('machineBranchAgent', { branch });
   return (known ?? EXECUTORS.unassigned).kind;
 }
 
@@ -324,10 +324,10 @@ export function signInState(a: CliAccount, now: number, installed?: boolean): Si
  *  working, how long that is true for. */
 export function signInWords(a: CliAccount, now: number, ago: Ago, installed?: boolean): string {
   const state = signInState(a, now, installed);
-  if (state === 'missing') return 'the CLI is not installed';
-  if (state === 'signedOut') return 'signed out';
-  if (state === 'expired') return 'expired · sign in again';
-  if (state === 'expiring') return `expires in ${ago(Math.max(0, (expiresAt(a) as number) - now))}`;
+  if (state === 'missing') return tl('machineTheCliIsNot');
+  if (state === 'signedOut') return tl('machineSignedOut');
+  if (state === 'expired') return tl('machineExpiredSignInAgain');
+  if (state === 'expiring') return tl('machineExpiresIn', { ago: ago(Math.max(0, (expiresAt(a) as number) - now)) });
   return 'connected';
 }
 
@@ -336,10 +336,10 @@ const SIGN_IN_TONE: Record<SignInState, Tone> = {
 };
 
 const SIGN_IN_ACTION: Record<SignInState, string> = {
-  connected: 'Manage', expiring: 'Renew', expired: 'Renew', signedOut: 'Sign in',
+  get connected() { return tl('machineManage'); }, get expiring() { return tl('machineRenew'); }, get expired() { return tl('machineRenew'); }, get signedOut() { return tl('signIn'); },
   // A tool that is not on the computer is installed, not managed. It is the
   // one row on that page whose button does the job itself.
-  missing: 'Install',
+  get missing() { return tl('install'); },
 };
 
 /** Every sign-in on every paired computer, worst first: the ones that have
@@ -392,7 +392,7 @@ export function signIns(sources: SignInSource[], now: number, ago: Ago, stamp: S
 
 function usedWords(chats: number, isDefault: boolean, machine: string): string {
   if (chats) return `${chats} chat${chats === 1 ? '' : 's'} · ${machine}`;
-  return isDefault ? `new chats · ${machine}` : `nothing yet · ${machine}`;
+  return isDefault ? tl('machineNewChats', { machine }) : tl('machineNothingYet', { machine });
 }
 
 /** The newest moment any of an account's plan windows was measured at. The
@@ -493,27 +493,27 @@ export interface QuotaVerdict {
 export function quotaVerdict(q: MergedQuota, t: Thresholds): QuotaVerdict {
   if (q.unknown || (q.left == null && !q.spent)) {
     return {
-      state: 'unknown', says: 'not measured', tone: 'ink3',
-      body: 'No computer has measured a plan window yet. Nothing is being held back.',
+      state: 'unknown', says: tl('machineNotMeasured'), tone: 'ink3',
+      body: tl('machineNoComputerHasMeasured'),
     };
   }
   if (q.spent) {
     return {
-      state: 'spent', says: 'no quota left', tone: 'red',
-      body: 'Agents are stopped where they were. They pick up again on their own at reset.',
+      state: 'spent', says: tl('machineNoQuotaLeft'), tone: 'red',
+      body: tl('machineAgentsAreStoppedWhere'),
     };
   }
   const left = q.left ?? 0;
   const says = `${pct(left)} left`;
   if (left <= t.stop) {
     return { state: 'stop', says, tone: 'red',
-      body: `Under the ${pct(t.stop)} you set: new tickets will not be started.` };
+      body: tl('machineUnderTheYouSet', { pct: pct(t.stop) }) };
   }
   if (left <= t.warn) {
     return { state: 'warn', says, tone: 'amber',
-      body: `Under the ${pct(t.warn)} you set: work still starts, and this line is amber.` };
+      body: tl('machineUnderTheYouSet2', { pct: pct(t.warn) }) };
   }
-  return { state: 'ok', says, tone: 'run', body: 'Enough left to start work anywhere.' };
+  return { state: 'ok', says, tone: 'run', body: tl('machineEnoughLeftToStart') };
 }
 
 /** Would the panel start a ticket on this machine? The one place the `stop`
@@ -532,8 +532,8 @@ export function startsWork(h: HostView | null | undefined, t: Thresholds): boole
  *  you can undo. */
 export function refusedWords(h: HostView, t: Thresholds): string {
   return outOfQuota(h)
-    ? `${h.machine} has no quota left. Its agents pick up again at reset.`
-    : `${h.machine} is at ${pct(h.quota?.left ?? 0)}, under the ${pct(t.stop)} you set for starting new work.`;
+    ? tl('machineHasNoQuotaLeft', { machine: h.machine })
+    : tl('machineIsAtUnderThe', { machine: h.machine, pct: pct(h.quota?.left ?? 0), pct2: pct(t.stop) });
 }
 
 // ── 5 · admin (Web15 W17) ───────────────────────────────────────────────────
@@ -580,60 +580,60 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
   return [
     {
       key: 'update',
-      title: 'Update',
-      note: 'the daemon on this computer and the panel it serves, from this repository',
+      title: tl('shellUpdate'),
+      note: tl('machineTheDaemonOnThis'),
       says: !s.online ? 'offline'
-        : s.update ? (s.behind > 0 ? `${s.behind} behind` : 'panel behind the daemon')
-        : s.version || 'up to date',
+        : s.update ? (s.behind > 0 ? `${s.behind} behind` : tl('machinePanelBehindTheDaemon'))
+        : s.version || tl('machineUpToDate'),
       tone: s.update ? 'amber' : 'ink3',
-      action: 'Open',
+      action: tl('machineOpen'),
       goes: 'update',
     },
     {
       key: 'logs',
-      title: 'Agent logs',
-      note: 'every step every agent took, on the wall it took them on',
+      title: tl('machineAgentLogs'),
+      note: tl('machineEveryStepEveryAgent'),
       says: `${s.chats} session${s.chats === 1 ? '' : 's'}`,
       tone: 'ink3',
-      action: 'Open',
+      action: tl('machineOpen'),
       goes: 'terminal',
     },
     {
       key: 'keys',
-      title: 'Sign-ins and keys',
-      note: 'what the agents work through, and which of them is expiring',
-      says: s.signIns == null ? 'not read yet'
-        : s.wantingSignIns ? `${s.wantingSignIns} want you`
+      title: tl('machineSignInsAndKeys'),
+      note: tl('shellWhatTheAgentsWork'),
+      says: s.signIns == null ? tl('machineNotReadYet')
+        : s.wantingSignIns ? tl('machineWantYou', { wantingSignIns: s.wantingSignIns })
         : `${s.signIns} connected`,
       tone: s.wantingSignIns ? 'amber' : 'ink3',
-      action: 'Manage',
+      action: tl('machineManage'),
       goes: 'accounts',
     },
     {
       key: 'folders',
-      title: 'Folders',
-      note: 'the repositories on this computer, and what git says about them',
+      title: tl('shellFolders'),
+      note: tl('machineTheRepositoriesOnThis'),
       says: `${s.folders} folder${s.folders === 1 ? '' : 's'}`,
       tone: 'ink3',
-      action: 'Open',
+      action: tl('machineOpen'),
       goes: 'projects',
     },
     {
       key: 'roots',
-      title: 'What an agent may open',
-      note: 'the folders outside which nothing that runs here can read or write',
-      says: s.roots ? `${s.roots} root${s.roots === 1 ? '' : 's'}` : 'not reported',
+      title: tl('machineWhatAnAgentMay'),
+      note: tl('machineTheFoldersOutsideWhich'),
+      says: s.roots ? `${s.roots} root${s.roots === 1 ? '' : 's'}` : tl('machineNotReported'),
       tone: s.roots ? 'ink3' : 'amber',
-      action: 'Change',
+      action: tl('machineChange'),
       goes: 'preferences',
     },
     {
       key: 'spend',
-      title: 'What this has cost',
-      note: 'every session this computer holds, added up — what was spent, not what is left',
+      title: tl('machineWhatThisHasCost'),
+      note: tl('machineEverySessionThisComputer'),
       says: cost(s.spend),
       tone: 'ink3',
-      action: 'Open',
+      action: tl('machineOpen'),
       goes: 'terminal',
     },
   ];
@@ -650,9 +650,9 @@ const WINDOW_ORDER = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_son
  *  window that reads `5-hour` on the phone and `Session` here is two things to
  *  anybody holding both. */
 export const WINDOW_NAME: Record<string, string> = {
-  five_hour: '5-hour', seven_day: 'Weekly', seven_day_opus: 'Weekly · Opus',
-  seven_day_sonnet: 'Weekly · Sonnet', overage: 'Extra usage',
-  seven_day_overage_included: 'Weekly · with extra usage',
+  five_hour: '5-hour', get seven_day() { return tl('machineWeekly'); }, get seven_day_opus() { return tl('limWeekOpus'); },
+  get seven_day_sonnet() { return tl('limWeekSonnet'); }, get overage() { return tl('limOverage'); },
+  get seven_day_overage_included() { return tl('machineWeeklyWithExtraUsage'); },
 };
 
 /** Amber from 60 %, red from 90 %, and the plain colour under that — the same
@@ -746,11 +746,11 @@ export function planUse(windows: LimitWindow[] | undefined, now: number): PlanUs
 export function resetsWords(at: number | null | undefined, now: number): string {
   if (!at) return '';
   const left = at - now;
-  if (left <= 0) return 'Resetting now';
+  if (left <= 0) return tl('machineResettingNow');
   const h = Math.floor(left / 3600);
-  if (h < 24) return `Resets in ${h}h ${Math.floor((left % 3600) / 60)}m`;
+  if (h < 24) return tl('machineResetsInHM', { h, floor: Math.floor((left % 3600) / 60) });
   const d = new Date(at * 1000);
-  return `Resets ${d.toLocaleDateString(uiLocale(), { weekday: 'short' })} `
+  return tl('machineResets', { v1: d.toLocaleDateString(uiLocale(), { weekday: 'short' }) })
     + `${d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit', hour12: false })}`;
 }
 
@@ -759,9 +759,9 @@ export function resetsWords(at: number | null | undefined, now: number): string 
 export function measuredWords(at: number | null | undefined, now: number): string {
   if (!at) return '';
   const m = Math.floor((now - at) / 60);
-  if (m < 2) return 'measured just now';
-  if (m < 60) return `measured ${m} min ago`;
-  return `measured ${Math.floor(m / 60)} h ago`;
+  if (m < 2) return tl('machineMeasuredJustNow');
+  if (m < 60) return tl('machineMeasuredMinAgo', { m });
+  return tl('machineMeasuredHAgo', { floor: Math.floor(m / 60) });
 }
 
 // ── 7 · how full the conversation is ────────────────────────────────────────

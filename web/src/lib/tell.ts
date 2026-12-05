@@ -28,6 +28,7 @@ import { useFleet } from './fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from './prefs';
 import { PANELS, TABS } from './sessions';
 import { useLogs } from './timeline';
+import { t as tl } from './i18n';
 
 /** A chat the bar started, as the Dashboard remembers it.
  *
@@ -62,7 +63,7 @@ export const TITLE_CHARS = 48;
  *  rather than mid-syllable, and never on a trailing comma. */
 export function chatTitle(text: string): string {
   const line = (text || '').replace(/\s+/g, ' ').trim();
-  if (!line) return 'New chat';
+  if (!line) return tl('newChat');
   if (line.length <= TITLE_CHARS) return line;
   const cut = line.slice(0, TITLE_CHARS);
   const space = cut.lastIndexOf(' ');
@@ -441,7 +442,7 @@ function read(): Kept {
     const chats = (held?.chats ?? [])
       .filter((c: any) => c && typeof c.host === 'string' && typeof c.chatId === 'string')
       .map((c: any) => ({
-        host: c.host, chatId: c.chatId, title: String(c.title ?? 'New chat'), at: Number(c.at) || 0,
+        host: c.host, chatId: c.chatId, title: String(c.title ?? tl('newChat')), at: Number(c.at) || 0,
       }));
     const minimised = (held?.minimised ?? []).filter((x: any) => typeof x === 'string');
     const places = Object.fromEntries(Object.entries(held?.places ?? {})

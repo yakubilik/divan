@@ -25,7 +25,7 @@ import type { DivanColumn, DivanExecutor } from './protocol';
 import type { DivanView, MergedAgent, MergedCard, MergedProject } from './divan';
 import { spent, stuck, waiting } from './divan';
 import { STATE_MARK, type State, type Tone } from './theme';
-import { locale as uiLocale } from './i18n';
+import { locale as uiLocale, t } from './i18n';
 
 /** How long ago, in whole words. The screen passes the panel's own
  *  (`uptime`); nothing here formats a duration itself. */
@@ -73,10 +73,10 @@ export function staleness(view: DivanView): Staleness | null {
 export function staleWords(old: Staleness, ago: Ago): string {
   const list = old.machines.map((m) => `${m.machine} for ${ago(m.age)}`).join(' · ');
   return old.machines.length === 1
-    ? `${old.machines[0].machine} has been quiet for ${ago(old.machines[0].age)}.`
-      + ' What it last said is still below.'
-    : `${old.machines.length} machines have been quiet — ${list}.`
-      + ' What they last said is still below.';
+    ? t('overviewHasBeenQuietFor', { machine: old.machines[0].machine, ago: ago(old.machines[0].age) })
+      + t('overviewWhatItLastSaid')
+    : t('overviewMachinesHaveBeenQuiet', { length: old.machines.length, list })
+      + t('overviewWhatTheyLastSaid');
 }
 
 // ── the four counters ───────────────────────────────────────────────────────
@@ -104,13 +104,13 @@ export interface CounterSpec {
 export function counters(view: DivanView): CounterSpec[] {
   const { totals } = view;
   const four: CounterSpec[] = [
-    { label: 'Needs you', value: totals.needsYou, tone: 'amber' },
-    { label: 'Stuck', value: totals.stuck, tone: 'red' },
-    { label: 'Running', value: totals.running },
+    { label: t('overviewNeedsYou'), value: totals.needsYou, tone: 'amber' },
+    { label: t('overviewStuck'), value: totals.stuck, tone: 'red' },
+    { label: t('overviewRunning'), value: totals.running },
   ];
-  if (totals.unknown > 0) four.push({ label: 'Unknown', value: totals.unknown, tone: 'amber', ring: true });
-  else if (totals.paused > 0) four.push({ label: 'Paused', value: totals.paused, tone: 'red' });
-  else if (totals.doneToday != null) four.push({ label: 'Done today', value: totals.doneToday });
+  if (totals.unknown > 0) four.push({ label: t('overviewUnknown'), value: totals.unknown, tone: 'amber', ring: true });
+  else if (totals.paused > 0) four.push({ label: t('overviewPaused'), value: totals.paused, tone: 'red' });
+  else if (totals.doneToday != null) four.push({ label: t('overviewDoneToday'), value: totals.doneToday });
   return four;
 }
 
@@ -137,8 +137,8 @@ export function calm(view: DivanView): boolean {
 export function calmWords(view: DivanView): { title: string; foot: string | null } {
   const done = view.totals.doneToday;
   return {
-    title: 'All clear. Nothing needs you.',
-    foot: done ? `${done} finished today` : null,
+    title: t('overviewAllClearNothingNeeds'),
+    foot: done ? t('overviewFinishedToday', { done }) : null,
   };
 }
 
@@ -147,11 +147,11 @@ export function calmWords(view: DivanView): { title: string; foot: string | null
 /** Who does the work, in one word — the same table the phone names an executor
  *  by, so one product speaks one vocabulary. */
 export function executorWord(executor: DivanExecutor | null): string {
-  return executor === 'coding_agent' ? 'Coder'
-    : executor === 'branch_agent' ? 'Branch'
-    : executor === 'assistant' ? 'Research'
-    : executor === 'human' ? 'You'
-    : 'Nobody';
+  return executor === 'coding_agent' ? t('overviewCoder')
+    : executor === 'branch_agent' ? t('overviewBranch')
+    : executor === 'assistant' ? t('overviewResearch')
+    : executor === 'human' ? t('ustabasiYou')
+    : t('overviewNobody');
 }
 
 /** The mark and words in the corner of a project card: the worst true thing
@@ -195,11 +195,11 @@ export function line(p: MergedProject, now: number): string {
     const one = p.running === 1;
     const agents = one ? '1 agent' : `${p.running} agents`;
     return p.unknown >= p.running
-      ? `on ${on} · ${agents}, state unknown`
+      ? t('overviewOnStateUnknown', { on, agents })
       : `on ${on} · ${agents}`;
   }
-  if (dormant(p, now)) return `quiet for ${Math.floor(age(p, now)! / 86400)} days`;
-  return 'nothing running';
+  if (dormant(p, now)) return t('overviewQuietForDays', { floor: Math.floor(age(p, now)! / 86400) });
+  return t('overviewNothingRunning');
 }
 
 /** The small mono line under a project card's corner, where there is one: when
@@ -210,7 +210,7 @@ export function line(p: MergedProject, now: number): string {
  *  there and this does not, because a line that says so on every card on every
  *  ordinary morning is a line nobody reads. */
 export function freshness(p: MergedProject): string | null {
-  if (p.stale) return p.lastSeen == null ? null : `last seen ${clock(p.lastSeen)}`;
+  if (p.stale) return p.lastSeen == null ? null : t('overviewLastSeen', { clock: clock(p.lastSeen) });
   // The product's own clock and not the fleet's: on a fleet where one computer
   // is spent and another still has room, the fleet's figure belongs to the
   // machine that never stopped.
@@ -228,9 +228,9 @@ export function figure(p: MergedProject, now: number, ago: Ago):
   if (!p.activity) return null;
   return {
     value: p.activity.week,
-    label: 'finished · 7d',
-    moved: p.activity.at == null ? 'no commits yet'
-      : `moved ${ago(Math.max(0, now - p.activity.at))} ago`,
+    label: t('overviewFinished7d'),
+    moved: p.activity.at == null ? t('overviewNoCommitsYet')
+      : t('overviewMovedAgo', { ago: ago(Math.max(0, now - p.activity.at)) }),
   };
 }
 
@@ -323,7 +323,7 @@ export function agentRows(view: DivanView): AgentRow[] {
 export function agentLine(row: AgentRow, now: number, ago: Ago): string {
   const detail = (row.agent.detail || '').trim();
   const when = row.agent.unknown
-    ? `last seen ${clock(row.agent.since_contact)}`
+    ? t('overviewLastSeen', { clock: clock(row.agent.since_contact) })
     : row.agent.since == null ? '' : ago(Math.max(0, now - row.agent.since));
   return [row.agent.title, detail || when].filter(Boolean).join(' · ');
 }
@@ -348,14 +348,14 @@ export function marks(p: MergedProject): { state: State; label: string }[] {
 
 /** The four columns, left to right, under the names the frames give them. */
 export const COLUMN_LABEL: { key: DivanColumn; label: string }[] = [
-  { key: 'ice_box', label: 'Ice Box' },
-  { key: 'queued', label: 'Queued' },
-  { key: 'in_progress', label: 'In Progress' },
+  { key: 'ice_box', get label() { return t('overviewIceBox'); } },
+  { key: 'queued', get label() { return t('overviewQueued'); } },
+  { key: 'in_progress', get label() { return t('overviewInProgress'); } },
   // Between the writing and the end: a ticket the queue has handed to its
   // check or to the verifier is being looked at, which is not the same as
   // being worked on and is not finished either.
-  { key: 'review', label: 'Review' },
-  { key: 'done', label: 'Done' },
+  { key: 'review', get label() { return t('overviewReview'); } },
+  { key: 'done', get label() { return t('loginDone'); } },
 ];
 
 /** What a product's board adds up to. Read off the counts the machines sent and
@@ -380,7 +380,7 @@ export function summaryOf(p: MergedProject): string {
   if (p.kind.trim()) bits.push(p.kind.trim());
   // Every card in hand is an open one; the finished ones are a number.
   const open = p.cards.length;
-  if (open) bits.push(`${open} open card${open === 1 ? '' : 's'}`);
-  else if (p.counts.done) bits.push('nothing open');
-  return bits.length ? bits.join(' · ') : 'no description yet';
+  if (open) bits.push(t('overviewOpenCard', { open, v1: open === 1 ? '' : 's' }));
+  else if (p.counts.done) bits.push(t('overviewNothingOpen'));
+  return bits.length ? bits.join(' · ') : t('overviewNoDescriptionYet');
 }

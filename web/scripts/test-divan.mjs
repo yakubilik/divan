@@ -1118,7 +1118,8 @@ group('the keyboard and the palette still work');
   ok('…and no digit is bound: ⌘ and Ctrl with a number are the browser’s tabs', !/e\.key === '\d'/.test(app));
   ok('the palette is still mounted', /<Palette$|<Palette\b/m.test(app));
   ok('…and it offers the theme that is not on screen',
-    /theme\.scheme === 'dark' \? 'Light theme' : 'Dark theme'/.test(app));
+    /theme\.scheme === 'dark' \? t\('appLightTheme'\) : t\('appDarkTheme'\)/.test(app)
+    && /appLightTheme: 'Light theme'/.test(src('src/lib/i18n.ts')) && /appDarkTheme: 'Dark theme'/.test(src('src/lib/i18n.ts')));
 }
 
 // ── 7 · the greys still separate ───────────────────────────────────────────

@@ -15,6 +15,7 @@ import {
 import type { Chat } from '../lib/protocol';
 import { Ustabasi } from './Ustabasi';
 import { Shells } from '../components/Shells';
+import { t as tl } from '../lib/i18n';
 
 /** Terminal mode. What opens first is a real shell on the computer being looked
  *  at (components/Shells.tsx, over the daemon's `term.*`): tabs of them, one
@@ -48,12 +49,12 @@ type Phase = 'working' | 'approval' | 'error' | 'done' | 'stopped' | 'idle';
  *  them. The frames draw no blue at all, so what the panel used to paint blue
  *  is the green that means work is happening. */
 const PHASE: Record<Phase, ToneFace> = {
-  working: toneFace('working', 'run'),
-  approval: toneFace('needs approval', 'amber'),
-  error: toneFace('error', 'red'),
-  done: toneFace('done', 'ink3'),
-  stopped: toneFace('stopped', 'ink3'),
-  idle: toneFace('idle', 'ink3'),
+  get working() { return toneFace(tl('toneWorking'), 'run'); },
+  get approval() { return toneFace(tl('toneNeedsApproval'), 'amber'); },
+  get error() { return toneFace(tl('toneError'), 'red'); },
+  get done() { return toneFace(tl('toneDone'), 'ink3'); },
+  get stopped() { return toneFace(tl('toneStopped'), 'ink3'); },
+  get idle() { return toneFace(tl('toneIdle'), 'ink3'); },
 };
 
 /** …and the state each phase is, in the six the design names: colour is never
@@ -70,12 +71,12 @@ const RING: Record<Phase, 'line' | 'amber' | 'red' | 'run'> = {
 };
 
 const FILTERS: { key: Phase | 'all'; label: string }[] = [
-  { key: 'all', label: 'All' },
-  { key: 'working', label: 'Working' },
-  { key: 'approval', label: 'Needs approval' },
-  { key: 'error', label: 'Error' },
-  { key: 'done', label: 'Done' },
-  { key: 'stopped', label: 'Stopped' },
+  { key: 'all', get label() { return tl('allSources'); } },
+  { key: 'working', get label() { return tl('rosterWorking'); } },
+  { key: 'approval', get label() { return tl('terminalNeedsApproval'); } },
+  { key: 'error', get label() { return tl('terminalError'); } },
+  { key: 'done', get label() { return tl('loginDone'); } },
+  { key: 'stopped', get label() { return tl('terminalStopped'); } },
 ];
 
 /** The tail of a log, read once and handed to everything that needs a piece of
@@ -166,9 +167,9 @@ function metaLine(chat: Chat, t: Tail, now: number): string {
     if (t.tools) bits.push(`${t.tools} ${t.tools === 1 ? 'tool' : 'tools'}`);
     return bits.filter(Boolean).join(' · ') || 'starting…';
   }
-  if (t.phase === 'approval') return t.approval?.tool ?? 'waiting on you';
-  if (t.phase === 'error') return t.error ?? 'the turn failed';
-  if (t.phase === 'stopped') return 'stopped by you';
+  if (t.phase === 'approval') return t.approval?.tool ?? tl('terminalWaitingOnYou');
+  if (t.phase === 'error') return t.error ?? tl('terminalTheTurnFailed');
+  if (t.phase === 'stopped') return tl('terminalStoppedByYou');
   if (t.turn) {
     const used = t.turn.usage?.output_tokens ?? t.turn.usage?.input_tokens ?? null;
     return [
@@ -177,7 +178,7 @@ function metaLine(chat: Chat, t: Tail, now: number): string {
       used != null ? `${tokens(used)} tok` : null,
     ].filter(Boolean).join(' · ') || 'finished';
   }
-  return chat.last_preview ? '' : 'nothing has run here yet';
+  return chat.last_preview ? '' : tl('terminalNothingHasRunHere');
 }
 
 // ── the few lines a tile shows ───────────────────────────────────────────────
@@ -229,9 +230,9 @@ function conversation(chat: Chat, t: Tail, log: ChatLog): Line[] {
   if (!out.length) {
     out.push({
       side: 'note', color: T.ink3,
-      text: log.loading ? 'reading the conversation…'
+      text: log.loading ? tl('terminalReadingTheConversation')
         : log.error ? log.error
-        : chat.last_preview || 'Nothing has been said here yet.',
+        : chat.last_preview || tl('terminalNothingHasBeenSaid'),
     });
   }
   return out;
@@ -336,12 +337,12 @@ function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, on
             // Double-click is the shortcut everyone already tries on a title;
             // the pencil next to it is for everyone who does not.
             onDoubleClick={(e) => { e.stopPropagation(); setDraft(chat.title); }}
-            title={chat.title || 'New chat'}
+            title={chat.title || tl('newChat')}
             style={{
               flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600, color: T.ink,
               whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
             }}
-          >{chat.title || 'New chat'}</span>
+          >{chat.title || tl('newChat')}</span>
         ) : (
           <input
             autoFocus value={draft}
@@ -362,11 +363,11 @@ function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, on
         )}
         <span style={{ ...mono, fontSize: 11, color: T.ink3, flexShrink: 0 }}>{ago(chat.updated_at)}</span>
         <div style={{ display: 'flex', gap: 1, flexShrink: 0, marginRight: -4 }}>
-          <TileButton icon={P.pencil} title="Rename this chat"
+          <TileButton icon={P.pencil} title={tl('terminalRenameThisChat')}
             onClick={(e) => { e.stopPropagation(); setDraft(chat.title); }} />
-          <TileButton icon={P.trash} title="Delete this chat" tone="danger"
+          <TileButton icon={P.trash} title={tl('terminalDeleteThisChat')} tone="danger"
             onClick={(e) => { e.stopPropagation(); onDelete(); }} />
-          <TileButton icon={P.eyeOff} title="Take off the wall"
+          <TileButton icon={P.eyeOff} title={tl('terminalTakeOffTheWall')}
             onClick={(e) => { e.stopPropagation(); onDismiss(); }} />
         </div>
       </div>
@@ -436,10 +437,10 @@ function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, on
         }}>{metaLine(chat, t, now)}</span>
         {/* Answering from the tile is the point of the mode: the thing worth
             crossing the room for is a chat that stopped to ask. */}
-        {t.approval && (structuredInput(t.approval.input) ? <Button small face="amber" label="Answer request" onClick={onPeek} /> : (
+        {t.approval && (structuredInput(t.approval.input) ? <Button small face="amber" label={tl('terminalAnswerRequest')} onClick={onPeek} /> : (
           <span style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-            <Button small face="outline" label="Deny" onClick={() => answer('deny')} />
-            <Button small face="amber" label="Allow" onClick={() => answer('allow')} />
+            <Button small face="outline" label={tl('deny')} onClick={() => answer('deny')} />
+            <Button small face="amber" label={tl('allow')} onClick={() => answer('allow')} />
           </span>
         ))}
       </div>
@@ -502,9 +503,9 @@ type Source = TerminalView;
 function SourceToggle({ value, onChange }: { value: Source; onChange: (s: Source) => void }) {
   return (
     <Choice
-      label="What the page shows" value={value} onChange={onChange}
-      options={[{ key: 'shell' as Source, label: 'Shell' },
-                { key: 'chats' as Source, label: 'Chats' },
+      label={tl('terminalWhatThePageShows')} value={value} onChange={onChange}
+      options={[{ key: 'shell' as Source, label: tl('terminalShell') },
+                { key: 'chats' as Source, label: tl('chats') },
                 { key: 'ustabasi' as Source, label: 'Ustabasi' }]}
     />
   );
@@ -610,7 +611,7 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
   const takeDown = (key: string, title: string) => {
     const at = wall.indexOf(key);
     setWall((cur) => cur.filter((k) => k !== key));
-    flash(`${title || 'Chat'} taken off the wall`, () => setWall((cur) => {
+    flash(tl('terminalTakenOffTheWall', { v1: title || tl('chatMenu') }), () => setWall((cur) => {
       if (cur.includes(key)) return cur;
       const next = cur.slice();
       next.splice(at < 0 ? next.length : Math.min(at, next.length), 0, key);
@@ -659,8 +660,8 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
               is the design system's own `page` head and not a size invented
               here. */}
           <SectionHeader
-            kind="page" title="Terminal"
-            note={`${onlineCount} of ${order.length} online`}
+            kind="page" title={tl('shellTerminal')}
+            note={tl('terminalOfOnline', { onlineCount, length: order.length })}
             style={{ flexShrink: 0 }}
           />
 
@@ -678,7 +679,7 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
                     <>
                       <span style={{ fontWeight: 600 }}>{slot.info?.name || slot.cfg.name}</span>
                       <span style={{ color: T.ink3, marginLeft: 6 }}>
-                        {online ? (busy ? `${busy} active` : 'idle') : 'offline'}
+                        {online ? (busy ? tl('terminalActive', { busy }) : tl('terminalIdle')) : tl('offline')}
                       </span>
                     </>
                   }
@@ -694,11 +695,11 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
             }}>
               <Icon path={P.search} size={15} color={T.ink3} />
               <Write
-                value={query} onChange={setQuery} label="Search chats"
-                placeholder="Search chats"
+                value={query} onChange={setQuery} label={tl('sidebarSearchChats')}
+                placeholder={tl('sidebarSearchChats')}
               />
             </Quoted>
-            <Button small icon={P.plus} label="New chat" onClick={onNewChat} />
+            <Button small icon={P.plus} label={tl('newChat')} onClick={onNewChat} />
           </span>
         </div>
 
@@ -719,12 +720,12 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
           {!!missing.length && (
             <span style={{ marginLeft: 'auto' }}>
               <Button
-                small face="outline" icon={P.plus} label={`Add ${missing.length}`}
-                title="Put every chat that is not already up on the wall"
+                small face="outline" icon={P.plus} label={tl('terminalAdd', { length: missing.length })}
+                title={tl('terminalPutEveryChatThat')}
                 onClick={() => {
                   const add = missing.map(tileKey);
                   setWall((cur) => [...cur, ...add]);
-                  flash(`${add.length} put up`, () => setWall((cur) => cur.filter((k) => !add.includes(k))));
+                  flash(tl('terminalPutUp', { length: add.length }), () => setWall((cur) => cur.filter((k) => !add.includes(k))));
                 }}
               />
             </span>
@@ -732,12 +733,12 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
           {!!wall.length && (
             <span style={{ marginLeft: missing.length ? 0 : 'auto' }}>
               <Button
-                small face="outline" icon={P.eyeOff} label="Clear"
-                title="Take everything off the wall"
+                small face="outline" icon={P.eyeOff} label={tl('terminalClear')}
+                title={tl('terminalTakeEverythingOffThe')}
                 onClick={() => {
                   const was = wall;
                   setWall([]);
-                  flash('Wall cleared', () => setWall(was));
+                  flash(tl('terminalWallCleared'), () => setWall(was));
                 }}
               />
             </span>
@@ -811,7 +812,7 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
                     onDragStart={(e) => setChatDrag(e.dataTransfer, { hostKey: r.hostKey, chatId: r.chat.id })}
                     onPeek={() => onPeek(r.hostKey, r.chat.id)}
                     onRename={(title) => updateChat(r.hostKey, r.chat.id, { title })
-                      .catch((e) => flash(e?.message ?? 'That did not work'))}
+                      .catch((e) => flash(e?.message ?? tl('terminalThatDidNotWork')))}
                     onDelete={() => setConfirm(r)}
                     onDismiss={() => takeDown(key, r.chat.title)}
                   />
@@ -826,17 +827,17 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
             borderRadius: RADIUS.card,
           }}>
             <EmptyState
-              title={!order.length ? 'No computer is paired yet.'
-                : !entries.length ? 'No chat has been started anywhere.'
-                : wall.length ? 'No chat on the wall matches.'
-                : 'The wall is empty.'}
+              title={!order.length ? tl('machinesNoComputerIsPaired')
+                : !entries.length ? tl('terminalNoChatHasBeen')
+                : wall.length ? tl('terminalNoChatOnThe')
+                : tl('terminalTheWallIsEmpty')}
               body={!order.length
-                ? 'A wall is every chat on every paired computer at once. Pair one under Machines.'
+                ? tl('terminalAWallIsEvery')
                 : !entries.length
-                  ? 'The first chat you start on any of these computers goes up here.'
+                  ? tl('terminalTheFirstChatYou')
                   : wall.length
-                    ? 'Every tile on the wall is somewhere else on the filter above.'
-                    : 'Add puts the chats up; a tile can then be dragged into any order.'}
+                    ? tl('terminalEveryTileOnThe')
+                    : tl('terminalAddPutsTheChats')}
             />
           </div>
         )}
@@ -858,21 +859,20 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
               }}>
                 <Icon path={P.trash} size={19} color={T.red} />
               </span>
-              <SectionHeader kind="page" title="Delete this chat?" style={{ fontSize: 22 }} />
+              <SectionHeader kind="page" title={tl('terminalDeleteThisChat2')} style={{ fontSize: 22 }} />
               <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
-                “{confirm.chat.title || 'New chat'}” and its history are removed from {confirm.hostName}.
-                This cannot be undone.
+                “{confirm.chat.title || tl('newChat')}{tl('terminalAndItsHistoryAre', { hostName: confirm.hostName })}
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
-                <Button wide face="outline" label="Cancel" onClick={() => setConfirm(null)} />
+                <Button wide face="outline" label={tl('cancel')} onClick={() => setConfirm(null)} />
                 <Button
-                  wide label="Delete"
+                  wide label={tl('delete')}
                   onClick={() => {
                     const { hostKey, chat } = confirm;
                     setConfirm(null);
                     deleteChat(hostKey, chat.id)
-                      .then(() => flash('Chat deleted'))
-                      .catch((e) => flash(e?.message ?? 'That did not work'));
+                      .then(() => flash(tl('terminalChatDeleted')))
+                      .catch((e) => flash(e?.message ?? tl('terminalThatDidNotWork')));
                   }}
                 />
               </div>
@@ -901,7 +901,7 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
                 padding: '4px 10px', borderRadius: RADIUS.chip, cursor: 'pointer', border: 'none',
                 fontSize: 13, fontWeight: 600, background: T.bg, color: T.ink,
               }}
-            >Undo</button>
+            >{tl('terminalUndo')}</button>
           )}
         </div>
       )}

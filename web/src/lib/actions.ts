@@ -270,7 +270,7 @@ export async function planePass(key: string): Promise<{ base: string; upstream: 
     headers: { Authorization: `Bearer ${cfg.token}` }, credentials: 'include',
   });
   if (!r.ok) throw new Error(cfg.via && r.status === 404
-    ? t('planeGatewayUnavailable') : `The board did not answer (${r.status})`);
+    ? t('planeGatewayUnavailable') : t('actionsTheBoardDidNot', { status: r.status }));
   const gate = await r.json();
   // Older direct passes work locally, but do not prove a gateway can forward
   // a peer's board. Never embed a private peer address on that assumption.

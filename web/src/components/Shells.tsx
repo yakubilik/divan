@@ -8,6 +8,7 @@ import { useFleet } from '../lib/fleet';
 import { scrollback, subscribe, useShells, viewFactory, type Shell, type TermView } from '../lib/term';
 import { Icon, P } from '../ui/kit';
 import { Button, EmptyState, SectionHeader } from '../ui/divan';
+import { t } from '../lib/i18n';
 
 const STAGE = MEDIA.term;
 
@@ -39,7 +40,7 @@ export function Shells({ header }: { header: React.ReactNode }) {
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: T.bg }}>
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 12, padding: '16px 24px 10px', flexWrap: 'wrap' }}>
         {header}
-        <SectionHeader kind="page" title="Terminal" note={key ? name(key) : undefined} style={{ flexShrink: 0 }} />
+        <SectionHeader kind="page" title={t('shellTerminal')} note={key ? name(key) : undefined} style={{ flexShrink: 0 }} />
         {/* The computer is chosen by the picker beside the Machine tabs, which
             is this same focus; a second row of the same names here was two
             pickers for one choice (7 Nov 2026). */}
@@ -47,12 +48,12 @@ export function Shells({ header }: { header: React.ReactNode }) {
 
       {!key ? (
         <EmptyState
-          title="No computer is paired yet."
-          body="A shell opens on one of your computers. Pair one under Machines."
+          title={t('machinesNoComputerIsPaired')}
+          body={t('shellsAShellOpensOn')}
         />
       ) : (
         <>
-          <div role="tablist" aria-label={`Shells on ${name(key)}`} style={{
+          <div role="tablist" aria-label={t('shellsShellsOn', { name: name(key) })} style={{
             flexShrink: 0, display: 'flex', alignItems: 'flex-end', gap: 2, padding: '0 24px', overflowX: 'auto',
           }}>
             {mine.map((s) => (
@@ -62,7 +63,7 @@ export function Shells({ header }: { header: React.ReactNode }) {
               />
             ))}
             <button
-              type="button" aria-label="Open another shell" title="Open another shell"
+              type="button" aria-label={t('shellsOpenAnotherShell')} title={t('shellsOpenAnotherShell')}
               disabled={!online} onClick={() => { void open(key); }}
               className="dv-hit"
               style={{
@@ -89,8 +90,8 @@ export function Shells({ header }: { header: React.ReactNode }) {
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, color: MEDIA.inkDim, fontSize: 13.5, maxWidth: 420, textAlign: 'center' }}>
                   {online && off
                     ? <span role="alert" style={{ color: MEDIA.ink }}>{off}</span>
-                    : <span>{online ? `No shell open on ${name(key)}.` : `${name(key)} is not answering.`}</span>}
-                  {online && <Button small icon={P.plus} label="Open a shell" onClick={() => { void open(key); }} />}
+                    : <span>{online ? t('shellsNoShellOpenOn', { name: name(key) }) : t('shellsIsNotAnswering', { name: name(key) })}</span>}
+                  {online && <Button small icon={P.plus} label={t('shellsOpenAShell')} onClick={() => { void open(key); }} />}
                 </div>
               </div>
             )}
@@ -110,7 +111,7 @@ function ShellTab({ shell, on, onSelect, onClose }: {
   return (
     <span style={{
       display: 'flex', alignItems: 'center', gap: 2, height: 32, padding: '0 4px 0 12px',
-      borderRadius: `${RADIUS.mark}px ${RADIUS.mark}px 0 0`,
+      borderRadius: t('shellsPxPx00', { mark: RADIUS.mark, mark2: RADIUS.mark }),
       background: on ? STAGE : T.s1, color: on ? MEDIA.ink : T.ink2, fontSize: 13,
     }}>
       <button
@@ -121,7 +122,7 @@ function ShellTab({ shell, on, onSelect, onClose }: {
         {note && <span style={{ marginLeft: 6, color: on ? MEDIA.inkDim : T.ink3 }}>{note}</span>}
       </button>
       <button
-        type="button" aria-label={`Close ${shell.title}`} title="Close this shell" onClick={onClose}
+        type="button" aria-label={t('shellsClose', { title: shell.title })} title={t('shellsCloseThisShell')} onClick={onClose}
         style={{
           width: 22, height: 22, border: 'none', borderRadius: RADIUS.mark, background: 'transparent',
           color: 'inherit', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',

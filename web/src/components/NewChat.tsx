@@ -10,6 +10,7 @@ import { useFleet } from '../lib/fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from '../lib/prefs';
 import { createChat, listAgents } from '../lib/actions';
 import type { Agent, Chat, Provider } from '../lib/protocol';
+import { t } from '../lib/i18n';
 
 const listBox: React.CSSProperties = {
   background: C.bg, border: `1px solid ${C.border}`, borderRadius: R.card,
@@ -194,7 +195,7 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
       });
       onDone(chat);
     } catch (e: any) {
-      setError(e?.message ?? 'Could not open the chat');
+      setError(e?.message ?? t('newChatCouldNotOpenThe'));
       setBusy(false);
     }
   };
@@ -223,10 +224,10 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
   return (
     <Modal onClose={onClose} width={680}>
       <ModalHead
-        title={agent ? `Chat with ${agent.label || agent.name}` : 'New chat'}
+        title={agent ? t('newChatChatWith', { v1: agent.label || agent.name }) : t('newChat')}
         subtitle={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <Dot color={slot?.status === 'online' ? C.ok : C.faint} live={slot?.status === 'online'} size={5} />
-          {(slot?.info?.name ?? slot?.cfg.name ?? '—')} will open on it
+          {t('newChatWillOpenOnIt', { v1: (slot?.info?.name ?? slot?.cfg.name ?? '—') })}
         </span>}
         onClose={onClose}
       />
@@ -259,7 +260,7 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ display: 'block', fontSize: 15, fontWeight: 600, textTransform: 'capitalize' }}>{p}</span>
                   <span style={{ display: 'block', fontSize: 12, color: C.mute, marginTop: 2 }}>
-                    {version ? `${p === 'claude' ? 'Claude Code' : 'codex app-server'} ${version}` : 'not installed'}
+                    {version ? `${p === 'claude' ? 'Claude Code' : t('newChatCodexAppServer')} ${version}` : t('newChatNotInstalled')}
                   </span>
                 </span>
                 {on && <Icon path={P.check} size={16} color={C.ok} />}
@@ -270,14 +271,14 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
 
         {accounts.length > 1 && (
           <>
-            <Label>Account</Label>
+            <Label>{t('accountOptions')}</Label>
             <div style={listBox}>
               {accounts.map((a, i, arr) => {
                 const value = a.is_default ? '' : a.id;
                 return (
                   <Radio
                     key={a.id} label={accountName(a)}
-                    hint={a.logged_in ? a.detail : 'not signed in'}
+                    hint={a.logged_in ? a.detail : t('fieldsNotSignedIn')}
                     on={accountId === value} last={i === arr.length - 1}
                     onPick={() => setAccount(value)}
                   />
@@ -289,11 +290,11 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
 
         {(
           <>
-            <Label>Agent</Label>
+            <Label>{t('chatDetaAgent')}</Label>
             <div style={{ ...listBox, maxHeight: 216, overflowY: 'auto' }}>
               <Radio
-                label="No agent"
-                hint="a plain chat, with this computer's usual instructions"
+                label={t('prefsNoAgent')}
+                hint={t('newChatAPlainChatWith')}
                 on={!agentId} last={!agentList.length && !agentsLoading}
                 onPick={() => { setAgentTouched(true); setAgentId(null); }}
               />
@@ -302,7 +303,7 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
                   key={a.id}
                   label={`${a.glyph ? `${a.glyph}  ` : ''}${a.label || a.name}`}
                   hint={a.description || a.name}
-                  right={a.scope === 'project' ? 'project' : undefined}
+                  right={a.scope === 'project' ? t('newChatProject') : undefined}
                   on={agentId === a.id} last={i === arr.length - 1}
                   onPick={() => { setAgentTouched(true); setAgentId(a.id); }}
                 />
@@ -312,14 +313,14 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
                   display: 'flex', alignItems: 'center', gap: 8,
                   padding: '10px 12px', fontSize: 13, color: C.mute,
                 }}>
-                  <Spinner size={13} /> Reading agents…
+                  <Spinner size={13} />{' '}{t('newChatReadingAgents')}
                 </div>
               )}
             </div>
           </>
         )}
 
-        <Label>Model</Label>
+        <Label>{t('modelRow')}</Label>
         <div style={listBox}>
           {(pc?.models ?? []).map((m, i, arr) => (
             <Radio
@@ -330,20 +331,20 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
           ))}
           {!pc?.models.length && (
             <div style={{ padding: 16, fontSize: 13, color: C.mute }}>
-              Could not fetch the model list — the computer may be offline
+              {t('newChatCouldNotFetchThe')}
             </div>
           )}
         </div>
 
         <div style={{ display: 'flex', gap: 16, marginBottom: 12 }}>
           <div style={{ flex: 1 }}>
-            <Label>Effort</Label>
+            <Label>{t('effortRow')}</Label>
             {efforts.length
               ? <Segment value={effort} options={efforts} onChange={setEffort} />
-              : <div style={{ fontSize: 13, color: C.mute }}>this model has no effort setting</div>}
+              : <div style={{ fontSize: 13, color: C.mute }}>{t('newChatThisModelHasNo')}</div>}
           </div>
           <div style={{ flex: 1 }}>
-            <Label>Permission mode</Label>
+            <Label>{t('permRow')}</Label>
             <Segment
               value={perm} options={pc?.perm_modes ?? []} onChange={setPerm}
               tone={(v) => (v === 'bypass' ? 'warn' : 'plain')}
@@ -359,37 +360,37 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
           }}>
             <Icon path={P.warn} size={14} color={C.warn} />
             <span style={{ fontSize: 12, lineHeight: '18px', color: C.warn }}>
-              bypass skips the permission questions. The dangerous-command list still asks, even here.
+              {t('newChatBypassSkipsThePermission')}
             </span>
           </div>
         )}
 
-        <Label>Project folder</Label>
+        <Label>{t('newChatProjectFolder')}</Label>
         <div style={{
           display: 'flex', alignItems: 'center', gap: 8, height: 34, padding: '0 10px',
           background: C.bg, border: `1px solid ${C.border}`, borderRadius: R.input, marginBottom: 8,
         }}>
           <Icon path={P.search} size={14} color={C.mute} />
           <input
-            name="new-chat-folder" aria-label="Search folders"
-            value={query} onChange={(e) => setQuery(e.target.value)} placeholder="search folders…"
+            name="new-chat-folder" aria-label={t('newChatSearchFolders')}
+            value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('fieldSheSearchFolders')}
             style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', fontSize: 13, color: C.text }}
           />
           <span style={{ fontSize: 11, color: C.faint }}>
-            {query ? filtered.length : projects.length} folders
+            {query ? filtered.length : projects.length}{' '}{t('newChatFolders')}
           </span>
         </div>
         <div style={{ maxHeight: 176, overflowY: 'auto', marginBottom: 16 }}>
           {!query && recent.length > 0 && (
             <>
-              <div style={{ fontSize: 11, color: C.mute, padding: '4px 12px' }}>Recent</div>
+              <div style={{ fontSize: 11, color: C.mute, padding: '4px 12px' }}>{t('newChatRecent')}</div>
               {recent.map((p) => folderRow(p, p.split(/[/\\]/).pop() ?? '', false))}
               <div style={{ height: 8 }} />
             </>
           )}
           {filtered.map((p) => folderRow(p.path, p.name, p.is_git))}
           {!projects.length && (
-            <div style={{ padding: 12, fontSize: 13, color: C.mute }}>The folder list is empty</div>
+            <div style={{ padding: 12, fontSize: 13, color: C.mute }}>{t('newChatTheFolderListIs')}</div>
           )}
         </div>
 
@@ -401,8 +402,8 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
           }}
         >
           <Icon path={advanced ? P.chevronDown : P.chevronRight} size={13} color={C.mute} />
-          <span style={{ fontSize: 13, color: C.text2 }}>Advanced</span>
-          <span style={{ fontSize: 12, color: C.faint, marginLeft: 8 }}>caps apply to each request</span>
+          <span style={{ fontSize: 13, color: C.text2 }}>{t('newChatAdvanced')}</span>
+          <span style={{ fontSize: 12, color: C.faint, marginLeft: 8 }}>{t('newChatCapsApplyToEach')}</span>
         </button>
         {advanced && (
           <div style={{ display: 'flex', gap: 12 }}>
@@ -445,9 +446,9 @@ export function NewChat({ hostKey, initialCwd, groupId, initialAgent, onDone, on
             cwd ? tilde(cwd) : null,
           ].filter(Boolean).join(' · ')}
         </span>
-        <Btn onClick={onClose}>Cancel</Btn>
+        <Btn onClick={onClose}>{t('cancel')}</Btn>
         <Btn kind="primary" onClick={start} disabled={!model || busy}>
-          {busy ? 'Opening…' : 'Start chat'}
+          {busy ? t('newChatOpening') : t('startChat')}
         </Btn>
       </div>
     </Modal>

@@ -16,6 +16,7 @@
 import { modelEfforts } from './model-settings';
 import { tilde } from './format';
 import type { Catalog, Chat, CliAccount, LimitWindow, Project } from './protocol';
+import { t } from './i18n';
 
 export type Field = 'model' | 'effort' | 'perm_mode' | 'cwd' | 'account_id';
 
@@ -25,18 +26,18 @@ export const FIELDS: Field[] = ['account_id', 'model', 'effort', 'perm_mode', 'c
 
 export const FIELD_LABEL: Record<Field, string> = {
   model: 'Model', effort: 'Effort', perm_mode: 'Permission mode', cwd: 'Project folder',
-  account_id: 'Account',
+  get account_id() { return t('accountOptions'); },
 };
 
 /** The daemon labels the machine's own sign-in in its own words; everything
  *  else is the label it was paired under. */
 export function accountName(a: CliAccount): string {
-  return a.is_default ? "This computer's account" : a.label;
+  return a.is_default ? t('useDefaultAccount') : a.label;
 }
 
 /** …and the same thing short enough for a 350 pt window. */
 export function shortAccount(a: CliAccount): string {
-  return a.is_default ? 'this computer' : a.label;
+  return a.is_default ? t('fieldsThisComputer') : a.label;
 }
 
 /** The key an account's plan windows are filed under: the default sign-in
@@ -50,7 +51,7 @@ export const limitKey = (a: CliAccount, provider: string): string =>
 export function accountRoom(windows: LimitWindow[] | undefined, now: number): string {
   const refused = (windows ?? []).some((w) => w.status === 'rejected'
     && (w.resets_at == null || w.resets_at > now));
-  if (refused) return 'used up';
+  if (refused) return t('fieldsUsedUp');
   // A window whose reset time has passed has refilled; its last figure is a
   // window that no longer exists (`104% used` from yesterday's five hours).
   const top = (windows ?? [])
@@ -95,7 +96,7 @@ export function fieldRows(field: Field, src: FieldSource): FieldRow[] {
           // The default account is "no account id", not an id of its own.
           value: a.is_default ? '' : a.id,
           label: accountName(a),
-          hint: a.logged_in ? a.detail : 'not signed in',
+          hint: a.logged_in ? a.detail : t('fieldsNotSignedIn'),
           right: room,
           warn: room === 'used up' || !a.logged_in,
         };
@@ -114,7 +115,7 @@ export function fieldRows(field: Field, src: FieldSource): FieldRow[] {
       value: m,
       label: m,
       hint: m === 'bypass'
-        ? 'Skips the permission questions. The dangerous-command list still asks.'
+        ? t('fieldsSkipsThePermissionQuestions')
         : undefined,
       warn: m === 'bypass',
     }));
@@ -144,7 +145,7 @@ export function fieldChip(field: Field, src: FieldSource): string {
   const value = fieldValue(field, chat);
   if (field === 'account_id') {
     const a = (src.accounts ?? []).find((x) => (x.is_default ? '' : x.id) === value);
-    return a ? shortAccount(a) : (value || 'this computer');
+    return a ? shortAccount(a) : (value || t('fieldsThisComputer'));
   }
   if (field === 'model') {
     const m = (src.catalog?.[chat.provider]?.models ?? []).find((x) => x.id === value);

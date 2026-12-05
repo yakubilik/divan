@@ -20,7 +20,7 @@ import { ago } from '../lib/format';
 import { useThresholds } from '../lib/machine';
 import type { State } from '../lib/theme';
 import { MachinesMenu } from './MachinesMenu';
-import { locale as uiLocale } from '../lib/i18n';
+import { locale as uiLocale, t as tl } from '../lib/i18n';
 
 /** The line's clock, which the old bar carried and the frames dropped. Kept
  *  for the screens that still print one. */
@@ -50,8 +50,8 @@ export function ThemeSwitch() {
   const { scheme } = useTheme();
   const other = scheme === 'dark' ? 'light' : 'dark';
   return (
-    <button type="button" className="dv-icon-btn dv-hit" title={`Switch to the ${other} theme`}
-      aria-label={`Switch to the ${other} theme`} onClick={() => setThemeChoice(other)}>
+    <button type="button" className="dv-icon-btn dv-hit" title={tl('shellSwitchToTheTheme', { other })}
+      aria-label={tl('shellSwitchToTheTheme', { other })} onClick={() => setThemeChoice(other)}>
       {SVG(other === 'light' ? SUN : MOON)}
     </button>
   );
@@ -93,22 +93,22 @@ function Sys({ fleet, view, here, dots, onView, inbox, work, board, office }: {
         <>
           <span className="sep" />
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} data-sys="quota"
-            title={week?.resets_at ? `Weekly limit · resets ${new Date(week.resets_at * 1000).toLocaleString(uiLocale())}` : 'Weekly limit'}>
+            title={week?.resets_at ? tl('shellWeeklyLimitResets', { v1: new Date(week.resets_at * 1000).toLocaleString(uiLocale()) }) : tl('shellWeeklyLimit')}>
             <span className={`dv-ring${low ? ' dv-ring--low' : ''}`} aria-hidden="true"
               style={{ ['--p' as any]: `${Math.round(used * 100)}%` }} />
-            <span className="sys-word">weekly </span><b>{Math.round(used * 100)}%</b><span className="sys-word"> used{old ? ` · ${old}` : ''}</span>{low && <span style={{ color: 'var(--amber)' }}>low</span>}
+            <span className="sys-word">{tl('shellWeekly')}{' '}</span><b>{Math.round(used * 100)}%</b><span className="sys-word">{' '}{tl('shellUsed')}{old ? ` · ${old}` : ''}</span>{low && <span style={{ color: 'var(--amber)' }}>{tl('shellLow')}</span>}
           </span>
         </>
       )}
       <span className="sep" />
-      {!!board && <PlaceButton label="Board" icon={BOARD} on={board.on} onClick={board.onOpen} />}
-      {!!office && <PlaceButton label="Office" icon={OFFICE} on={office.on} onClick={office.onOpen} />}
-      {!!work && <PlaceButton label="Work" icon={WORK} on={work.on} onClick={work.onOpen} />}
-      <PlaceButton label="Chats" icon={CHAT} on={view === 'chats'} dot={dots?.chat}
+      {!!board && <PlaceButton label={tl('shellBoard')} icon={BOARD} on={board.on} onClick={board.onOpen} />}
+      {!!office && <PlaceButton label={tl('shellOffice')} icon={OFFICE} on={office.on} onClick={office.onOpen} />}
+      {!!work && <PlaceButton label={tl('shellWork')} icon={WORK} on={work.on} onClick={work.onOpen} />}
+      <PlaceButton label={tl('chats')} icon={CHAT} on={view === 'chats'} dot={dots?.chat}
         onClick={() => onView('chats')} />
-      <PlaceButton label="Panes" icon={PANES} on={view === 'panes'}
+      <PlaceButton label={tl('shellPanes')} icon={PANES} on={view === 'panes'}
         onClick={() => onView('panes')} />
-      <PlaceButton label="Settings" icon={GEAR} on={settings}
+      <PlaceButton label={tl('settings')} icon={GEAR} on={settings}
         onClick={() => onView('settings')} />
       {inbox}
       <ThemeSwitch />
@@ -124,9 +124,9 @@ function PlaceButton({ label, icon, on, dot, onClick }: {
       // A place you are already in is not re-entered: it would drop the
       // Machine page you are reading for the first one in its list.
       onClick={() => { if (!on) onClick(); }}
-      title={on ? undefined : `Go to ${label}`} aria-label={label}>
+      title={on ? undefined : tl('shellGoTo', { label })} aria-label={label}>
       {SVG(icon)}<span className="sys-word">{label}</span>
-      {!!dot && <><i className="dv-dot dv-dot--ask" aria-hidden="true" /><span className="dv-hidden">needs you</span></>}
+      {!!dot && <><i className="dv-dot dv-dot--ask" aria-hidden="true" /><span className="dv-hidden">{tl('rosterNeedsYou')}</span></>}
     </button>
   );
 }
@@ -172,7 +172,7 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
             <div className="dv-topline-lead" style={{ width: lead.width - 28 }}>
               {back && (
                 <button type="button" className="dv-back dv-hit" onClick={back.onBack}
-                  aria-label={`Back to ${back.label}`}>
+                  aria-label={tl('shellBackTo', { label: back.label })}>
                   {SVG(BACK)}{back.label}
                 </button>
               )}
@@ -180,7 +180,7 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
             </div>
           ) : back ? (
             <button type="button" className="dv-back dv-hit" onClick={back.onBack}
-              aria-label={`Back to ${back.label}`}>
+              aria-label={tl('shellBackTo', { label: back.label })}>
               {SVG(BACK)}{back.label}
             </button>
           ) : (
