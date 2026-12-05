@@ -25,11 +25,10 @@ import { CardBoundary, Widget } from '../../src/components/widget';
 import { widgetOf } from '../../src/widgets';
 import { chatOptionAnswers } from '../../src/option-answers';
 import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
-import { useDivanView } from '../../src/queue';
+import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
-import { filedBy, filedUnder, ticketRoute } from '../../src/filed';
-import { COLUMN_LABEL } from '../../src/board';
+import { filedBy, filedLabel, filedUnder, ticketRoute } from '../../src/filed';
 import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
@@ -574,12 +573,22 @@ export function Conversation({ id }: { id: string }) {
   const cardsNow = useRef(view.cards);
   cardsNow.current = view.cards;
   const openTicket = (n: number) => go(() => router.push(ticketRoute(cardsNow.current, n)));
+  // A ticket filed with no board card says its own status in the queue, so the
+  // queue is asked while this chat has filed anything — once for the screen.
+  const filesTickets = useMemo(() => (events ?? []).some((e: any) =>
+    e.event === 'tool.result' && !e.data?.is_error && !!filedBy(e.data?.output)), [events]);
+  const queue = useQueueWhile(filesTickets);
+  const queueNow = useRef(queue);
+  queueNow.current = queue;
+  // The rows are drawn by a memoised renderItem; this changes only when some
+  // ticket's status does, which is when a chip has a new word to show.
+  const queueWords = useMemo(() => (queue?.tickets ?? []).map((t) => `${t.id}:${t.status}`).join(','), [queue]);
   const links = (results: any[]) => results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
     .filter((f): f is NonNullable<typeof f> => !!f)
     .map((f) => {
       const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
       return (
-        <CardLink key={f.id} ticket={f.id} column={card ? T(COLUMN_LABEL[card.column] ?? 'chCardQueued') : T('chCardQueued')}
+        <CardLink key={f.id} ticket={f.id} column={filedLabel(f.id, cardsNow.current, queueNow.current, T)}
           title={card?.title ?? f.title} detail={card?.agent_detail || card?.summary || undefined}
           onPress={() => openTicket(f.id)} />
       );
@@ -634,7 +643,7 @@ export function Conversation({ id }: { id: string }) {
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, turnStart, progress, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
   const meta = !online ? (conn === 'connecting' ? T('connecting') : T('offline')) : chat?.perm_mode;
