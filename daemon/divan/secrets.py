@@ -31,6 +31,8 @@ log = logging.getLogger("rac.secrets")
 _TR = lang.load("tr", "daemon/secrets")
 _TR_APP_WORDS = "".join(p + "|" for p in _TR.get("app_password_words") or ())
 _TR_SAID = (str(_TR["password_said"]) + "|") if _TR.get("password_said") else ""
+# Lowercase stems of those words, for a cheap "could there be one here" test.
+SAID_STEMS = tuple(_TR.get("password_stems") or ())
 # Letters a word may be made of beside ASCII: the Turkish capitals and small
 # letters with marks (C, G, I, O, S, U), written as escapes.
 _TR_LETTERS = "\u00c7\u011e\u0130\u00d6\u015e\u00dc\u00e7\u011f\u0131\u00f6\u015f\u00fc"
@@ -96,6 +98,13 @@ FAMILIES: list[Family] = [
     Family("apppassword", re.compile(
         r"(?i)(?:app(?:lication)?[ \-]?(?:specific )?passw(?:or)?d|" + _TR_APP_WORDS + r"gmail|"
         r"passw(?:or)?d)[^\n]{0,40}?(?<![a-z])(?P<v>[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}|[a-z]{16})(?![a-z])")),
+    # A password piped into `sudo -S`: `echo pw | sudo -S …`, `printf '%s\n' 'pw' | sudo -S …`.
+    Family("password", re.compile(
+        r"(?:\becho(?:\s+-n)?|\bprintf\s+(?:'[^']*'|\"[^\"]*\"))\s+(['\"]?)(?P<v>[^\s'\"|]+)\1"
+        r"\s*\|\s*sudo\b[^|\n]*?\s-S\b"), check=lambda v: not v.startswith("$")),
+    # A login password handed to `security unlock-keychain -p …`.
+    Family("password", re.compile(r"\bunlock-keychain\s+-p\s+(['\"]?)(?P<v>[^\s'\"]+)\1"),
+           check=lambda v: not v.startswith("$")),
     # A password said in a sentence, in Turkish (the pack's words) or English:
     # "password is …", `pass=…`. The word and the value are kept apart by `:`,
     # `=` or "is" (or its Turkish equivalent) — a Turkish possessive by a

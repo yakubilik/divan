@@ -1184,9 +1184,9 @@ class TunnelAccess:
     def __init__(self, fetch=fetch_jwks, clock=time.monotonic) -> None:
         self.fetch = fetch
         self.clock = clock
-        self.team: str | None = None      # whose keys these are
-        self.keys: dict[str, jwt.PyJWK] = {}
-        self.fetched_at: float | None = None
+        # Each team's keys and when they were last fetched: a daemon behind
+        # two Access doors keeps both, rather than refetching at every switch.
+        self.teams: dict[str, tuple[dict[str, jwt.PyJWK], float | None]] = {}
         self._fetching = asyncio.Lock()
 
     @classmethod
@@ -1234,27 +1234,47 @@ class TunnelAccess:
             raise AccessRefused(f"{email or 'a token with no mail'} is not in tunnel_access_emails")
         return email
 
+    async def email_from(self, token: str, doors: list[tuple[str, str]], emails: set[str]) -> str:
+        """`email` for a token that may come from any of several doors.
+
+        The door is picked by the token's own `iss`, unverified, so only that
+        team's keys are fetched; `email` then checks everything, `iss` included.
+        """
+        if len(doors) == 1 or not token:
+            return await self.email(token, *doors[0], emails)
+        try:
+            iss = jwt.decode(token, options={"verify_signature": False}).get("iss")
+        except jwt.PyJWTError as exc:
+            raise AccessRefused(f"not a token: {exc}") from None
+        refused = AccessRefused(f"issued by {iss!r}, which is none of the tunnel_access doors")
+        for team, aud in doors:
+            if iss == f"https://{team}.cloudflareaccess.com":
+                try:
+                    return await self.email(token, team, aud, emails)
+                except AccessRefused as exc:
+                    refused = exc
+        raise refused
+
     async def _key(self, team: str, kid: str) -> jwt.PyJWK | None:
-        if team != self.team:
-            self.team, self.keys, self.fetched_at = team, {}, None
-        if kid in self.keys:
-            return self.keys[kid]
+        keys, _ = self.teams.get(team, ({}, None))
+        if kid in keys:
+            return keys[kid]
         # One fetch at a time: the requests that arrive while it is out wait
         # for its answer instead of each sending their own.
         async with self._fetching:
+            keys, fetched_at = self.teams.get(team, ({}, None))
             now = self.clock()
-            due = self.fetched_at is None or now - self.fetched_at >= self.REFETCH_S
-            if kid not in self.keys and due and team == self.team:
-                self.fetched_at = now
+            due = fetched_at is None or now - fetched_at >= self.REFETCH_S
+            if kid not in keys and due:
+                self.teams[team] = (keys, now)
                 try:
                     keys = self._parse(await self.fetch(
                         f"https://{team}.cloudflareaccess.com/cdn-cgi/access/certs"))
                 except Exception as exc:
                     log.warning("could not fetch the Access keys of %s: %s", team, exc)
                 else:
-                    if team == self.team:
-                        self.keys = keys
-        return self.keys.get(kid) if team == self.team else None
+                    self.teams[team] = (keys, now)
+        return self.teams.get(team, ({}, None))[0].get(kid)
 
     @staticmethod
     def _parse(jwks: dict) -> dict[str, jwt.PyJWK]:
@@ -1358,7 +1378,7 @@ class TunnelGate:
         # list was standing in for: so it lets in an address the list does not
         # know. Without a list it is only "somebody the Access policy took",
         # and the address list stays the door.
-        signs_in = want is not None and all(want)
+        signs_in = want is not None and bool(want[1]) and all(t and a for t, a in want[0])
         if not listed and not signs_in:
             # "Divan is down" from somebody at home is, most days, a provider
             # that changed their address, and without this line nothing here
@@ -1369,7 +1389,7 @@ class TunnelGate:
         email = None
         if want is not None:
             try:
-                email = await self.access.email(self.access.token(scope), *want)
+                email = await self.access.email_from(self.access.token(scope), *want)
             except AccessRefused as exc:
                 if listed:
                     log.warning("tunnel request from %s refused by Access: %s", ip, exc)

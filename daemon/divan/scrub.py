@@ -28,6 +28,7 @@ files are already clean, by service name and size only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -142,7 +143,10 @@ def targets(home: Path) -> list[Path]:
 _LITERALS = ("sk-", "_live_", "_test_", "AKIA", "ASIA", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
              "github_pat_", "AIza", "re_", "phc_", "phx_", "sntry", "xox", "eyJ", "PRIVATE KEY")
 _NAMES = ("apikey", "api_key", "api-key", "secret", "token", "passw", "pwd",
-          "accesskey", "access_key", "access-key")
+          "accesskey", "access_key", "access-key", "sudo", "unlock-keychain") + secrets.SAID_STEMS
+# What the detector is; when it changes, everything already marked clean is read again.
+_RULES = hashlib.sha256(repr(([f.pattern.pattern for f in secrets.FAMILIES], _LITERALS, _NAMES))
+                        .encode()).hexdigest()[:16]
 _TELEGRAM = re.compile(r":[A-Za-z0-9_\-]{35}")
 _LONG = 512
 _BLOB = re.compile(r"[A-Za-z0-9+/=_\-]+")     # base64 with no data: in front: a screenshot, a file
@@ -558,11 +562,13 @@ def run(home: Path, apply: bool, keychain=None, now: float | None = None) -> Run
     rac = _rac(home)
     state_path = rac / STATE
     state = _load(state_path)
-    done: dict[str, list[int]] = state.get("files", {})
+    fresh = state.get("rules") == _RULES
+    done: dict[str, list[int]] = state.get("files", {}) if fresh else {}
     r = Run(apply, keychain or (secrets.default_keychain() if apply else None))
     now = time.time() if now is None else now
 
-    scrub_db(r, rac / "db.sqlite", state.get("db_seq", 0), state.get("wal_pending", False))
+    scrub_db(r, rac / "db.sqlite", state.get("db_seq", 0) if fresh else 0,
+             state.get("wal_pending", False))
     for path in targets(home):
         key = str(path)
         try:
@@ -586,6 +592,7 @@ def run(home: Path, apply: bool, keychain=None, now: float | None = None) -> Run
     os.chmod(report, 0o600)
     if apply:
         state = {
+            "rules": _RULES,
             "files": done,
             "db_seq": r.db_seq,
             "wal_pending": r.wal_pending,
