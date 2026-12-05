@@ -271,6 +271,9 @@ verifier (`config.json` → `models`); `opus` is `claude-opus-5-5`, `sonnet` is
 `model_aliases`; full model ids pass through. The chat skill picks the model: opus for
 anything that writes logic, sonnet for mechanical single-file work.
 
+`effort` in `config.json` (`"xhigh"`, say) is passed as `--effort` to every run, worker,
+triage and verifier alike; left empty, Claude Code's own default applies.
+
 ### Languages
 
 Two settings in `config.json`. `artifact_language` (default `en`) is everything that lands in
