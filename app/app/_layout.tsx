@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { getLocales } from 'expo-localization';
 import { langVersionNow, onLang, setDeviceLocale } from '../src/i18n';
+import { followBrandFonts } from '../src/brand-fonts';
 import { AppState, Platform, Settings, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -107,6 +108,8 @@ export default function RootLayout() {
     setTimeout(() => void deliverShare(), CONNECT_GRACE_MS + 100);
   }), [deliverShare]);
   const [fontsLoaded, fontError] = useFonts(FONTS);
+  // A brand pack's typefaces, over Geist once they load (src/brand.ts).
+  useEffect(() => followBrandFonts(), []);
 
   useEffect(() => {
     // The binary allows landscape so that the screen viewer can ask for it.
@@ -189,6 +192,9 @@ export default function RootLayout() {
         <Stack.Screen name="chat/index" />
         <Stack.Screen name="machine" />
         <Stack.Screen name="chat/[id]" />
+        {/* One resident agent: its routines, how often it speaks up, its
+            quiet hours. Reached from its home chat's header. */}
+        <Stack.Screen name="agent" />
         {/* The Needs-you counter, opened up: everything waiting on a person
             across every project and every machine. Pushed over the Dashboard
             rather than being a fourth place — it is one of the Dashboard's own

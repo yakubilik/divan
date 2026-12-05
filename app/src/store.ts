@@ -7,7 +7,7 @@ import { callOnce, client, httpBase, type ConnStatus } from './ws';
 import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
 import { activeLang, langVersionNow, onLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
-import type { Agent, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
+import type { Agent, AgentLooks, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
 import { oldHost } from './tickets';
 import { answered, DIVAN_TIMEOUT_MS, Polls, silent, type HostDivan } from './divan';
 import { missed, opening, took, type Open, type Say } from './card';
@@ -17,7 +17,9 @@ import { OUTBOX_STORAGE } from './outbox-storage';
 import { clearExternalFiles } from './open-file';
 import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
+import { widgetName } from './widgets';
 import { keepPacksIn, setPacks, type Pack } from './lang';
+import { brandVersion, keepBrandIn, setBrand, type BrandAnswer } from './brand';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
 
 const HOSTS_KEY = 'rac.hosts';
@@ -34,6 +36,17 @@ void keepPacksIn({
   },
   write: (text) => {
     try { const f = langFile(); if (!f.exists) f.create(); f.write(text); } catch { /* this launch only */ }
+  },
+});
+
+/** The brand pack, kept the same way (brand.ts): the next launch is drawn in it. */
+const brandFile = () => new File(Paths.document, 'brand-pack.json');
+void keepBrandIn({
+  read: async () => {
+    try { const f = brandFile(); return f.exists ? await f.text() : null; } catch { return null; }
+  },
+  write: (text) => {
+    try { const f = brandFile(); if (!f.exists) f.create(); f.write(text); } catch { /* this launch only */ }
   },
 });
 
@@ -171,6 +184,18 @@ interface State {
    *  computer running a daemon older than this screen, not a broken one. */
   ustabasiOld: boolean;
   loadUstabasi: () => Promise<void>;
+  /** The computer's resident agents (`resident.list`), each with what it is
+   *  doing, kept current by `agent.presence`; and the looks they are drawn in
+   *  (`agent.looks`), null on a daemon from before it. */
+  residents: Resident[];
+  looks: AgentLooks | null;
+  loadResidents: () => Promise<void>;
+  /** An agent's home chat, opened on the computer the first time it is asked for. */
+  residentHome: (agentId: string) => Promise<string>;
+  /** One of the requests the panel's agent sheet makes (`routine.list`,
+   *  `routine.run`, `resident.set`, …), as it makes it. What it changes comes
+   *  back as `routines.changed`, and the roster is read again from that. */
+  agentCall: <R = any>(type: string, data: Record<string, unknown>) => Promise<R>;
   /** One Divan snapshot per **paired** computer, keyed by host id — not by the
    *  active one, and deliberately not part of `perHost()`. Divan's whole subject
    *  is every machine at once: the project is the context and the machine is a
@@ -619,6 +644,11 @@ export const useStore = create<State>((set, get) => {
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
         .then((r) => setPacks('tr', r?.packs))
         .catch(() => {});
+      // The computer's brand pack, if it has one (brand.ts). `have` spares
+      // the fonts a second trip; an empty answer keeps the brand the phone has.
+      client.call<BrandAnswer>('brand.get', { have: brandVersion() || undefined })
+        .then((r) => setBrand(r))
+        .catch(() => {});
       // What the computer already knows about the plan, so the ring is filled
       // in before the first turn rather than after it.
       client.call<{ accounts: Record<string, LimitWindow[]> }>('limits.get', {})
@@ -631,6 +661,8 @@ export const useStore = create<State>((set, get) => {
       // so a ticket waiting since last night is visible before anybody goes
       // looking for it. Costs one existence check on a computer with no queue.
       void get().loadUstabasi();
+      // The roster over the chat list, and what its agents look like.
+      void get().loadResidents();
       // Every paired machine, not just this one: a dashboard is every computer
       // at once, and a connection is the moment its numbers are most likely to
       // be hours old. One request each, and a machine that is asleep costs one
@@ -741,6 +773,15 @@ export const useStore = create<State>((set, get) => {
       case 'chat.created':
       case 'chat.updated': set({ chats: { ...s.chats, [ev.data.id]: ev.data } }); saveListSoon(); return;
       case 'chat.deleted': { forgetChat(get, set, ev.data.id); saveListSoon(); return; }
+      // What an agent is doing moved: folded in without asking. Its envelope
+      // names the home chat, which has nothing of its own to do with it.
+      case 'agent.presence': {
+        const d = ev.data;
+        set({ residents: s.residents.map((r) => (r.agent_id === d?.agent_id ? { ...r, presence: d } : r)) });
+        return;
+      }
+      // A routine added, run or finished, or an agent made or taken off.
+      case 'routines.changed': void get().loadResidents(); return;
     }
     if (!cid) return;
     // The timeline's own copy of a message the outbox sent: its waiting
@@ -962,7 +1003,7 @@ export const useStore = create<State>((set, get) => {
       chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [],
       progress: {}, thinking: {}, loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false,
       agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-      ustabasi: null, ustabasiError: null, ustabasiOld: false,
+      ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
     };
   };
 
@@ -1038,7 +1079,7 @@ export const useStore = create<State>((set, get) => {
       // everything else now, since no screen draws it without a live computer.
       set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [],
             agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-            ustabasi: null, ustabasiError: null, ustabasiOld: false,
+            ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
             chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, switching: true });
     } else {
       set({ ...perHost(), switching: false });
@@ -1130,7 +1171,7 @@ export const useStore = create<State>((set, get) => {
     compose: NO_DRAFT, drafts: {},
     chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, later: {}, truncated: {}, earlier: {},
     agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-    ustabasi: null, ustabasiError: null, ustabasiOld: false, divan: {}, openCard: null,
+    ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null, divan: {}, openCard: null,
     chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
 
     init: async () => {
@@ -1736,6 +1777,34 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
+    loadResidents: async () => {
+      const host = get().activeHostId;
+      // A daemon from before resident agents, or before looks, says no to
+      // that one request; the roster or its pictures stay empty, nothing else.
+      const [list, looks] = await Promise.allSettled([
+        client.call<{ residents: Resident[] }>('resident.list', {}),
+        client.call<AgentLooks>('agent.looks', {}),
+      ]);
+      if (get().activeHostId !== host) return;
+      set({
+        ...(list.status === 'fulfilled' ? { residents: list.value?.residents ?? [] } : {}),
+        // The same version is the same pictures: keep the object, so nothing
+        // that draws them is asked to again.
+        looks: looks.status === 'fulfilled'
+          ? (get().looks?.version === looks.value?.version ? get().looks : looks.value ?? null) : null,
+      });
+    },
+
+    residentHome: async (agentId) => {
+      const known = get().residents.find((r) => r.agent_id === agentId)?.home_chat_id;
+      if (known) return known;
+      const r = await client.call<{ chat_id: string }>('resident.home', { agent_id: agentId });
+      void get().loadResidents();
+      return r.chat_id;
+    },
+
+    agentCall: (type, data) => client.call(type, data),
+
     loadDivan: async (only) => {
       const targets = get().hosts.filter((h) => !only || h.id === only);
       // Every machine at once, and each on its own clock: one that is asleep
@@ -2095,8 +2164,10 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
 /** What kind of work a tool call is, for folding: commands fold with
  *  commands and searches with searches, so the folded line can say which
  *  ("Ran 5 commands"). An edit never folds — its diff is the point of it. */
-function toolKind(tool: string): 'command' | 'search' | 'edit' | 'other' {
+function toolKind(tool: string): 'command' | 'search' | 'edit' | 'card' | 'other' {
   if (tool === 'Bash') return 'command';
+  // A card is an answer, not a step behind a chevron (src/widgets.ts).
+  if (widgetName(tool)) return 'card';
   if (tool === 'Edit' || tool === 'MultiEdit' || tool === 'Write' || tool === 'NotebookEdit') return 'edit';
   if (tool === 'Grep' || tool === 'Glob' || tool === 'LS' || tool === 'Read' || tool === 'WebSearch' || tool === 'WebFetch') return 'search';
   return 'other';
@@ -2108,7 +2179,7 @@ function toolKind(tool: string): 'command' | 'search' | 'edit' | 'other' {
  *  explained them scrolled off the top. A run is only folded once it is over:
  *  a call still waiting for its answer stays out in the open, because that is
  *  the one the reader is waiting on. Approvals break a run — a decision must
- *  never be hidden behind a chevron. */
+ *  never be hidden behind a chevron, and a card is never folded. */
 function groupTools(items: TimelineItem[]): TimelineItem[] {
   const out: TimelineItem[] = [];
   let run: TimelineItem[] = [];
@@ -2118,7 +2189,7 @@ function groupTools(items: TimelineItem[]): TimelineItem[] {
     run = [];
   };
   for (const it of items) {
-    if (it.kind === 'tool' && it.result && toolKind(it.data.tool) !== 'edit') {
+    if (it.kind === 'tool' && it.result && toolKind(it.data.tool) !== 'edit' && toolKind(it.data.tool) !== 'card') {
       if (run.length && toolKind(run[0].data.tool) !== toolKind(it.data.tool)) flush();
       run.push(it);
       continue;
@@ -2136,6 +2207,19 @@ export function useT() {
   const v = useSyncExternalStore(onLang, langVersionNow, langVersionNow);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useCallback((key: Key, params?: Record<string, string | number>) => tt(key, params), [v]);
+}
+
+/** One picture of an agent's look on the active computer, as an <Image>
+ *  source: the token rides in a header, never in the address (PROTOCOL.md,
+ *  HTTP: agent art), and the list's version is in the address, so a pack
+ *  changed on the computer is a new address for the image cache. */
+export function agentArt(name: string | undefined): { uri: string; headers: Record<string, string> } | null {
+  const st = useStore.getState();
+  const h = st.host;
+  const at = h && addressOf(h);
+  if (!h || !at || !name || !st.looks) return null;
+  const q = `name=${encodeURIComponent(name)}&v=${encodeURIComponent(st.looks.version)}`;
+  return { uri: `${httpBase(at.host, at.port)}/agent-art?${q}`, headers: { Authorization: `Bearer ${h.token}` } };
 }
 
 /** Absolute, authenticated URL for a file that lives on the active computer. */

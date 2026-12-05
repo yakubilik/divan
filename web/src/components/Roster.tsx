@@ -1,38 +1,53 @@
 // The roster: a computer's resident agents above its chat list, each drawn as
 // a character whose pose says what it is doing (docs/RESIDENTS.md).
 //
-// The characters are Skola Labs' Evren students (web/public/agents, not under
-// this repository's licence; see NOTICE.md), every one on the same 96×128
-// frame and drawn at half or full size so the pixels stay even. The doctor
-// and the engineer have five poses, and the pose is the state: facing you at
-// rest, writing from the front while it thinks, back turned at the desk while
-// a routine runs, walking towards you with news. The eight students have one
-// pose; their state is a small hop while they work and the mark beside them.
+// The pictures are the daemon's (`agent.looks`, docs/AGENT-ART.md): by
+// default Skola Labs' Evren students (not under this repository's licence; see
+// NOTICE.md), with the computer's own pack over them. Every one is on the same
+// 96×128 frame and drawn at half or full size so the pixels stay even. A posed
+// look has a picture per state: facing you at rest, writing from the front
+// while it thinks, back turned at the desk while a routine runs, walking
+// towards you with news. A look in one picture shows its state as a small hop
+// while it works and the mark beside it.
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { C, R } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 import { Modal } from './Modal';
 import { useFleet } from '../lib/fleet';
-import type { Presence, PresenceState, Resident, Routine, RoutineRun } from '../lib/protocol';
+import { agentArt } from '../lib/actions';
+import type { AgentLook, Presence, PresenceState, Resident, Routine, RoutineRun } from '../lib/protocol';
 import { locale as uiLocale, t as tl } from '../lib/i18n';
 
-export const CHARACTERS = ['doctor', 'engineer', 'avatar-1', 'avatar-2', 'avatar-3', 'avatar-4', 'avatar-5',
-  'avatar-6', 'avatar-7', 'avatar-8'] as const;
+const NO_LOOKS: AgentLook[] = [];
 
-/** The characters drawn in more than one pose. */
-const POSED = new Set(['doctor', 'engineer']);
+/** The pose a state is drawn in, where a look has one for it. */
+export function poseFor(state: PresenceState): string {
+  return state === 'thinking' ? 'front' : state === 'working' ? 'back' : state === 'news' ? 'walk-front' : 'face';
+}
 
+/** Every look a computer's agents can be drawn as, in the order a new one is given one. */
+function useLooks(hostKey: string): AgentLook[] {
+  return useFleet((s) => s.hosts[hostKey]?.looks?.looks) ?? NO_LOOKS;
+}
 
-/** The picture for a character in a state. */
-export function spriteFor(character: string | null | undefined, state: PresenceState): string {
-  const c = character && (CHARACTERS as readonly string[]).includes(character) ? character : 'avatar-1';
-  if (!POSED.has(c)) return `/agents/${c}.png`;
-  const pose = state === 'thinking' ? 'front'
-    : state === 'working' ? 'back'
-    : state === 'news' ? 'walk-front'
-    : 'face';
-  return `/agents/${c}-${pose}.png`;
+/** A character's look; one the computer no longer has is drawn as the first. */
+function lookOf(looks: AgentLook[], character: string | null | undefined): AgentLook | undefined {
+  return looks.find((l) => l.id === character) ?? looks[0];
+}
+
+/** A picture of a look, fetched from the computer by name and kept by the
+ *  list's version (`agentArt`); '' until it is here. */
+function useArt(hostKey: string, name: string | undefined): string {
+  const version = useFleet((s) => s.hosts[hostKey]?.looks?.version);
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    if (!name || !version) { setUrl(''); return; }
+    let live = true;
+    agentArt(hostKey, name, version).then((u) => { if (live) setUrl(u); }, () => { if (live) setUrl(''); });
+    return () => { live = false; };
+  }, [hostKey, name, version]);
+  return url;
 }
 
 const SAYS: Record<PresenceState, string> = {
@@ -72,13 +87,14 @@ function Mark({ state, ring }: { state: PresenceState; ring: string }) {
   );
 }
 
-/** The face alone, for a line in a list: the head cut out of the character
- *  (`web/public/agents/head-*.png`), with the same mark beside it. */
-export function AgentFace({ r, state, size = 22 }: { r: Pick<Resident, 'character'>; state: PresenceState; size?: number }) {
-  const c = r.character && (CHARACTERS as readonly string[]).includes(r.character) ? r.character : 'avatar-1';
+/** The face alone, for a line in a list: the look's head, with the same mark beside it. */
+export function AgentFace({ hostKey, r, state, size = 22 }: {
+  hostKey: string; r: Pick<Resident, 'character'>; state: PresenceState; size?: number;
+}) {
+  const src = useArt(hostKey, lookOf(useLooks(hostKey), r.character)?.head);
   return (
     <div style={{ position: 'relative', width: size, height: size, flexShrink: 0 }}>
-      <img src={`/agents/head-${c}.png`} alt="" aria-hidden="true" width={size} height={size}
+      <img src={src || undefined} alt="" aria-hidden="true" width={size} height={size}
         className="dv-agent-moves"
         style={{
           display: 'block', borderRadius: 6, background: C.surface2, imageRendering: 'pixelated',
@@ -103,15 +119,17 @@ function StateTag({ state }: { state: PresenceState }) {
 }
 
 /** A character at half (64) or full (128) height, moving the way its state does. */
-export function AgentFigure({ r, height = 64, state, ring = C.surface }: {
-  r: Pick<Resident, 'character'>; height?: 64 | 128 | 32; state: PresenceState; ring?: string;
+export function AgentFigure({ hostKey, r, height = 64, state, ring = C.surface }: {
+  hostKey: string; r: Pick<Resident, 'character'>; height?: 64 | 128 | 32; state: PresenceState; ring?: string;
 }) {
   const width = (height * 3) / 4;
-  const plain = !POSED.has(r.character ?? '');
+  const look = lookOf(useLooks(hostKey), r.character);
+  const plain = !look?.posed;
+  const src = useArt(hostKey, look && (look.poses[poseFor(state)] ?? look.poses.face));
   return (
     <div style={{ position: 'relative', width, height, flexShrink: 0 }}>
       <img
-        src={spriteFor(r.character, state)} alt="" aria-hidden="true" width={width} height={height}
+        src={src || undefined} alt="" aria-hidden="true" width={width} height={height}
         className="dv-agent-moves"
         style={{
           display: 'block', imageRendering: 'pixelated',
@@ -202,7 +220,7 @@ export function Roster({ hostKey, selected, onOpen }: {
           background: 'transparent', border: `1px dashed ${C.borderStrong}`, color: C.mute, fontSize: 12, lineHeight: '17px',
           display: 'flex', alignItems: 'center', gap: 10,
         }}>
-          <AgentFigure r={{ character: 'doctor' }} state="idle" />
+          <AgentFigure hostKey={hostKey} r={{ character: null }} state="idle" />
           {tl('rosterAnAgentLivesHere')}
         </button>
       )}
@@ -231,7 +249,7 @@ export function Roster({ hostKey, selected, onOpen }: {
             onFocus={() => setFocused(r.agent_id)}
             onBlur={() => setFocused(null)}
           >
-            <AgentFace r={r} state={st} />
+            <AgentFace hostKey={hostKey} r={r} state={st} />
             <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 500, color: C.text,
                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {r.label || r.agent_id}
@@ -398,7 +416,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
     <Modal onClose={onClose} width={580}>
       <div style={{ padding: 20, overflowY: 'auto' }}>
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16 }}>
-          <AgentFigure r={r} height={128} state={st} ring={C.surface} />
+          <AgentFigure hostKey={hostKey} r={r} height={128} state={st} ring={C.surface} />
           <div style={{ flex: 1, minWidth: 0, paddingBottom: 4 }}>
             <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{name}</div>
             {r.description && <div style={{ fontSize: 13, color: C.text2, marginTop: 2 }}>{r.description}</div>}
@@ -427,7 +445,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
             {!editing.editable ? (
               <>
                 <Label first>{tl('rosterLook')}</Label>
-                <CharacterGrid value={editing.character ?? r.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} used={usedByOthers} size={32} />
+                <CharacterGrid hostKey={hostKey} value={editing.character ?? r.character ?? ''} onPick={(c) => setEditing({ ...editing, character: c })} used={usedByOthers} size={32} />
                 <Label>{tl('rosterName')}</Label>
                 <input value={editing.label ?? name} onChange={(e) => setEditing({ ...editing, label: e.target.value })} style={field} />
                 <div style={{ fontSize: 12, color: C.mute, marginTop: 8 }}>
@@ -448,7 +466,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
             ) : (
               <>
                 <Label first>{tl('rosterLook')}</Label>
-                <CharacterGrid value={editing.character ?? r.character ?? 'avatar-1'} onPick={(c) => setEditing({ ...editing, character: c })} used={usedByOthers} size={32} />
+                <CharacterGrid hostKey={hostKey} value={editing.character ?? r.character ?? ''} onPick={(c) => setEditing({ ...editing, character: c })} used={usedByOthers} size={32} />
                 <Label>{tl('rosterName')}</Label>
                 <input value={editing.label ?? ''} onChange={(e) => setEditing({ ...editing, label: e.target.value })} style={field} />
                 <Label>{tl('rosterWhatItIsFor')}</Label>
@@ -576,15 +594,17 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
 
 // ── making one ──────────────────────────────────────────────────────────────
 
-function CharacterGrid({ value, onPick, used = {}, size = 64 }: {
-  value: string; onPick: (c: string) => void; used?: Record<string, string>; size?: 32 | 64;
+export function CharacterGrid({ hostKey, value, onPick, used = {}, size = 64 }: {
+  hostKey: string; value: string; onPick: (c: string) => void; used?: Record<string, string>; size?: 32 | 64;
 }) {
+  const looks = useLooks(hostKey);
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-      {CHARACTERS.map((c) => (
+      {looks.map(({ id: c, label }) => (
         <button key={c} type="button" onClick={() => { if (!used[c] || c === value) onPick(c); }}
           disabled={!!used[c] && c !== value}
-          title={used[c] && c !== value ? tl('rosterAlreadyLooksLikeThis', { v1: used[c] }) : ''}
+          aria-label={label}
+          title={used[c] && c !== value ? tl('rosterAlreadyLooksLikeThis', { v1: used[c] }) : label}
           style={{
             padding: 4, borderRadius: R.card, cursor: used[c] && c !== value ? 'not-allowed' : 'pointer', position: 'relative',
             filter: used[c] && c !== value ? 'grayscale(1) brightness(0.6)' : undefined,
@@ -592,7 +612,7 @@ function CharacterGrid({ value, onPick, used = {}, size = 64 }: {
             border: `2px solid ${value === c ? C.accentRing : 'transparent'}`,
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, width: (size * 3) / 4 + 12,
           }}>
-          <AgentFigure r={{ character: c }} height={size} state="idle" />
+          <AgentFigure hostKey={hostKey} r={{ character: c }} height={size} state="idle" />
           {size === 64 && (
             <span style={{ fontSize: 10, color: used[c] ? C.mute : C.faint, maxWidth: (size * 3) / 4 + 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {used[c] ?? ' '}
@@ -614,7 +634,9 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
   const used = useMemo(() => Object.fromEntries(residents.filter((r) => r.character)
     .map((r) => [r.character as string, r.label || ''])), [residents]);
   // Every agent looks different: start on the first look nobody has.
-  const [character, setCharacter] = useState<string>(() => CHARACTERS.find((c) => !used[c]) ?? 'avatar-1');
+  const looks = useLooks(hostKey);
+  const [picked, setCharacter] = useState('');
+  const character = picked || looks.find((l) => !used[l.id])?.id || '';
   const [name, setName] = useState('');
   const [about, setAbout] = useState('');
   const [persona, setPersona] = useState('');
@@ -626,7 +648,7 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
     setBusy(true); setErr('');
     try {
       const out = await call<{ chat_id: string }>(hostKey, 'agent.create', {
-        name, label: name, description: about, character, prompt: persona, proactivity: speaks,
+        name, label: name, description: about, character: character || undefined, prompt: persona, proactivity: speaks,
         cwd: cwd || undefined,
       });
       onMade(out.chat_id);
@@ -636,7 +658,7 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
     <Modal onClose={onClose} width={720}>
       <div style={{ display: 'flex', minHeight: 0, overflow: 'hidden' }}>
         <div style={{ width: 190, flexShrink: 0, background: C.surface2, padding: 20, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-          <div style={{ marginTop: 12 }}><AgentFigure r={{ character }} height={128} state="idle" ring={C.surface2} /></div>
+          <div style={{ marginTop: 12 }}><AgentFigure hostKey={hostKey} r={{ character }} height={128} state="idle" ring={C.surface2} /></div>
           <div style={{ fontSize: 17, fontWeight: 600, color: name ? C.text : C.faint, marginTop: 10, textAlign: 'center', wordBreak: 'break-word' }}>
             {name || tl('rosterYourAgent')}
           </div>
@@ -648,7 +670,7 @@ function NewAgent({ hostKey, onClose, onMade }: { hostKey: string; onClose: () =
             {tl('rosterItGetsAChat')}
           </div>
           <Label first>{tl('rosterLook')}</Label>
-          <CharacterGrid value={character} onPick={setCharacter} used={used} />
+          <CharacterGrid hostKey={hostKey} value={character} onPick={setCharacter} used={used} />
           <Label>{tl('rosterName')}</Label>
           <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={tl('rosterGiveItAName')} style={field} />
           <Label>{tl('rosterWhatItIsFor')}</Label>
@@ -721,7 +743,7 @@ export function AgentsStrip({ onChat }: { onChat?: (host: string, chatId: string
               display: 'flex', alignItems: 'center', gap: 10, padding: '6px 14px 6px 8px', width: 280, textAlign: 'left',
               background: C.surface, border: `1px solid ${st === 'needs_you' ? C.warn : C.border}`, borderRadius: R.card, cursor: 'pointer',
             }}>
-              <AgentFigure r={r} state={st} />
+              <AgentFigure hostKey={k} r={r} state={st} />
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 14, fontWeight: 500, color: C.text }}>{r.label || r.agent_id}</div>
                 <div style={{

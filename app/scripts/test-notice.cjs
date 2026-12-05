@@ -203,8 +203,8 @@ const ready = (async () => {
     await act(async () => { page.unmount(); });
     return { tapped, after, went };
   };
-  const q177 = await leave('Queued: Show pending agent questions as a floating chat on the dashboard', 177);
-  checks.push([`ticket link (phone): the first tap on Queued #177 opens its card in the chat and goes nowhere — ${JSON.stringify(q177.after)}`,
+  const q177 = await leave('Ticket #177: Show pending agent questions as a floating chat on the dashboard', 177);
+  checks.push([`ticket link (phone): the first tap on #177 opens its card in the chat and goes nowhere — ${JSON.stringify(q177.after)}`,
     q177.tapped && q177.after.pushed === 0 && q177.after.card === 1]);
   checks.push([`ticket link (phone): Go details on #177 opens that ticket — ${JSON.stringify(q177.went)}`,
     JSON.stringify(q177.went) === JSON.stringify(['/ticket/177?from=chat'])]);

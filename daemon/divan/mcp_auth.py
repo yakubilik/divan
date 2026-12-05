@@ -36,6 +36,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from . import keychain
 from .config import resolve_home
 
 PASSWORD_SERVICE = os.environ.get("DIVAN_MCP_PASSWORD_SERVICE", "rac-secret-divan-mcp")
@@ -59,7 +60,8 @@ def _hash(token: str) -> str:
 
 def keychain_password() -> str | None:
     try:
-        out = subprocess.run(["security", "find-generic-password", "-s", PASSWORD_SERVICE, "-w"],
+        out = subprocess.run(["security", "find-generic-password", "-s", PASSWORD_SERVICE, "-w",
+                              *keychain.args()],
                              capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None

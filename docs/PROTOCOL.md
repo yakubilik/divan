@@ -70,6 +70,7 @@ socket, not as the device connecting and disconnecting.
 | `device.prefs` | `{push_approval?, push_done?, push_token?, lang?}` | the device's current preferences. `lang` is the same as in `hello`, sent when the language is changed in the client's settings |
 | `device.revoke_self` | – | `{}` after revoking this device's token; clients wait for this acknowledgement before closing the socket and forgetting the pairing. An unconfirmed request is not proof of revocation; offline forgetting is local only |
 | `lang.get` | `{lang, names?}` | `{lang, packs: {name: data}}` — the language pack a client reads its words of another language from (the repository holds English only; the packs live on the computer, `$DIVAN_LANG_DIR` or `<DIVAN_HOME>/lang`, see `daemon/divan/lang.py`). `names` lists packs such as `app/tts-words` or `web/steps`; without it every pack under `app/` and `web/` is sent. Only those two areas are served, and a name outside them is refused. A pack the computer does not have is left out, so a computer with no pack answers `packs: {}`: a client that has no pack stays in English, and one that already holds a pack from another computer keeps it (an empty answer never replaces a pack) |
+| `brand.get` | `{have?}` | `{version, brand, assets}` — the computer's white-label brand pack, if it has one (`$DIVAN_BRAND_DIR`, else `<DIVAN_HOME>/brand`, else the machine's shared `/Users/Shared/divan/brand`; see `daemon/divan/brand.py` and [BRANDING.md](BRANDING.md)). `brand` holds `name?`, `short_name?`, `tagline?`, `tokens?: {light?, dark?: {token: colour}}`, `fonts?: {ui?, mono?: {weight: ref}}`, `icons?: {name: ref}` and `logo?: {mark?, favicon?: ref}`; every `ref` (`font:ui-400`, `icon:search`, `logo:mark`) is a key of `assets`, whose values are `data:` URIs (fonts up to 512 KB, icons 32 KB, logos 256 KB, 2 MB in all). Values the daemon does not understand are left out one by one. `version` is a hash of the whole pack; a client that sends the `have` it holds gets an empty `brand` back while it is still current. A computer with no pack answers `{version: "", brand: {}, assets: {}}`: a client that has no brand draws Divan's own, and one that keeps a brand from another computer, or from the last launch, keeps it (an empty answer never replaces a brand) |
 | `group.list` / `group.create {name}` / `group.rename {group_id,name}` / `group.delete {group_id}` | | |
 | `chat.list` | `{include_archived?, archived_limit?}` | `{chats, groups, agent_marks, project_marks, people}`. With `include_archived`, only the newest `archived_limit` archived chats come (100 when not given, all with `null`); the rest are paged with `chat.archived`. A chat carries `project_id` and `project`: the product it is work on and that product's name, filed by this computer from the folders its agent's recent tool calls were in — first by the folder it opened in, then for good by the first turn that works in a product — `""` when nothing claims it. `agent_marks` is `{agent id: {glyph, color, label}}`; `project_marks` is `{project id: {image, label}}`, `image` a PNG data URI from `<data home>/project-icons/<slug>.png`, for each listed chat's product that has one. A row wears its product's picture, else its agent's mark, else its tool's icon. It is read-only: `group_id` is where a person files a chat, and outranks it |
 | `chat.archived` | `{before?, limit?}` | `{chats, more, agent_marks, project_marks}`: one page of the archive, newest first, older than `before` (an `updated_at`); `limit` 10 by default, at most 50 |
@@ -495,8 +496,9 @@ refused with `background_chat` when that, or `chat_id`, is a routine's own run.
 
 | type | data | returns |
 |---|---|---|
-| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, settling, routines, label, description, character, color, glyph, last, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null. `settling` is true while the agent is deciding on its own routines. `character` is how the agent is drawn (`avatar-1`…`avatar-8`, or `doctor` / `engineer`, the two drawn in a pose per state). `last` is the home chat's last line. Two residents that would look alike (an older database, an agent made elsewhere) are told apart on the way out: the newer one is given the first free character. A computer whose roster is empty starts it with Hermes, when Hermes is installed, with no home until it is opened |
-| `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, an unknown character), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
+| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, settling, routines, label, description, character, color, glyph, last, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null. `settling` is true while the agent is deciding on its own routines. `character` is the id of the look the agent is drawn as, one of `agent.looks`. `last` is the home chat's last line. Two residents that would look alike (an older database, an agent made elsewhere) are told apart on the way out: the newer one is given the first free character. A computer whose roster is empty starts it with Hermes, when Hermes is installed, with no home until it is opened |
+| `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, a character `agent.looks` does not list), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
+| `agent.looks` | – | `{version, looks: [{id, label, posed, head, poses}]}` — every look an agent can be drawn as: the daemon's defaults with this computer's own pack over them ([AGENT-ART.md](AGENT-ART.md)), in the order a new agent is given one. `poses` maps a pose to a file name: `face` always, and for a `posed` look `front` (thinking), `back` (a routine running) and `walk-front` (news) where it has them; a client draws `face` for a pose a look lacks. `head` is the file for a face in a list. `version` changes whenever the pack does: a client keeps the pictures by it, and asks for the list again with the roster |
 | `resident.home` | `{agent_id \| chat_id, account_id?, provider?}` | `{resident, chat_id}` — the agent's home chat, opened (and the agent made a resident) the first time |
 | `resident.set` | `{agent_id \| chat_id, proactivity?, quiet_hours?, paused?}` | `{resident}` — `proactivity` is `off`, `low`, `normal` or `high`: `off` stops checks and leaves tasks, the others set how high the bar for reporting is. `quiet_hours: "off"` or null clears them. `paused` stops every routine. `bad_proactivity`, `bad_quiet_hours` |
 | `agent.remove_resident` | `{agent_id}` | `{removed}` — an agent off the roster with its routines; a panel-made agent's definition is deleted too. Its home chat stays as an ordinary chat, unpinned |
@@ -610,7 +612,7 @@ than on the list.
 | `text.delta` | – | `{segment, text}` — the same `segment` appends to the same bubble |
 | `thinking.delta` | – | `{text}` |
 | `message.assistant` | ✓ | `{segment, text, attachments?}` — the segment's final form; replace the live text with this. `attachments` lists the files the text names by local path (see below) |
-| `tool.use` | ✓ | `{id, tool, input}` |
+| `tool.use` | ✓ | `{id, tool, input}` — a `tool` named `mcp__divan-widgets__<name>` is a card (see *Widgets* below): `input` is the card's content, uncut, on Codex too |
 | `tool.result` | ✓ | `{id, output, is_error}` |
 | `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason, hazard?}`. `hazard` is on a shell command's request: what the command guard found in the folder the shell stood in, before the machine's `ask_for` was applied (null: nothing). `reason` and `danger` say what a person is asked about; `hazard` is what a voice on a call must not approve |
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
@@ -663,6 +665,27 @@ CLI's task type (`local_agent`, `local_bash`, `local_workflow`, …). `bg` is em
 the CLI closes and when the daemon starts. A row is lit, worst news first: awaiting
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
+
+## Widgets
+
+Every chat has an MCP server named `divan-widgets` (`daemon/divan/widgets.py`), and
+its tools draw cards: `chart_display_v0`, `quiz_display_v0`,
+`recipe_display_v0`, `message_compose_v1`, `weather_display_v0`,
+`link_preview_display_v0`, `step_card_display_v0`, `options_card_display_v0`,
+`comparison_card_display_v0`, `itinerary_display_v0`, `places_list_display_v0`,
+`image_display_v0`, `translation_display_v0`. The server only checks the input
+against the tool's schema; the card is drawn by the client from the
+`tool.use` event's `input`. A client draws a call as its card only once its
+`tool.result` has arrived and is not an error (the server has checked the
+input) and every field the card reads has the type it reads; otherwise, and
+when drawing the card fails anyway, it is the ordinary tool row. A card opens
+links over http(s) only. A tap on an options card is sent as the person's
+next message, the option's label as its text; whether a card was answered,
+and with which option, is read from the next user message after it, so a card
+from history is not open again. Nothing about a card is stored apart from the
+call: it is drawn again from history. The agent is told to write a sentence
+of text with every card; readers that draw no cards (`mcp_bridge`) get the
+call as a compact text form (`widgets.as_text`).
 
 ## The ordering rule (clients)
 
@@ -775,7 +798,12 @@ Files stay under `~/.divan/uploads/<chat_id>/`.
 `GET /files?path=<abs>&token=<token>[&download=1]` serves a file to a client.
 Two kinds qualify: anything under the uploads folder (the phone sent it), and
 anything the path policy allows — inside an allowed root, outside every denied
-path, not a secret (`.env*`, keys, `.git/`, `.ssh/`, …). `download=1` sets a
+path, not a secret (`.env*`, keys, `.git/`, `.ssh/`, …). A third: a file in a
+chat's own TMPDIR (`~/.divan/scratch/<chat_id>/`, which the policy otherwise
+keeps out with the rest of the divan home), but only one that same chat's
+messages carry as an attachment and only while it is still inside that chat's
+folder after symlinks are resolved; another chat's folder, `scratch/` itself
+and the rest of the home stay refused. `download=1` sets a
 `Content-Disposition: attachment` so a browser saves instead of showing. Only a
 picture, a recording, a PDF or plain text is ever shown; anything else (an HTML
 page, an SVG) is an attachment whatever was asked, and every answer carries
@@ -785,7 +813,8 @@ it. `/peer/<id>/files` holds a peer's file to the same rule.
 
 The agent has no upload button. To show a file it writes the path into its
 message as Markdown — `![caption](/abs/path.png)` or `[name](/abs/path.pdf)` —
-and the daemon lifts every such path that the policy would serve into
+and the daemon lifts every such path that the policy would serve, or that
+lies in the answering chat's own TMPDIR, into
 `message.assistant.attachments[]`, each `{path, name, size, kind, url}` with the
 same shape as an upload. The text is left as written. A client shows images
 inline and the rest as an openable chip; a client that does not know about
@@ -806,6 +835,16 @@ the copy; deleting one of several referring chats leaves it available to the oth
 New references and deletion share an ownership lock. If the last owner was already
 deleted, a send referring to the missing view returns `delivery_failed` and asks
 the sender to attach the image again, before recording or submitting the message.
+
+## HTTP: agent art
+
+`GET /agent-art?name=<file>&v=<version>` with `Authorization: Bearer <token>`
+serves one picture of a look: `name` is a plain file name `agent.looks` gave
+(`doctor-face.png`, `head-avatar-3.png`), anything else is a 404, and a token
+in the address is not taken. `v` is the version that list came with; it is only
+there so a changed pack is a new address for every cache on the way. Served as
+`image/png`, `Cache-Control: private, max-age=86400`. `/peer/<id>/agent-art`
+is a peer's, relayed.
 
 ## Codex mapping
 

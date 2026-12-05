@@ -374,6 +374,34 @@ export function fileUrl(key: string, path: string, download = false): string {
   return `${base(cfg)}/files?${q}`;
 }
 
+const art = new Map<string, Promise<string>>();
+
+/** One picture of an agent's look, as a local address an <img> can draw. An
+ *  <img> cannot carry a header and this route takes no token in the address
+ *  (PROTOCOL.md, HTTP: agent art), so the picture is fetched here with one and
+ *  kept by the version the list came with: a changed pack is a new version,
+ *  and so a new fetch. */
+export function agentArt(key: string, name: string, version: string): Promise<string> {
+  const id = `${key}\n${version}\n${name}`;
+  let got = art.get(id);
+  if (!got) {
+    got = (async () => {
+      const { cfg } = slot(key);
+      stillWelcome(cfg);
+      const r = await fetch(`${base(cfg)}/agent-art?${new URLSearchParams({ name, v: version })}`, {
+        headers: { Authorization: `Bearer ${cfg.token}` },
+      });
+      if (r.status === 401) await noteRefusal(cfg.token, r);
+      if (!r.ok) throw new Error(`No picture (${r.status})`);
+      return URL.createObjectURL(await r.blob());
+    })();
+    // A failure is not kept: the next draw asks again.
+    got.catch(() => art.delete(id));
+    art.set(id, got);
+  }
+  return got;
+}
+
 /** The office page a computer serves (daemon office.py), or '' once it has
  *  refused this token. The token rides in the query, as on /screen.jpg. */
 export function officeUrl(key: string): string {

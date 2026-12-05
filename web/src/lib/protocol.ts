@@ -737,6 +737,20 @@ export interface Presence {
   step?: string;
 }
 
+/** One look an agent can be drawn as (`agent.looks`, docs/AGENT-ART.md):
+ *  file names the daemon serves at `/agent-art`. */
+export interface AgentLook {
+  id: string;
+  label: string;
+  /** Drawn in a pose per state rather than in one picture. */
+  posed: boolean;
+  /** The face alone, for a line in a list. */
+  head: string;
+  /** `face` always; `front`, `back`, `walk-front` where a posed look has them. */
+  poses: Record<string, string>;
+}
+export interface AgentLooks { version: string; looks: AgentLook[] }
+
 /** A resident agent, as `resident.list` gives one. */
 export interface Resident {
   agent_id: string;
@@ -751,7 +765,7 @@ export interface Resident {
   routines: number;
   label?: string;
   description?: string;
-  /** `avatar-1`..`avatar-8`, `doctor` or `engineer`; absent draws the first avatar. */
+  /** The id of the look it is drawn as (`agent.looks`); absent draws the first. */
   character?: string | null;
   color?: string | null;
   /** The home chat's last line. */

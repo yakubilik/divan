@@ -1,0 +1,86 @@
+{
+  "recipe_display_v0": {
+    "title": "Shakshuka", "description": "Eggs poached in a spiced pepper and tomato sauce. One pan, on the table in half an hour.",
+    "servings": 2, "time": "30 min",
+    "ingredients": [
+      {"name": "eggs", "amount": 4}, {"name": "ripe tomatoes, chopped", "amount": 4},
+      {"name": "red pepper, sliced", "amount": 1}, {"name": "onion, diced", "amount": 1, "unit": "small"},
+      {"name": "olive oil", "amount": 2, "unit": "tbsp"}, {"name": "cumin", "amount": 0.5, "unit": "tsp"},
+      {"name": "feta, crumbled", "amount": 40, "unit": "g"}
+    ],
+    "steps": [
+      {"text": "Warm the oil in a wide pan and soften the onion and pepper.", "timer_seconds": 300},
+      {"text": "Add the cumin and tomatoes; simmer until the sauce thickens.", "timer_seconds": 600},
+      {"text": "Make four wells, crack in the eggs, cover and cook until the whites set.", "timer_seconds": 360},
+      {"text": "Scatter the feta and serve from the pan with bread."}
+    ]
+  },
+  "quiz_display_v0": {
+    "title": "Capitals of Europe",
+    "questions": [
+      {"question": "What is the capital of Portugal?", "options": ["Porto", "Lisbon", "Madrid", "Braga"], "answer": 1,
+       "explanation": "Lisbon has been the capital since 1255."},
+      {"question": "Which city is the capital of Finland?", "options": ["Helsinki", "Turku", "Tallinn"], "answer": 0}
+    ]
+  },
+  "chart_line": {
+    "type": "line", "title": "Monthly visitors", "unit": "k",
+    "labels": ["Jan", "Feb", "Mar", "Apr", "May", "Jun"],
+    "series": [{"name": "2025", "values": [12, 15, 14, 19, 23, 27]}, {"name": "2026", "values": [16, 18, 21, 22, 29, 34]}]
+  },
+  "chart_pie": {
+    "type": "donut", "title": "Where the time went", "unit": " h",
+    "labels": ["Coding", "Reviews", "Meetings", "Email"], "series": [{"values": [18, 7, 5, 3]}]
+  },
+  "message_compose_v1": {
+    "kind": "email", "to": ["sam@example.com"], "subject": "Moving Thursday's review",
+    "body": "Hi Sam,\n\nCould we move Thursday's review to Friday at 10? The build will be ready by then.\n\nThanks,\nAlex",
+    "variants": [{"label": "Shorter", "body": "Hi Sam, can we do the review Friday at 10 instead? Thanks, Alex"}]
+  },
+  "weather_display_v0": {
+    "location": "Lisbon", "units": "C",
+    "current": {"temp": 19, "condition": "Partly cloudy", "code": 2, "high": 21, "low": 13, "feels_like": 18},
+    "hourly": [{"time": "Now", "temp": 19, "code": 2}, {"time": "14", "temp": 20, "code": 1}, {"time": "15", "temp": 21, "code": 0},
+               {"time": "16", "temp": 20, "code": 3}, {"time": "17", "temp": 18, "code": 61}, {"time": "18", "temp": 17, "code": 63}],
+    "daily": [{"day": "Today", "high": 21, "low": 13, "code": 2}, {"day": "Sat", "high": 18, "low": 12, "code": 63},
+              {"day": "Sun", "high": 22, "low": 14, "code": 0}]
+  },
+  "options_card_display_v0": {
+    "question": "Which database should the new service use?",
+    "options": [{"label": "PostgreSQL", "description": "What the other services already run"},
+                {"label": "SQLite", "description": "One file, no server"}, {"label": "Let me decide later"}]
+  },
+  "step_card_display_v0": {
+    "title": "Pair the phone",
+    "steps": [{"title": "Install Tailscale on both devices"}, {"title": "Run divan pair on the computer", "detail": "It prints a QR code."},
+              {"title": "Scan the code with the app"}, {"title": "Approve the device on the computer"}, {"title": "Send a first message"}]
+  },
+  "link_preview_display_v0": {
+    "links": [{"url": "https://developer.apple.com/documentation/swiftui", "title": "SwiftUI", "description": "Declare the user interface and behavior for your app on every platform."},
+              {"url": "https://www.python.org/downloads/", "title": "Download Python", "site": "python.org"}]
+  },
+  "comparison_card_display_v0": {
+    "title": "Which plan", "criteria": ["Price", "Storage", "Support"],
+    "items": [{"name": "Basic", "values": ["$5", "50 GB", "Email"]}, {"name": "Pro", "values": ["$12", "1 TB", "Chat"]},
+              {"name": "Team", "values": ["$30", "5 TB", "Phone"]}], "pick": 1
+  },
+  "itinerary_display_v0": {
+    "title": "A weekend in Porto",
+    "days": [{"label": "Day 1 - Sat", "items": [{"time": "10:00", "title": "Livraria Lello", "note": "Book tickets online"},
+                                              {"time": "13:00", "title": "Lunch at the market", "place": "Mercado do Bolhao"}]},
+             {"label": "Day 2 - Sun", "items": [{"time": "11:00", "title": "Port cellars", "place": "Vila Nova de Gaia"}]}]
+  },
+  "places_list_display_v0": {
+    "title": "Coffee nearby",
+    "places": [{"name": "Fabrica Coffee Roasters", "address": "Rua das Flores 63, Lisbon", "rating": 4.6, "note": "Good for working"},
+               {"name": "Hello, Kristof", "address": "Rua do Poco dos Negros 103", "rating": 4.7}]
+  },
+  "translation_display_v0": {
+    "source_text": "Where is the train station?", "translated_text": "Onde fica a estacao de comboios?",
+    "source_lang": "English", "target_lang": "Portuguese", "pronunciation": "OHN-deh FEE-kah ah esh-tah-SOWN deh kom-BOY-osh",
+    "notes": "In Brazil, say trem instead of comboio."
+  },
+  "image_display_v0": {
+    "images": [{"src": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3f/Placeholder_view_vector.svg/320px-Placeholder_view_vector.svg.png", "caption": "A placeholder from a url"}]
+  }
+}

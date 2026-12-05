@@ -1,0 +1,50 @@
+{
+  "about": "An example brand pack for Divan. Copy this folder to <divan home>/brand (or point DIVAN_BRAND_DIR at it) and reconnect. See docs/BRANDING.md.",
+  "name": "Harbor",
+  "short_name": "Harbor",
+  "tagline": "Your agents, in port.",
+  "tokens": {
+    "light": {
+      "bg": "#eef3f8",
+      "s1": "#f8fbfe",
+      "s2": "#ffffff",
+      "ink": "#0d1b2a",
+      "ink2": "#3b4c5e",
+      "ink3": "#5b6b7c",
+      "amber": "#1f6feb",
+      "amberRing": "#1f6feb",
+      "amberBg": "rgba(31,111,235,0.12)",
+      "onAmber": "#ffffff"
+    },
+    "dark": {
+      "bg": "#0d1520",
+      "s1": "#142030",
+      "s2": "#1b2a3d",
+      "sLift": "#172536",
+      "ink": "#e6eef7",
+      "ink2": "#a9b8c8",
+      "ink3": "#8797a8",
+      "onInk": "#0d1520",
+      "amber": "#58a6ff",
+      "amberRing": "#58a6ff",
+      "amberBg": "rgba(88,166,255,0.14)",
+      "onAmber": "#08121d"
+    }
+  },
+  "fonts": {
+    "ui": {
+      "400": "fonts/Poppins-SemiBold.ttf",
+      "500": "fonts/Poppins-SemiBold.ttf",
+      "600": "fonts/Poppins-SemiBold.ttf",
+      "700": "fonts/Poppins-SemiBold.ttf"
+    }
+  },
+  "icons": {
+    "search": "icons/search.svg",
+    "check": "icons/check.svg"
+  },
+  "logo": {
+    "mark": "logo/mark.svg",
+    "favicon": "logo/favicon.svg"
+  }
+}

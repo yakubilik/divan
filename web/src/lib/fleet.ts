@@ -1,10 +1,11 @@
 import { t } from './i18n';
 import { create } from 'zustand';
 import { setPacks } from './lang';
+import { brandVersion, setBrand } from './brand';
 import { RacClient, dialable, type ConnStatus } from './ws';
 import { localCwdToAdopt, usePrefs } from './prefs';
 import type {
-  AgentMark, Catalog, Chat, CliAccount, DirectoryPeer, Group, HostConfig, HostInfo, LimitWindow, Project, ProjectMark, RacEvent, Resident,
+  AgentLooks, AgentMark, Catalog, Chat, CliAccount, DirectoryPeer, Group, HostConfig, HostInfo, LimitWindow, Project, ProjectMark, RacEvent, Resident,
 } from './protocol';
 import type { Refusal } from './refusal';
 
@@ -79,6 +80,8 @@ export interface HostSlot {
   projects: Project[];
   /** The computer's resident agents (`resident.list`), with what each is doing. */
   residents: Resident[];
+  /** What they can be drawn as (`agent.looks`); null on a daemon from before it. */
+  looks?: AgentLooks | null;
   accounts: CliAccount[];
   /** account id → the windows that account last reported */
   limits: Record<string, LimitWindow[]>;
@@ -586,6 +589,11 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
       c.call('lang.get', { lang: 'tr' })
         .then((r: any) => setPacks('tr', r?.packs))
         .catch(() => {});
+      // The computer's brand pack, if it has one (lib/brand.ts); an empty
+      // answer keeps the brand this browser has.
+      c.call('brand.get', { have: brandVersion() || undefined })
+        .then((r: any) => setBrand(r))
+        .catch(() => {});
     }
   });
 
@@ -703,13 +711,16 @@ function detach(key: string) {
   clients.delete(key);
 }
 
-/** The roster, asked again. A daemon from before resident agents says no,
- *  and the roster stays empty. */
+/** The roster, asked again, and the looks it is drawn in: a pack changed on
+ *  that computer is a new version, and the pictures are fetched again by it.
+ *  A daemon from before either says no, and that part stays empty. */
 async function loadResidents(key: string, c: RacClient, set: Setter): Promise<void> {
-  try {
-    const r = await c.call('resident.list', {});
-    patch(set, key, (slot) => ({ ...slot, residents: r?.residents ?? [] }));
-  } catch { /* older daemon */ }
+  await Promise.allSettled([
+    c.call('resident.list', {}).then((r) => patch(set, key, (slot) => ({ ...slot, residents: r?.residents ?? [] }))),
+    c.call('agent.looks', {}).then(
+      (looks) => patch(set, key, (slot) => (slot.looks?.version === looks?.version ? slot : { ...slot, looks })),
+      () => patch(set, key, (slot) => ({ ...slot, looks: null }))),
+  ]);
 }
 
 /** Fold one event into a computer's slot. Chat timelines are built elsewhere

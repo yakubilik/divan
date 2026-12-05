@@ -21,6 +21,7 @@ import { useThresholds } from '../lib/machine';
 import type { State } from '../lib/theme';
 import { MachinesMenu } from './MachinesMenu';
 import { locale as uiLocale, t as tl } from '../lib/i18n';
+import { brandLogo, brandShortName, hasBrand, useBrand } from '../lib/brand';
 
 /** The line's clock, which the old bar carried and the frames dropped. Kept
  *  for the screens that still print one. */
@@ -160,6 +161,7 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
   office?: { on: boolean; onOpen: () => void } | null;
   children?: React.ReactNode;
 }) {
+  useBrand();
   const here = placeOf(view);
   const home = here === 'dashboard' && !back;
   return (
@@ -186,7 +188,8 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
           ) : (
             <a className="dv-word" href="/" aria-current={home ? 'page' : undefined}
               onClick={(e) => { e.preventDefault(); onHome ? onHome() : onView('overview'); }}>
-              <img src="/divan-seal.png" width={34} height={34} alt="" aria-hidden="true" />divan
+              <img src={brandLogo() ?? '/divan-seal.png'} width={34} height={34} alt="" aria-hidden="true" />
+              {hasBrand() ? brandShortName() : 'divan'}
             </a>
           )}
           <Sys fleet={fleet} view={view} here={here} dots={dots} onView={onView} inbox={inbox} work={work} board={board} office={office} />

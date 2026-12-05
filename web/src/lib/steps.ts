@@ -13,12 +13,15 @@
 import type { Item } from './timeline';
 import { pack, packRegex } from './lang';
 import { t as tl } from './i18n';
+import { widgetOf } from './widgets';
 
 export type Step = Extract<Item, { kind: 'tool' | 'thinking' }>;
 
 export type Block =
   | { kind: 'item'; item: Exclude<Item, Step> }
-  | { kind: 'steps'; id: string; steps: Step[] };
+  | { kind: 'steps'; id: string; steps: Step[] }
+  /** A widget call drawn as its card (`lib/widgets.ts`): an answer, not a step. */
+  | { kind: 'card'; item: Extract<Item, { kind: 'tool' }> };
 
 export type Lang = 'tr' | 'en';
 
@@ -26,6 +29,10 @@ export type Lang = 'tr' | 'en';
 export function blocks(items: Item[]): Block[] {
   const out: Block[] = [];
   for (const item of items) {
+    if (item.kind === 'tool' && widgetOf(item.tool, item.input, !item.running && !item.isError)) {
+      out.push({ kind: 'card', item });
+      continue;
+    }
     if (item.kind !== 'tool' && item.kind !== 'thinking') {
       out.push({ kind: 'item', item });
       continue;
