@@ -1,7 +1,7 @@
 import type { ApprovalResponse } from '../lib/approval-input';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { C, R, SHADOW, T } from '../lib/theme';
-import { Chip, Dot, Icon, P, Pulse, Spinner, mono, Empty } from '../ui/kit';
+import { Chip, Icon, P, Pulse, Spinner, mono, Empty } from '../ui/kit';
 import { Timeline, type TicketLink } from './Timeline';
 import { ChatComposer } from './ChatComposer';
 import { ChatMenu } from './ChatMenu';
@@ -142,9 +142,9 @@ function ProjectTitle({ name, onDashboard }: { name: string; onDashboard: () => 
   );
 }
 
-function Header({ chat, agent, resident, groupName, project, onDashboard, count, accountLabel, accountLimits, context, now,
-                 onEdit, onRename, onMenu, onDetails, detailsOpen, onCloseView }: {
-  chat: Chat; groupName: string | null; count: number; accountLabel: string | null;
+function Header({ chat, agent, resident, groupName, project, onDashboard, count,
+                 onRename, onMenu, onDetails, detailsOpen, onCloseView }: {
+  chat: Chat; groupName: string | null; count: number;
   /** Which agent is answering: the first thing asked of a chat that could be
    *  Hermes or the coach (23 Nov 2026). Null for a plain chat. */
   agent?: AgentMark | null;
@@ -153,12 +153,6 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
   /** The product the chat is filed under, and the way to its page. */
   project?: ChatProject | null;
   onDashboard?: (key: string) => void;
-  /** Every window this chat's sign-in last reported, for the ring. */
-  accountLimits: LimitWindow[] | undefined;
-  /** …and how full the conversation itself is. */
-  context: ContextUse | null;
-  now: number;
-  onEdit: (f: Field) => void;
   onRename?: (title: string) => Promise<unknown> | void;
   onMenu: () => void;
   onDetails: () => void;
@@ -210,37 +204,6 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
             <span style={{ whiteSpace: 'nowrap' }}>{agent.label}</span>
           </Chip>
         )}
-        {/* Which sign-in is being spent, and the way to another one: this is
-            where a person looks when a plan's limit has run out mid-chat. */}
-        <Chip onClick={() => onEdit('account_id')} title="Account running this chat" shrink>
-          <Icon path={P.agent} size={12} color={C.mute} />
-          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {accountLabel ?? 'account'}
-          </span>
-        </Chip>
-        <Chip onClick={() => onEdit('model')}>
-          <Dot color={C.accent} live /> {chat.model}
-        </Chip>
-        {chat.effort && (
-          <Chip onClick={() => onEdit('effort')}>
-            <Icon path={P.bolt} size={12} color={C.mute} /> {chat.effort}
-          </Chip>
-        )}
-        {/* Next to the model and the effort, because those three are one
-            question: what is running this, how hard, and how much of the plan
-            is left to run it with. */}
-        <LimitsRing windows={accountLimits} now={now} accountLabel={accountLabel}
-          context={context} />
-        <Chip onClick={() => onEdit('perm_mode')} tone={chat.perm_mode === 'bypass' ? 'warn' : 'plain'}>
-          <Icon path={P.shield} size={12} color={chat.perm_mode === 'bypass' ? C.warn : C.mute} />
-          {chat.perm_mode}
-        </Chip>
-        <Chip onClick={() => onEdit('cwd')} title={chat.cwd} shrink>
-          <Icon path={P.folder} size={12} color={C.mute} />
-          <span style={{
-            ...mono, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
-          }}>{shortPath(chat.cwd, 2)}</span>
-        </Chip>
         {/* The numbers nobody needs open all the time live behind this: cost, tokens,
             ids, the last few tools. `data-chat-details-toggle` is how the popover tells
             this click apart from a click outside it. */}
@@ -281,6 +244,63 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
         </div>
       </div>
     </div>
+  );
+}
+
+/** What runs the chat and how: the sign-in, the model, the effort, how much of
+ *  the plan is left, the permission mode and the folder. Under the box, where
+ *  the next message is written, not in the head (Yakup, 5 Dec 2026). */
+function ChatControls({ chat, accountLabel, accountLimits, context, now, onEdit }: {
+  chat: Chat; accountLabel: string | null;
+  /** Every window this chat's sign-in last reported, for the ring. */
+  accountLimits: LimitWindow[] | undefined;
+  /** …and how full the conversation itself is. */
+  context: ContextUse | null;
+  now: number;
+  onEdit: (f: Field) => void;
+}) {
+  const bypass = chat.perm_mode === 'bypass';
+  return (
+    <>
+      {/* Which sign-in is being spent, and the way to another one: this is
+          where a person looks when a plan's limit has run out mid-chat. */}
+      <FootBtn onClick={() => onEdit('account_id')} title="Account running this chat" shrink>
+        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{accountLabel ?? 'account'}</span>
+      </FootBtn>
+      <FootBtn onClick={() => onEdit('model')} title="Model" strong>{chat.model}</FootBtn>
+      {chat.effort && <FootBtn onClick={() => onEdit('effort')} title="Effort">{chat.effort}</FootBtn>}
+      <FootBtn onClick={() => onEdit('perm_mode')} title="Permission mode" warn={bypass}>{chat.perm_mode}</FootBtn>
+      <FootBtn onClick={() => onEdit('cwd')} title={chat.cwd} shrink>
+        <span style={{ ...mono, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{shortPath(chat.cwd, 2)}</span>
+      </FootBtn>
+      {/* Last, beside the model and the effort: what is running this, how
+          hard, and how much of the plan is left to run it with. */}
+      <span style={{ marginLeft: 4, display: 'inline-flex' }}>
+        <LimitsRing windows={accountLimits} now={now} accountLabel={accountLabel} context={context} above />
+      </span>
+    </>
+  );
+}
+
+/** A setting under the box: words, not a chip — it is read far more often
+ *  than it is changed. */
+function FootBtn({ children, onClick, title, strong, warn, shrink }: {
+  children: React.ReactNode; onClick: () => void; title?: string;
+  strong?: boolean; warn?: boolean; shrink?: boolean;
+}) {
+  return (
+    <button
+      type="button" onClick={onClick} title={title} className="dv-footbtn"
+      style={{
+        display: 'inline-flex', alignItems: 'center', height: 26, padding: '0 7px',
+        borderRadius: R.btn, background: 'transparent', border: 'none', cursor: 'pointer',
+        fontSize: 12.5, fontWeight: strong ? 600 : 500, whiteSpace: 'nowrap',
+        color: warn ? C.warn : strong ? C.text : C.text2,
+        flexShrink: shrink ? 1 : 0, minWidth: 0, maxWidth: shrink ? 180 : undefined,
+      }}
+    >
+      {children}
+    </button>
   );
 }
 
@@ -396,10 +416,9 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg }}>
       <div style={{ position: 'relative', flexShrink: 0 }}>
         <Header
-          chat={chat} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount} accountLabel={accountLabel}
-          accountLimits={accountLimits} now={now} onRename={(title) => onUpdate({ title })}
-          context={contextUse(log.items.filter((i) => i.kind === 'turn') as any[], liveContext)}
-          onEdit={onEdit} onMenu={() => { setDetails(false); setMenu(true); }}
+          chat={chat} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount}
+          onRename={(title) => onUpdate({ title })}
+          onMenu={() => { setDetails(false); setMenu(true); }}
           onDetails={() => setDetails((v) => !v)} detailsOpen={details}
           onCloseView={onCloseView}
         />
@@ -464,6 +483,12 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
           chat={chat} hostKey={hostKey ?? ''} busy={busy} sending={sending}
           onSend={onSend} onInterrupt={onInterrupt} onUpload={onUpload}
           placeholder={resident?.label ? `Message ${resident.label}…` : undefined}
+          controls={
+            <ChatControls
+              chat={chat} accountLabel={accountLabel} accountLimits={accountLimits} now={now} onEdit={onEdit}
+              context={contextUse(log.items.filter((i) => i.kind === 'turn') as any[], liveContext)}
+            />
+          }
         />
       </div>
     </div>

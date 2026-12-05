@@ -287,6 +287,7 @@
 /* A row of its menu, lit under the pointer the way an Inbox row is. */
 .dv-chatproject-item{background:transparent}
 .dv-chatproject-item:hover,.dv-chatproject-item:focus-visible{background:var(--glass-2)}
+.dv-footbtn:hover,.dv-footbtn:focus-visible{background:var(--glass-2)!important}
 @container (min-width:861px){
   .dv-chatproject{display:block;flex:0 1 auto;min-width:0;max-width:min(260px,26%)}
   .dv-chathead--project>.dv-chatname{flex:1 1 0!important}

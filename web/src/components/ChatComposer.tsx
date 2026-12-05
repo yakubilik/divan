@@ -115,7 +115,7 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2,
 export const FRESH = 'new';
 
 export function ChatComposer({ chat, hostKey, busy, sending, compact,
-                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef, intent }: {
+                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef, intent, controls }: {
   /** Null for New chat: the box before there is a chat (see the top). */
   chat: Chat | null; hostKey: string; busy: boolean; sending: boolean;
   /** Drawn for a 350 pt window: the same parts, one size down, and the line of
@@ -131,6 +131,8 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   placeholder?: string;
   autoFocus?: boolean;
   fieldRef?: React.Ref<HTMLTextAreaElement>;
+  /** The chat's settings, drawn at the right of the line under the box. */
+  controls?: React.ReactNode;
 }) {
   // What is typed and what is attached belong to the chat, not to this box:
   // the box stays mounted while the chat under it changes (`lib/drafts.ts`).
@@ -377,7 +379,8 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         </button>
       </div>
       {!compact && (
-        <div style={{ ...mono, fontSize: 11, color: C.faint, marginTop: 6, display: 'flex', gap: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '2px 16px', marginTop: 4 }}>
+        <div className="dv-composer-hints" style={{ ...mono, fontSize: 11, color: C.faint, display: 'flex', gap: 16, minWidth: 0 }}>
           {listening ? (
             <>
               {/* Not a hint any more: while it is listening this line is the one
@@ -389,7 +392,9 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
               <span>⏎ or ⌥Space to stop</span>
               <span>esc discards</span>
             </>
-          ) : (
+          ) : controls ? null : (
+            // Where the chat's settings take this line, the keys give it up:
+            // the settings are what is looked at here (Yakup, 5 Dec 2026).
             <>
               <span>⏎ {busy ? 'queue' : 'send'}</span>
               <span>⇧⏎ newline</span>
@@ -397,6 +402,13 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
               <span>⌘K command palette</span>
             </>
           )}
+        </div>
+        {controls && (
+          <div className="dv-chatcontrols" style={{
+            display: 'flex', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end',
+            gap: 2, marginLeft: 'auto', minWidth: 0, maxWidth: '100%',
+          }}>{controls}</div>
+        )}
         </div>
       )}
     </div>

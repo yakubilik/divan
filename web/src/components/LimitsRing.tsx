@@ -68,7 +68,7 @@ export function Ring({ share, size = 30, stroke = 3.5, colour, children }: {
   );
 }
 
-export function LimitsRing({ windows, now, accountLabel, context }: {
+export function LimitsRing({ windows, now, accountLabel, context, above }: {
   windows: LimitWindow[] | undefined;
   now: number;
   /** Whose plan this is, for the head of the card the press opens. */
@@ -76,6 +76,9 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
   /** How full this conversation's own window is. Null where nothing has
    *  measured it yet. */
   context?: ContextUse | null;
+  /** Open the card upwards: the ring sits under the message box, at the
+   *  bottom of the window. */
+  above?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -123,7 +126,7 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
 
       {open && (
         <div style={{
-          position: 'absolute', top: 36, right: 0, width: 288, zIndex: 40,
+          position: 'absolute', ...(above ? { bottom: 36 } : { top: 36 }), right: 0, width: 288, zIndex: 40,
           background: C.surface, border: `1px solid ${C.borderStrong}`, borderRadius: R.card,
           boxShadow: SHADOW.pop, padding: 14,
           display: 'flex', flexDirection: 'column', gap: 12,
