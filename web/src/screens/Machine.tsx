@@ -207,8 +207,8 @@ function Page(props: MachineProps) {
   // The computer the picker over the page holds.
   const fs = useFleet.getState();
   const only = (fs.focus && fs.hosts[fs.focus]) ? fs.focus : fs.order[0] ?? null;
-  const onlyName = only ? (fs.hosts[only]?.info?.name || fs.hosts[only]?.cfg.name || only) : null;
-  if (view === 'executors') return <Executors view={fleet} onView={onView} machine={onlyName} />;
+  // Under Computers, where no picker is drawn, so it is every computer's.
+  if (view === 'executors') return <Executors view={fleet} onView={onView} />;
   if (view === 'terminal') {
     return (
       <Terminal onPeek={onPeek} onNewChat={onNewChat} ticket={props.ticket}
@@ -244,7 +244,7 @@ function Page(props: MachineProps) {
     return (
       <>
         <Preferences only={['defaults', 'appearance', 'about', 'tools', 'security']} />
-        <Update />
+        <Update only={only} />
       </>
     );
   }

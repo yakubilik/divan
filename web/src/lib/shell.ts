@@ -320,7 +320,8 @@ export interface MachineTab {
  *  Tools and Security left the row under Settings on 26 Nov 2026 ("too
  *  complicated, I cannot find the thing I came for"), and the whole row went
  *  on 6 Dec 2026. Computers opens its other pages from its own buttons: a
- *  row's Screen and Folders, the quota's Change and Plan limits. Settings is
+ *  row's Screen and Folders, the quota's Change and Plan limits, the
+ *  executors' All. Settings is
  *  one page: General, This computer with its tools and security, and the
  *  update. The old addresses still open their page. */
 export const MACHINE_TABS: MachineTab[] = [

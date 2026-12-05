@@ -342,8 +342,15 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
   );
 }
 
-export function Update() {
-  const { hosts, order } = useFleet();
+export function Update({ only }: {
+  /** One computer's card, under the picker that holds it (Settings); absent:
+   *  every computer's, on the page of its own. */
+  only?: string | null;
+} = {}) {
+  const { hosts, order: all } = useFleet();
+  const order = only === undefined ? all : all.filter((k) => k === only);
+  // Settings already says when no computer is paired.
+  if (only !== undefined && !order.length) return null;
   const working = order.some((k) => hosts[k]?.status === 'connecting');
 
   if (!order.length) {
@@ -362,7 +369,7 @@ export function Update() {
     <>
       <SectionHeader
         kind="page" title="Update"
-        right={`${order.length} computer${order.length === 1 ? '' : 's'}`}
+        right={only === undefined ? `${order.length} computer${order.length === 1 ? '' : 's'}` : undefined}
       />
       <div style={{ fontSize: 14.5, lineHeight: 1.5, color: T.ink2, maxWidth: 620 }}>
         What each computer is running, and whether it matches origin/main. The daemon and the

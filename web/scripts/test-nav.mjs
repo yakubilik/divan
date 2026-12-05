@@ -463,6 +463,7 @@ const onComputers = (label) => () => click([...doc.querySelectorAll('[data-machi
 // answers; here it never has, so its row offers only Try again.
 await way('Computers › Plan limits', '/machine/machines', '/machine/fleet', onComputers('Plan limits'));
 await way('Computers › the quota\'s Change', '/machine/machines', '/machine/quota', onComputers('Change'));
+await way('Computers › the executors\' All', '/machine/machines', '/machine/executors', onComputers('All'));
 // The sections of one computer's settings, at the old address with its side
 // menu: Settings › General is New chats itself since 7 Nov 2026, with no row
 // leading into it, and the side menu is still how a kept link moves.
