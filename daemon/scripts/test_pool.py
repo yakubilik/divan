@@ -1010,7 +1010,9 @@ async def scenario_wait_it_out(db) -> None:
             await asyncio.wait_for(s.running, 10)
             return chat, built, events
 
-        chat, built, events = await run_until_limited({"acct-2": 1.0})
+        # Three seconds, not one: the sweep's stop and the plan after it must
+        # both land before the reset, also on a loaded machine.
+        chat, built, events = await run_until_limited({"acct-2": 3.0})
         waits = [d for e, d in events if e == "pool.waiting"]
         check(bool(waits) and waits[0]["same_account"] is True,
               "a limit back within the wait is waited out, not moved from", str(waits))
@@ -1019,12 +1021,19 @@ async def scenario_wait_it_out(db) -> None:
         check(len(built) >= 2 and all(p.account_id == "acct-2" for p in built) and built[-1].prompts,
               "and carries on there once it resets", str([(p.account_id, len(p.prompts)) for p in built]))
 
-        # The reset can land between the caller's reading and the plan's own:
-        # a sign-in with room again is stayed on, not moved from.
+        # The reset can land between `_pool_pick`'s reading and the plan's
+        # own: a sign-in with room again is stayed on, not moved from. Only
+        # that reading earns the stay; without one (a provider refusal) a
+        # sign-in whose windows show room is still moved from.
         racer = stub_host(db, accounts, {}, order={"claude": ["acct-2", "acct-3"]})
         racer.limits["acct-2"] = spent(-1.0)
-        check(await racer._pool_plan("claude", "acct-2") == "acct-2",
+        check(await racer._pool_plan("claude", "acct-2", blocked_at=time.time() - 2.0) == "acct-2",
               "a limit that reset just before the plan is stayed on, not moved from")
+        check(await racer._pool_plan("claude", "acct-2") == "acct-3",
+              "a sign-in that refused with room on record is still moved from")
+        racer.limits["acct-2"] = {}
+        check(await racer._pool_plan("claude", "acct-2", blocked_at=time.time() - 2.0) == "acct-3",
+              "no known window that reset, no stay")
 
         chat, built, events = await run_until_limited({"acct-2": 4 * HOUR, "acct-3": 1.0})
         waits = [d for e, d in events if e == "pool.waiting"]

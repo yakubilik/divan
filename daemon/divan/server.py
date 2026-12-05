@@ -1042,9 +1042,10 @@ class Server:
         # here. Ask the service before acting on it: a week reset early, or a
         # window that has room again, is only ever seen this way.
         await self._recheck_blocked(provider, [current])
-        if not self.pool.state(current, provider).blocked:
+        seen = time.time()
+        if not self.pool.state(current, provider, seen).blocked:
             return None
-        plan = await self._pool_plan(provider, current)
+        plan = await self._pool_plan(provider, current, blocked_at=seen)
         # A wait no longer than the one the person accepts on a sign-in
         # (`wait_under_s`) is waited out: moving to another tool is for good.
         if (isinstance(plan, poolmod.Wait) and not plan.stay
@@ -1094,7 +1095,8 @@ class Server:
         if blocked:
             await asyncio.gather(*(self._fresh_usage(k) for k in blocked), return_exceptions=True)
 
-    async def _pool_plan(self, provider: str, current: str) -> "str | poolmod.Wait | poolmod.Stop":
+    async def _pool_plan(self, provider: str, current: str,
+                         blocked_at: float | None = None) -> "str | poolmod.Wait | poolmod.Stop":
         """What a chat on a spent sign-in does next.
 
         Prefer a short wait, then another sign-in, then the earliest reset.
@@ -1104,13 +1106,18 @@ class Server:
         With none left, the earliest moment any of them comes back, so the chat
         picks itself up then instead of stopping for good. Stop when no
         eligible account says when it will be back.
+
+        `blocked_at` is when `_pool_pick` last read `current` as blocked by
+        its stored windows. Only that caller passes it: after a provider
+        refusal (`_pool_next_for`) the refusal itself is the evidence, and a
+        sign-in whose windows show room must still be moved from.
         """
         now = time.time()
         st = self.pool.state(current, provider, now)
-        if not st.blocked:
-            # The caller saw it blocked a moment ago, but its window reset
-            # between that reading and this one (a wait that ended right at
-            # the reset, a slow recheck in between). It has room: stay.
+        if (blocked_at is not None and not st.blocked
+                and self.pool.state(current, provider, blocked_at).blocked):
+            # A known window reset between the caller's reading and this one
+            # (a slow recheck in between). It has room again: stay.
             return current
         if st.until and 0 < st.until - now <= self.pool.settings.wait_under_s:
             return poolmod.Wait(st.until, True)
