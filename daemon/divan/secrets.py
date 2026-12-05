@@ -22,7 +22,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import lang
+from . import keychain, lang
 
 log = logging.getLogger("rac.secrets")
 
@@ -151,7 +151,7 @@ def service_for(kind: str, value: str) -> str:
 
 def placeholder(kind: str, service: str, stored: bool = True) -> str:
     if stored:
-        return f"[secret {kind} {service} — read with: security find-generic-password -s {service} -w]"
+        return f"[secret {kind} {service} — read with: security find-generic-password -s {service} -w{keychain.hint()}]"
     return f"[secret {kind} {service} — not saved: the keychain refused it]"
 
 
@@ -251,11 +251,14 @@ class Keychain:
     def store(self, service: str, value: str) -> None:
         if service in self.stored:
             return
+        # The keychain file, when one is named, goes last (keychain.py); on the
+        # `-i` line it is quoted the way `security`'s own reader unquotes it.
+        named = keychain.args()
         line = (f"add-generic-password -U -a {self.account} -s {service} -l {service} "
-                f"-X {value.encode().hex()}\n")
+                f"-X {value.encode().hex()}{_interactive_word(named)}\n")
         if len(line) > self.LINE_MAX:
             self._run(["/usr/bin/security", "add-generic-password", "-U", "-a", self.account,
-                       "-s", service, "-l", service, "-X", value.encode().hex()], None)
+                       "-s", service, "-l", service, "-X", value.encode().hex(), *named], None)
             self.stored.add(service)
             return
         self._run(["/usr/bin/security", "-i"], line)
@@ -270,6 +273,13 @@ class Keychain:
         if r.returncode != 0:
             # Only the exit code: on a cut line stderr repeats part of the value.
             raise KeychainError(f"security exited {r.returncode}")
+
+
+def _interactive_word(named: list[str]) -> str:
+    """The keychain file as the last word of a `security -i` line, or ""."""
+    if not named:
+        return ""
+    return ' "' + named[0].replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 _default: Keychain | None = None
