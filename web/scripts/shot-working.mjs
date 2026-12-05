@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-/** A picture of a turn's steps in the chat — a finished run, the answer and a
- *  run still going — closed and pressed open, in both themes.
+/** A picture of agent work in the chat — a turn still running, where the
+ *  agent's mark pulses instead of step rows, and the same turn finished — in
+ *  both themes.
  *
- *     node scripts/shot-steps.mjs [out-dir]
+ *     node scripts/shot-working.mjs [out-dir]
  *
  *  Not a check. */
 import { execFileSync, spawn } from 'node:child_process';
@@ -12,7 +13,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const build = join(web, '.test-build', 'steps-shot');
+const build = join(web, '.test-build', 'working-shot');
 const out = resolve(process.argv[2] || build);
 mkdirSync(build, { recursive: true });
 mkdirSync(out, { recursive: true });
@@ -26,7 +27,7 @@ const chrome = [
 if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
 execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-  'scripts/steps-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
+  'scripts/working-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
   `--outfile=${join(build, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
   '--define:import.meta.env.DEV=false', '--loader:.png=dataurl', '--log-level=warning',
 ], { cwd: web, stdio: 'inherit' });
@@ -67,12 +68,12 @@ const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: tr
 const page = (m, p) => cdp(m, p, sessionId);
 try {
   for (const scheme of ['dark', 'light']) {
-    for (const open of ['', '1']) {
-      await page('Emulation.setDeviceMetricsOverride', { width: 820, height: open ? 1000 : 520, deviceScaleFactor: 2, mobile: false });
-      await page('Page.navigate', { url: `http://127.0.0.1:${port}/?theme=${scheme}${open ? '&open=1' : ''}` });
+    for (const done of ['', '1']) {
+      await page('Emulation.setDeviceMetricsOverride', { width: 820, height: 520, deviceScaleFactor: 2, mobile: false });
+      await page('Page.navigate', { url: `http://127.0.0.1:${port}/?theme=${scheme}${done ? '&done=1' : ''}` });
       await new Promise((r) => setTimeout(r, 2500));
       const shot = await page('Page.captureScreenshot', { format: 'png' });
-      const file = join(out, `steps${open ? '-open' : ''}${scheme === 'dark' ? '' : '-light'}.png`);
+      const file = join(out, `chat-${done ? 'done' : 'working'}${scheme === 'dark' ? '' : '-light'}.png`);
       writeFileSync(file, Buffer.from(shot.data, 'base64'));
       console.log(file);
     }
