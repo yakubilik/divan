@@ -18,7 +18,7 @@ from typing import NamedTuple
 import httpx
 import jwt
 
-from . import legacy
+from . import keychain, legacy
 from .secrets import FAMILIES, find as find_secrets
 
 # The daemon's data home by name, now and before the rename: the migration
@@ -879,6 +879,12 @@ PRINTS_SECRET = (
     "chip that copies the value on a tap.")
 
 
+def _prints_secret_reason() -> str:
+    """PRINTS_SECRET, its example naming the keychain file when DIVAN_KEYCHAIN is set:
+    in a person's daemon the bare command exits 44 and the agent gets no key."""
+    return PRINTS_SECRET.replace("-s NAME -w)", f"-s NAME -w{keychain.hint()})")
+
+
 def prints_secret(cmd: str) -> str | None:
     """Why this command must not run: it would print a keychain value. Else None.
 
@@ -912,11 +918,11 @@ def prints_secret(cmd: str) -> str | None:
             stderr_only = words[-1] == "2"
             if not stderr_only or "-w" not in args:
                 continue    # into a file: not the transcript
-            return PRINTS_SECRET
+            return _prints_secret_reason()
         if nxt and nxt[1] == "|":
             if _command(nxt[0])[0] not in _SHOWS:
                 continue
-        return PRINTS_SECRET
+        return _prints_secret_reason()
     return None
 
 

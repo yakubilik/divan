@@ -142,7 +142,7 @@ def service_for(kind: str, value: str) -> str:
 
 def placeholder(kind: str, service: str, stored: bool = True) -> str:
     if stored:
-        return f"[secret {kind} {service} — read with: security find-generic-password -s {service} -w]"
+        return f"[secret {kind} {service} — read with: security find-generic-password -s {service} -w{keychain.hint()}]"
     return f"[secret {kind} {service} — not saved: the keychain refused it]"
 
 

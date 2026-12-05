@@ -138,3 +138,77 @@ def test_agent_guidance_names_the_file_and_is_still_guarded(named):
 def test_agent_guidance_unset_is_unchanged(monkeypatch):
     monkeypatch.delenv("DIVAN_KEYCHAIN", raising=False)
     assert "`$(security find-generic-password -s NAME -w)`" in preamble.secret_line()
+
+
+SVC = "rac-secret-openai-0123abcd"
+OLD_PLACEHOLDER = f"[secret openai {SVC} — read with: security find-generic-password -s {SVC} -w]"
+
+
+def test_capture_placeholder_unset_is_unchanged(monkeypatch):
+    monkeypatch.delenv("DIVAN_KEYCHAIN", raising=False)
+    assert secrets.placeholder("openai", SVC) == OLD_PLACEHOLDER
+
+
+def test_capture_placeholder_names_the_file(named):
+    text = secrets.placeholder("openai", SVC)
+    assert f"read with: security find-generic-password -s {SVC} -w {KC}]" in text
+    # still recognised as a placeholder: not captured again, shown as a lock in titles
+    assert secrets._PLACEHOLDER.fullmatch(text)
+    assert secrets.shown(f"key: {text}") == "key: 🔒 OpenAI key"
+    assert secrets.find(f"key: {text}") == []
+
+
+def test_capture_placeholder_quotes_a_path_with_spaces(monkeypatch):
+    monkeypatch.setenv("DIVAN_KEYCHAIN", "/tmp/my keys/divan.keychain-db")
+    text = secrets.placeholder("openai", SVC)
+    assert f"-w '/tmp/my keys/divan.keychain-db']" in text
+    assert secrets._PLACEHOLDER.fullmatch(text)
+
+
+def test_prints_secret_refusal_unset_is_unchanged(monkeypatch):
+    monkeypatch.delenv("DIVAN_KEYCHAIN", raising=False)
+    reason = security.prints_secret("security find-generic-password -s x -w")
+    assert reason == security.PRINTS_SECRET
+    assert "`KEY=$(security find-generic-password -s NAME -w) your-command`" in reason
+
+
+def test_prints_secret_refusal_names_the_file(named):
+    for cmd in ("security find-generic-password -s x -w",
+                "security find-generic-password -s x -w 2>/dev/null",
+                f"security find-generic-password -s x -w {KC} | cat"):
+        reason = security.prints_secret(cmd)
+        assert f"`KEY=$(security find-generic-password -s NAME -w {KC}) your-command`" in reason
+    # the example it gives is itself allowed
+    assert not security.prints_secret(f"KEY=$(security find-generic-password -s NAME -w {KC}) your-command")
+
+
+def test_scrub_report_names_the_file(named):
+    from divan import scrub
+    report = scrub.render({}, scrub.Run(apply=False))
+    assert f"`security find-generic-password -s <service> -w {KC}`" in report
+
+
+def test_scrub_report_unset_is_unchanged(monkeypatch):
+    from divan import scrub
+    monkeypatch.delenv("DIVAN_KEYCHAIN", raising=False)
+    report = scrub.render({}, scrub.Run(apply=False))
+    assert "`security find-generic-password -s <service> -w`." in report
+
+
+def test_accounts_unset_argv_is_unchanged(calls, monkeypatch, tmp_path):
+    monkeypatch.delenv("DIVAN_KEYCHAIN", raising=False)
+    monkeypatch.setattr(acct.sys, "platform", "darwin")
+    monkeypatch.setattr(acct, "machine_home", lambda _: tmp_path)
+    monkeypatch.setattr(acct, "machine_home_moved", lambda _: None)
+    account = acct.Account(id="fixture", provider="claude", label="Example", logged_in=True)
+    service = acct.keychain_service(account)
+    acct._keychain_read(service)
+    acct._keychain_exists(service)
+    acct._keychain_delete(service)
+    acct._transfer_snapshot(account)
+    assert [argv for argv, _ in calls] == [
+        ["security", "find-generic-password", "-s", service, "-w"],
+        ["security", "find-generic-password", "-s", service],
+        ["security", "delete-generic-password", "-s", service],
+        ["security", "find-generic-password", "-s", service],
+        ["security", "find-generic-password", "-s", service, "-w"]]

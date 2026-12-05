@@ -41,6 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import secrets
+from .keychain import hint as keychain_hint
 
 LIVE_SECONDS = 600
 REPORT = "secret-report.md"
@@ -531,7 +532,7 @@ def render(all_found: dict[str, Found], run: Run) -> str:
         f"Last run {_day(time.time())} ({'apply' if run.apply else 'dry run'}). "
         "Every key below was in a transcript, log or the chat database. Rotate it at its "
         "provider. The old value, until you delete it, is in the login keychain: "
-        "`security find-generic-password -s <service> -w`.",
+        f"`security find-generic-password -s <service> -w{keychain_hint()}`.",
         "",
         "| kind | fingerprint | keychain service | files | first seen | last seen | keychain |",
         "|---|---|---|---|---|---|---|",
