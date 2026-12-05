@@ -1300,11 +1300,9 @@ async def scenario_codex_edges(db) -> None:
         # The person's own settings.
         check(stays(await pick(accounts=world(api_key="sk-test"), use_overage="never")),
               "a Codex key that bills per call is not used where spending is 'never'")
-        check(stays(await pick(accounts=world(api_key="sk-test"))),
-              "…nor, by default, where spending past a plan is allowed")
-        plan = await pick(accounts=world(api_key="sk-test"), allow_api_fallback=True)
+        plan = await pick(accounts=world(api_key="sk-test"))
         check(isinstance(plan, dict) and plan["account_id"] == "cx",
-              "…and is, once the person allows moving to a metered key", str(plan))
+              "…and is, where spending past a plan is allowed", str(plan))
         check(stays(await pick(limits={"acct-2": spent(4), "acct-3": spent(0.1)}, wait_under_s=900)),
               "a limit back within the wait the person accepts is waited out, not left")
         plan = await pick(perm="plan")

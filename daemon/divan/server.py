@@ -1026,12 +1026,14 @@ class Server:
         has a conversation all the same. A chat of an agent the Codex sign-in
         cannot find stays, or it would quietly stop being that agent; and a
         Codex sign-in that bills per call is not used where the person said
-        "never" to spending past a plan."""
+        "never" to spending past a plan. It is used by default otherwise:
+        `allow_api_fallback` governs moving a chat that has a conversation,
+        not this first turn."""
         if (chat.get("provider") or "claude") != "claude" or self.db.tail_events(chat["id"], self.SPOKEN, 1):
             return None
         exclude = {aid for aid, a in self.accounts.items()
                    if a.provider == "codex" and a.api_key and self.pool.must_not_spend(aid)}
-        aid = await self._pool_next("codex", exclude)
+        aid = await self._pool_next("codex", exclude, metered_ok=True)
         if not aid:
             return None
         agent_id = chat.get("agent_id")
@@ -1156,7 +1158,8 @@ class Server:
             return await self._pool_pick(chat) or current
         return await self._pool_plan(provider, current)
 
-    async def _pool_next(self, provider: str, exclude: set[str]) -> str | None:
+    async def _pool_next(self, provider: str, exclude: set[str],
+                         metered_ok: bool = False) -> str | None:
         """The next sign-in worth moving to, confirmed to still be signed in.
 
         The pool ranks accounts on what their plans last reported. Whether a
@@ -1167,7 +1170,7 @@ class Server:
         # A sign-in stored as spent may have room again by now; the ranking
         # below is only as good as the readings it ranks on.
         await self._recheck_blocked(provider, [a for a in self.pool.order(provider) if a not in exclude])
-        for aid in self.pool.candidates(provider, exclude)[:self.pool.settings.max_hops]:
+        for aid in self.pool.candidates(provider, exclude, metered_ok=metered_ok)[:self.pool.settings.max_hops]:
             a = self.accounts.get(aid)
             if a is None:
                 continue
@@ -1175,7 +1178,8 @@ class Server:
                 await asyncio.to_thread(acct.refresh, a)
             except Exception:
                 continue
-            if a.logged_in and self.pool.allows_fallback(aid) and not self.pool.state(aid, provider).blocked:
+            if (a.logged_in and (metered_ok or self.pool.allows_fallback(aid))
+                    and not self.pool.state(aid, provider).blocked):
                 return aid
         return None
 

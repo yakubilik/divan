@@ -415,12 +415,14 @@ class Pool:
         return out
 
     def candidates(self, provider: str, exclude: set[str] | None = None,
-                   now: float | None = None) -> list[str]:
+                   now: float | None = None, metered_ok: bool = False) -> list[str]:
         """The accounts a chat could be handed to, best first.
 
         Free accounts in the pool's own order, then the ones nothing is known
         about — an account that has never run is a guess either way, and a
         guess is worth less than a measurement that says there is room.
+        `metered_ok` lets a pay-per-call key in without `allow_api_fallback`;
+        the caller then answers for the person's spending choice itself.
 
         """
         now = now or time.time()
@@ -428,7 +430,7 @@ class Pool:
         free: list[str] = []
         unknown: list[str] = []
         for aid in self.order(provider):
-            if aid in exclude or not self.allows_fallback(aid):
+            if aid in exclude or not (metered_ok or self.allows_fallback(aid)):
                 continue
             st = self.state(aid, provider, now)
             if st.unknown:
