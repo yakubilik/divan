@@ -1,6 +1,7 @@
 import { t } from './i18n';
 import { create } from 'zustand';
 import { setPacks } from './lang';
+import { brandVersion, setBrand } from './brand';
 import { RacClient, dialable, type ConnStatus } from './ws';
 import { localCwdToAdopt, usePrefs } from './prefs';
 import type {
@@ -585,6 +586,11 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
       // computer's (lib/lang.ts). A daemon from before lang.get just says no.
       c.call('lang.get', { lang: 'tr' })
         .then((r: any) => setPacks('tr', r?.packs))
+        .catch(() => {});
+      // The computer's brand pack, if it has one (lib/brand.ts); an empty
+      // answer keeps the brand this browser has.
+      c.call('brand.get', { have: brandVersion() || undefined })
+        .then((r: any) => setBrand(r))
         .catch(() => {});
     }
   });
