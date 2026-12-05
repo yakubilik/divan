@@ -29,7 +29,7 @@ the English of their string tables.
 | The app's screens | `app/src/i18n.ts` | `<lang>/app/i18n.json`, then `<lang>/app/i18n-talk.json` |
 | The panel's screens | `web/src/lib/i18n.ts` | `<lang>/web/i18n.json` |
 | Daemon error codes | `ERR_KEYS` / `ERR_GENERAL` in both tables | the same two packs (`err…` keys) |
-| Push notifications | `PUSH_TEXT`, `LINK_PUSH_TEXT`, `TUNNEL_PUSH_TEXT`, `CAPTCHA_PUSH_TEXT` in `daemon/divan/server.py` | `<lang>/daemon/server.json`: `push_text`, `link_push`, `tunnel_push`, `captcha_push` |
+| Push notifications | `PUSH_TEXT`, `LINK_PUSH_TEXT`, `TUNNEL_PUSH_TEXT`, `CAPTCHA_PUSH_TEXT`, `HANDOVER_PUSH_TEXT` in `daemon/divan/server.py` | `<lang>/daemon/server.json`: `push_text`, `link_push`, `tunnel_push`, `captcha_push`, `handover_push` |
 | The queue's pushes | `PUSH_LINE` in `ustabasi/ustabasi/notify.py` | `<lang>/daemon/server.json`: `ustabasi_push` |
 
 A queue push is the ticket's title and the words for what happened (`PUSH_LINE`);
