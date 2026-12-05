@@ -735,6 +735,15 @@ class DB:
         return {p for row in self._c.execute(query, args)
                 for p in attachments.view_paths(json.loads(row["payload"]))}
 
+    def chats_that_showed(self, path: str) -> list[str]:
+        """The chats with an event whose attachments name this exact path."""
+        with self._lock:
+            rows = self._c.execute(
+                "SELECT DISTINCT e.chat_id FROM events e, json_each(e.payload, '$.attachments') a "
+                "WHERE json_type(e.payload, '$.attachments')='array' "
+                "AND json_extract(a.value, '$.path')=?", (path,)).fetchall()
+        return [r["chat_id"] for r in rows]
+
     def delete_chat(self, cid: str) -> set[Path]:
         """Delete a confirmed chat and return copies whose last owner went away."""
         with self._lock, self._c:

@@ -797,7 +797,12 @@ Files stay under `~/.divan/uploads/<chat_id>/`.
 `GET /files?path=<abs>&token=<token>[&download=1]` serves a file to a client.
 Two kinds qualify: anything under the uploads folder (the phone sent it), and
 anything the path policy allows — inside an allowed root, outside every denied
-path, not a secret (`.env*`, keys, `.git/`, `.ssh/`, …). `download=1` sets a
+path, not a secret (`.env*`, keys, `.git/`, `.ssh/`, …). A third: a file in a
+chat's own TMPDIR (`~/.divan/scratch/<chat_id>/`, which the policy otherwise
+keeps out with the rest of the divan home), but only one that same chat's
+messages carry as an attachment and only while it is still inside that chat's
+folder after symlinks are resolved; another chat's folder, `scratch/` itself
+and the rest of the home stay refused. `download=1` sets a
 `Content-Disposition: attachment` so a browser saves instead of showing. Only a
 picture, a recording, a PDF or plain text is ever shown; anything else (an HTML
 page, an SVG) is an attachment whatever was asked, and every answer carries
@@ -807,7 +812,8 @@ it. `/peer/<id>/files` holds a peer's file to the same rule.
 
 The agent has no upload button. To show a file it writes the path into its
 message as Markdown — `![caption](/abs/path.png)` or `[name](/abs/path.pdf)` —
-and the daemon lifts every such path that the policy would serve into
+and the daemon lifts every such path that the policy would serve, or that
+lies in the answering chat's own TMPDIR, into
 `message.assistant.attachments[]`, each `{path, name, size, kind, url}` with the
 same shape as an upload. The text is left as written. A client shows images
 inline and the rest as an openable chip; a client that does not know about
