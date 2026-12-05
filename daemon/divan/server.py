@@ -8,7 +8,9 @@ import json
 import logging
 import mimetypes
 import platform
+import base64
 import hashlib
+import hmac
 import re
 import shutil
 import sqlite3
@@ -435,6 +437,8 @@ class Server:
         self.tunnel_lock = TunnelLock()
         self.tunnel_access = TunnelAccess()
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
+        # What a tunnel sign-in's browser token is derived from (`tunnel_pair`).
+        self.pair_key = plane_gw.load_key(CONFIG_DIR / "tunnel-pair.key")
         from .plane_sync import PlaneSync
         self.plane_sync = PlaneSync(
             self.cfg, repos_for=lambda slug: list((self.db.divan.find_project(slug) or {}).get("repos") or []),
@@ -454,6 +458,8 @@ class Server:
         self.app.websocket("/talk")(self.talk.endpoint)
         self.app.get("/health")(lambda: {"ok": True, "version": __version__})
         self.app.get("/lan/proof")(self.lan_proof)
+        self.app.post("/tunnel/pair")(self.tunnel_pair)
+        self._pairing = asyncio.Lock()
         self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
         self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
         self.app.post("/upload")(self.upload_request)
@@ -3155,6 +3161,51 @@ class Server:
             return JSONResponse({"error": "unknown"}, status_code=404)
         proof = hashlib.sha256(f"{dev.token_hash}:{nonce}".encode()).hexdigest()
         return JSONResponse({"proof": proof})
+
+    async def tunnel_pair(self, request: Request) -> JSONResponse:
+        """Pair the panel of somebody Cloudflare Access signed in, by itself.
+
+        The panel behind the tunnel needs a device token as well as the Access
+        sign-in, and the `web --at` link that carried one loses it across the
+        Access login. So a tunnelled request whose Access token `TunnelGate`
+        verified for a mail on `tunnel_access_emails` — the case where the mail
+        alone lets a person in — is given a tunnel device for that mail and
+        this hostname (`Config.access_device`), the same kind `web --at` makes.
+
+        Nothing else is: off the tunnel, without Access, without a mail list,
+        or a mail not on it is a 404, as if the route were not here. The token
+        and the lock check every connection made with it as before.
+        """
+        try:
+            via = tunnel_via(request.headers.get("cf-connecting-ip"),
+                             request.client.host if request.client else None)
+        except ForgedTunnel:
+            return JSONResponse({"detail": "forbidden"}, status_code=403)
+        email = ACCESS_EMAIL.get()
+        want = self.cfg.tunnel_access()
+        signs_in = (want is not None and bool(want[1]) and all(t and a for t, a in want[0])
+                    and bool(email) and email in want[1])
+        if via is None or not signs_in:
+            return JSONResponse({"error": "not_here"}, status_code=404)
+        host = (request.headers.get("host") or "").split(":")[0].strip().lower()
+        # Only the page this hostname served may ask: another site posting here
+        # with the person's Access cookie gets nothing it could read anyway,
+        # but is not let make a device either.
+        if (not re.fullmatch(r"[a-z0-9.-]{1,253}", host)
+                or request.headers.get("origin") != f"https://{host}"):
+            return JSONResponse({"error": "wrong_origin"}, status_code=403)
+
+        def token_of(device_id: str) -> str:
+            mac = hmac.new(self.pair_key, f"tunnel-pair:{device_id}".encode(), hashlib.sha256)
+            return base64.urlsafe_b64encode(mac.digest()).decode().rstrip("=")
+
+        async with self._pairing:
+            known = {d.id for d in self.cfg.devices.values() if d.access_for == f"{email} {host}"}
+            dev, token = self.cfg.access_device(email, host, token_of)
+        if dev.id not in known:
+            log.warning("tunnel device %s (%s) paired for %s, signed in by Access at %s",
+                        dev.name, dev.id, email, host)
+        return JSONResponse({"t": token, "d": dev.id}, headers={"Cache-Control": "no-store"})
 
     # ── websocket ──────────────────────────────────────────────────────────
     async def ws_endpoint(self, ws: WebSocket) -> None:

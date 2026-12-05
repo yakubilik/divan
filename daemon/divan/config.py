@@ -17,6 +17,7 @@ import sys
 import time
 import tempfile
 import tomllib
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -169,6 +170,10 @@ class Device:
     # only once. The second is a list of `tunnel_key`s: a v6 address is its /64.
     last_addr: str | None = None
     seen_addrs: list[str] = field(default_factory=list)
+    # "<mail> <hostname>" for the browser device a tunnel sign-in paired by
+    # itself (`access_device`): the one every later sign-in of that mail at
+    # that hostname is given again.
+    access_for: str | None = None
 
 
 # How many addresses a tunnel device is remembered at. A browser that has been
@@ -515,15 +520,45 @@ class Config:
     def hash_token(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def add_device(self, name: str, tunnel: bool = False) -> tuple[Device, str]:
-        token = secrets.token_urlsafe(32)
+    def add_device(self, name: str, tunnel: bool = False, access_for: str | None = None,
+                   token_of: Callable[[str], str] | None = None) -> tuple[Device, str]:
+        """A new device and its token. `token_of`, given the new id, makes the
+        token instead of chance: see `access_device`."""
+        did = secrets.token_hex(6)
+        token = token_of(did) if token_of else secrets.token_urlsafe(32)
         dev = Device(
-            id=secrets.token_hex(6), name=name,
-            token_hash=self.hash_token(token), created_at=time.time(), tunnel=tunnel,
+            id=did, name=name, token_hash=self.hash_token(token), created_at=time.time(),
+            tunnel=tunnel, access_for=access_for,
         )
         self.devices[dev.id] = dev
         self.save()
         return dev, token
+
+    def access_device(self, email: str, host: str, token_of: Callable[[str], str]) -> tuple[Device, str]:
+        """The tunnel browser device for `email` signed in by Access at `host`.
+
+        One per mail and hostname, however many browsers and reloads ask: the
+        token is `token_of(device id)`, a keyed hash the caller holds the key
+        to, so the device found here hands out the same token it was made with
+        and nothing is stored that a token could be read back from. Handing out
+        a fresh token instead would cut off the person's other browser, and
+        every stale token it then sent would count towards the tunnel lock.
+
+        A row whose token no longer matches (the key was replaced) is dropped
+        and made again. A revoked device has no row, so the next sign-in makes
+        a new one: the mail list, not the device, is what lets a person in.
+        """
+        self.reload_devices()
+        who = f"{email} {host}"
+        for dev in list(self.devices.values()):
+            if dev.access_for != who:
+                continue
+            token = token_of(dev.id)
+            h = self.hash_token(token)
+            if dev.tunnel and secrets.compare_digest(dev.token_hash, h) and h not in self.revoked_tokens:
+                return dev, token
+            self.revoke(dev.id, remember=False)
+        return self.add_device(f"{email} at {host}", tunnel=True, access_for=who, token_of=token_of)
 
     def find_device_by_token(self, token: str) -> Device | None:
         """The device this token belongs to, as the file says now.

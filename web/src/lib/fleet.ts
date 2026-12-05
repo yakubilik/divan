@@ -256,6 +256,30 @@ function hostFromHash(): HostConfig | null {
   return Number.isFinite(cfg.port) && cfg.port > 0 ? cfg : null;
 }
 
+/** A pairing the tunnel's Cloudflare Access sign-in stands for: the daemon
+ *  answers `POST /tunnel/pair` only for a mail on its `tunnel_access_emails`,
+ *  with the device it keeps for that mail and this hostname (see
+ *  `tunnel_pair` in daemon/divan/server.py). The `web --at` link's fragment
+ *  does not survive the Access login, so without this the person who just
+ *  signed in met the setup screen. Anything but a token is no pairing, and the
+ *  setup screen is shown as before. Only on https: the tunnel is the only door
+ *  served over it. */
+async function hostFromSignIn(): Promise<HostConfig | null> {
+  if (typeof location === 'undefined' || location.protocol !== 'https:') return null;
+  try {
+    const r = await fetch('/tunnel/pair', { method: 'POST', cache: 'no-store' });
+    const j = r.ok ? await r.json() : null;
+    if (typeof j?.t !== 'string' || !j.t) return null;
+    return {
+      token: j.t, host: location.hostname, name: location.hostname,
+      port: Number(location.port || 443), device_id: typeof j.d === 'string' ? j.d : undefined,
+    };
+  } catch { return null; }
+}
+
+/** Set while `boot` waits on `hostFromSignIn`, so a second call does not ask again. */
+let booting = false;
+
 export const useFleet = create<FleetState>((set, get) => ({
   hosts: {},
   order: [],
@@ -266,35 +290,27 @@ export const useFleet = create<FleetState>((set, get) => ({
   ready: false, removalNotice: null,
 
   boot: () => {
-    if (get().ready) return;
+    if (get().ready || booting) return;
     const stored = loadHosts();
     const fromUrl = hostFromHash();
+    if (!stored.length && !fromUrl) {
+      // Nothing paired: behind the tunnel, the Access sign-in may be enough.
+      booting = true;
+      void hostFromSignIn().then((cfg) => {
+        booting = false;
+        if (cfg) saveHosts([cfg]);
+        start(cfg ? [cfg] : [], set, get);
+      });
+      return;
+    }
     const all = [...stored];
     if (fromUrl) {
       const i = all.findIndex((h) => hostKey(h) === hostKey(fromUrl));
       if (i >= 0) all[i] = fromUrl; else all.push(fromUrl);
       saveHosts(all);
     }
-    const hosts: Record<string, HostSlot> = {};
-    for (const cfg of all) hosts[hostKey(cfg)] = emptySlot(cfg);
-    const order = all.map(hostKey);
-    const kept = loadFocus();
-    set({ hosts, order, ready: true, focus: kept && hosts[kept] ? kept : (order[0] ?? null) });
-    // Only a directory can bring a computer that is not in storage.
-    if (kept && !hosts[kept] && directoryKey(get())) set({ pending: kept });
-    for (const cfg of all) attach(cfg, set, get);
-
-    // Dev server only: `npm run dev` runs on its own origin with no pairing in
-    // the URL, so a gitignored public/dev-host.json stands in for one. Vite
-    // strips this whole block from a production build.
-    if (import.meta.env.DEV && !all.length) {
-      fetch('/dev-host.json')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((cfg) => { if (cfg?.token && cfg?.host) get().addHost(cfg); })
-        .catch(() => {});
-    }
+    start(all, set, get);
   },
-
   addHost: (cfg) => {
     set({ removalNotice: null });
     const key = hostKey(cfg);
@@ -544,6 +560,28 @@ function firstArg(input: any): string {
 function fmtCost(v: any): string {
   const n = Number(v);
   return Number.isFinite(n) ? `$${n.toFixed(3)}` : '';
+}
+
+/** Show what is paired, and connect to it. */
+function start(all: HostConfig[], set: Setter, get: () => FleetState) {
+  const hosts: Record<string, HostSlot> = {};
+  for (const cfg of all) hosts[hostKey(cfg)] = emptySlot(cfg);
+  const order = all.map(hostKey);
+  const kept = loadFocus();
+  set(() => ({ hosts, order, ready: true, focus: kept && hosts[kept] ? kept : (order[0] ?? null) }));
+  // Only a directory can bring a computer that is not in storage.
+  if (kept && !hosts[kept] && directoryKey(get())) set(() => ({ pending: kept }));
+  for (const cfg of all) attach(cfg, set, get);
+
+  // Dev server only: `npm run dev` runs on its own origin with no pairing in
+  // the URL, so a gitignored public/dev-host.json stands in for one. Vite
+  // strips this whole block from a production build.
+  if (import.meta.env.DEV && !all.length) {
+    fetch('/dev-host.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => { if (cfg?.token && cfg?.host) get().addHost(cfg); })
+      .catch(() => {});
+  }
 }
 
 function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
