@@ -8,7 +8,8 @@ import type { Item } from '../lib/timeline';
 import { Bubble, Prose, withSecrets } from './Bubble';
 import { Lightbox, type Shot } from './Lightbox';
 import { ShareContext } from './ShareChip';
-import { fileUrl } from '../lib/actions';
+import { fileUrl, send } from '../lib/actions';
+import { Widget } from './Widget';
 import { bubbleSize, isPhoto, isVideo, viewerSources } from '../lib/media-size';
 import { filedBy, type Filed } from '../lib/filed';
 import { NOTICE_WORD, ticketNotice, type TicketNotice } from '../lib/notice';
@@ -828,6 +829,10 @@ export function Timeline({ items, hostKey, chatId, onRespond, tickets, busy = fa
           return <Steps key={b.id} steps={b.steps} live={live} lang={lang} prevTs={before} link={link} />;
         }
         prevTs = b.item.ts;
+        if (b.kind === 'card') {
+          return <Widget key={b.item.id} tool={b.item.tool} input={b.item.input} failed={b.item.isError} hostKey={hostKey}
+                         onSend={chatId ? (text) => { void send(hostKey, chatId, text).catch(() => {}); } : undefined} />;
+        }
         return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before} />;
       })}
       {waiting && <Waiting lang={lang} since={prevTs ?? mounted} />}
