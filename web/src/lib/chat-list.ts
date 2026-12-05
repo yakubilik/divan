@@ -185,7 +185,10 @@ export function sections(chats: Chat[], groups: Group[], hostKey: string, search
     out.push({ key: '__loose', title: out.length ? 'Daily' : 'Chats', hostKey, chats: byRecency(daily), kind: 'loose' });
   }
   if (quiet.length) out.push({ key: '__archive', title: 'Archive', hostKey, chats: quiet, kind: 'archive' });
-  if (jobs.length) out.push({ key: '__background', title: 'Background', hostKey, chats: jobs, kind: 'archive' });
+  // A job's chat speaks in the owner's home chat; its own is not a heading
+  // anybody wants to scroll past, only something a search may turn up
+  // (Yakup, 5 Dec 2026).
+  if (jobs.length && searching) out.push({ key: '__background', title: 'Background', hostKey, chats: jobs, kind: 'archive' });
   return out;
 }
 
