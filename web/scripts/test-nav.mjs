@@ -199,7 +199,6 @@ const row = (title) => [...((pane()?.querySelector('.dv-chatlist') ?? pane())?.q
   .find((b) => (b.textContent ?? '').includes(title) && !b.getAttribute('aria-label')) ?? null;
 const machineTab = (label) => [...doc.querySelectorAll('[aria-label="Machine"] button')]
   .find((b) => (b.firstChild?.textContent ?? '').trim() === label) ?? null;
-const subLink = (view) => doc.querySelector(`nav a[href="/machine/${view}"]`);
 const wordBtn = () => header()?.querySelector('a.dv-word');
 const go = {
   // The left end of the line: the word on the Dashboard, and "Dashboard" with
@@ -222,8 +221,7 @@ const screen = () => {
   const head = doc.querySelector('.dv-chathead:not([data-draft-head]) [title]')?.getAttribute('title') ?? null;
   return JSON.stringify({
     place: !cur || cur === 'divan' ? 'Dashboard' : cur.replace(/\s+/g, ' '),
-    page: doc.querySelector('nav[aria-label^="Under"] [aria-current="page"] span')?.textContent?.trim()
-      ?? doc.querySelector('[aria-label="Machine"] [aria-pressed="true"]')?.firstChild?.textContent?.trim() ?? null,
+    page: doc.querySelector('[aria-label="Machine"] [aria-pressed="true"]')?.firstChild?.textContent?.trim() ?? null,
     section: doc.querySelector('[data-panel] [aria-current="page"], [data-machine-page] button[aria-current="page"]')
       ?.textContent?.trim().replace(/\d+$/, '') ?? null,
     wall: doc.querySelector('[aria-label="What the page shows"] [aria-pressed="true"], [aria-label="What the page shows"] [aria-checked="true"]')
@@ -452,14 +450,19 @@ await way('a section\'s + and the dialog\'s Start', '/chats/c1', '/chats/told1',
 // The chat that made is not the newest any more for what follows.
 await act(async () => { useFleet.setState({ hosts: { studio: fakeHost() } }); });
 
-// The Machine place: four tabs, and every page under one.
+// The Machine place: four tabs. There is no row of sub-page links under them
+// since 6 Dec 2026; the Computers page opens its other pages from its own
+// buttons, and Settings draws its pages as sections.
 for (const t of MACHINE_TABS) {
   const from = t.key === 'machines' ? '/machine/executors' : '/machine/machines';
   await way(`Machine tab ${t.label}`, from, `/machine/${t.pages[0]}`, () => click(machineTab(t.label)));
-  for (const v of t.pages.slice(1)) {
-    await way(`Machine › ${t.label} › ${v}`, `/machine/${t.pages[0]}`, `/machine/${v}`, () => click(subLink(v)));
-  }
 }
+const onComputers = (label) => () => click([...doc.querySelectorAll('[data-machine-page] button')]
+  .find((b) => (b.textContent ?? '').trim() === label));
+// A row's Screen and Folders are pressed in test-drive.mjs, where the computer
+// answers; here it never has, so its row offers only Try again.
+await way('Computers › Plan limits', '/machine/machines', '/machine/fleet', onComputers('Plan limits'));
+await way('Computers › the quota\'s Change', '/machine/machines', '/machine/quota', onComputers('Change'));
 // The sections of one computer's settings, at the old address with its side
 // menu: Settings › General is New chats itself since 7 Nov 2026, with no row
 // leading into it, and the side menu is still how a kept link moves.
