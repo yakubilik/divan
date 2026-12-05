@@ -900,6 +900,9 @@ def test_environment_key_validation_does_not_access_keychain(monkeypatch, tmp_pa
 
     monkeypatch.setattr(acct.sys, 'platform', 'darwin')
     monkeypatch.setattr(acct, '_keychain_delete', KEYCHAIN_DELETE)
+    # The real lookup too: on a locked Keychain it raises, so a guarded
+    # cleanup on this path would still turn an accepted key into a failure.
+    monkeypatch.setattr(acct, '_keychain_exists', KEYCHAIN_EXISTS)
     security = Mock(return_value=SimpleNamespace(returncode=1))  # Locked Keychain.
     monkeypatch.setattr(acct.subprocess, 'run', security)
     monkeypatch.setattr(acct, 'verify_signed_in', validate)
