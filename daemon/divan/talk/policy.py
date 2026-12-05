@@ -2,9 +2,15 @@
 
 Three rules, none of them left to a model:
 
-1. Nothing is sent, started, allowed, denied or stopped on the strength of one
-   utterance. The answering model can only *propose*; the daemon reads the
-   proposal back, word for word as it would be carried out, and waits.
+1. Nothing is allowed, denied or stopped on the strength of one utterance.
+   The answering model can only *propose*; the daemon reads the proposal
+   back, word for word as it would be carried out, and waits. Work handed to
+   a chat (sent, or started in a new one) is the exception, because the
+   conversation should not stop for it: it goes at once, but only on a
+   sentence heard clearly (`hand_off_refusal`), in the caller's own words
+   (`phrases.faithful`), and the call says what it handed to whom. Stopping
+   a chat the call itself handed work to is the same kind of thing, and
+   needs no yes either.
 2. The proposal is carried out only by a second utterance that is, whole, a
    phrase from the yes list, heard with confidence, and begun after the phone
    reported the read-back as played. Anything else drops the proposal.
@@ -32,6 +38,7 @@ YES_MAX_NO_SPEECH = 0.4
 YES_MIN_SPEECH_MS = 220
 YES_MAX_WORDS = 4
 PENDING_S = 25.0
+HAND_OFF_MIN_WORDS = 3
 
 # Tools whose ordinary approvals a voice may answer. Bash only when
 # `security.destructive_reason` finds nothing in the command.
@@ -113,15 +120,14 @@ def voice_refusal(tool: str, tool_input: dict, danger: bool, reason: str | None,
 
 @dataclass
 class Pending:
-    verb: str                       # send | start | approve | deny | stop
+    verb: str                       # approve | deny | stop
     lang: str
     chat_id: str | None = None
     title: str = ""
     text: str = ""
-    project: dict | None = None
     request_id: str | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])   # what a tap on the screen must name
-    readback: tuple | None = None   # the read-back, to say again if it was cut: (key, ask key, words)
+    readback: tuple | None = None   # the read-back, to say again if it was cut: (key, words)
     readback_utt: int | None = None
     cut: bool = False               # the caller spoke over the read-back
     played: bool = False            # the phone finished playing the read-back
@@ -130,6 +136,19 @@ class Pending:
 
     def expired(self) -> bool:
         return time.monotonic() - self.at > PENDING_S
+
+
+def hand_off_refusal(said: str, conf: dict) -> str | None:
+    """Why work must not be handed to a chat on the strength of `said`, or
+    None. A hand-off is not read back, so the sentence that starts one must
+    have been heard as a sentence: a word or two is what noise and a cough
+    are heard as, and a mumble is what the recogniser guessed at. Nothing
+    known about it is the same as unsure."""
+    if len(said.split()) < HAND_OFF_MIN_WORDS:
+        return "too short"
+    if conf.get("avg_logprob", -9) < YES_MIN_LOGPROB or conf.get("no_speech", 1) > YES_MAX_NO_SPEECH:
+        return "unsure"
+    return None
 
 
 def confident_yes(conf: dict) -> bool:

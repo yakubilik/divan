@@ -1,8 +1,9 @@
-"""The five models of a call, each behind the smallest interface the engine needs.
+"""The models a call runs on this computer, each behind the smallest interface the engine needs.
 
 Chosen by measurement on this class of machine (docs/TALK.md): Silero VAD and
-Smart Turn on the CPU, Whisper large-v3-turbo and Gemma 4 E4B on the GPU through
-MLX, Yazgi (Turkish) on the CPU and Kokoro (English) on the GPU for speech.
+Smart Turn on the CPU, Whisper large-v3-turbo on the GPU through MLX, Yazgi
+(Turkish) on the CPU and Kokoro (English) on the GPU for speech. The answer
+itself comes from Claude, asked by the daemon (`talker.py`).
 Everything heavy is imported when a model is first built, so the daemon can
 import this package without paying for it.
 
@@ -23,7 +24,6 @@ import numpy as np
 log = logging.getLogger("divan.talk.models")
 
 STT_REPO = os.environ.get("DIVAN_TALK_STT", "mlx-community/whisper-large-v3-turbo")
-LLM_REPO = os.environ.get("DIVAN_TALK_LLM", "mlx-community/gemma-4-e4b-it-4bit")
 TURN_REPO, TURN_FILE = "pipecat-ai/smart-turn-v3", "smart-turn-v3.2-cpu.onnx"
 KOKORO_REPO = "mlx-community/Kokoro-82M-bf16"
 RATE = 16000
@@ -138,132 +138,6 @@ class Stt:
                 break
         return Heard(res.text.strip(), lang, float(res.avg_logprob), float(res.no_speech_prob),
                      float(res.compression_ratio), int((time.perf_counter() - t0) * 1000))
-
-
-# ── the answering model ────────────────────────────────────────────────────
-@dataclass
-class Mind:
-    """One call's place in the answering model: its cache, and two points in
-    it that can be gone back to. `base` is after the part of the prompt that
-    never changes in a call (the rules and the examples); `turn` is after
-    what is known before the caller's next words (what was said so far, the
-    state of the computer)."""
-    cache: object
-    base_ids: list[int] | None = None
-    base: list | None = None
-    turn_ids: list[int] | None = None
-    turn: list | None = None
-
-
-class Brain:
-    """A small local model that answers in one line. The prompt up to the
-    caller's words is evaluated while the caller is still speaking, so after
-    the words arrive only they and the answer are left to compute.
-
-    Going back is by restoring a saved state, never by trimming: Gemma keeps
-    most of its layers in a 512-token rotating cache, which cannot be trimmed
-    once it has wrapped, and `trim_prompt_cache` then trims nothing and says
-    so only in its return value. A call that relied on it answered four
-    questions and then stopped making sense."""
-
-    FEED = 512
-
-    def __init__(self, repo: str = LLM_REPO):
-        import mlx.core as mx
-        from mlx_lm import load
-        from mlx_lm.generate import generate_step
-        from mlx_lm.models.cache import make_prompt_cache
-        from mlx_lm.sample_utils import make_sampler
-        self.model, self.tok = load(repo)
-        self._mx, self._step, self._make = mx, generate_step, make_prompt_cache
-        self._sampler = make_sampler(temp=0.0)
-        vocab = self.tok.get_vocab()
-        self._ban = [i for t, i in vocab.items() if t in ("<|channel>", "<think>", "<|think|>")]
-
-    def mind(self) -> Mind:
-        return Mind(self._make(self.model))
-
-    def render(self, messages: list[dict]) -> list[int]:
-        try:
-            return self.tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True,
-                                                enable_thinking=False)
-        except TypeError:
-            return self.tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True)
-
-    def _no_thinking(self, tokens, logits):
-        if self._ban:
-            logits[:, self._ban] = -1e9
-        return logits
-
-    # A state is saved and restored as arrays of its own: the caches update
-    # theirs in place, and a saved state that shared them would move with them.
-    def _save(self, mind: Mind) -> list:
-        mx = self._mx
-        states = [c.state for c in mind.cache]
-        mx.eval([x for st in states for x in st if isinstance(x, mx.array)])
-        return [tuple(x[...] if isinstance(x, mx.array) else x for x in st) for st in states]
-
-    def _restore(self, mind: Mind, saved: list) -> None:
-        mx = self._mx
-        for c, st in zip(mind.cache, saved):
-            c.state = tuple(x[...] if isinstance(x, mx.array) else x for x in st)
-
-    def _feed(self, mind: Mind, ids: list[int]) -> None:
-        mx = self._mx
-        for i in range(0, len(ids), self.FEED):
-            self.model(mx.array(ids[i:i + self.FEED])[None], cache=mind.cache)
-            mx.eval([x for c in mind.cache for x in c.state if isinstance(x, mx.array)])
-
-    def _to_base(self, mind: Mind, static: list[int]) -> None:
-        if mind.base is None or mind.base_ids != static:
-            mind.cache = self._make(self.model)
-            self._feed(mind, static)
-            mind.base_ids, mind.base = list(static), self._save(mind)
-            mind.turn_ids = mind.turn = None
-        else:
-            self._restore(mind, mind.base)
-
-    def warm(self, mind: Mind, static: list[int], ids: list[int]) -> None:
-        """Evaluate `ids` (which begins with `static`) and remember the place."""
-        if mind.turn_ids == ids:
-            return
-        self._to_base(mind, static)
-        self._feed(mind, ids[len(static):])
-        mind.turn_ids, mind.turn = list(ids), self._save(mind)
-
-    def answer(self, mind: Mind, static: list[int], ids: list[int], on_text, stop,
-               max_tokens: int = 90) -> tuple[str, int, int]:
-        """Generate one line. `on_text(so_far)` is called as it grows; `stop()`
-        true ends it early. Returns the line, the ms to its first token, and how
-        many prompt tokens were left to evaluate when the words arrived."""
-        t0 = time.perf_counter()
-        if mind.turn is not None and len(ids) > len(mind.turn_ids) and ids[:len(mind.turn_ids)] == mind.turn_ids:
-            self._restore(mind, mind.turn)
-            rest = ids[len(mind.turn_ids):]
-        else:
-            self._to_base(mind, static)
-            rest = ids[len(static):]
-        first, out = 0, ""
-        detok = self.tok.detokenizer
-        detok.reset()
-        eos = set(getattr(self.tok, "eos_token_ids", None) or [self.tok.eos_token_id])
-        # `generate_step`, not `stream_generate`: the latter re-pins memory on
-        # every call, measured at 45 to 200 ms before the first token when
-        # Whisper ran just before (37 ms this way).
-        for token, _ in self._step(self._mx.array(rest), self.model, max_tokens=max_tokens, sampler=self._sampler,
-                                   logits_processors=[self._no_thinking], prompt_cache=mind.cache):
-            token = int(token)
-            if not first:
-                first = max(1, int((time.perf_counter() - t0) * 1000))
-            if token in eos:
-                break
-            detok.add_token(token)
-            out = detok.text
-            if "\n" in out.strip() or stop():
-                break
-            on_text(out)
-        detok.finalize()
-        return detok.text.strip().split("\n")[0].strip(), first, len(rest)
 
 
 # ── speech ─────────────────────────────────────────────────────────────────
