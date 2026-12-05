@@ -6,7 +6,7 @@
  *  never from a timer. `components/TaskRow.tsx` draws it; the movements are in
  *  `styles/divan-app.css` under `.dv-task`. */
 
-import type { Key } from './i18n';
+import { t, type Key } from './i18n';
 import type { NoticeState } from './notice';
 
 /** What the status slot draws. `unknown` is a ticket neither the board nor the
@@ -67,4 +67,20 @@ export const DROP_MS = 300;
 export function reducedMotion(): boolean {
   const w = typeof window !== 'undefined' ? window : undefined;
   return !w || typeof w.matchMedia !== 'function' || w.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/** One ticket as the queue's `ustabasi.list` reports it, as far as a row needs. */
+export interface QueueTicket { id: number; status: string; round?: number }
+
+/** A row's description with the queue's word added: the status of a ticket the
+ *  board has a card for comes from the card, and the queue gives its round; one
+ *  with no card is described by its status in the queue alone. */
+export function describeWithQueue(
+  base: { column: string; title?: string; project?: string | null; card?: { column: string; agent_status?: string | null } | null } | null,
+  ticket: QueueTicket | undefined,
+): { column: string; title?: string; project?: string | null; status: RowStatus } | null {
+  const status = filedStatus(base?.card ?? null, ticket);
+  if (base) return { ...base, status };
+  const key = ticket ? STATUS_KEY[ticket.status] : undefined;
+  return key ? { column: t(key), status } : null;
 }

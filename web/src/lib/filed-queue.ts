@@ -11,12 +11,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useFleet } from './fleet';
 import { filedBy } from './filed';
 import type { Item } from './timeline';
-import { filedStatus, STATUS_KEY, type RowStatus } from './task-row';
-import { t } from './i18n';
+import { describeWithQueue, type QueueTicket } from './task-row';
 
 export const QUEUE_POLL_MS = 8000;
-
-export interface QueueTicket { id: number; status: string; round?: number }
 
 /** Whether a chat's agent filed anything, read off its tool results. */
 export function filesTickets(items: readonly Item[]): boolean {
@@ -43,19 +40,6 @@ export function useFiledQueue(hostKey: string | null, active: boolean): QueueTic
     return () => { live = false; clearInterval(timer); };
   }, [hostKey, active, online, call]);
   return tickets;
-}
-
-/** A row's description with the queue's word added: the status of a ticket the
- *  board has a card for comes from the card, and the queue gives its round; one
- *  with no card is described by its status in the queue alone. */
-export function describeWithQueue(
-  base: { column: string; title?: string; project?: string | null; card?: { column: string; agent_status?: string | null } | null } | null,
-  ticket: QueueTicket | undefined,
-): { column: string; title?: string; project?: string | null; status: RowStatus } | null {
-  const status = filedStatus(base?.card ?? null, ticket);
-  if (base) return { ...base, status };
-  const key = ticket ? STATUS_KEY[ticket.status] : undefined;
-  return key ? { column: t(key), status } : null;
 }
 
 /** The same, memoised for one chat. */

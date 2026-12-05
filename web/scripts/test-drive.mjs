@@ -2765,6 +2765,17 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   const entry = (id) => doc.querySelector(`.dv-cardlink[data-ticket="${id}"]`);
   const cardOf = (id) => doc.querySelector(`[data-ticket-card="${id}"]`);
   const linkText = entry(41)?.textContent ?? '';
+  // Each row says its real state: #41 from its board card, #177 (no card) from
+  // the queue, which the chat asks because it filed something.
+  for (let i = 0; i < 20 && doc.querySelector('[data-filed="177"]')?.getAttribute('data-state') !== 'queued'; i++) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 25)); });
+  }
+  const rowStates = { 41: doc.querySelector('[data-filed="41"]')?.getAttribute('data-state'),
+                      177: doc.querySelector('[data-filed="177"]')?.getAttribute('data-state'),
+                      word177: entry(177)?.textContent ?? '' };
+  ok('a filed ticket\'s row says its real state: #41 its board card\'s, #177 (no card) the queue\'s, never a Queued nobody read',
+    rowStates[41] === 'running' && rowStates[177] === 'queued' && rowStates.word177.startsWith('queued#177'),
+    JSON.stringify(rowStates));
   // #177, the shape the person pressed: queued, no card on any board.
   await click(entry(177));
   await settle();

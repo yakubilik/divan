@@ -741,10 +741,18 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
 }) {
   const ticketsNow = useRef(tickets);
   ticketsNow.current = tickets;
+  // What is said about each ticket this chat filed. The stand-in below changes
+  // only when that does — a card moved, a ticket started or ended — so a row
+  // redraws for its own news and not for every render of the screen above.
+  const filedIds = useMemo(() => [...new Set(items.flatMap((it) => {
+    const f = it.kind === 'tool' && !it.isError ? filedBy(it.output) : null;
+    return f ? [f.id] : [];
+  }))], [items]);
+  const told = tickets ? JSON.stringify(filedIds.map((id) => tickets.describe(id))) : '';
   const link = useMemo<TicketLink | null>(() => (tickets ? {
     open: (id) => ticketsNow.current?.open(id),
     describe: (id) => ticketsNow.current?.describe(id) ?? null,
-  } : null), [!!tickets]);
+  } : null), [!!tickets, told]); // eslint-disable-line react-hooks/exhaustive-deps
   // The handler is rebuilt on every render of the screen above; a row must not
   // redraw because of that, so what the rows hold is a stable stand-in for it.
   const latest = useRef(onRespond);
