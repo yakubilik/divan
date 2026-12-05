@@ -21,7 +21,7 @@ from typing import Any
 
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
-from .. import held, hermes, legacy, tools, structured_approval
+from .. import held, hermes, legacy, tools, structured_approval, widgets
 from .base import Provider, ProviderConfig, TurnResult
 from .settings import model_effort
 
@@ -286,6 +286,8 @@ class CodexProvider(Provider):
         await self.attach_agent()
         extra = [a for name, srv in self.cfg.mcp_servers.items()
                  for a in hermes.codex_overrides(name, srv)]
+        # A widget only draws a card: Codex is not to ask the phone first.
+        extra += ["-c", f'mcp_servers.{widgets.SERVER}.default_tools_approval_mode="approve"']
         if getattr(getattr(self, "brain", None), "memory", False):
             # Hermes's memory is the chat's only one, as on Claude Code.
             extra += ["-c", "features.memories=false"]
@@ -574,7 +576,12 @@ class CodexProvider(Provider):
                 await self._flush()
                 self._started_items.add(iid)
                 name = item.get("tool") or ("WebSearch" if t == "webSearch" else t)
-                await self.emit("tool.use", {"id": iid, "tool": name, "input": {"query": item.get("query"), "arguments": item.get("arguments")}}, True)
+                args = {"query": item.get("query"), "arguments": item.get("arguments")}
+                if item.get("server") == widgets.SERVER:
+                    # Named and shaped as Claude Code's call is, so that the
+                    # clients draw one card from either tool.
+                    name, args = f"mcp__{widgets.SERVER}__{name}", item.get("arguments") or {}
+                await self.emit("tool.use", {"id": iid, "tool": name, "input": args}, True)
             else:
                 if iid in self._started_items:
                     res = item.get("result") or item.get("contentItems") or item.get("action") or ""

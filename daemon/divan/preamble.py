@@ -90,6 +90,15 @@ DIAGRAM_LINE = (
     "diagram in the app; for a simple chart or diagram prefer it over rendering a PNG."
 )
 
+# The widgets server's cards (widgets.py). Without this a model that has the
+# tools still answers "give me a recipe" with a page of Markdown.
+WIDGETS_LINE = (
+    "The `widgets` tools draw cards in the app: a recipe, a quiz, a draft message, a chart, "
+    "the weather, choices to tap, links, places, steps, a comparison, an itinerary, images, a "
+    "translation. When your answer has one of these shapes, call the tool instead of writing "
+    "it out, and add at most a sentence of text."
+)
+
 
 def build(cfg, pc, tool: str = "claude") -> str:
     """The preamble for one session: where it is, then how to talk.
@@ -142,6 +151,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "  are served; a path outside them stays plain text. This is the way to",
         "  send a screenshot, a rendered slide, a PDF — not e-mail, not base64.",
         f"- {DIAGRAM_LINE}",
+        f"- {WIDGETS_LINE}",
         f"- {secret_line()}",
         f"- {captcha_line()}",
         f"- {residents.skill_line(sys.executable)}",

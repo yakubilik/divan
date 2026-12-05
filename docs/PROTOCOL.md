@@ -610,7 +610,7 @@ than on the list.
 | `text.delta` | – | `{segment, text}` — the same `segment` appends to the same bubble |
 | `thinking.delta` | – | `{text}` |
 | `message.assistant` | ✓ | `{segment, text, attachments?}` — the segment's final form; replace the live text with this. `attachments` lists the files the text names by local path (see below) |
-| `tool.use` | ✓ | `{id, tool, input}` |
+| `tool.use` | ✓ | `{id, tool, input}` — a `tool` named `mcp__widgets__<name>` is a card (see *Widgets* below): `input` is the card's content, uncut, on Codex too |
 | `tool.result` | ✓ | `{id, output, is_error}` |
 | `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason, hazard?}`. `hazard` is on a shell command's request: what the command guard found in the folder the shell stood in, before the machine's `ask_for` was applied (null: nothing). `reason` and `danger` say what a person is asked about; `hazard` is what a voice on a call must not approve |
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
@@ -663,6 +663,21 @@ CLI's task type (`local_agent`, `local_bash`, `local_workflow`, …). `bg` is em
 the CLI closes and when the daemon starts. A row is lit, worst news first: awaiting
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
+
+## Widgets
+
+Every chat has an MCP server named `widgets` (`daemon/divan/widgets.py`), and
+its tools draw cards: `chart_display_v0`, `quiz_display_v0`,
+`recipe_display_v0`, `message_compose_v1`, `weather_display_v0`,
+`link_preview_display_v0`, `step_card_display_v0`, `options_card_display_v0`,
+`comparison_card_display_v0`, `itinerary_display_v0`, `places_list_display_v0`,
+`image_display_v0`, `translation_display_v0`. The server only checks the input
+against the tool's schema; the card is drawn by the client from the
+`tool.use` event's `input`. A client draws a call as its card once the input
+is complete and well formed and the `tool.result` is not an error, and as an
+ordinary tool row otherwise. A tap on an options card is sent as the person's
+next message, the option's label as its text. Nothing about a card is stored
+apart from the call: it is drawn again from history.
 
 ## The ordering rule (clients)
 
