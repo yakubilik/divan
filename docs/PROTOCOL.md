@@ -495,8 +495,9 @@ refused with `background_chat` when that, or `chat_id`, is a routine's own run.
 
 | type | data | returns |
 |---|---|---|
-| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, settling, routines, label, description, character, color, glyph, last, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null. `settling` is true while the agent is deciding on its own routines. `character` is how the agent is drawn (`avatar-1`…`avatar-8`, or `doctor` / `engineer`, the two drawn in a pose per state). `last` is the home chat's last line. Two residents that would look alike (an older database, an agent made elsewhere) are told apart on the way out: the newer one is given the first free character. A computer whose roster is empty starts it with Hermes, when Hermes is installed, with no home until it is opened |
-| `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, an unknown character), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
+| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, settling, routines, label, description, character, color, glyph, last, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null. `settling` is true while the agent is deciding on its own routines. `character` is the id of the look the agent is drawn as, one of `agent.looks`. `last` is the home chat's last line. Two residents that would look alike (an older database, an agent made elsewhere) are told apart on the way out: the newer one is given the first free character. A computer whose roster is empty starts it with Hermes, when Hermes is installed, with no home until it is opened |
+| `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, a character `agent.looks` does not list), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
+| `agent.looks` | – | `{version, looks: [{id, label, posed, head, poses}]}` — every look an agent can be drawn as: the daemon's defaults with this computer's own pack over them ([AGENT-ART.md](AGENT-ART.md)), in the order a new agent is given one. `poses` maps a pose to a file name: `face` always, and for a `posed` look `front` (thinking), `back` (a routine running) and `walk-front` (news) where it has them; a client draws `face` for a pose a look lacks. `head` is the file for a face in a list. `version` changes whenever the pack does: a client keeps the pictures by it, and asks for the list again with the roster |
 | `resident.home` | `{agent_id \| chat_id, account_id?, provider?}` | `{resident, chat_id}` — the agent's home chat, opened (and the agent made a resident) the first time |
 | `resident.set` | `{agent_id \| chat_id, proactivity?, quiet_hours?, paused?}` | `{resident}` — `proactivity` is `off`, `low`, `normal` or `high`: `off` stops checks and leaves tasks, the others set how high the bar for reporting is. `quiet_hours: "off"` or null clears them. `paused` stops every routine. `bad_proactivity`, `bad_quiet_hours` |
 | `agent.remove_resident` | `{agent_id}` | `{removed}` — an agent off the roster with its routines; a panel-made agent's definition is deleted too. Its home chat stays as an ordinary chat, unpinned |
@@ -827,6 +828,16 @@ the copy; deleting one of several referring chats leaves it available to the oth
 New references and deletion share an ownership lock. If the last owner was already
 deleted, a send referring to the missing view returns `delivery_failed` and asks
 the sender to attach the image again, before recording or submitting the message.
+
+## HTTP: agent art
+
+`GET /agent-art?name=<file>&v=<version>` with `Authorization: Bearer <token>`
+serves one picture of a look: `name` is a plain file name `agent.looks` gave
+(`doctor-face.png`, `head-avatar-3.png`), anything else is a 404, and a token
+in the address is not taken. `v` is the version that list came with; it is only
+there so a changed pack is a new address for every cache on the way. Served as
+`image/png`, `Cache-Control: private, max-age=86400`. `/peer/<id>/agent-art`
+is a peer's, relayed.
 
 ## Codex mapping
 
