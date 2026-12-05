@@ -42,6 +42,8 @@ What this will not do:
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import json
 import logging
 import os
@@ -103,6 +105,25 @@ async def _run_child(*args: str, timeout: float, **kwargs) -> tuple[int, str]:
         await proc.wait()
         await output
         raise
+
+
+async def _finish_in_thread(func: Callable, *args, **kwargs) -> tuple[asyncio.Future, bool]:
+    """Run `func` in a thread and wait for it however often we are cancelled.
+
+    Returns the finished future and whether a cancellation arrived meanwhile;
+    the caller re-raises it once it knows what the thread did. A plain future,
+    not a task, so a shutdown cancelling every task cannot end the wait early.
+    """
+    loop = asyncio.get_running_loop()
+    call = functools.partial(contextvars.copy_context().run, func, *args, **kwargs)
+    future = loop.run_in_executor(None, call)
+    cancelled = False
+    while not future.done():
+        try:
+            await asyncio.wait({future})
+        except asyncio.CancelledError:
+            cancelled = True
+    return future, cancelled
 
 
 # What the daemon serves at "/", and the note left inside it saying where it
@@ -817,15 +838,13 @@ class Updater:
                     environment_locked = True
                     current = self._environment()
                     staged_env = Path(tempfile.mkdtemp(prefix=".venv-update-", dir=current.parent))
-                    copying = asyncio.create_task(asyncio.to_thread(
-                        shutil.copytree, current, staged_env, symlinks=True, dirs_exist_ok=True))
-                    try:
-                        await asyncio.shield(copying)
-                    except asyncio.CancelledError:
-                        # Do not remove the destination while its owner is
-                        # still copying files into it.
-                        await copying
-                        raise
+                    # Do not remove the destination while its owner is still
+                    # copying files into it.
+                    copying, cancelled = await _finish_in_thread(
+                        shutil.copytree, current, staged_env, symlinks=True, dirs_exist_ok=True)
+                    copying.result()
+                    if cancelled:
+                        raise asyncio.CancelledError
                     # Keep the interpreter's path inside the venv without
                     # mixing an aliased parent with the canonical copy path.
                     interpreter = Path(self.python).absolute()
@@ -861,18 +880,15 @@ class Updater:
                     # The switch may run `mklink` (Windows): in a thread, and
                     # never abandoned half way, like the copy above. Whether it
                     # happened decides what the cleanup below may remove.
-                    switching = asyncio.create_task(asyncio.to_thread(
-                        self._activate_environment, staged_env))
-                    try:
-                        await asyncio.shield(switching)
-                    except asyncio.CancelledError:
-                        try:
-                            await switching
-                        except Exception:
+                    switching, cancelled = await _finish_in_thread(
+                        self._activate_environment, staged_env)
+                    if switching.exception() is not None:
+                        if cancelled:
                             raise asyncio.CancelledError from None
-                        activated = True
-                        raise
+                        switching.result()
                     activated = True
+                    if cancelled:
+                        raise asyncio.CancelledError
                 return {"ok": True}
         except BaseException as exc:
             detail = str(exc) or type(exc).__name__

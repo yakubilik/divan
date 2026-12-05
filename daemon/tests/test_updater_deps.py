@@ -611,8 +611,9 @@ def test_interrupted_merge_restores_revision_before_returning(env, repos, monkey
     assert not u.state["busy"]
 
 
+@pytest.mark.parametrize("cancels", [1, 2])
 def test_cancel_during_environment_switch_keeps_code_and_environment_together(
-        env, repos, monkeypatch):
+        env, repos, monkeypatch, cancels):
     py = _fake_python(env.bin, env.log, pip=True)
     target = _commit_dep(repos.other, "b")
     u = _updater(repos.work, py, [])
@@ -627,7 +628,10 @@ def test_cancel_during_environment_switch_keeps_code_and_environment_together(
         task = asyncio.create_task(u.apply())
         while not switching.is_set():
             await asyncio.sleep(.01)
-        task.cancel()
+        # A shutdown can cancel the updater, then cancel it again.
+        for _ in range(cancels):
+            task.cancel()
+            await asyncio.sleep(.05)
         with pytest.raises(asyncio.CancelledError):
             await task
     try:
@@ -640,3 +644,30 @@ def test_cancel_during_environment_switch_keeps_code_and_environment_together(
         if u._environment_lock is not None:
             os.close(u._environment_lock)
             u._environment_lock = None
+
+
+def test_failed_switch_with_cancel_pending_rolls_back(env, repos, monkeypatch):
+    py = _fake_python(env.bin, env.log, pip=True)
+    _commit_dep(repos.other, "b")
+    u = _updater(repos.work, py, [])
+    switching = threading.Event()
+    staged = []
+    def failing_activate(path):
+        staged.append(path)
+        switching.set()
+        time.sleep(.3)
+        raise OSError("dummy switch failure")
+    monkeypatch.setattr(u, "_activate_environment", failing_activate)
+    async def run():
+        task = asyncio.create_task(u.apply())
+        while not switching.is_set():
+            await asyncio.sleep(.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(run())
+    assert _git(repos.work, "rev-parse", "HEAD") == repos.start
+    assert not py.parent.parent.is_symlink()
+    assert staged and not staged[0].exists()
+    assert u._environment_lock is None
+    assert not u.state["busy"]
