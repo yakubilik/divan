@@ -246,15 +246,29 @@ def _watch_browsers(run_dir: Path, proc: subprocess.Popen, every: float) -> None
             pass                      # one bad read (ps timed out on a loaded Mac) is not the end
 
 
-def main() -> int:
-    run_dir = Path(sys.argv[1])
-    spec = json.loads((run_dir / "cmd.json").read_text())
-    env = dict(os.environ)
+# What a Divan chat's shell sets for its own session. A tick, restart or note run from
+# inside a chat would hand them to the run, and a check that sees the chat's
+# CLAUDE_CODE_DISABLE_AUTO_MEMORY fails Divan's own tests (#12 on 6 Dec 2026). A run
+# gets what launchd gives it, whoever started the pass.
+CHAT_ONLY = ("CLAUDECODE", "CLAUDE_CODE_", "CLAUDE_AGENT_SDK_", "CLAUDE_EFFORT", "CLAUDE_PID",
+             "AI_AGENT", "DIVAN_CHAT_ID")
+
+
+def run_env(spec: dict) -> dict:
+    """The run's environment: this process's, less a chat's session variables, plus cmd.json's."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(CHAT_ONLY)}
     for k, v in spec.get("env", {}).items():
         if v is None:
             env.pop(k, None)     # null means unset, e.g. CLAUDE_CONFIG_DIR on the default account
         else:
             env[k] = v
+    return env
+
+
+def main() -> int:
+    run_dir = Path(sys.argv[1])
+    spec = json.loads((run_dir / "cmd.json").read_text())
+    env = run_env(spec)
     if env.get("USTABASI_KEYCHAIN_KEY"):
         # paid API-key account: the key is read here, at exec time, and never written to the run dir
         key = subprocess.run(["security", "find-generic-password", "-s", env["USTABASI_KEYCHAIN_KEY"], "-w"],
