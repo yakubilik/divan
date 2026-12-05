@@ -356,8 +356,9 @@ function Options({ input, onSend }: { input: any; onSend?: (text: string) => voi
         <button key={i} type="button" disabled={picked != null || !onSend} data-option={i}
           onClick={() => { setPicked(i); onSend?.(o.label); }}
           style={{ ...row, textAlign: 'left', padding: '10px 12px', borderRadius: R.btn, cursor: picked == null ? 'pointer' : 'default',
-                   border: `1px solid ${picked === i ? C.text : C.border}`, background: 'transparent', color: C.text,
-                   opacity: picked != null && picked !== i ? 0.45 : 1 }}>
+                   border: `1px solid ${picked === i ? C.text : C.border}`, background: 'transparent',
+                   // the ones not taken go quiet in colour: the panel fades nothing
+                   color: picked != null && picked !== i ? C.mute : C.text }}>
           <span style={{ flex: 1 }}><div style={{ fontSize: 14, fontWeight: 500 }}>{o.label}</div>{o.description && <div style={muted}>{o.description}</div>}</span>
           <Icon path={picked === i ? P.check : P.chevronRight} size={14} />
         </button>
