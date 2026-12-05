@@ -90,6 +90,10 @@ for the reason in
   recognition, the model that answers, the voice); nothing is sent or run
   until it has read it back and heard a clear yes, and anything destructive is
   left for the app. Turkish and English. See [docs/TALK.md](docs/TALK.md).
+- **Your own brand.** A brand pack in a folder on the computer gives the app
+  and the panel another name, palette, typeface, icons and logo, with no
+  build: every person's daemon on a shared Mac can wear the same one, and
+  without a pack nothing changes. See [docs/BRANDING.md](docs/BRANDING.md).
 - **The computer's screen, in your hand.** A few frames a second and a
   pointer — enough to press Allow in a dialog no agent can answer, on macOS
   and on Windows. Every monitor is listed, and a tap lands where your finger
