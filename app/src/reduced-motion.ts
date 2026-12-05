@@ -1,22 +1,39 @@
 import { useEffect, useState } from 'react';
 import { AccessibilityInfo } from 'react-native';
 
-/** Whether the phone is set to Reduce Motion (Settings › Accessibility ›
- *  Motion), and kept current while the screen is up.
+/** Reduce Motion (Settings › Accessibility › Motion), as last heard.
  *
- *  Starts at false and asks once: the first frame of a screen may still move,
- *  which is what every app reading this setting does. A platform that cannot
- *  answer leaves it at false. */
+ *  Asked once for the whole app and then kept current by the system's own
+ *  notice of a change, so a row mounted later knows the answer on its very
+ *  first frame instead of starting to move and then stopping. A platform that
+ *  cannot answer leaves it off. */
+let reduced = false;
+let asked = false;
+const listeners = new Set<(on: boolean) => void>();
+
+function set(on: unknown) {
+  reduced = !!on;
+  listeners.forEach((l) => l(reduced));
+}
+
+function ask() {
+  if (asked) return;
+  asked = true;
+  const info: any = AccessibilityInfo;
+  Promise.resolve(info?.isReduceMotionEnabled?.())
+    .then((v) => { if (typeof v === 'boolean') set(v); })
+    .catch(() => {});
+  info?.addEventListener?.('reduceMotionChanged', set);
+}
+
+/** Whether the phone asks for less motion, and a redraw when that changes. */
 export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
+  ask();
+  const [on, setOn] = useState(reduced);
   useEffect(() => {
-    let live = true;
-    const info: any = AccessibilityInfo;
-    Promise.resolve(info?.isReduceMotionEnabled?.())
-      .then((v) => { if (live && typeof v === 'boolean') setReduced(v); })
-      .catch(() => {});
-    const sub = info?.addEventListener?.('reduceMotionChanged', (v: boolean) => setReduced(!!v));
-    return () => { live = false; sub?.remove?.(); };
+    listeners.add(setOn);
+    setOn(reduced);
+    return () => { listeners.delete(setOn); };
   }, []);
-  return reduced;
+  return on;
 }
