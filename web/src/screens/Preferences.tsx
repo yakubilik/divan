@@ -38,7 +38,8 @@ import {
   availability, cloudSpeechAllowed, setCloudSpeechAllowed, dictateEngine, dictateLang, install, langChoices, langName,
   setDictateEngine, setDictateLang, support, type Availability, type EnginePref,
 } from '../lib/dictate';
-import { errText, LANG_LABEL, LANG_PREFS, langPref, packText, setLangPref, t, useLang } from '../lib/i18n';
+import { errText, LANG_LABEL, LANG_PREFS, langPref, packText, setLangPref, t } from '../lib/i18n';
+import { useLang } from '../lib/use-lang';
 import { ago, tilde, until, uptime, windowName } from '../lib/format';
 import { copyText } from '../lib/clipboard';
 import type {

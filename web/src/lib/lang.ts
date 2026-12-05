@@ -9,8 +9,6 @@
  *  browser that never had one falls back to English, one that has another
  *  computer's keeps it (`setPacks`).
  */
-import { useSyncExternalStore } from 'react';
-
 /** One pack: `web/steps` and the like. Keys are English, values the words. */
 export type Pack = Record<string, unknown>;
 
@@ -68,15 +66,6 @@ export function packsVersion(): number {
 export function onPacks(fn: () => void): () => void {
   listeners.add(fn);
   return () => { listeners.delete(fn); };
-}
-
-/** Re-render when a pack arrives (the first visit, before it is kept). */
-export function useLangPacks(): number {
-  return useSyncExternalStore(
-    (l) => { listeners.add(l); return () => { listeners.delete(l); }; },
-    () => version,
-    () => version,
-  );
 }
 
 /** Tests: forget every pack, or install some. */

@@ -1,7 +1,6 @@
 // Tiny i18n. One table, English. Every user-facing string has a name and lives
 // in one file, which is what makes another language a pack of the same names
 // rather than a search through the screens (see `t` below).
-import { useSyncExternalStore } from 'react';
 import { onPacks, pack, packsVersion } from './lang';
 
 const en = {
@@ -1837,14 +1836,9 @@ export function onLang(fn: () => void): () => void {
   return () => { langListeners.delete(fn); off(); };
 }
 
-function langSnapshot(): number {
+/** A number that changes whenever the language or its words do (for `useLang`). */
+export function langSnapshot(): number {
   return langVersion * 100003 + packsVersion();
-}
-
-/** Re-render when the language or its words change; returns the active language. */
-export function useLang(): Lang {
-  useSyncExternalStore(onLang, langSnapshot, langSnapshot);
-  return activeLang();
 }
 
 /** The word a language pack has for `key`, or undefined. */

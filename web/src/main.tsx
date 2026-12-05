@@ -7,7 +7,8 @@ import './styles/divan-components.css';
 import './styles/divan-app.css';
 import { App } from './App';
 import { Fallback } from './components/Fallback';
-import { setBrowserLocale, useLang } from './lib/i18n';
+import { setBrowserLocale } from './lib/i18n';
+import { useLang } from './lib/use-lang';
 
 // The panel's copy is the English table in src/lib/i18n.ts, or the computer's
 // language pack for the language chosen in Settings (or this browser's own).

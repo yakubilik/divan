@@ -2,7 +2,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { ApprovalResponse } from './lib/approval-input';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t, type Key } from './lib/i18n';
-import { useLang } from './lib/i18n';
+import { useLang } from './lib/use-lang';
 import { RADIUS, SHADOW, T, setThemeChoice, themeCss, useTheme } from './lib/theme';
 import { KEYFRAMES, P, mono } from './ui/kit';
 import { Button } from './ui/divan';
