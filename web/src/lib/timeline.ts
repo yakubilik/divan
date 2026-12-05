@@ -8,7 +8,9 @@ import type { ConnStatus } from './ws';
  *  which is the only description of a chat that exists: there is no message
  *  table, just `events` ordered by seq. */
 export type Item =
-  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean }
+  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean;
+      /** Set on a note another agent's chat sent (`divan chat send`): drawn as one line, not a bubble. */
+      from?: { chat: string; name: string } }
   | { kind: 'assistant'; id: string; ts: number; segment: number; text: string; done: boolean; attachments?: any[];
       /** Set on what an agent's routine delivered on its own (docs/RESIDENTS.md). */
       origin?: { kind: string; title?: string; status?: string } }
@@ -79,6 +81,7 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
       return [...items, {
         kind: 'user', id, ts, text: d.text ?? '',
         attachments: d.attachments ?? [], queued: !!d.queued,
+        ...(d.from_chat ? { from: { chat: String(d.from_chat), name: String(d.from_name || 'another agent') } } : {}),
       }];
 
     case 'text.delta': {
