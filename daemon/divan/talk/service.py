@@ -22,6 +22,7 @@ from pathlib import Path
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from . import codec as codecs
+from . import hold as holds
 from . import models, policy, wire
 from .enginelink import EngineCall, EngineLink
 from .phrases import RULES, Phrases, faithful
@@ -32,6 +33,9 @@ log = logging.getLogger("divan.talk")
 
 DETACHED_S = 25.0          # how long a call outlives a dropped socket
 MAX_CHATS = 12
+# How long a committed turn's action waits to hear whether the caller was
+# done (the engine's hold, at most `hold.HOLD_MAX_MS`, and a margin).
+SETTLE_S = 4.0
 BUSY = ("running", "awaiting_approval", "queued", "starting")
 
 
@@ -189,7 +193,11 @@ class TalkCall:
         self.by_utt: dict[int, dict] = {}
         self.dropped: dict[str, int] = {}
         self.counts = {"reconnects": 0, "barge_ins": 0, "false_holds": 0, "actions": 0, "refused": 0,
-                       "cancelled": 0}
+                       "cancelled": 0, "merges": 0, "cutoffs": 0}
+        store = getattr(service, "hold", None)
+        self.hold_ms = store.load() if store else holds.HOLD_MS   # the caller's hold, as this call goes
+        self.hold_start = self.hold_ms
+        self.standing: dict = {}             # turn -> set once the engine settled or retracted it
         self.phone_stats: dict = {}
         self.pump: asyncio.Task | None = None
         self.timer: asyncio.Task | None = None
@@ -209,6 +217,7 @@ class TalkCall:
         self.llm: dict = {}                  # the answering model's numbers, by utterance
         self.by_n: dict = {}                 # turn rows, by utterance
         self.notices: list[tuple] = []       # what to say once nothing is pending
+        self.carried: tuple = (None, False, [])   # the last turn's message: its n, whether it had STATE, its NOTEs
         self.said: list[dict] | None = [] if self.server.cfg.talk_transcript else None
 
     # ── to the phone ──────────────────────────────────────────────────────
@@ -237,7 +246,7 @@ class TalkCall:
         state, names = self.snap.build()
         cfg = {"call": self.id, "lang": self.lang, "langs": list(self.langs), "codec": self.codec,
                "hints": self._hints(names), "noise": self.phrases.noise(), "trailing": self.phrases.trailing(),
-               "pronunciations": self.phrases.pronunciations(),
+               "pronunciations": self.phrases.pronunciations(), "hold_ms": self.hold_ms,
                "voices": {"tr": self.server.cfg.talk_voice_tr, "en": self.server.cfg.talk_voice_en}}
         # The answering model starts beside the engine, on this computer's
         # own Claude sign-in, and is asked a first question while the greeting
@@ -298,7 +307,7 @@ class TalkCall:
         self.engine.op("state", hints=self._hints(names))
         return state
 
-    def _message(self, body: str, lang: str) -> str:
+    def _message(self, body: str, lang: str, n=None) -> str:
         """One turn for the answering model: the state if it changed since it
         last saw it (each turn sends only what is new; the conversation is
         the process's own), what the computer did meanwhile, and `body`."""
@@ -307,6 +316,8 @@ class TalkCall:
             # A process started again knows nothing: the state goes again.
             self.sent_state, self.seen_generation = "", self.talker.generation
         parts = [state] if state != self.sent_state else []
+        # What this message carries besides its words, should it be taken out again (a retract).
+        self.carried = (n, bool(parts), list(self.notes))
         self.sent_state = state
         parts += self.notes + [f"LANG: {lang}", body]
         self.notes = []
@@ -331,6 +342,9 @@ class TalkCall:
             except Exception:
                 pass
         self._record(reason)
+        store = getattr(self.svc, "hold", None)
+        if store and self.engine:
+            store.save(self.hold_ms, self.counts["cutoffs"])
         if self.talker:
             await self.talker.close()      # after the phone was told: it waits for nobody
 
@@ -343,7 +357,8 @@ class TalkCall:
                "phone_ms_median": round(statistics.median(phone)) if phone else None,
                "phone_ms_p90": round(sorted(phone)[int(len(phone) * 0.9)]) if phone else None,
                "engine_ms_median": round(statistics.median(out)) if out else None,
-               "dropped": self.dropped, **self.counts, "phone": self.phone_stats, "turn_log": self.turns[-200:]}
+               "dropped": self.dropped, **self.counts, "hold_ms_start": self.hold_start, "hold_ms": self.hold_ms,
+               "phone": self.phone_stats, "turn_log": self.turns[-200:]}
         if self.said is not None:
             row["said"] = self.said[-400:]
         log.info("call %s ended (%s): %.0f s, %d turns, end of speech to first sound: phone median %s ms, "
@@ -482,6 +497,29 @@ class TalkCall:
             await self.tell(name, utt=ev.get("utt"))
         elif name == "heard":
             await self._heard(ev)
+        elif name == "retract":
+            # The caller went on inside the hold: the answer to what they had
+            # said so far is not wanted, and nothing of it was heard. Their
+            # whole sentence comes as a turn that `merges` this one.
+            n = ev.get("n")
+            self.counts["merges"] += 1
+            if self.asking == n:
+                self.asking = None
+                self.talker.interrupt()
+            if self.carried[0] == n:
+                # Its message is taken out of the conversation by the turn that
+                # merges it: what it told the model besides goes in that one.
+                _, had_state, notes = self.carried
+                if had_state:
+                    self.sent_state = ""
+                self.notes = notes + self.notes
+                self.carried = (None, False, [])
+            self._stood(n)
+        elif name == "settled":
+            self._stood(ev.get("n"))
+        elif name == "hold_ms":
+            self.counts["cutoffs"] += 1
+            self.hold_ms = holds.clamp(ev.get("ms"))
         elif name == "utt":
             turn = ev.get("turn")
             if turn:
@@ -547,8 +585,31 @@ class TalkCall:
         await self.end("revoked")
         return False
 
+    def _stood(self, n) -> None:
+        flag = self.standing.setdefault(n, asyncio.Event())
+        flag.set()
+        if len(self.standing) > 64:
+            for k in list(self.standing)[:32]:
+                self.standing.pop(k, None)
+
+    async def _stands(self, n, held: bool) -> bool:
+        """Whether turn `n` is still the one to act on once the engine knows
+        the caller was done (`settled`), or that they went on (`retract`)."""
+        if held and isinstance(n, int):
+            flag = self.standing.setdefault(n, asyncio.Event())
+            try:
+                await asyncio.wait_for(flag.wait(), SETTLE_S)
+            except asyncio.TimeoutError:
+                pass
+            self.standing.pop(n, None)
+        return self.asking == n
+
     async def _heard(self, ev: dict) -> None:
         drop = ev.get("dropped")
+        if drop and ev.get("merges") is not None:
+            # The first half was answered, the answer dropped for the rest, and
+            # the whole could not be made out: the words are lost, and said so.
+            drop = "lost"
         if drop == "lost":
             # The engine could not recognise what was said (it failed, or the
             # clip ran to the cap and its turn was taken): say so, rather than
@@ -610,9 +671,11 @@ class TalkCall:
         self.asking = ev.get("n")
         self.talker.interrupt()
         text, lang = ev.get("text") or "", ev.get("lang") or self.lang
-        asyncio.ensure_future(self._ask(self.asking, "SAID: " + text, lang, text, conf=ev.get("conf") or {}))
+        asyncio.ensure_future(self._ask(self.asking, "SAID: " + text, lang, text, conf=ev.get("conf") or {},
+                                        replaces=ev.get("merges"), held=bool(ev.get("hold_ms"))))
 
-    async def _ask(self, n, body: str, lang: str, said: str, event: bool = False, conf: dict | None = None) -> None:
+    async def _ask(self, n, body: str, lang: str, said: str, event: bool = False, conf: dict | None = None,
+                   replaces=None, held: bool = False) -> None:
         """Ask, and stream what is to be said to the engine as it is written:
         the first clause as soon as there is one, the rest once it is whole.
         A DO line is not said: it is done, and the call says what was."""
@@ -626,7 +689,8 @@ class TalkCall:
                 streamed[0] = True
         # Made when the turn's time comes: by then the caller may have spoken,
         # and an answer nobody wants any more is not asked for at all.
-        line, first = await self.talker.ask(lambda: self._message(body, lang) if self.asking == n else None, on_text)
+        line, first = await self.talker.ask(lambda: self._message(body, lang, n) if self.asking == n else None, on_text,
+                                            key=n, replaces=replaces)
         self.llm[n] = {"llm_first_ms": first, "llm_ms": int((time.monotonic() - t0) * 1000)}
         if n in self.by_n:
             self.by_n[n].update(self.llm[n])
@@ -637,6 +701,9 @@ class TalkCall:
                 self._retell(n)
             return
         line = (line or "").strip().split("\n")[0].strip()
+        if not line.startswith("SAY") and not await self._stands(n, held):
+            # Nothing is done, and nothing said, for words the caller went on from.
+            return
         ev = {"lang": lang, "said": said, "event": event, "kind": "unclear", "conf": conf or {}}
         body = line[3:].strip() if line.startswith("SAY") else ""
         self.engine.op("reply", n=n, text="" if body == "?" else body, done=True, lang=lang)
@@ -896,6 +963,7 @@ class TalkService:
         self._link: EngineLink | None = None
         self.calls: dict[str, TalkCall] = {}
         self.log_path = home / "logs" / "talk.jsonl"
+        self.hold = holds.HoldStore(home)
 
     @property
     def link(self) -> EngineLink:

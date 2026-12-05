@@ -135,7 +135,7 @@ naming the projects and chats on the computer. An utterance under a second and
 a half stays in the call's language: allowed to choose, Whisper heard the
 Turkish for "okay" as "come on" in six noisy clips out of nine.
 
-### End of turn: Silero VAD, Smart Turn, and no waiting
+### End of turn: Silero VAD, Smart Turn, and a hold before the answer
 
 Silero VAD v5 (MIT) on 32 ms windows says where speech is. Recognition starts
 after 64 ms of silence, speculatively: if the caller goes on, it is thrown
@@ -143,15 +143,40 @@ away. [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3)
 (BSD-2, 23 languages including Turkish) reads the last eight seconds of audio
 and says whether the sentence sounded finished: 23 ms on two CPU threads here,
 and it called 98-100 % of finished Turkish sentences finished. When it does,
-and the transcript does not end on a word that promises more (a list in the
-language pack), the turn is committed after 288 ms of silence; otherwise after
-a second. Its other half, holding on when the speaker is not done, could not
-be validated on read speech (cutting a recording mid-sentence is not how
-people hesitate) and is taken on the model card's word. LiveKit's turn
-detector was not used: its licence ties it to LiveKit Agents.
+and the transcript does not end on words that promise more (the `trailing`
+list of the language pack; an entry may be several words, and the sentence
+must end on all of them), the turn is committed after 288 ms of silence;
+otherwise after a second, however sure the model is. LiveKit's turn detector
+was not used: its licence ties it to LiveKit Agents.
 
-Because recognition and the answer start before the turn is committed, the
-commit costs nothing: by 288 ms the recogniser is still working.
+Its other half, holding on when the speaker is not done, does not hold up in
+conversation. In the call of 5 December (5c364f8a857e) the owner spoke Turkish
+in long thoughts with short pauses, and all eight turns were committed after
+320-384 ms of silence with `turn_p` 0.96-0.98: nearly every clause end
+sounded finished, the long wait was never taken, and he was answered in the
+middle of what he was saying.
+
+So the commit is only where the work starts, not where the answer is heard.
+The turn is still committed at 288 ms (recognition at 64 ms, and the daemon
+puts the words to Claude at once), but no sound of the answer leaves for the
+phone before the caller has been silent for the **hold** (`hold.py`, 900 ms to begin with). An answer
+that is ready sooner waits; Claude's first clause usually is not (below), so
+the hold costs little. If the caller speaks again inside the hold (64 ms of
+speech, as in a pause before the commit), the answer is dropped unheard
+(nothing was played, so there is no barge-in and no flush), and the turn goes
+on: the engine hears the earlier words and the new ones as one clip, and the
+daemon answers that one turn. The half answered first is taken out of
+Claude's conversation (`talker.py` rewinds the CLI's conversation to before
+its message), so the model sees one message for the turn, not the fragment
+and then the whole; the STATE and NOTE lines the removed message carried go
+in the new one. An action the model writes for a turn waits until the hold
+says the turn stands, so nothing is done for words the caller went on from.
+
+The hold is the caller's own. A cut-off, speech that resumes inside the hold
+or a barge-in within 1.5 s of the first sound of an answer to an utterance of
+2.5 s or less, adds 200 ms to it for the rest of the call, up to 1.6 s. The
+daemon keeps it in `<home>/talk/hold.json` for the owner's next call, and a
+call without a cut-off lets it down by 50 ms, never below 900 ms.
 
 ### Answering: Claude, one warm process per call
 
@@ -265,24 +290,32 @@ computer does not rely on it alone:
 ## Where the time goes
 
 From the caller's last word, in a call on this machine with the GPU free
-(medians of the turn log, 4 December; the phone's own measurement is the last
-line):
+(medians of the turn log, 4 December, with the hold added; the phone's own
+measurement is the last line):
 
 | at | what |
 |---|---|
 | 0 ms | last speech window |
 | 64 ms | two silent windows: recognition starts; the end-of-turn model runs beside it (23 ms) |
 | ~390 ms | the words are known (Whisper, about 330 ms); a finished sentence is committed (288 ms of silence have passed), and the daemon asks Claude |
+| 900 ms | the hold: no answer is heard before this much silence (more for a caller who was cut off, up to 1.6 s); speech before it drops the answer and the turn goes on |
 | ~960 ms | Claude's first words (median 573 ms, 401 to 1254, over 26 turns) |
 | ~1110 ms | the first clause is complete, and goes to the voice |
-| ~1230 ms | first audio leaves the engine (Yazgi, about 120 ms) |
+| ~1230 ms | first audio leaves the engine (Yazgi, about 120 ms), or at the end of the hold if that is later |
 | + one round trip | the network, there and back |
 | + 40 ms | the phone's playout buffer |
 
-A sentence the end-of-turn model thinks unfinished waits a second of silence
-instead of 288 ms before it is committed, and that second is added. Claude
-could be asked on the words before the commit; it was not done, because for
-a finished sentence the words arrive after the commit point anyway.
+A sentence the end-of-turn model thinks unfinished, or that ends on a
+trailing word, waits a second of silence instead of 288 ms before it is
+committed, and that second is added. Claude could be asked on the words
+before the commit; it was not done, because for a finished sentence the words
+arrive after the commit point anyway.
+
+What the hold costs, measured on the turn logs of the four calls kept before
+it (22 turns): first audio left the engine 742 to 2974 ms after the last word,
+median 1172 ms. A 900 ms hold would have delayed 6 of the 22, by a median of
+124 ms (29 ms over all turns), and none of the eight in the call that showed
+the problem. Each turn's log line now says what it cost (`held_ms`).
 
 ### What was measured
 
@@ -463,8 +496,12 @@ to the first sound at the speaker (`[talk] answer N: … ms`), shows the median
 on the call screen, and sends each number to the daemon. The daemon writes one
 line per call to `<home>/logs/talk.jsonl`: both ends' medians, every turn's
 stages (`stt_ms`, `turn_p`, `silence_ms`, `llm_first_ms`, `llm_ms`,
-`tts_first_ms`, `out_ms`, `phone_ms`), what was dropped and why, interruptions,
-reconnects, and the phone's own count of milliseconds it ran dry. The same
+`tts_first_ms`, `out_ms`, `phone_ms`), the hold the turn was given
+(`hold_ms`), how long its answer waited for it (`held_ms`) and how many
+earlier parts it took in (`merged`, 0 for a turn the caller did not go on
+from), what was dropped and why, interruptions, merges and cut-offs, the hold
+at the call's start and end (`hold_ms_start`, `hold_ms`), reconnects, and the
+phone's own count of milliseconds it ran dry. The same
 summary is one line in `daemon.log`. No audio is kept, and no transcript
 either unless `talk_transcript = true` is in config.toml: then the line also
 carries `said`, every caption both sides saw, with its second into the call and
