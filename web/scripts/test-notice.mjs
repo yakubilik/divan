@@ -134,7 +134,7 @@ await show(fold([user(BLOCKED_139), user(FAILED)]));
 // ── live: a notice steered into a running turn arrives queued, and draws the same ──
 {
   const items = fold([user(CONTROL)]);
-  await show(apply(items, { seq: ++seq, ts: 2000, ...user(STEERED_152, { queued: true }) }));
+  await show(apply(items, { seq: ++seq, ts: 2000, ...user(STEERED_152, { queued: true, delivery_state: 'pending' }) }));
   const [n] = notices();
   assert.ok(n);
   assert.match(toggle(n).textContent, /Done\s*#152.*queued/);

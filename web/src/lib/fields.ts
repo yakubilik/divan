@@ -13,6 +13,7 @@
  *  are its accounts, and the figure beside an account is the window it last
  *  reported. A plan nobody has run anything on says nothing rather than `0%`.
  */
+import { modelEfforts } from './model-settings';
 import { tilde } from './format';
 import type { Catalog, Chat, CliAccount, LimitWindow, Project } from './protocol';
 
@@ -106,7 +107,7 @@ export function fieldRows(field: Field, src: FieldSource): FieldRow[] {
     }));
   }
   if (field === 'effort') {
-    return (pc?.efforts ?? []).map((e) => ({ value: e, label: e }));
+    return modelEfforts(pc, chat.model).map((e) => ({ value: e, label: e }));
   }
   if (field === 'perm_mode') {
     return (pc?.perm_modes ?? []).map((m) => ({

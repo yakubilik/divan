@@ -653,8 +653,8 @@ group('a sentence in the bar starts a chat on the page it was typed on');
   // A chat that could not open in the product is told which product it is
   // about, because the agent cannot see the chat's own title.
   ok('a product with no repository is said out loud in the first message instead',
-    /\(This is about \$\{at\.project\}\.\)/.test(src('src/lib/tell.ts'))
-    && /at\.project && !at\.cwd/.test(src('src/lib/tell.ts')));
+    /\(This is about \$\{project\}\.\)/.test(src('src/lib/tell.ts'))
+    && /project: at\.project && !at\.cwd \? at\.project : null/.test(src('src/lib/tell.ts')));
 
   const NOWS = Math.floor(NOW);
   const told = (n, at = NOWS) => ({ host: 'studio', chatId: `c${n}`, title: `chat ${n}`, at });
@@ -783,7 +783,7 @@ group('a sentence in the bar starts a chat on the page it was typed on');
   ok('the window in the corner is the real chat, drawn out of the real parts',
     /from '\.\/Timeline'/.test(src('src/components/ChatPanel.tsx'))
     && /<ChatComposer/.test(src('src/components/ChatPanel.tsx'))
-    && /send\(told\.host, told\.chatId, words, attachments\)/.test(src('src/components/ChatPanel.tsx'))
+    && /send\(told\.host, told\.chatId, words, attachments, clientId\)/.test(src('src/components/ChatPanel.tsx'))
     && !/ustabasi/.test(src('src/components/ChatPanel.tsx')));
   ok('…and closing it closes the window, never the chat',
     /close: \(id\) => set/.test(src('src/lib/tell.ts'))

@@ -28,14 +28,7 @@ const SECURE = {
   setItemAsync: async (k, v) => { const all = readKeys(); all[k] = v; fs.writeFileSync(keychain, JSON.stringify(all)); },
   deleteItemAsync: async (k) => { const all = readKeys(); delete all[k]; fs.writeFileSync(keychain, JSON.stringify(all)); },
 };
-class File {
-  constructor(dir, name) { this.uri = path.join(dir, name); }
-  get exists() { return fs.existsSync(this.uri); }
-  create() { fs.writeFileSync(this.uri, ''); }
-  write(s) { fs.writeFileSync(this.uri, s); }
-  async text() { return fs.readFileSync(this.uri, 'utf8'); }
-}
-const FILES = { File, Paths: { document: DIR, cache: DIR, bundle: DIR } };
+const FILES = require('./disk-files.cjs')(DIR);
 const beneath = Module._load;
 Module._load = function load(request, parent, isMain) {
   if (request === 'expo-secure-store') return SECURE;
@@ -47,10 +40,25 @@ const root = path.join(__dirname, '..');
 // render-chat.cjs has already loaded the store once, on its own stubs; this
 // one is loaded again on the disk above (the old one's listeners are let go
 // the way Fast Refresh lets them go).
-delete require.cache[path.join(root, 'src/store.ts')];
-const { useStore } = require(path.join(root, 'src/store.ts'));
+for (const name of ['store.ts', 'outbox-storage.ts']) delete require.cache[path.join(root, 'src', name)];
+const { useStore, OUTBOX_STORAGE } = require(path.join(root, 'src/store.ts'));
 const { client } = require(path.join(root, 'src/ws.ts'));
-console.warn = () => {};
+
+// Observe the actual wire, including retries, without replacing transport.
+const requests = [], acks = [], sockets = new Map();
+const send = WebSocket.prototype.send;
+WebSocket.prototype.send = function (raw) {
+  const message = JSON.parse(raw);
+  if (!sockets.has(this)) sockets.set(this, sockets.size + 1);
+  if (message.type === 'chat.send') requests.push({ ...message, socket: sockets.get(this) });
+  return send.call(this, raw);
+};
+const call = client.call.bind(client);
+client.call = async (type, data, ...rest) => {
+  const result = await call(type, data, ...rest);
+  if (type === 'chat.send') acks.push(result);
+  return result;
+};
 
 const say = (m) => { try { process.send(m); } catch {} };
 
@@ -83,18 +91,24 @@ process.on('message', async (m) => {
       say({ re, outbox: useStore.getState().outbox });
     } else if (m.cmd === 'send') {
       const before = new Set(useStore.getState().outbox.map((x) => x.client_id));
-      await st.send(m.chat, m.text);
+      await st.send(m.chat, m.text, m.attachments);
       const mine = useStore.getState().outbox.find((x) => !before.has(x.client_id));
       say({ re, client_id: mine?.client_id ?? null });
     } else if (m.cmd === 'state') {
       const ob = client.__outbox;
-      say({ re, outbox: useStore.getState().outbox, history, attempts: ob?.attempts ?? 0,
+      say({ re, outbox: useStore.getState().outbox, history, requests, acks, attempts: ob?.attempts ?? 0,
             conn: useStore.getState().conn, link: client.status,
-            disk: fs.existsSync(path.join(DIR, 'outbox.json')) ? fs.readFileSync(path.join(DIR, 'outbox.json'), 'utf8') : null });
+            disk: await OUTBOX_STORAGE.read() });
+    } else if (m.cmd === 'open') {
+      await st.openChat(m.chat);
+      say({ re });
     } else if (m.cmd === 'transcript') {
       // The daemon's own record: every user message in the chat.
       const r = await client.call('chat.get', { chat_id: m.chat, since_seq: 0, limit: 2000 });
-      say({ re, users: r.events.filter((e) => e.event === 'message.user').map((e) => e.data) });
+      say({ re, users: r.events.filter((e) => e.event === 'message.user').map((e) => e.data),
+        provider: r.events.filter((e) => e.event === 'soak.provider').map((e) => e.data),
+        completed: r.events.filter((e) => e.event === 'turn.done').length,
+        errors: r.events.filter((e) => e.event === 'turn.error').map((e) => e.data) });
     } else if (m.cmd === 'tick') {
       client.__outbox.tick();
       say({ re });

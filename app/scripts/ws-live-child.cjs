@@ -24,12 +24,20 @@ if (!require.extensions['.ts']) {
 }
 
 // Every socket the phone opens, and which kind: the live one or a one-shot.
+// And every frame the live sockets take: how many were parts, and the biggest.
 const opened = { live: 0, once: 0 };
+const frames = { parts: 0, biggest: 0 };
 const Real = globalThis.WebSocket;
 globalThis.WebSocket = class extends Real {
   constructor(url, ...rest) {
     super(url, ...rest);
-    if (/[?&]once=1/.test(String(url))) opened.once++; else opened.live++;
+    if (/[?&]once=1/.test(String(url))) { opened.once++; return; }
+    opened.live++;
+    this.addEventListener('message', (m) => {
+      const text = String(m.data);
+      if (/^\{\s*"type":\s*"part"/.test(text)) frames.parts++;
+      frames.biggest = Math.max(frames.biggest, text.length);
+    });
   }
 };
 for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) globalThis.WebSocket[k] = Real[k];
@@ -137,13 +145,16 @@ process.on('message', async (m) => {
       // One request as a screen makes it, and what came back: its size, and
       // for a timeline, how many events and how much tool output.
       const t0 = Date.now();
+      frames.parts = 0;
+      frames.biggest = 0;
       try {
         const r = await client.call(m.type, m.data ?? {}, m.ms ?? 60000);
         const events = Array.isArray(r?.events) ? r.events : null;
         say({ re, ok: true, ms: Date.now() - t0, chars: JSON.stringify(r).length,
               chats: Array.isArray(r?.chats) ? r.chats.length : null,
               events: events ? events.length : null,
-              output: events ? events.reduce((n, e) => n + (e.data?.output?.length ?? 0), 0) : null });
+              output: events ? events.reduce((n, e) => n + (e.data?.output?.length ?? 0), 0) : null,
+              parts: frames.parts, biggest: frames.biggest });
       } catch (e) {
         say({ re, ok: false, ms: Date.now() - t0, error: String(e?.message || e) });
       }

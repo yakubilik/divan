@@ -73,27 +73,35 @@ export function useRun(hostKey: string | null, ticketId: number | null): RunRead
   const over = useRef(false);
   const busy = useRef(false);
   const opened = useRef(false);
+  const generation = useRef(0);
 
   // A different ticket is a different run. Everything on screen belongs to the
   // one that was open, so it goes with it.
   useEffect(() => {
+    generation.current++;
+    busy.current = false;
     cursor.current = null;
     numbered.current = 0;
     over.current = false;
     opened.current = false;
+    setLive(false);
+    setQuiet(null);
     setList([]);
     setShots([]);
     setStamps({});
     setJumped(false);
     setLoading(true);
+    return () => { generation.current++; };
   }, [hostKey, ticketId]);
 
   const poll = useCallback(async () => {
     if (!online || !hostKey || ticketId == null) return;
     if (busy.current || over.current || !Number.isFinite(ticketId)) return;
     busy.current = true;
+    const mine = generation.current;
     try {
       const page = await readRun(hostKey, ticketId, cursor.current);
+      if (mine !== generation.current) return;
       cursor.current = page.cursor;
       setLive(!!page.live);
       setShots(page.shots ?? []);
@@ -116,6 +124,7 @@ export function useRun(hostKey: string | null, ticketId: number | null): RunRead
       // has been read to its end.
       if (!page.live && page.caught_up) over.current = true;
     } catch (e: any) {
+      if (mine !== generation.current) return;
       // A poll that failed against a run already on screen changes nothing: the
       // turns are still the turns, and replacing them with "the queue did not
       // answer" because one request in twenty dropped is the screen panicking.
@@ -123,8 +132,10 @@ export function useRun(hostKey: string | null, ticketId: number | null): RunRead
         setQuiet(/unknown type|no such type/i.test(String(e?.message ?? '')) ? 'oldHost' : 'offline');
       }
     } finally {
-      busy.current = false;
-      setLoading(false);
+      if (mine === generation.current) {
+        busy.current = false;
+        setLoading(false);
+      }
     }
   }, [online, hostKey, ticketId]);
 

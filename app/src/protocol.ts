@@ -115,7 +115,7 @@ export interface ProviderCatalog {
   /** `efforts` is per model — they differ, and a model with an empty list takes
    *  no effort setting at all. Absent from a daemon older than this app, which
    *  is why the provider-level list below is still read. */
-  models: { id: string; label: string; hint: string; model_id?: string; efforts?: string[] }[];
+  models: { id: string; label: string; hint: string; model_id?: string; efforts?: string[]; default_effort?: string }[];
   efforts: string[];
   perm_modes: string[];
   default_perm_mode?: string;
@@ -135,8 +135,10 @@ export interface RacEvent<T = any> {
 export interface HostConfig {
   host: string; port: number; token: string; name: string; device_id?: string;
   /** The computer's local-network address, learned from `host.status` once
-   *  paired. Dialled before `host` when there is one (see ws.ts `openLan`). */
+   *  paired. With explicit LAN consent, dialled before `host` (ws.ts `openLan`). */
   lan?: string | null;
+  /** Explicit consent to an unencrypted LAN shortcut; absent in older pairings. */
+  lanTrusted?: boolean;
   /** Set for a computer paired through the link door (docs/LINK.md): the pin
    *  of its certificate and where the door is found. Such a computer is never
    *  dialled at `host`, which is only what the list shows; the link module
@@ -222,6 +224,8 @@ export interface PoolSettings {
    *  'account' leaves a sign-in with pay-as-you-go on in play past its plan;
    *  'never' treats the plan's limit as the limit whatever billing allows. */
   use_overage: 'account' | 'never';
+  /** Automatic fallback to metered API accounts; false unless explicitly enabled. */
+  allow_api_fallback?: boolean;
   /** Per sign-in, overriding the default above. One account spending past its
    *  plan while another never touches it is the ordinary case. */
   overage_by_account: Record<string, 'account' | 'never'>;
@@ -263,6 +267,8 @@ export interface PoolAccount {
  *  at the top level is the one it singled out, and is repeated inside the list;
  *  it is kept here only for apps written before the list existed. */
 export interface LimitsEvent extends LimitWindow {
+  account_id?: string;
+  provider?: Provider;
   windows?: LimitWindow[];
   /** Whether `windows` is the whole plan or only the window the tool singled
    *  out. A one-window list cannot be told from a complete list of one, so the

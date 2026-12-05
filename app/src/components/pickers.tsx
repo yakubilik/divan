@@ -116,7 +116,6 @@ export function GroupChips({ value, groups, onChange, onNew }: {
   value: string | null; groups: Group[]; onChange: (g: string | null) => void; onNew: () => void;
 }) {
   const T = useT();
-  const c = useColors();
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 2 }}>
       <GroupPill label={T('none')} on={value === null} onPress={() => onChange(null)} />

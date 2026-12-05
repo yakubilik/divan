@@ -17,7 +17,7 @@
  */
 import { cost } from '../lib/format';
 import { adminLines, signIns, signInsWanting, type AdminSource } from '../lib/machine';
-import { sources } from './Accounts';
+import { sources } from '../lib/account-display';
 import { useFleet } from '../lib/fleet';
 import { updateWaiting, type View } from '../lib/shell';
 import { T } from '../lib/theme';

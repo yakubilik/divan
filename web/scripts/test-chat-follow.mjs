@@ -53,9 +53,9 @@ const { ChatView } = await import(pathToFileURL(join(out, 'src/components/ChatVi
 const { chat: makeChat } = await import(pathToFileURL(join(web, 'scripts', 'panel-fixture.js')).href);
 const root = createRoot(document.getElementById('root'));
 
-const items = [{ kind: 'user', id: 's1', ts: Date.now() / 1000, text: 'bak', attachments: [], queued: false }];
+const items = [{ kind: 'user', id: 's1', ts: Date.now() / 1000, text: 'Hello', attachments: [], queued: false }];
 const props = (status, busy) => ({
-  chat: { ...makeChat(), status }, hostKey: 'studio', log: { items, busy, pending: [] }, sending: false,
+  chat: { ...makeChat(), status }, hostKey: 'studio', log: { items, busy, pending: [], firstSeq: 100 }, sending: false,
   groups: [], groupName: null, accountLabel: null, accountUsage: null, liveTokens: null,
   onSend: async () => {}, onUpload: async () => ({}), onInterrupt() {}, onRespond() {},
   onEdit() {}, onUpdate() {}, onDelete() {}, onPopOut() {},
@@ -71,6 +71,21 @@ await act(async () => root.render(h(ChatView, props('running', true))));
 assert.ok(document.querySelector('[data-waiting]'), 'the Thinking row is drawn');
 await act(async () => { for (const o of observers) if (o.els.length) o.cb([]); });
 assert.equal(scroller.scrollTop, 1040, 'the row that came without an item is scrolled into view');
+
+// A page prepended by history controls must not be followed back to the tail.
+scroller.scrollTop = 300;
+tall = 1300;
+const earlier = props('idle', false);
+earlier.log = { ...earlier.log, firstSeq: 50, items: [{ ...items[0], id: 's50' }, ...items] };
+await act(async () => root.render(h(ChatView, earlier)));
+assert.equal(scroller.scrollTop, 300, 'prepending leaves the history control in charge of the anchor');
+
+// A different chat with a lower sequence is a new reader, not an older page.
+const other = props('idle', false);
+other.chat = { ...other.chat, id: 'another' };
+other.log = { ...other.log, firstSeq: 1 };
+await act(async () => root.render(h(ChatView, other)));
+assert.equal(scroller.scrollTop, 1300, 'switching chats follows the new tail');
 
 await act(async () => root.unmount());
 rmSync(out, { recursive: true, force: true });

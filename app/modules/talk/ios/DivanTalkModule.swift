@@ -16,12 +16,24 @@ public class DivanTalkModule: Module {
   /// moment must make it leave at once, with the session left alone.
   private var leaving: TalkLine?
   private var lines = 0
+  private var startAllowed = false
+  private var startGeneration = 0
 
   private func current() -> TalkLine? { q.sync { line } }
 
   public func definition() -> ModuleDefinition {
     Name("DivanTalk")
     Events("talk")
+
+    Function("setStartAllowed") { (on: Bool) in
+      self.q.sync {
+        self.startAllowed = on
+        if !on { self.startGeneration += 1 }
+      }
+    }
+    OnAppEntersBackground {
+      self.q.sync { self.startAllowed = false; self.startGeneration += 1 }
+    }
 
     /// Resolves with the new line's id; every `talk` event carries the id of
     /// the line it is about.
@@ -33,29 +45,40 @@ public class DivanTalkModule: Module {
       let opt = TalkLine.Options(
         url: url, kind: (options["kind"] as? String) ?? "general", chatId: options["chatId"] as? String,
         lang: (options["lang"] as? String) ?? "en", audioFile: options["audioFile"] as? String)
+      let generation = self.q.sync { self.startGeneration }
       let begin = { [weak self] in
         guard let self else { return }
-        let (old, gone, new): (TalkLine?, TalkLine?, TalkLine) = self.q.sync {
-          self.lines += 1
-          let fresh = TalkLine(id: self.lines, options: opt) { [weak self] event in
-            self?.sendEvent("talk", event)
+        self.q.async {
+          guard self.startAllowed, self.startGeneration == generation else {
+            promise.reject("cancelled", "the call screen is no longer ready")
+            return
           }
-          let before = self.line
-          let stopping = self.leaving
-          self.line = fresh
-          self.leaving = nil
-          return (before, stopping, fresh)
+          let (old, gone, new): (TalkLine?, TalkLine?, TalkLine) = {
+            self.lines += 1
+            let fresh = TalkLine(id: self.lines, options: opt) { [weak self] event in
+              self?.sendEvent("talk", event)
+            }
+            let before = self.line
+            let stopping = self.leaving
+            self.line = fresh
+            self.leaving = nil
+            return (before, stopping, fresh)
+          }()
+          // Every line before this one is ended first, in this order and before
+          // the new one touches the session: the one still up, and the one that
+          // was stopped a moment ago ("Call again", or a call from the next
+          // chat) and has not finished leaving. Neither takes the audio session
+          // down with it; `replaced` returns once the line has ended, and does
+          // nothing to one that already had.
+          gone?.replaced()
+          old?.replaced()
+          new.start()
+          promise.resolve(new.id)
         }
-        // Every line before this one is ended first, in this order and before
-        // the new one touches the session: the one still up, and the one that
-        // was stopped a moment ago ("Call again", or a call from the next
-        // chat) and has not finished leaving. Neither takes the audio session
-        // down with it; `replaced` returns once the line has ended, and does
-        // nothing to one that already had.
-        gone?.replaced()
-        old?.replaced()
-        new.start()
-        promise.resolve(new.id)
+      }
+      guard self.q.sync(execute: { self.startAllowed }) else {
+        promise.reject("cancelled", "the call screen is not ready")
+        return
       }
       if opt.audioFile != nil {
         begin()
@@ -88,7 +111,7 @@ public class DivanTalkModule: Module {
     Function("confirm") { (yes: Bool, id: String) in self.current()?.confirm(yes, id) }
 
     OnDestroy {
-      let l: TalkLine? = self.q.sync { let x = self.line; self.line = nil; return x }
+      let l: TalkLine? = self.q.sync { let x = self.line; self.line = nil; self.startAllowed = false; self.startGeneration += 1; return x }
       l?.stop()
     }
   }

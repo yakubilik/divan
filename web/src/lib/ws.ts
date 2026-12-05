@@ -168,10 +168,18 @@ export class RacClient {
   }
 
   private refused(r: Refusal) {
-    this.wanted = false;
+    this.wanted = r.kind === 'locked' && Number.isFinite(r.until);
     this.refusal = r;
     refuse(this.token, r);
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     this.setStatus('unauthorized');
+    if (this.wanted) {
+      // One retry when the lock lifts, including after a background tab wakes.
+      // Cap long waits to the browser's timer range and recheck on wakeup.
+      this.timer = setTimeout(() => this.open(), Math.min(2_147_483_647,
+        Math.max(250, r.until! * 1000 - Date.now())));
+    }
   }
 
   private closeSocket() {
@@ -199,6 +207,7 @@ export class RacClient {
     // Refused over HTTP since the last socket — /upload, say — is refused here too.
     const known = refusedFor(this.token);
     if (known) { this.refused(known); return; }
+    this.refusal = null;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
     this.setStatus('connecting');
     let ws: WebSocket;
@@ -372,6 +381,7 @@ export class RacClient {
    *  computer that is right there. */
   private ready(ms = 6000): Promise<void> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return Promise.resolve();
+    if (this.refusal && !refusedFor(this.token) && this.wanted) this.redial();
     if (this.refusal) return Promise.reject(refusedError(this.refusal));
     if (!this.wanted) return Promise.reject(connError('wsNotConnected'));
     // Hurry a reconnect along; a socket that still counts as online (closing,
@@ -422,48 +432,4 @@ export class RacClient {
     this.status = s;
     for (const l of this.statusListeners) l(s);
   }
-}
-
-export const client = new RacClient();
-
-/** One request to a computer other than the connected one, on its own socket.
- *  Used to read a sign-in off a second machine without dropping the live
- *  connection. The socket is closed as soon as the reply lands. */
-export function callOnce<T = any>(host: string, port: number, token: string,
-                                  type: string, data: Record<string, any> = {}): Promise<T> {
-  const known = refusedFor(token);
-  if (known) return Promise.reject(refusedError(known));
-  return new Promise<T>((resolve, reject) => {
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(wsUrl(host, port, token));
-    } catch {
-      reject(connError('wsNotConnected'));
-      return;
-    }
-    let settled = false;
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      try { ws.onclose = null; ws.onmessage = null; ws.close(); } catch {}
-      clearTimeout(timer);
-      fn();
-    };
-    const timer = setTimeout(() => finish(() => reject(connError('wsTimeout'))), 30000);
-    ws.onopen = () => { try { ws.send(JSON.stringify({ id: 1, type, data })); } catch {} };
-    ws.onerror = () => {};
-    ws.onclose = (e: any) => finish(() => {
-      if (e?.code !== 4401) { reject(connError('wsNotConnected')); return; }
-      const why = parseRefusal(e.code, e.reason);
-      refuse(token, why);
-      reject(new Error(why.kind === 'unauthorized' ? t('copyUnauthorized') : refusalText(why).long));
-    });
-    ws.onmessage = (m) => {
-      let msg: any;
-      try { msg = JSON.parse(String(m.data)); } catch { return; }
-      if (msg.id !== 1) return;                         // host.status arrives first
-      if (msg.type === 'ok') finish(() => resolve(msg.data as T));
-      else if (msg.type === 'error') finish(() => reject(rpcError(msg.data)));
-    };
-  });
 }

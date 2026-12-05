@@ -6,7 +6,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
 import { useStore, useT } from '../src/store';
 import { HOME } from '../src/shell';
-import { DEFAULT_PORT, linkLabel, parseLinkCode, parsePairCode, unpackLink, type LinkCode } from '../src/pair';
+import { DEFAULT_PORT, legacyPair, linkLabel, parseLinkCode, parsePairCode, unpackLink, type LinkCode } from '../src/pair';
 import { pairLink } from '../modules/link';
 import { ON_COLOUR, RADIUS, useTokens } from '../src/theme';
 import { Button, Card, FieldRow, Group, ListRow, Tap } from '../src/components/divan';
@@ -48,52 +48,62 @@ export default function Pair() {
   const params = useLocalSearchParams<{ host?: string; port?: string; token?: string; name?: string; device_id?: string; add?: string; link?: string }>();
   const adding = params.add === '1' || hostCount > 0;
   const denied = perm ? !perm.granted && !perm.canAskAgain : false;
-  const showCamera = !manual && !denied && !!perm?.granted;
+  const showCamera = useStore((s) => s.ready && !s.locked) && !manual && !denied && !!perm?.granted;
 
-  // Deep link: divan://pair?host=..&port=..&token=..  (QR alternative)
-  useEffect(() => {
-    if (params.host && params.token && !busy) {
-      void finish({ host: String(params.host), port: Number(params.port) || DEFAULT_PORT, token: String(params.token), name: String(params.name || params.host), device_id: params.device_id ? String(params.device_id) : undefined });
-    }
-  }, [params.host, params.token]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Deep link: divan://link?v=2&fp=..&code=..  (app/link.tsx hands it over whole).
-  // Any page can hold such a link, so a person is asked; behind the lock, and
-  // before the stored computers are loaded, nobody is.
   const open = useStore((s) => s.ready && !s.locked);
   const asked = useRef('');
   const pairing = useRef(false);
+  const allowed = () => useStore.getState().ready && !useStore.getState().locked;
+
+  function confirm(cfg: HostConfig | LinkCode) {
+    if (!allowed() || pairing.current) return;
+    const linked = 'fp' in cfg;
+    const destination = linked ? linkLabel(cfg) : `${cfg.host}:${cfg.port}`;
+    alert(T('pairLinkAsk', { name: cfg.name }),
+      `${destination}\n\n${T(linked ? 'pairLinkAskBody' : 'pairLegacyAskBody')}`, [
+        { text: T('cancel'), style: 'cancel', onPress: () => setScanned(false) },
+        { text: T('pairConnect'), onPress: () => {
+          if (!allowed()) { asked.current = ''; setScanned(false); return; }
+          if (linked) void finishLink(cfg); else void finish(cfg);
+        } },
+      ]);
+  }
+
+  // Both external formats wait for initialization, unlock and a named confirmation.
   useEffect(() => {
-    if (!params.link || !open || asked.current === params.link) return;
-    asked.current = String(params.link);
-    const code = parseLinkCode(unpackLink(String(params.link)));
-    if (!code) { alert(T('pairBadCode'), T('pairBadCodeBody')); return; }
-    alert(T('pairLinkAsk', { name: code.name }), T('pairLinkAskBody'), [
-      { text: T('cancel'), style: 'cancel' },
-      { text: T('pairConnect'), onPress: () => { if (!useStore.getState().locked) void finishLink(code); } },
-    ]);
-  }, [params.link, open]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!open) return;
+    const key = JSON.stringify([params.link, params.host, params.port, params.token, params.name, params.device_id]);
+    if (asked.current === key || (!params.link && !params.host && !params.token)) return;
+    asked.current = key;
+    const cfg = params.link ? parseLinkCode(unpackLink(String(params.link))) : legacyPair(params);
+    if (cfg) confirm(cfg); else alert(T('pairBadCode'), T('pairBadCodeBody'));
+  }, [params.link, params.host, params.port, params.token, params.name, params.device_id, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The camera is what this screen is for; ask for it straight away rather
   // than behind a tap. A refusal lands on the typed-in form.
   useEffect(() => {
-    if (perm && !perm.granted && perm.canAskAgain) void requestPerm();
-  }, [perm?.granted, perm?.canAskAgain]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (open && perm && !perm.granted && perm.canAskAgain) void requestPerm();
+  }, [open, perm?.granted, perm?.canAskAgain]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function finish(cfg: HostConfig) {
+    if (!allowed() || pairing.current) return;
+    pairing.current = true;
     setBusy(true);
     try {
       await addHost(cfg);
       if (router.canGoBack()) router.dismissAll();
       router.replace(HOME);
-    } finally { setBusy(false); }
+    } catch {
+      alert(T('error'), T('pairSaveFailed'));
+      setScanned(false);
+    } finally { pairing.current = false; setBusy(false); }
   }
 
   /** A code for the link door: the phone makes its key, spends the code and
    *  is handed its token over a connection it has checked for itself. What
    *  is stored is the pin and where the door is, not an address to trust. */
   async function finishLink(c: LinkCode) {
-    if (pairing.current) return;        // one at a time, whichever way a code came
+    if (!allowed() || pairing.current) return;        // one at a time, whichever way a code came
     pairing.current = true;
     setBusy(true);
     try {
@@ -104,23 +114,23 @@ export default function Pair() {
       if (router.canGoBack()) router.dismissAll();
       router.replace(HOME);
     } catch (e: any) {
-      const why = e?.code === 'unreachable' ? 'pairLinkUnreachable'
+      const why = (e?.code === 'unreachable' || e?.code === 'timeout') ? 'pairLinkUnreachable'
         : e?.code === 'unavailable' ? 'pairLinkUnavailable' : 'pairLinkRefused';
       alert(T(why), T(`${why}Body`), [{ text: 'OK', onPress: () => setScanned(false) }]);
     } finally { pairing.current = false; setBusy(false); }
   }
 
   function onScan({ data }: { data: string }) {
-    if (busy || scanned) return;
+    if (!allowed() || busy || scanned) return;
     const link = parseLinkCode(data);
-    if (link) { setScanned(true); void finishLink(link); return; }
+    if (link) { setScanned(true); confirm(link); return; }
     const cfg = parsePairCode(data);
     setScanned(true);
     if (!cfg) {
       alert(T('pairBadCode'), T('pairBadCodeBody'), [{ text: 'OK', onPress: () => setScanned(false) }]);
       return;
     }
-    void finish(cfg);
+    confirm(cfg);
   }
 
   function copy() {
@@ -175,7 +185,8 @@ export default function Pair() {
                 style={busy || !host.trim() || !token.trim() ? { opacity: 0.4 } : undefined}
                 onPress={() => {
                   if (busy || !host.trim() || !token.trim()) return;
-                  void finish({ host: host.trim(), port: Number(port) || DEFAULT_PORT, token: token.trim(), name: host.trim() });
+                  const cfg = legacyPair({ host, port, token });
+                  if (cfg) confirm(cfg); else alert(T('pairBadCode'), T('pairBadCodeBody'));
                 }} />
             </View>
           </>

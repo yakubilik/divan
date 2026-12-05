@@ -376,6 +376,57 @@ await scene('refused on the first dial', async () => {
     `status=${client.status} refusal=${JSON.stringify(client.refusal)} sockets=${sockets.length} heard=${JSON.stringify(heard)} said=${said?.code}`);
 });
 
+const { refuse, refusedFor, noteRefusal } = await import(pathToFileURL(join(out, 'src', 'lib', 'refusal.js')).href);
+
+await scene('a timed lock recovers once', async () => {
+  const token = `t${++tokens}`;
+  const client = await online(token);
+  const until = now + 5000;
+  sockets[0].drop(4401, `locked:${until / 1000}:192.0.2.1`);
+  client.poke();
+  await advance(4999);
+  check('a timed lock blocks reconnects before its deadline', sockets.length === 1 && !!refusedFor(token));
+  await advance(1);
+  client.poke();
+  check('expiry clears the refusal and starts exactly one new authentication',
+    sockets.length === 2 && client.status === 'connecting' && !client.refusal && !refusedFor(token));
+  sockets[1].open();
+  await advance(1000);
+  check('the panel recovers without a reload', client.status === 'online' && sockets.length === 2);
+  sockets[1].drop(4401, 'revoked');
+  await advance(60000);
+  check('a permanent refusal after the retry stays stopped', sockets.length === 2 && client.refusal?.kind === 'revoked');
+  client.disconnect();
+});
+
+await scene('HTTP lock, sleeping tab and disconnect', async () => {
+  const token = `t${++tokens}`;
+  await noteRefusal(token, { status: 401, json: async () => ({ detail: `locked:${(now + 5000) / 1000}:192.0.2.1` }) });
+  const client = new RacClient();
+  client.connect('100.64.0.1', 8790, token);
+  check('an HTTP lock also delays the socket', sockets.length === 0);
+  skip(5001);
+  client.poke();
+  client.poke();
+  check('waking past expiry starts one socket and clears the HTTP refusal', sockets.length === 1 && !refusedFor(token));
+  sockets[0].drop(4401, `locked:${(now + 5000) / 1000}:192.0.2.1`);
+  client.disconnect();
+  await advance(6000);
+  check('disconnect cancels lock recovery', sockets.length === 1 && client.status === 'idle');
+});
+
+await scene('an expired cached lock and an indefinite lock', async () => {
+  const token = `t${++tokens}`;
+  refuse(token, { kind: 'locked', until: now / 1000 - 1 });
+  const client = new RacClient();
+  client.connect('100.64.0.1', 8790, token);
+  check('a newly attached client ignores an expired lock', sockets.length === 1 && !refusedFor(token));
+  sockets[0].drop(4401, 'locked:0:192.0.2.1');
+  await advance(60000);
+  check('a lock without a deadline does not retry blindly', sockets.length === 1 && client.status === 'unauthorized');
+  client.disconnect();
+});
+
 // ── the verdict ─────────────────────────────────────────────────────────────
 
 let bad = 0;

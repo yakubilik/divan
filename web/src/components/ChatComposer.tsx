@@ -25,7 +25,9 @@
  *  caller opens the chat, uploads the files to it and sends, in that order.
  */
 import { useEffect, useRef, useState } from 'react';
-import { draftAttached, draftKey, draftText, useDrafts } from '../lib/drafts';
+import { appendAttachments, draftAttached, draftChoices, draftKey, draftText, missingAttachment, useDrafts } from '../lib/drafts';
+import { beginDelivery, releaseDelivery, delivery, saveDelivery, finishDelivery, newDeliveryId, requireFile, sendsOnEnter } from '../lib/delivery';
+import { t as translate, sendError } from '../lib/i18n';
 import { C, R } from '../lib/theme';
 import { Icon, P, Spinner, mono } from '../ui/kit';
 import { fileUrl } from '../lib/actions';
@@ -36,36 +38,41 @@ import type { Chat } from '../lib/protocol';
 /** A file attached to a box whose chat does not exist yet: the file itself, kept
  *  in the browser until the send opens the chat it goes up to. `path` is only
  *  an id here, for the tray to remove it by. */
-export interface Held { path: string; name: string; size: number; kind: string; file: File; preview?: string }
+export interface Held { path: string; name: string; size: number; kind: string; file: File }
 
-let heldN = 0;
 /** What the daemon will call it, guessed from the browser's type: a picture
  *  gets a thumbnail in the tray, a recording the microphone chip. */
 export function held(file: File): Held {
   const type = file.type || '';
   const kind = type.startsWith('image/') ? 'image' : type.startsWith('audio/') ? 'audio' : 'file';
-  let preview: string | undefined;
-  if (kind === 'image') {
-    try { preview = URL.createObjectURL(file); } catch { /* no preview, a chip instead */ }
-  }
-  return { path: `held:${++heldN}:${file.name}`, name: file.name, size: file.size, kind, file, preview };
+  return { path: `held:${newDeliveryId()}:${file.name}`, name: file.name, size: file.size, kind, file };
+}
+
+function Preview({ file, src, style }: { file?: File; src: string; style: React.CSSProperties }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    if (!file) return;
+    const next = URL.createObjectURL(file);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file]);
+  return <img src={file ? url || undefined : src} alt="" style={style} />;
 }
 
 export function Tray({ items, hostKey, busy, onRemove }: {
   items: any[]; hostKey: string; busy: boolean; onRemove: (path: string) => void;
 }) {
   const src = (a: any) => {
-    if (a.preview) return a.preview;
-    if (a.file) return '';              // held: nothing of it is on the computer yet
+    if (a.file || a.missingFile) return ''; // held: nothing to preview on the computer yet
     try { return fileUrl(hostKey, a.view || a.path); } catch { return ''; }
   };
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 }}>
       {items.map((a) => (
         <div key={a.path} style={{ position: 'relative' }}>
-          {a.kind === 'image' && src(a) ? (
-            <img
-              src={src(a)} alt=""
+          {a.kind === 'image' && (a.file || src(a)) ? (
+            <Preview
+              file={a.file} src={src(a)}
               style={{
                 width: 56, height: 56, objectFit: 'cover', display: 'block',
                 borderRadius: R.btn, border: `1px solid ${C.border}`, background: C.bg,
@@ -108,18 +115,17 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2,
 export const FRESH = 'new';
 
 export function ChatComposer({ chat, hostKey, busy, sending, compact,
-                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef }: {
+                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef, intent }: {
   /** Null for New chat: the box before there is a chat (see the top). */
   chat: Chat | null; hostKey: string; busy: boolean; sending: boolean;
   /** Drawn for a 350 pt window: the same parts, one size down, and the line of
    *  keyboard hints dropped — there is no room for it and nobody reads it
    *  twice. */
   compact?: boolean;
-  /** With a chat: the caption and the uploaded files, and the box is cleared
-   *  at once. Without one: what was typed (possibly nothing) and the `Held`
-   *  files, and the box keeps its draft until the promise settles well — a
-   *  chat that could not be opened leaves the words and files where they were. */
-  onSend: (text: string, attachments: any[]) => void | Promise<unknown>;
+  /** New-chat choices are part of the retry identity; existing chats use their key. */
+  intent?: Record<string, any>;
+  /** Resolves only after the computer acknowledges the send. */
+  onSend: (text: string, attachments: any[], clientId: string) => Promise<unknown>;
   onInterrupt: () => void;
   onUpload?: (file: File) => Promise<any>;
   placeholder?: string;
@@ -136,9 +142,15 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   const setPending = (next: any[] | ((was: any[]) => any[])) =>
     useDrafts.getState().setAttached(key, next);
   const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  const choiceError = useDrafts((s) => s.choiceErrors[key]);
+  const error = choiceError ?? (failure?.key === key ? failure.message : null);
+  const setError = (message: string | null) => setFailure(message ? { key, message } : null);
   const [dragging, setDragging] = useState(false);
   const [starting, setStarting] = useState(false);
+  const submitting = useRef(false);
+  const latestIntent = useRef(intent);
+  latestIntent.current = intent;
   const ref = useRef<HTMLTextAreaElement | null>(null);
   const setRef = (el: HTMLTextAreaElement | null) => {
     ref.current = el;
@@ -148,7 +160,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   const file = useRef<HTMLInputElement>(null);
 
   const mic = useMic({
-    hostKey, folder: chat?.cwd.split(/[/\\]/).pop(),
+    hostKey, scopeKey: key, folder: chat?.cwd.split(/[/\\]/).pop(),
     onCommit: (chunk) => setText((prev) => appendSpeech(prev, chunk)),
   });
   const listening = mic.state === 'listening';
@@ -170,15 +182,21 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   // Attaching is an upload now and a send later, so the pictures can be looked
   // at — and a caption typed — before the agent is handed them.
   const addFiles = async (files: FileList) => {
+    const additions = Array.from(files).map(held);
+    // Recovered files keep their metadata signature until submit. Eagerly
+    // replacing one with an upload reference would lose its pending send id.
+    const immediate = additions.filter((a) => missingAttachment(pending, a) < 0);
+    setPending((p) => appendAttachments(p, additions));
+    if (!chat || !onUpload) return;
+    if (!immediate.length) { setError(null); return; }
     setUploading(true);
     setError(null);
     try {
-      for (const f of Array.from(files)) {
-        // No chat yet: kept here, and uploaded by the send that opens one.
-        const a = chat && onUpload ? await onUpload(f) : held(f);
-        setPending((p) => [...p, a]);
+      for (const a of immediate) {
+        const uploaded = await onUpload(a.file);
+        setPending((p) => p.map((item) => item === a ? uploaded : item));
       }
-    } catch (e: any) { setError(e?.message ?? 'Upload failed'); }
+    } catch (e: any) { setError(e?.message ?? translate('uploadFailed')); }
     finally { setUploading(false); }
   };
 
@@ -221,30 +239,41 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     el.style.height = `${Math.max(disc, Math.min(tallest, el.scrollHeight))}px`;
   }, [shown, disc, tallest]);
 
-  const submit = () => {
-    // Pressing send with the microphone open means "that was the message":
-    // stop it and let the last words land rather than sending without them.
+  const submit = async () => {
+    if (submitting.current || sending || uploading || choiceError) return;
     if (mic.state !== 'idle') { mic.stop(); return; }
-    const t = text.trim();
-    if (!t && !pending.length) return;
-    if (!chat) {
-      // The caption of a voice note is its transcript, and there is none until
-      // it has gone up — so the caller words it once the chat has the files.
-      if (starting) return;
-      setStarting(true); setError(null);
-      Promise.resolve(onSend(t, pending))
-        .then(() => useDrafts.getState().clear(key))
-        .catch((e: any) => setError(e?.message ?? 'That did not go through'))
-        .finally(() => setStarting(false));
-      return;
+    const words = text.trim();
+    if (!words && !pending.length) return;
+    submitting.current = true;
+    setStarting(true); setError(null);
+    let clientId: string | undefined;
+    try {
+      clientId = beginDelivery(key, text, pending, intent === undefined ? undefined : { picks: intent, target: { host: hostKey } });
+      const attached = chat ? [...(delivery(clientId)?.uploaded ?? [])] : [];
+      for (const a of pending.slice(attached.length)) {
+        if (chat && (a.file || a.missingFile)) {
+          const file = requireFile(a.file ?? a);
+          if (!onUpload) throw new Error(translate('uploadFailed'));
+          attached.push(await onUpload(file));
+        } else attached.push(a);
+        if (chat) saveDelivery(clientId, { uploaded: [...attached] });
+      }
+      const caption = !chat ? words : words
+        || attached.map((a) => a.transcript).filter(Boolean).join('\n')
+        || 'Have a look at this.';
+      await onSend(caption, attached, clientId);
+      if (latestIntent.current === intent) {
+        useDrafts.getState().acknowledge(key, text, pending);
+        if (!chat && draftChoices(useDrafts.getState(), key) === intent) {
+          useDrafts.getState().setChoices(key, {});
+        }
+      }
+      finishDelivery(clientId);
+    } catch (e: any) { setError(e?.message || sendError(e)); }
+    finally {
+      if (clientId) releaseDelivery(clientId);
+      submitting.current = false; setStarting(false);
     }
-    // A voice note carries its own words; anything else gets a line that says
-    // why it is there, because a message with no text at all reads as a glitch.
-    const caption = t
-      || pending.map((a) => a.transcript).filter(Boolean).join('\n')
-      || 'Have a look at this.';
-    onSend(caption, pending);
-    useDrafts.getState().clear(key);
   };
 
   const folder = chat?.cwd.split(/[/\\]/).pop();
@@ -312,7 +341,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
           onChange={(e) => setText(e.target.value)}
           onPaste={onPaste}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); return; }
+            if (sendsOnEnter(e.nativeEvent)) { e.preventDefault(); void submit(); return; }
             // ⌥Space, which in a text field types a space nothing can break a
             // line at — so there is nothing to lose by taking it, and it is
             // the one chord neither the browser nor the panel already has.
@@ -333,7 +362,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         <MicButton mic={mic} size={disc} />
         <button
           type="button" onClick={busy && !ready ? onInterrupt : submit}
-          disabled={!busy && !ready && mic.state === 'idle'}
+          disabled={starting || uploading || sending || !!choiceError || (!busy && !ready && mic.state === 'idle')}
           title={busy && !ready ? 'Stop' : 'Send'} aria-label={busy && !ready ? 'Stop' : 'Send'}
           style={{
             width: disc, height: disc, borderRadius: disc / 2, flexShrink: 0,
