@@ -44,6 +44,16 @@ const FIXTURES = ['divan-fixture.js', 'panel-fixture.js', 'ticket-fixture.js', '
 const LITERALS = [...FIXTURES.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`([^`$]*)`/g)]
   .map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\\'/g, "'"))
   .filter((s) => /[A-Z0-9 .,:/@~-]/.test(s));
+/** The fixtures' own string literals, read with the comments taken out (a
+ *  backtick or an apostrophe in a comment throws the match above off by a
+ *  paragraph), cut where `unmarked` cuts a line and into their capitalised
+ *  words: what a lone unmarked word has to be one of to count as data. */
+const PIECES = new Set([...FIXTURES.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  .matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"/g)]
+  .map((m) => m[1] ?? m[2]).filter((l) => /[A-Z0-9 .,:/@~-]/.test(l))
+  .flatMap((l) => l.split(/·|, | — |[()|:]/))
+  .flatMap((x) => [x.trim(), ...x.trim().split(/\s+/).filter((w) => /^[A-Z]/.test(w))])
+  .filter(Boolean));
 
 /** The fixtures' lone words that are names, not states: the computers, the
  *  repositories, the tools and the values a tool takes as they are written
@@ -62,9 +72,16 @@ const data = (piece) => {
   // letter only Turkish has, a language tag).
   if (/[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]/.test(p) || /^[a-z]{2}(-[A-Z]{2})?$|^[A-Z]{2}$/.test(p)) return true;
   if (/^\d{1,2} \p{L}+\.?( \d{4})?( \d{1,2}:\d{2})?$/u.test(p)) return true;
-  // A path, a model, a version, an address, a command, `daemon 0.9.0`.
-  if (/^[~.…/]|[/@]|^v?\d|^[a-z0-9]+(-[a-z0-9.]+)+$|^[a-z]+ v?\d[\d.]*$| --/.test(p)) return true;
+  // …and the same date cut at its clock's colon (`6 Dec 01`, of `6 Dec 01:43`).
+  if (/^\d{1,2} \p{L}+\.?( \d{4})? \d{1,2}$/u.test(p)) return true;
+  // A path, a model, a version, an address, a command, `daemon 0.9.0`. A
+  // sentence that merely starts with a figure (`1 agent is running…`) is not.
+  if (/^[~.…/]|[/@]|^v?\d+(\.\d+)+\b|^[a-z0-9]+(-[a-z0-9.]+)+$|^[a-z]+ v?\d[\d.]*$| --/.test(p)) return true;
   const lower = p[0].toLowerCase() + p.slice(1);
+  // A lone word is data only where a fixture has it as a piece of its own: a
+  // state word (`working`) found inside some sentence of a fixture is still
+  // the panel's to say. A step going on is its words and an ellipsis.
+  if (!/\s/.test(p)) return [p, lower].some((w) => PIECES.has(w) || PIECES.has(w.replace(/…$/, '')));
   return LITERALS.some((l) => l.includes(p) || l.includes(lower));
 };
 
@@ -88,6 +105,16 @@ const ROUTES = [
       'projects', 'update', 'preferences', 'about'].map((v) => [`machine-${v}`, `/machine/${v}`]),
 ];
 const FIXTURE_KINDS = ['busy', 'empty', 'running'];
+/** The states the routes above do not reach (fixture `'states'`): the
+ *  roster with an agent in every state, beside the chat it is in and in its
+ *  own home chat; a chat window on a product's page whose chat is working; and a
+ *  product with exactly one agent running that no agent row names. */
+const WINDOW = `localStorage.setItem('rac.told', ${JSON.stringify(JSON.stringify({
+  chats: [{ host: 'studio', chatId: 'c2', title: 'Safari login', at: 1 }], minimised: [], places: {} }))});`;
+const STATES = [
+  ['roster', '/chats', ''], ['roster-chat', '/chats/c1', ''],
+  ['project-window', '/p/quire', WINDOW], ['project-one-running', '/p/quire', ''],
+];
 /** What opens over a page: a chip's menu, the command palette. */
 const OVER = [
   ['dashboard-picker', '/', `document.querySelector('[data-picker="Agent"] button').click();`],
@@ -138,10 +165,11 @@ try {
     ...ROUTES.flatMap(([name, path]) => FIXTURE_KINDS.map((fixture) => [name, path, fixture, null, 1440])),
     ...OVER.map(([name, path, act]) => [name, path, 'busy', act, 1440]),
     ...ROUTES.map(([name, path]) => [`${name} (phone)`, path, 'busy', null, 390]),
+    ...STATES.map(([name, path, extra]) => [name, path, 'states', null, 1440, extra]),
   ];
-  for (const [name, path, fixture, act, width] of visits) {
+  for (const [name, path, fixture, act, width, extra = ''] of visits) {
     await b.size(width, width < 600);
-    const lines = await open(path, fixture, withPack('tr'), act);
+    const lines = await open(path, fixture, withPack('tr') + extra, act);
     pages++;
     for (const line of lines) {
       for (const piece of unmarked(line)) {
