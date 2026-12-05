@@ -15,7 +15,8 @@ import { MACHINE_TABS, machinePageLabel, machineTab, updateWaiting, type View } 
 import { useFleet } from '../lib/fleet';
 import { signIns, signInsWanting, quotaVerdict, useThresholds } from '../lib/machine';
 import type { DivanView } from '../lib/divan';
-import { sources, Pool } from './Accounts';
+import { sources } from '../lib/account-display';
+import { Pool } from './Pool';
 import { Machines } from './Machines';
 import { Executors } from './Executors';
 import { Quota } from './Quota';

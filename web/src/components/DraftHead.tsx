@@ -20,6 +20,7 @@ import { toldDefaults, type ToldPicks } from '../lib/tell';
 import { modelOptions, modelValue, readModel } from '../lib/compose';
 import { fieldChip, fieldRows, type Field } from '../lib/fields';
 import { tilde } from '../lib/format';
+import { modelEffort } from '../lib/model-settings';
 import type { Agent, Chat } from '../lib/protocol';
 
 type Menu = Field | 'agent';
@@ -41,7 +42,7 @@ export function DraftHead({ hostKey, picks, onPicks }: {
   const draft = base ? {
     provider: base.provider,
     model: picks.model ?? base.model ?? '',
-    effort: picks.effort ?? base.effort ?? null,
+    effort: modelEffort(slot?.catalog?.[base.provider], picks.model ?? base.model, picks.effort ?? base.effort),
     perm_mode: picks.perm_mode ?? base.perm_mode ?? '',
     cwd: picks.cwd ?? base.cwd ?? '',
     account_id: picks.account_id ?? base.account_id ?? '',

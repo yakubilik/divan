@@ -129,6 +129,12 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"  the phone is in a pocket; it expires after {cfg.approval_timeout_s}s.",
         "  Ask for the approvals you need together rather than one at a time.",
         f"- An idle chat is closed after {cfg.idle_disconnect_s}s.",
+        *([
+            "- In a conversation the person never waits on a helper. Start every subagent",
+            "  (the Agent tool, web-fetch included) with run_in_background: true, say in",
+            "  one line what it is checking, and end your turn; its result wakes you and",
+            "  you answer then. A scheduled run that says to finish in its turn wins.",
+        ] if tool == "claude" else []),
         "- To show the person a file, name it in Markdown with its absolute path:",
         "  `![caption](/abs/path.png)` for a picture, `[name](/abs/path.pdf)` for",
         "  anything else. The app shows pictures inline and other files as an",

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useStore, useT } from '../src/store';
@@ -31,8 +31,21 @@ export default function Accounts() {
   const router = useRouter();
   const T = useT();
   const t = useTokens();
-  const { accounts, tools, npmAvailable, defaults, conn, hostInfo, host, loadAccounts, loadTools,
-          createAccount, deleteAccount, logoutAccount, renameAccount, installTool, setDefaults } = useStore();
+  const accounts = useStore((s) => s.accounts);
+  const tools = useStore((s) => s.tools);
+  const npmAvailable = useStore((s) => s.npmAvailable);
+  const defaults = useStore((s) => s.defaults);
+  const conn = useStore((s) => s.conn);
+  const hostInfo = useStore((s) => s.hostInfo);
+  const host = useStore((s) => s.host);
+  const loadAccounts = useStore((s) => s.loadAccounts);
+  const loadTools = useStore((s) => s.loadTools);
+  const createAccount = useStore((s) => s.createAccount);
+  const deleteAccount = useStore((s) => s.deleteAccount);
+  const logoutAccount = useStore((s) => s.logoutAccount);
+  const renameAccount = useStore((s) => s.renameAccount);
+  const installTool = useStore((s) => s.installTool);
+  const setDefaults = useStore((s) => s.setDefaults);
   const [installing, setInstalling] = useState<Provider | null>(null);
   const [creating, setCreating] = useState<Provider | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
@@ -48,29 +61,24 @@ export default function Accounts() {
   const busyLogin = useStore((s) => s.loginBusy);
   const hostName = hostInfo?.name?.replace('.local', '') || host?.name || T('computer');
 
-  const reload = useCallback(() => {
-    if (conn !== 'online') return;
-    void loadAccounts().catch(() => {});
-    void loadTools().catch(() => {});
-  }, [conn, loadAccounts, loadTools]);
-  useFocusEffect(reload);
-  useEffect(reload, [reload]);
-
-  /** Accounts added from here whose sign-in has not gone through yet. Back on
-   *  this page with one still signed out means the sign-in was left, and an
-   *  account that never signed in is not kept: adding was only ever the first
-   *  half of signing in. */
+  /** A sign-in abandoned on the next screen leaves an unsigned account to
+   *  remove. Use the same focus refresh that draws the account list. */
   const unborn = useRef(new Set<string>());
   useFocusEffect(useCallback(() => {
-    if (!unborn.current.size || conn !== 'online') return;
+    if (conn !== 'online') return;
+    const abandoned = [...unborn.current];
+    let focused = true;
     void loadAccounts().then(() => {
-      for (const id of [...unborn.current]) {
+      if (!focused) return;
+      for (const id of abandoned) {
         unborn.current.delete(id);
         const a = useStore.getState().accounts.find((x) => x.id === id);
         if (a && !a.logged_in) void deleteAccount(id).catch(() => {});
       }
     }).catch(() => {});
-  }, [conn, loadAccounts, deleteAccount]));
+    void loadTools().catch(() => {});
+    return () => { focused = false; };
+  }, [conn, loadAccounts, loadTools, deleteAccount]));
 
   /** Two sign-ins at once produce two browser sessions racing for one pty, and
    *  the second one's code lands in the wrong place. */

@@ -1,3 +1,4 @@
+import { chatLimits, modelEffort, modelEfforts } from '../src/model-settings';
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -57,10 +58,15 @@ function Body() {
   useEffect(() => { void loadProjects().catch(() => {}); }, [loadProjects]);
   useEffect(() => {
     if (!cat || provider === chat?.provider) return;
-    setModel(cat.models[0].id); setEffort(cat.efforts[0] ?? null); setPerm(cat.perm_modes[0]);
+    setModel(cat.models[0].id); setEffort(modelEffort(cat, cat.models[0].id, null)); setPerm(cat.perm_modes[0]);
   }, [provider]); // eslint-disable-line react-hooks/exhaustive-deps
+  const efforts = modelEfforts(cat, model);
+  // Keep saved selections on unrelated edits, even after the catalog changes.
+  function chooseModel(m: string) {
+    setModel(m);
+    setEffort((e) => modelEffort(cat, m, e));
+  }
   if (!chat) return null;
-  const efforts: string[] = (cat?.models.find((m: any) => m.id === model) as any)?.efforts ?? cat?.efforts ?? [];
 
   async function choosePerm(p: string) {
     if (p === 'bypass' && prefs.faceIdBypass) {
@@ -76,8 +82,7 @@ function Body() {
       await updateChat(chat!.id, {
         provider, model, effort, perm_mode: perm, cwd: cwd ?? undefined, group_id: groupId,
         title: title.trim().slice(0, 60) || chat!.title,
-        max_turns: maxTurns.trim() ? Number(maxTurns) : null,
-        max_budget_usd: budget.trim() ? Number(budget.replace('$', '')) : null,
+        ...chatLimits(provider, maxTurns, budget),
         pool_pinned: pinned ? 1 : 0,
       } as any);
       // Not the folder: where new chats open is the computer's, set in Settings.
@@ -131,7 +136,7 @@ function Body() {
           <>
             <View style={{ gap: 6 }}>
               <Label>{T('model')}</Label>
-              <Segmented options={cat.models.map((m) => m.id)} value={model} onChange={setModel}
+              <Segmented options={cat.models.map((m) => m.id)} value={model} onChange={chooseModel}
                 labels={Object.fromEntries(cat.models.map((m) => [m.id, m.label]))} />
             </View>
             {efforts.length > 0 && (
@@ -162,18 +167,18 @@ function Body() {
         </Card>
 
         <View style={{ gap: 6 }}>
-          <Label style={{ paddingTop: 10 }}>{T('limits')}</Label>
+          {provider === 'claude' && <><Label style={{ paddingTop: 10 }}>{T('limits')}</Label>
           <Card>
             <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 11, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: c.line }}>
               <Text style={{ flex: 1, fontSize: 15 }}>{T('maxTurns')}</Text>
               <NumberPill value={maxTurns} onChange={setMaxTurns} placeholder="∞" />
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 11, paddingHorizontal: 14, opacity: provider === 'claude' ? 1 : 0.5 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 11, paddingHorizontal: 14 }}>
               <Text style={{ flex: 1, fontSize: 15 }}>{T('maxBudget')}</Text>
-              <NumberPill value={budget ? (budget.startsWith('$') ? budget : `$${budget}`) : ''} onChange={(v) => setBudget(v.replace('$', ''))} placeholder="∞" decimal editable={provider === 'claude'} />
+              <NumberPill value={budget ? (budget.startsWith('$') ? budget : `$${budget}`) : ''} onChange={(v) => setBudget(v.replace('$', ''))} placeholder="∞" decimal />
             </View>
           </Card>
-          <Text style={{ fontSize: 12, color: c.faint, paddingHorizontal: 4 }}>{T('budgetClaudeOnly')}</Text>
+          <Text style={{ fontSize: 12, color: c.faint, paddingHorizontal: 4 }}>{T('ncCapsPerChat')}</Text></>}
           {pool?.enabled && (
             <>
               <Label style={{ paddingTop: 10 }}>{T('poolSection')}</Label>

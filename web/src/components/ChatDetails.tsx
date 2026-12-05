@@ -156,8 +156,10 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
 
   const tools = chat ? recentTools(items) : [];
   const spent = chat?.total_cost_usd ?? 0;
-  const cap = chat?.max_budget_usd ?? null;
-  const pct = cap ? Math.min(100, (spent / cap) * 100) : null;
+  const cap = chat?.provider === 'claude' ? chat.max_budget_usd : null;
+  const lastTurn = [...items].reverse().find((it) => it.kind === 'turn');
+  const requestCost = lastTurn?.kind === 'turn' ? lastTurn.costUsd : null;
+  const pct = cap && requestCost != null ? Math.min(100, (requestCost / cap) * 100) : null;
   const turnTokens = items.reduce((sum, it) => {
     if (it.kind !== 'turn' || !it.usage) return sum;
     return sum + (it.usage.input_tokens ?? 0) + (it.usage.output_tokens ?? 0);
@@ -242,12 +244,12 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
                 <div style={{ fontSize: 11, color: C.mute, marginTop: 2 }}>token</div>
               </div>
             </div>
-            {cap != null && (
+            {cap != null && requestCost != null && (
               <div style={{ marginBottom: 16 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <span style={{ fontSize: 11, color: C.mute }}>budget cap</span>
+                  <span style={{ fontSize: 11, color: C.mute }}>last request / budget cap</span>
                   <span style={{ ...mono, fontSize: 11, color: C.mute }}>
-                    {cost(spent)} / {cost(cap)}
+                    {cost(requestCost)} / {cost(cap)}
                   </span>
                 </div>
                 <div style={{ height: 3, borderRadius: 2, background: C.surface2, overflow: 'hidden' }}>

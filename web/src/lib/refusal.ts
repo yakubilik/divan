@@ -10,7 +10,8 @@
 // carries it — the socket's reconnect, /screen.jpg, /files, /upload,
 // dictation — is sent again. Retrying cannot change the answer, and through the
 // tunnel every retry of a wrong token was one more count towards a lock.
-// Reloading the page starts over.
+// A timed lock is the exception: it expires and permits another attempt.
+// Reloading the page starts over for other refusals.
 
 import { pack } from './lang';
 
@@ -46,7 +47,14 @@ const refused = new Map<string, Refusal>();
 export function refuse(token: string, r: Refusal): void { refused.set(token, r); }
 
 /** The refusal this token met, if it met one in this tab. */
-export function refusedFor(token: string): Refusal | undefined { return refused.get(token); }
+export function refusedFor(token: string): Refusal | undefined {
+  const r = refused.get(token);
+  if (r?.kind === 'locked' && Number.isFinite(r.until) && r.until! * 1000 <= Date.now()) {
+    refused.delete(token);
+    return undefined;
+  }
+  return r;
+}
 
 /** Read a 401 for its reason and remember it. Anything else is left alone. */
 export async function noteRefusal(token: string, r: Response): Promise<Refusal | undefined> {
@@ -85,7 +93,7 @@ export const REFUSAL_TEXT: Record<'en', Table> = {
     },
     locked: {
       short: 'address locked until {time}',
-      long: 'Too many different wrong keys came from {addr}, so the tunnel refuses it until {time}. To lift it now, on the computer: `divan unlock {addr}` — then reload this page.',
+      long: 'Too many different wrong keys came from {addr}, so the tunnel refuses it until {time}. The panel retries when the lock expires. To lift it now, on the computer: `divan unlock {addr}` — then reload this page.',
     },
     not_let_in: {
       short: 'not let through the tunnel',

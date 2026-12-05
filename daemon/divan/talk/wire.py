@@ -17,7 +17,13 @@ import asyncio
 import json
 import struct
 
-VERSION = 1
+VERSION = 1               # the phone's protocol (docs/PROTOCOL.md)
+# The daemon's and the engine's. 2: the engine answers nothing itself and says
+# what the daemon streams to it (`reply`). A version-1 engine answers with a
+# model of its own, which a version-2 daemon would never hear, and a version-2
+# engine says nothing to a version-1 daemon: they must refuse each other, not
+# hold a call that hears and never answers.
+ENGINE = 2
 UP, DOWN = 0x01, 0x02
 J, A_UP, A_DOWN = 0, 1, 2
 UP_RATE, DOWN_RATE, FRAME_MS = 16000, 24000, 20
@@ -78,3 +84,15 @@ def build() -> str:
             h.update(f.read_bytes())
         _build = h.hexdigest()[:12]
     return _build
+
+
+def open_refusal(m: dict, build: str) -> dict | None:
+    """Why an engine turns down a daemon's `open`, as the error it sends back,
+    or None. A daemon of another protocol is refused whatever it asks; one of
+    the same protocol and other code is told so (`build`), and decides."""
+    if m.get("v") != ENGINE:
+        return {"ev": "error", "v": ENGINE,
+                "message": "the talk engine on this computer is of another version than this daemon"}
+    if m.get("build") not in (None, build):
+        return {"ev": "error", "message": "build", "build": build, "v": ENGINE}
+    return None

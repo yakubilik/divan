@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The app's string table, and the tunnel's words in both languages.
+"""The app's string table, and the tunnel's English and optional pack words.
 
     python scripts/test_i18n_keys.py
 
 The app's check is the repository's own `scripts/test_i18n_keys.py`, run from
 here so the daemon's checks can name it. What this adds is the tunnel's: every
-refusal `_admit` can send has words in the panel in English and Turkish, and
-the push that says an address was locked says, in both, how to lift it.
+refusal `_admit` can send has English words, and installed language packs have
+matching keys. A clean checkout needs no private language pack to pass.
 """
 from __future__ import annotations
 
@@ -30,6 +30,9 @@ def check(ok: bool, label: str, detail: str = "") -> None:
 
 def panel_kinds(lang: str) -> set[str]:
     """The refusal kinds the panel has words for in one language."""
+    if lang != "en":
+        from divan.lang import load
+        return set(load(lang, "web/refusal").get("text", {}))
     src = (ROOT / "web" / "src" / "lib" / "refusal.ts").read_text()
     block = re.search(rf"^  {lang}: \{{\n(.*?)^  \}},", src, re.S | re.M)
     return set(re.findall(r"^    (\w+): \{", block.group(1), re.M)) if block else set()
@@ -48,13 +51,16 @@ def main() -> None:
     sent |= {"locked"} if 'f"locked:' in server else set()
     en, tr = panel_kinds("en"), panel_kinds("tr")
     check(len(sent) == 6, "the daemon sends six reasons", repr(sorted(sent)))
-    check(sent <= en and sent <= tr, "each has English and Turkish words", repr((sent - en, sent - tr)))
-    check(en == tr, "and the two tables name the same kinds", repr(en ^ tr))
+    check(sent <= en, "each has English words", repr(sent - en))
+    if tr:
+        check(en == tr, "the installed pack names the same kinds", repr(en ^ tr))
+    else:
+        print("  SKIP  optional panel language pack is not installed; English is the fallback")
 
     print("\n3. the lock's push")
     from divan.server import TUNNEL_PUSH_TEXT
     langs = sorted(TUNNEL_PUSH_TEXT)
-    check({"en", "tr"} <= set(langs), "English and Turkish", repr(langs))
+    check("en" in langs, "English is always available", repr(langs))
     check(all(TUNNEL_PUSH_TEXT[lang].keys() == TUNNEL_PUSH_TEXT["en"].keys() for lang in langs),
           "every language has every message")
     holes = {lang: {k: set(re.findall(r"\{(\w+)\}", v)) for k, v in TUNNEL_PUSH_TEXT[lang].items()}

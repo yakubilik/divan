@@ -227,7 +227,7 @@ try {
   console.error(`  FAIL  ${e?.stack ?? e}`);
 } finally {
   try { phone?.disconnect(); } catch {}
-  try { useFleet.getState().removeHost(key); } catch {}
+  try { await useFleet.getState().removeHost(key); } catch {}
   peer.proc.stdin.end();
   await Promise.race([new Promise((r) => peer.proc.on('exit', r)), wait(5000)]);
   if (peer.proc.exitCode === null) peer.proc.kill();

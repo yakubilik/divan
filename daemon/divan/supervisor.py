@@ -77,9 +77,9 @@ def _systemd() -> dict:
                 "detail": "a unit exists but this is not the process it runs"}
     restart = (fields.get("Restart") or "no").strip()
     how = "systemd:divan"
-    if restart in ("no", ""):
+    if restart not in ("always", "on-success"):
         return {"supervised": False, "how": how,
-                "detail": f"the unit's Restart is {restart!r}, so it would not come back"}
+                "detail": f"the unit's Restart is {restart!r}, which does not restart after a clean exit"}
     return {"supervised": True, "how": how, "detail": None}
 
 

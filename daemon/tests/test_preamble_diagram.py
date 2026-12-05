@@ -33,3 +33,8 @@ def test_the_built_preamble_says_mermaid_blocks_are_drawn():
         # One sentence, said once, right after how to show a file.
         assert text.count("```mermaid") == 1
         assert text.index("To show the person a file") < text.index(SENTENCE) < text.index("If you are asked how")
+
+
+def test_a_claude_chat_is_told_to_run_helpers_in_the_background():
+    assert "run_in_background: true" in _built("claude")
+    assert "run_in_background" not in _built("codex")

@@ -308,7 +308,7 @@ checks.push(
   // Moved, not rewritten. Every one of these is a feature the old top level
   // had, asked for where it now lives.
   ['the computer picker still switches, unpairs, adds and shows a screen',
-    /switchHost\(/.test(hostSheet) && /removeHost\(/.test(hostSheet)
+    /switchHost\(/.test(hostSheet) && /removeWithFeedback\(/.test(hostSheet)
     && /'\/screen'/.test(hostSheet) && /'\/pair'/.test(hostSheet)],
   ['the accounts and the pool are a tab and a page under it, and Settings still leads to the parts gallery',
     S.MACHINE_TABS.some((t) => t.route === '/accounts' && t.pages.some((p) => p.route === '/pool'))

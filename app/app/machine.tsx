@@ -1,3 +1,4 @@
+import { removeWithFeedback } from '../src/remove-host';
 import React from 'react';
 import { ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -58,12 +59,16 @@ export default function Machine() {
   const label = (a: MachineAction) =>
     T(a === 'retry' ? 'maRetry' : a === 'use' ? 'maUse' : a === 'pair' ? 'maPairThis' : 'maScreen');
 
-  const confirmRemove = (id: string, name: string) => {
-    alert(T('removeHost'), T('removeHostBody', { name }), [
+  const confirmRemove = async (id: string, name: string) => {
+    let n: number;
+    try { n = await useStore.getState().pendingSends(id); }
+    catch (e: any) { alert(T('removeHostFailed'), e?.message || T('error')); return; }
+    alert(T('removeHost'), [T('removeHostBody', { name }), T('removePending', { n })].join('\n\n'), [
       { text: T('cancel'), style: 'cancel' },
       { text: T('remove'), style: 'destructive', onPress: async () => {
-        await removeHost(id);
-        if (useStore.getState().hosts.length === 0) { router.dismissAll(); router.replace('/pair'); }
+        await removeWithFeedback(id, name, removeHost, () => {
+          if (useStore.getState().hosts.length === 0) { router.dismissAll(); router.replace('/pair'); }
+        }, T);
       } },
     ]);
   };

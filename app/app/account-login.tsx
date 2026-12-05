@@ -18,7 +18,11 @@ export default function AccountLogin() {
   const T = useT();
   const c = useColors();
   const { id, provider, method } = useLocalSearchParams<{ id: string; provider: Provider; method?: string }>();
-  const { loginPrompt, loginDone, startLogin, submitLoginCode, cancelLogin } = useStore();
+  const loginPrompt = useStore((s) => s.loginPrompt);
+  const loginDone = useStore((s) => s.loginDone);
+  const startLogin = useStore((s) => s.startLogin);
+  const submitLoginCode = useStore((s) => s.submitLoginCode);
+  const cancelLogin = useStore((s) => s.cancelLogin);
   const submitting = useStore((st) => st.loginSubmitting);
   const account = useStore((st) => st.accounts.find((a) => a.id === id));
   const hostInfo = useStore((st) => st.hostInfo);
@@ -74,12 +78,8 @@ export default function AccountLogin() {
   const openPage = useCallback(() => {
     if (!prompt?.url) return;
     router.push({ pathname: '/login-web',
-                  params: { id: id!, url: prompt.url,
-                            ...(prompt.code ? { code: prompt.code } : {}),
-                            // which account to pick, for a page that no longer
-                            // knows: the sign-in opens with an empty cookie jar
-                            ...(email.trim() ? { email: email.trim() } : {}) } });
-  }, [prompt?.url, prompt?.code, id, email]); // eslint-disable-line react-hooks/exhaustive-deps
+                  params: { id: id! } });
+  }, [prompt?.url, id]); // eslint-disable-line react-hooks/exhaustive-deps
   // Codex needs its one-time code on screen before the page is any use, so it
   // waits for the code; Claude has nothing to wait for.
   useEffect(() => {

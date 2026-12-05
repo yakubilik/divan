@@ -1,5 +1,6 @@
+import { useIsFocused } from '@react-navigation/native';
 import React from 'react';
-import { ScrollView, View } from 'react-native';
+import { AppState, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../src/store';
@@ -12,7 +13,7 @@ import { Text } from '../src/components/text';
 import type { Key } from '../src/i18n';
 import { talkClock, talkMs, talkUrl, withCaption, type TalkLineOfText } from '../src/talk';
 import {
-  confirmTalk, onTalk, setTalkMuted, setTalkSpeaker, setTalkUrl, startTalk, stopTalk, talkAvailable,
+  confirmTalk, onTalk, setTalkStartAllowed, setTalkMuted, setTalkSpeaker, setTalkUrl, startTalk, stopTalk, talkAvailable,
   type TalkNumbers, type TalkPhase,
 } from '../modules/talk';
 
@@ -43,6 +44,11 @@ export default function Talk() {
   const params = useLocalSearchParams<{ chat?: string; lang?: string; file?: string }>();
   const chatId = typeof params.chat === 'string' && params.chat ? params.chat : null;
   const host = useStore((s) => s.host);
+  const focused = useIsFocused();
+  const focus = React.useRef(focused);
+  focus.current = focused;
+  const kick = React.useRef<() => void>(() => {});
+  React.useEffect(() => { kick.current(); }, [focused]);
   const title = useStore((s) => (chatId ? s.chats[chatId]?.title : null));
 
   const [phase, setPhase] = React.useState<TalkPhase>('connecting');
@@ -95,24 +101,46 @@ export default function Talk() {
         console.log('[talk] call ended', e.reason, JSON.stringify(e.numbers));
       }
     });
-    address()
-      .then((url) => startTalk({
-        url, kind: chatId ? 'chat' : 'general', chatId,
-        lang: typeof params.lang === 'string' && params.lang ? params.lang : hasLang('tr') ? 'tr' : 'en',
-        audioFile: __DEV__ && typeof params.file === 'string' ? params.file : null,
-      }))
-      .then((line) => {
+    let starting = false;
+    let generation = 0;
+    const eligible = () => {
+      const st = useStore.getState();
+      return live && focus.current && AppState.currentState === 'active' && st.ready && !st.locked && st.host?.id === host.id;
+    };
+    const start = () => {
+      const allowed = eligible();
+      setTalkStartAllowed(allowed);
+      if (!allowed) { generation++; return; }
+      if (starting || mine !== null) return;
+      starting = true;
+      const turn = generation;
+      void address().then(async (url) => {
+        if (!eligible() || turn !== generation) return;
+        const line = await startTalk({
+          url, kind: chatId ? 'chat' : 'general', chatId,
+          lang: typeof params.lang === 'string' && params.lang ? params.lang : hasLang('tr') ? 'tr' : 'en',
+          audioFile: __DEV__ && typeof params.file === 'string' ? params.file : null,
+        });
         mine = line;
         lineRef.current = line;
         if (!live) void stopTalk(line);
-      })
-      .catch((err) => {
-        if (!live) return;
+      }).catch((err) => {
+        if (!live || err?.code === 'cancelled') return;
         setPhase('ended');
         setProblem(err?.code === 'microphone' ? 'talkNoMic' : String(err?.message || err));
+      }).finally(() => {
+        starting = false;
+        if (live && turn !== generation && eligible()) start();
       });
+    };
+    kick.current = start;
+    const off = useStore.subscribe(start);
+    const app = AppState.addEventListener('change', start);
+    start();
     return () => {
       live = false;
+      kick.current = () => {};
+      off(); app.remove(); setTalkStartAllowed(false);
       clearInterval(clock);
       sub.remove();
       if (mine !== null) void stopTalk(mine);

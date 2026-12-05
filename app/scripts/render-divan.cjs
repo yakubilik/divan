@@ -34,7 +34,7 @@ for (const ext of ['.ts', '.tsx']) {
   require.extensions[ext] = (mod, filename) => {
     const code = transform(fs.readFileSync(filename, 'utf8'),
       { transforms: ['typescript', 'jsx', 'imports'], jsxRuntime: 'automatic', filePath: filename }).code;
-    mod._compile(code, filename);
+    mod._compile(code, filename, 'commonjs');
   };
 }
 for (const ext of ['.ttf', '.png', '.wav', '.jpg']) {
@@ -234,6 +234,7 @@ const STUBS = {
   },
   // The one native import the menus and dialogs reach for: the layer they are
   // drawn on, above everything the navigator owns. Here it is just a box.
+  '@react-navigation/native': { useIsFocused: () => true },
   'react-native-screens': { FullWindowOverlay: host('div', 'FullWindowOverlay') },
   // Zustand's shallow compare. A screen that pulls its actions out in one slice
   // goes through it, and nothing here re-renders, so it is the identity.
@@ -251,9 +252,8 @@ const STUBS = {
     get: () => () => Promise.reject(new Error('no native module in a render')) }) },
   // The inbox keeps which notice was seen last; nothing here reads it back.
   'expo-secure-store': { getItemAsync: () => Promise.resolve(null), setItemAsync: () => Promise.resolve() },
-  // The outbox's file (`src/store.ts`): no document directory here, so it keeps
-  // nothing, which the store takes as a phone with nothing waiting.
-  'expo-file-system': { File: class { get exists() { return false; } }, Paths: {} },
+  // The store's files live only in memory, with Expo's Directory-shaped roots.
+  'expo-file-system': require('./memory-files.cjs'),
   'expo-linking': { openURL: () => Promise.resolve(true), createURL: (p) => `divan://${p}` },
   // …and the camera, whose permission is not a stub but a state a check sets:
   // the pairing screen has three faces — the viewfinder, the form it falls back
@@ -360,9 +360,6 @@ const parts = require(path.join(root, 'src/components/divan.tsx'));
 // The parts the screens that already exist are made of. They are not Divan's,
 // but they are drawn in Divan's palette now, and that is worth standing up.
 const ui = require(path.join(root, 'src/components/ui.tsx'));
-// An agent's mark, which is the one older part whose colour is not a token: an
-// agent brings its own, and only falls back to the palette when it has none.
-const agentcard = require(path.join(root, 'src/components/agentcard.tsx'));
 const gallery = require(path.join(root, 'app/divan-gallery.tsx'));
 
 /** Render a tree in one of the two themes and hand back its markup. Whatever
@@ -424,5 +421,5 @@ function paint(markup) {
 /** What the last render's viewfinders would do with a code they read. */
 function scans() { return SCANS.slice(); }
 
-module.exports = { React, theme, parts, ui, agentcard, gallery, render, styles, paint, flatten,
+module.exports = { React, theme, parts, ui, gallery, render, styles, paint, flatten,
                    store, params, nav, camera, presses, pressOn, holds, buzzes, typeInto, menus, words, scans };
