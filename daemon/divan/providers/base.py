@@ -202,6 +202,18 @@ class Provider(ABC):
     @abstractmethod
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult: ...
 
+    # Native request identity recorded by the holder, separate from a CLI's
+    # own turn id. Callers without a durable delivery may leave this unset.
+    delivery_id: str | None = None
+    # Set only after the transport has accepted this request, even if the
+    # reply is later interrupted or fails. Reset for each session attempt.
+    submitted_delivery_id: str | None = None
+
+    # The session owns this signal across retries and provider replacement.
+    # Adapters must check it after connection waits, before submitting work.
+    # Standalone callers can keep using run() without a cancellation signal.
+    stop_event: asyncio.Event | None = None
+
     async def run_continuation(self) -> TurnResult:
         """Drain a turn the model started on its own. Only providers that call
         `on_idle_output` are ever asked for one."""
@@ -211,7 +223,7 @@ class Provider(ABC):
         """True when the model has said something no turn has claimed yet."""
         return False
 
-    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool:
+    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool | str:
         """Hand the model a message while a turn is in flight.
 
         The model reads it at its next step — after the tool it is running
@@ -219,6 +231,8 @@ class Provider(ABC):
         running Claude Code session works. Returns False when the provider
         cannot do that (no turn in flight, or a tool that only takes input
         between turns); the session then queues the message instead.
+        A held provider returns the accepted request's native receipt ID so
+        recovery can recognise it even inside a self-started background turn.
         """
         return False
 

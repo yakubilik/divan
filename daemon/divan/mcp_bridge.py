@@ -24,6 +24,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+from functools import wraps
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -78,6 +79,27 @@ def _cut(text: str | None, n: int) -> str:
     return text[:n] + f" … [cut, {len(text) - n} more characters]"
 
 
+def _sanitize(value, limit: int | None = None):
+    """Keep queue objects structured while masking every string at the boundary."""
+    if isinstance(value, str):
+        return _cut(value, limit) if limit is not None else secrets.mask(value)
+    if isinstance(value, dict):
+        return {secrets.mask(k): _sanitize(v, limit) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize(v, limit) for v in value]
+    return value
+
+
+def _masked_read(fn):
+    @wraps(fn)
+    def read(*args, **kwargs):
+        try:
+            return _sanitize(fn(*args, **kwargs))
+        except Refused as exc:
+            raise Refused(secrets.mask(str(exc))) from None
+    return read
+
+
 def _chat_row(conn: sqlite3.Connection, chat_id: str) -> sqlite3.Row:
     chat_id = (chat_id or "").strip()
     if len(chat_id) < 4:
@@ -119,6 +141,7 @@ def _text(payload: str) -> str:
 
 # --- the tools, as plain functions so a test can call them without MCP -------
 
+@_masked_read
 def list_chats(query: str = "", limit: int = 15, running_only: bool = False,
                include_archived: bool = True) -> dict:
     limit = max(1, min(int(limit), MAX_LIST))
@@ -139,6 +162,7 @@ def list_chats(query: str = "", limit: int = 15, running_only: bool = False,
     return {"chats": [_summary(r) for r in rows], "count": len(rows)}
 
 
+@_masked_read
 def read_chat(chat_id: str, last: int = 10) -> dict:
     last = max(1, min(int(last), MAX_MESSAGES))
     with _connect() as conn:
@@ -155,6 +179,7 @@ def read_chat(chat_id: str, last: int = 10) -> dict:
     return {"chat": _summary(r), "messages": messages}
 
 
+@_masked_read
 def chat_result(chat_id: str) -> dict:
     """What the newest turn ended with: every agent message after the last user one."""
     with _connect() as conn:
@@ -202,6 +227,7 @@ def _ticket_brief(t: dict) -> dict:
     }
 
 
+@_masked_read
 def list_tickets(status: str = "", limit: int = 20) -> dict:
     limit = max(1, min(int(limit), MAX_LIST))
     snap = ustabasi.snapshot(git=False)
@@ -214,6 +240,7 @@ def list_tickets(status: str = "", limit: int = 20) -> dict:
     return {"available": True, "tickets": [_ticket_brief(t) for t in tickets]}
 
 
+@_masked_read
 def ticket(ticket_id: int) -> dict:
     snap = ustabasi.snapshot(git=False)
     for t in snap.get("tickets", []):
@@ -222,10 +249,9 @@ def ticket(ticket_id: int) -> dict:
             out.update({
                 "goal": _cut(t.get("goal"), MAX_MESSAGE),
                 "summary": _cut(t.get("summary"), MAX_MESSAGE) or None,
-                "verdict": _cut(t.get("verdict"), MAX_MESSAGE) or None,
+                "verdict": _sanitize(t.get("verdict"), MAX_MESSAGE) or None,
                 "branch": t.get("branch"),
-                "steps": [{k: s.get(k) for k in ("name", "state", "note") if k in s}
-                          for s in (t.get("steps") or [])],
+                "steps": t.get("steps") or [],
             })
             return out
     raise Refused(f"no ticket #{ticket_id}")

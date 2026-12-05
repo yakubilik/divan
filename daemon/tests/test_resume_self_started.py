@@ -11,9 +11,9 @@ from divan.db import DB
 def _cut_self_started_turn(db: DB, session: str | None) -> str:
     chat = db.create_chat(provider_session_id=session)
     cid = chat["id"]
-    db.append_event(cid, "message.user", {"text": "watch the update", "attachments": []})
+    db.append_event(cid, "message.user", {"text": "watch the update", "attachments": []}, turn_id="first")
     db.append_event(cid, "message.assistant", {"segment": 0, "text": "Watching it."})
-    db.append_event(cid, "turn.done", {})
+    db.append_event(cid, "turn.done", {}, turn_id="first")
     # The job came back and the model went on by itself, then the daemon died.
     db.append_event(cid, "tool.use", {"id": "t1", "tool": "Bash", "input": {}})
     db.update_chat(cid, status="running")
@@ -28,7 +28,7 @@ def test_a_self_started_turn_is_told_to_carry_on(tmp_path):
     db = DB(tmp_path / "db.sqlite")
     cid = _cut_self_started_turn(db, "sess-1")
     again = DB(tmp_path / "db.sqlite")
-    assert again.to_resume == [{"chat_id": cid, "messages": [(DB.CARRY_ON, [])]}]
+    assert again.to_resume == [{"chat_id": cid, "messages": [(DB.CARRY_ON, [], None)]}]
     assert _errors(again, cid) == []
 
 
@@ -51,14 +51,14 @@ def test_without_a_session_there_is_nothing_to_carry_on(tmp_path):
     assert len(_errors(again, cid)) == 1
 
 
-def test_a_queued_question_cut_before_it_began_still_says_send_again(tmp_path):
+def test_a_queued_question_resumes_its_delivery_without_a_synthetic_nudge(tmp_path):
     db = DB(tmp_path / "db.sqlite")
     cid = db.create_chat(provider_session_id="sess-1")["id"]
-    db.append_event(cid, "message.user", {"text": "one", "attachments": []})
+    db.append_event(cid, "message.user", {"text": "one", "attachments": []}, turn_id="first")
     db.append_event(cid, "message.user", {"text": "two", "attachments": [], "queued": True})
     db.append_event(cid, "message.assistant", {"segment": 0, "text": "One."})
-    db.append_event(cid, "turn.done", {})
+    db.append_event(cid, "turn.done", {}, turn_id="first")
     db.update_chat(cid, status="running")    # "two" was next, then the daemon died
     again = DB(tmp_path / "db.sqlite")
-    assert again.to_resume == []
-    assert len(_errors(again, cid)) == 1
+    assert [m[0] for m in again.to_resume[0]["messages"]] == ["two"]
+    assert _errors(again, cid) == []

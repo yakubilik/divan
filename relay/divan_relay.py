@@ -234,6 +234,16 @@ async def splice(a_reader: asyncio.StreamReader, a_writer: asyncio.StreamWriter,
             last = loop.time()
 
     ways = [asyncio.create_task(pump(a_reader, b_writer)), asyncio.create_task(pump(b_reader, a_writer))]
+    async def watch_progress() -> None:
+        # A read timeout cannot wake pumps that are both waiting in drain().
+        while True:
+            remaining = idle - (loop.time() - last)
+            if remaining <= 0:
+                return
+            await asyncio.sleep(remaining)
+
+    if idle:
+        ways.append(asyncio.create_task(watch_progress()))
     try:
         await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -372,10 +382,10 @@ class Relay:
             old.writer.close()
         me = Host(fp, writer)
         self.hosts[fp] = me
-        known()
-        await send(writer, b"OK\n")
-        log.info("daemon %s… registered from %s (%d here)", fp[:8], addr, len(self.hosts))
         try:
+            known()
+            await send(writer, b"OK\n")
+            log.info("daemon %s… registered from %s (%d here)", fp[:8], addr, len(self.hosts))
             while True:
                 line = await asyncio.wait_for(reader.readline(), HOST_QUIET_S)
                 if not line:

@@ -57,7 +57,11 @@ class LoopWatch:
                 self.worst = max(self.worst, late)
                 if late > self.threshold:
                     stack, self._stack = self._stack, None
-                    log.warning("event loop woke %.1fs late (load %.1f)%s", late, os.getloadavg()[0],
+                    try:
+                        load = f"{os.getloadavg()[0]:.1f}"
+                    except (AttributeError, OSError):
+                        load = "unavailable"
+                    log.warning("event loop woke %.1fs late (load %s)%s", late, load,
                                 f"; it was in:\n{stack}" if stack else "")
                 else:
                     self._stack = None

@@ -3,7 +3,10 @@ import asyncio
 import os
 import shutil
 import tempfile
+import json
 from pathlib import Path
+
+import pytest
 
 from divan.office import SUBSCRIBE, SUBSCRIBED, OfficeTap
 
@@ -129,6 +132,9 @@ def test_poll_gives_the_whole_office_first_then_only_what_is_new():
                                          "archived": 0, "created_at": 1.0, "updated_at": 2.0}])
     first = feed.poll(0)
     assert first["reset"] and len(first["backlog"]) == 2
+    assert first["rooms"]["count"] == 1
+    assert first["rooms"]["chats"]["abcdef12"]["id"] == "abcdef123456"
+    assert first["rooms"]["chats"]["abcdef12"]["room"] == first["backlog"][0][2]
     feed.observe({"event": "turn.started", "chat_id": "abcdef123456", "data": {}})
     nxt = feed.poll(first["seq"])
     assert [i[0] for i in nxt["items"]] == ["line"] and nxt["seq"] == first["seq"] + 1
@@ -139,19 +145,34 @@ def test_archived_chats_have_no_desk_even_when_recent():
     import time as _time
     from divan.office import DivanOffice
 
-    class Tap:
-        on_line = None
-        def backlog(self):
-            return []
-
     now = _time.time()
     chats = [{"id": "open00000000", "title": "Open", "project": "P", "status": "idle",
               "archived": 0, "created_at": now - 60, "updated_at": now - 30},
              {"id": "gone00000000", "title": "Gone", "project": "P", "status": "idle",
               "archived": 1, "created_at": now - 60, "updated_at": now - 5}]
-    feed = DivanOffice(Tap(), lambda: chats)
+    feed = DivanOffice(OfficeTap(Path("unused.sock")), lambda: chats)
     feed.backlog()
     assert set(feed.rooms()["chats"]) == {"open0000"}
     feed.observe({"event": "chat.updated", "chat_id": "open00000000",
                   "data": {**chats[0], "archived": 1, "updated_at": _time.time()}})
     assert feed.rooms()["count"] == 0
+
+
+@pytest.mark.parametrize("kind", ["chat.deleted", "chat.updated"])
+def test_removing_a_chat_updates_poll_and_snapshot_and_clears_aliases(kind):
+    from divan.office import DivanOffice
+    chat = {"id": "abcdef123456", "project": "Fixture", "provider_session_id": "current",
+            "session_ids": json.dumps({"claude:a": "previous"})}
+    feed = DivanOffice(OfficeTap(Path("unused.sock")), lambda: [chat])
+    first = feed.poll(0)
+    assert feed.sessions == {"current": chat["id"], "previous": chat["id"]}
+    for sid in ("current", "previous", chat["id"]):
+        feed.tap._land(json.dumps({"session_id": sid, "hook_event_name": "SessionStart"}))
+    feed.observe({"event": kind, "chat_id": chat["id"], "data": {**chat, "archived": True}})
+    update = feed.poll(first["seq"])
+    assert json.loads(update["items"][0][2])["hook_event_name"] == "SessionEnd"
+    assert update["items"][1] == ["rooms", feed.rooms()]
+    assert not feed.sessions and feed.rooms()["count"] == 0
+    assert feed.poll(0)["backlog"] == []
+    feed.observe({"event": kind, "chat_id": chat["id"], "data": {**chat, "archived": True}})
+    assert feed.poll(update["seq"])["items"] == []

@@ -34,6 +34,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from . import secrets
+from .processes import owned
+
 # Both are overridable so a second install, or a test, can point elsewhere.
 STATE_DIR = Path(os.environ.get("USTABASI_STATE_DIR") or (Path.home() / "projects" / ".ustabasi")).expanduser()
 CLI = Path(os.environ.get("USTABASI_CLI") or (Path.home() / "projects" / "ustabasi" / "bin" / "ustabasi")).expanduser()
@@ -350,23 +353,21 @@ async def _cli(*args: str, stdin: str | None = None) -> str:
     """Run the queue's CLI and hand back what it said, or raise what it said."""
     if not CLI.exists():
         raise ValueError("ustabasi is not installed on this machine")
-    proc = await asyncio.create_subprocess_exec(
+    async with owned(
         str(CLI), *args,
         stdin=asyncio.subprocess.PIPE if stdin is not None else None,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-    )
-    try:
-        out, _ = await asyncio.wait_for(
-            proc.communicate((stdin or "").encode() if stdin is not None else None),
-            timeout=CLI_TIMEOUT)
-    except asyncio.TimeoutError:
-        proc.kill()
-        raise ValueError("ustabasi did not answer")
-    msg = (out or b"").decode(errors="replace").strip()
-    if proc.returncode != 0:
-        raise ValueError(msg or "ustabasi refused")
-    return msg
-
+    ) as proc:
+        try:
+            out, _ = await asyncio.wait_for(
+                proc.communicate((stdin or "").encode() if stdin is not None else None),
+                timeout=CLI_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise ValueError("ustabasi did not answer")
+        msg = (out or b"").decode(errors="replace").strip()
+        if proc.returncode != 0:
+            raise ValueError(msg or "ustabasi refused")
+        return msg
 
 # What `add` prints when it has queued something: `#41 queued: the title …`.
 QUEUED = re.compile(r"#(\d+)\s+queued\b")
@@ -382,7 +383,12 @@ async def add(spec: dict) -> int:
     the other side of a program this daemon does not own would be a change to
     that program for the convenience of this one.
     """
-    out = await _cli("add", "--json", "-", stdin=json.dumps(spec, ensure_ascii=False))
+    # Older CLIs silently ignore unknown JSON fields. A required command-line
+    # option makes them refuse before filing, rather than duplicate a ticket
+    # when Plane retries after losing the reply or its local checkpoint.
+    required = ("--require-idempotency",) if spec.get("idempotency_key") else ()
+    out = await _cli("add", "--json", "-", *required,
+                     stdin=json.dumps(spec, ensure_ascii=False))
     m = QUEUED.search(out)
     if not m:
         raise ValueError(out or "ustabasi queued nothing")
@@ -515,7 +521,7 @@ def _steps(events: list[sqlite3.Row], status: str) -> list[dict]:
     for ev in events:
         kind = ev["kind"]
         msg = ev["msg"] or ""
-        line = msg.split("\n", 1)[0].strip()[:MAX_STEP_NOTE]
+        line = secrets.mask(msg).split("\n", 1)[0].strip()[:MAX_STEP_NOTE]
         if kind == "start":
             m = START_LINE.match(msg)
             if not m:

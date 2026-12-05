@@ -24,6 +24,7 @@ VERSION = 1               # the phone's protocol (docs/PROTOCOL.md)
 # engine says nothing to a version-1 daemon: they must refuse each other, not
 # hold a call that hears and never answers.
 ENGINE = 2
+CONFIRM_TIMELINE = "confirmation-timeline-v1"
 UP, DOWN = 0x01, 0x02
 J, A_UP, A_DOWN = 0, 1, 2
 UP_RATE, DOWN_RATE, FRAME_MS = 16000, 24000, 20

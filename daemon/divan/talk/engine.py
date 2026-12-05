@@ -223,6 +223,9 @@ class Line:
         self.noise = {_norm(x) for x in cfg.get("noise") or []}
         self.trailing = {_norm(x) for x in cfg.get("trailing") or []}
         self.mode = "talk"
+        self.proposal = None
+        self.speech_proposal = None
+        self.speech_t = 0
         self.dec = codecs.decoder(cfg.get("codec") or "opus", wire.UP_RATE)
         self.enc = codecs.encoder(cfg.get("codec") or "opus", wire.DOWN_RATE)
         self.vad = models.Vad()
@@ -296,13 +299,16 @@ class Line:
     def _window(self, w: np.ndarray, p: float) -> None:
         if self.phase == "idle":
             self.preroll.append(w)
+            if p >= ON and self.run == 0:
+                self.speech_t = self._now_t() - WIN_MS
+                self.speech_proposal = self.proposal
             self.run = self.run + 1 if p >= ON else 0
             need = BARGE_WINDOWS if self._is_speaking() else START_WINDOWS
             if self.run >= need:
                 self.phase, self.utt = "speech", list(self.preroll)
                 self.speech_windows, self.sil, self.run = need, 0, 0
                 self.preroll.clear()
-                self.emit("speech", on=True)
+                self.emit("speech", on=True, speech_t=self.speech_t, proposal=self.speech_proposal)
                 if self._is_speaking() or (self.speaker and not self.speaker.done()):
                     self.held = True
                     self.gate.clear()
@@ -449,7 +455,7 @@ class Line:
             # daemon must know that when it weighs a yes said over it.
             self._cut()
         self.emit("heard", text=heard.text, lang=heard.lang, conf=conf, eos_t=self.eos_t, dropped=drop,
-                  mode=self.mode, n=sid)
+                  mode=self.mode, n=sid, speech_t=self.speech_t, proposal=self.speech_proposal)
         if drop:
             self.spec += 1
             if was_held:
@@ -642,6 +648,7 @@ class Line:
                 self.hints = m.get("hints") or {}
         elif op == "mode":
             self.mode = "confirm" if m.get("mode") == "confirm" else "talk"
+            self.proposal = m.get("proposal") if self.mode == "confirm" else None
         elif op == "say":
             self.say(m.get("text") or "", m.get("lang"), m.get("tag"))
         elif op == "played":
@@ -691,7 +698,8 @@ async def serve(path: str, idle_exit: float = 0.0) -> None:
                         break
                     line = Line(engine, send, m)
                     engine.calls.add(line)
-                    send(wire.jframe({"ev": "ready", "voices": engine.stats()["voices"]}))
+                    send(wire.jframe({"ev": "ready", "voices": engine.stats()["voices"],
+                                      "capabilities": [wire.CONFIRM_TIMELINE]}))
                 elif op == "close":
                     break
                 elif line:

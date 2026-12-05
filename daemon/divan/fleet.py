@@ -169,7 +169,8 @@ def _host_ok(host: str) -> bool:
 def _base(host: str, port: int, secure: str, plain: str) -> str:
     """A peer on 443 is behind a Cloudflare tunnel of its own (a computer that
     cannot join the tailnet, 25 Nov 2026), and the tunnel speaks only TLS."""
-    return f"{secure}://{host}" if port == 443 else f"{plain}://{host}:{port}"
+    authority = f"[{host}]" if ":" in host else host
+    return f"{secure}://{authority}" if port == 443 else f"{plain}://{authority}:{port}"
 
 
 def upstream_url(peer: Peer) -> str:

@@ -183,6 +183,7 @@ class TalkCall:
         self.ws: WebSocket | None = None
         self.pending: policy.Pending | None = None
         self.out_seq = 0
+        self.last_audio_t = 0
         self.started = time.time()
         self.turns: list[dict] = []
         self.by_utt: dict[int, dict] = {}
@@ -382,6 +383,7 @@ class TalkCall:
             if data is not None:
                 up = wire.unpack_up(data)
                 if up and self.engine:
+                    self.last_audio_t = up[1] + wire.FRAME_MS
                     self.engine.audio(up[1], up[2])
                 continue
             try:
@@ -407,6 +409,11 @@ class TalkCall:
             if (self.pending and self.pending.readback_utt == m.get("utt") and m.get("utt") in self.whole
                     and m.get("utt") not in self.cut):
                 self.pending.played = True
+                stamp = m.get("t_ms")
+                # Older phones do not report the playback clock. Leave a
+                # conservative capture margin; a fresh spoken answer still works.
+                self.pending.played_t = (float(stamp) if isinstance(stamp, (int, float)) and stamp >= 0
+                                         else self.last_audio_t + 500)
             if self.bye_utt is not None and m.get("utt") == self.bye_utt and self.bye_utt not in self.cut:
                 await self.end("bye")
                 return True
@@ -550,10 +557,17 @@ class TalkCall:
             if not drop:
                 self._answer(ev)
             return
+        # Words begun before this proposal was staged (another or no proposal)
+        # can never confirm it: `after` below stays False for them. They are
+        # still weighed, so that a question is answered and a no still cancels.
         if p.expired():
             await self._cancel("lapsed")
             return
-        what = policy.decide(p, self.phrases.answer(ev.get("text") or ""), ev.get("conf") or {}, drop)
+        onset = ev.get("speech_t")
+        after = (ev.get("proposal") == p.id and p.played_t is not None
+                 and isinstance(onset, (int, float)) and onset > p.played_t)
+        what = policy.decide(p, self.phrases.answer(ev.get("text") or ""), ev.get("conf") or {}, drop,
+                             after_readback=after)
         log.info("call %s: %s pending, heard an answer -> %s (played=%s conf=%s dropped=%s)", self.id, p.verb, what,
                  p.played, ev.get("conf"), drop)
         if what == "run":
@@ -750,7 +764,7 @@ class TalkCall:
     def _stage(self, p: policy.Pending, readback: str, **kw) -> None:
         self.pending = p
         p.readback = (readback, kw)
-        self.engine.op("mode", mode="confirm")
+        self.engine.op("mode", mode="confirm", proposal=p.id)
         self.say(readback, tag="readback", **kw)
 
         async def lapse() -> None:

@@ -552,11 +552,14 @@ for a free voice.
 A daemon and an engine can be of different versions of the code (the daemon
 updates itself; a shared engine is restarted by whoever runs it). The engine
 says so, the daemon logs it and calls anyway, as long as the two speak the
-same protocol (`wire.ENGINE`): a call on mismatched code beats none. Of
+same protocol (`wire.ENGINE`) and the engine's ready handshake lists
+`confirmation-timeline-v1`: a call on mismatched code beats none. Of
 different protocols they refuse each other, and the caller is told: an
 engine of the first protocol answers with a model of its own, which a daemon
 of this one never hears, and the other way round nothing would be said at
-all. Nothing a client sends stops an engine.
+all. An engine without the capability is refused with an update/restart
+error before any voice is sent, rather than silently ignoring confirmation
+answers. Nothing a client sends stops an engine.
 The one engine a daemon does replace is its own: the one it started, known by
 the pid it wrote beside the socket in its own home, and only when no call is
 on it.
@@ -569,3 +572,10 @@ keys and holds the English): the sentences of every read-back and of what
 the call says it did, the yes and no phrases, the farewells, what the recogniser writes over silence, the words a sentence does
 not end on, and how to pronounce words the Turkish voice would spell out. A
 language without a pack is answered in English.
+
+Confirmation answers carry the proposal generation and the first speech window
+on the microphone capture clock. The read-back completion uses that same clock;
+recognition finishing after playback does not make an earlier answer valid.
+Older engine versions could log the recognized words of a short answer they
+heard a second time; upgrading does not rewrite existing `talk/engine.log`
+files. Owners may remove those old engine logs if needed.

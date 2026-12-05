@@ -6,6 +6,23 @@ keeps the hop secret, and only a member can reach the port. A phone on the same
 Wi-Fi without Tailscale has neither, and the LAN door (`"lan"` in `bind`)
 proves the computer to the phone but encrypts nothing.
 
+The phone asks for confirmation of the computer and address for both legacy
+and Link pairing codes, after initialization and unlocking. Legacy pairing
+still works over a trusted network or VPN. The optional direct LAN shortcut
+requires explicit consent per computer in Settings, including for pairings
+saved by older app versions. Older pairings are asked after unlock when a LAN
+address is known; new pairings start without the shortcut. Turning it off keeps the original paired address;
+Link pairings always keep their pinned TLS route. The Link pairing operation
+has a 20-second deadline covering dialing and the complete response.
+
+Removing a computer first revokes this phone on that specific computer. A
+failed attempt retains the pairing and offers retry or explicit local forgetting;
+local forgetting alone cannot revoke a remote token. Both remove cached chats.
+An explicit pairing refusal also hides and discards that pairing's cached chat
+history, including after relaunch. Re-pairing downloads history from the
+computer afresh. An ordinary network outage preserves offline reading.
+
+
 The link door asks nothing of the network. It is a second listener, off until
 `link = true` is written in `~/.divan/config.toml`:
 

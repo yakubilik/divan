@@ -15,10 +15,11 @@ from pathlib import Path
 
 DAEMON = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DAEMON))
-tmp = Path(tempfile.mkdtemp(prefix="divan-rename-")).resolve()
+# macOS's default TMPDIR can make the holder's Unix socket exceed sun_path.
+tmp = Path(tempfile.mkdtemp(prefix="divan-rename-", dir="/tmp" if os.name == "posix" else None)).resolve()
 os.environ["DIVAN_HOME"] = str(tmp / "daemon-home")
 
-from divan import legacy, tools  # noqa: E402
+from divan import legacy  # noqa: E402
 from divan.config import resolve_home  # noqa: E402
 from divan.providers.base import ProviderConfig  # noqa: E402
 from divan.providers.claude import ClaudeProvider  # noqa: E402
@@ -71,13 +72,14 @@ ok("claude is handed DIVAN_CHAT_ID and the legacy variable, both the chat's id",
    env.get("DIVAN_CHAT_ID") == "chat-42" and env.get(legacy.CHAT_ID_ENV) == "chat-42"
    and legacy.CHAT_ID_ENV != "DIVAN_CHAT_ID")
 
-# A stand-in for the codex CLI: a process that writes down the environment it
-# was started with. The provider starts it exactly as it starts the real one.
+# A stand-in for the codex CLI: record only the two public chat ID variables.
+# The provider starts it exactly as it starts the real one, through the holder.
 seen = tmp / "env.txt"
 cli = tmp / "codex"
-cli.write_text(f'#!/bin/sh\nenv > "{seen}"\n')
+cli.write_text(f'#!/bin/sh\nprintf "%s\\n" "DIVAN_CHAT_ID=$DIVAN_CHAT_ID" '
+               f'"{legacy.CHAT_ID_ENV}=${legacy.CHAT_ID_ENV}" > "{seen}"\n')
 cli.chmod(0o755)
-tools.find_cli = lambda name: str(cli)
+os.environ["DIVAN_CODEX_CLI"] = str(cli)
 
 
 async def start_codex() -> None:

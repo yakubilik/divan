@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .errors import Err
+from .processes import owned
 
 PACKAGES = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex"}
 BIN_NAMES = {"claude": "claude", "codex": "codex"}
@@ -148,24 +149,23 @@ async def install(provider: str, on_output: Callable[[str], Awaitable[None]]) ->
         raise Err("npm_missing", "npm was not found — install Node.js on the computer first (nodejs.org)")
     pkg = PACKAGES[provider]
     await on_output(f"$ npm install -g {pkg}\n")
-    proc = await asyncio.create_subprocess_exec(
+    async with owned(
         npm, "install", "-g", pkg,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-    )
-    assert proc.stdout is not None
-    try:
-        async def pump() -> None:
-            while True:
-                line = await proc.stdout.readline()
-                if not line:
-                    break
-                await on_output(line.decode(errors="replace"))
-        await asyncio.wait_for(asyncio.gather(pump(), proc.wait()), INSTALL_TIMEOUT)
-    except asyncio.TimeoutError:
-        proc.kill()
-        raise Err("install_timeout", "the installation timed out")
-    if proc.returncode != 0:
-        raise Err("install_failed", f"npm exited with code {proc.returncode}")
+    ) as proc:
+        assert proc.stdout is not None
+        try:
+            async def pump() -> None:
+                while True:
+                    line = await proc.stdout.readline()
+                    if not line:
+                        break
+                    await on_output(line.decode(errors="replace"))
+            await asyncio.wait_for(asyncio.gather(pump(), proc.wait()), INSTALL_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise Err("install_timeout", "the installation timed out")
+        if proc.returncode != 0:
+            raise Err("install_failed", f"npm exited with code {proc.returncode}")
     forget(provider)
     ver = version(provider)
     if not ver:

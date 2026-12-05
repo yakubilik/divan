@@ -142,11 +142,38 @@ def test_each_person_is_signed_in_as_themselves_and_nobody_else():
 
 
 def test_session_names_are_keychain_safe():
-    assert gw.session_name("Yakup") == "plane-session-yakup"
-    # The dotted capital I, the dotless small i and the s cedilla fold to ASCII.
-    # audit: language-data — Turkish letters the session name must fold to plain ASCII
-    assert gw.session_name("\u0130la \u0131\u015f") == "plane-session-ila-is"
-    # audit: end-language-data
+    from divan import secret_share
+    names = ["Alex Smith", "Alex-Smith", "alex smith", "A" * 200, "\u00c1lex Smith"]
+    assert len({gw.session_name(n) for n in names}) == len(names)
+    for name in names:
+        assert secret_share.service_for(gw.session_name(name))
+
+
+def test_stored_sessions_do_not_share_colliding_legacy_names(monkeypatch):
+    from divan import secret_share
+    from divan.config import Config
+    names = ["Alex Smith", "Alex-Smith"]
+    monkeypatch.setattr(Config, "load", lambda: Config(people={n: [] for n in names}))
+    store = {secret_share.service_for(gw._legacy_session_name(names[0])): "dummy-ambiguous"}
+    monkeypatch.setattr(secret_share, "read", store.get)
+    monkeypatch.setattr(secret_share, "put", lambda name, value: store.__setitem__(secret_share.service_for(name), value))
+    assert [gw.stored_session(n) for n in names] == [None, None]
+    for i, name in enumerate(names):
+        secret_share.put(gw.session_name(name), f"dummy-session-{i}")
+    assert [gw.stored_session(n) for n in names] == ["dummy-session-0", "dummy-session-1"]
+
+
+def test_an_unambiguous_legacy_session_is_migrated(monkeypatch):
+    from divan import secret_share
+    from divan.config import Config
+    monkeypatch.setattr(Config, "load", lambda: Config(people={"Alex Smith": []}))
+    old = secret_share.service_for(gw._legacy_session_name("Alex Smith"))
+    store = {old: "dummy-legacy"}
+    monkeypatch.setattr(secret_share, "read", store.get)
+    monkeypatch.setattr(secret_share, "put", lambda name, value: store.__setitem__(secret_share.service_for(name), value))
+    assert gw.stored_session("Alex Smith") == "dummy-legacy"
+    del store[old]
+    assert gw.stored_session("Alex Smith") == "dummy-legacy"
 
 
 def test_only_an_email_reaches_planes_shell():
