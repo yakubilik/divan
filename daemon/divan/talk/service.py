@@ -247,10 +247,11 @@ class TalkCall:
         try:
             account = self.server._account(None, "claude")
             # Only the CLI knows a Console login bills per call; ask it first.
-            if signed_in := getattr(self.server, "_signed_in", None):
-                await signed_in(account)
+            # A sign-in it cannot vouch for is not used either.
+            signed_in = getattr(self.server, "_signed_in", None)
+            ok = await signed_in(account) if signed_in else True
             metered = getattr(self.server, "_default_metered", None)
-            if metered and metered("claude"):
+            if not ok or (metered and metered("claude")):
                 aid = await self.server._unmetered_account("claude")
                 account = self.server._account(aid, "claude") if aid else None
             env = account.env()
