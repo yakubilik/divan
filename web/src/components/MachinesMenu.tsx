@@ -9,14 +9,24 @@ import { useEffect, useRef, useState } from 'react';
 import type { DivanView, HostView } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
 import { ago } from '../lib/format';
+
+/** `just now`, `yesterday`, `3h ago`: `seen` is `ago(at)`, which is a bare
+ *  word for the first two and a span for the rest. */
+function seenWords(at: number, seen: string): string {
+  const diff = Date.now() / 1000 - at;
+  if (diff < 60) return tl('machinesJustNow');
+  if (diff >= 86400 && diff < 172800) return seen;
+  return tl('agoWords', { ago: seen });
+}
 import { T, SHADOW } from '../lib/theme';
 import { mono } from '../ui/kit';
+import { t as tl } from '../lib/i18n';
 
 /** What a machine is running, as one quiet line: the system it said it is,
  *  and how many agents it has going. */
 export function runningLine(h: HostView): string {
   const os = [h.os, h.osVersion].filter(Boolean).join(' ');
-  const agents = h.missing ? '' : h.running ? `${h.running} running` : 'nothing running';
+  const agents = h.missing ? '' : h.running ? tl('nRunning', { n: h.running }) : tl('overviewNothingRunning');
   return [os, agents].filter(Boolean).join(' · ');
 }
 
@@ -57,13 +67,13 @@ export function MachinesMenu({ fleet, here, needsYou, onAll }: {
       <button type="button" className="dv-btn dv-btn--ghost dv-hit" data-sys="machines"
         style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
         aria-current={here ? 'page' : undefined} aria-expanded={open} aria-haspopup="dialog"
-        title="Machines" onClick={() => setOpen((o) => !o)}>
+        title={tl('shellMachines')} onClick={() => setOpen((o) => !o)}>
         <i className={`dv-dot ${all ? 'dv-dot--run' : t.reachable ? 'dv-dot--ask' : 'dv-dot--stuck'}`} aria-hidden="true" />
-        <b>{t.reachable}/{t.machines}</b><span className="sys-word"> machines</span>
-        {needsYou && <><i className="dv-dot dv-dot--ask" aria-hidden="true" /><span className="dv-hidden">needs you</span></>}
+        <b>{t.reachable}/{t.machines}</b><span className="sys-word">{' '}{tl('machinesMachines')}</span>
+        {needsYou && <><i className="dv-dot dv-dot--ask" aria-hidden="true" /><span className="dv-hidden">{tl('rosterNeedsYou')}</span></>}
       </button>
       {open && (
-        <div role="dialog" aria-label="Machines" style={{
+        <div role="dialog" aria-label={tl('shellMachines')} style={{
           position: 'absolute', right: 0, top: 'calc(100% + 8px)', zIndex: 40, width: 420,
           maxHeight: '70vh', overflowY: 'auto', borderRadius: 14, background: T.s1,
           boxShadow: SHADOW.drawer, padding: 6,
@@ -84,22 +94,22 @@ export function MachinesMenu({ fleet, here, needsYou, onAll }: {
                       overflow: 'hidden', textOverflow: 'ellipsis',
                     }}>{h.machine}</span>
                     <span data-state="" style={{ fontSize: 12, color: h.reachable ? T.run : T.red }}>
-                      {h.reachable ? 'online' : 'unreachable'}
+                      {h.reachable ? tl('machinesOnline') : tl('machinesUnreachable')}
                     </span>
                   </div>
                   <div style={{
                     ...mono, fontSize: 11, color: T.ink3, marginTop: 3, lineHeight: 1.45,
                   }}>
-                    {[runningLine(h), seen ? `seen ${seen === 'now' ? 'just now' : seen === 'yesterday' ? seen : `${seen} ago`}` : 'never seen']
+                    {[runningLine(h), seen ? tl('seenWhen', { when: seenWords(h.at!, seen) }) : tl('machinesNeverSeen')]
                       .filter(Boolean).join(' · ')}
                   </div>
                 </div>
                 {current ? (
-                  <span style={{ fontSize: 12, color: T.ink3, flex: 'none' }}>Current</span>
+                  <span style={{ fontSize: 12, color: T.ink3, flex: 'none' }}>{tl('machinesCurrent')}</span>
                 ) : (
                   <button type="button" className="dv-btn dv-btn--ghost dv-hit" data-switch={h.key}
-                    style={{ flex: 'none' }} aria-label={`Switch to ${h.machine}`}
-                    onClick={() => switchTo(h.key)}>Switch</button>
+                    style={{ flex: 'none' }} aria-label={tl('machinesSwitchTo', { machine: h.machine })}
+                    onClick={() => switchTo(h.key)}>{tl('machinesSwitch')}</button>
                 )}
               </div>
             );
@@ -107,7 +117,7 @@ export function MachinesMenu({ fleet, here, needsYou, onAll }: {
           <div style={{ borderTop: `1px solid ${T.line}`, marginTop: 2, padding: '6px 6px 2px' }}>
             <button type="button" className="dv-btn dv-btn--ghost dv-hit" data-all-machines=""
               style={{ width: '100%', justifyContent: 'center' }}
-              onClick={() => { setOpen(false); onAll(); }}>All machines</button>
+              onClick={() => { setOpen(false); onAll(); }}>{tl('machinesAllMachines')}</button>
           </div>
         </div>
       )}

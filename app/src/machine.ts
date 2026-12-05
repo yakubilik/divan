@@ -147,8 +147,8 @@ function runningLine(view: DivanView, h: HostView): Words[] {
 
 function seenWords(h: HostView, ago: Ago): Words {
   if (h.age == null) return key('maNeverSeen');
-  const when = h.age < 60 ? 'just now' : `${ago(h.age)} ago`;
-  return key(h.reachable ? 'maSeen' : 'maLastSeen', { d: when });
+  if (h.age < 60) return key(h.reachable ? 'maSeenJustNow' : 'maLastSeenJustNow');
+  return key(h.reachable ? 'maSeenAgo' : 'maLastSeenAgo', { d: ago(h.age) });
 }
 
 /** The one sentence under the Machines title: how many answer, and whether

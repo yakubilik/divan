@@ -133,6 +133,31 @@ if isinstance(_TR.get("captcha_push"), str):
     CAPTCHA_PUSH_TEXT["tr"] = _TR["captcha_push"]
 if isinstance(_TR.get("tunnel_push"), dict):
     TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
+if isinstance(_TR.get("link_push"), str):
+    LINK_PUSH_TEXT["tr"] = _TR["link_push"]
+
+# The languages a device may ask its notifications to be worded in (`hello`,
+# `device.prefs`). English is the tables above; any other is its pack.
+DEVICE_LANGS = ("en", "tr")
+
+
+def push_words(table: dict, pack_key: str, lang: str | None):
+    """A push text in a device's language: the pack's words for `lang`
+    (`<lang>/daemon/server.json`, key `pack_key`) as they are when the push
+    goes out, else the table's own row for it, else English. A dict merges
+    over English key by key, so a pack that lacks one message still sends it."""
+    en = table["en"]
+    lang = str(lang or "")
+    if lang in ("", "en"):
+        return en
+    got = langmod.load(lang, "daemon/server").get(pack_key) if langmod.valid(lang, "daemon/server") else None
+    if isinstance(en, dict):
+        row = {**en, **table.get(lang, {})}
+        if isinstance(got, dict):
+            row.update({k: v for k, v in got.items() if k in en and isinstance(v, str) and v})
+        return row
+    return got if isinstance(got, str) and got else table.get(lang, en)
+
 
 # How far a client may fall behind before it is cut loose, and how long one
 # write may take before the socket counts as gone.
@@ -1986,17 +2011,17 @@ class Server:
             return
         for d in self._phones():
             if kind == "approval" and d.push_approval:
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["approval"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["approval"]
             elif kind == "report" and d.push_done:
                 # Something an agent did on its own: a routine's result in
                 # its home chat. The banner carries no conversation content.
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["report"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["report"]
             elif kind == "done" and d.push_done:
                 # Sent to connected phones too. A phone that is looking at this
                 # very chat silences it itself — the computer cannot know what
                 # is on screen, and staying silent for every open app meant the
                 # notification never arrived at all.
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["done"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["done"]
             else:
                 continue
             # Which computer this came from, named by the pairing it was sent
@@ -2019,7 +2044,7 @@ class Server:
 
     async def _tunnel_push(self, kind: str, **words) -> None:
         for d in self._phones():
-            text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])[kind]
+            text = push_words(TUNNEL_PUSH_TEXT, "tunnel_push", d.lang)[kind]
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
             })
@@ -2030,7 +2055,7 @@ class Server:
             for d in self._phones():
                 if d.id == new.id:
                     continue
-                text = LINK_PUSH_TEXT.get(d.lang, LINK_PUSH_TEXT["en"])
+                text = push_words(LINK_PUSH_TEXT, "link_push", d.lang)
                 await send_push([d.push_token], self.cfg.host_name, text.format(name=new.name), {
                     "kind": "link_paired", "device_id": d.id, "host_name": self.cfg.host_name,
                 })
@@ -2562,7 +2587,7 @@ class Server:
             return
         where = (c.title or c.url or "browser")[:80]
         for d in self._phones():
-            text = CAPTCHA_PUSH_TEXT.get(d.lang, CAPTCHA_PUSH_TEXT["en"])
+            text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
                 "kind": "captcha", "captcha_id": c.id, "chat_id": c.chat_id,
                 "device_id": d.id, "host_name": self.cfg.host_name,
@@ -3664,7 +3689,7 @@ class Server:
             dev.voip_token = d["voip_token"] or None
         if d.get("device_name"):
             dev.name = d["device_name"]
-        if d.get("lang") in ("en", "tr"):
+        if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
         await self.learn_transcription()
@@ -3686,6 +3711,10 @@ class Server:
             dev.push_token = d["push_token"] or None
         if "voip_token" in d:
             dev.voip_token = d["voip_token"] or None
+        # The language its notifications are worded in, changed in the app's
+        # Settings without waiting for the next `hello`.
+        if d.get("lang") in DEVICE_LANGS:
+            dev.lang = d["lang"]
         self.cfg.save()
         return {"push_approval": dev.push_approval, "push_done": dev.push_done,
                 "has_push_token": bool(dev.push_token), "can_be_called": bool(dev.voip_token)}
@@ -5263,6 +5292,9 @@ class Server:
             "auto_archive_h": self.cfg.auto_archive_h,
             # Who the empty chat greets by name (config.toml `owner_name`).
             "owner_name": self.cfg.owner_name.strip(),
+            # The language a client opens in when its person picked none
+            # (config.toml `default_lang`); null, it follows the device.
+            "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
             "lan": list(self.lan_addrs),

@@ -40,6 +40,7 @@ import {
   nothing, projectCounts, reorder, spanOf, tintOf, within,
   type ColumnKey, type Flight, type QueueSnap,
 } from '../lib/work';
+import { t as tl } from '../lib/i18n';
 
 /** How often every queue is read again. The wall's own pace: the supervisor
  *  ticks every few minutes, a worker's stage moves about as often. An object so
@@ -68,14 +69,17 @@ interface Said { tone: 'ok' | 'error' | 'refused' | 'starting'; text: string }
  *  yet: drawn there as a ghost wearing `word`, its status still the queue's. */
 interface Pending { to: ColumnKey; word: string }
 
+/** An ending in words: the same words as the code in English. */
+const ENDED_WORD = { done: 'toneDone', failed: 'toneFailed', cancelled: 'toneCancelled' } as const;
+
 /** What a card asked to start says, read off the newest snapshot rather than
  *  promised: started once it is running, why not while something holds it,
  *  and starting until the supervisor's next pass takes it. */
 function startWord(f: Flight): string {
-  if (f.phase === 'running') return 'Started.';
-  if (f.ended) return `It ${f.ended} before it started.`;
-  if (f.startBlock) return `First in line, but it can't start yet: ${f.startBlock}.`;
-  return 'Starting…';
+  if (f.phase === 'running') return tl('workStarted');
+  if (f.ended) return tl('workItBeforeItStarted', { ended: tl(ENDED_WORD[f.ended]) });
+  if (f.startBlock) return tl('workFirstInLineBut', { startBlock: f.startBlock });
+  return tl('wStarting');
 }
 
 /** A card being dragged: what was picked up, where, and whether it has left
@@ -129,7 +133,7 @@ export function Work({ onOpen, layout, onLayout }: {
       })
       // An older daemon has no such handler, and a computer with no queue
       // has nothing in flight: either way it adds no cards.
-      .catch((e: any) => { if (fresh()) setErrors((had) => ({ ...had, [key]: e?.message || 'did not answer' })); })
+      .catch((e: any) => { if (fresh()) setErrors((had) => ({ ...had, [key]: e?.message || tl('workDidNotAnswer') })); })
       .finally(() => { out.current[key] -= 1; setNow(Date.now() / 1000); });
   }, [call]);
 
@@ -205,19 +209,19 @@ export function Work({ onOpen, layout, onLayout }: {
           the window. */}
       <div className="dv-page" data-work="" data-grouping="board" style={{ maxWidth: 'none' }}>
         <section style={{ marginTop: 28 }}>
-          <h1 className="dv-greet">Work</h1>
+          <h1 className="dv-greet">{tl('shellWork')}</h1>
           <p className="dv-summary" data-work-head="">
-            {!online.length ? 'No computer is connected, so no queue can be read.'
-              : reading ? 'Reading every queue…'
-              : silent ? 'No queue answered.'
+            {!online.length ? tl('workNoComputerIsConnected')
+              : reading ? tl('workReadingEveryQueue')
+              : silent ? tl('workNoQueueAnswered')
               : rows.length ? headLine(rows, shown.range)
-              : narrowed ? 'Nothing here matches.' : nothing(shown.range)}
+              : narrowed ? tl('workNothingHereMatches') : nothing(shown.range)}
           </p>
           <div className="dv-work-bar" data-work-bar="">
             <Dates range={shown.range} first={span.first} last={span.last}
               onRange={(range) => setLayout({ ...shown, range })} />
             <input type="search" className="dv-work-search" data-work-search=""
-              aria-label="Search tickets" placeholder="Search #id, title, project, last event…"
+              aria-label={tl('workSearchTickets')} placeholder={tl('workSearchIdTitleProject')}
               value={shown.search} onChange={(e) => setLayout({ ...shown, search: e.target.value })} />
             <Projects chosen={shown.project} counts={counts} total={found.length}
               onPick={(project) => setLayout({ ...shown, project })} />
@@ -246,8 +250,8 @@ function Dates({ range, first, last, onRange }: {
     onRange(a <= b ? `${a}..${b}` : `${b}..${a}`);
   };
   return (
-    <div className="dv-work-dates" data-work-dates="" role="group" aria-label="Days">
-      <div className="dv-seg" role="group" aria-label="Preset">
+    <div className="dv-work-dates" data-work-dates="" role="group" aria-label={tl('workDays')}>
+      <div className="dv-seg" role="group" aria-label={tl('workPreset')}>
         {PRESETS.map((p) => (
           <button key={p.label} type="button" className="dv-hit" aria-pressed={preset && p.key === range}
             data-work-preset={p.key ?? '7d'} onClick={() => onRange(p.key)}>
@@ -255,10 +259,10 @@ function Dates({ range, first, last, onRange }: {
           </button>
         ))}
       </div>
-      <input type="date" aria-label="From" data-work-from="" value={first} max={last}
+      <input type="date" aria-label={tl('workFrom')} data-work-from="" value={first} max={last}
         onChange={(e) => span(e.target.value, last)} />
       <span className="dv-meta" aria-hidden="true">–</span>
-      <input type="date" aria-label="To" data-work-to="" value={last} min={first}
+      <input type="date" aria-label={tl('workTo')} data-work-to="" value={last} min={first}
         onChange={(e) => span(first, e.target.value)} />
     </div>
   );
@@ -284,14 +288,14 @@ function Projects({ chosen, counts, total, onPick }: {
     <div ref={box} style={{ position: 'relative' }}>
       <button type="button" className="dv-chip dv-hit" data-work-project-picker=""
         aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {chosen ?? 'All projects'} <span aria-hidden="true">▾</span>
+        {chosen ?? tl('workAllProjects')} <span aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div className="dv-menu" role="listbox" aria-label="Project" data-work-projects=""
+        <div className="dv-menu" role="listbox" aria-label={tl('workProject')} data-work-projects=""
           style={{ left: 'auto', right: 0 }}>
           <button type="button" role="option" aria-selected={!chosen} aria-checked={!chosen}
             data-work-project-option="" onClick={() => pick(null)}>
-            <span>All projects</span><span className="dv-meta">{total}</span>
+            <span>{tl('workAllProjects')}</span><span className="dv-meta">{total}</span>
           </button>
           {counts.map((c) => (
             <button key={c.name} type="button" role="option" aria-selected={chosen === c.name}
@@ -362,7 +366,7 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
     try {
       text = await go();
     } catch (e: any) {
-      settle(f.key, { tone: 'error', text: e?.message || 'The queue did not answer.' });
+      settle(f.key, { tone: 'error', text: e?.message || tl('ustabasiTheQueueDidNot') });
       void reload(f.host);
       return;
     }
@@ -370,24 +374,24 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
     settle(f.key, { tone: after, text });
   }, [reload]);
 
-  const cancel = (f: Flight) => ask(f, 'cancelled', 'Cancelling…', async () =>
-    ((await cancelTicket(f.host, f.ticket.id))?.message || '').trim() || `#${f.ticket.id} cancelled`);
-  const restart = (f: Flight) => ask(f, 'queued', 'Back to queue…', async () =>
-    ((await restartTicket(f.host, f.ticket.id))?.message || '').trim() || `#${f.ticket.id} back in the queue`);
+  const cancel = (f: Flight) => ask(f, 'cancelled', tl('workCancelling'), async () =>
+    ((await cancelTicket(f.host, f.ticket.id))?.message || '').trim() || tl('ticketCancelledMsg', { id: f.ticket.id }));
+  const restart = (f: Flight) => ask(f, 'queued', tl('workBackToQueue'), async () =>
+    ((await restartTicket(f.host, f.ticket.id))?.message || '').trim() || tl('ticketBackInQueueMsg', { id: f.ticket.id }));
   /** First in line, which is what starting a ticket is: the queue decides
    *  when a slot takes it, and its next pass is within a minute. */
-  const start = (f: Flight) => ask(f, 'running', 'Starting…', async () =>
+  const start = (f: Flight) => ask(f, 'running', tl('wStarting'), async () =>
     ((await prioritiseTicket(f.host, f.ticket.id, 0))?.message || '').trim(), 'starting');
   const place = (f: Flight, index: number) => {
     const calls = reorder(queued, f, index);
     if (!calls.length) return;
-    void ask(f, 'queued', 'Moving…', async () => {
+    void ask(f, 'queued', tl('ticketChMoving'), async () => {
       let mine = '';
       for (const c of calls) {
         const r = await prioritiseTicket(f.host, c.id, c.priority);
         if (c.id === f.ticket.id) mine = (r?.message || '').trim();
       }
-      return mine || `#${f.ticket.id} priority ${calls[0].priority}`;
+      return mine || tl('ticketPriorityMsg', { id: f.ticket.id, priority: calls[0].priority });
     });
   };
 
@@ -517,17 +521,17 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
     const col = columnOf(f);
     if (col === 'queued') {
       const i = queued.findIndex((x) => x.key === f.key);
-      if (reorder(queued, f, 0).length) out.push({ label: 'Top of Queued', to: 'queued', index: 0 });
-      if (i > 1 && reorder(queued, f, i - 1).length) out.push({ label: 'Up one', to: 'queued', index: i - 1 });
+      if (reorder(queued, f, 0).length) out.push({ label: tl('workTopOfQueued'), to: 'queued', index: 0 });
+      if (i > 1 && reorder(queued, f, i - 1).length) out.push({ label: tl('workUpOne'), to: 'queued', index: i - 1 });
       if (i >= 0 && i < queued.length - 1 && reorder(queued, f, i + 1).length) {
-        out.push({ label: 'Down one', to: 'queued', index: i + 1 });
+        out.push({ label: tl('workDownOne'), to: 'queued', index: i + 1 });
       }
     }
     for (const c of COLUMNS) {
       const m = moveOf(f, c.key);
-      if (m.kind === 'restart') out.push({ label: `${c.title} — run it again`, to: c.key });
-      if (m.kind === 'start') out.push({ label: `${c.title} — start it`, to: c.key });
-      if (m.kind === 'cancel') out.push({ label: `${c.title} — stop it`, to: c.key });
+      if (m.kind === 'restart') out.push({ label: tl('workRunItAgain', { title: c.title }), to: c.key });
+      if (m.kind === 'start') out.push({ label: tl('workStartIt', { title: c.title }), to: c.key });
+      if (m.kind === 'cancel') out.push({ label: tl('workStopIt', { title: c.title }), to: c.key });
     }
     return out;
   };
@@ -563,7 +567,7 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
                   {/* The project is the card's heading, and the way to the
                       ticket's own page; the rest of the card opens its chat. */}
                   <h4 className="dv-work-heading">
-                    <button type="button" data-work-heading="" title={`Open #${f.ticket.id} on its own page`}
+                    <button type="button" data-work-heading="" title={tl('workOpenOnItsOwn', { id: f.ticket.id })}
                       onClick={() => {
                         if (dropped.current === f.key) { dropped.current = null; return; }
                         onOpen?.(f.host, f.ticket.id);
@@ -588,9 +592,9 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
                   <div style={{ position: 'relative', display: 'flex' }}>
                     <button type="button" className="dv-chip dv-hit" data-work-move="" disabled={!!p}
                       aria-haspopup="menu" aria-expanded={menu === f.key}
-                      aria-label={`Move #${f.ticket.id} to…`}
+                      aria-label={tl('workMoveTo2', { id: f.ticket.id })}
                       onClick={() => setMenu((m) => (m === f.key ? null : f.key))}>
-                      Move to…
+                      {tl('workMoveTo')}
                     </button>
                     {menu === f.key && (
                       <Menu id={f.ticket.id} options={opts} onClose={closeMenu}
@@ -598,14 +602,14 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
                     )}
                   </div>
                   {asking === f.key && (
-                    <div className="dv-confirm" role="group" aria-label={`Cancel #${f.ticket.id}`} data-work-confirm=""
+                    <div className="dv-confirm" role="group" aria-label={tl('workCancel', { id: f.ticket.id })} data-work-confirm=""
                       style={{ marginTop: 0, padding: 0 }}>
-                      <p>#{f.ticket.id} is running. Cancel it? The worker is stopped where it is.</p>
+                      <p>{tl('workIsRunningCancelIt', { id: f.ticket.id })}</p>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <button type="button" className="dv-btn dv-hit" onClick={() => setAsking(null)}>Keep it running</button>
+                        <button type="button" className="dv-btn dv-hit" onClick={() => setAsking(null)}>{tl('workKeepItRunning')}</button>
                         <button type="button" className="dv-btn dv-btn--ghost dv-btn--danger dv-hit"
                           onClick={() => { setAsking(null); void cancel(f); }}>
-                          Cancel it
+                          {tl('workCancelIt')}
                         </button>
                       </div>
                     </div>
@@ -624,7 +628,7 @@ function Board({ groups, now, onOpen, chat, onPress, reload }: {
       </div>
       {lifted?.over && (
         <p className="dv-meta" aria-live="polite" style={{ position: 'absolute', left: -9999 }}>
-          {`Over ${TITLE[lifted.over]}`}
+          {tl('workOver', { v1: TITLE[lifted.over] })}
         </p>
       )}
     </div>
@@ -656,14 +660,14 @@ function Menu({ id, options, onPick, onClose }: {
     items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
   };
   return (
-    <div ref={box} className="dv-menu" role="menu" aria-label={`Move #${id} to`} data-work-menu="" onKeyDown={keys}>
+    <div ref={box} className="dv-menu" role="menu" aria-label={tl('workMoveTo3', { id })} data-work-menu="" onKeyDown={keys}>
       {options.length ? options.map((o) => (
         <button key={`${o.to}-${o.label}`} type="button" role="menuitem" data-work-to={o.to}
           onClick={() => onPick(o)}>
           <span>{o.label}</span>
         </button>
       )) : (
-        <p className="dv-meta" style={{ margin: 0, padding: '8px 10px' }}>The queue moves this one itself.</p>
+        <p className="dv-meta" style={{ margin: 0, padding: '8px 10px' }}>{tl('workTheQueueMovesThis')}</p>
       )}
     </div>
   );

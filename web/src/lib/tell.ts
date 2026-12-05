@@ -28,6 +28,7 @@ import { useFleet } from './fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from './prefs';
 import { PANELS, TABS } from './sessions';
 import { useLogs } from './timeline';
+import { t as tl } from './i18n';
 
 /** A chat the bar started, as the Dashboard remembers it.
  *
@@ -62,7 +63,7 @@ export const TITLE_CHARS = 48;
  *  rather than mid-syllable, and never on a trailing comma. */
 export function chatTitle(text: string): string {
   const line = (text || '').replace(/\s+/g, ' ').trim();
-  if (!line) return 'New chat';
+  if (!line) return tl('newChat');
   if (line.length <= TITLE_CHARS) return line;
   const cut = line.slice(0, TITLE_CHARS);
   const space = cut.lastIndexOf(' ');
@@ -211,14 +212,14 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
   // Files with nothing typed still say something: the line a chat's own box
   // gives an attachment sent on its own.
   const words = (text || '').trim() || (files.length ? 'Have a look at this.' : '');
-  if (!words) throw new Error('Nothing to send');
+  if (!words) throw new Error(tl('errNothingToSend'));
   const fleet = useFleet.getState();
   // A page about one product opens the chat in that product; anywhere else it
   // is the computer in focus and its own usual folder.
   const at = whereFor(scope, fleet.hosts, fleet.focus);
   const host = at.host;
   const slot = host ? fleet.hosts[host] : null;
-  if (!host || !slot) throw new Error('No computer is paired');
+  if (!host || !slot) throw new Error(tl('errNoComputerPaired'));
   // Use the selected provider and its account; Hermes can accompany either.
   const prefs = usePrefs.getState().defaults;
   const open = picks.provider
@@ -226,7 +227,7 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
     : toldDefaults(slot, prefs, host);
   if (!open) {
     const name = slot.info?.name ?? slot.cfg?.name ?? host;
-    throw new Error(`${name} has not said what it can open a chat on yet`);
+    throw new Error(tl('errNoChatDefaultsYet', { name }));
   }
   const cwd = picks.cwd ?? at.cwd ?? open.cwd;
   const account = picks.account_id ?? open.account_id;
@@ -441,7 +442,7 @@ function read(): Kept {
     const chats = (held?.chats ?? [])
       .filter((c: any) => c && typeof c.host === 'string' && typeof c.chatId === 'string')
       .map((c: any) => ({
-        host: c.host, chatId: c.chatId, title: String(c.title ?? 'New chat'), at: Number(c.at) || 0,
+        host: c.host, chatId: c.chatId, title: String(c.title ?? tl('newChat')), at: Number(c.at) || 0,
       }));
     const minimised = (held?.minimised ?? []).filter((x: any) => typeof x === 'string');
     const places = Object.fromEntries(Object.entries(held?.places ?? {})

@@ -67,3 +67,12 @@ def test_call_transcript_switched_on_by_hand_survives_a_save():
     running.save()
     assert running.talk_transcript is True   # the next call records, no restart
     assert Config.load().talk_transcript is True
+
+
+def test_default_lang_set_by_hand_survives_a_save():
+    Config.load()
+    running = Config.load()
+    _set("default_lang", '"tr"')
+    running.save()
+    assert running.default_lang == "tr"  # host_info sends it without a restart
+    assert Config.load().default_lang == "tr"

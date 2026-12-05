@@ -11,6 +11,13 @@ import { launchHostId } from '../src/launch';
 import { permissionFor } from '../src/permissions';
 import { Text } from '../src/components/text';
 import { alert, measure, openMenu } from '../src/components/overlay';
+import { activeLang, LANG_PREFS, type Key, type LangPref } from '../src/i18n';
+import { hasLang } from '../src/lang';
+
+/** Each language setting's label (Settings › Language). */
+const LANG_LABEL: Record<string, Key> = {
+  system: 'langSystem', en: 'langEn', tr: 'langTr',
+};
 
 /** Machine › Settings: what a new chat starts as, and this phone — then the
  *  pages nobody opens every day, as rows at the foot.
@@ -61,6 +68,10 @@ export default function Settings() {
   const accountRef = React.useRef<View>(null);
   const launchRef = React.useRef<View>(null);
   const modelRef = React.useRef<View>(null);
+  const langRef = React.useRef<View>(null);
+  const langNow: LangPref = prefs.lang ?? 'system';
+  // Turkish chosen (or the phone's language) with no pack from any computer: said, not hidden.
+  const langMissing = activeLang() !== 'en' && !hasLang(activeLang());
   const launchHost = launchHostId(hosts, prefs.launchHost, activeHostId);
   const openDefaults = () => router.push({ pathname: '/model-sheet', params: { defaults: '1' } });
 
@@ -110,7 +121,13 @@ export default function Settings() {
           </Group>
         ))}
         <Group label={T('sgThisPhone')}>
-          <ListRow first boxed chevron={false} title={T('faceIdLaunch')} note={T(authAvailable ? 'deviceAuthNote' : 'deviceAuthUnavailable')} noteLines={3}
+          <View ref={langRef} collapsable={false}>
+            <ListRow first boxed title={T('language')} note={T(langMissing ? 'langNoPack' : 'langNote')} noteLines={3}
+              monoMeta={false} meta={T(LANG_LABEL[langNow])}
+              onPress={() => void pickFrom(langRef, LANG_PREFS.map((v) => ({ value: v, label: T(LANG_LABEL[v]) })), langNow,
+                (v) => void setPrefs({ lang: v as LangPref }))} />
+          </View>
+          <ListRow boxed chevron={false} title={T('faceIdLaunch')} note={T(authAvailable ? 'deviceAuthNote' : 'deviceAuthUnavailable')} noteLines={3}
             right={<Switch label={T('faceIdLaunch')} disabled={!authAvailable} value={authAvailable && prefs.faceIdLaunch} onChange={(v) => void toggleFaceId('faceIdLaunch', v)} />} />
           <ListRow boxed chevron={false} title={T('faceIdBypass')} note={T('sgBypassNote')}
             right={<Switch label={T('faceIdBypass')} disabled={!authAvailable} value={authAvailable && prefs.faceIdBypass} onChange={(v) => void toggleFaceId('faceIdBypass', v)} />} />

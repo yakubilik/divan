@@ -1,4 +1,4 @@
-import { t } from './i18n';
+import { setComputerLang, t } from './i18n';
 import { create } from 'zustand';
 import { setPacks } from './lang';
 import { brandVersion, setBrand } from './brand';
@@ -329,7 +329,7 @@ export const useFleet = create<FleetState>((set, get) => ({
 
   registerPeer: async (link) => {
     const home = directoryKey(get());
-    if (!home) throw new Error('No computer here keeps a machine directory.');
+    if (!home) throw new Error(t('errNoMachineDirectory'));
     const peer = await get().call<DirectoryPeer>(home, 'fleet.add', { link });
     await loadDirectory(home, set, get);
     return peer.addr;
@@ -381,7 +381,7 @@ export const useFleet = create<FleetState>((set, get) => ({
 
   call: async (key, type, data = {}) => {
     const c = clients.get(key);
-    if (!c) throw new Error('That computer is not connected');
+    if (!c) throw new Error(t('errComputerNotConnected'));
     return c.call(type, data);
   },
 
@@ -476,7 +476,7 @@ export const useFleet = create<FleetState>((set, get) => ({
       } catch (e: any) {
         // Kept on the slot, so whoever draws the list says why it is empty
         // rather than that the computer has no accounts.
-        const why = e?.message || String(e) || 'The accounts could not be read';
+        const why = e?.message || String(e) || t('fleetTheAccountsCouldNot');
         patch(set, key, (s) => ({ ...s, accountsError: why }));
         throw e;
       } finally {
@@ -538,13 +538,13 @@ function activityText(ev: RacEvent): string | null {
   const d = ev.data || {};
   switch (ev.event) {
     case 'tool.use': return `${d.tool} ${firstArg(d.input)}`.trim();
-    case 'tool.result': return d.is_error ? 'the tool errored' : null;
-    case 'approval.request': return `awaiting approval · ${d.tool}`;
-    case 'approval.resolved': return `approval ${d.decision}`;
-    case 'turn.started': return 'turn started';
-    case 'turn.done': { const c = fmtCost(d.cost_usd); return c ? `turn done · ${c}` : 'turn done'; }
-    case 'turn.error': return `error · ${String(d.message ?? '').slice(0, 120)}`;
-    case 'message.user': return d.queued ? 'message queued' : 'message sent';
+    case 'tool.result': return d.is_error ? t('fleetTheToolErrored') : null;
+    case 'approval.request': return t('fleetAwaitingApproval', { tool: d.tool });
+    case 'approval.resolved': return t('fleetApprovalResolved', { decision: d.decision === 'allow' ? t('decisionAllow') : d.decision === 'deny' ? t('decisionDeny') : String(d.decision ?? '') });
+    case 'turn.started': return t('fleetTurnStarted');
+    case 'turn.done': { const c = fmtCost(d.cost_usd); return c ? t('fleetTurnDone', { c }) : t('fleetTurnDone2'); }
+    case 'turn.error': return t('fleetTurnError', { message: String(d.message ?? '').slice(0, 120) });
+    case 'message.user': return d.queued ? t('fleetMessageQueued') : t('fleetMessageSent');
     default: return null;
   }
 }
@@ -829,3 +829,15 @@ export function selectRunning(s: FleetState): Running[] {
     return rank(a.chat) - rank(b.chat) || b.chat.updated_at - a.chat.updated_at;
   });
 }
+
+// The language a person who picked none opens in is the serving computer's to
+// set (config.toml `default_lang`), not any other's; read again whenever that
+// computer, or what it said, changes. Before it has answered, the stored one holds.
+useFleet.subscribe((s, prev) => {
+  if (s.hosts === prev.hosts && s.order === prev.order) return;
+  // Every slot the panel makes has a cfg; a test may fill the store with less.
+  if (!s.order.every((k) => s.hosts[k]?.cfg)) return;
+  const k = directoryKey(s);
+  const info = k ? s.hosts[k]?.info : null;
+  if (info) setComputerLang(info.default_lang);
+});

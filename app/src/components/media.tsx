@@ -257,12 +257,13 @@ function Thumb({ a, style, onPress, onSize, children }: {
   a: Attachment; style: any; onPress: () => void; onSize?: (w: number, h: number) => void; children?: React.ReactNode;
 }) {
   const c = useColors();
+  const T = useT();
   const uri = srcOf(a);
   // A picture that will not load says so. Left blank it reads as a rendering
   // bug; named, it reads as a file name where a picture should be.
   const [gone, setGone] = useState(false);
   return (
-    <Pressable accessibilityLabel={`photo ${a.name}`} onPress={onPress} style={[{ overflow: 'hidden', backgroundColor: c.fill }, style]}>
+    <Pressable accessibilityLabel={T('mdPhotoNamed', { name: a.name })} onPress={onPress} style={[{ overflow: 'hidden', backgroundColor: c.fill }, style]}>
       {uri && !gone ? (
         <Image source={{ uri }} style={StyleSheet.absoluteFill} resizeMode="cover" onError={() => setGone(true)}
           onLoad={(e) => { const s = (e.nativeEvent as any)?.source; if (onSize && s?.width > 0 && s?.height > 0) onSize(s.width, s.height); }} />
@@ -348,6 +349,7 @@ export function ImageGroup({ items, align = 'right', group }: { items: Attachmen
  *  frame comes out of the decoder already turned the way the video is watched.
  *  Tap opens it in the viewer, in the system player. */
 export function VideoBubble({ item, stacked, group }: { item: Attachment; stacked?: boolean; group?: Attachment[] }) {
+  const T = useT();
   const uri = srcOf(item);
   const [thumb, setThumb] = useState<string | null>(() => (uri ? posters.get(uri)?.uri ?? null : null));
   const [size, measured] = useMeasured(uri);
@@ -372,7 +374,7 @@ export function VideoBubble({ item, stacked, group }: { item: Attachment; stacke
   const box = bubbleSize(size?.w, size?.h);
   return (
     <>
-      <Pressable accessibilityLabel={`video ${item.name}`} onPress={() => uri && open(item)}
+      <Pressable accessibilityLabel={T('mdVideoNamed', { name: item.name })} onPress={() => uri && open(item)}
         style={{ width: box.width, height: box.height, borderRadius: stacked ? 4 : 16, overflow: 'hidden', backgroundColor: '#1A1A18', alignItems: 'center', justifyContent: 'center' }}>
         {thumb ? <Image source={{ uri: thumb }} style={StyleSheet.absoluteFill} resizeMode="cover" /> : null}
         <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,.45)', alignItems: 'center', justifyContent: 'center' }}>

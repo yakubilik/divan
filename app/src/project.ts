@@ -18,7 +18,7 @@
 import { COLUMNS, spent, type DivanView, type MergedProject } from './divan';
 import { age, asks, clock, dormant, executorKey, staleFor,
          type Ago, type Said } from './dashboard';
-import type { Key } from './i18n';
+import { activeLang, type Key } from './i18n';
 import type { Tone } from './tokens';
 
 const DAY = 24 * 3600;
@@ -46,7 +46,7 @@ export function meta(p: MergedProject): { stage: string; since: string | null; m
 
 /** `4 Jan 2026`. */
 export function day(at: number): string {
-  return new Date(at * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  return new Date(at * 1000).toLocaleDateString(activeLang() === 'tr' ? 'tr-TR' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 // ── the two lines at the top ────────────────────────────────────────────────

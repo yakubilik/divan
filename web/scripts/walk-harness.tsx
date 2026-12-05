@@ -5,7 +5,9 @@
  *  path are the panel's own. `sessionStorage['walk.fixture'] = 'empty'` swaps the
  *  busy computer for one that has nothing on it yet; `'running'` and `'done'` put
  *  a ticket with runs behind the card at `/p/quire/c/k1`, and `window.__runEnds()`
- *  ends the run that is going. Every request a screen makes of the computer is
+ *  ends the run that is going. `'states'` is the busy computer with an agent
+ *  living on it in every state the roster draws, and a product with one agent
+ *  running that the daemon counted but sent no row for. Every request a screen makes of the computer is
  *  answered here and recorded on `window.__asked`.
  */
 import { StrictMode } from 'react';
@@ -60,8 +62,21 @@ const studioSlot = bare
   : { ...base, chats: [chat({ project_id: 'p-quire', updated_at: at - 60 }),
                       chat({ id: 'c2', title: 'Safari login', status: 'running', updated_at: at - 120 }),
                       chat({ id: 'c3', title: 'Invoice PDF', status: 'awaiting_approval', updated_at: at - 180 })] };
+/** One resident in each state a roster line can be in (`'states'` only). */
+const PRESENCE = ['paused', 'needs_you', 'thinking', 'working', 'failed', 'news', 'resting', 'idle'];
+const FACES = ['Ada Mellow', 'Bora Finch', 'Cem Lark', 'Deniz Wren', 'Ece Robin', 'Fuat Heron', 'Gaye Swift', 'Halil Crane'];
+const residents = PRESENCE.map((state, i) => ({
+  agent_id: `r${i}`, home_chat_id: `h${i}`, provider: 'claude', account_id: null, proactivity: 'normal',
+  quiet_hours: null, paused: state === 'paused', routines: 0, label: FACES[i], character: `avatar-${i + 1}`,
+  last: 'Filed the March invoices', presence: { agent_id: `r${i}`, state, since: at - 60, home_chat_id: `h${i}`,
+    detail: state === 'idle' || state === 'news' ? '' : 'Rotate the staging keys' },
+}));
+if (fixture === 'states') (studioSlot as any).residents = residents;
 const miniSlot = { ...host(), cfg: { ...base.cfg, port: 8766, name: 'mini' }, status: 'offline', chats: [], info: null };
-const snapshot = bare ? empty() : studio();
+const snapshot: any = bare ? empty() : studio();
+// A running figure with no agent row behind it, which the project page says
+// without naming an agent.
+if (fixture === 'states') snapshot.agents = [];
 
 const answer = async (key: string, type: string, data: any = {}) => {
   asked.push({ key, type, data });

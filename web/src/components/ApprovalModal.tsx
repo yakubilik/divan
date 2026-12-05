@@ -7,7 +7,7 @@ import { Modal } from './Modal';
 import { tilde, toolSummary } from '../lib/format';
 import type { Chat } from '../lib/protocol';
 import { copyText } from '../lib/clipboard';
-import { sendError } from '../lib/i18n';
+import { sendError, t } from '../lib/i18n';
 
 export interface Pending {
   hostKey: string;
@@ -74,10 +74,10 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 17, fontWeight: 600 }}>
-              {pending.danger ? 'Dangerous command' : 'Permission needed'}
+              {pending.danger ? t('timelineDangerousCommand') : t('timelinePermissionNeeded')}
             </div>
             <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginTop: 4 }}>
-              {pending.reason ?? 'This may not be undoable. Approve it before it runs.'}
+              {pending.reason ?? t('approvalThisMayNotBe')}
             </div>
           </div>
           {queued > 1 && (
@@ -85,7 +85,7 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
               ...mono, fontSize: 11, color: C.warn, background: C.warnBg,
               border: `1px solid ${C.warnLine}`, borderRadius: R.badge,
               padding: '3px 7px', height: 'fit-content', flexShrink: 0,
-            }}>+{queued - 1} waiting</span>
+            }}>+{queued - 1}{' '}{t('approvalWaiting')}</span>
           )}
         </div>
 
@@ -100,7 +100,7 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
             whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 140, overflowY: 'auto',
           }}>{command}</span>
           <button
-            type="button" title="Copy"
+            type="button" title={t('copy')}
             onClick={() => void copyText(command)}
             style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 2, lineHeight: 0 }}
           >
@@ -112,12 +112,12 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
           background: C.bg, border: `1px solid ${C.border}`, borderRadius: R.card,
           overflow: 'hidden', marginBottom: 16,
         }}>
-          <Line label="Chat" value={chat?.title || 'Chat'} right={pending.tool} />
-          <Line label="Folder" value={tilde(chat?.cwd ?? '')} />
+          <Line label={t('chatMenu')} value={chat?.title || t('chatMenu')} right={pending.tool} />
+          <Line label={t('folder')} value={tilde(chat?.cwd ?? '')} />
           <div style={{
             display: 'flex', alignItems: 'center', gap: 12, height: 38, padding: '0 12px',
           }}>
-            <span style={{ fontSize: 13, color: C.mute, width: 88, flexShrink: 0 }}>Computer</span>
+            <span style={{ fontSize: 13, color: C.mute, width: 88, flexShrink: 0 }}>{t('computer')}</span>
             <span style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
               <Dot color={C.ok} live />
               <span style={{
@@ -127,7 +127,7 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
             </span>
             {chat && (
               <span style={{ fontSize: 12, color: C.mute, flexShrink: 0 }}>
-                permission mode: {chat.perm_mode}
+                {t('approvalPermissionMode', { v1: chat.perm_mode })}
               </span>
             )}
           </div>
@@ -136,12 +136,12 @@ export function ApprovalModal({ pending, chat, queued, onRespond, onOpenChat, on
         {error && <div role="alert">{error}</div>}
         <div style={{ display: 'flex', gap: 8 }}>
           {structuredInput(pending.input) ? <ApprovalForm key={pending.requestId} input={pending.input} onDecide={onRespond} /> : <>
-          <Btn kind="danger" onClick={() => void decide('deny')}>Deny</Btn>
-          <Btn kind="primary" onClick={() => void decide('allow')}>Allow</Btn>
-          <Btn onClick={() => void decide('allow_session')}>Always allow this session</Btn>
+          <Btn kind="danger" onClick={() => void decide('deny')}>{t('deny')}</Btn>
+          <Btn kind="primary" onClick={() => void decide('allow')}>{t('allow')}</Btn>
+          <Btn onClick={() => void decide('allow_session')}>{t('timelineAlwaysAllowThisSession')}</Btn>
           </>}
           <span style={{ flex: 1 }} />
-          <Btn kind="quiet" onClick={onOpenChat}>Go to the chat</Btn>
+          <Btn kind="quiet" onClick={onOpenChat}>{t('approvalGoToTheChat')}</Btn>
         </div>
       </div>
     </Modal>

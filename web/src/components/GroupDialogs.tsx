@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { C, R } from '../lib/theme';
 import { Btn } from '../ui/kit';
 import { Modal } from './Modal';
+import { t } from '../lib/i18n';
 
 /** A group's name, asked for: when one is made and when one is renamed. The
  *  list and a chat's own menu both ask it, so it is one dialog rather than two
@@ -37,7 +38,7 @@ export function GroupNameDialog({ title, initial = '', confirm, onSubmit, onClos
       <form onSubmit={(e) => { e.preventDefault(); void submit(); }} style={{ padding: 20 }}>
         <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>{title}</div>
         <input
-          autoFocus name="group-name" placeholder="Group name" maxLength={60}
+          autoFocus name="group-name" placeholder={t('groupName')} maxLength={60}
           value={name} onChange={(e) => setName(e.target.value)}
           style={{
             width: '100%', boxSizing: 'border-box', height: 38, padding: '0 12px',
@@ -47,7 +48,7 @@ export function GroupNameDialog({ title, initial = '', confirm, onSubmit, onClos
         />
         {error && <div style={{ fontSize: 12, color: C.danger, marginBottom: 12 }}>{error}</div>}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <Btn onClick={onClose}>Cancel</Btn>
+          <Btn onClick={onClose}>{t('cancel')}</Btn>
           <Btn kind="primary" type="submit" disabled={!clean || busy}>{confirm}</Btn>
         </div>
       </form>
@@ -65,13 +66,13 @@ export function DeleteGroupDialog({ name, onDelete, onClose }: {
   return (
     <Modal onClose={onClose} width={440}>
       <div style={{ padding: 20 }}>
-        <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>Delete group</div>
+        <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>{t('deleteGroup')}</div>
         <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginBottom: 16 }}>
-          “{name}” is removed. Its chats are kept; they only leave the group.
+          {t('groupDiaIsRemovedItsChats', { name })}
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <Btn onClick={onClose}>Cancel</Btn>
-          <Btn kind="danger" onClick={() => { onDelete(); onClose(); }}>Delete</Btn>
+          <Btn onClick={onClose}>{t('cancel')}</Btn>
+          <Btn kind="danger" onClick={() => { onDelete(); onClose(); }}>{t('delete')}</Btn>
         </div>
       </div>
     </Modal>
