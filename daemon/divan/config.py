@@ -239,6 +239,10 @@ class Config:
     tunnel_access_team: str = ""
     tunnel_access_aud: str = ""
     tunnel_access_emails: list[str] = field(default_factory=list)
+    # More Access applications the same daemon is reached through, each
+    # "team:aud" — one person's daemon behind two hostnames on two
+    # Cloudflare accounts. Held to the same mail list.
+    tunnel_access_doors: list[str] = field(default_factory=list)
     # The people who share this computer, and which devices are whose: a name,
     # and the ids of that person's devices. A chat belongs to whoever's device
     # opened it, and the list of chats can be read one person at a time. The
@@ -429,6 +433,7 @@ class Config:
             "tunnel_access_team": self.tunnel_access_team,
             "tunnel_access_aud": self.tunnel_access_aud,
             "tunnel_access_emails": self.tunnel_access_emails,
+            "tunnel_access_doors": self.tunnel_access_doors,
             "people": self.people,
             "allowed_roots": self.allowed_roots,
             "default_cwd": self.default_cwd,
@@ -659,6 +664,9 @@ class Config:
         emails = raw.get("tunnel_access_emails", [])
         if isinstance(emails, list):
             self.tunnel_access_emails = [str(x) for x in emails]
+        doors = raw.get("tunnel_access_doors", [])
+        if isinstance(doors, list):
+            self.tunnel_access_doors = [str(x) for x in doors]
         people = raw.get("people", {})
         if isinstance(people, dict):
             self.people = people
@@ -760,23 +768,30 @@ class Config:
                 continue
         return False
 
-    def tunnel_access(self) -> tuple[str, str, set[str]] | None:
+    def tunnel_access(self) -> tuple[list[tuple[str, str]], set[str]] | None:
         """What a tunnelled request's Access token is held to, or None for no Access.
 
-        The team as the bare name, whichever way it was written down; the aud;
-        and the mails allowed, lowercased, where an empty set is anybody the
+        The doors a token may come from — the team as the bare name, whichever
+        way it was written down, and the aud; `tunnel_access_team`/`_aud`
+        first, then each of `tunnel_access_doors` — and the mails allowed, lowercased, where an empty set is anybody the
         Access policy let through. Half a configuration is not None: a team
         without an aud, or a mail list with neither, comes back with the
         missing part empty and verifies nothing, so every tunnelled request is
         refused. Somebody who wrote one of the three meant Access to be on.
         """
-        team = self.tunnel_access_team.strip().lower()
-        team = team.removeprefix("https://").rstrip("/").removesuffix(".cloudflareaccess.com")
-        aud = self.tunnel_access_aud.strip()
+        def door(team: str, aud: str) -> tuple[str, str]:
+            team = team.strip().lower()
+            team = team.removeprefix("https://").rstrip("/").removesuffix(".cloudflareaccess.com")
+            return team, aud.strip()
+
+        doors = [door(self.tunnel_access_team, self.tunnel_access_aud)]
+        doors += [door(*d.partition(":")[::2]) for d in self.tunnel_access_doors if d.strip()]
         emails = {e.strip().lower() for e in self.tunnel_access_emails if e.strip()}
-        if not (team or aud or emails):
+        if not (emails or any(t or a for t, a in doors)):
             return None
-        return team, aud, emails
+        if len(doors) > 1 and doors[0] == ("", ""):
+            doors = doors[1:]
+        return doors, emails
 
     @staticmethod
     def tunnel_key(ip: str) -> str:
