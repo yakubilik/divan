@@ -208,7 +208,7 @@ export default function Screen() {
     let gone = false;
     client.call<any>('screen.info', {})
       .then((r) => { if (!gone) { setCaps(r); if (r.view) { lastAt.current = Date.now(); nextFrame(); } } })
-      .catch((e) => !gone && setError(e?.message ?? 'Could not ask the computer about its screen'));
+      .catch((e) => !gone && setError(e?.message ?? T('scrCouldNotAsk')));
     return () => { gone = true; };
   }, [conn]);
 
@@ -242,7 +242,7 @@ export default function Screen() {
     let text = '';
     try { text = (await Clipboard.getStringAsync()) ?? ''; } catch { /* nothing to hand over */ }
     if (text.length > CLIPBOARD_MAX) {
-      setError(`That is ${text.length} characters; the clipboard takes ${CLIPBOARD_MAX} at most.`);
+      setError(T('scrClipboardTooLong', { n: text.length, max: CLIPBOARD_MAX }));
       return;
     }
     if (text) {
@@ -267,10 +267,10 @@ export default function Screen() {
       await new Promise((r) => setTimeout(r, COPY_SETTLE_MS));
       const r = await client.call<{ text?: string; truncated?: boolean }>('screen.clipboard.get', {});
       const text = r?.text ?? '';
-      if (!text) { setNote('The computer\'s clipboard is empty'); return; }
+      if (!text) { setNote(T('scrRemoteClipboardEmpty')); return; }
       await Clipboard.setStringAsync(text);
       Haptics.selectionAsync().catch(() => {});
-      setNote(`Copied ${text.length} characters to this phone${r.truncated ? ' (cut short)' : ''}`);
+      setNote(T('scrCopiedToPhone', { n: text.length }) + (r.truncated ? T('scrCutShort') : ''));
     } catch (e: any) {
       refused(e, T('scrCopyNotBack'));
     }
@@ -545,7 +545,7 @@ export default function Screen() {
             }}
             onLoadEnd={() => { if (i !== front) onFrame(); }}
             onError={() => {
-              setError('The screen could not be read. Is the computer locked?');
+              setError(T('scrCouldNotRead'));
               setTimeout(() => nextFrame(), 1500);
             }}
             style={[StyleSheet.absoluteFillObject, { opacity: i === front ? 1 : 0 }]}
@@ -595,7 +595,7 @@ export default function Screen() {
                        justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.45)' }}
             >
               <Text style={{ fontSize: 12, fontWeight: '600', color: '#fff' }}>
-                {`screen ${at + 1}/${list.length}`}
+                {T('scrScreenOf', { n: at + 1, of: list.length })}
               </Text>
             </Pressable>
           );
@@ -639,7 +639,7 @@ export default function Screen() {
                        paddingHorizontal: 12, paddingVertical: 5, borderRadius: 13,
                        backgroundColor: 'rgba(0,0,0,0.6)', maxWidth: '60%' }}>
           <Text numberOfLines={3} accessibilityLabel={T('scrWhyNoControl')} style={{ fontSize: 12, color: '#fff' }}>
-            {blocked ? (caps?.reason ?? 'no screen here') : blocker}
+            {blocked ? (caps?.reason ?? T('scrNoScreenHere')) : blocker}
           </Text>
         </View>
       )}
@@ -648,7 +648,7 @@ export default function Screen() {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16,
                        paddingVertical: 10, backgroundColor: c.card }}>
           <Text style={{ fontSize: 14, flex: 1 }}>
-            You are watching. Turn control on to click and type.
+            {T('scrWatchingOnly')}
           </Text>
           <Pressable onPress={enable} disabled={busy}
             style={({ pressed }) => [{ paddingHorizontal: 16, height: 34, borderRadius: 10, alignItems: 'center',

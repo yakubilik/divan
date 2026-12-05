@@ -495,6 +495,7 @@ function GroupHeader({ section, first, onPress, onLongPress, onPlus, dimmed }: {
   onLongPress: (id: string, name: string, count: number, ref: React.RefObject<View | null>) => void;
 }) {
   const c = useColors();
+  const T = useT();
   const ref = useRef<View>(null);
   const group = section.kind === 'group';
   return (
@@ -512,14 +513,14 @@ function GroupHeader({ section, first, onPress, onLongPress, onPlus, dimmed }: {
       {/* The ... opens the menu a long press on the heading opens. The + opens
           the New chat sheet already in this section. */}
       {group && (
-        <Pressable accessibilityRole="button" accessibilityLabel={`Group menu: ${section.title}`} hitSlop={6}
+        <Pressable accessibilityRole="button" accessibilityLabel={T('clGroupMenu', { title: section.title })} hitSlop={6}
           onPress={() => onLongPress(section.id, section.title, section.count, ref)}
           style={{ width: 26, height: 22, alignItems: 'center', justifyContent: 'center', marginLeft: 4 }}>
           <Icon name="more_horiz" size={16} color={c.muted} />
         </Pressable>
       )}
       {section.plus && (
-        <Pressable accessibilityRole="button" accessibilityLabel={`New chat in ${section.title}`} hitSlop={6} onPress={() => onPlus(section)}
+        <Pressable accessibilityRole="button" accessibilityLabel={T('clNewChatIn', { title: section.title })} hitSlop={6} onPress={() => onPlus(section)}
           style={{ width: 26, height: 22, alignItems: 'center', justifyContent: 'center', marginLeft: group ? 0 : 4 }}>
           <Icon name="add" size={17} color={c.muted} />
         </Pressable>

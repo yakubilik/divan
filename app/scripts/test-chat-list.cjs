@@ -226,6 +226,8 @@ const ready = (async () => {
     }
     return out;
   };
+  // The two labels below are read as a person hears them: in words, not keys.
+  R.words.real();
   let markup = stage(undefined);
   const drawn = layout();
   const expect = readWeb(webList(STUDIO, 'h1', {}));
@@ -242,6 +244,8 @@ const ready = (async () => {
   const offered = webList(STUDIO, 'h1', {}).filter((s) => web.newChatIn(s, [{ path: '/Users/y/r/quire', name: 'quire' }]).offered).map((s) => s.title);
   checks.push([`driven: a heading carries the web's + where the web offers one (${plus.join(', ')}) and a group its ... (${dots.join(', ')})`,
     plus.join() === offered.join() && dots.join() === 'Ops,Quire,Divan' && !plus.includes('Archive')]);
+  R.words.keys();
+  markup = stage(undefined);
 
   const card = R.presses().find((p) => p.label === 'clWhoseChats');
   const cardText = card?.text ?? '';
