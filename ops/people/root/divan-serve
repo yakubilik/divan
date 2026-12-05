@@ -1,0 +1,27 @@
+#!/bin/sh
+# What launchd runs for a person, as that person: open their own keychain,
+# then become the daemon. Nobody signs in as these users, so nothing else
+# would ever unlock it, and a locked keychain means no Claude sign-in and no
+# stored secret for every chat on that daemon.
+#
+# The shared code's path comes from /etc/divan-people/site.conf (CODE), which
+# only root may change. $DIVAN_PEOPLE_CONF names another one for the tests; it
+# is honoured for anybody but root, and a person setting it only ever runs
+# their own daemon differently.
+conf=/etc/divan-people/site.conf
+if [ -n "${DIVAN_PEOPLE_CONF:-}" ] && [ "$(id -u)" != 0 ]; then conf=$DIVAN_PEOPLE_CONF; fi
+CODE=/opt/divan
+# shellcheck disable=SC1090
+[ -f "$conf" ] && . "$conf"
+
+kc="$HOME/Library/Keychains/divan.keychain-db"
+key="$HOME/.divan/keychain.key"
+if [ -f "$kc" ] && [ -f "$key" ]; then
+  # On stdin, not on the command line: other users can read a command line.
+  printf 'unlock-keychain -p "%s" "%s"\n' "$(cat "$key")" "$kc" | /usr/bin/security -i >/dev/null 2>&1 \
+    || echo "divan-serve: the keychain did not unlock" >&2
+fi
+# A launchd daemon's keychain search list is the System keychain only, so
+# every keychain call must name this file (DIVAN_KEYCHAIN, read by the daemon).
+[ -f "$kc" ] && export DIVAN_KEYCHAIN="$kc"
+exec "$CODE/daemon/.venv/bin/divan" serve
