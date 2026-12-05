@@ -12,7 +12,6 @@ carried in a header.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -20,7 +19,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from divan import agent_art
+from divan import agent_art, config
 from divan.config import Config
 from divan.server import Server
 
@@ -174,7 +173,8 @@ def test_the_route_serves_the_pack_in_this_home(served):
         r = client.get("/agent-art", params={"name": "avatar-5.png"},
                        headers={"Authorization": f"Bearer {token}"})
         assert r.content == png("home")
-        assert agent_art.PACK.parent == Path(os.environ["DIVAN_HOME"])
+        # The pack is the daemon home's own folder, wherever that home is.
+        assert agent_art.PACK == config.CONFIG_DIR / "agent-art"
     finally:
         (agent_art.PACK / "avatar-5.png").unlink()
 
