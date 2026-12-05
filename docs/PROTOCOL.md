@@ -776,6 +776,15 @@ Never answered through the tunnel. A `hello` after a reconnect may add `via`
 (`lan`|`tailnet`), `dials` and `fails` (`timeout`, `error`, `lan-timeout`,
 `lan-error`, `lan-proof`) to `reconnect`; the daemon logs them.
 
+## HTTP: pairing by the tunnel's sign-in
+
+`POST /tunnel/pair`, no device token, answers `{t, d}` (a tunnel device's token
+and id) only through the tunnel, for a request whose Cloudflare Access token
+verified for a mail on `tunnel_access_emails` with team and aud set, and whose
+`Origin` is `https://<Host>`. The device is one per mail and hostname, the same
+on every call. Anything else is 404 (403 for another origin). See
+[TUNNEL.md](TUNNEL.md).
+
 ## The link door
 
 With `link = true` the daemon also listens on `port + 2` for TLS 1.3 with both

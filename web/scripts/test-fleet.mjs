@@ -298,6 +298,44 @@ ok('one the directory no longer has is waited for only until the directory answe
   && !store.has('rac.focus'),
   JSON.stringify([waited, fifth.getState().pending, fifth.getState().focus]));
 
+group('behind the tunnel, the Access sign-in pairs an empty browser');
+{
+  const kept = new Map(store);
+  const realFetch = globalThis.fetch;
+  const asked = [];
+  let answer = { ok: true, status: 200, json: async () => ({ t: 'signed-in-token', d: 'dev9' }) };
+  globalThis.fetch = async (url, init) => { asked.push([url, init?.method]); return answer; };
+  store.clear();
+  const signedIn = await reload(6);
+  signedIn.getState().boot();
+  signedIn.getState().boot();
+  const early = signedIn.getState().ready;
+  await until(() => signedIn.getState().ready);
+  const saved = JSON.parse(store.get('rac.hosts') ?? '[]');
+  ok('it asks the computer once, and shows nothing until it has answered',
+    !early && asked.length === 1 && asked[0][0] === '/tunnel/pair' && asked[0][1] === 'POST', JSON.stringify(asked));
+  ok('the answer is this page\'s computer, paired and kept',
+    signedIn.getState().order[0] === HOME && saved.length === 1 && saved[0].token === 'signed-in-token'
+    && saved[0].device_id === 'dev9', JSON.stringify(saved));
+  ok('and is dialled at once', sockets.some((s) => s.url.includes('token=signed-in-token')));
+  answer = { ok: false, status: 404, json: async () => ({ error: 'not_here' }) };
+  store.clear();
+  const refused = await reload(7);
+  refused.getState().boot();
+  await until(() => refused.getState().ready);
+  ok('a refusal leaves the setup screen, with nothing paired',
+    refused.getState().order.length === 0 && !store.has('rac.hosts'));
+  asked.length = 0;
+  store.set('rac.hosts', kept.get('rac.hosts'));
+  const paired = await reload(8);
+  paired.getState().boot();
+  ok('a browser that has a computer does not ask', paired.getState().ready && asked.length === 0);
+  for (const s of sockets) if (s.url.includes('token=signed-in-token')) s.close?.();
+  store.clear();
+  for (const [k, v] of kept) store.set(k, v);
+  globalThis.fetch = realFetch;
+}
+
 group('direct removal waits for revocation and preserves failed pairings');
 globalThis.location.protocol = 'http:';
 const direct = { host: 'direct.example', port: 8790, token: 'dummy-direct-token', name: 'Direct' };
