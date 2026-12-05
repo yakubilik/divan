@@ -78,6 +78,24 @@ async function main() {
   check('the call screen\'s own pack is read too, after the main one', I.t('talkTitle') === 'CALL-x');
   check('an error code is worded from the pack the same way', I.errText('no_chat', 'raw') === 'NOCHAT-x' && I.errText('a_new_code', 'raw') === 'raw');
   check('dates and times follow the chosen language', I.locale() === 'tr-TR');
+  // Relative times: a list's corner (`compose.short`) and a machine's
+  // `seen just now` / `last seen 3h ago` are whole sentences of the table.
+  const C = require('../src/compose.ts');
+  const M = require('../src/machine.ts');
+  const seen = (age, reachable) => M.machineLines({ hosts: [{ id: 'h', machine: 'h', reachable, missing: false, age, at: 0,
+    running: 0, quota: null, os: '', osVersion: '' }], agents: [], cards: [], projects: [], totals: {}, now: 0, quota: {} },
+  (s) => `${s}S`)[0].seen.said;
+  L.resetPacks({ tr: { 'app/i18n': { strings: { unitMin: 'MIN', unitHour: 'HR', unitDay: 'DAY', unitWeek: 'WK', unitMonth: 'MON',
+    maSeenJustNow: 'SEEN-NOW-x', maLastSeenAgo: 'LAST-{d}-x' } } } });
+  check('with Turkish chosen, a list\'s age reads the pack\'s units',
+    [C.short(120), C.short(7200), C.short(200000), C.short(20 * 86400), C.short(90 * 86400)].join() === '2MIN,2HR,2DAY,2WK,3MON');
+  check('…and a machine seen just now, or last seen a while ago, is one sentence of the table',
+    seen(10, true).key === 'maSeenJustNow' && I.t(seen(10, true).key) === 'SEEN-NOW-x'
+    && seen(9000, false).key === 'maLastSeenAgo' && I.t('maLastSeenAgo', seen(9000, false).params) === 'LAST-9000S-x');
+  I.setLangPref('en');
+  check('…and in English they are as they were', [C.short(120), C.short(7200), C.short(200000), C.short(20 * 86400), C.short(90 * 86400)].join() === '2m,2h,2d,2w,3mo'
+    && I.t('maSeenJustNow') === 'seen just now' && I.t('maLastSeenAgo', { d: '3h' }) === 'last seen 3h ago');
+  I.setLangPref('tr');
   L.resetPacks({});
   check('Turkish chosen but no pack: every key reads English exactly as before',
     I.keys().every((k) => I.t(k) === english[k]));

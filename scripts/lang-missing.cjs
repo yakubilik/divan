@@ -109,6 +109,8 @@ function main(argv) {
   return bad ? 1 : 0;
 }
 
-if (require.main === module) process.exit(main(process.argv.slice(2)));
+// exitCode, not exit(): a long report into a pipe is written asynchronously on
+// macOS, and exit() would cut it off before its last line.
+if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = { report, table, TABLES };

@@ -124,7 +124,7 @@ export function terminalOff(hostKey: string): boolean {
 
 function shellName(path: unknown): string {
   const s = typeof path === 'string' ? path.split('/').pop() : '';
-  return s || 'shell';
+  return s || t('wordShell');
 }
 
 export const useShells = create<ShellsState>((set, get) => {

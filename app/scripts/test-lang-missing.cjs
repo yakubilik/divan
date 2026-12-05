@@ -30,7 +30,7 @@ const check = (name, ok, detail) => checks.push([name, !!ok, detail]);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lang-missing-'));
 const run = (...args) => {
   const r = spawnSync(process.execPath, [SCRIPT, ...args], {
-    encoding: 'utf8', env: { ...process.env, DIVAN_LANG_DIR: dir, DIVAN_HOME: dir },
+    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, DIVAN_LANG_DIR: dir, DIVAN_HOME: dir },
   });
   return { code: r.status, out: r.stdout, err: r.stderr };
 };

@@ -51,7 +51,11 @@ export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz,
               <span key={s.key} data-said={s.key}>
                 {s.key === 'working' && s.n > 0 && <i className="dv-dot dv-dot--run" aria-hidden="true" />}
                 {s.key === 'stuck' && s.n > 0 && <i className="dv-dot dv-dot--stuck" aria-hidden="true" />}
-                {s.n > 0 ? <><b>{s.n}</b>{s.text.slice(String(s.n).length)}</> : s.text}
+                {/* The figure drawn bold wherever the sentence puts it: not every
+                    language starts with the number. */}
+                {s.n > 0 && s.text.includes(String(s.n))
+                  ? <>{s.text.slice(0, s.text.indexOf(String(s.n)))}<b>{s.n}</b>{s.text.slice(s.text.indexOf(String(s.n)) + String(s.n).length)}</>
+                  : s.text}
               </span>
             ))}
           </p>

@@ -214,9 +214,10 @@ export const STAGES = ['idea', 'build', 'beta', 'live', 'growth'] as const;
 
 /** A stage in the panel's language: `Idea` on the rail, `idea` in a line.
  *  A stage somebody wrote that is not one of the five stays as written. */
-export function stageWord(stage: string, capital = true): string {
+export function stageWord(written: string, capital = true): string {
+  const stage = written.trim().toLowerCase();
   const w = stage === 'idea' ? t('stageIdea') : stage === 'build' ? t('stageBuild') : stage === 'beta' ? t('stageBeta')
-    : stage === 'live' ? t('stageLive') : stage === 'growth' ? t('stageGrowth') : stage;
+    : stage === 'live' ? t('stageLive') : stage === 'growth' ? t('stageGrowth') : written;
   return capital ? w.charAt(0).toLocaleUpperCase(uiLocale()) + w.slice(1) : w;
 }
 

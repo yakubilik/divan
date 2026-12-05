@@ -41,7 +41,7 @@ function ok(name, cond, detail) {
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 execFileSync(join(web, 'node_modules', '.bin', 'tsc'), [
-  'src/lib/i18n.ts', 'src/lib/lang.ts', 'src/vite-env.d.ts',
+  'src/lib/i18n.ts', 'src/lib/lang.ts', 'src/lib/format.ts', 'src/vite-env.d.ts',
   '--outDir', out, '--rootDir', '.',
   '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'bundler',
   '--strict', '--skipLibCheck',
@@ -126,6 +126,28 @@ const third = await import(`${I18N}?load=3`);
 ok('a setting it cannot read is System', third.langPref() === 'system');
 I.setLangPref(null);
 ok('clearing it is System', I.langPref() === 'system' && stored.get('rac.lang') === 'system');
+
+// ── relative times ──────────────────────────────────────────────────────────
+
+// `ago()` and `until()` (src/lib/format.ts) are what every list's corner says:
+// `now`, `3m`, `yesterday`. Their words are the table's, so a pack turns them.
+const F = await import(pathToFileURL(join(out, 'src/lib/format.js')).href);
+const at = (s) => Date.now() / 1000 - s;
+const sayAll = () => [F.ago(at(10)), F.ago(at(180)), F.ago(at(7200)), F.ago(at(100000)), F.until(at(10)), F.duration(75000), F.uptime(90061)];
+I.setLangPref('en');
+L.resetPacks({});
+const englishTimes = sayAll();
+ok('relative times in English are as they were', englishTimes.join('|') === 'now|3m|2h|yesterday|now|1m 15s|1d 1h',
+  englishTimes.join('|'));
+L.resetPacks({ tr: { 'web/i18n': { strings: {
+  now: 'NOW-x', agoYesterday: 'YESTERDAY-x', durM: '{n}MIN', durH: '{n}HR', durS: '{n}SEC', durD: '{n}DAY',
+} } } });
+ok('…and with a pack but English chosen, still', sayAll().join('|') === englishTimes.join('|'));
+I.setLangPref('tr');
+ok('with Turkish chosen, now, yesterday and every unit read the pack',
+  sayAll().join('|') === 'NOW-x|3MIN|2HR|YESTERDAY-x|NOW-x|1MIN 15SEC|1DAY 1HR', sayAll().join('|'));
+I.setLangPref('system');
+L.resetPacks({});
 
 // ── Preferences offers it ───────────────────────────────────────────────────
 

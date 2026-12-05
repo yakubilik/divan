@@ -1972,6 +1972,7 @@ const en = {
   withCode: ' with {code}',
   oneStep: '1 step',
   nSteps: '{n} steps',
+  wordShell: 'shell',
 };
 export type Key = keyof typeof en;
 
