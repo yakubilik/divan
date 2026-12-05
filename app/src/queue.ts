@@ -75,6 +75,32 @@ export function useQueueBadge(): { available: boolean; red: number } {
   };
 }
 
+/** The queue's snapshot, kept fresh while a screen that shows a few of its
+ *  tickets in passing is open — the chat, whose filed-ticket chips say what
+ *  each ticket is doing now.
+ *
+ *  One timer for the screen, never one per chip, and the wall's own eight
+ *  seconds through the store's own loader, so what the chips say and what the
+ *  wall says come from the same answer. It asks only while `on` (the chat has
+ *  filed something), and not at all of a computer that has already said it
+ *  does not know the request, for the reason `useQueueBadge` gives. */
+export function useQueueWhile(on: boolean): UstabasiSnapshot | null {
+  const conn = useStore((s) => s.conn);
+  const snapshot = useStore((s) => s.ustabasi);
+  const old = useStore((s) => s.ustabasiOld);
+  const loadUstabasi = useStore((s) => s.loadUstabasi);
+
+  useFocusEffect(useCallback(() => {
+    if (!on || conn !== 'online' || old) return;
+    void loadUstabasi();
+    const timer = setInterval(() => void loadUstabasi(), POLL_MS);
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') void loadUstabasi(); });
+    return () => { clearInterval(timer); sub.remove(); };
+  }, [on, conn, old, loadUstabasi]));
+
+  return snapshot;
+}
+
 /** A clock for the "twelve minutes in this state" lines, in seconds. Nothing
  *  else on these screens moves on its own, so it ticks slowly: the numbers it
  *  feeds are minutes and hours. */
