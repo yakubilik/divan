@@ -20,9 +20,12 @@ from pathlib import Path
 
 import pytest
 
-from divan import agents, held, hermes
+from divan import agents, held, hermes, widgets
 from divan.providers.base import ProviderConfig
 from divan.providers.claude import ClaudeProvider
+
+#: Every chat's widgets (`widgets.py`): never asked about, Hermes or not.
+DRAWN = {f"mcp__{widgets.SERVER}__{t}" for t in widgets.TOOLS}
 
 MEMORY_SCHEMA = {
     "type": "object",
@@ -177,7 +180,7 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     assert "divan:arxiv" not in text and not o.plugins
     # only the listing is never asked about: opening a skill can fetch what it
     # needs, and writing is writing
-    assert p._session_allow == {f"mcp__{hermes.SERVER}__skills_list"}
+    assert p._session_allow - DRAWN == {f"mcp__{hermes.SERVER}__skills_list"}
     # one memory, Hermes's: Claude Code's own is off for the chat
     assert o.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
 
@@ -207,11 +210,11 @@ def test_without_an_install_it_knows_the_chat_is_what_it_was(monkeypatch, tmp_pa
     p = _claude(tmp_path)
     asyncio.run(p._prepare())
     o = p._options()
-    assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
+    assert set(o.mcp_servers) == {widgets.SERVER} and o.plugins == [{"type": "local", "path": plugin}]
     assert "divan:arxiv" in o.system_prompt["append"]
     # and nothing is allowed unasked on the strength of an install that is not there,
     # nor Claude Code's memory taken away for a memory that is not there
-    assert not p._session_allow and "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in o.env
+    assert p._session_allow == DRAWN and "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in o.env
 
 
 def test_a_broken_install_is_not_started_for_every_chat(monkeypatch, tmp_path):
@@ -231,14 +234,14 @@ def test_each_start_asks_again(monkeypatch, tmp_path):
     _no_install(monkeypatch)
     p = _claude(tmp_path)
     asyncio.run(p._prepare())
-    assert not p._options().mcp_servers
+    assert set(p._options().mcp_servers) == {widgets.SERVER}
     _install(tmp_path, monkeypatch)
     asyncio.run(p._prepare())
     assert hermes.SERVER in p._options().mcp_servers and not p._options().plugins
     _no_install(monkeypatch)
     asyncio.run(p._prepare())
     o = p._options()
-    assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
+    assert set(o.mcp_servers) == {widgets.SERVER} and o.plugins == [{"type": "local", "path": plugin}]
     assert "divan:arxiv" in o.system_prompt["append"]
 
 
@@ -297,7 +300,7 @@ def test_a_shared_install_not_usable_here_is_the_skill_pack(monkeypatch, tmp_pat
     p = _claude(tmp_path)
     asyncio.run(p._prepare())
     o = p._options()
-    assert not o.mcp_servers and o.plugins == [{"type": "local", "path": plugin}]
+    assert set(o.mcp_servers) == {widgets.SERVER} and o.plugins == [{"type": "local", "path": plugin}]
 
 
 @pytest.mark.parametrize("agent, installed", [("user:reviewer", True), ("project:hermes", False)])
@@ -310,7 +313,7 @@ def test_only_the_hermes_this_app_installed_is_changed(monkeypatch, tmp_path, ag
     p = _claude(tmp_path, agent=agent, installed=installed)
     asyncio.run(p._prepare())
     o = p._options()
-    assert not o.mcp_servers and "divan:arxiv" in o.system_prompt["append"]
+    assert set(o.mcp_servers) == {widgets.SERVER} and "divan:arxiv" in o.system_prompt["append"]
 
 
 @pytest.mark.skipif(not held.enabled(), reason="held CLIs are unix-only")

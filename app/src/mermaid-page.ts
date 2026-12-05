@@ -66,6 +66,10 @@ try{
 }catch(e){fail(e);}
 })();`;
 
+/** The colours a chart is drawn in, in order: the diagrams' and the chart
+ *  card's (`components/widget-chart.tsx`), told apart on either theme's card. */
+export const CHART_COLORS = ['#5b8def', '#e0a43a', '#4fb38a', '#c86ad8', '#e06c6c', '#3fb6c6'];
+
 /** Mermaid's theme, with the page's own background, and in the dark a pie
  *  whose slices can be told from the page (the dark theme's own are near
  *  black). */
@@ -74,10 +78,10 @@ function themeVariables(dark: boolean, background: string) {
   // that read on their card.
   const v: Record<string, unknown> = {
     background,
-    xyChart: { backgroundColor: background, plotColorPalette: '#5b8def, #e0a43a, #4fb38a, #c86ad8, #e06c6c, #3fb6c6' },
+    xyChart: { backgroundColor: background, plotColorPalette: CHART_COLORS.join(', ') },
   };
   if (dark) {
-    ['#5b8def', '#e0a43a', '#4fb38a', '#c86ad8', '#e06c6c', '#3fb6c6', '#a7a15a', '#8c7ae6',
+    [...CHART_COLORS, '#a7a15a', '#8c7ae6',
      '#d98a5f', '#6aa84f', '#b8657a', '#7f8c99'].forEach((col, i) => { v[`pie${i + 1}`] = col; });
     Object.assign(v, { pieStrokeColor: background, pieOuterStrokeColor: background, pieSectionTextColor: '#ffffff',
                        pieTitleTextColor: '#ededeb', pieLegendTextColor: '#ededeb' });
