@@ -1,5 +1,6 @@
 import React from 'react';
 import { C, MONO, R } from '../lib/theme';
+import { brandIcon, useBrand } from '../lib/brand';
 
 export const mono: React.CSSProperties = { fontFamily: MONO };
 
@@ -287,9 +288,30 @@ export const KEYFRAMES = `
 @media (max-width: 900px) { .dv-wordmark { display: none; } }
 `;
 
-export function Icon({ path, size = 16, color = C.mute, fill = false, width = 2.2 }: {
+/** The name of each path in `P`, so that a brand pack's icon of that name
+ *  can be drawn in its place (lib/brand.ts). */
+let names: Map<string, string> | null = null;
+const nameOf = (path: string) => (names ??= new Map(Object.entries(P).map(([k, v]) => [v as string, k]))).get(path);
+
+export function Icon({ path, size = 16, color = C.mute, fill = false, width = 2.2, name }: {
   path: string; size?: number; color?: string; fill?: boolean; width?: number;
+  /** The icon's name, when the path is not one of `P`'s. */
+  name?: string;
 }) {
+  useBrand();
+  const which = name ?? nameOf(path);
+  const own = brandIcon(which);
+  if (own) {
+    // The pack's SVG as a mask filled with the colour asked for: it draws in
+    // the same ink as the icon it replaces, whatever colours the file has.
+    const mask = `url("${own}") center / contain no-repeat`;
+    return (
+      <span aria-hidden="true" data-brand-icon={which} style={{
+        display: 'inline-block', flexShrink: 0, width: size, height: size, background: color,
+        WebkitMask: mask, mask,
+      }} />
+    );
+  }
   return (
     <svg
       width={size} height={size} viewBox="0 0 24 24"

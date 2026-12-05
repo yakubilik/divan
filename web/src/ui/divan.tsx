@@ -26,6 +26,7 @@ import {
   type ExecutorFace, type State, type Tone,
 } from '../lib/theme';
 import { Icon, P, mono } from './kit';
+import { brandLogo, brandShortName, useBrand } from '../lib/brand';
 
 /** What a part hands to the browser's own drag: a ticket is picked up, a column
  *  catches it. Handlers only — no part draws differently for having one. What a
@@ -806,8 +807,10 @@ export function DivanMark({ size = SIZE.mark, style }: {
   size?: number;
   style?: React.CSSProperties;
 }) {
+  useBrand();
+  // A brand pack's logo stands in for the seal (lib/brand.ts).
   return (
-    <img src="/divan-seal.png" width={size} height={size} alt="" aria-hidden="true"
+    <img src={brandLogo() ?? '/divan-seal.png'} width={size} height={size} alt="" aria-hidden="true"
       style={{ flex: 'none', display: 'block', ...style }} />
   );
 }
@@ -829,7 +832,7 @@ export function Wordmark({ style }: { style?: React.CSSProperties }) {
       <DivanMark size={SIZE.logo} />
       <span className="dv-wordmark" style={{
         fontSize: 19, fontWeight: 600, letterSpacing: '-.02em', lineHeight: 1,
-      }}>Divan</span>
+      }}>{brandShortName()}</span>
     </span>
   );
 }
