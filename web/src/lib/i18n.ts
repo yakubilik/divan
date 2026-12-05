@@ -207,6 +207,12 @@ const en = {
   errTerminalDisabled: 'The terminal is turned off on this computer. Set terminal = true in its config.toml to use it.',
   wsNotConnected: 'not connected to the computer', wsDropped: 'connection lost', wsTimeout: 'timed out',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
+  // A ticket in a chat, as a task row (lib/task-row.ts); the words match the phone.
+  tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnQueued: 'queued',
+  tnNoReport: 'No report came with it.', tnReport: 'Ticket #{n} report',
+  trCancelled: 'Cancelled', trTicket: 'Ticket #{n}', trGoDetails: 'Go details',
+  tsQueued: 'queued', tsRunning: 'working', tsDone: 'done', tsBlocked: 'waiting on you', tsFailed: 'waiting on you',
+  tsCancelled: 'cancelled',
 };
 export type Key = keyof typeof en;
 

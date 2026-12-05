@@ -762,6 +762,7 @@ export function App() {
       return found ? {
         column: COLUMN_WORD[found.column] ?? found.column, title: found.title,
         project: divan.projects.find((p) => p.key === found.projectKey)?.name ?? null,
+        card: { column: found.column, agent_status: found.agent_status },
       } : null;
     },
   };
