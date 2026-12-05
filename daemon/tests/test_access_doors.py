@@ -45,6 +45,7 @@ def doors(**over):
 
 def test_config_lists_every_door():
     assert doors() == ([("one", "aud1"), ("two", "aud2")], {"p@x.com"})
+    assert doors(tunnel_access_doors=["https://two.cloudflareaccess.com:aud2"])[0][1] == ("two", "aud2")
     assert doors(tunnel_access_doors=[]) == ([("one", "aud1")], {"p@x.com"})
     assert doors(tunnel_access_team="", tunnel_access_aud="") == ([("two", "aud2")], {"p@x.com"})
 

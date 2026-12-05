@@ -785,7 +785,7 @@ class Config:
             return team, aud.strip()
 
         doors = [door(self.tunnel_access_team, self.tunnel_access_aud)]
-        doors += [door(*d.partition(":")[::2]) for d in self.tunnel_access_doors if d.strip()]
+        doors += [door(*d.rpartition(":")[::2]) for d in self.tunnel_access_doors if d.strip()]
         emails = {e.strip().lower() for e in self.tunnel_access_emails if e.strip()}
         if not (emails or any(t or a for t, a in doors)):
             return None
