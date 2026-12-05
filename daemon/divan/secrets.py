@@ -62,7 +62,7 @@ def _password_like(value: str) -> bool:
     a path, a flag, a variable or a placeholder does.
     """
     v = value.rstrip(".,;:)")
-    if len(v) < 6 or v[0] in "/~$-<{[(%`\\" or "://" in v:
+    if len(v) < 4 or v[0] in "/~$-<{[(%`\\" or "://" in v:
         return False
     return any(not (c.isalpha() or c in "._") for c in v)
 
@@ -109,7 +109,7 @@ FAMILIES: list[Family] = [
         r"(?:" + _TR_SAID +
         r"passw(?:or)?d(?:\s*[:=]\s*|\s+is\s+)"
         r"|(?:pwd|pw|pass)\s*[:=]\s*)"
-        r"['\"]?(?P<v>[^\s'\"]{6,}?)['\"]?(?=[.,;:)]*(?:\s|$))"), check=_password_like),
+        r"['\"]?(?P<v>[^\s'\"]{4,}?)['\"]?(?=[.,;:)]*(?:\s|$))"), check=_password_like),
 ]
 
 # Spans nothing is looked for in: an inline image is long, random, and not a

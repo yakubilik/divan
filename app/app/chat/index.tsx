@@ -22,6 +22,8 @@ import { bgWhat, chatLight } from '../../src/light';
 import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
 import { Shell } from '../../src/components/shell';
 import { HostCard } from '../../src/components/host-card';
+import { AgentStrip } from '../../src/components/agents';
+import { homeChats } from '../../src/roster';
 import { freshCwd } from '../../src/fresh-chat';
 import { FirstWord, useFreshChat } from '../../src/components/first-word';
 import type { Chat } from '../../src/protocol';
@@ -29,6 +31,7 @@ import { chatSections, FLAT, type Section } from '../../src/chat-sections';
 import { EVERYONE, filedProject, ownerOf } from '../../src/chat-list';
 
 const NO_ORDER: string[] = [];
+const NO_RESIDENTS: never[] = [];
 const NOBODY = { names: [] as string[], me: null };
 
 
@@ -54,7 +57,10 @@ export default function ChatPlace() {
   // work instead of opening a chat. Subscribe to what this screen actually
   // draws; the actions never change identity, so a shallow slice of them costs
   // nothing.
-  const chats = useStore((s) => s.chats);
+  const allChats = useStore((s) => s.chats);
+  // An agent's home chat is on the roster above, as the agent: not listed
+  // twice, as the panel's sidebar does it. A search still finds it.
+  const residents = useStore((s) => s.residents) ?? NO_RESIDENTS;
   const groups = useStore((s) => s.groups);
   const conn = useStore((s) => s.conn);
   const hostInfo = useStore((s) => s.hostInfo);
@@ -83,6 +89,11 @@ export default function ChatPlace() {
   const T = useT();
   const locale = LOCALE;
   const [q, setQ] = useState('');
+  const chats = useMemo(() => {
+    const homes = homeChats(residents);
+    if (!homes.size || q.trim()) return allChats;
+    return Object.fromEntries(Object.entries(allChats).filter(([id]) => !homes.has(id)));
+  }, [allChats, residents, q]);
   // Off while a row is being swiped, so the list cannot take the gesture over.
   const [swiping, setSwiping] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -314,7 +325,7 @@ export default function ChatPlace() {
 
   const online = conn === 'online';
   const switching = useStore((st) => st.switching);
-  const empty = Object.keys(chats).length === 0;
+  const empty = Object.keys(allChats).length === 0;
   // The outgoing computer's list stays up, dimmed and inert, until the new
   // one's list lands — a blank screen mid-switch is what read as a stutter.
   const fade = useRef(new Animated.Value(1)).current;
@@ -360,6 +371,8 @@ export default function ChatPlace() {
       {/* Which computer this list is, and the way to another: the web
           sidebar's card, above everything that reads the list. */}
       <HostCard style={{ marginHorizontal: 16, marginBottom: 10 }} />
+      {/* The computer's agents, worst news first; a tap opens one's home chat. */}
+      <AgentStrip style={{ marginTop: 4, marginBottom: 12 }} />
       {(
         <View style={[{ marginHorizontal: 16, marginBottom: focused || q ? 10 : 8, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 999 },
           focused || q
