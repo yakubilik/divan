@@ -42,6 +42,9 @@ INSTRUCTIONS = ("Cards drawn in the person's chat app. Prefer one over a long te
 S = {"type": "string"}
 N = {"type": "number"}
 I = {"type": "integer"}
+#: The icon is drawn from this, not from the condition's words, which are in
+#: the person's language.
+WMO = {"type": "integer", "description": "WMO weather code (open-meteo `weather_code`)"}
 
 
 def _arr(items: dict, **kw) -> dict:
@@ -100,10 +103,10 @@ TOOLS: dict[str, tuple[str, dict]] = {
         "A weather card. Fetch the data yourself first (e.g. api.open-meteo.com), then pass it "
         "here instead of describing it.",
         _obj({"location": S, "units": {"enum": ["C", "F"]},
-              "current": _obj({"temp": N, "condition": S, "high": N, "low": N, "feels_like": N},
-                              ("temp",)),
-              "hourly": _arr(_obj({"time": S, "temp": N, "condition": S}, ("time", "temp"))),
-              "daily": _arr(_obj({"day": S, "high": N, "low": N, "condition": S}, ("day",)))},
+              "current": _obj({"temp": N, "condition": S, "code": WMO, "high": N, "low": N,
+                               "feels_like": N}, ("temp",)),
+              "hourly": _arr(_obj({"time": S, "temp": N, "code": WMO}, ("time", "temp"))),
+              "daily": _arr(_obj({"day": S, "high": N, "low": N, "code": WMO}, ("day",)))},
              ("location", "current"))),
     "link_preview_display_v0": (
         "Cards for the links you recommend or cite, instead of a list of bare urls.",

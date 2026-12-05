@@ -21,6 +21,8 @@ import { Sheet, useSheet } from '../../src/components/sheet';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
 import { tailCwd, tilde } from '../../src/components/pickers';
+import { Widget } from '../../src/components/widget';
+import { widgetOf } from '../../src/widgets';
 import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
 import { useDivanView } from '../../src/queue';
 import { client } from '../../src/ws';
@@ -597,7 +599,10 @@ export function Conversation({ id }: { id: string }) {
         return <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
       case 'tool': return (
         <View style={{ gap: 8 }}>
-          <ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />
+          {widgetOf(item.data.tool, item.data.input, item.result?.is_error)
+            ? <Widget tool={item.data.tool} input={item.data.input} failed={item.result?.is_error}
+                onSend={(t) => { void sendNow(t, []); }} />
+            : <ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}
           {links([item.result])}
         </View>
       );
