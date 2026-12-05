@@ -16,6 +16,10 @@ import subprocess
 import sys
 import time
 from collections import deque
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from functools import wraps
+from weakref import WeakValueDictionary
 from urllib.parse import unquote, urlsplit
 from pathlib import Path
 
@@ -61,6 +65,7 @@ from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TIT
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
 from .providers.demo import DemoProvider
+from .providers.settings import model_effort, validate_limits
 
 log = logging.getLogger("rac.server")
 
@@ -296,6 +301,24 @@ def _git_info(path: str) -> dict:
     return info
 
 
+def account_operation(handler):
+    """Serialize credential requests through thread completion and persistence."""
+    @wraps(handler)
+    async def serialized(self, dev, d, *args, **kwargs):
+        account_id = d.get("account_id", "")
+        if not isinstance(account_id, str):
+            raise Err("account_gone", "that account was removed")
+        if account_id not in self.accounts:
+            return await handler(self, dev, d, *args, **kwargs)
+        # A waiter keeps a strong reference, but arbitrary/deleted IDs must not
+        # leave permanent entries in this request-controlled map.
+        locks = self.__dict__.setdefault("_account_locks", WeakValueDictionary())
+        lock = locks.setdefault(account_id, asyncio.Lock())
+        async with lock:
+            return await acct.complete_on_cancel(handler(self, dev, d, *args, **kwargs))
+    return serialized
+
+
 class Server:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -341,6 +364,9 @@ class Server:
         # account id -> window -> last reported usage of the plan's limits,
         # reloaded from disk so a restart does not blank the ring out.
         self.limits: dict[str, dict[str, dict]] = self.db.load_limits()
+        # Retired generations only protect providers that are still running.
+        self._retired_limits: dict[tuple[str, int], dict[str, dict]] = {}
+        self._quota_aliases: dict[tuple[str, int], dict[str, dict]] = {}
         # account id -> when the service was last asked about its plan.
         self._usage_asked: dict[str, float] = {}
         # Several sign-ins of one tool, driven as one. It reads the two
@@ -623,10 +649,10 @@ class Server:
             a.id: {k: v for k, v in
                    {"provider": a.provider, "label": a.label, "home": a.home,
                     "created_at": a.created_at, "imported": a.imported,
-                    "api_key": a.api_key}.items() if v is not None}
-            # the built-in account has no folder of its own, but a key it was
-            # signed in with has to outlive a restart all the same
-            for a in self.accounts.values() if a.home or a.api_key
+                    "api_key": a.api_key, "expected_email": a.expected_email}.items() if v is not None}
+            # The built-in account has no folder of its own, but its key or
+            # rejected login identity must outlive a restart all the same.
+            for a in self.accounts.values() if a.home or a.api_key or a.expected_email
         }
         self.cfg.save()
 
@@ -695,17 +721,23 @@ class Server:
         if self.cfg.demo:
             return None, {}
         a = self._account(chat.get("account_id"), chat["provider"])
+        if a.id in getattr(self, "_credential_writes", set()):
+            raise Err("busy", "This sign-in is being replaced; retry the message shortly.")
+        if a.expected_email and not a.logged_in:
+            raise Err("no_credentials", "The sign-in identity does not match this account.")
         return a.home, a.env()
 
     def _naming_env(self, chat: dict) -> dict[str, str] | None:
-        """The Claude account a chat's title is asked for on: its own, or the
-        computer's where the chat runs on another tool. None where there is
-        no such account, and the chat keeps the name it has."""
+        """Auxiliary work stays on the chat's provider and account. A blocked
+        account gets no background calls and never falls back to another tool."""
         if self.cfg.demo:
             return None
         try:
-            return self._account(chat.get("account_id") if chat["provider"] == "claude" else None,
-                                 "claude").env()
+            account = self._account(chat.get("account_id"), chat["provider"])
+            if (account.id in getattr(self, "_credential_writes", set()) or acct.is_metered(account)
+                    or self.pool.state(account.id, account.provider).blocked):
+                return None
+            return account.env()
         except (Err, KeyError):
             return None
 
@@ -733,6 +765,8 @@ class Server:
         chat owns — the call's."""
         d = event.get("data") or {}
         if key is None:
+            key = d.get("account_id")
+        if key is None:
             chat = self.db.get_chat(event.get("chat_id") or "") or {}
             key = chat.get("account_id") or acct.DEFAULT_ID + "-" + (chat.get("provider") or "claude")
         rows = d.get("windows")
@@ -755,7 +789,12 @@ class Server:
         kept = [{**shared, **r, "at": now} for r in rows if isinstance(r, dict) and r.get("window")]
         if not kept:
             return None
-        slot = self.limits.setdefault(key, {})
+        generation = event.get("_quota_generation", self.db.quota_generation(key))
+        current = generation == self.db.quota_generation(key)
+        slot = (self.limits.setdefault(key, {}) if current else
+                getattr(self, "_retired_limits", {}).get((key, generation)))
+        if slot is None:
+            return None
         self._learn_steps(slot, kept)
         for r in kept:
             slot[str(r["window"])] = r
@@ -769,7 +808,8 @@ class Server:
                 log.info("%s no longer reports %s — dropping it", key, gone)
                 del slot[gone]
         try:
-            self.db.save_limits(key, kept, now, complete=complete)
+            if slot is self.limits.get(key):
+                self.db.save_limits(key, kept, now, complete=complete)
         except Exception as e:
             log.warning("could not write down the plan's limits: %s", e)
         return key
@@ -788,12 +828,14 @@ class Server:
         now = time.time()
         if a is None or now - self._usage_asked.get(key, 0.0) < self.USAGE_EVERY_S:
             return
+        generation = self.db.quota_generation(key)
         self._usage_asked[key] = now
         try:
             rows = await asyncio.wait_for(asyncio.to_thread(usagemod.read, a), usagemod.TIMEOUT_S + 1)
         except Exception:
             return
-        if not rows:
+        if (not rows or generation != self.db.quota_generation(key)
+                or self.accounts.get(key) is not a):
             return
         slot = self.limits.setdefault(key, {})
         kept = []
@@ -919,7 +961,7 @@ class Server:
         flip the switch without having to know the rest of the settings."""
         raw = {**self.pool.settings.to_dict(),
                **{k: v for k, v in d.items()
-                  if k in ("enabled", "threshold", "thresholds", "use_overage",
+                  if k in ("enabled", "threshold", "thresholds", "use_overage", "allow_api_fallback",
                            "overage_by_account", "reserve", "order", "max_hops",
                            "wait_under_s")}}
         self.pool.settings = poolmod.Settings.from_dict(raw)
@@ -933,7 +975,7 @@ class Server:
     def _pool_on(self, chat: dict) -> bool:
         return self.pool.settings.enabled and not chat.get("pool_pinned")
 
-    async def _pool_pick(self, chat: dict) -> str | None:
+    async def _pool_pick(self, chat: dict) -> str | poolmod.Wait | poolmod.Stop | None:
         """Which sign-in should this chat's next turn open on?
 
         None means "the one it is already on" — the answer for every chat while
@@ -945,10 +987,12 @@ class Server:
         anybody has to remember. `pool_pinned` is the way out of it, for the
         chat that has to stay on one sign-in.
         """
-        if not self._pool_on(chat):
-            return None
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        if current in getattr(self, "_credential_writes", set()):
+            return poolmod.Wait(time.time() + 3600, True)
+        if not self._pool_on(chat):
+            return None
         if not self.pool.state(current, provider).blocked:
             return None
         # The stored reading is only as fresh as the last turn that ran here,
@@ -982,12 +1026,14 @@ class Server:
         has a conversation all the same. A chat of an agent the Codex sign-in
         cannot find stays, or it would quietly stop being that agent; and a
         Codex sign-in that bills per call is not used where the person said
-        "never" to spending past a plan."""
+        "never" to spending past a plan. It is used by default otherwise:
+        `allow_api_fallback` governs moving a chat that has a conversation,
+        not this first turn."""
         if (chat.get("provider") or "claude") != "claude" or self.db.tail_events(chat["id"], self.SPOKEN, 1):
             return None
         exclude = {aid for aid, a in self.accounts.items()
                    if a.provider == "codex" and a.api_key and self.pool.must_not_spend(aid)}
-        aid = await self._pool_next("codex", exclude)
+        aid = await self._pool_next("codex", exclude, metered_ok=True)
         if not aid:
             return None
         agent_id = chat.get("agent_id")
@@ -1010,15 +1056,16 @@ class Server:
         if blocked:
             await asyncio.gather(*(self._fresh_usage(k) for k in blocked), return_exceptions=True)
 
-    async def _pool_plan(self, provider: str, current: str) -> "str | poolmod.Wait | None":
+    async def _pool_plan(self, provider: str, current: str) -> "str | poolmod.Wait | poolmod.Stop":
         """What a chat on a spent sign-in does next.
 
-        Three answers, in this order. A limit that comes back within
+        Prefer a short wait, then another sign-in, then the earliest reset.
+        A limit that comes back within
         `wait_under_s` is waited out where it is — the session keeps its memory,
         which a move would throw away. Otherwise the next sign-in with room.
         With none left, the earliest moment any of them comes back, so the chat
-        picks itself up then instead of stopping for good. None only when no
-        account says when it will be back.
+        picks itself up then instead of stopping for good. Stop when no
+        eligible account says when it will be back.
         """
         now = time.time()
         st = self.pool.state(current, provider, now)
@@ -1027,9 +1074,10 @@ class Server:
         nxt = await self._pool_next(provider, {current})
         if nxt:
             return nxt
-        back = [s.until for s in (self.pool.state(a, provider, now) for a in self.pool.order(provider))
+        back = [s.until for s in (self.pool.state(a, provider, now) for a in self.pool.order(provider)
+                                 if a == current or self.pool.allows_fallback(a))
                 if s.blocked and s.until and s.until > now]
-        return poolmod.Wait(min(back), False) if back else None
+        return poolmod.Wait(min(back), False) if back else poolmod.Stop()
 
     # How long a "signed in" answer from the CLI is trusted before a turn asks
     # again. Asking costs a subprocess (~0.2 s), which a turn can afford once
@@ -1059,7 +1107,9 @@ class Server:
                 continue
             seen.add(aid)
             a = self.accounts.get(aid)
-            if a is not None and a.provider == provider and await self._signed_in(a):
+            if (a is not None and a.provider == provider and self.pool.allows_fallback(aid)
+                    and await self._signed_in(a) and self.pool.allows_fallback(aid)
+                    and (not self.pool.settings.enabled or not self.pool.state(aid, provider).blocked)):
                 return aid
         return None
 
@@ -1090,7 +1140,7 @@ class Server:
                         chat.get("id"), current, provider)
         return nxt
 
-    async def _pool_next_for(self, chat: dict) -> "str | poolmod.Wait | None":
+    async def _pool_next_for(self, chat: dict) -> "str | poolmod.Wait | poolmod.Stop | None":
         """Where a chat whose turn has just been stopped should carry on.
 
         Split from `_pool_pick` because it is asked at a different moment and
@@ -1101,9 +1151,15 @@ class Server:
             return None
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        live = self.sessions.sessions.get(chat.get("id"))
+        if live and live._provider_quota_generation != self.db.quota_generation(current):
+            # The refusal belongs to the provider that was stopped, not
+            # necessarily to the newly verified sign-in now in its slot.
+            return await self._pool_pick(chat) or current
         return await self._pool_plan(provider, current)
 
-    async def _pool_next(self, provider: str, exclude: set[str]) -> str | None:
+    async def _pool_next(self, provider: str, exclude: set[str],
+                         metered_ok: bool = False) -> str | None:
         """The next sign-in worth moving to, confirmed to still be signed in.
 
         The pool ranks accounts on what their plans last reported. Whether a
@@ -1114,7 +1170,7 @@ class Server:
         # A sign-in stored as spent may have room again by now; the ranking
         # below is only as good as the readings it ranks on.
         await self._recheck_blocked(provider, [a for a in self.pool.order(provider) if a not in exclude])
-        for aid in self.pool.candidates(provider, exclude)[:self.pool.settings.max_hops]:
+        for aid in self.pool.candidates(provider, exclude, metered_ok=metered_ok)[:self.pool.settings.max_hops]:
             a = self.accounts.get(aid)
             if a is None:
                 continue
@@ -1122,7 +1178,8 @@ class Server:
                 await asyncio.to_thread(acct.refresh, a)
             except Exception:
                 continue
-            if a.logged_in:
+            if (a.logged_in and (metered_ok or self.pool.allows_fallback(aid))
+                    and not self.pool.state(aid, provider).blocked):
                 return aid
         return None
 
@@ -1135,12 +1192,12 @@ class Server:
             chat = self.db.get_chat(cid) or {}
             if chat.get("pool_pinned"):
                 continue
-            provider = chat.get("provider") or "claude"
-            if self.pool.key(chat.get("account_id"), provider) == account_key:
+            owner = s._provider_quota_owner
+            if owner and owner.split(":", 1)[1] == account_key:
                 out.append(s)
         return out
 
-    async def _pool_sweep(self, account_key: str) -> None:
+    async def _pool_sweep(self, account_key: str, generation: int | None = None) -> None:
         """A window just filled. Take every running chat off this sign-in.
 
         The report arrives on one chat's turn, but the limit belongs to the
@@ -1150,7 +1207,13 @@ class Server:
         """
         try:
             a = self.accounts.get(account_key)
-            if a is None or not self.pool.state(account_key, a.provider).blocked:
+            current = self.db.quota_generation(account_key)
+            slot = (self.limits.get(account_key, {}) if generation in (None, current) else
+                    getattr(self, "_retired_limits", {}).get((account_key, generation)))
+            if a is None or slot is None:
+                return
+            view = poolmod.Pool(self.pool.settings, lambda: self.accounts, lambda _: list(slot.values()))
+            if not view.state(account_key, a.provider).blocked:
                 return
             live = self._sessions_on(account_key)
             if not live:
@@ -1163,7 +1226,14 @@ class Server:
             # thing we are here to prevent. The session asks for itself, once
             # the model has actually stopped.
             for s in live:
-                await s.handover(None, "limit")
+                current = self.db.quota_generation(account_key)
+                own_generation = s._provider_quota_generation
+                own_slot = (self.limits.get(account_key, {}) if own_generation == current else
+                            getattr(self, "_retired_limits", {}).get((account_key, own_generation)))
+                same_plan = (slot is self.limits.get(account_key)
+                             and getattr(self, "_quota_aliases", {}).get((account_key, own_generation)) is slot)
+                if own_slot is slot or same_plan:
+                    await s.handover(None, "limit")
         except Exception:
             log.exception("the pool could not move a chat off %s", account_key)
 
@@ -1578,7 +1648,13 @@ class Server:
 
     async def broadcast(self, event: dict) -> None:
         if event.get("event") == "limits":
-            self._sweep_later(self._remember_limits(event))
+            key = self._remember_limits(event)
+            generation = event.get("_quota_generation")
+            self._sweep_later(key, generation)
+            if generation is not None and (key is None or generation != self.db.quota_generation(key)):
+                # The phone keys its ring by slot too; retired readings must
+                # enforce the old turn without redrawing the new account.
+                return
         msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
                           "seq": event.get("seq"), "data": event.get("data"), "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
@@ -1593,11 +1669,13 @@ class Server:
         if event.get("event") in ("chat.updated", "tool.use", "tool.result") and self._presence:
             self._presence_soon()
 
-    def _sweep_later(self, key: str | None) -> None:
+    def _sweep_later(self, key: str | None, generation: int | None = None) -> None:
         """A reading for this account was just written down; let the pool act
         on it without making whoever reported it wait."""
         if key and self.pool.settings.enabled:
-            task = asyncio.create_task(self._pool_sweep(key))
+            if generation is None:
+                generation = self.db.quota_generation(key)
+            task = asyncio.create_task(self._pool_sweep(key, generation))
             self._sweeps.add(task)
             task.add_done_callback(self._sweeps.discard)
 
@@ -3296,14 +3374,15 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
-        cat = PROVIDERS[provider].catalog()
+        cat = self.catalog()[provider]
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
         # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
         # 2026); the catalog no longer offers it either.
         if provider == "claude" and model == "fable":
             model = "opus"
-        effort = d.get("effort") or ("high" if cat["efforts"] else None)
+        effort = model_effort(cat, model, d.get("effort"), strict=True)
+        validate_limits(provider, d)
         # A chat nobody gave a mode opens in the tool's declared default, which
         # is `bypass` for both tools: a chat run from a phone is work handed
         # over, and a turn that stops on its first prompt has been stopped, not
@@ -3432,6 +3511,24 @@ class Server:
         switching_provider = provider != prev["provider"]
         if switching_provider and provider not in PROVIDERS:
             raise Err("unknown_provider", "unknown tool")
+        validate_limits(provider, fields, previous=prev)
+        if switching_provider:
+            # Caps from the old tool have no meaning on the destination.
+            # Unrelated edits to legacy rows leave their stored values alone.
+            fields.setdefault("max_turns", None)
+            fields.setdefault("max_budget_usd", None)
+        # Mobile settings submit the whole selection even for a permission or
+        # title edit. A catalog refresh must not make saved chats uneditable.
+        # Only a new selection opts into today's catalog validation.
+        selection_changed = switching_provider or any(
+            key in fields and fields[key] != prev.get(key) for key in ("model", "effort"))
+        if selection_changed:
+            cat = self.catalog()[provider]
+            model = fields.get("model", cat["models"][0]["id"] if switching_provider else prev["model"])
+            fields["model"] = model
+            effort = (fields["effort"] if "effort" in fields else
+                      model_effort(cat, model, None if switching_provider else prev.get("effort")))
+            fields["effort"] = model_effort(cat, model, effort, strict=True)
         if switching_provider or "account_id" in fields:
             # Resolve against the destination tool before mutating anything.
             # An omitted account on a tool switch means that tool's default.
@@ -3692,6 +3789,7 @@ class Server:
             if a.provider == provider and a.id != skip and a.label.strip().casefold() == want:
                 raise Err("duplicate_label", "an account with that name already exists")
 
+    @account_operation
     async def h_account_rename(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
@@ -3714,13 +3812,14 @@ class Server:
         self._save_accounts()
         return a.public()
 
+    @account_operation
     async def h_account_login(self, dev: Device, d: dict, ws: WebSocket) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
-        old = self.logins.pop(a.id, None)
-        if old:
-            await old.cancel()                      # one live login per account
+        previous_identity = self._quota_identity(a)
+        await asyncio.to_thread(acct.invalidate_transfers, a)
+        await self._cancel_account_login(a.id)
         live = [s for s in self.logins.values() if not s.done]
         if len(live) >= acct.MAX_LOGINS:
             raise Err("too_many_logins", "too many sign-ins are already in progress")
@@ -3729,8 +3828,6 @@ class Server:
             # Only the phone that asked; never written to the event table.
             await self.send_to(ws, {"type": "event", "event": kind, "chat_id": None,
                                     "seq": None, "data": payload, "ts": time.time()})
-            if kind == "account.login.done":
-                self._save_accounts()
 
         email = str(d.get("email") or "").strip()[:200]
         method = str(d.get("method") or "").strip() or acct.default_method(a.provider)
@@ -3743,10 +3840,14 @@ class Server:
         if method == "api_key":
             if not key:
                 raise Err("key_required", "paste the key for that sign-in method")
-            await self._release_chats(a.id)
-            a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
-            self.accounts[a.id] = a
-            self._save_accounts()
+            async with self._credential_write(a):
+                a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
+                if ok:
+                    self.accounts[a.id] = a
+                    self._replace_account_quota(a.id, previous_identity)
+                    self._save_accounts()
+                    await self._refresh_account_chats(a.id)
+                    await self._discard_staged_signins(a)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -3755,12 +3856,22 @@ class Server:
             })
             return {"started": True, "provider": a.provider, "needs_code": False}
 
+        async def install(candidate, blob):
+            async with self._credential_write(a):
+                await acct.complete_on_cancel(asyncio.to_thread(acct._install_credentials, a, blob))
+                self.accounts[a.id] = replace(candidate, home=a.home, imported=False)
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(self.accounts[a.id])
+
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
-                              captchas=self.captchas)
+                              captchas=self.captchas, install=install)
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
 
+    @account_operation
     async def h_account_login_submit(self, dev: Device, d: dict) -> dict:
         s = self.logins.get(d.get("account_id", ""))
         if s is None or s.done:
@@ -3768,22 +3879,27 @@ class Server:
         await s.submit_code(str(d.get("code") or ""))
         return {}
 
+    @account_operation
     async def h_account_login_cancel(self, dev: Device, d: dict) -> dict:
-        s = self.logins.pop(d.get("account_id", ""), None)
+        await self._cancel_account_login(d.get("account_id", ""))
+        return {}
+
+    async def _cancel_account_login(self, account_id: str) -> None:
+        s = self.logins.pop(account_id, None)
         if s:
             await s.cancel()
-        return {}
 
     @staticmethod
     def _signin_gate(dev: Device) -> None:
         if dev.tunnel:
             raise Err("forbidden", "a sign-in is moved from the phone, not through the tunnel")
 
+    @account_operation
     async def h_account_export(self, dev: Device, d: dict) -> dict:
         """Hand this account's stored sign-in to the phone so it can be moved to
         another computer. The blob is a bearer credential: the app keeps it in
         memory for one transfer and never writes it to disk. The phone calls
-        account.forget here once the destination has verified it — two computers
+        account.transfer_cleanup here once the destination has verified it — two computers
         cannot share one login, the refresh token is single-use.
 
         Only to a tailnet device: moving a sign-in is the phone's job
@@ -3791,65 +3907,93 @@ class Server:
         a credential off the computer. The gateway refuses it as well
         (fleet.BLOCKED), so a peer's sign-in does not leave through this one."""
         self._signin_gate(dev)
+        if d.get("cleanup_protocol") != 1:
+            raise Err("cleanup_failed", "Update the phone app before moving a sign-in. Older cleanup cannot protect a later login.")
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        login = self.logins.get(a.id)
+        if login is not None and not login.done:
+            raise Err("cleanup_failed", "Finish the source sign-in before moving it.")
         await asyncio.to_thread(acct.refresh, a)
         if not a.logged_in:
             raise Err("no_credentials", "that account is not signed in on this computer")
-        blob = await asyncio.to_thread(acct.export_credentials, a)
+        blob, token = await asyncio.to_thread(acct.export_transfer, a)
         log.warning("sign-in exported: account=%s provider=%s device=%s",
                     a.id, a.provider, dev.name)
-        return {"provider": a.provider, "label": a.label, "detail": a.detail, "credentials": blob}
+        return {"provider": a.provider, "label": a.label, "detail": a.detail, "credentials": blob,
+                "cleanup_protocol": 1, "cleanup_token": token}
 
+    @account_operation
     async def h_account_import(self, dev: Device, d: dict) -> dict:
         self._signin_gate(dev)
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        previous_identity = self._quota_identity(a)
+        await asyncio.to_thread(acct.invalidate_transfers, a)
+        await self._cancel_account_login(a.id)
         blob = d.get("credentials")
-        await self._release_chats(a.id)
-        a = await asyncio.to_thread(acct.import_credentials, a, blob)
-        self._save_accounts()
-        log.warning("sign-in imported: account=%s provider=%s device=%s",
-                    a.id, a.provider, dev.name)
-        # `auth status` reads a local file, so it would call a revoked token
-        # healthy. Ask the tool to actually reach the service before saying yes.
-        ok, why = await asyncio.to_thread(acct.verify_signed_in, a)
+        async with self._credential_write(a):
+            a, ok, why = await asyncio.to_thread(acct.verified_import, a, blob)
+            if ok:
+                self.accounts[a.id] = a
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(a)
+        if ok:
+            log.warning("sign-in imported: account=%s provider=%s device=%s",
+                        a.id, a.provider, dev.name)
         return {**a.public(), "verified": ok, "verify_error": None if ok else why}
 
     async def h_account_forget(self, dev: Device, d: dict) -> dict:
-        """Clear this computer's copy of a sign-in that was moved elsewhere.
-        Local only: a real sign-out would revoke the token the other computer
-        is now using."""
+        # Old mobile deployments must not turn a delayed retry into a sign-out.
+        raise Err("cleanup_failed", "Update the phone app and daemon. Review legacy source cleanup manually; do not sign out a newly signed-in account.")
+
+    @account_operation
+    async def h_account_transfer_cleanup(self, dev: Device, d: dict) -> dict:
+        """A distinct RPC makes downgrades safe: old daemons cannot ignore a guard."""
+        self._signin_gate(dev)
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        token = d.get("cleanup_token")
+        if await asyncio.to_thread(acct.check_transfer, a, token):
+            return {"cleaned": True}
+        login = self.logins.get(a.id)
+        if login is not None and not login.done:
+            raise Err("cleanup_failed", "The source sign-in changed. Finish its current login and review the old transfer manually.")
+        await asyncio.to_thread(acct.check_transfer, a, token, start=True)
+        await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
-        await asyncio.to_thread(acct.forget_credentials, a)
+        await asyncio.to_thread(acct.finish_transfer, a, token)
         log.warning("sign-in moved away: account=%s provider=%s device=%s",
                     a.id, a.provider, dev.name)
-        return a.public()
+        return {"cleaned": True}
 
+    @account_operation
     async def h_account_logout(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        await asyncio.to_thread(acct.invalidate_transfers, a)
+        await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
         await asyncio.to_thread(acct.logout, a)
         self._save_accounts()          # a key signed out stays signed out after a restart
         return a.public()
 
+    @account_operation
     async def h_account_delete(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
         if not a.home:
             raise Err("default_account", "this computer's own account cannot be removed")
+        await asyncio.to_thread(acct.invalidate_transfers, a)
+        await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
-        s = self.logins.pop(a.id, None)
-        if s:
-            await s.cancel()
         await asyncio.to_thread(acct.delete_account_dir, a)
         self.accounts.pop(a.id, None)
         self._save_accounts()
@@ -4395,6 +4539,104 @@ class Server:
                 ustabasimod.telemetry, card["ustabasi_id"])
         return out
 
+    @staticmethod
+    def _quota_identity(account: acct.Account) -> str | None:
+        # Labels and plan names are not identity. A verified email or the exact
+        # same explicit key can prove that a new login still spends the same plan.
+        if account.api_key:
+            return "key:" + hashlib.sha256(account.api_key.encode()).hexdigest()
+        email = account.detail.strip().casefold()
+        return "email:" + email if "@" in email else None
+
+    def _replace_account_quota(self, account_id: str, previous_identity: str | None) -> None:
+        generation = self.db.quota_generation(account_id)
+        same = previous_identity is not None and previous_identity == self._quota_identity(self.accounts[account_id])
+        slot = self.limits.setdefault(account_id, {})
+        retired = getattr(self, "_retired_limits", {})
+        retired[account_id, generation] = dict(slot)
+        aliases = getattr(self, "_quota_aliases", {})
+        # Fresh readings still govern old providers of the same identity,
+        # but their delayed reports can only update their retired snapshot.
+        aliases[account_id, generation] = slot
+        # Pinned providers also retain their own readings, though the pool
+        # never interrupts them. No retired rows survive a daemon restart.
+        owners = {(s._provider_quota_owner.split(":", 1)[1], s._provider_quota_generation)
+                  for s in self.sessions.sessions.values() if s._provider_quota_owner}
+        self._retired_limits = {k: v for k, v in retired.items() if k in owners}
+        self._quota_aliases = {k: v for k, v in aliases.items() if k in owners}
+        self.db.replace_quota(account_id, clear=not same)
+        if not same:
+            self.limits.pop(account_id, None)
+        self._usage_asked.pop(account_id, None)
+
+    async def _discard_staged_signins(self, account: acct.Account) -> None:
+        try:
+            await asyncio.to_thread(acct.discard_staged_signins, account)
+        except (Err, OSError):
+            # The replacement is already persisted. Leftover recovery markers
+            # name the previous destination, so they cannot restore that login.
+            log.exception("could not remove superseded sign-in staging for %s", account.id)
+
+    @asynccontextmanager
+    async def _credential_write(self, account: acct.Account):
+        """No CLI may write an old identity over a newly installed sign-in."""
+        writing = self.__dict__.setdefault("_credential_writes", set())
+        if account.id in writing:
+            raise Err("busy", "This sign-in is already being replaced.")
+        writing.add(account.id)
+        affected = []
+        try:
+            owner = f"{account.provider}:{account.id}"
+            for live in self.sessions.sessions.values():
+                chat = self.db.get_chat(live.chat_id)
+                if (live._provider_owner == owner or live._provider_quota_owner == owner
+                        or (chat is not None and live._session_owner(chat) == owner)):
+                    affected.append(live)
+            if any((live.is_busy() and live._wake is None)
+                   or any(task is not None and not task.done() for task in
+                          (live._renaming, live._recapping, live._reviewing, live._noting))
+                   for live in affected):
+                raise Err("busy", "Finish or stop this account's active chats before replacing its sign-in.")
+            for live in affected:
+                async with live.lock:
+                    if live.is_busy() and live._wake is None:
+                        raise Err("busy", "Finish or stop this account's active chats before replacing its sign-in.")
+                    await live._rebuild()
+                    live.dirty = True
+            yield
+        finally:
+            writing.discard(account.id)
+            for live in affected:
+                live.recheck_pool()
+
+    async def _refresh_account_chats(self, account_id: str) -> None:
+        """Keep bindings and replay each chat's own history under a fresh identity."""
+        self._live_checked.pop(account_id, None)
+        owner = f"{self.accounts[account_id].provider}:{account_id}"
+        for chat in self.db.list_chats(include_archived=True):
+            provider = chat.get("provider") or "claude"
+            active = self.pool.key(chat.get("account_id"), provider) == account_id
+            ids = json.loads(chat.get("session_ids") or "{}")
+            cached = owner in ids
+            if active or cached:
+                ids.pop(owner, None)
+                fields = {"session_ids": json.dumps(ids)}
+                if active:
+                    fields["provider_session_id"] = None
+                chat = self.db.update_chat(chat["id"], **fields)
+            live = self.sessions.peek(chat["id"])
+            if live and (active or live._provider_owner == owner):
+                await live.reconfigure(invalidated_owner=owner)
+            if active or cached:
+                await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
+                                      "data": chat, "ts": time.time()})
+        # A newly usable fallback can release waits on other slots too. Wake
+        # means ask the pool again; it never grants permission to bypass it.
+        for cid, live in self.sessions.sessions.items():
+            chat = self.db.get_chat(cid) or {}
+            if (self._pool_on(chat) and chat.get("provider") == self.accounts[account_id].provider):
+                live.recheck_pool()
+
     async def _release_chats(self, account_id: str) -> None:
         """Free every chat bound to this account: a running turn is interrupted,
         the CLI session is dropped and the binding cleared — a resume id from one
@@ -4728,6 +4970,12 @@ class Server:
         chat runs without the agent's prompt, and so does its routine, rather
         than not at all."""
         spec = {k: v for k, v in spec.items() if v}
+        cat = self.catalog().get(spec.get("provider", "claude"))
+        if cat is None:
+            raise Err("unknown_provider", "unknown tool")
+        if not spec.get("model") or not any(spec["model"] in (m["id"], m.get("model_id")) for m in cat["models"]):
+            spec["model"] = cat["models"][0]["id"]
+        spec["effort"] = model_effort(cat, spec["model"], spec.get("effort"))
         try:
             return await self.h_chat_create(None, spec)
         except Err as exc:

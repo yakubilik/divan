@@ -534,6 +534,7 @@ async def run_review_cli(argv: list[str], cwd: str, env: dict[str, str]) -> byte
                 os.killpg(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
+        await proc.wait()
 
 
 def summary(messages: list[dict], notify: str = "on") -> list[str]:

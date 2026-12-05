@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS events (
   ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_chat ON events(chat_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_chat_type ON events(chat_id, type, seq);
 CREATE TABLE IF NOT EXISTS limits (
   account_key TEXT NOT NULL,
   window TEXT NOT NULL,
@@ -721,6 +722,34 @@ class DB:
             "ORDER BY seq", (chat_id,)).fetchall()
         return [self._event_row(r) for r in rows]
 
+    def said_count(self, chat_id: str) -> int:
+        return self._c.execute(
+            "SELECT COUNT(*) FROM events WHERE chat_id=? AND type='message.user'", (chat_id,)
+        ).fetchone()[0]
+
+    def brief_spoken(self, chat_id: str, first: int, last: int, replies: int) -> list[dict]:
+        """Only the opening and latest text that the title/recap can use.
+
+        Leave a gap marker for the brief formatter. Payloads for the middle
+        of a long conversation are never loaded or decoded in Python.
+        """
+        def page(kind: str, count: int, direction: str) -> list[dict]:
+            rows = self._c.execute(
+                "SELECT seq, type, ts, substr(json_extract(payload, '$.text'), 1, 8192) AS text "
+                "FROM events WHERE chat_id=? AND type=? "
+                "AND length(trim(COALESCE(json_extract(payload, '$.text'), ''), char(9,10,13,32))) > 0 "
+                f"ORDER BY seq {direction} LIMIT ?", (chat_id, kind, count)).fetchall()
+            return [{"seq": r["seq"], "event": r["type"], "ts": r["ts"],
+                     "chat_id": chat_id, "data": {"text": r["text"]}} for r in rows]
+
+        head = page("message.user", first, "ASC")
+        tail = page("message.user", last + 1, "DESC")
+        kept = {e["seq"]: e for e in head + tail[:last] + page("message.assistant", replies, "DESC")}
+        if len(tail) > last and head and tail[-1]["seq"] > head[-1]["seq"]:
+            e = tail[-1]
+            kept[e["seq"]] = {**e, "data": {"text": "[…]"}}
+        return [kept[seq] for seq in sorted(kept)]
+
     def last_spoken(self, chat_id: str, limit: int) -> list[dict]:
         """The last `limit` things said in a chat, by either side, oldest first.
 
@@ -753,6 +782,20 @@ class DB:
     # The tool reports what is left of the plan only while a turn is running.
     # Keeping the last word on disk is what lets the ring show a number right
     # after a restart, instead of going blank until someone sends a message.
+
+    def quota_generation(self, account_key: str) -> int:
+        return self.meta_get("quota_generation:" + account_key, 0)
+
+    def replace_quota(self, account_key: str, *, clear: bool) -> None:
+        """Fence old usage requests and retire a replaced identity's rows together."""
+        with self._lock, self._c:
+            generation = self.quota_generation(account_key) + 1
+            self._c.execute(
+                "INSERT INTO meta (key, value, at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, at=excluded.at",
+                ("quota_generation:" + account_key, json.dumps(generation), time.time()))
+            if clear:
+                self._c.execute("DELETE FROM limits WHERE account_key=?", (account_key,))
 
     def save_limits(self, account_key: str, windows: list[dict], at: float,
                     complete: bool = False) -> None:

@@ -6,8 +6,8 @@ chat carries two more things: one line of what it is for, written as soon as
 the first message is in, and a short list of what has actually been done in
 it, written again every time a turn ends.
 
-It is asked the way a title is (`naming`): the smallest model, on the account
-the chat already runs on, with nothing loaded. The list it wrote last time is
+It is asked the way a title is (`naming`): on the provider and account
+the chat already runs on, without tools. The list it wrote last time is
 handed back to it, so a long chat's early work is not forgotten when its
 middle is no longer shown.
 """
@@ -99,6 +99,6 @@ def parse(answer: str) -> Recap | None:
     return Recap(task, done[:MAX_DONE]) if task else None
 
 
-async def ask(text: str, env: dict[str, str]) -> Recap | None:
-    answer = await naming.call(text, SYSTEM, env)
+async def ask(text: str, env: dict[str, str], *, provider: str = "claude", model: str | None = None) -> Recap | None:
+    answer = await naming.call(text, SYSTEM, env, provider=provider, model=model)
     return parse(answer) if answer is not None else None

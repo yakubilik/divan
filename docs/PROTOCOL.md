@@ -83,7 +83,7 @@ socket, not as the device connecting and disconnecting.
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
 | `limits.get` | `{fresh?}` | `{accounts: {<account_id>: [window, …]}}` — the last word on every plan. With `fresh`, every Claude sign-in is asked of the service first (at most once per three minutes each) |
 | `pool.get` | `{provider?}` | `{settings, accounts}` — see *The account pool* |
-| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
+| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, allow_api_fallback, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
 | `ustabasi.list` | – | `{available, tickets, queue}` — a snapshot of the ustabasi ticket queue, if this computer runs one. `available: false` is the ordinary answer: most computers have no queue, which is not an error and not an empty one. A ticket carries `{id, title, status, stage, round, repo, branch, goal, done_criteria, escalation, verdict, notes, note_count, last_event, …timestamps}`; `status` is one of `queued running done blocked failed cancelled`, and `escalation` is what a stopped worker is waiting to be told (on a finished ticket, its closing report). `queue` is `{last_tick, paused_until}` — the supervisor stamps `last_tick` at the start of every tick, and a stale one means the queue is not running whatever the tickets say. Read-only, and read straight from that queue's own database |
 | `ustabasi.note` | `{id, text}` | `{ok, message}` — answer a ticket that stopped to ask. Runs the queue's own CLI: the note is appended, the escalation cleared and a blocked or failed ticket put back in front of the worker, which is that program's sequence to define rather than this one's to copy. The only write this daemon makes to that queue — starting work, cancelling it and editing a card all stay on the other side of that CLI. `error: ustabasi_refused` with the CLI's own words when it says no |
 | `ustabasi.run` | `{id, cursor?}` | `{available, reason, run, events, cursor, reset, live, caught_up, size}` — what the agent on that ticket has printed, a page at a time. Every run writes the model's stream-json to a file that is hundreds of kilobytes long by the time a worker is done, so a first open (no cursor, or one naming another run) answers with the **end** of it and `reset: true`; every later call with the cursor it gave back answers with what has been appended since, and a poll that finds nothing is a couple of hundred bytes and an empty `events`. A page is capped in records **and** in bytes, and a reader that has fallen further behind than one page is moved up to the end with `reset: true` rather than made to read its way there. `cursor` is `<run directory name>:<byte offset>` and carries no path. `live` is a run that is still being written — the ticket is running and the queue has not written its exit code. `reason` is the silence, where there is one: `no_queue`, `no_ticket`, `never_run` (nobody has been handed this ticket yet), `no_log`; each answers the same shape, with no events, no cursor and `caught_up: true`. Read-only |
@@ -170,6 +170,41 @@ The panel is build output and is not in git, while the daemon is an editable
 install and therefore updates with a pull. Left alone they come apart, invisibly,
 on exactly the machine nobody sits in front of — hence the stamp, and hence one
 button for both.
+
+### Chat model settings and limits
+
+Each model row in `host.models` can include `efforts` and `default_effort`.
+An empty `efforts` list means no effort parameter. A missing list falls back
+to the provider's list for older catalogs. On create, or a model/provider
+change, omitted effort uses the model's declared default, then `high` if
+supported, then its first level. A valid existing effort survives a model
+change. Models without effort levels ignore a supplied effort, including the
+hidden values sent by older clients. Other explicit unsupported levels return
+`unknown_effort`; unknown models return `unknown_model`. Resident home and run
+chats normalize saved choices to the current catalog before creating a chat.
+Unrelated updates do not revalidate old stored models
+or efforts, including full settings payloads that repeat the saved selection.
+Changing provider, model or effort validates the resulting selection against
+the current catalog before saving any fields.
+
+`max_turns` and `max_budget_usd` are Claude-only limits for each provider
+request, not cumulative chat limits. Turns must be a positive integer and the
+budget a positive finite number (`invalid_limit` otherwise). `null` clears a
+limit. Setting or changing a non-null limit for Codex returns
+`unsupported_limits` before any changes are saved. An older client may echo
+unchanged saved Codex caps on an unrelated update: valid numeric values equal
+to the stored values are ignored, including integer or float budget values.
+Boolean values and float turn counts are not accepted as echoes. This exception
+also applies to unchanged caps echoed while switching from Claude to Codex;
+those inherited values are cleared. Switching tools clears inherited caps
+unless new, supported caps are explicitly supplied. Existing Codex rows may
+retain old caps on unrelated updates; these are not enforced.
+
+Automatic titles and recaps use the chat's provider and account (Haiku for
+Claude, the selected model at low reasoning effort for Codex). Blocked and
+metered sign-ins skip automatic auxiliary calls. At most two title
+or recap jobs run concurrently. They read bounded opening/latest message
+samples and the prior recap, not the complete conversation.
 
 ## The Divan board
 
@@ -542,7 +577,7 @@ than on the list.
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
 | `turn.done` | ✓ | `{cost_usd, usage, duration_ms, num_turns, stop_reason}` |
 | `turn.error` | ✓ | `{message, code?}` — `code: "daemon_stopped"` is written on the way *back up*, for a turn that was running when the process ended. Nothing else could write it: `text.delta` is not durable and the answer only lands as `message.assistant` once it is whole, so without this line an interrupted turn is a question with silence after it and a chat that reads as idle |
-| `limits` | – | `{window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Only Claude sends it, only while a turn is running, and the account it describes is the one that chat is on. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
+| `limits` | – | `{account_id, provider, window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Only Claude sends it, only while a turn is running, and the account it describes is the provider's fixed `account_id`, even if the chat settings changed during the turn. Older daemons omit that identity; clients then fall back to the chat row. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
 | `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
 | `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
@@ -735,9 +770,10 @@ has no date says nothing about one rather than guessing.
 | `account.login.cancel` | `{account_id}` | – |
 | `account.logout` | `{account_id}` | account |
 | `account.delete` | `{account_id}` | – (chats bound to it are released) |
-| `account.export` | `{account_id}` | `{provider, label, detail, credentials}` — the stored sign-in. A tailnet device only: a tunnel device is answered `forbidden`, and so is the gateway (`/peer/<id>/ws`), which never relays it. See *Moving a sign-in* |
+| `account.export` | `{account_id, cleanup_protocol: 1}` | `{provider, label, detail, credentials, cleanup_protocol: 1, cleanup_token}` — the stored sign-in. A tailnet device only: a tunnel device is answered `forbidden`, and so is the gateway (`/peer/<id>/ws`), which never relays it. See *Moving a sign-in* |
 | `account.import` | `{account_id, credentials}` | account + `{verified, verify_error}` — who may ask, as `account.export` |
-| `account.forget` | `{account_id}` | account — deletes the sign-in **locally only** |
+| `account.transfer_cleanup` | `{account_id, cleanup_token}` | `{cleaned: true}` — guarded local removal, same tailnet-only restriction as export |
+| `account.forget` | legacy | Always `cleanup_failed` with an update/manual-review instruction; never deletes credentials |
 | `tool.status` | – | `{tools: [{provider, version, path}], npm}` |
 | `tool.install` | `{provider, force?}` | `{provider, version, path}` — output streams |
 
@@ -751,7 +787,7 @@ to stay on one sign-in.
 `pool.get` answers with both halves:
 
 ```
-settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
+settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", allow_api_fallback: false, overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
 accounts  [{account_id, provider, label, blocked, window, until, utilization, on_overage, spending, step, margin, strict, unknown}, …]
 ```
 
@@ -766,6 +802,13 @@ same 5% would be most of a working day. Pay-as-you-go rescues it — a sign-in t
 is reported `on_overage`, not blocked — unless `use_overage` is `"never"`. An
 account nobody has run is `unknown`: it is tried, not assumed full.
 
+`allow_api_fallback` defaults to `false`: automatic account selection and
+authentication recovery exclude metered API accounts unless explicitly enabled.
+This is separate from subscription overage policy, even when the pool is off.
+OAuth setup tokens remain subscription sign-ins. Explicitly selecting an API
+account for a chat is still supported; this switch governs automatic fallback.
+The phone and panel expose the switch with its separate billing consequence.
+
 `"never"` is the setting with money behind it, and it is decided **per sign-in**:
 `overage_by_account` overrides `use_overage` for one account, so one can spend
 past its plan while another never touches it. A sign-in under it reports
@@ -774,7 +817,8 @@ past its plan while another never touches it. A sign-in under it reports
 There is no flag that makes the CLI refuse overage — extra usage is an
 account-level setting on Anthropic's side — so when an account *can* bill past
 its plan and the user has said not to, the daemon is the only guard. Three
-things make it one:
+things make it one. This is a guard based on provider reports, not a hard
+billing cap or a guarantee of zero overage between reports:
 
 * `spending` (the tool's own `isUsingOverage`, read together with
   `overage_status`, as the CLI's own note says to) blocks the account on its
@@ -817,10 +861,14 @@ clears `provider_session_id`, as any account change does. When every sign-in is
 spent the turn stops where it was interrupted, anything queued behind it is
 dropped, and `pool.exhausted` says so on the timeline. Resuming on the spent
 account would either be refused or — on a sign-in that bills past its plan — be
-exactly the spending the pool was turned on to prevent.
+exactly the spending the pool was turned on to prevent. A blocked account with
+no eligible alternative and no known reset also stops before a new turn starts.
+After a bounded number of reset waits, a still-blocked account stops instead
+of being retried through the block.
 
 Only Claude reports plan windows, so only Claude can be moved before it hits a
-limit; a Codex chat in the pool is never handed over.
+limit; Codex cannot be proactively moved on a plan-window report. Authentication
+failures and explicit limit refusals can still trigger account recovery.
 
 ### Moving a sign-in to another computer
 
@@ -831,16 +879,83 @@ token and the other copy dies (Codex says so outright: `your refresh token was
 already used`). So the order is:
 
 1. The phone calls `account.export` on the source computer, over a separate
-   socket. Only a tailnet device may: a tunnel device (one made by `web --at`)
+   authenticated socket using the paired connection (the pinned local bridge
+   for Link pairings), as it does for `account.list` and `account.transfer_cleanup`.
+   The request must include `cleanup_protocol: 1`; the response must echo it
+   and contain a nonempty `cleanup_token` before the phone imports anything.
+   Older apps are refused before export. An older daemon may ignore unknown
+   request fields, so the phone must check the response rather than assume support.
+   Only a tailnet device may: a tunnel device (one made by `web --at`)
    is answered `forbidden` for both `account.export` and `account.import`, and
    the gateway refuses both without relaying them. The panel never moves a
    sign-in.
-2. `account.import` on the target writes the file with mode 0600 and then makes
-   the CLI issue **a real request**. `auth status` only reads the local file and
+2. `account.import` on the target writes a candidate file with mode 0600 in a
+   recoverable account-local home and makes the CLI issue **a real request**.
+   Only a verified candidate replaces the stored credentials; failure preserves
+   the old sign-in and every chat binding. Active chats or auxiliary calls owning
+   that sign-in return `busy` before import verification; idle providers are closed
+   and new calls fenced until installation and resume-ID invalidation complete.
+   Quota-waiting chats retain their messages and recheck after replacement.
+   Successful import, key and browser sign-ins preserve account bindings and
+   clear active and cached resume IDs; the next session receives the chat's own
+   recent transcript. An early quota recheck does not consume a reset retry.
+   Candidate homes and their macOS Keychain items are removed after success or
+   an unchanged rejected import. A potentially rotated token survives failures
+   in `.divan-import`; retrying the same transfer verifies that latest copy.
+   Browser login uses an isolated `.divan-login` home and only installs a matching
+   identity. A failed installation retains a verified request marker so that the
+   same login request can retry; incomplete or differently addressed attempts
+   start a fresh login. Wrong-account login leaves the previous sign-in intact.
+   Retry markers also identify the destination's previous sign-in: later
+   replacements cannot resurrect an older staged token. Successful replacement
+   removes superseded staging. A verified browser candidate survives a transient
+   status-check failure. Explicit logout and source transfer cleanup remove both
+   active and recovery credentials from files and Keychain.
+   Installing a copied Claude sign-in also removes the target account's old
+   Keychain item so it cannot override the new file. A failed removal restores
+   the previous file and reports `cleanup_failed`. A locked or unavailable
+   Keychain is not treated as an absent item. Setup tokens supplied through
+   the environment do not create native OAuth credentials and do not require
+   Keychain cleanup.
+   `auth status` only reads the local file and
    will call a revoked token "signed in"; `verified` is what tells them apart.
-3. If verification passes, the phone calls `account.forget` on the source. That
-   does not make the CLI log out: a real logout would revoke the token the
-   target is now using.
+3. If verification passes, the phone durably saves the source computer/account,
+   target account, and opaque `cleanup_token`, then calls `account.transfer_cleanup`
+   on the source. It never writes exported credentials to storage. The new RPC
+   name is intentional: an older daemon might ignore extra guard fields on
+   `account.forget`, but cannot accidentally execute this unknown method.
+   No fallback to `account.forget` is allowed, including after a downgrade.
+4. The source persists a receipt before returning export. It is scoped to the
+   account ID, provider, credential paths and exact snapshots of **both** the
+   file and native Keychain, not just the selected export blob or display email.
+   The phone receives only a random opaque token; the daemon stores its hash.
+   Login/import/logout/delete supersede pending receipts before any credential
+   writer starts, even if a failed login restores identical credentials.
+   Cleanup validates under the account-operation lock before cancelling a login
+   or releasing chats, and rechecks the stores after draining chats. A refreshed,
+   replaced, unreadable or unknown store fails closed with `cleanup_failed` and
+   an instruction to keep the current login and review the transfer manually.
+   A native CLI refresh is conservatively considered a change; this protocol
+   does not attempt to infer token lineage from an account email.
+5. A durable `cleaning` receipt precedes deletion. A retry may finish partial
+   removal only if each remaining store still matches; absent stores are allowed
+   only after cleanup started. Successful removal records `done` before replying.
+   Completed receipts replay `{cleaned: true}` after restart without inspecting,
+   cancelling or clearing a later login, including a lost-ACK retry. Receipt
+   writes use atomic replacement and fsync. Each account keeps at most 64 recent
+   receipts; evicted proof fails closed, never falling back to unguarded removal.
+   Finished/superseded receipts discard credential snapshot metadata. Corrupt
+   bookkeeping grants no cleanup authority and does not prevent a fresh login.
+   This never revokes provider tokens.
+   A failed Keychain deletion retains the receipt and reports failure, preserving
+   the existing local-cleanup and verified-import rollback behavior.
+
+Legacy pending cleanup without a token must never be upgraded by exporting the
+current source login: it may be a different sign-in. Keep the pending record,
+explain that the app and source daemon need updating, and have the user review
+that old transfer on the source manually. Do not retry unguarded removal or
+suggest provider logout, which can revoke the target's shared token. A failed
+cleanup says nothing about whether the provider still accepts either copy.
 
 `account.import` refuses to write into the computer's own (built-in) account: on
 macOS that sign-in is read from the keychain, and the `imported` flag is not
