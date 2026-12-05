@@ -15,8 +15,15 @@ language (today Turkish).
 | App | Settings › This phone › Language | the phone's preferences (`Prefs.lang`, SecureStore) | the phone's language (`expo-localization`) |
 | Web panel | Preferences › Appearance › Language | this browser (`localStorage["rac.lang"]`) | the browser's language (`navigator.language`) |
 
-System is Turkish only when the device's language is; any other language is
-English. Dates, times and numbers follow the chosen language too (`locale()`
+A computer can name the language System opens in: `default_lang = "tr"` (or
+`"en"`) at the top of its `config.toml`, sent in `host_info`. Then System is
+that language on every phone and browser connected to it, whatever the device's
+language; a person who picks English or Turkish still gets their pick. The
+panel takes it from the computer it is served from and keeps it in this browser
+(`rac.langDefault`) so the next load opens in it.
+
+Without `default_lang`, System is Turkish only when the device's language is;
+any other language is English. Dates, times and numbers follow the chosen language too (`locale()`
 in `app/src/i18n.ts` and `web/src/lib/i18n.ts`).
 
 With English chosen, or with no pack on the computer, both clients show exactly

@@ -115,6 +115,17 @@ off();
 ok('resolveLang reads a tag the same way', I.resolveLang('system', 'tr') === 'tr' && I.resolveLang('system', 'en-GB') === 'en'
   && I.resolveLang('tr', 'en-GB') === 'tr' && I.resolveLang('en', 'tr-TR') === 'en');
 
+// ── the computer's default ──────────────────────────────────────────────────
+
+I.setComputerLang('tr');
+ok('System on an English browser follows the computer\'s default', I.activeLang() === 'tr' && stored.get('rac.langDefault') === 'tr');
+ok('…and the next load opens in it before any greeting', (await import(`${I18N}?load=d`)).activeLang() === 'tr');
+I.setLangPref('en');
+ok('a person who chose English still sees English', I.activeLang() === 'en');
+I.setLangPref('system');
+I.setComputerLang(null);
+ok('a computer with no default leaves the browser\'s language', I.activeLang() === 'en' && !stored.has('rac.langDefault'));
+
 // ── kept in this browser ────────────────────────────────────────────────────
 
 I.setLangPref('tr');

@@ -1,4 +1,4 @@
-import { t } from './i18n';
+import { setComputerLang, t } from './i18n';
 import { create } from 'zustand';
 import { setPacks } from './lang';
 import { brandVersion, setBrand } from './brand';
@@ -614,6 +614,9 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
             ...slot, cfg: named ? { ...slot.cfg, name: named } : slot.cfg,
             info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
           }));
+          // The language a person who picked none opens in is the serving
+          // computer's to set (config.toml `default_lang`), not any other's.
+          if (directoryKey(get()) === key && r.host) setComputerLang(r.host.default_lang);
         })
         .then(() => get().refresh(key))
         .then(() => loadDirectory(key, set, get))

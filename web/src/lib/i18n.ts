@@ -2003,15 +2003,18 @@ export type Key = keyof typeof en;
  *  one key at a time.
  *
  *  The setting is kept in this browser (`rac.lang`); `system` follows the
- *  browser's own language (`navigator.language`). */
+ *  computer's `default_lang` when it has one (`rac.langDefault`, kept so the
+ *  next load opens in it), else the browser's own language (`navigator.language`). */
 export type Lang = 'en' | 'tr';
 export type LangPref = 'system' | Lang;
 export const LANG_PREFS: LangPref[] = ['system', 'en', 'tr'];
 export const LANG_LABEL: Record<LangPref, Key> = { system: 'langSystem', en: 'langEn', tr: 'langTr' };
 const LANG_KEY = 'rac.lang';
+const DEFAULT_KEY = 'rac.langDefault';
 const PACK = 'web/i18n';
 
 let pref: LangPref = readPref();
+let computer: Lang | null = readDefault();
 // Only a browser's: Node has a `navigator` of its own, whose language is the
 // machine's, and a test run must not change language with the computer it is on.
 let browser: string = (typeof window !== 'undefined' && window.navigator?.language) || 'en';
@@ -2024,6 +2027,15 @@ function readPref(): LangPref {
     return isLangPref(v) ? v : 'system';
   } catch {
     return 'system';
+  }
+}
+
+function readDefault(): Lang | null {
+  try {
+    const v = typeof localStorage !== 'undefined' ? localStorage.getItem(DEFAULT_KEY) : null;
+    return v === 'en' || v === 'tr' ? v : null;
+  } catch {
+    return null;
   }
 }
 
@@ -2057,9 +2069,21 @@ export function setBrowserLocale(tag: string | null | undefined): void {
   langChanged();
 }
 
+/** The computer's `default_lang` (host_info), what `system` opens in when set. */
+export function setComputerLang(v: unknown): void {
+  const next: Lang | null = v === 'en' || v === 'tr' ? v : null;
+  try {
+    if (next) localStorage.setItem(DEFAULT_KEY, next); else localStorage.removeItem(DEFAULT_KEY);
+  } catch { /* private mode: this tab only */ }
+  if (next === computer) return;
+  computer = next;
+  langChanged();
+}
+
 /** The language a setting comes to in this browser. */
-export function resolveLang(p: LangPref = pref, tag: string = browser): Lang {
+export function resolveLang(p: LangPref = pref, tag: string = browser, home: Lang | null = computer): Lang {
   if (p !== 'system') return p;
+  if (home) return home;
   return /^tr(?:[-_]|$)/i.test(tag) ? 'tr' : 'en';
 }
 
