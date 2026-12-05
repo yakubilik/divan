@@ -24,6 +24,7 @@ TOKEN = "sk-ant-oat01-x"          # short, so the secret scanner leaves it alone
 @pytest.fixture(autouse=True)
 def quiet(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SCRATCH_DIR", tmp_path / "scratch")
+    monkeypatch.setattr(accounts, "CONFIG_DIR", tmp_path)
     monkeypatch.setattr(accounts, "share_memory", lambda *a, **k: None)
 
 
@@ -75,8 +76,9 @@ def test_signing_a_key_out_sticks_and_leaves_the_computers_login(monkeypatch):
     monkeypatch.setattr(accounts.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
     monkeypatch.setattr(accounts, "refresh", lambda acc: acc)
     saved = {}
-    host = SimpleNamespace(cfg=SimpleNamespace(accounts={}, save=lambda: saved.update(
-        {"now": dict(host.cfg.accounts)})))
+    host = Server.__new__(Server)
+    host.cfg = SimpleNamespace(accounts={}, save=lambda: saved.update({"now": dict(host.cfg.accounts)}))
+    host.logins = {}
     host.accounts = {a.id: a for a in accounts.default_accounts()}
     host.accounts["default-claude"].api_key = TOKEN
     Server._save_accounts(host)
@@ -85,8 +87,7 @@ def test_signing_a_key_out_sticks_and_leaves_the_computers_login(monkeypatch):
     async def release(_aid):
         pass
     host._release_chats = release
-    host._save_accounts = lambda: Server._save_accounts(host)
-    asyncio.run(Server.h_account_logout(host, None, {"account_id": "default-claude"}))
+    asyncio.run(host.h_account_logout(None, {"account_id": "default-claude"}))
     assert host.accounts["default-claude"].api_key is None
     assert "default-claude" not in saved["now"]          # gone from disk too
     assert not any("logout" in c for c in ran)           # the computer's login was not touched

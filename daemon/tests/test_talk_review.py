@@ -650,6 +650,43 @@ def test_a_call_that_cannot_open_leaves_neither_half_behind(tmp_path, monkeypatc
     asyncio.run(go(fail_start=False, fail_open=True))
 
 
+def test_a_call_never_runs_on_a_key_that_bills_per_call(tmp_path, monkeypatch):
+    """The computer's own Claude account may hold a pay-per-call key; a call
+    is then answered on a subscription, or not at all."""
+    from divan.talk import service
+    envs = []
+
+    class Talker:
+        def __init__(self, system, env):
+            envs.append(env)
+
+        async def start(self):
+            raise RuntimeError("stop here")
+
+        async def close(self):
+            pass
+    monkeypatch.setattr(service, "Talker", Talker)
+
+    async def go(subscription):
+        call, server, _ = make_call(tmp_path)
+        server._account = lambda account_id, provider: SimpleNamespace(env=lambda: {"ACCOUNT": account_id})
+        server._default_metered = lambda provider: True
+
+        async def unmetered(provider):
+            return subscription
+        server._unmetered_account = unmetered
+
+        async def open_(cfg):
+            raise RuntimeError("no engine here")
+        call.svc.link = SimpleNamespace(open=open_, done=lambda: None)
+        with pytest.raises(RuntimeError):
+            await call.start()
+    asyncio.run(go("sub"))
+    assert envs == [{"ACCOUNT": "sub"}]
+    asyncio.run(go(None))
+    assert envs == [{"ACCOUNT": "sub"}], "no subscription: no answering model on the key"
+
+
 def test_what_waited_to_be_said_when_the_caller_spoke_over_is_reported_unsaid(monkeypatch):
     """A cut drops what was queued behind the sentence being spoken. A chat's
     answer among it was never heard, and the daemon tells it again only if it

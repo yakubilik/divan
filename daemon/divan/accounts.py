@@ -26,10 +26,12 @@ import subprocess
 import sys
 import threading
 import time
+import tempfile
+from contextlib import contextmanager
 
 if sys.platform != "win32":
     import pty
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
@@ -140,6 +142,14 @@ class _PosixPty:
                 os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
             except Exception:
                 self.proc.terminate()
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                self.proc.wait(timeout=2)
 
     def close(self) -> None:
         try:
@@ -212,6 +222,8 @@ class Account:
     # signed in with a key rather than an account: the tool reads it from the
     # environment, so it is kept here rather than in the tool's own store
     api_key: str | None = None
+    # A rejected browser login must stay rejected across refreshes and restarts.
+    expected_email: str | None = None
     # filled in by refresh()
     logged_in: bool = False
     detail: str = ""              # e-mail or plan, whatever the CLI reports
@@ -238,6 +250,8 @@ class Account:
         """Environment for running this account's CLI."""
         e = dict(os.environ)
         e.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        if self.provider == "codex":
+            e.pop("CODEX_HOME", None)
         # The built-in account uses the tool's own folder, which the tool finds
         # by itself — unless this daemon was pointed at another (`machine_home`).
         home = self.home or machine_home_moved(self.provider)
@@ -366,13 +380,17 @@ def refresh(acc: Account) -> Account:
             acc.detail = out.strip().splitlines()[0][:80] if out.strip() else ""
             m = re.search(r"\(([^)]{1,20})\)", acc.detail)
             if acc.logged_in:
-                acc.plan = (m.group(1).strip().lower() if m
-                            else "api" if acc.api_key else "")
+                acc.plan = ("api" if acc.api_key or "api key" in out.lower()
+                            else m.group(1).strip().lower() if m else "")
     except Exception as exc:
         acc.detail = str(exc)[:80]
     if acc.logged_in and auth_broken(acc):
         acc.logged_in = False
         acc.detail = "sign-in expired — sign in again"
+    if (acc.logged_in and acc.expected_email
+            and acc.detail.strip().casefold() != acc.expected_email.strip().casefold()):
+        acc.logged_in = False
+        acc.detail = "sign-in identity does not match — sign in again"
     if acc.logged_in:
         acc.expires_at = sign_in_expiry(acc)
         if acc.expires_at is None and acc.provider == "claude":
@@ -392,6 +410,29 @@ def _iso_epoch(value) -> float | None:
         return None
 
 
+async def complete_on_cancel(operation):
+    """Keep ownership until blocking credential work really stops.
+
+    Cancelling to_thread only cancels its waiter, not a CLI or a file write.
+    Repeated request cancellations must not release the account.
+    """
+    task = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        # Retrieve failures even when the caller can no longer receive them.
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
 class LoginSession:
     """One in-flight CLI login, driven from the phone.
 
@@ -402,8 +443,11 @@ class LoginSession:
 
     def __init__(self, account: Account, emit: Callable[[str, dict], Awaitable[None]],
                  email: str | None = None, method: str | None = None,
-                 api_key: str | None = None, captchas=None):
+                 api_key: str | None = None, captchas=None, install=None):
         self.account = account
+        self.install = install
+        self._candidate: Account | None = None
+        self._keep_candidate = False
         # The daemon's captcha desk (captcha.py): a check claude.ai puts up in
         # the computer's browser is handed to the phone through it.
         self.captchas = captchas
@@ -447,7 +491,24 @@ class LoginSession:
         if not cli:
             raise Err("cli_missing", f"the {self.account.provider} CLI is not installed")
         cmd = self._command(cli)
-        env = self.account.env()
+        home = _cred_path(self.account).parent / ".divan-login"
+        self._candidate = replace(self.account, home=str(home), api_key=None,
+                                  expected_email=None, auth_failed_at=None)
+        if home.exists():
+            try:
+                request = json.loads((home / "verified-request.json").read_text())
+            except (OSError, ValueError):
+                request = None
+            if request == self._signin_request():
+                # Only a verified attempt for this identity may skip login.
+                self._keep_candidate = True
+                await self._finish()
+                return
+            await asyncio.to_thread(self._cleanup_candidate)
+            self._candidate = replace(self.account, home=str(home), api_key=None,
+                                      expected_email=None, auth_failed_at=None)
+        home.mkdir(parents=True, mode=0o700)
+        env = self._candidate.env()
         env.update({"TERM": "xterm-256color", "FORCE_COLOR": "0", "NO_COLOR": "1"})
         if self.spec.get("here"):
             # the point of this method is the browser opening on the computer
@@ -459,7 +520,11 @@ class LoginSession:
         env.pop("ANTHROPIC_API_KEY", None)
         env.pop("OPENAI_API_KEY", None)
         log.info("login start account=%s method=%s cmd=%s", self.account.id, self.method, cmd[1:])
-        self.pty = _spawn_pty(cmd, env)
+        try:
+            self.pty = _spawn_pty(cmd, env)
+        except BaseException:
+            await asyncio.to_thread(self._cleanup_candidate)
+            raise
         self.expires_at = time.time() + 15 * 60
         if self.spec.get("needs_key"):
             # `codex login --with-api-key` reads the key from its input
@@ -675,26 +740,56 @@ class LoginSession:
         self.done = True
         await self._stop_mail()
         if force:
-            self._kill()
+            await complete_on_cancel(asyncio.to_thread(self._kill))
         # refresh() shells out; keep it off the event loop.
-        await asyncio.to_thread(refresh, self.account)
-        self.ok = self.account.logged_in
+        candidate = self._candidate or replace(self.account, expected_email=None)
+        await complete_on_cancel(asyncio.to_thread(refresh, candidate))
+        self.ok = candidate.logged_in
+        expected = self.email or self.account.expected_email
         # The address is only a pre-fill on the sign-in form. A browser that is
         # already signed in as somebody else is never shown that form: the
         # authorize page honours the session it has and hands back a code for
         # THEM, so a second account silently became a copy of the first. The
         # CLI has just said whose sign-in this is, so it is caught here rather
         # than discovered later in the account list.
-        if (self.ok and self.email and "@" in self.account.detail
-                and self.account.detail.strip().lower() != self.email.strip().lower()):
+        if (self.ok and expected
+                and ("@" in candidate.detail or self.account.expected_email)
+                and candidate.detail.strip().casefold() != expected.strip().casefold()):
             log.warning("login account mismatch account=%s asked=%s got=%s",
-                        self.account.id, self.email, self.account.detail)
+                        self.account.id, expected, candidate.detail)
             self.ok = False
-            self.error = f"signed in as {self.account.detail}, not {self.email}"
+            self._keep_candidate = False
+            self.error = f"signed in as {candidate.detail}, not {expected}"
             self.error_code = "wrong_account"
+            candidate.expected_email = expected
+            candidate.logged_in = False
+        elif not self.ok:
+            candidate.expected_email = self.account.expected_email
+        if self.ok and self._candidate is not None:
+            # Keep the new login recoverable if installation is refused or fails.
+            self._keep_candidate = True
+            try:
+                blob = await asyncio.to_thread(export_credentials, candidate)
+                await asyncio.to_thread(_write_credentials, candidate, blob)
+                marker = Path(candidate.home) / "verified-request.json"
+                marker.write_text(json.dumps(self._signin_request()))
+                if self.install:
+                    await complete_on_cancel(self.install(candidate, blob))
+                else:
+                    await complete_on_cancel(asyncio.to_thread(_install_credentials, self.account, blob))
+            except (Err, OSError) as exc:
+                self.ok, self.error_code, self.error = False, getattr(exc, "code", "cleanup_failed"), str(exc)
+            else:
+                self._keep_candidate = False
+        if self.ok or self._candidate is None:
+            # Legacy callers without a staged home must quarantine a mismatch;
+            # staged failures leave the previous live identity untouched.
+            for name in ("logged_in", "detail", "plan", "expires_at", "auth_failed_at", "expected_email", "api_key"):
+                setattr(self.account, name, getattr(candidate, name))
         if self.ok:
-            # a genuine sign-in on this machine: the token is ours to revoke again
+            # A genuine sign-in on this machine can be revoked here again.
             self.account.imported = False
+        await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
         if not self.ok and not self.error:
             self.error = (self.lines[-1][:200] if self.lines else "")
             if not self.error:
@@ -717,6 +812,18 @@ class LoginSession:
         })
         self._close()
 
+    def _signin_request(self) -> dict:
+        return {"provider": self.account.provider, "method": self.method,
+                "email": (self.email or self.account.expected_email or "").casefold(),
+                "destination": _signin_identity(self.account)}
+
+    def _cleanup_candidate(self) -> None:
+        if self._candidate is not None and not self._keep_candidate:
+            forget_credentials(self._candidate)
+            if Path(self._candidate.home).exists():
+                shutil.rmtree(self._candidate.home)
+            self._candidate = None
+
     def _kill(self) -> None:
         if self.pty is not None:
             self.pty.kill()
@@ -738,8 +845,13 @@ class LoginSession:
         await self._stop_mail()
         if self._task:
             self._task.cancel()
-        self._kill()
+        await complete_on_cancel(asyncio.to_thread(self._kill))
         self._close()
+        if self._task:
+            # The pump may still be waiting for auth status in a worker thread.
+            # Do not let a subsequent import/delete race that CLI's writes.
+            await asyncio.gather(self._task, return_exceptions=True)
+        await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
 
 
 # Everything here is configuration, never credentials: linking it means a second
@@ -803,16 +915,13 @@ def logout(acc: Account) -> None:
     signing out. Asking the CLI as well would sign out whatever login the
     account's folder holds, which for this computer's own account is the
     computer's own login."""
+    discard_staged_signins(acc)
     if acc.api_key:
         acc.api_key = None
         refresh(acc)
         return
     if acc.imported:
-        try:
-            _cred_path(acc).unlink(missing_ok=True)
-        except OSError:
-            pass
-        acc.logged_in, acc.detail, acc.plan = False, "", ""
+        forget_credentials(acc)
         return
     try:
         cli = tools.find_cli(acc.provider)
@@ -895,21 +1004,62 @@ def _keychain_delete(service: str) -> None:
     if sys.platform != "darwin":
         return
     try:
-        subprocess.run(["security", "delete-generic-password", "-s", service],
-                       capture_output=True, text=True, timeout=15)
-    except Exception:
-        pass
+        result = subprocess.run(["security", "delete-generic-password", "-s", service],
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup") from exc
+    # security maps errSecItemNotFound (-25300) to exit status 44. An already
+    # absent item is success too, so a lost response can be retried safely.
+    if result.returncode not in (0, 44):
+        raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup")
+
+
+def _keychain_exists(service: str) -> bool:
+    """Look up item metadata without unlocking or reading its secret."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        result = subprocess.run(["security", "find-generic-password", "-s", service],
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Err("cleanup_failed", "the stored sign-in could not be checked; unlock the Keychain and retry") from exc
+    if result.returncode not in (0, 44):
+        raise Err("cleanup_failed", "the stored sign-in could not be checked; unlock the Keychain and retry")
+    return result.returncode == 0
+
+
+def _signin_identity(acc: Account) -> str:
+    """A retry must not resurrect staging from before a later replacement."""
+    try:
+        blob = export_credentials(acc)
+    except Err as exc:
+        if exc.code not in ("no_credentials", "bad_credentials"):
+            raise
+        blob = None
+    return hashlib.sha256(json.dumps([acc.api_key, blob], sort_keys=True).encode()).hexdigest()
+
+
+def discard_staged_signins(acc: Account) -> None:
+    for name in (".divan-login", ".divan-import"):
+        home = _cred_path(acc).parent / name
+        if home.is_dir():
+            candidate = replace(acc, home=str(home))
+            _cred_path(candidate).unlink(missing_ok=True)
+            if acc.provider == "claude":
+                _keychain_delete(keychain_service(candidate))
+            shutil.rmtree(home)
 
 
 def forget_credentials(acc: Account) -> Account:
     """Drop the stored sign-in locally without telling the service. Used on the
     computer a sign-in was moved AWAY from: a real logout would revoke the token
     the destination is now using."""
+    discard_staged_signins(acc)
     try:
         _cred_path(acc).unlink(missing_ok=True)
-    except OSError:
-        pass
-    if acc.provider == "claude" and not acc.home:
+    except OSError as exc:
+        raise Err("cleanup_failed", "the stored sign-in could not be removed; retry source cleanup") from exc
+    if acc.provider == "claude":
         _keychain_delete(keychain_service(acc))
     acc.logged_in, acc.detail, acc.plan = False, "", ""
     return acc
@@ -928,25 +1078,182 @@ def _keychain_read(service: str = KEYCHAIN_SERVICE) -> str | None:
 
 def export_credentials(acc: Account) -> dict:
     """The account's stored sign-in, as JSON. Raises if there is nothing to copy."""
-    raw = None
+    raws = []
     p = _cred_path(acc)
     if p.exists():
         try:
-            raw = p.read_text(encoding="utf-8")
+            raws.append(p.read_text(encoding="utf-8"))
         except OSError:
-            raw = None
-    if raw is None and acc.provider == "claude" and not acc.home:
-        raw = _keychain_read(keychain_service(acc))   # macOS keeps the default login here
-    if not raw:
+            pass
+    if acc.provider == "claude":
+        kept = _keychain_read(keychain_service(acc))
+        if kept:
+            raws.append(kept)
+    if not raws:
         raise Err("no_credentials", "this account has no sign-in stored on this computer")
-    try:
-        blob = json.loads(raw)
-    except json.JSONDecodeError:
+    candidates = []
+    for raw in raws:
+        try:
+            blob = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(blob, dict) and blob:
+            candidates.append(blob)
+    if not candidates:
         raise Err("bad_credentials", "the stored sign-in could not be read")
-    if not isinstance(blob, dict) or not blob:
-        raise Err("bad_credentials", "the stored sign-in could not be read")
+    # Like usage._token, prefer the renewed OAuth record when both stores
+    # exist. A custom Claude home can use the keychain too.
+    def expiry(blob):
+        try:
+            return float((blob.get("claudeAiOauth") or {}).get("expiresAt") or 0)
+        except (ValueError, TypeError, AttributeError):
+            return 0
+    blob = max(candidates, key=expiry)
     blob.pop("mcpOAuth", None)          # per-server MCP tokens are not part of a login
     return blob
+
+
+def _transfer_path(acc: Account) -> Path:
+    return CONFIG_DIR / "signin-transfers" / (hashlib.sha256(acc.id.encode()).hexdigest() + ".json")
+
+
+def _transfer_state(acc: Account) -> dict:
+    try:
+        state = json.loads(_transfer_path(acc).read_text())
+    except FileNotFoundError:
+        return {}
+    except (ValueError, UnicodeError):
+        # Unreadable proof is no authority to remove a login. A deliberate new
+        # sign-in must still work; its next export replaces the damaged journal.
+        return {}
+    if not isinstance(state, dict) or any(
+            not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)
+            or not isinstance(receipt, dict)
+            or receipt.get("status") not in ("pending", "cleaning", "done", "superseded")
+            or (receipt["status"] in ("pending", "cleaning") and not isinstance(receipt.get("snapshot"), dict))
+            for key, receipt in state.items()):
+        return {}
+    return state
+
+
+def _save_transfer_state(acc: Account, state: dict) -> None:
+    path = _transfer_path(acc)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, path)
+        if sys.platform != "win32":
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def invalidate_transfers(acc: Account) -> None:
+    """A new login attempt is a new generation even if it restores identical bytes.
+
+    Called under the server's account lock, before any credential writer starts.
+    Completed receipts survive so a lost ACK never acts on a later sign-in.
+    """
+    state = _transfer_state(acc)
+    changed = False
+    for receipt in state.values():
+        if receipt["status"] in ("pending", "cleaning"):
+            receipt.clear()
+            receipt["status"] = "superseded"
+            changed = True
+    if changed:
+        _save_transfer_state(acc, state)
+
+
+def _transfer_snapshot(acc: Account) -> dict:
+    """Read both real stores; inability to read one is never evidence of absence.
+
+    File identity detects even an identical rewrite. Keychain reads include the
+    native modification metadata. Any refresh is conservatively a replacement.
+    No credential or digest is returned to the phone.
+    """
+    path = _cred_path(acc)
+    try:
+        with path.open("rb") as f:
+            raw = f.read()
+            stat = os.fstat(f.fileno())
+        file = [hashlib.sha256(raw).hexdigest(), stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns]
+    except FileNotFoundError:
+        file = None
+    keychain = None
+    if acc.provider == "claude" and sys.platform == "darwin":
+        command = ["security", "find-generic-password", "-s", keychain_service(acc)]
+        metadata = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        if metadata.returncode == 0:
+            secret = subprocess.run([*command, "-w"], capture_output=True, text=True, timeout=15)
+            if secret.returncode != 0 or not secret.stdout.strip():
+                raise Err("cleanup_failed", "Unlock the Keychain and retry source cleanup.")
+            keychain = hashlib.sha256((metadata.stdout + secret.stdout).encode()).hexdigest()
+        elif metadata.returncode != 44:
+            raise Err("cleanup_failed", "Unlock the Keychain and retry source cleanup.")
+    return {"scope": [acc.provider, str(path.absolute()), keychain_service(acc) if acc.provider == "claude" else None],
+            "key": hashlib.sha256(acc.api_key.encode()).hexdigest() if acc.api_key else None,
+            "file": file, "keychain": keychain}
+
+
+def export_transfer(acc: Account) -> tuple[dict, str]:
+    before = _transfer_snapshot(acc)
+    blob = export_credentials(acc)
+    if before != _transfer_snapshot(acc):
+        raise Err("cleanup_failed", "The source sign-in changed during export; retry the move.")
+    token = secrets.token_hex(32)
+    state = _transfer_state(acc)
+    state[hashlib.sha256(token.encode()).hexdigest()] = {"status": "pending", "snapshot": before}
+    # Old/evicted proof fails closed. Never accumulate an unbounded credential
+    # history; recent completed receipts still acknowledge lost-ACK retries.
+    while len(state) > 64:
+        del state[next(iter(state))]
+    _save_transfer_state(acc, state)
+    return blob, token
+
+
+def check_transfer(acc: Account, token: Any, *, start: bool = False) -> bool:
+    """Validate before touching chats/login sessions; True means already completed.
+
+    After a crash or partial deletion only absent stores may differ, and only
+    for a receipt durably marked cleaning before the first deletion.
+    """
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+        raise Err("cleanup_failed", "Missing transfer proof. Update the app and daemon; review the source sign-in manually.")
+    state = _transfer_state(acc)
+    receipt = state.get(hashlib.sha256(token.encode()).hexdigest())
+    if receipt and receipt["status"] == "done":
+        return True
+    if not receipt or receipt["status"] == "superseded":
+        raise Err("cleanup_failed", "The source sign-in changed. Keep its current login and review the old transfer manually.")
+    current, expected = _transfer_snapshot(acc), receipt["snapshot"]
+    for key, value in current.items():
+        if value != expected.get(key) and not (receipt["status"] == "cleaning" and key in ("file", "keychain") and value is None):
+            raise Err("cleanup_failed", "The source sign-in changed. Keep its current login and review the old transfer manually.")
+    if start and receipt["status"] != "cleaning":
+        receipt["status"] = "cleaning"
+        _save_transfer_state(acc, state)
+    return False
+
+
+def finish_transfer(acc: Account, token: str) -> None:
+    # Recheck after draining chats: a CLI may have renewed its token meanwhile.
+    if check_transfer(acc, token):
+        return
+    forget_credentials(acc)
+    state = _transfer_state(acc)
+    receipt = state[hashlib.sha256(token.encode()).hexdigest()]
+    receipt.clear()
+    receipt["status"] = "done"
+    _save_transfer_state(acc, state)
 
 
 def import_credentials(acc: Account, blob: dict) -> Account:
@@ -963,6 +1270,15 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         raise Err("wrong_provider", "that sign-in is not a Claude sign-in")
     if acc.provider == "codex" and "tokens" not in blob and "OPENAI_API_KEY" not in blob:
         raise Err("wrong_provider", "that sign-in is not a Codex sign-in")
+    _install_credentials(acc, blob)
+    acc.api_key = None
+    acc.expected_email = None
+    acc.auth_failed_at = None
+    acc.imported = True
+    return refresh(acc)
+
+
+def _write_credentials(acc: Account, blob: dict) -> None:
     p = _cred_path(acc)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(p.suffix + ".tmp")
@@ -972,6 +1288,8 @@ def import_credentials(acc: Account, blob: dict) -> Account:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(blob))
+            fh.flush()
+            os.fsync(fh.fileno())
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -981,8 +1299,96 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         # Windows refuses the swap while the CLI holds the file open
         tmp.unlink(missing_ok=True)
         raise Err("credentials_locked", "the tool is using that file — close it and try again")
-    acc.imported = True
-    return refresh(acc)
+
+
+def _install_credentials(acc: Account, blob: dict) -> None:
+    # The CLI prefers Keychain to the file, even when it names another login.
+    # Install the file before removing that item; a failed write must leave
+    # the active login alone. If removal fails, restore the previous file too.
+    service = keychain_service(acc)
+    if acc.provider != "claude" or not _keychain_exists(service):
+        _write_credentials(acc, blob)
+        return
+    path = _cred_path(acc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".divan-signin-", dir=path.parent) as backup_home:
+        backup = Path(backup_home) / path.name
+        if path.exists():
+            shutil.copy2(path, backup)
+        _write_credentials(acc, blob)
+        try:
+            _keychain_delete(service)
+        except BaseException:
+            if backup.exists():
+                os.replace(backup, path)
+            else:
+                path.unlink(missing_ok=True)
+            raise
+
+
+@contextmanager
+def _signin_home(acc: Account):
+    with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
+        # Capture the disposable home's name before a successful candidate is
+        # rebound to its active home. Removing the directory does not remove
+        # the OAuth item a Claude validation/refresh wrote into Keychain.
+        service = keychain_service(replace(acc, home=home))
+        try:
+            yield home
+        finally:
+            if acc.provider == "claude" and _keychain_exists(service):
+                _keychain_delete(service)
+
+
+def verified_import(acc: Account, blob: dict) -> tuple[Account, bool, str]:
+    """Validate in a recoverable home before replacing the account's sign-in."""
+    if not acc.home:
+        raise Err("default_account", "copy the sign-in into an account you added, not this computer's own")
+    # Keep the latest token in an account-local recovery home until installation
+    # succeeds. Verification can consume a single-use refresh token even when
+    # the subsequent file swap or Keychain operation fails.
+    home = Path(acc.home) / ".divan-import"
+    source = {"source": hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest(),
+              "destination": _signin_identity(acc)}
+    marker = home / "source"
+    candidate = replace(acc, home=str(home), api_key=None, auth_failed_at=None,
+                        expected_email=None, imported=True)
+    if home.exists():
+        try:
+            previous = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            previous = None
+        if previous != source:
+            raise Err("busy", "A previous sign-in import needs recovery; retry that transfer first.")
+        refresh(candidate)
+    else:
+        home.mkdir(parents=True, mode=0o700)
+        try:
+            import_credentials(candidate, blob)
+            marker.write_text(json.dumps(source))
+        except BaseException:
+            shutil.rmtree(home)
+            raise
+    ok, why = verify_signed_in(candidate)
+    if not ok:
+        # An unchanged rejected copy has no recovery value. A rotated copy
+        # stays available for the same request to retry, including Keychain.
+        if export_credentials(candidate) == blob:
+            forget_credentials(candidate)
+            shutil.rmtree(home)
+        return acc, False, why
+    verified = export_credentials(candidate)
+    _write_credentials(candidate, verified)
+    if candidate.provider == "claude" and _keychain_exists(keychain_service(candidate)):
+        _keychain_delete(keychain_service(candidate))
+    _install_credentials(acc, verified)
+    candidate.home = acc.home
+    shutil.rmtree(home)
+    return candidate, True, ""
+
+
+def is_metered(account: Account) -> bool:
+    return account.plan == "api" or bool(account.api_key and not is_oauth_token(account.api_key))
 
 
 def is_oauth_token(key: str | None) -> bool:
@@ -1028,31 +1434,39 @@ def login_with_key(acc: Account, key: str) -> tuple[Account, bool, str]:
     if acc.provider == "claude" and is_oauth_token(key):
         # The models list takes keys, not this token; a real round-trip through
         # the CLI is the check that means something.
-        before = acc.api_key
-        acc.api_key = key
-        ok, why = verify_signed_in(acc)
-        if not ok:
-            acc.api_key = before
-            return refresh(acc), False, why or "the service did not accept that token"
-        return refresh(acc), True, ""
+        # This token is supplied through CLAUDE_CODE_OAUTH_TOKEN, not saved
+        # as a native OAuth login. No Keychain item belongs to this attempt.
+        with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
+            candidate = replace(acc, home=home, api_key=key, auth_failed_at=None, expected_email=None)
+            ok, why = verify_signed_in(candidate)
+            if not ok:
+                return acc, False, why or "the service did not accept that token"
+            refresh(candidate)
+        candidate.home = acc.home
+        return candidate, True, ""
     ok, why = check_api_key(key, acc.provider)
     if not ok:
-        return refresh(acc), False, why
+        return acc, False, why
     if acc.provider == "claude":
-        return set_api_key(acc, key), True, ""
+        return set_api_key(replace(acc, auth_failed_at=None, expected_email=None), key), True, ""
     cli = tools.find_cli("codex")
     if not cli:
         return acc, False, "the codex CLI is not installed"
-    try:
-        r = subprocess.run([cli, "login", "--with-api-key"], input=key + "\n",
-                           capture_output=True, text=True, timeout=60, env=acc.env())
-    except Exception as exc:
-        return acc, False, str(exc)[:160]
-    acc = refresh(acc)
-    if acc.logged_in:
-        return acc, True, ""
-    out = ((r.stderr or "") + (r.stdout or "")).strip()
-    return acc, False, (out.splitlines()[-1][:160] if out else "the tool did not accept that key")
+    with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
+        candidate = replace(acc, home=home, api_key=None, auth_failed_at=None)
+        try:
+            r = subprocess.run([cli, "login", "--with-api-key"], input=key + "\n",
+                               capture_output=True, text=True, timeout=60, env=candidate.env())
+            refresh(candidate)
+            if r.returncode == 0 and candidate.logged_in:
+                _write_credentials(acc, export_credentials(candidate))
+                candidate.home = acc.home
+                candidate.plan = "api"
+                return candidate, True, ""
+        except Exception as exc:
+            return acc, False, str(exc)[:160]
+        out = ((r.stderr or "") + (r.stdout or "")).strip()
+        return acc, False, (out.splitlines()[-1][:160] if out else "the tool did not accept that key")
 
 
 def set_api_key(acc: Account, key: str) -> Account:

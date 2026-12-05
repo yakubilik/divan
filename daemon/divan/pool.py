@@ -185,6 +185,11 @@ class Settings:
 
 
 @dataclass(frozen=True)
+class Stop:
+    """No eligible account or known reset: do not open a provider turn."""
+
+
+@dataclass(frozen=True)
 class Wait:
     """The pool's answer when there is nowhere to go *now*: wait until `until`.
 
@@ -280,6 +285,14 @@ class Pool:
         """The user said this account's plan limit is the limit. Everything
         strict in here hangs off it, and nothing strict applies without it."""
         return self.policy(account_id) == "never"
+
+    def allows_fallback(self, account_id: str) -> bool:
+        """Only a subscription sign-in is ever moved to on its own. A key that
+        bills per call is used only where the person chose it for the chat
+        (Yakup, 5 Dec 2026: API usage is never automatic)."""
+        from .accounts import is_metered
+        a = self._accounts().get(account_id)
+        return a is not None and not is_metered(a)
 
     def state(self, account_id: str, provider: str, now: float | None = None) -> State:
         """Where an account stands.
@@ -404,6 +417,7 @@ class Pool:
         Free accounts in the pool's own order, then the ones nothing is known
         about — an account that has never run is a guess either way, and a
         guess is worth less than a measurement that says there is room.
+        A key that bills per call is never one of them.
 
         """
         now = now or time.time()
@@ -411,7 +425,7 @@ class Pool:
         free: list[str] = []
         unknown: list[str] = []
         for aid in self.order(provider):
-            if aid in exclude:
+            if aid in exclude or not self.allows_fallback(aid):
                 continue
             st = self.state(aid, provider, now)
             if st.unknown:

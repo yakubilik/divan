@@ -242,10 +242,21 @@ class TalkCall:
         # The answering model starts beside the engine, on this computer's
         # own Claude sign-in, and is asked a first question while the greeting
         # plays: the caller's first words do not wait for a program to start.
+        # Where that sign-in is a key that bills per call, a subscription
+        # answers instead: calls never spend on their own.
         try:
-            env = self.server._account(None, "claude").env()
+            account = self.server._account(None, "claude")
+            # Only the CLI knows a Console login bills per call; ask it first.
+            # A sign-in it cannot vouch for is not used either.
+            signed_in = getattr(self.server, "_signed_in", None)
+            ok = await signed_in(account) if signed_in else True
+            metered = getattr(self.server, "_default_metered", None)
+            if not ok or (metered and metered("claude")):
+                aid = await self.server._unmetered_account("claude")
+                account = self.server._account(aid, "claude") if aid else None
+            env = account.env()
         except Exception as exc:
-            raise RuntimeError("calls are answered by Claude, and this computer has no Claude sign-in") from exc
+            raise RuntimeError("calls are answered by Claude, and this computer has no Claude subscription sign-in") from exc
         self.talker = Talker(RULES, env)
         opening = asyncio.ensure_future(self.svc.link.open(cfg))
         try:
