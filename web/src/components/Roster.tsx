@@ -14,7 +14,8 @@ import { C, R } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 import { Modal } from './Modal';
 import { useFleet } from '../lib/fleet';
-import type { Presence, PresenceState, Resident, Routine, RoutineRun } from '../lib/protocol';
+import type { Presence, PresenceState, Provider, Resident, Routine, RoutineRun } from '../lib/protocol';
+import { modelEfforts } from '../lib/model-settings';
 
 export const CHARACTERS = ['doctor', 'engineer', 'avatar-1', 'avatar-2', 'avatar-3', 'avatar-4', 'avatar-5',
   'avatar-6', 'avatar-7', 'avatar-8'] as const;
@@ -347,6 +348,7 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
   const usedByOthers = useMemo(() => Object.fromEntries((everyone ?? [])
     .filter((x) => x.agent_id !== agentId && x.character).map((x) => [x.character as string, x.label || ''])), [everyone, agentId]);
   const call = useFleet((s) => s.call);
+  const cat = useFleet((s) => s.hosts[hostKey]?.catalog?.[(r?.provider ?? 'claude') as Provider] ?? null);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
   const [err, setErr] = useState('');
@@ -364,6 +366,9 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
   };
   useEffect(() => { void load(); }, [agentId, r?.routines, r?.presence?.state]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!r) return null;
+  const model = r.model ?? null;
+  const models = cat?.models ?? [];
+  const efforts = modelEfforts(cat, model);
   const fail = (e: any) => setErr(e?.message ?? String(e));
   const set = (data: Record<string, unknown>) =>
     call(hostKey, 'resident.set', { agent_id: agentId, ...data }).then(() => { setErr(''); load(); }).catch(fail);
@@ -457,6 +462,22 @@ function AgentSheet({ hostKey, agentId, onClose, onOpenChat, onOpenRun }: {
 
         <Label>SPEAKS UP</Label>
         <SpeaksUp value={r.proactivity} onPick={(v) => void set({ proactivity: v })} />
+
+        <Label>MODEL</Label>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <select aria-label="Model" value={model ?? ''} onChange={(e) => void set({ model: e.target.value })} style={field}>
+            {!model && <option value="">Default</option>}
+            {model && !models.some((m) => m.id === model) && <option value={model}>{model}</option>}
+            {models.map((m) => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}
+          </select>
+          <select aria-label="Effort" value={r.effort ?? ''} disabled={!model || !efforts.length}
+            onChange={(e) => void set({ model, effort: e.target.value })} style={{ ...field, width: 140 }}>
+            {!r.effort && <option value="">Default</option>}
+            {r.effort && !efforts.includes(r.effort) && <option value={r.effort}>{r.effort}</option>}
+            {efforts.map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+        </div>
+        <div style={{ fontSize: 12, color: C.mute, marginTop: 6 }}>What its routines run on, unless a routine names its own.</div>
 
         <Label>QUIET HOURS</Label>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: C.text }}>
