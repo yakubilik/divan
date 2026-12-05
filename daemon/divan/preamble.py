@@ -28,7 +28,7 @@ import logging
 import sys
 from pathlib import Path
 
-from . import residents
+from . import keychain, residents
 
 log = logging.getLogger("rac.preamble")
 
@@ -67,7 +67,7 @@ def secret_line() -> str:
         f"(`… | {sys.executable} -m divan secret put NAME --label 'OpenAI key'`, value on stdin) "
         "or use an existing `rac-secret-…` item, and write `[secret-share rac-secret-NAME label]` "
         "in your reply: the app shows a chip that copies the value on a tap, for one hour. "
-        "Use a key in a command as `$(security find-generic-password -s NAME -w)`; a command "
+        f"Use a key in a command as `$(security find-generic-password -s NAME -w{keychain.hint()})`; a command "
         "that prints one is refused."
     )
 
@@ -157,8 +157,9 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "  `![caption](/abs/path.png)` for a picture, `[name](/abs/path.pdf)` for",
         "  anything else. The app shows pictures inline and other files as an",
         "  attachment they can open or share. Only files under the reachable roots",
-        "  are served; a path outside them stays plain text. This is the way to",
-        "  send a screenshot, a rendered slide, a PDF — not e-mail, not base64.",
+        "  or in this chat's own $TMPDIR are served; a path anywhere else stays plain",
+        "  text. This is the way to send a screenshot, a rendered slide, a PDF — not",
+        "  e-mail, not base64.",
         f"- {DIAGRAM_LINE}",
         f"- {WIDGETS_LINE}",
         f"- {secret_line()}",

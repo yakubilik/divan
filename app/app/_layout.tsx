@@ -183,6 +183,9 @@ export default function RootLayout() {
         <Stack.Screen name="chat/index" />
         <Stack.Screen name="machine" />
         <Stack.Screen name="chat/[id]" />
+        {/* One resident agent: its routines, how often it speaks up, its
+            quiet hours. Reached from its home chat's header. */}
+        <Stack.Screen name="agent" />
         {/* The Needs-you counter, opened up: everything waiting on a person
             across every project and every machine. Pushed over the Dashboard
             rather than being a fourth place — it is one of the Dashboard's own

@@ -33,6 +33,8 @@ import { cardWords, filedStatus } from '../../src/task-row';
 import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
+import { anchorKey, nameOf, stateOf } from '../../src/roster';
+import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
@@ -89,8 +91,13 @@ function useTypewriter(target: string, segment: number | null): string {
  *  (`app/chat/index.tsx`) draws it as Divan's second place, and a notification
  *  about a chat — or an agent being opened from the Machine list — pushes
  *  `/chat/<id>` over whatever was on screen. Which is why the id is a prop
- *  rather than something this screen reads out of the address itself. */
-export function Conversation({ id }: { id: string }) {
+ *  rather than something this screen reads out of the address itself.
+ *
+ *  `at` opens it somewhere other than the bottom: an agent tapped on the
+ *  roster while it waits on a question (`approval`) or has news (`news`,
+ *  everything it said after `since`) opens its home at that message
+ *  (`roster.ts` `opensAt`, `anchorKey`). */
+export function Conversation({ id, at, since }: { id: string; at?: string; since?: string }) {
   const router = useRouter();
   const go = useNavGuard();
   const insets = useSafeAreaInsets();
@@ -98,6 +105,8 @@ export function Conversation({ id }: { id: string }) {
   const c = useColors();
   const chat = useStore((s) => s.chats[id!]);
   const agentMarks = useStore((s) => s.agentMarks);
+  // A resident agent's home: the header is the agent, as the roster draws it.
+  const resident = useStore((s) => (s.residents ?? []).find((r) => r.home_chat_id === id));
   const events = useStore((s) => s.events[id!]);
   const live = useStore((s) => s.live[id!]);
   const thinking = useStore((s) => s.thinking[id!]);
@@ -190,6 +199,9 @@ export function Conversation({ id }: { id: string }) {
   // a chat the computer no longer has sends us back to the list rather than to
   // a screen that can never fill.
   const [openError, setOpenError] = useState<string | null>(null);
+  // The computer has answered for this chat at least once since the screen
+  // opened: what is in hand is no longer only this phone's older copy.
+  const [fetched, setFetched] = useState(false);
   const [tryCount, setTryCount] = useState(0);
   // What this phone already has of the chat, at once and whatever the
   // connection is doing: a conversation read a minute ago does not need the
@@ -206,7 +218,7 @@ export function Conversation({ id }: { id: string }) {
     if (conn !== 'online') return;
     let alive = true;
     void openChat(id!).then(
-      () => { if (alive) setOpenError(null); },
+      () => { if (alive) { setOpenError(null); setFetched(true); } },
       (e: any) => {
         if (!alive) return;
         console.warn('openChat failed', e?.message);
@@ -325,6 +337,30 @@ export function Conversation({ id }: { id: string }) {
     out.push(...waiting);
     return out.reverse();
   }, [items, live, typed, busy, thinking, progress, turnStart, T, outgoing, events]);
+
+  // Opened at a message rather than at the bottom: once, as soon as the
+  // message is in hand — from this phone's copy, or else from the computer's
+  // answer. When even that does not hold it (further back than the first
+  // page), it is not chased: the chat stays at the bottom.
+  const anchored = useRef(false);
+  useEffect(() => {
+    if (!at || anchored.current || !loaded) return;
+    const key = anchorKey(items, at, since);
+    const index = key ? data.findIndex((d) => d.key === key) : -1;
+    if (index < 0) { if (fetched) anchored.current = true; return; }
+    anchored.current = true;
+    // The list is inverted: position 1 is the top of the screen, which is
+    // where the message starts being read.
+    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: false }));
+  }, [at, since, loaded, fetched, items, data]);
+  const retries = useRef(0);
+  const onScrollToIndexFailed = useCallback((info: { index: number; averageItemLength: number }) => {
+    // Not laid out yet: get near it by the average height, then ask again.
+    listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
+    if (retries.current++ < 4) {
+      setTimeout(() => listRef.current?.scrollToIndex({ index: info.index, viewPosition: 1, animated: false }), 60);
+    }
+  }, []);
 
   // Every photo and video in the chat, oldest first, for the viewer to page
   // through — each message's in the order its bubble draws them: photos, then
@@ -616,7 +652,17 @@ export function Conversation({ id }: { id: string }) {
                                       out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
       case 'assistant':
         if (item.data.thinking) return <ThinkingRow text={item.data.thinking.trim().slice(-240)} />;
-        return <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
+        {
+          // Said without being asked: which routine it came from, as the panel labels it.
+          const text = <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
+          if (item.data.origin?.kind !== 'routine') return text;
+          return (
+            <View style={{ gap: 4 }}>
+              <OriginLabel origin={item.data.origin} />
+              {text}
+            </View>
+          );
+        }
       case 'tool': return (
         <View style={{ gap: 8 }}>
           {widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error) ? (
@@ -676,8 +722,30 @@ export function Conversation({ id }: { id: string }) {
         <Pressable accessibilityLabel={T('back')} onPress={() => go(() => { if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat); })} hitSlop={6} style={({ pressed }) => [sq40, pressed && { opacity: 0.5 }]}>
           <Icon name="chevron_left" size={26} />
         </Pressable>
-        {/* The meta line may run a little under the two buttons: their glyphs
-            sit in the middle of 40 pt squares, and the path is worth the room. */}
+        {resident ? (
+          // An agent's home is called what the agent is called, and drawn as
+          // it: the character in the pose of what it is doing, its line under
+          // its name. Both open the agent's own page.
+          <Pressable accessibilityRole="button" accessibilityLabel={T('agAbout', { name: nameOf(resident) })}
+            onPress={() => go(() => router.push({ pathname: '/agent', params: { id: resident.agent_id } }))}
+            style={({ pressed }) => [{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 }, pressed && { opacity: 0.6 }]}>
+            <AgentPicture r={resident} state={stateOf(resident)} size={56} />
+            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 18, fontWeight: '600' }}>{nameOf(resident)}</Text>
+                <Icon name="chevron_right" size={16} color={c.muted} />
+              </View>
+              <AgentLine r={resident} />
+              {chat && (
+                <Text mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 11, color: metaColor }}>
+                  {online ? hostName : meta} · {tailCwd(chat.cwd)}
+                </Text>
+              )}
+            </View>
+          </Pressable>
+        ) : (
+        /* The meta line may run a little under the two buttons: their glyphs
+           sit in the middle of 40 pt squares, and the path is worth the room. */
         <View style={{ flex: 1, alignItems: 'center', gap: 5, minWidth: 0, marginHorizontal: -8 }}>
           <LimitsRing chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} sub={planSub} dot={dot}
             onOpenChange={(o) => setDim(o ? 2 : 0)} />
@@ -699,7 +767,12 @@ export function Conversation({ id }: { id: string }) {
             </View>
           )}
         </View>
-        <View style={{ flexDirection: 'row' }}>
+        )}
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          {resident && (
+            <LimitsRing compact chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} sub={planSub} dot={dot}
+              onOpenChange={(o) => setDim(o ? 2 : 0)} />
+          )}
           {/* A call from here talks to this chat; the chat list's button is the general call. */}
           {hostInfo?.talk === true && (
             <Pressable accessibilityLabel={T('mCall')} onPress={() => go(() => router.push({ pathname: '/talk', params: { chat: id } }))} hitSlop={6} style={({ pressed }) => [sq40, { marginRight: -6 }, pressed && { opacity: 0.5 }]}>
@@ -746,6 +819,7 @@ export function Conversation({ id }: { id: string }) {
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
+          onScrollToIndexFailed={onScrollToIndexFailed}
           initialNumToRender={20}
           windowSize={9}
           // The list is inverted, so its end is the top of the conversation:
@@ -981,6 +1055,6 @@ const sq40 = { width: 40, height: 40, alignItems: 'center', justifyContent: 'cen
 
 /** `/chat/<id>`: the conversation the address names. */
 export default function ChatRoute() {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  return <Conversation id={id!} />;
+  const { id, at, since } = useLocalSearchParams<{ id: string; at?: string; since?: string }>();
+  return <Conversation id={id!} at={at} since={since} />;
 }

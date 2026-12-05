@@ -257,6 +257,16 @@ tunnel_access_aud = "4714c1358e65fe4b408ad6d4…"   # the application's AUD tag
 tunnel_access_emails = ["you@example.com"]        # optional, but see below
 ```
 
+A daemon reached through more than one Access application — two hostnames,
+perhaps on two Cloudflare accounts — lists the others as `team:aud`:
+
+```toml
+tunnel_access_doors = ["other-team:9c1e7a…"]
+```
+
+A token from any of them is checked against its own team's keys and aud, and
+held to the same mail list.
+
 Why the daemon needs telling: Access refusing the unsigned at the edge is a
 setting in somebody's dashboard, and the day the hostname is edited out of the
 application — or a second hostname is routed to the same tunnel — requests

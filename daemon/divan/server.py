@@ -46,12 +46,13 @@ from . import accounts as acct
 from . import pool as poolmod
 from . import usage as usagemod
 from .errors import Err
-from . import agents, projectmarks, tools
+from . import agent_art, agents, projectmarks, tools
 from . import fleet as fleetmod
 from . import link_peer
 from .push import send_push
 from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available, Busy as TranscriberBusy
 from .transcribe import known as transcribe_known, disable as transcribe_disable
+from . import attachments, config
 from .attachments import KINDS, discard_views, media_type_of, normalize_image, peaks, served_inert, sniff
 from .security import (ACCESS_EMAIL, SOCKET_PEER, ForgedTunnel, PathPolicy, TunnelAccess, TunnelGate,
                        TunnelLock, tunnel_via)
@@ -459,6 +460,8 @@ class Server:
         self.app.post("/dictate")(self.dictate)
         self.app.post("/dictate/warm")(self.dictate_warm)
         self.app.get("/files")(self.files)
+        # An agent's pictures (agent_art.py), behind the same header as /files.
+        self.app.get("/agent-art")(self.agent_art_file)
         # The board's face: a pass for the Plane gateway on port + 1
         # (plane_gateway.py), and where that gateway answers for this page.
         self.app.get("/plane/pass")(self.plane_pass)
@@ -2609,6 +2612,12 @@ class Server:
         something the agent wants the person to see — a screenshot it took, a
         PDF it built. The second kind lives wherever the agent put it, so the
         rule is the path policy's: inside an allowed root and not a secret.
+        A third kind is a file in a chat's own TMPDIR (its scratch folder,
+        which the policy keeps out with the rest of the divan home): served
+        only when that same chat showed it, i.e. one of its messages carries
+        it as an attachment, and only while it is still inside that chat's
+        folder. Another chat's folder, the scratch root and the rest of the
+        home stay refused.
         `download=1` asks the browser to save rather than display. Anything
         that is not a picture, a recording, a PDF or plain text is a download
         whatever was asked, and nothing is shown with a way to run (see
@@ -2617,13 +2626,38 @@ class Server:
         self._device(authorization, cf_connecting_ip, token)
         p = Path(path).expanduser().resolve()
         uploaded = UPLOAD_DIR.resolve() in p.parents and p.is_file()
-        if not uploaded and not self.policy.is_servable(p):
+        if not uploaded and not self.policy.is_servable(p) and not self._shown_from_scratch(p):
             raise HTTPException(status_code=404, detail="not found")
         # Starlette's own guess, made here so that the decision is made on it.
         mt = media_type_of(p) or mimetypes.guess_type(p.name)[0] or "text/plain"
         inline, headers = served_inert(mt)
         return FileResponse(str(p), media_type=mt, headers=headers,
                             filename=p.name if download or not inline else None)
+
+    def _shown_from_scratch(self, p: Path) -> bool:
+        """A file in a chat's scratch folder that this same chat showed."""
+        try:
+            if config.SCRATCH_DIR.resolve() not in p.parents:
+                return False
+        except OSError:
+            return False
+        return any(attachments.in_chat_scratch(p, cid) for cid in self.db.chats_that_showed(str(p)))
+
+    async def agent_art_file(self, name: str = Query(...), authorization: str = Header(default=""),
+                             cf_connecting_ip: str | None = Header(default=None)) -> FileResponse:
+        """One picture of an agent's look, by the plain file name
+        `agent.looks` gave for it. Only a header carries the token here: the
+        clients fetch these with one, and a token in an address is a token in
+        every log and history that address passes through. `v`, the version
+        the list came with, is in the address only so a changed pack is a new
+        address; whatever it says, today's file is what is sent."""
+        self._device(authorization, cf_connecting_ip)
+        path = await asyncio.to_thread(agent_art.find, name)
+        if path is None:
+            raise HTTPException(status_code=404, detail="not found")
+        return FileResponse(str(path), media_type="image/png",
+                            headers={"Cache-Control": "private, max-age=86400",
+                                     "X-Content-Type-Options": "nosniff"})
 
     # ── the board (Plane) ──────────────────────────────────────────────────
     def plane_gateway(self, binds: list[str]):
@@ -2797,7 +2831,7 @@ class Server:
     # ── the machine directory and its gateway (fleet.py) ───────────────────
     #: The HTTP routes a peer is reached on through `/peer/<id>/…`. Only these:
     #: the gateway is a door to a Divan daemon, not a proxy to anything on it.
-    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm", "plane/pass",
+    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm", "plane/pass", "agent-art",
                  "office/stream", "office/poll", "office/chat", "office/status",
                  "office/send", "office/archive", "office/report"}
     PEER_OFFICE_ASSETS = {"", "index.html", "office.js", "pixtuoid_web.js",
@@ -5260,7 +5294,7 @@ class Server:
             # it is; its name and look on the roster are the roster's.
             if any(d.get(k) is not None for k in ("description", "persona", "color")):
                 raise Err("agent_not_yours", "only the name and look of an agent not made here are changed")
-            if d.get("character") and d["character"] not in agents.CHARACTERS:
+            if d.get("character") and not agent_art.has(d["character"]):
                 raise Err("bad_agent", "unknown character")
             if d.get("character"):
                 self._free_character(d["character"], besides=res["agent_id"])
@@ -5403,6 +5437,7 @@ class Server:
         earlier agent already has, is given the first free one. Oldest first,
         so the agent that had a look keeps it."""
         seen: set[str] = set()
+        looks = agent_art.ids()
         for r in self.db.residents.residents():
             c = self._drawn_as(r)
             if c and c not in seen:
@@ -5412,7 +5447,7 @@ class Server:
                 # Its definition could not be read just now (a sign-in away):
                 # not a reason to give it a look for good.
                 continue
-            free = next((x for x in FIRST_LOOKS if x not in seen), None)
+            free = next((x for x in looks if x not in seen), None)
             if free is None:
                 return                      # more agents than characters
             self.db.residents.put_resident(r["agent_id"], character=free)
@@ -5424,10 +5459,15 @@ class Server:
             if wanted in taken:
                 raise Err("character_taken", "another agent already looks like that")
             return wanted
-        free = next((x for x in FIRST_LOOKS if x not in taken), None)
+        free = next((x for x in agent_art.ids() if x not in taken), None)
         if free is None:
             raise Err("character_taken", "every character is taken")
         return free
+
+    async def h_agent_looks(self, dev: Device, d: dict) -> dict:
+        """`{}` -> `{version, looks}`: every look an agent can be drawn as, the
+        defaults with this computer's own pack over them (agent_art.py)."""
+        return await asyncio.to_thread(agent_art.catalogue)
 
     async def h_resident_list(self, dev: Device, d: dict) -> dict:
         # Agent files are read for every row: off the loop.
@@ -5669,9 +5709,6 @@ def _ver(cmd: list[str]) -> str | None:
 
 
 #: The order looks are handed out in: the two drawn in a pose per state first.
-FIRST_LOOKS = ("doctor", "engineer") + tuple(f"avatar-{i}" for i in range(1, 9))
-
-
 def _agentless(agent_id: str) -> bool:
     """A resident that is a chat with no agent rather than an agent."""
     return agent_id == "default" or agent_id.startswith("chat:")
