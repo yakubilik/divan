@@ -1331,6 +1331,7 @@ def public(res: dict) -> dict:
     return {
         "agent_id": res["agent_id"], "home_chat_id": res.get("home_chat_id"),
         "provider": res.get("provider"), "account_id": res.get("account_id"),
+        "model": res.get("model"), "effort": res.get("effort"),
         "proactivity": res.get("proactivity") or "normal",
         "quiet_hours": quiet_text(res.get("quiet_start"), res.get("quiet_end")),
         "paused": bool(res.get("paused")),

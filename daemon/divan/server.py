@@ -5106,7 +5106,9 @@ class Server:
         return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"])), "chat_id": cid}
 
     async def h_resident_set(self, dev: Device, d: dict) -> dict:
-        """`{agent_id | chat_id, proactivity?, quiet_hours?, paused?}`."""
+        """`{agent_id | chat_id, proactivity?, quiet_hours?, paused?, model?, effort?}`.
+        The model and effort are what the agent's next routine run starts on
+        (a routine's own model still wins); its home chat keeps its own."""
         self._not_from_a_run(d)
         res = await self._resident_for(d, create=True)
         fields: dict = {}
@@ -5121,6 +5123,14 @@ class Server:
                 raise self._resident_err(exc)
         if d.get("paused") is not None:
             fields["paused"] = 1 if d["paused"] else 0
+        if d.get("model") or d.get("effort"):
+            # Checked the way the chat model picker checks a new selection;
+            # nothing is written when either is refused.
+            cat = self.catalog()[res.get("provider") or "claude"]
+            model = d.get("model") or res.get("model") or cat["models"][0]["id"]
+            effort = d.get("effort") or model_effort(cat, model, None if d.get("model") else res.get("effort"))
+            fields["model"] = model
+            fields["effort"] = model_effort(cat, model, effort, strict=True)
         res = self.db.residents.put_resident(res["agent_id"], **fields)
         self.resident_changed(res["agent_id"])
         return {"resident": self._resident_row(res)}
