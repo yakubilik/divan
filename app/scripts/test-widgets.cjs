@@ -139,6 +139,28 @@ check('…and shows the option that was said', W.optionsAnswer(options.options, 
   && W.optionsAnswer(options.options, 'something else').picked === -1 && !W.optionsAnswer(options.options, 'x').open
   && W.optionsAnswer(options.options, undefined).open && answered.includes('Coffee'));
 
+// ── whose answer a reply is ─────────────────────────────────────────────────
+const { chatOptionAnswers } = require(path.join(root, 'src/option-answers.ts'));
+const OPT = P + 'options_card_display_v0';
+const tl = (evs) => buildTimeline(evs.map((e, k) => ({ seq: k + 1, ts: k + 1, ...e })));
+const asked = (id) => [{ event: 'tool.use', data: { id, tool: OPT, input: options } },
+                       { event: 'tool.result', data: { id, output: 'Shown', is_error: false } }];
+// Two cards, then one reply: it answers the later one; the earlier is closed with nothing picked.
+let evs = [...asked('o1'), ...asked('o2'), { event: 'message.user', data: { text: 'Tea' } }];
+let got = chatOptionAnswers(tl(evs), [], evs);
+check('a reply answers only the latest options card before it',
+  got.get('o2') === 'Tea' && got.get('o1') === null && W.optionsAnswer(options.options, got.get('o1')).open === false
+  && W.optionsAnswer(options.options, got.get('o1')).picked === -1, JSON.stringify([...got]));
+// A tap made offline is still in the outbox: the card stays answered when the chat is opened again.
+evs = asked('o3');
+const waiting = [{ client_id: 'c1', chat_id: 'x', text: 'Coffee', state: 'pending', attachments: [] }];
+got = chatOptionAnswers(tl(evs), waiting, evs);
+check('a reply still in the outbox answers the card', got.get('o3') === 'Coffee', JSON.stringify([...got]));
+check('…and is counted once it is delivered, not twice',
+  chatOptionAnswers(tl([...evs, { event: 'message.user', data: { text: 'Coffee', client_id: 'c1' } }]), waiting,
+                    [...evs, { event: 'message.user', data: { text: 'Coffee', client_id: 'c1' } }]).get('o3') === 'Coffee');
+check('a card nothing was said after is open', !chatOptionAnswers(tl(evs), [], evs).has('o3'));
+
 // ── a card stays out in the open ────────────────────────────────────────────
 const ev = (seq, event, data) => ({ seq, event, data, ts: seq });
 const rows = buildTimeline([

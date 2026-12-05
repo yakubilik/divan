@@ -147,7 +147,8 @@ def test_the_server_reads_and_writes_utf8_whatever_the_locale():
 
 
 def test_a_reader_without_cards_gets_the_card_as_text(tmp_path, monkeypatch):
-    """Another agent reading the chat through the bridge sees what the card said."""
+    """Another agent reading the chat through the bridge sees what the card said,
+    and nothing of a call the server refused."""
     import sqlite3
     from divan import mcp_bridge as mb
 
@@ -164,6 +165,8 @@ def test_a_reader_without_cards_gets_the_card_as_text(tmp_path, monkeypatch):
     """)
     rows = [("message.user", {"text": "a recipe please"}),
             ("tool.use", {"id": "t1", "tool": f"mcp__{widgets.SERVER}__recipe_display_v0", "input": RECIPE}),
+            ("tool.use", {"id": "t0", "tool": f"mcp__{widgets.SERVER}__recipe_display_v0", "input": {"title": "Refused"}}),
+            ("tool.result", {"id": "t0", "output": "Not shown", "is_error": True}),
             ("tool.use", {"id": "t2", "tool": "Bash", "input": {"command": "ls"}}),
             ("message.assistant", {"text": "Menemen, the card is above."}),
             ("turn.done", {})]
@@ -173,8 +176,10 @@ def test_a_reader_without_cards_gets_the_card_as_text(tmp_path, monkeypatch):
     db.commit()
     db.close()
     texts = [m["text"] for m in mb.read_chat("wid00001")["messages"]]
+    # the call the server refused is not read as a card
     assert len(texts) == 3 and texts[1].startswith("[recipe card: Menemen]") and "egg" in texts[1]
-    assert mb.chat_result("wid00001")["answer"].startswith("[recipe card: Menemen]")
+    answer = mb.chat_result("wid00001")["answer"]
+    assert answer.startswith("[recipe card: Menemen]") and "Refused" not in answer
 
 
 def test_a_hermes_review_is_not_given_the_widgets(tmp_path):

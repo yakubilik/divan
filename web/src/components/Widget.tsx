@@ -23,7 +23,7 @@ export class CardBoundary extends Component<{ fallback: React.ReactNode; childre
 export function Widget({ tool, input, shown, hostKey, answer, onSend }: {
   tool: string; input: any; shown: boolean; hostKey: string;
   /** An options card's answer: the person's next message, undefined while there is none. */
-  answer?: string; onSend?: (text: string) => Promise<unknown>;
+  answer?: string | null; onSend?: (text: string) => Promise<unknown>;
 }) {
   const img = (src: string) => imageSource(src, (p) => fileUrl(hostKey, p));
   switch (widgetOf(tool, input, shown)) {
@@ -368,7 +368,7 @@ function Steps({ input }: { input: any }) {
 /** Choices to click. What was chosen is read from the conversation (`answer`),
  *  so a card opened again later is not open again; a click is held only until
  *  the send is accepted, and a send that fails says why and opens the card. */
-function Options({ input, answer, onSend }: { input: any; answer?: string; onSend?: (text: string) => Promise<unknown> }) {
+function Options({ input, answer, onSend }: { input: any; answer?: string | null; onSend?: (text: string) => Promise<unknown> }) {
   const [sending, setSending] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const said = optionsAnswer(input.options, answer);
@@ -384,7 +384,7 @@ function Options({ input, answer, onSend }: { input: any; answer?: string; onSen
     <Card gap={8}>
       {input.question && <div style={{ ...title, fontSize: 15 }}>{input.question}</div>}
       {input.options.map((o: any, i: number) => (
-        <button key={i} type="button" disabled={closed} data-option={i}
+        <button key={i} type="button" disabled={closed} data-option={i} data-picked={picked === i || undefined}
           onClick={() => void pick(i)}
           style={{ ...row, textAlign: 'left', padding: '10px 12px', borderRadius: R.btn, cursor: closed ? 'default' : 'pointer',
                    border: `1px solid ${picked === i ? C.text : C.border}`, background: 'transparent',

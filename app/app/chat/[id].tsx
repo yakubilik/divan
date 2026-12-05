@@ -23,6 +23,7 @@ import { isPhoto } from '../../src/media-size';
 import { tailCwd, tilde } from '../../src/components/pickers';
 import { CardBoundary, Widget } from '../../src/components/widget';
 import { widgetOf } from '../../src/widgets';
+import { chatOptionAnswers } from '../../src/option-answers';
 import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
 import { useDivanView } from '../../src/queue';
 import { client } from '../../src/ws';
@@ -283,18 +284,8 @@ export function Conversation({ id }: { id: string }) {
   }, [id]);
 
   const items = useMemo(() => buildTimeline(events || []), [events]);
-  // What the person said next after each tool call: how an options card was
-  // answered, read from the conversation rather than kept by the card.
-  const answers = useMemo(() => {
-    const out: Record<string, string> = {};
-    let next: string | undefined;
-    for (let i = items.length - 1; i >= 0; i--) {
-      const it = items[i];
-      if (it.kind === 'user') next = String(it.data?.text ?? '');
-      else if (it.kind === 'tool' && next !== undefined && it.data?.id) out[it.data.id] = next;
-    }
-    return out;
-  }, [items]);
+  // How each options card was answered, from the conversation and the outbox.
+  const answers = useMemo(() => chatOptionAnswers(items, outgoing, events), [items, outgoing, events]);
   const typed = useTypewriter(live?.text ?? '', live ? live.segment : null);
   useEffect(() => {
     if (live?.final && typed.length >= live.text.length) settleLive(id!);
@@ -613,7 +604,7 @@ export function Conversation({ id }: { id: string }) {
         <View style={{ gap: 8 }}>
           {widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error) ? (
             <CardBoundary fallback={<ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}>
-              <Widget tool={item.data.tool} input={item.data.input} shown answer={answers[item.data.id]}
+              <Widget tool={item.data.tool} input={item.data.input} shown answer={answers.get(item.data.id)}
                 onSend={async (t) => {
                   try { await send(id!, t, []); }
                   catch (e: any) { alert(T('notSent'), e?.message || T('error')); throw e; }

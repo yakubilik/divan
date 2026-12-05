@@ -132,6 +132,14 @@ def _summary(r: sqlite3.Row) -> dict:
     }
 
 
+#: A widget call the server drew (`widgets.py`): one it refused was never a
+#: card, and the agent was told to try again. One `?`: the call's name prefix.
+_CARD = ("type = 'tool.use' AND payload LIKE ? AND NOT EXISTS (SELECT 1 FROM events r "
+         "WHERE r.chat_id = events.chat_id AND r.type = 'tool.result' "
+         "AND json_extract(r.payload, '$.id') = json_extract(events.payload, '$.id') "
+         "AND json_extract(r.payload, '$.is_error'))")
+
+
 def _text(payload: str) -> str:
     """A message's text; a widget call's card, as text (`widgets.as_text`)."""
     try:
@@ -174,7 +182,7 @@ def read_chat(chat_id: str, last: int = 10) -> dict:
         r = _chat_row(conn, chat_id)
         events = conn.execute(
             "SELECT type, payload, ts FROM events WHERE chat_id = ? "
-            "AND (type IN ('message.user', 'message.assistant') OR type = 'tool.use' AND payload LIKE ?) "
+            "AND (type IN ('message.user', 'message.assistant') OR " + _CARD + ") "
             "ORDER BY seq DESC LIMIT ?",
             (r["id"], f'%"mcp__{widgets.SERVER}__%', last)).fetchall()
     messages = [{
@@ -196,7 +204,7 @@ def chat_result(chat_id: str) -> dict:
         since = asked["seq"] if asked else 0
         answers = conn.execute(
             "SELECT payload, ts FROM events WHERE chat_id = ? AND (type = 'message.assistant' "
-            "OR type = 'tool.use' AND payload LIKE ?) AND seq > ? ORDER BY seq",
+            "OR " + _CARD + ") AND seq > ? ORDER BY seq",
             (r["id"], f'%"mcp__{widgets.SERVER}__%', since)).fetchall()
         ended = conn.execute(
             "SELECT type, ts FROM events WHERE chat_id = ? AND type IN ('turn.done', 'turn.error') "

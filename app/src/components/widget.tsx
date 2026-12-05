@@ -27,7 +27,7 @@ export class CardBoundary extends React.Component<{ fallback: React.ReactNode; c
 export function Widget({ tool, input, shown, answer, onSend }: {
   tool: string; input: any; shown: boolean;
   /** An options card's answer: the person's next message, undefined while there is none. */
-  answer?: string; onSend?: (text: string) => Promise<unknown> | void;
+  answer?: string | null; onSend?: (text: string) => Promise<unknown> | void;
 }) {
   switch (widgetOf(tool, input, shown)) {
     case 'chart_display_v0': return <ChartCard input={input} />;
@@ -200,7 +200,7 @@ function StepsCard({ input }: { input: any }) {
  *  so a card scrolled back to, or opened after a reload, is not open again;
  *  between the tap and the message showing up it is held by `sending`. */
 export function OptionsCard({ input, answer, onSend }: {
-  input: any; answer?: string; onSend?: (text: string) => Promise<unknown> | void;
+  input: any; answer?: string | null; onSend?: (text: string) => Promise<unknown> | void;
 }) {
   const c = useColors();
   const [sending, setSending] = useState<number | null>(null);

@@ -10,6 +10,7 @@ import { Lightbox, type Shot } from './Lightbox';
 import { ShareContext } from './ShareChip';
 import { fileUrl } from '../lib/actions';
 import { CardBoundary, Widget } from './Widget';
+import { optionAnswers } from '../lib/widgets';
 import { bubbleSize, isPhoto, isVideo, viewerSources } from '../lib/media-size';
 import { filedBy, type Filed } from '../lib/filed';
 import { NOTICE_WORD, ticketNotice, type TicketNotice } from '../lib/notice';
@@ -791,18 +792,10 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
 
   const [mounted] = useState(() => Date.now() / 1000);
   const rows = useMemo(() => blocks(items), [items]);
-  // What the person said next after each tool call: how an options card was
-  // answered, read from the conversation rather than kept by the card.
-  const answers = useMemo(() => {
-    const out = new Map<string, string>();
-    let next: string | undefined;
-    for (let i = items.length - 1; i >= 0; i--) {
-      const it = items[i];
-      if (it.kind === 'user') next = it.text;
-      else if (it.kind === 'tool' && next !== undefined) out.set(it.id, next);
-    }
-    return out;
-  }, [items]);
+  // How each options card was answered, read from the conversation.
+  const answers = useMemo(() => optionAnswers(items.map((it) => (
+    it.kind === 'user' ? { kind: 'user', text: it.text } : it.kind === 'tool' ? { kind: 'tool', id: it.id, tool: it.tool } : { kind: it.kind }
+  ))), [items]);
   const lang = useMemo(() => langOf(items), [items]);
 
   // `anywhere`, not `break-word`: a link or a path with no space in it has to

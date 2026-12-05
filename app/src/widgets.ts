@@ -90,14 +90,33 @@ export function safeUrl(url: any): string | null {
   return typeof url === 'string' && /^https?:\/\/[^\s]+$/i.test(url.trim()) ? url.trim() : null;
 }
 
-/** How an options card was answered, read from the conversation: the person's
- *  next message after it. `next` is that message's text, or undefined when
- *  nothing has been said since. Returns whether the card can still be tapped
- *  and which option the answer was (-1: something else was said). */
-export function optionsAnswer(options: { label: string }[], next: string | undefined): { open: boolean; picked: number } {
+/** How an options card was answered. `next` is what `optionAnswers` gave it:
+ *  undefined while it is still open, null when it was closed without a pick
+ *  (a later card was asked before the reply), or the reply's text. Returns
+ *  whether the card can still be tapped and which option the reply was (-1:
+ *  none of them). */
+export function optionsAnswer(options: { label: string }[], next: string | null | undefined): { open: boolean; picked: number } {
   if (next === undefined) return { open: true, picked: -1 };
+  if (next === null) return { open: false, picked: -1 };
   const said = next.trim();
   return { open: false, picked: options.findIndex((o) => o.label.trim() === said) };
+}
+
+/** Each options card's answer, read from the conversation in order: a reply
+ *  answers the latest card before it; the cards before that one are closed
+ *  with nothing picked (the reply was not to them); a card nothing has been
+ *  said after is absent, and open. */
+export function optionAnswers(rows: { kind: string; id?: string; tool?: string; text?: string }[]): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  let waiting: string[] = [];
+  for (const r of rows) {
+    if (r.kind === 'tool' && r.id && widgetName(r.tool) === 'options_card_display_v0') waiting.push(r.id);
+    else if (r.kind === 'user' && waiting.length) {
+      waiting.forEach((id, k) => out.set(id, k === waiting.length - 1 ? String(r.text ?? '') : null));
+      waiting = [];
+    }
+  }
+  return out;
 }
 
 /** The most points a chart draws, and slices a pie keeps before "Other". */

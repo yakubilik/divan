@@ -87,6 +87,7 @@ assert.ok(document.getElementById('root').textContent.includes('Bad'), 'the bad 
 
 // An option clicked is the person's next message, through the screen's send.
 const opts = F.options_card_display_v0;
+const OPT = P + 'options_card_display_v0';
 const sent = [];
 let fail = false;
 const onSend = async (t) => { sent.push(t); if (fail) throw Object.assign(new Error('offline'), { code: 'not_connected' }); };
@@ -108,6 +109,16 @@ await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: 
 assert.ok([...document.querySelectorAll('[data-option]')].every((b) => b.disabled), 'an answered card stays closed');
 await act(async () => document.querySelector('[data-option="0"]').click());
 assert.deepEqual(sent, []);
+// Two cards, one reply: it answers the later card only; the earlier is closed, nothing picked.
+items = [...call(OPT, opts), ...call(OPT, opts), ev('message.user', { text: 'SQLite', attachments: [] })]
+  .reduce((acc, e) => apply(acc, e), []);
+await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {}, onSend })));
+const cardsNow = [...document.querySelectorAll('[data-widget]')];
+assert.equal(cardsNow.length, 2);
+assert.ok([...document.querySelectorAll('[data-option]')].every((b) => b.disabled), 'both closed');
+const marked = (card) => [...card.querySelectorAll('[data-option]')].map((b) => b.hasAttribute('data-picked'));
+assert.ok(!marked(cardsNow[0]).some(Boolean), 'the earlier card has nothing picked');
+assert.deepEqual(marked(cardsNow[1]), [false, true, false], 'the later card shows the reply');
 // Not answered yet: open.
 items = call(P + 'options_card_display_v0', opts).reduce((acc, e) => apply(acc, e), []);
 await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {}, onSend })));
