@@ -26,6 +26,7 @@ import { ExecutorBadge, HeadGlyph, Panel, PanelHead } from '../ui/divan';
 import { mono } from '../ui/kit';
 import { ChatComposer } from './ChatComposer';
 import { OlderHistory } from './OlderHistory';
+import { ProviderMark } from './Sidebar';
 import { Timeline } from './Timeline';
 
 /** What the head says the chat is doing, in the words the other windows use. */
@@ -333,6 +334,8 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
       <OlderHistory hostKey={told.host} chatId={told.chatId} log={log} />
       <Timeline
         items={log.items} hostKey={told.host} chatId={told.chatId} busy={busy}
+        face={chat ? <ProviderMark provider={chat.provider} size={26}
+          agent={chat.agent_id ? slot?.agentMarks?.[chat.agent_id] : null} /> : undefined}
         onRespond={(rid, d, response) => respond(told.host, told.chatId, rid, d, response)}
       />
       {!!log.error && <div style={{ ...mono, fontSize: 11, color: T.red }}>{log.error}</div>}

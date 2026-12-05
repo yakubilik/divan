@@ -2,7 +2,7 @@ import { ApprovalForm } from './ApprovalForm';
 import { structuredInput, type ApprovalResponse } from '../lib/approval-input';
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import { C, MEDIA, R } from '../lib/theme';
-import { Elapsed, Icon, Loader, P, Shimmer, mono } from '../ui/kit';
+import { Icon, P, mono } from '../ui/kit';
 import { cost, duration, tokens, toolSummary, clock } from '../lib/format';
 import type { Item } from '../lib/timeline';
 import { Bubble, Prose, withSecrets } from './Bubble';
@@ -12,11 +12,9 @@ import { fileUrl } from '../lib/actions';
 import { bubbleSize, isPhoto, isVideo, viewerSources } from '../lib/media-size';
 import { filedBy, type Filed } from '../lib/filed';
 import { NOTICE_WORD, ticketNotice, type TicketNotice } from '../lib/notice';
-import { blocks, counted, doingNow, langOf, tell, workOf, type Lang, type Step, type Work } from '../lib/steps';
-import { changedFiles, lineDiff, stepFace } from '../lib/step-face';
+import { blocks, type Step } from '../lib/steps';
 import { sendError } from '../lib/i18n';
 
-const OK_BG = C.okBg;
 const BAD_BG = C.dangerBg;
 
 function Divider({ ts }: { ts: number }) {
@@ -387,107 +385,6 @@ function Assistant({ item, hostKey, chatId }: { item: Extract<Item, { kind: 'ass
   );
 }
 
-/** The glyph a kind of work is drawn with in the list of steps. */
-const WORK_ICON: Partial<Record<Work, string>> = {
-  think: P.sparkle,
-  read: P.file, files: P.file, skill: P.file, memory: P.file, docs: P.file,
-  search: P.search,
-  edit: P.pencil,
-  websearch: P.globe, webread: P.globe, browser: P.globe, request: P.globe,
-  shot: P.image, media: P.image, design: P.image,
-  agent: P.agent, wait: P.clock, message: P.chat, plan: P.layout,
-  mail: P.chat, calendar: P.clock, tool: P.bolt,
-};
-
-function DiffBody({ input }: { input: any }) {
-  const oldText = typeof input?.old_string === 'string' ? input.old_string : null;
-  const newText = typeof input?.new_string === 'string' ? input.new_string : null;
-  if (oldText == null || newText == null) return null;
-  const d = lineDiff(oldText, newText);
-  const row = (text: string, sign: '-' | '+' | ' ') => (
-    <div style={{
-      display: 'flex', gap: 10, padding: '1px 8px', borderRadius: 3,
-      background: sign === '-' ? BAD_BG : sign === '+' ? OK_BG : 'transparent',
-      color: sign === '-' ? C.danger : sign === '+' ? C.ok : C.mute,
-    }}>
-      <span style={{ width: 8, flexShrink: 0, opacity: sign === ' ' ? 0 : 1 }}>{sign}</span>
-      <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{text || ' '}</span>
-    </div>
-  );
-  return (
-    <div style={{ ...mono, fontSize: 12, lineHeight: '18px', padding: '2px 0' }}>
-      {d.context.slice(-2).map((l, i) => <div key={`c${i}`}>{row(l, ' ')}</div>)}
-      {d.removed.map((l, i) => <div key={`r${i}`}>{row(l, '-')}</div>)}
-      {d.added.map((l, i) => <div key={`a${i}`}>{row(l, '+')}</div>)}
-      {d.after.slice(0, 2).map((l, i) => <div key={`f${i}`}>{row(l, ' ')}</div>)}
-    </div>
-  );
-}
-
-/** One step of a run, as a row: what it was, and the file or command it was
- *  about in a chip. After the Tool Chips on beautifului.dev — forty of these
- *  are a list one can read down, where forty cards were a wall. The row opens
- *  on what the tool said back (or the thought, or the edit's diff). */
-function StepRow({ step, open, onToggle }: { step: Step; open: boolean; onToggle: (id: string) => void }) {
-  const face = stepFace(step);
-  const tool = step.kind === 'tool' ? step : null;
-  const bad = !!tool?.isError;
-  const running = !!tool?.running;
-  const work = workOf(step);
-  const glyph = bad ? P.x : WORK_ICON[work] ?? P.terminal;
-  const isEdit = !!tool && (tool.tool === 'Edit' || tool.tool === 'Write');
-  return (
-    <div data-step={step.id} data-bad={bad || undefined}>
-      <button
-        type="button" className="dv-step" aria-expanded={open} data-running={running || undefined}
-        onClick={() => onToggle(step.id)}
-      >
-        <span className="dv-step-mark">
-          {running ? <Loader /> : (
-            <>
-              <span className="dv-step-ico">
-                <Icon path={glyph} size={13} color={bad ? C.danger : C.faint} fill={work === 'think' && !bad} width={bad ? 2.6 : 2} />
-              </span>
-              <span className="dv-step-chev" style={{ transform: open ? 'none' : 'rotate(-90deg)' }}>
-                <Icon path={P.chevronDown} size={12} color={C.mute} />
-              </span>
-            </>
-          )}
-        </span>
-        <span className="dv-step-label" style={{ color: bad ? C.danger : C.text }}>{face.label}</span>
-        {face.chip && (
-          <span className="dv-step-chip" title={face.title} style={face.mono ? mono : undefined}>{face.chip}</span>
-        )}
-        {face.counts && (
-          <span style={{ ...mono, fontSize: 11, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
-            <span style={{ color: C.ok }}>+{face.counts.add}</span>
-            {face.counts.del > 0 && <span style={{ color: C.danger }}> −{face.counts.del}</span>}
-          </span>
-        )}
-      </button>
-      {open && (
-        <div className="dv-step-detail">
-          {step.kind === 'thinking' ? (
-            <div style={{ fontSize: 13, lineHeight: '19px', color: C.mute, whiteSpace: 'pre-wrap' }}>{step.text}</div>
-          ) : isEdit && typeof step.input?.new_string === 'string' ? <DiffBody input={step.input} /> : (
-            <pre style={{
-              ...mono, fontSize: 12, lineHeight: '18px', margin: 0,
-              color: bad ? C.danger : C.mute,
-              whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 300, overflowY: 'auto',
-            }}>{step.output ?? (running ? 'running…' : '(no output)')}</pre>
-          )}
-        </div>
-      )}
-      {!open && bad && tool?.output && (
-        <div className="dv-step-detail" style={{
-          ...mono, fontSize: 12, lineHeight: '18px', color: C.danger,
-          whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 40, overflow: 'hidden',
-        }}>{tool.output.split('\n').slice(0, 2).join('\n')}</div>
-      )}
-    </div>
-  );
-}
-
 function Approval({ item, onRespond }: {
   item: Extract<Item, { kind: 'approval' }>;
   onRespond: (d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => unknown;
@@ -660,107 +557,33 @@ const Row = memo(function Row({ item, prevTs, hostKey, chatId, onRespond }: {
   );
 });
 
-/** Everything the agent did between two things it said, as one quiet line.
- *
- *  The sentence is `lib/steps.ts`; the cards it stands for are behind the
- *  chevron. A card this run filed stays out in the open under the line: it is
- *  a result, not a step.
- *
- *  Redrawn only when one of its own steps changed. The run is a new array on
- *  every fold, so it is compared step by step: a streaming answer further
- *  down must not re-diff forty cards a second.
- */
-const Steps = memo(function Steps({ steps, live, lang, prevTs, link }: {
-  steps: Step[]; live: boolean; lang: Lang; prevTs: number | null; link: TicketLink | null;
-}) {
-  const [open, setOpen] = useState(false);
-  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleRow = useCallback((id: string) => setOpenRows((cur) => {
-    const next = new Set(cur);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  }), []);
-  const files = useMemo(() => (open ? changedFiles(steps) : []), [open, steps]);
-  const told = tell(steps, live, lang);
-  const gap = prevTs == null || steps[0].ts - prevTs > 1800;
+/** The cards a run of tool calls filed, under the message that filed them.
+ *  The run itself is not drawn (the avatar's pulse says the agent is at work);
+ *  a filed card is a result, not a step, so it stays in the open. */
+function FiledCards({ steps, link }: { steps: Step[]; link: TicketLink }) {
   // One entry per ticket: a command run twice over the same card, or a replay
   // that hands the same output back, is still one card.
-  const filed = link ? steps.flatMap((s) => {
+  const filed = steps.flatMap((s) => {
     const f = s.kind === 'tool' && !s.isError ? filedBy(s.output) : null;
     return f ? [f] : [];
-  }).filter((f, i, all) => all.findIndex((g) => g.id === f.id) === i) : [];
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-steps={steps.length}>
-      {gap && <Divider ts={steps[0].ts} />}
-      <button
-        type="button" className="dv-hit" onClick={() => setOpen((o) => !o)} aria-expanded={open}
-        style={{
-          display: 'flex', alignItems: 'center', gap: 8, alignSelf: 'flex-start', maxWidth: '100%',
-          minHeight: 28, padding: '0 8px 0 0', background: 'transparent', border: 'none',
-          cursor: 'pointer', textAlign: 'left', color: C.mute, fontSize: 13, lineHeight: '19px',
-        }}
-      >
-        {live ? <Loader /> : <Icon path={P.check} size={13} color={C.faint} width={2.6} />}
-        <span style={{
-          minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-          color: C.mute, fontWeight: live ? 500 : 400,
-        }}>{live ? <Shimmer>{told.text}</Shimmer> : told.text}</span>
-        {live && <Elapsed since={steps[0].ts} />}
-        {told.count > 1 && (
-          <span style={{ flexShrink: 0, color: C.faint }}>· {counted(told.count, lang)}</span>
-        )}
-        <Icon path={open ? P.chevronDown : P.chevronRight} size={12} color={C.faint} />
-      </button>
-      {open && (
-        <div className="dv-steps" style={{ marginRight: 32 }}>
-          {steps.map((s) => <StepRow key={s.id} step={s} open={openRows.has(s.id)} onToggle={toggleRow} />)}
-          {files.length > 0 && (
-            <div className="dv-step-files">
-              {files.map((f) => (
-                <button
-                  key={f.path} type="button" className="dv-step-file" title={f.path} data-file={f.name}
-                  aria-label={`Show the changes to ${f.name}`}
-                  onClick={() => setOpenRows((cur) => {
-                    const next = new Set(cur);
-                    const shut = f.ids.some((id) => !next.has(id));
-                    for (const id of f.ids) { if (shut) next.add(id); else next.delete(id); }
-                    return next;
-                  })}
-                >
-                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.name}</span>
-                  <span style={{ color: C.ok, flexShrink: 0 }}>+{f.add}</span>
-                  {f.del > 0 && <span style={{ color: C.danger, flexShrink: 0 }}>−{f.del}</span>}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-      {!!link && filed.map((f) => <CardLink key={f.id} filed={f} link={link} />)}
-    </div>
-  );
-}, (a, b) => a.live === b.live && a.lang === b.lang && a.prevTs === b.prevTs && a.link === b.link
-  && a.steps.length === b.steps.length && a.steps.every((s, i) => s === b.steps[i]));
+  }).filter((f, i, all) => all.findIndex((g) => g.id === f.id) === i);
+  if (!filed.length) return null;
+  return <>{filed.map((f) => <CardLink key={f.id} filed={f} link={link} />)}</>;
+}
 
-/** The turn is running and no step has shown yet: the steps row's own look,
- *  turning, so a sent message is answered by something moving at once. */
-function Waiting({ lang, since }: { lang: Lang; since: number }) {
+/** A turn is running: the agent's face, pulsing, where its reply is coming.
+ *  It stands in for every tool row and "Thinking…" line there used to be. */
+function Working({ face }: { face?: React.ReactNode }) {
   return (
-    <div
-      role="status" data-waiting
-      style={{
-        display: 'flex', alignItems: 'center', gap: 8, minHeight: 28,
-        color: C.mute, fontSize: 13, lineHeight: '19px', fontWeight: 500,
-      }}
-    >
-      <Loader />
-      <Shimmer>{doingNow([], lang)}</Shimmer>
-      <Elapsed since={since} />
+    <div role="status" aria-label="Working" data-waiting style={{ display: 'flex', alignItems: 'center', minHeight: 28 }}>
+      <span className="dv-avatar dv-avatar--working" data-working>
+        {face ?? <Icon path={P.agent} size={16} color={C.mute} />}
+      </span>
     </div>
   );
 }
 
-export function Timeline({ items, hostKey, chatId, onRespond, tickets, busy = false }: {
+export function Timeline({ items, hostKey, chatId, onRespond, tickets, busy = false, face }: {
   items: Item[];
   hostKey: string;
   /** The chat these items are from: a key an agent shared in it can be copied.
@@ -772,6 +595,9 @@ export function Timeline({ items, hostKey, chatId, onRespond, tickets, busy = fa
   /** A turn is running: the last run of steps is still going, even in the
    *  moment between one tool finishing and the next one starting. */
   busy?: boolean;
+  /** The agent's picture (Hermes' mark, a resident's face), drawn pulsing
+   *  while a turn runs. Absent, a plain agent glyph stands in. */
+  face?: React.ReactNode;
 }) {
   const ticketsNow = useRef(tickets);
   ticketsNow.current = tickets;
@@ -785,52 +611,38 @@ export function Timeline({ items, hostKey, chatId, onRespond, tickets, busy = fa
   latest.current = onRespond;
   const respond = useCallback<Respond>((rid, d, response) => latest.current(rid, d, response), []);
 
-  const [mounted] = useState(() => Date.now() / 1000);
   const rows = useMemo(() => blocks(items), [items]);
-  const lang = useMemo(() => langOf(items), [items]);
 
   // `anywhere`, not `break-word`: a link or a path with no space in it has to
   // be allowed to break, or it is the width of the whole conversation and the
   // chat scrolls sideways under it.
   // A message sent while a turn runs waits at the bottom; the work going on is
-  // the row above it, so that is the row that turns.
+  // above it, so that is where the working face goes.
   let head = rows.length - 1;
   while (head >= 0) {
     const b = rows[head];
     if (b.kind !== 'item' || b.item.kind !== 'user' || !b.item.queued) break;
     head--;
   }
-  // Between a message landing and the first step, and between an answer and the
-  // next step, nothing else says the turn is alive: the same row stands in.
+  // A turn waiting on an approval is waiting on the owner, not working.
   const top = rows[head];
-  // A message steered into the turn (session.py `send`) lands after a tool
-  // that is still running; that tool's row is the turn's live row, and a
-  // second one under the message would read as two things running at once.
-  // Only this turn's tools count: one a finished turn left open is not running.
-  let toolRunning = false;
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const b = rows[i];
-    if (b.kind === 'item' && (b.item.kind === 'turn' || b.item.kind === 'error')) break;
-    if (b.kind === 'steps' && b.steps.some((s) => s.kind === 'tool' && s.running)) { toolRunning = true; break; }
-  }
-  const waiting = busy && !toolRunning && !(top?.kind === 'steps')
-    && !(top?.kind === 'item' && (top.item.kind === 'approval'
-      || (top.item.kind === 'assistant' && !top.item.done)));
+  const working = busy && !(top?.kind === 'item' && top.item.kind === 'approval' && top.item.decision == null);
   let prevTs: number | null = null;
+  const out: React.ReactNode[] = [];
+  if (working && head < 0) out.push(<Working key="working" face={face} />);
+  rows.forEach((b, i) => {
+    const before = prevTs;
+    if (b.kind === 'steps') {
+      if (link) out.push(<FiledCards key={b.id} steps={b.steps} link={link} />);
+    } else {
+      prevTs = b.item.ts;
+      out.push(<Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before} />);
+    }
+    if (working && i === head) out.push(<Working key="working" face={face} />);
+  });
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0, overflowWrap: 'anywhere' }}>
-      {rows.map((b, i) => {
-        const before = prevTs;
-        if (b.kind === 'steps') {
-          prevTs = b.steps[b.steps.length - 1].ts;
-          const live = b.steps.some((s) => s.kind === 'tool' && s.running)
-            || (busy && i === head);
-          return <Steps key={b.id} steps={b.steps} live={live} lang={lang} prevTs={before} link={link} />;
-        }
-        prevTs = b.item.ts;
-        return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before} />;
-      })}
-      {waiting && <Waiting lang={lang} since={prevTs ?? mounted} />}
+      {out}
     </div>
   );
 }

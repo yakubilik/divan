@@ -14,7 +14,8 @@ import type { AgentMark, Chat, Group, LimitWindow } from '../lib/protocol';
 import { useLogs, type ChatLog } from '../lib/timeline';
 import { OlderHistory } from './OlderHistory';
 import { useFleet } from '../lib/fleet';
-import { AgentFigure } from './Roster';
+import { AgentFace, AgentFigure } from './Roster';
+import { ProviderMark } from './Sidebar';
 import type { PresenceState, Resident } from '../lib/protocol';
 
 /** The chat's name, which is also where it is renamed: pressed, it becomes a
@@ -455,7 +456,8 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
               </div>
             </div>
           )}
-          <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={tickets} busy={busy} />
+          <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={tickets} busy={busy}
+            face={resident ? <AgentFace r={resident} state="idle" size={26} /> : <ProviderMark provider={chat.provider} agent={agent} size={26} />} />
         </div>
       </div>
       {/* The same column the conversation reads in, so the box sits under it. */}
