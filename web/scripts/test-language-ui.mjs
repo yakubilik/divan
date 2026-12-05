@@ -58,8 +58,9 @@ const data = (piece) => {
   const p = piece.trim();
   if (!/[A-Za-z]{2,}/.test(p)) return true;
   if (NAMES.has(p) || NAMES.has(p.toLowerCase())) return true;
-  // A date or a language name the browser wrote in the chosen locale.
-  if (/[çğıöşüÇĞİÖŞÜ]/.test(p) || /^[a-z]{2}(-[A-Z]{2})?$|^[A-Z]{2}$/.test(p)) return true;
+  // A date or a language name the browser wrote in the chosen locale (any
+  // letter only Turkish has, a language tag).
+  if (/[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]/.test(p) || /^[a-z]{2}(-[A-Z]{2})?$|^[A-Z]{2}$/.test(p)) return true;
   if (/^\d{1,2} \p{L}+\.?( \d{4})?( \d{1,2}:\d{2})?$/u.test(p)) return true;
   // A path, a model, a version, an address, a command, `daemon 0.9.0`.
   if (/^[~.…/]|[/@]|^v?\d|^[a-z0-9]+(-[a-z0-9.]+)+$|^[a-z]+ v?\d[\d.]*$| --/.test(p)) return true;
