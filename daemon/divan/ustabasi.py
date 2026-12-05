@@ -1311,7 +1311,9 @@ def followed(after: int) -> tuple[list[dict], int]:
             f"SELECT n.id, n.ticket_id, n.kind, n.text, t.title, t.card, t.repo, {ask}"
             " FROM notifications n LEFT JOIN tickets t ON t.id = n.ticket_id"
             " WHERE n.id > ? ORDER BY n.id", (int(after),)).fetchall()
-        last = conn.execute("SELECT COALESCE(MAX(id), 0) FROM notifications").fetchone()[0]
+        # A writer may append another notice after this SELECT. Only advance
+        # past rows actually read, including ones that do not need a chat.
+        last = rows[-1]["id"] if rows else after
     out = []
     for r in rows:
         chat = (_json(r["card"], {}) or {}).get("origin_chat") or None

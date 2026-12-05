@@ -194,7 +194,7 @@ async def unarchive(srv: Server, dev, heard: list[dict]) -> None:
     await srv.archive_quiet()
     check(archived(srv, cid) == 1, "the filing chat starts archived")
     fake_session(srv, cid)
-    note = {"ticket": 220, "kind": "done", "title": "Auto-archive", "ask": "", "body": "merged",
+    note = {"id": 1, "ticket": 220, "kind": "done", "title": "Auto-archive", "ask": "", "body": "merged",
             "chat": cid}
     real = (ustabasimod.newest_notification, ustabasimod.followed, Server.FOLLOW_STATE,
             Server.FOLLOW_EVERY_S)
@@ -202,7 +202,7 @@ async def unarchive(srv: Server, dev, heard: list[dict]) -> None:
 
     def followed(after):
         served.append(after)
-        return ([note], 1) if len(served) == 1 else ([], 1)
+        return ([note], 1) if after < note["id"] else ([], 1)
 
     ustabasimod.newest_notification = lambda: 0
     ustabasimod.followed = followed

@@ -1212,31 +1212,44 @@ class Server:
             await asyncio.sleep(self.FOLLOW_EVERY_S)
 
     async def _follow_pass(self, after: int) -> int:
-        """Deliver every notification newer than `after` once; the newest id read."""
+        """Deliver in chat order; leave the cursor before any failed notice."""
         got, last = await asyncio.to_thread(ustabasimod.followed, after)
+        blocked_chats, blocked_tickets = set(), set()
         for f in got:
             if f["chat"] and self.db.get_chat(f["chat"]):
+                if f["chat"] in blocked_chats:
+                    continue
                 try:
                     await self.h_chat_send(None, {"chat_id": f["chat"],
                                                   "text": ustabasimod.follow_message(f),
                                                   "client_id": f"ticket-notification:{f['id']}"})
                     log.info("ticket #%s %s: told chat %s", f["ticket"], f["kind"], f["chat"])
                 except Exception:
+                    last = min(last, f["id"] - 1)
+                    blocked_chats.add(f["chat"])
                     log.exception("could not tell chat %s about ticket #%s", f["chat"], f["ticket"])
                 continue
             # The same notification read twice — a cursor that did not reach the
             # disk before a restart — is posted once.
-            if str(f["id"]) in self._notices()["sent"]:
+            if str(f["id"]) in self._notices()["sent"] or f["ticket"] in blocked_tickets:
                 continue
+            cid = None
             try:
                 cid = await self._queue_chat(f["ticket"], f["title"], f["repo"])
+                if cid in blocked_chats:
+                    continue
                 lang = await asyncio.to_thread(ustabasimod.owner_language)
                 await self.h_chat_send(None, {"chat_id": cid,
-                                              "text": ustabasimod.notice_message(f, lang)})
+                                              "text": ustabasimod.notice_message(f, lang),
+                                              "client_id": f"ticket-notification:{f['id']}"})
                 self._notice_sent(f["id"], cid)
                 log.info("notification %s (#%s %s): told queue chat %s",
                          f["id"], f["ticket"], f["kind"], cid)
             except Exception:
+                last = min(last, f["id"] - 1)
+                blocked_tickets.add(f["ticket"])
+                if cid is not None:
+                    blocked_chats.add(cid)
                 log.exception("could not put notification %s in a chat", f["id"])
         return last
 

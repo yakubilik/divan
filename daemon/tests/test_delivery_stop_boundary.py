@@ -6,7 +6,8 @@ import pytest
 from test_delivery_review import Provider, chat, rig, send
 
 
-def test_stop_during_queue_transition(rig):
+@pytest.mark.parametrize("stop_first", [False, True])
+def test_stop_during_queue_transition(rig, stop_first):
     async def exercise():
         host = rig[0]()
         cid = chat(host)
@@ -37,12 +38,17 @@ def test_stop_during_queue_transition(rig):
         gate.set()
         await at_end.wait()
         async with s.lock:
+            if stop_first:
+                stop = asyncio.create_task(s.interrupt())
+                while not s._stopped.is_set():
+                    await asyncio.sleep(.001)
             go_next.set()
-            while not s.lock._waiters:
+            while len(s.lock._waiters or ()) < (2 if stop_first else 1):
                 await asyncio.sleep(.001)
-            stop=asyncio.create_task(s.interrupt())
-            while not s._stopped.is_set():
-                await asyncio.sleep(.001)
+            if not stop_first:
+                stop = asyncio.create_task(s.interrupt())
+                while not s._stopped.is_set():
+                    await asyncio.sleep(.001)
         await stop
         stopped_state=host.db.delivery(cid, 'two')['state']
         finish_prepare.set()

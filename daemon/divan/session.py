@@ -1230,6 +1230,8 @@ class ChatSession:
                             self._turn_id = new_id()
                             self._unsaid = None
                             break
+                        if self._stopped.is_set():
+                            await self._finish(last_preview="Stopped")
                         return
                     text, attachments, seq = self.queued.pop(0)
                     self._stopped.clear()
