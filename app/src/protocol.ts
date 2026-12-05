@@ -225,7 +225,6 @@ export interface PoolSettings {
    *  'never' treats the plan's limit as the limit whatever billing allows. */
   use_overage: 'account' | 'never';
   /** Automatic fallback to metered API accounts; false unless explicitly enabled. */
-  allow_api_fallback?: boolean;
   /** Per sign-in, overriding the default above. One account spending past its
    *  plan while another never touches it is the ordinary case. */
   overage_by_account: Record<string, 'account' | 'never'>;

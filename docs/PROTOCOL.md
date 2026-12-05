@@ -83,7 +83,7 @@ socket, not as the device connecting and disconnecting.
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
 | `limits.get` | `{fresh?}` | `{accounts: {<account_id>: [window, …]}}` — the last word on every plan. With `fresh`, every Claude sign-in is asked of the service first (at most once per three minutes each) |
 | `pool.get` | `{provider?}` | `{settings, accounts}` — see *The account pool* |
-| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, allow_api_fallback, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
+| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
 | `ustabasi.list` | – | `{available, tickets, queue}` — a snapshot of the ustabasi ticket queue, if this computer runs one. `available: false` is the ordinary answer: most computers have no queue, which is not an error and not an empty one. A ticket carries `{id, title, status, stage, round, repo, branch, goal, done_criteria, escalation, verdict, notes, note_count, last_event, …timestamps}`; `status` is one of `queued running done blocked failed cancelled`, and `escalation` is what a stopped worker is waiting to be told (on a finished ticket, its closing report). `queue` is `{last_tick, paused_until}` — the supervisor stamps `last_tick` at the start of every tick, and a stale one means the queue is not running whatever the tickets say. Read-only, and read straight from that queue's own database |
 | `ustabasi.note` | `{id, text}` | `{ok, message}` — answer a ticket that stopped to ask. Runs the queue's own CLI: the note is appended, the escalation cleared and a blocked or failed ticket put back in front of the worker, which is that program's sequence to define rather than this one's to copy. The only write this daemon makes to that queue — starting work, cancelling it and editing a card all stay on the other side of that CLI. `error: ustabasi_refused` with the CLI's own words when it says no |
 | `ustabasi.run` | `{id, cursor?}` | `{available, reason, run, events, cursor, reset, live, caught_up, size}` — what the agent on that ticket has printed, a page at a time. Every run writes the model's stream-json to a file that is hundreds of kilobytes long by the time a worker is done, so a first open (no cursor, or one naming another run) answers with the **end** of it and `reset: true`; every later call with the cursor it gave back answers with what has been appended since, and a poll that finds nothing is a couple of hundred bytes and an empty `events`. A page is capped in records **and** in bytes, and a reader that has fallen further behind than one page is moved up to the end with `reset: true` rather than made to read its way there. `cursor` is `<run directory name>:<byte offset>` and carries no path. `live` is a run that is still being written — the ticket is running and the queue has not written its exit code. `reason` is the silence, where there is one: `no_queue`, `no_ticket`, `never_run` (nobody has been handed this ticket yet), `no_log`; each answers the same shape, with no events, no cursor and `caught_up: true`. Read-only |
@@ -850,7 +850,7 @@ to stay on one sign-in.
 `pool.get` answers with both halves:
 
 ```
-settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", allow_api_fallback: false, overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
+settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
 accounts  [{account_id, provider, label, blocked, window, until, utilization, on_overage, spending, step, margin, strict, unknown}, …]
 ```
 
@@ -865,12 +865,11 @@ same 5% would be most of a working day. Pay-as-you-go rescues it — a sign-in t
 is reported `on_overage`, not blocked — unless `use_overage` is `"never"`. An
 account nobody has run is `unknown`: it is tried, not assumed full.
 
-`allow_api_fallback` defaults to `false`: automatic account selection and
-authentication recovery exclude metered API accounts unless explicitly enabled.
-This is separate from subscription overage policy, even when the pool is off.
-OAuth setup tokens remain subscription sign-ins. Explicitly selecting an API
-account for a chat is still supported; this switch governs automatic fallback.
-The phone and panel expose the switch with its separate billing consequence.
+Automatic account selection never picks a metered API account: not the pool,
+not authentication recovery, not a never-run Claude chat moving to Codex, and
+not even when the pool is off. There is no switch for it. OAuth setup tokens
+remain subscription sign-ins. Selecting an API account for a chat by hand is
+still supported.
 
 `"never"` is the setting with money behind it, and it is decided **per sign-in**:
 `overage_by_account` overrides `use_overage` for one account, so one can spend

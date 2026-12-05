@@ -126,16 +126,6 @@ function HostPool({ hostKey, slot }: {
                 value: Number((value * 100).toFixed(4)) })}
             </div>
           ))}
-          {typeof view.settings.allow_api_fallback === 'boolean' ? <>
-          <Choice label={t('poolApiFallback')}
-            value={view.settings.allow_api_fallback ? 'on' : 'off'}
-            options={[{ key: 'off', label: t('poolApiFallbackOff') },
-                      { key: 'on', label: t('poolApiFallbackOn') }]}
-            onChange={(v) => void set({ allow_api_fallback: v === 'on' })} />
-          <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
-            {t('poolApiFallbackHint')}
-          </div>
-          </> : <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>{t('poolApiFallbackUnavailable')}</div>}
           {!!blocked.length && (
             <div style={{ ...mono, fontSize: 11.5, color: T.ink3 }}>
               {blocked.map((a) => `${a.label} is out${a.until ? ` until ${new Date(a.until * 1000)

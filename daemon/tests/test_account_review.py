@@ -512,7 +512,7 @@ def test_codex_auth_failure_reaches_session_recovery(host, tmp_path, monkeypatch
     asyncio.run(go())
 
 
-def test_api_fallback_is_explicit_and_separate_from_overage(host):
+def test_api_keys_are_never_an_automatic_fallback(host):
     async def go():
         a = host.accounts['a']
         host.accounts = {'a': a, 'b': replace(a, id='b', api_key='dummy-metered', plan='api')}
@@ -524,16 +524,14 @@ def test_api_fallback_is_explicit_and_separate_from_overage(host):
         # Selecting a metered account explicitly is not an automatic fallback.
         assert await host._pool_pick({'provider': 'claude', 'account_id': 'b'}) is None
         assert host._account('b', 'claude') is host.accounts['b']
+        # There is no switch that turns automatic API use on.
         await host.h_pool_set(None, {'allow_api_fallback': True})
-        assert host.cfg.pool['allow_api_fallback'] is True
-        assert await host._pool_plan('claude', 'a') == 'b'
-        assert await host._first_signed_in('claude', {'a'}) == 'b'
-        host.pool.settings.allow_api_fallback = False
+        assert 'allow_api_fallback' not in host.cfg.pool
+        assert isinstance(await host._pool_plan('claude', 'a'), pool.Stop)
         host.accounts['b'] = replace(a, id='b', api_key='sk-ant-oat-x', plan='subscription')
         assert host.pool.candidates('claude', {'a'}) == ['b']
         block(host, 'b')
         assert await host._first_signed_in('claude', {'a'}) is None
-        assert not pool.Settings.from_dict({'allow_api_fallback': 'yes'}).allow_api_fallback
     asyncio.run(go())
 
 
@@ -571,8 +569,8 @@ def test_codex_login_status_identifies_metered_accounts(monkeypatch, tmp_path):
     assert a.logged_in and a.plan == 'api'
     candidates = pool.Pool(pool.Settings(), lambda: {'c': a}, lambda _: [])
     assert candidates.candidates('codex') == []
-    candidates.settings.allow_api_fallback = True
-    assert candidates.candidates('codex') == ['c']
+    assert pool.Pool(pool.Settings(use_overage='account'), lambda: {'c': a},
+                     lambda _: []).candidates('codex') == []
 
 
 def test_successful_credential_refresh_leaves_running_turn_intact(host, tmp_path):
