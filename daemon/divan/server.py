@@ -5021,9 +5021,11 @@ class Server:
         # Started here because it starts with the daemon: Starlette 1.x has no
         # on_startup, and the office has to be listening before anybody looks.
         await self._start_office()
+        self._warm_talk()
         while True:
             await asyncio.sleep(60)
             await self._start_office()
+            self._warm_talk()
             try:
                 await self.sessions.reap_idle()
             except Exception as exc:
@@ -5040,6 +5042,22 @@ class Server:
             # other chores do not wait for it.
             if self._hermes_upkeep is None or self._hermes_upkeep.done():
                 self._hermes_upkeep = asyncio.create_task(self.hermes_upkeep())
+
+    def _warm_talk(self) -> None:
+        """The talk engine loaded before anybody taps the mic (`talk_resident`):
+        its own task, because a start that loads models takes seconds."""
+        task = getattr(self, "_talk_warm", None)
+        if task is not None and not task.done():
+            return
+
+        async def warm() -> None:
+            try:
+                did = await self.talk.warm()
+                if did in ("started",):
+                    log.info("talk engine: started to keep the speech model warm")
+            except Exception as exc:
+                log.warning("talk engine warm-up: %s", exc)
+        self._talk_warm = asyncio.create_task(warm())
 
     async def hermes_upkeep(self) -> None:
         """Hermes Agent's own upkeep, once an hour: the chats taken into its
