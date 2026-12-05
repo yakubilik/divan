@@ -93,6 +93,11 @@ class FakeSocket {
     let data = {};
     let type = 'ok';
     switch (req.type) {
+      case 'device.revoke_self':
+        this.revokeReply = (type = 'ok') => this.onmessage?.({ data: JSON.stringify({
+          id: req.id, type, data: type === 'ok' ? {} : { message: 'Fixture refusal' },
+        }) });
+        return;
       case 'hello': data = { host: { name }, catalog: null }; break;
       case 'host.info': data = { name }; break;
       case 'chat.list': data = { chats: [], groups: [] }; break;
@@ -240,7 +245,7 @@ ok('it comes back by itself, without pairing again', back);
 
 group('unpairing a peer');
 const sentBefore = sent.length;
-useFleet.getState().removeHost('100.117.81.91:8790');
+await useFleet.getState().removeHost('100.117.81.91:8790');
 await tick();
 ok('it is removed from the directory on the serving computer',
   sent.slice(sentBefore).some((r) => r.type === 'fleet.remove' && r.data.id === 'p2' && r.url.startsWith(`wss://${HOME}/ws`)));
@@ -292,6 +297,42 @@ ok('one the directory no longer has is waited for only until the directory answe
   waited && fifth.getState().pending === null && !!fifth.getState().hosts[fifth.getState().focus]
   && !store.has('rac.focus'),
   JSON.stringify([waited, fifth.getState().pending, fifth.getState().focus]));
+
+group('direct removal waits for revocation and preserves failed pairings');
+globalThis.location.protocol = 'http:';
+const direct = { host: 'direct.example', port: 8790, token: 'dummy-direct-token', name: 'Direct' };
+const directKey = hostKey(direct);
+useFleet.getState().addHost(direct);
+await until(() => useFleet.getState().hosts[directKey]?.status === 'online');
+const directSocket = sockets.findLast((s) => s.url.includes('token=dummy-direct-token'));
+const savedDirect = () => JSON.parse(store.get('rac.hosts')).some((h) => h.token === direct.token);
+let removal = useFleet.getState().removeHost(directKey).then(() => null, (e) => e);
+await until(() => !!directSocket.revokeReply);
+ok('revocation is written on the open socket while the pairing is still saved',
+  directSocket.readyState === 1 && savedDirect() && !!useFleet.getState().hosts[directKey]);
+directSocket.revokeReply('error');
+ok('a server failure leaves the credential and socket available for retry',
+  await removal instanceof Error && savedDirect() && directSocket.readyState === 1);
+directSocket.revokeReply = null;
+removal = useFleet.getState().removeHost(directKey);
+await until(() => !!directSocket.revokeReply);
+directSocket.revokeReply();
+ok('only the acknowledgement permits closing and forgetting the direct pairing',
+  await removal === 'revoked' && directSocket.readyState === 3 && !savedDirect()
+  && !useFleet.getState().hosts[directKey]);
+
+useFleet.getState().addHost(direct);
+await until(() => useFleet.getState().hosts[directKey]?.status === 'online');
+const dropping = sockets.findLast((s) => s.url.includes('token=dummy-direct-token'));
+removal = useFleet.getState().removeHost(directKey).then(() => null, (e) => e);
+await until(() => !!dropping.revokeReply);
+dropping.drop(1006);
+ok('a connection loss before acknowledgement keeps the pairing saved',
+  await removal instanceof Error && savedDirect());
+const beforeLocal = sent.filter((r) => r.type === 'device.revoke_self').length;
+ok('offline forgetting is explicitly local and sends no revocation',
+  await useFleet.getState().removeHost(directKey) === 'local' && !savedDirect()
+  && sent.filter((r) => r.type === 'device.revoke_self').length === beforeLocal);
 
 console.log(failures ? `\n${failures} failed` : '\nall good');
 process.exit(failures ? 1 : 0);

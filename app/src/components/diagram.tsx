@@ -1,3 +1,4 @@
+import { cacheKey, diagramSizes as drawn, diagramFailures as failed, NEGATIVE_CACHE_MS } from '../render-cache';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { WebView } from 'react-native-webview';
@@ -16,8 +17,6 @@ export const DIAGRAM_PLACEHOLDER_H = 180;
  *  back to a diagram (the list unmounts what is off screen) opens it at its
  *  own size at once instead of growing it out of the placeholder again, and
  *  one that failed does not wait another five seconds to say so. */
-const drawn = new Map<string, { w: number; h: number }>();
-const failed = new Set<string>();
 
 /** A ```mermaid block, drawn: the bundled mermaid in a WebView of its own,
  *  exactly as tall as the drawing, as wide as the bubble, and scrolled
@@ -27,12 +26,13 @@ const failed = new Set<string>();
 export function Diagram({ code }: { code: string }) {
   const c = useColors();
   // A new theme or a new text is a new drawing.
-  return <DiagramView key={`${c.scheme}\n${code}`} code={code} />;
+  return <DiagramView key={cacheKey(`${c.scheme}\n${code}`)} code={code} />;
 }
 
 function DiagramView({ code }: { code: string }) {
   const c = useColors();
   const T = useT();
+  const generation = useRef(drawn.generation).current;
   const id = `${c.scheme}\n${code}`;
   const [size, setSize] = useState(() => drawn.get(id) ?? null);
   const [broken, setBroken] = useState(() => failed.has(id));
@@ -44,7 +44,7 @@ function DiagramView({ code }: { code: string }) {
   const guard = useMemo(() => diagramNavGuard(), [round]);
   const done = useRef(!!(size || broken));
 
-  const fail = () => { done.current = true; failed.add(id); setBroken(true); };
+  const fail = () => { done.current = true; if (generation === drawn.generation) failed.set(id, true, NEGATIVE_CACHE_MS); setBroken(true); };
 
   useEffect(() => {
     if (done.current) return;
@@ -83,7 +83,7 @@ function DiagramView({ code }: { code: string }) {
               if (!m) return;
               if (m.t === 'error') { fail(); return; }
               done.current = true;
-              drawn.set(id, { w: m.w, h: m.h });
+              if (generation === drawn.generation) drawn.set(id, { w: m.w, h: m.h });
               setSize({ w: m.w, h: m.h });
             }}
             onError={() => { if (!size) fail(); }}

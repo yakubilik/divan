@@ -75,12 +75,12 @@ part_daemon() {
   # another folder: a borrowed venv's own `divan` is the main checkout's.
   PYTHONPATH="$ROOT/daemon"; export PYTHONPATH
   cd "$ROOT/daemon" && "$PYTHON" -c "import divan, divan.server" \
-    && PYTHON="$PYTHON" sh scripts/ci.sh && "$PYTHON" -m pytest -q tests
+    && PYTHON="$PYTHON" sh scripts/ci.sh
 }
 
 part_app() {
   cd "$ROOT/app" && npx tsc --noEmit \
-    && node scripts/test-login-web.cjs && node scripts/test-ustabasi.cjs
+    && PY="$PYTHON" npm test
 }
 
 part_web() {

@@ -52,6 +52,8 @@ ap.add_argument("--host", default="127.0.0.1")
 ap.add_argument("--drop-ack", action="store_true",
                 help="a chat.send whose text has [drop-ack] in it is accepted, and then its socket "
                      "is closed before the answer goes out — once per client id (#292)")
+ap.add_argument("--outbox", action="store_true",
+                help="finish dummy turns immediately and persist each provider attempt for outbox assertions")
 ap.add_argument("--fill-chats", type=int, default=0)
 ap.add_argument("--big-chat-mb", type=float, default=0)
 ap.add_argument("--sndbuf", type=int, default=0)
@@ -64,8 +66,17 @@ import uvicorn                                          # noqa: E402
 import divan.config as config_mod                       # noqa: E402
 from divan.config import Config                         # noqa: E402
 from divan.server import Server                         # noqa: E402
+from divan.providers.demo import DemoProvider            # noqa: E402
+from divan.providers.base import TurnResult              # noqa: E402
 
 log = logging.getLogger("rac.soak")
+
+
+async def outbox_turn(self, prompt, attachments=None):
+    # Count actual provider entry, not timeline acceptance. This dummy returns
+    # immediately so later messages cannot hide in an approval queue.
+    await self.emit("soak.provider", {"text": prompt, "attachments": attachments or []}, True)
+    return TurnResult(self._session_id, None, None, 0, 1)
 
 
 async def main() -> None:
@@ -78,6 +89,8 @@ async def main() -> None:
     cfg.bind = ["127.0.0.1"]
     cfg.auto_update = False
     cfg.demo = True
+    if args.outbox:
+        DemoProvider.run = outbox_turn
     if state.exists():
         known = json.loads(state.read_text())
     else:

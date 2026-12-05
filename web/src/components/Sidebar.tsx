@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../lib/i18n';
+import { Button } from '../ui/divan';
 import { C, R, SHADOW } from '../lib/theme';
 import { Dot, Icon, P, Pulse, mono } from '../ui/kit';
 import { ago, titleParts, uptime } from '../lib/format';
@@ -519,7 +521,17 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
   const list = useMemo(() => {
     const q = needle(query);
     if (project) return projectSections(hosts, project.ids, q, now);
-    if (fleetWide) return fleetSections(hosts, hostOrder, q);
+    if (fleetWide) return [
+      ...fleetSections(hosts, hostOrder, q),
+      ...hostOrder.flatMap((key) => {
+        const h = hosts[key];
+        if (!h) return [];
+        return hostSections({ chats: h.chats.filter((c) => c.archived), groups: [], hostKey: key,
+          query, who: null, names: [], saved: [], now }).map((s) => ({
+          ...s, key: `${key}/${s.key}`, title: `${hostName(h)} · ${s.title}`,
+        }));
+      }),
+    ];
     if (!slot) return [] as Section[];
     // An agent's home chat is in the roster above, as the agent: not twice.
     const homes = new Set((slot.residents ?? []).map((r) => r.home_chat_id).filter(Boolean));
@@ -529,6 +541,13 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
                           agents: slot.agentMarks });
   }, [fleetWide, hosts, hostOrder, slot?.chats, slot?.groups, slot?.agentMarks, slot?.residents, focus, query, now, saved.join('\n'),
       project?.ids, who, names]);
+  const archiveHosts = (project ? Object.keys(project.ids) : fleetWide ? hostOrder : focus ? [focus] : [])
+    .filter((key) => hosts[key]?.archiveMore);
+  const archiveOpen = !!query.trim()
+    || list.some((s) => s.kind === 'archive' && collapsed[s.key] === false);
+  const moreArchive = () => {
+    if (archiveOpen) for (const key of archiveHosts) void useFleet.getState().loadArchive(key);
+  };
   // Groups belong to one computer, so there is one to make only while the list
   // is one computer's.
   const canGroup = !!slot && !!focus && !fleetWide && !project;
@@ -686,7 +705,10 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
         </div>
       )}
 
-      <div style={{ flex: 1, overflowY: 'auto', padding: '0 8px 8px' }}>
+      <div onScroll={(e) => {
+        const el = e.currentTarget;
+        if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) moreArchive();
+      }} style={{ flex: 1, overflowY: 'auto', padding: '0 8px 8px' }}>
         {list.map((s) => {
           // The archive is everything that is not today, so it starts shut —
           // except under a search, which is looking through it.
@@ -730,7 +752,10 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
               <div style={{ display: 'flex', alignItems: 'center' }}>
               <button
                 type="button"
-                onClick={() => setCollapsed((c) => ({ ...c, [s.key]: !shut }))}
+                onClick={() => {
+                  setCollapsed((c) => ({ ...c, [s.key]: !shut }));
+                  if (shut && s.kind === 'archive') void useFleet.getState().loadArchive(s.hostKey);
+                }}
                 // A heading is picked up and put down above or below another.
                 draggable={canMove && s.kind !== 'archive'}
                 onDragStart={(e) => setSectionDrag(e.dataTransfer, s.key)}
@@ -816,6 +841,15 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
             </div>
           );
         })}
+        {!!query.trim() && archiveHosts.length > 0 && <p style={{ fontSize: 12, color: C.mute }}>{t('archiveSearchScope')}</p>}
+        {(archiveOpen || !list.length) && archiveHosts.map((key) => (
+          <div key={key}>
+            <Button small face="outline" disabled={hosts[key].archiveLoading || hosts[key].status !== 'online'}
+              onClick={() => { void useFleet.getState().loadArchive(key); }}
+              label={`${t(hosts[key].archiveLoading ? 'loadingArchive' : 'loadArchive')}${(fleetWide || project) ? ` · ${hostName(hosts[key])}` : ''}`} />
+            {hosts[key].archiveError && <p role="alert">{hosts[key].archiveError}</p>}
+          </div>
+        ))}
         {(slot || fleetWide || project) && !list.length && (
           <div style={{ padding: '24px 12px', fontSize: 13, color: C.mute, textAlign: 'center' }}>
             {query ? 'No chat matches' : 'No chats yet'}

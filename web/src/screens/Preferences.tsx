@@ -1,3 +1,4 @@
+import { modelEfforts } from '../lib/model-settings';
 /** This computer: everything one paired machine keeps, and the one setting
  *  that is this browser's.
  *
@@ -34,7 +35,7 @@ import { hostAddr, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from '../lib/prefs';
 import { installTool, listAgents, pairComputer, parsePairing, setDefaultCwd, toolStatus } from '../lib/actions';
 import {
-  availability, dictateEngine, dictateLang, install, langChoices, langName,
+  availability, cloudSpeechAllowed, setCloudSpeechAllowed, dictateEngine, dictateLang, install, langChoices, langName,
   setDictateEngine, setDictateLang, support, type Availability, type EnginePref,
 } from '../lib/dictate';
 import { errText, t } from '../lib/i18n';
@@ -46,7 +47,7 @@ import type {
 import { refusalText } from '../lib/refusal';
 import { signInState, signInWords } from '../lib/machine';
 import { START, inFlight, looksLikeEmailCode, sameSignIn, step } from '../lib/signin';
-import { left as leftWords } from './Accounts';
+import { left as leftWords } from '../lib/account-display';
 
 /** The daemon labels the machine's own account in English ("This computer's
  *  account") because it has no idea who is asking. i18n already carries the
@@ -614,6 +615,8 @@ function HostsSection() {
   const [text, setText] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [doomed, setDoomed] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [removal, setRemoval] = useState<string | null>(null);
 
   const add = () => {
     const cfg = parsePairing(text);
@@ -626,8 +629,9 @@ function HostsSection() {
     <>
       <Head
         title="Computers"
-        hint="The panel connects to every paired computer at once. Removing one revokes this browser’s pairing on that computer and forgets it here; nothing else on it is touched."
+        hint={t('removeHostHint')}
       />
+      {removal && <div role="status">{removal}</div>}
 
       {order.map((k) => {
         const slot = hosts[k];
@@ -643,7 +647,7 @@ function HostsSection() {
               right={
                 <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <StatusDot state={st.state} hollow={slot.status !== 'online'} />
-                  <Button small face="outline" label="Remove" onClick={() => setDoomed(k)} />
+                  <Button small face="outline" label="Remove" disabled={removing} onClick={() => setDoomed(k)} />
                 </span>
               }
             />
@@ -678,10 +682,18 @@ function HostsSection() {
 
       {doomed && (
         <Confirm
-          title="Remove this computer?"
-          body={`${hosts[doomed]?.info?.name || hosts[doomed]?.cfg.name || doomed} leaves this panel, and this browser's pairing is revoked on it so the token stops working. Nothing else on that computer is touched — pair again to add it back.`}
+          title={`${t('removeHost')}: ${hosts[doomed]?.info?.name || hosts[doomed]?.cfg.name || doomed}?`}
+          body={t(hosts[doomed]?.cfg.via ? 'removeHostDirectory'
+            : hosts[doomed]?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline')}
           action="Remove"
-          onConfirm={() => removeHost(doomed)}
+          onConfirm={() => {
+            setRemoving(true);
+            setRemoval(t('removingHost'));
+            void removeHost(doomed).then(
+              (result) => setRemoval(t(result === 'revoked' ? 'removeHostRevoked' : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone')),
+              () => setRemoval(t('removeHostFailed')),
+            ).finally(() => setRemoving(false));
+          }}
           onClose={() => setDoomed(null)}
         />
       )}
@@ -1257,11 +1269,11 @@ function DefaultsSection({ hostKey, slot }: { hostKey: string; slot: HostSlot })
             />
           )}
         </Setting>
-        {!!pc?.efforts?.length && (
+        {!!modelEfforts(pc, now.model).length && (
           <Setting title="Effort">
             <Choice
               label="Effort" value={now.effort ?? ''}
-              options={pc.efforts.map((e) => ({ key: e, label: e }))}
+              options={modelEfforts(pc, now.model).map((e) => ({ key: e, label: e }))}
               onChange={(e) => setProviderDefaults(hostKey, provider, { effort: e })}
             />
           </Setting>
@@ -1391,6 +1403,7 @@ function AboutSection({ slot, whole }: {
  *  offered.
  */
 function DictationRows() {
+  const [cloud, setCloud] = useState(cloudSpeechAllowed);
   const [lang, setLang] = useState(dictateLang);
   const [engine, setEngine] = useState(dictateEngine);
   const [state, setState] = useState<Availability | null>(null);
@@ -1419,13 +1432,21 @@ function DictationRows() {
       : state === 'downloadable'
         ? `This browser can fetch a ${langName(lang)} model and then run it here. A few hundred megabytes, once.`
         : state === 'cloud'
-          ? `This browser has no ${langName(lang)} model of its own, so it will send the audio to its maker's speech service.`
+          ? `This browser has no ${langName(lang)} model of its own, so cloud recognition requires your permission to send audio to its maker's speech service.`
           : state === 'whisper'
             ? 'Whisper runs on the computer the chat is on. Nothing is sent anywhere else, and the words arrive a phrase at a time, each time you pause.'
             : 'Nothing here can turn speech into text, so the composer draws no microphone.';
 
   return (
     <>
+      <Setting title={t('cloudSpeechAllow')}>
+        <label>
+          <input type="checkbox" checked={cloud} onChange={(e) => {
+            setCloudSpeechAllowed(e.target.checked); setCloud(cloudSpeechAllowed());
+          }} />
+          {t('cloudSpeechConsent')}
+        </label>
+      </Setting>
       <Setting title="Dictation language">
         <Select
           label="Dictation language" value={lang}

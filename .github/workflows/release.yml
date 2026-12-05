@@ -73,28 +73,36 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            web/package-lock.json
 
       - name: Daemon installs and imports
         run: |
-          uv pip install --system -e daemon
+          uv pip install --system -e daemon "pytest>=8"
           python -c "import divan, divan.server as s; print(divan.__version__)"
-      - name: Daemon tests
+      - name: Offline daemon tests
         working-directory: daemon
+        run: sh scripts/ci.sh
+      - name: Offline app tests
+        working-directory: app
         run: |
-          for t in test_pool test_preamble test_replay test_session test_stream test_fanout test_attachments test_ustabasi; do
-            python "scripts/$t.py"
-          done
+          npm ci --legacy-peer-deps
+          npx tsc --noEmit
+          PY="$(command -v python)" npm test
 
       - name: Panel builds
-        run: npm ci && npm run build
+        run: npm ci && npm run build && npm test
         working-directory: web
       - name: The panel build is clean
         run: |
@@ -106,6 +114,8 @@ jobs:
         # installed without a git checkout, which is the only reason the
         # packaged __version__ constant exists at all.
         run: uv build --out-dir dist daemon
+      - name: The release wheel carries the complete panel
+        run: python scripts/check-wheel.py dist/*.whl
       - uses: actions/upload-artifact@v4
         with:
           name: dist

@@ -76,5 +76,10 @@ build-backend = "hatchling.build"
 [tool.hatch.metadata]
 allow-direct-references = true
 
+# The panel is built before release packaging and is intentionally gitignored.
+# Carry it through the sdist too: uv builds the release wheel from that archive.
+[tool.hatch.build]
+artifacts = ["divan/webui/**"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["divan"]

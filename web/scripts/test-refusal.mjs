@@ -75,7 +75,7 @@ globalThis.fetch = async (url) => {
 };
 
 const lib = (p) => import(pathToFileURL(join(out, 'src', 'lib', p)).href);
-const { RacClient, callOnce } = await lib('ws.js');
+const { RacClient } = await lib('ws.js');
 const { REFUSAL_TEXT, parseRefusal, refusalText } = await lib('refusal.js');
 const { resetPacks } = await lib('lang.js');
 const packs = createRequire(import.meta.url)('../../scripts/lang.cjs');
@@ -120,13 +120,12 @@ group('after a 4401 nothing that carries the token is sent');
   for (const [name, run] of [
     ['upload', () => actions.upload(key, 'c1', file)],
     ['dictate', () => actions.dictate(key, pcm, '', 'en')],
-    ['callOnce', () => callOnce(cfg.host, cfg.port, cfg.token, 'ping')],
     ['call', () => c.call('ping')],
   ]) {
     try { await run(); calls.push(`${name}: went through`); } catch (e) { calls.push(`${name}: ${e.message}`); }
   }
   actions.warmDictation(key);
-  ok('no reconnect, no second client, no callOnce socket', sockets.length === before.sockets,
+  ok('no reconnect or second client socket', sockets.length === before.sockets,
     `${sockets.length - before.sockets} new`);
   ok('no fetch for /upload, /dictate or /dictate/warm', fetched.length === before.fetched,
     JSON.stringify(fetched.slice(before.fetched)));
@@ -140,7 +139,7 @@ group('a 401 over HTTP stops the socket too');
 {
   const cfg = host('locked-token', '100.64.0.10');
   const key = seat(cfg);
-  answer = { status: 401, body: { detail: 'locked:1790000000:203.0.113.5' } };
+  answer = { status: 401, body: { detail: `locked:${Date.now() / 1000 + 60}:203.0.113.5` } };
   let said = '';
   try { await actions.upload(key, 'c1', file); } catch (e) { said = e.message; }
   answer = { status: 200, body: {} };
@@ -149,7 +148,8 @@ group('a 401 over HTTP stops the socket too');
   const n = sockets.length;
   const c = new RacClient();
   c.connect(cfg.host, cfg.port, cfg.token);
-  ok('and a socket for that token is never opened', sockets.length === n && c.refusal?.kind === 'locked');
+  ok('a socket is not opened while the lock is active', sockets.length === n && c.refusal?.kind === 'locked');
+  c.disconnect();
 }
 
 group('a different token is not caught by somebody else\'s refusal');
