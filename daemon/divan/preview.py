@@ -18,7 +18,13 @@ Three things keep this from being a proxy to anything:
   door is the one the request must come in by: a tunnel device's cookie is good
   only through the tunnel, any other only off it, exactly as for its token;
 * the daemon's own credentials never reach the dev server: a device token, the
-  preview cookie, Cloudflare Access's cookie and header are taken off first.
+  preview cookie, Cloudflare Access's cookie and header are taken off first;
+* a preview is served on a hostname of its own, `preview_host`, never on the
+  panel's (`HostGate`). The panel keeps device tokens in the browser's storage
+  for its origin, and a previewed page runs any script its dependencies bring:
+  on the panel's origin that script could read them and drive the person's
+  agents. So the preview host answers nothing but `/preview/`, every other
+  host refuses `/preview/`, and with no `preview_host` there are no previews.
 
 The ticket and the cookie are signed with a key of their own beside the config
 (`preview.key`), so the CLI can mint a ticket the running daemon accepts without
@@ -38,6 +44,8 @@ import socket
 import time
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from .security import Told
 
 log = logging.getLogger("divan.preview")
 
@@ -443,3 +451,125 @@ async def pump_ws(client, upstream, still_paired) -> None:
             await client.close(code=1000 if code in _UNSENDABLE else code)
         except Exception:  # noqa: BLE001 - the browser already went
             pass
+
+
+# ── whose origin ──────────────────────────────────────────────────────────
+def _host_port(value: str) -> tuple[str, int | None]:
+    """`name`, `name:port`, `[v6]:port` as (lowercase name, port or None)."""
+    v = str(value or "").strip().lower()
+    port: int | None = None
+    if v.startswith("["):
+        name, _, rest = v[1:].partition("]")
+        if rest.startswith(":") and rest[1:].isdigit():
+            port = int(rest[1:])
+    elif v.count(":") == 1:
+        name, _, p = v.partition(":")
+        if p.isdigit():
+            port = int(p)
+    else:
+        name = v
+    return name.rstrip("."), port
+
+
+def is_host(value: str | None, setting: str) -> bool:
+    """Whether a `Host` value names the preview host. A setting without a port
+    matches the name on any port; one with a port, only that port."""
+    want, want_port = _host_port(setting)
+    if not want or not value:
+        return False
+    name, port = _host_port(value)
+    return name == want and (want_port is None or port == want_port)
+
+
+def origin_host(origin: str | None) -> str | None:
+    """The `host[:port]` of an `Origin` header, or None."""
+    if not origin or origin == "null":
+        return None
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return None
+    return parts.netloc or None
+
+
+def is_preview_path(path: str) -> bool:
+    return path == "/preview" or path.startswith("/preview/")
+
+
+def origin_for(setting: str, tunnel: bool, daemon_port: int) -> str | None:
+    """Where a link to a preview opens: `https://<preview_host>` through the
+    tunnel, `http://<preview_host>:<daemon port>` off it (unless the setting
+    names its own port). None while `preview_host` is empty."""
+    raw = str(setting or "").strip().rstrip("/")
+    if not raw:
+        return None
+    name, port = _host_port(raw)
+    if not name:
+        return None
+    host = f"[{name}]" if ":" in name else name
+    if tunnel:
+        return f"https://{host}" + (f":{port}" if port else "")
+    return f"http://{host}:{port or daemon_port}"
+
+
+class HostGate:
+    """Keep previews and the panel on two origins (docs/PREVIEW.md).
+
+    A request is the preview host's when its `Host` is `preview_host`, or when
+    it carries an `Origin` on that host: a page under preview names itself in
+    every WebSocket handshake and every cross-origin call it makes, and a
+    proxy in front (the tunnel's door on a shared Mac) may rewrite `Host` on a
+    WebSocket but not the browser's `Origin`. Such a request gets nothing but
+    `/preview/`: not the panel, its assets, `/ws`, `/files`, `/upload`,
+    `/screen.jpg`, nor anything else. Every other request gets everything but
+    `/preview/`, which is refused there, and refused everywhere while
+    `preview_host` is empty.
+
+    Pure ASGI like `TunnelGate`, so a WebSocket is held to it too.
+    """
+
+    def __init__(self, app, cfg) -> None:
+        self.app = app
+        self.cfg = cfg
+        self._told = Told()
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        self.cfg.refresh_preview_host()
+        setting = self.cfg.preview_host
+        host = origin = None
+        for name, value in scope.get("headers") or []:
+            low = name.lower()
+            if low == b"host":
+                host = value.decode("latin-1")
+            elif low == b"origin":
+                origin = value.decode("latin-1")
+        by_host = is_host(host, setting)
+        by_origin = is_host(origin_host(origin), setting)
+        wanted = is_preview_path(scope.get("path") or "")
+        if wanted and (by_host or (by_origin and scope["type"] == "websocket")):
+            await self.app(scope, receive, send)
+            return
+        if not wanted and not by_host and not by_origin:
+            await self.app(scope, receive, send)
+            return
+        if wanted:
+            why = ("previews are off: set preview_host in config.toml (docs/PREVIEW.md)"
+                   if not str(setting or "").strip() else "previews are served on their own host only")
+        else:
+            why = "this host serves previews only"
+            self._told(f"{host}", "request for %s on the preview host refused", scope.get("path"))
+        await refuse(scope, send, 403, why)
+
+
+async def refuse(scope, send, status: int, text: str) -> None:
+    """A plain one-line refusal, or a WebSocket closed before its handshake."""
+    if scope["type"] == "websocket":
+        await send({"type": "websocket.close", "code": 1008})
+        return
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"text/plain; charset=utf-8"),
+                            (b"cache-control", b"no-store")]})
+    await send({"type": "http.response.body", "body": (text + "\n").encode()})

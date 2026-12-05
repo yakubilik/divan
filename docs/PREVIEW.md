@@ -6,8 +6,11 @@ computer, so `http://localhost:5173` is useless to them. The daemon therefore
 shows that server through its own door:
 
 ```
-https://<your door>/preview/<port>/<path>   ->   http://127.0.0.1:<port>/<path>
+https://<preview host>/preview/<port>/<path>   ->   http://127.0.0.1:<port>/<path>
 ```
+
+The preview host is a second hostname for the same daemon, never the one the
+panel is opened on (see "The preview host" below).
 
 HTTP of every method and WebSockets (hot reload) are passed on in both
 directions, streamed: a large download or a server-sent event stream is not
@@ -16,10 +19,64 @@ registered in `daemon/divan/server.py`.
 
 ## Setting it up
 
-Nothing to switch on. A preview is only reachable with a link minted for a
-device, and only to the ports this daemon is allowed to reach.
+Two settings in `~/.divan/config.toml`: the hostname previews are served on
+(required, previews are off without it) and the ports they may reach (with a
+default). Beyond that, a preview is only reachable with a link minted for a
+device.
 
-**The ports.** `preview_ports = "LO-HI"` in `~/.divan/config.toml`. Without it
+### The preview host
+
+```toml
+preview_host = "divan-preview.example.dev"
+```
+
+**Why a second hostname.** The panel keeps its device tokens in the browser's
+storage for the panel's origin (`localStorage` key `rac.hosts`,
+`web/src/lib/fleet.ts`). A page under preview runs whatever script the
+prototype and every one of its npm dependencies bring. Served on the panel's
+own host, that script would be same-origin with the panel: it could read those
+tokens, and because the browser already holds the Access cookie for that host,
+open `/ws` as the person and drive their agents. Stripping headers cannot fix
+that; only a different origin can. So:
+
+* On `preview_host` the daemon serves **only** `/preview/<port>/...`. The
+  panel, its assets, `/ws`, `/talk`, `/files`, `/upload`, `/screen.jpg`,
+  `/health` and every other route answer **403** (a WebSocket is closed before
+  its handshake), with a valid token or without one.
+* On **any other** host `/preview/` answers **403**
+  (`previews are served on their own host only`).
+* With `preview_host` empty, `/preview/` answers **403** everywhere
+  (`previews are off`), `preview.open` answers `previews_off` and
+  `divan preview` refuses to print a link. Previews never fall back to the
+  panel's origin.
+* The preview cookie has no `Domain` attribute, so the browser keeps it to the
+  preview host and never sends it to the panel's.
+
+A request counts as the preview host's when its `Host` is `preview_host` (a
+value without a port matches any port; `name:port` only that port). A
+WebSocket also counts when its `Origin` is on the preview host, because a proxy
+in front may replace `Host` on a WebSocket (the door on a shared Mac does) but
+not the browser's `Origin`. A request that names the preview host as its
+`Origin` is refused on every panel route as well, so a previewed page cannot
+reach the panel's `/ws` cross-origin either. Plain HTTP to `/preview/` needs
+the `Host` itself.
+
+**Through the tunnel.** Add the second hostname to the same Cloudflare Tunnel,
+routed to the same daemon port as the panel's hostname, and to the same Access
+application (or one with the same policy), so it is signed in the same way.
+On a shared Mac the door (`kapi.py`) forwards a person's whole host to their
+daemon, so the preview hostname is added beside theirs, pointing at the same
+person. `CF_Authorization` is set per hostname, so the person signs in to the
+preview host once, the first time they open a link.
+
+**On the tailnet.** Any second name for this computer works, as long as the
+panel is opened on another: for example the MagicDNS name as `preview_host`
+while the panel is opened by its Tailscale IP. Links off the tunnel are
+`http://<preview_host>:<daemon port>/...` unless the setting carries a port.
+
+### The ports
+
+ `preview_ports = "LO-HI"`. Without it
 the range is this macOS user's own hundred ports on a shared Mac, the same rule
 the shared browser and the packet filter use:
 
@@ -31,14 +88,17 @@ hi = lo + 99                      # uid 501: 20100-20199
 Where the formula gives no valid port (a Linux uid of 1000, Windows, which has
 no uid) no port is allowed until `preview_ports` is written. A value that does
 not parse allows no port either: a typo narrows the door, it never widens it.
-The setting is re-read on the next request, like `tunnel_allow_ips`.
+Both settings are re-read on the next request, like `tunnel_allow_ips`: no
+restart.
 
 A port outside the range answers **403**. A port inside it with nothing
 listening answers **502** with one line of plain text
 (`nothing is listening on port 20105`). Only `127.0.0.1` is ever dialled, never
 another host, and an HTTP proxy in the environment is ignored.
 
-**The dev server.** Start it on loopback, on a port in the range:
+### The dev server
+
+Start it on loopback, on a port in the range:
 
 ```sh
 vite --host 127.0.0.1 --port 20105 --base /preview/20105/
@@ -49,14 +109,18 @@ vite --host 127.0.0.1 --port 20105 --base /preview/20105/
 From a shell on this computer (an agent's chat has one):
 
 ```sh
-divan preview 20105                          # tailnet: http://<tailscale ip>:<daemon port>/...
-divan preview 20105 --at divan.example.dev   # through the tunnel (docs/TUNNEL.md)
-divan preview 20105 --keep-prefix            # for a dev server started with the base path
+divan preview 20105                                  # tailnet: http://<preview_host>:<daemon port>/...
+divan preview 20105 --at divan-preview.example.dev   # through the tunnel: https://<preview_host>/...
+divan preview 20105 --keep-prefix                    # for a dev server started with the base path
 ```
 
 It prints the link, the base path, and the command lines for Vite and Next.js.
-The daemon must be running. A client can ask for the same link over the socket
-with `preview.open` (see `docs/PROTOCOL.md`), for the device it is.
+The link is always built on `preview_host`; `--at` makes it an `https` link for
+the tunnel (and the device a tunnel device). Given the panel's hostname,
+`--at` still prints a link on `preview_host`, with a note saying so. The
+daemon must be running. A client can ask for the same link over the socket
+with `preview.open` (see `docs/PROTOCOL.md`), for the device it is; its `url`
+is on `preview_host` too.
 
 ## How a browser is let in
 
@@ -157,6 +221,8 @@ A link has one of two modes, fixed when it is minted and carried in its cookie:
   by the proxy.
 * **The phone app's UI for previews.** The link opens in any browser; a
   button for it in the app is a later change.
-* **Host-based previews** (`5173.preview.example.dev`): one subdomain per port
-  needs a wildcard certificate and DNS name per person. Previews are a path on
-  the person's own door.
+* **Host-based (subdomain) previews, a hostname per port** (`5173.preview.example.dev`): one subdomain per port
+  needs a wildcard certificate and DNS name per person. Previews share one
+  preview host, a path per port under it. Two previews on that host are
+  same-origin with each other (not with the panel); their cookies are kept
+  apart by path only.

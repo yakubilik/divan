@@ -450,6 +450,9 @@ class Server:
         self._allow_cross_origin()
         # Added after CORS and therefore outermost: an address that is not
         # allowed in gets its 403 before anything here looks at the request.
+        # Inside the tunnel's gate, outside CORS: previews on their own host
+        # only, and nothing else on it (preview.HostGate, docs/PREVIEW.md).
+        self.app.add_middleware(previewmod.HostGate, cfg=self.cfg)
         self.app.add_middleware(TunnelGate, cfg=self.cfg, access=self.tunnel_access)
         self.app.websocket("/ws")(self.ws_endpoint)
         # The realtime call: its own socket, behind the same doors (talk/service.py).
@@ -2723,11 +2726,16 @@ class Server:
             raise Err("bad_request", "port must be a number")
         if self._preview_port(str(port)) is None:
             raise Err("forbidden", f"port {port} is not in this computer's preview range")
+        self.cfg.refresh_preview_host()
+        origin = previewmod.origin_for(self.cfg.preview_host, dev.tunnel, self.cfg.port)
+        if origin is None:
+            raise Err("previews_off", "previews are off: set preview_host in config.toml (docs/PREVIEW.md)")
         now = self.preview_clock()
         keep = d.get("keep_prefix") is True
         ticket = previewmod.mint_ticket(self.preview_key, port, dev.id, now, keep=keep)
         base = previewmod.prefix(port) + "/"
-        return {"port": port, "base": base, "keep_prefix": keep, "path": f"{base}?{previewmod.TICKET_PARAM}={ticket}",
+        path = f"{base}?{previewmod.TICKET_PARAM}={ticket}"
+        return {"port": port, "base": base, "keep_prefix": keep, "path": path, "url": origin + path,
                 "ticket": ticket, "expires_at": int(now) + previewmod.TICKET_TTL_S,
                 "listening": await asyncio.to_thread(previewmod.listening, port)}
 

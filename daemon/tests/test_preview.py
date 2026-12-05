@@ -165,14 +165,17 @@ def env(monkeypatch):
     cfg = Config.load()
     local, local_tok = cfg.add_device("phone")
     tunnel, tunnel_tok = cfg.add_device("tunnel browser", tunnel=True)
-    configure(preview_ports=f"{lo}-{hi}", tunnel_allow_ips=[TUNNEL_IP])
+    # Previews on 127.0.0.1, the panel on `localhost`: two names, two origins,
+    # one daemon, as a preview hostname beside the panel's on the same tunnel.
+    configure(preview_ports=f"{lo}-{hi}", tunnel_allow_ips=[TUNNEL_IP], preview_host="127.0.0.1")
     srv = Server(Config.load())
     srv.tunnel_access.fetch = jwks
     daemon = Running(srv.app)
     release.clear()
     ns = argparse.Namespace(srv=srv, up=upstream.port, dead=dead, lo=lo, hi=hi, local=local,
                             local_tok=local_tok, tunnel=tunnel, tunnel_tok=tunnel_tok,
-                            base=f"http://127.0.0.1:{daemon.port}", home=home)
+                            base=f"http://127.0.0.1:{daemon.port}", panel=f"http://localhost:{daemon.port}",
+                            port=daemon.port, home=home)
     try:
         yield ns
     finally:
@@ -197,6 +200,8 @@ def open_link(env, port: int, dev=None, via: str | None = None, keep: bool = Fal
     set_cookie = r.headers["set-cookie"]
     assert f"Path=/preview/{port}/" in set_cookie and "HttpOnly" in set_cookie and "SameSite=Lax" in set_cookie
     assert "Max-Age=43200" in set_cookie
+    # Host-only: a Domain would hand it to the panel's host as well.
+    assert "domain" not in set_cookie.lower()
     assert ("Secure" in set_cookie) == bool(via)
     return set_cookie.split(";")[0]
 
@@ -266,7 +271,7 @@ def test_ports_outside_the_range_are_403_and_a_silent_one_is_502(env):
     # The same port spelled another way is not a second door.
     assert httpx.get(f"{env.base}/preview/0{env.up}/", headers={"Cookie": cookie}).status_code == 403
     # Nor can a link be minted for it.
-    with ws_connect(f"{env.base.replace('http', 'ws')}/ws?token={env.local_tok}", open_timeout=5) as ws:
+    with ws_connect(f"{env.panel.replace('http', 'ws')}/ws?token={env.local_tok}", open_timeout=5) as ws:
         ws.send(json.dumps({"id": 1, "type": "preview.open", "data": {"port": outside}}))
         while (msg := json.loads(ws.recv(10))).get("id") != 1:
             pass
@@ -350,7 +355,7 @@ def test_tunnel_requests_follow_the_files_rules(env):
     # An address not in tunnel_allow_ips: refused before anything, like /files.
     stranger = {"CF-Connecting-IP": "192.0.2.77", "Cookie": tcookie}
     assert httpx.get(f"{env.base}/preview/{env.up}/echo", headers=stranger).status_code == 403
-    assert httpx.get(f"{env.base}/files", params=files,
+    assert httpx.get(f"{env.panel}/files", params=files,
                      headers={**stranger, "Authorization": f"Bearer {env.tunnel_tok}"}).status_code == 403
     # A locked address is refused as well.
     key = env.srv.cfg.tunnel_key(TUNNEL_IP)
@@ -374,7 +379,7 @@ def test_tunnel_requests_follow_the_files_rules(env):
                    {"Cf-Access-Jwt-Assertion": signed(aud=["another"])}):
         r = httpx.get(f"{env.base}/preview/{env.up}/echo", headers={**via, "Cookie": tcookie, **access})
         assert r.status_code == 403, (access, r.status_code)
-        r = httpx.get(f"{env.base}/files", params=files,
+        r = httpx.get(f"{env.panel}/files", params=files,
                       headers={**via, "Authorization": f"Bearer {env.tunnel_tok}", **access})
         assert r.status_code == 403
     good = {"Cf-Access-Jwt-Assertion": signed()}
@@ -447,33 +452,149 @@ def test_location_stays_under_the_prefix(env, to, want):
     assert cookies == [f"sid=1; Path=/preview/{env.up}/; HttpOnly"], cookies
 
 
+# ── two origins ───────────────────────────────────────────────────────────
+def refused_ws(url: str, **headers) -> bool:
+    try:
+        with ws_connect(url, additional_headers=headers, open_timeout=5):
+            return False
+    except Exception:
+        return True
+
+
+def test_previews_and_the_panel_never_share_an_origin(env):
+    """A page under preview runs whatever script its dependencies bring. On
+    the panel's origin it could read the device tokens the panel keeps in its
+    storage and open /ws as the person; so the preview host serves nothing
+    but /preview/, and the panel's host serves no /preview/."""
+    cookie = open_link(env, env.up)
+    bearer = {"Authorization": f"Bearer {env.local_tok}"}
+    files = {"path": str(env.home / "nothing.txt")}
+    # On the preview host, every panel route is refused, a valid token or not.
+    for method, path, kw in (("GET", "/", {}), ("GET", "/index.html", {}), ("GET", "/assets/index.js", {}),
+                             ("GET", "/chats/abc", {}), ("GET", "/health", {}),
+                             ("GET", "/files", {"params": files}), ("POST", "/upload", {"content": b"x"}),
+                             ("GET", "/screen.jpg", {}), ("GET", "/plane/pass", {}),
+                             ("OPTIONS", "/files", {"headers": {"Origin": env.base,
+                                                                "Access-Control-Request-Method": "GET"}})):
+        r = httpx.request(method, env.base + path, headers={**bearer, **kw.pop("headers", {})}, **kw)
+        assert r.status_code == 403, (method, path, r.status_code)
+        assert r.text == "this host serves previews only\n"
+    ws = env.base.replace("http", "ws")
+    for path in ("/ws", f"/ws?token={env.local_tok}", "/talk"):
+        assert refused_ws(ws + path), path
+    # The same routes on the panel's host are untouched.
+    assert httpx.get(f"{env.panel}/health").status_code == 200
+    assert httpx.get(f"{env.panel}/files", params=files, headers=bearer).status_code == 404
+    with ws_connect(f"{env.panel.replace('http', 'ws')}/ws?token={env.local_tok}", open_timeout=5):
+        pass
+    # A page under preview that dials the panel's host names its origin: refused.
+    assert refused_ws(f"{env.panel.replace('http', 'ws')}/ws?token={env.local_tok}", Origin=env.base)
+    r = httpx.get(f"{env.panel}/files", params=files, headers={**bearer, "Origin": env.base})
+    assert r.status_code == 403
+
+    # On the panel's host, /preview/ is refused: the link, the cookie, the socket.
+    pws = f"{env.panel.replace('http', 'ws')}/preview/{env.up}/ws"
+    for url, h in ((f"{env.panel}/preview/{env.up}/echo", {"Cookie": cookie}),
+                   (f"{env.panel}/preview/{env.up}/?t={ticket(env, env.up, env.local)}", {}),
+                   (f"{env.panel}/preview/{env.up}", {})):
+        r = httpx.get(url, headers=h)
+        assert r.status_code == 403 and r.text == "previews are served on their own host only\n", url
+    assert refused_ws(pws, Cookie=cookie)
+    # A proxy in front may give a WebSocket a Host of its own (kapi.py does);
+    # the browser's Origin still says it is the preview's.
+    with ws_connect(pws, additional_headers={"Cookie": cookie, "Origin": env.base}, open_timeout=5) as sock:
+        sock.send("x")
+        assert sock.recv(5) == "echo:x"
+    # ...but an Origin alone never lets plain HTTP in.
+    r = httpx.get(f"{env.panel}/preview/{env.up}/echo", headers={"Cookie": cookie, "Origin": env.base})
+    assert r.status_code == 403
+    # And on the preview host the preview itself works.
+    assert httpx.get(f"{env.base}/preview/{env.up}/echo", headers={"Cookie": cookie}).status_code == 200
+
+    # No preview host, no previews: refused on every host, none minted.
+    configure(preview_host="")
+    for base in (env.base, env.panel):
+        r = httpx.get(f"{base}/preview/{env.up}/echo", headers={"Cookie": cookie})
+        assert r.status_code == 403 and r.text.startswith("previews are off"), base
+    assert httpx.get(f"{env.base}/health").status_code == 200
+    with ws_connect(f"{env.panel.replace('http', 'ws')}/ws?token={env.local_tok}", open_timeout=5) as sock:
+        sock.send(json.dumps({"id": 1, "type": "preview.open", "data": {"port": env.up}}))
+        while (msg := json.loads(sock.recv(10))).get("id") != 1:
+            pass
+    assert msg["type"] == "error" and msg["data"]["code"] == "previews_off"
+
+
+def test_the_preview_host_is_matched_by_name_and_port():
+    assert preview.is_host("preview.example.dev", "preview.example.dev")
+    assert preview.is_host("Preview.Example.Dev.", "preview.example.dev")
+    assert preview.is_host("preview.example.dev:8443", "preview.example.dev")
+    assert preview.is_host("preview.example.dev:7000", "preview.example.dev:7000")
+    assert not preview.is_host("preview.example.dev:7001", "preview.example.dev:7000")
+    assert not preview.is_host("divan.example.dev", "preview.example.dev")
+    assert not preview.is_host("preview.example.dev.evil.dev", "preview.example.dev")
+    assert not preview.is_host("preview.example.dev", "")
+    assert not preview.is_host(None, "preview.example.dev")
+    assert preview.is_host("[::1]:7000", "[::1]")
+    assert preview.origin_host("https://preview.example.dev") == "preview.example.dev"
+    assert preview.origin_host("null") is None
+    assert preview.origin_for("preview.example.dev", True, 7000) == "https://preview.example.dev"
+    assert preview.origin_for("preview.example.dev", False, 7000) == "http://preview.example.dev:7000"
+    assert preview.origin_for("100.64.0.1:7000", False, 1) == "http://100.64.0.1:7000"
+    assert preview.origin_for("", True, 7000) is None
+
+
 # ── minting a link ────────────────────────────────────────────────────────
 def test_cli_prints_a_working_link_and_the_base_path(env, monkeypatch):
     monkeypatch.setattr(cli, "_already_serving", lambda port: True)
+    configure(preview_host="divan-preview.example.dev")
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        cli.cmd_preview(argparse.Namespace(port=env.up, at="divan.example.dev", name="Preview",
+        cli.cmd_preview(argparse.Namespace(port=env.up, at="divan-preview.example.dev", name="Preview",
                                            keep_prefix=False))
     text = out.getvalue()
     link = next(line for line in text.splitlines() if line.startswith("https://"))
-    assert link.startswith(f"https://divan.example.dev/preview/{env.up}/?t=")
+    assert link.startswith(f"https://divan-preview.example.dev/preview/{env.up}/?t=")
     assert f"Base path: /preview/{env.up}/" in text
-    assert f"--keep-prefix --at divan.example.dev" in text
-    # The device it made is the tunnel's, and the link opens through the tunnel.
+    assert f"--keep-prefix --at divan-preview.example.dev" in text
+    assert "Note: the link is on preview_host" not in text
+    # The device it made is the tunnel's, and the link opens through the tunnel,
+    # on the preview host (cloudflared passes the browser's Host on).
     dev = next(d for d in Config.load().devices.values() if d.name == "Preview")
     assert dev.tunnel
-    via = {"CF-Connecting-IP": TUNNEL_IP}
-    r = httpx.get(env.base + link.removeprefix("https://divan.example.dev"), headers=via)
+    via = {"CF-Connecting-IP": TUNNEL_IP, "Host": "divan-preview.example.dev"}
+    r = httpx.get(env.base + link.removeprefix("https://divan-preview.example.dev"), headers=via)
     assert r.status_code == 303 and "Secure" in r.headers["set-cookie"]
     cookie = r.headers["set-cookie"].split(";")[0]
     r = httpx.get(f"{env.base}/preview/{env.up}/echo", headers={**via, "Cookie": cookie})
     assert r.status_code == 200 and r.json()["path"] == "/echo"
+    # Asked with the panel's hostname, the link is still on the preview host.
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        cli.cmd_preview(argparse.Namespace(port=env.up, at="divan.example.dev", name="Preview",
+                                           keep_prefix=False))
+    assert f"\nhttps://divan-preview.example.dev/preview/{env.up}/?t=" in out.getvalue()
+    assert "https://divan.example.dev" not in out.getvalue()
+    # Off the tunnel: http, on the daemon's port.
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        cli.cmd_preview(argparse.Namespace(port=env.up, at=None, name="Preview", keep_prefix=False))
+    port = Config.load().port
+    assert f"\nhttp://divan-preview.example.dev:{port}/preview/{env.up}/?t=" in out.getvalue()
+    # No preview host, no previews: nothing is minted.
+    configure(preview_host="")
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), pytest.raises(SystemExit):
+        cli.cmd_preview(argparse.Namespace(port=env.up, at="divan.example.dev", name="Preview",
+                                           keep_prefix=False))
+    assert "Previews are off" in err.getvalue()
+    configure(preview_host="divan-preview.example.dev")
     # A second link reuses the device instead of adding another.
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         cli.cmd_preview(argparse.Namespace(port=env.up, at="divan.example.dev", name="Preview",
                                            keep_prefix=True))
-    assert [d.name for d in Config.load().devices.values()].count("Preview") == 1
+    # (one for the tunnel, and the one the tailnet link above made)
+    assert sorted(d.tunnel for d in Config.load().devices.values() if d.name == "Preview") == [False, True]
     assert f"vite --host 127.0.0.1 --port {env.up} --base /preview/{env.up}/" in out.getvalue()
     # A port outside the range is refused before anything is printed.
     with pytest.raises(SystemExit):
@@ -482,7 +603,7 @@ def test_cli_prints_a_working_link_and_the_base_path(env, monkeypatch):
 
 
 def test_preview_open_mints_a_link_for_the_asking_device(env):
-    with ws_connect(f"{env.base.replace('http', 'ws')}/ws?token={env.local_tok}", open_timeout=5) as ws:
+    with ws_connect(f"{env.panel.replace('http', 'ws')}/ws?token={env.local_tok}", open_timeout=5) as ws:
         ws.send(json.dumps({"id": 1, "type": "preview.open", "data": {"port": env.up}}))
         while (msg := json.loads(ws.recv(10))).get("id") != 1:
             pass
@@ -490,6 +611,7 @@ def test_preview_open_mints_a_link_for_the_asking_device(env):
     d = msg["data"]
     assert d["base"] == f"/preview/{env.up}/" and d["listening"] is True and d["keep_prefix"] is False
     assert d["path"] == f"/preview/{env.up}/?t={d['ticket']}"
+    assert d["url"] == f"http://127.0.0.1:{env.srv.cfg.port}{d['path']}"
     r = httpx.get(env.base + d["path"])
     assert r.status_code == 303
     r = httpx.get(f"{env.base}/preview/{env.up}/echo", headers={"Cookie": r.headers["set-cookie"].split(";")[0]})

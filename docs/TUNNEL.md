@@ -445,4 +445,7 @@ patch script after upgrading Plane's image.
 
 `divan preview <port> --at <hostname>` prints a link to a dev server on this
 computer's loopback, served under `/preview/<port>/` by the same door and
-held to the same rules as `/files`. See [PREVIEW.md](PREVIEW.md).
+held to the same rules as `/files`. The link is on a second hostname of its
+own, `preview_host`, routed through the same tunnel and Access application to
+the same daemon port; the panel's hostname never serves a preview. See
+[PREVIEW.md](PREVIEW.md).

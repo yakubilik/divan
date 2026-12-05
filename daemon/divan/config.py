@@ -235,6 +235,11 @@ class Config:
     # shared Mac: 20000 + (uid - 500) * 100 and the 99 after it. Written by
     # hand and re-read like the tunnel's settings; a typo allows no port.
     preview_ports: str = ""
+    # The hostname previews are served on, and the only thing served there
+    # (preview.HostGate): a second name for this same daemon, so a previewed
+    # page never shares an origin with the panel and the device tokens it
+    # keeps. Empty is no previews at all. Re-read like `preview_ports`.
+    preview_host: str = ""
     # Cloudflare Access in front of the tunnel's hostname: a sign-in at the
     # edge, which then puts a signed token on every request it lets through.
     # The team is the name in `<team>.cloudflareaccess.com` and the aud is the
@@ -383,6 +388,9 @@ class Config:
             cfg.link_tunnel = ""
         if not isinstance(cfg.owner_name, str):
             cfg.owner_name = ""
+        if not isinstance(cfg.preview_host, str):
+            cfg.preview_host = ""
+        cfg._preview_host_mtime = _mtime(CONFIG_PATH)
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
         cfg.talk = cls._talk_on(raw)
@@ -436,6 +444,7 @@ class Config:
             "tunnel_access_emails": self.tunnel_access_emails,
             # Only when somebody wrote one: the default is a formula, not a value.
             **({"preview_ports": self.preview_ports} if self.preview_ports else {}),
+            **({"preview_host": self.preview_host} if self.preview_host else {}),
             "people": self.people,
             "allowed_roots": self.allowed_roots,
             "default_cwd": self.default_cwd,
@@ -634,6 +643,20 @@ class Config:
         tunnel = raw.get("link_tunnel")
         self.link_tunnel = tunnel if isinstance(tunnel, str) else ""
 
+    def refresh_preview_host(self) -> None:
+        """Re-read `preview_host` alone if config.toml changed: asked on every
+        request (preview.HostGate), so it reads one setting and leaves every
+        other this process holds as it is."""
+        mtime = _mtime(CONFIG_PATH)
+        if mtime is None or mtime == getattr(self, "_preview_host_mtime", None):
+            return
+        self._preview_host_mtime = mtime
+        try:
+            host = tomllib.loads(CONFIG_PATH.read_text()).get("preview_host", "")
+        except Exception:
+            return
+        self.preview_host = host if isinstance(host, str) else ""
+
     def refresh_tunnel(self) -> bool:
         """Re-read the tunnel's settings if config.toml changed under us.
 
@@ -671,6 +694,8 @@ class Config:
             self.people = people
         ports = raw.get("preview_ports", "")
         self.preview_ports = ports if isinstance(ports, str) else ""
+        host = raw.get("preview_host", "")
+        self.preview_host = host if isinstance(host, str) else ""
         # Plane is written by hand as well, and the same save would undo it.
         plane = raw.get("plane", {})
         if isinstance(plane, dict):
