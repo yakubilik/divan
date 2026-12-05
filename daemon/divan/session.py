@@ -303,7 +303,7 @@ class ChatSession:
         found = []
         if type_ == "message.assistant" and payload.get("text"):
             def prepare():
-                return attachments.with_peaks(attachments.extract(payload["text"], self.policy))
+                return attachments.with_peaks(attachments.extract(payload["text"], self.policy, self.chat_id))
             found = await workers.run(prepare)
         # Only shared image publication needs the deletion lock. Audio decoding
         # and ordinary stream events must not wait on another chat's pictures.

@@ -14,8 +14,10 @@
 # is a second opinion to read afterwards, not something to wait on.
 #
 # From a git worktree it borrows what the main checkout has installed: its
-# daemon venv, and its node_modules when the lockfile is the same (a link,
-# removed again at the end). Otherwise it installs with `npm ci`. Set PYTHON
+# daemon venv, and its node_modules when the lockfile is the same and was
+# installed since it last changed (a link, removed again at the end: a pull
+# that adds a dependency leaves the main checkout's install behind it until
+# someone runs npm there). Otherwise it installs with `npm ci`. Set PYTHON
 # to choose the interpreter. The web part builds the panel into this tree's
 # daemon/divan/webui, as `npm run build` always does.
 #
@@ -49,7 +51,8 @@ trap 'unlink_modules; rm -rf "$LOGS"; trap - TERM; kill -TERM 0; exit 130' INT T
 modules() {                       # modules <dir> <npm ci flags>
   [ -d "$ROOT/$1/node_modules" ] && return 0
   if [ "$MAIN" != "$ROOT" ] && [ -d "$MAIN/$1/node_modules" ] \
-     && cmp -s "$ROOT/$1/package-lock.json" "$MAIN/$1/package-lock.json"; then
+     && cmp -s "$ROOT/$1/package-lock.json" "$MAIN/$1/package-lock.json" \
+     && [ ! "$MAIN/$1/package-lock.json" -nt "$MAIN/$1/node_modules/.package-lock.json" ]; then
     ln -s "$MAIN/$1/node_modules" "$ROOT/$1/node_modules" && LINKED="$LINKED $1"
   else
     (cd "$ROOT/$1" && npm ci $2)

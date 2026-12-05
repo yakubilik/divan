@@ -80,10 +80,14 @@ UPLOAD_DIR = CONFIG_DIR / "uploads"
 SCRATCH_DIR = CONFIG_DIR / "scratch"
 
 
+def chat_scratch_name(chat_id: str) -> str:
+    """The name of the chat's folder under the scratch root: one path part, never `..`."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", chat_id).strip(".") or "chat"
+
+
 def chat_scratch(chat_id: str, root: Path | None = None) -> Path:
     """The chat's own temp folder, made if missing; its TMPDIR."""
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", chat_id).strip(".") or "chat"
-    d = (SCRATCH_DIR if root is None else root) / safe
+    d = (SCRATCH_DIR if root is None else root) / chat_scratch_name(chat_id)
     d.mkdir(parents=True, exist_ok=True)
     return d
 
