@@ -156,9 +156,31 @@ def load(lang, name):
                 everyone = ("ExponentPushToken[tr]", "ExponentPushToken[en]", "ExponentPushToken[old]")
                 self.assertEqual(sent, {everyone[:1]: f"a ticket — {words}", everyone[1:]: english}
                                  if words else {everyone: english})
+            # A title too long for the banner is shortened; the words for what
+            # happened stay whole, so the phone in Turkish still reads its own.
+            record.unlink(missing_ok=True)
+            payload = notify._rac_payload(7, "x" * 300, "blocked")
+            self.assertEqual(json.loads(payload)["line"], notify.PUSH_LINE["blocked"])
+            self.assertLessEqual(len(json.loads(payload)["body"]), notify.PUSH_BODY_MAX)
+            r = subprocess.run([sys.executable, str(SCRIPT)], input=payload,
+                               text=True, capture_output=True, env=env, cwd=str(tmp))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            sent = {x["tokens"][0]: x["body"] for x in map(json.loads, record.read_text().splitlines())}
+            self.assertTrue(sent["ExponentPushToken[tr]"].endswith("… — ANSWER-x"), sent)
+            self.assertTrue(sent["ExponentPushToken[en]"].endswith(f"… — {notify.PUSH_LINE['blocked']}"), sent)
+            self.assertTrue(all(len(b) <= notify.PUSH_BODY_MAX for b in sent.values()), sent)
         finally:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class PushBodyTest(unittest.TestCase):
+    def test_fits_and_keeps_the_line(self):
+        self.assertEqual(notify.push_body("a ticket", "done"), "a ticket — done")
+        long = notify.push_body("y" * 500, "needs an answer")
+        self.assertEqual(len(long), notify.PUSH_BODY_MAX)
+        self.assertTrue(long.endswith("… — needs an answer"))
+        self.assertEqual(notify.push_body("", "done"), "done")
 
 
 if __name__ == "__main__":

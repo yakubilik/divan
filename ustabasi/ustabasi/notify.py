@@ -105,6 +105,22 @@ def _run(cmd: list[str], payload: str, path: str, absent: frozenset[int] = froze
     return {"ok": True, "detail": r.stdout.decode(errors="replace").strip()[:200]}
 
 
+#: The longest push body: what fits a lock-screen banner.
+PUSH_BODY_MAX = 140
+
+
+def push_body(subject: str, line: str, limit: int = PUSH_BODY_MAX) -> str:
+    """`subject — line` in at most `limit` characters, the subject shortened (with
+    an ellipsis) so the line stays whole. A line longer than the limit is cut."""
+    if not line:
+        return subject[:limit]
+    body = f"{subject} — {line}" if subject else line
+    if len(body) <= limit:
+        return body
+    room = limit - len(line) - len(" — ") - 1
+    return f"{subject[:room].rstrip()}… — {line}" if room > 0 else line[:limit]
+
+
 def _rac_payload(ticket_id: int | None, title: str | None, kind: str) -> str:
     """The push, built from the ticket id, its title and what happened — and nothing else.
 
@@ -115,11 +131,13 @@ def _rac_payload(ticket_id: int | None, title: str | None, kind: str) -> str:
     """
     head = f"ustabasi #{ticket_id}" if ticket_id else "ustabasi"
     first_line = ((title or "").strip().splitlines() or [""])[0].strip()
-    body = " — ".join(x for x in (first_line, PUSH_LINE.get(kind, kind)) if x)
+    line = PUSH_LINE.get(kind, kind)
     # `line` is the English words for `kind` the body ends with, so the push
     # script can put a phone's own language in their place (divan_push.py).
-    return json.dumps({"title": f"{ICONS.get(kind, '•')} {head}", "body": body[:140],
-                       "line": PUSH_LINE.get(kind, kind) if len(body) <= 140 else "",
+    # A long title is shortened rather than the line cut off: the line is what
+    # a phone in another language reads in its own words.
+    return json.dumps({"title": f"{ICONS.get(kind, '•')} {head}", "body": push_body(first_line, line),
+                       "line": line,
                        "data": {"source": "ustabasi", "ticket": ticket_id, "kind": kind,
                                 "screen": "ustabasi"}},
                       ensure_ascii=False)
