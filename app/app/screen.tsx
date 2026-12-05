@@ -231,7 +231,7 @@ export default function Screen() {
 
   const send = useCallback((...actions: any[]) => {
     client.call('screen.input', { actions, display: displayRef.current }).catch((e: any) => {
-      refused(e, 'That did not go through');
+      refused(e, T('scrNotThrough'));
     });
   }, [refused]);
 
@@ -249,13 +249,13 @@ export default function Screen() {
       try {
         await client.call('screen.clipboard.set', { text });
       } catch (e: any) {
-        refused(e, 'The clipboard could not be set');
+        refused(e, T('scrClipboardNotSet'));
         return;
       }
     }
     Haptics.selectionAsync().catch(() => {});
     send({ kind: 'key', key: 'v', mods: remoteMods });
-    setNote(text ? `Pasted ${text.length} characters` : 'Your clipboard is empty — pasted what the computer had');
+    setNote(text ? T('scrPasted', { n: text.length }) : T('scrClipboardEmpty'));
   }, [send, refused, remoteMods]);
 
   /** The computer's copy, then its clipboard onto the phone. */
@@ -272,7 +272,7 @@ export default function Screen() {
       Haptics.selectionAsync().catch(() => {});
       setNote(`Copied ${text.length} characters to this phone${r.truncated ? ' (cut short)' : ''}`);
     } catch (e: any) {
-      refused(e, 'The copy did not come back');
+      refused(e, T('scrCopyNotBack'));
     }
   }, [refused, remoteMods]);
 
@@ -282,7 +282,7 @@ export default function Screen() {
       const r = await client.call<any>('screen.enable', { enabled: true });
       setCaps((prev) => (prev ? { ...prev, enabled: r.enabled } : prev));
     } catch (e: any) {
-      alert(T('error'), e?.message ?? 'Could not turn control on');
+      alert(T('error'), e?.message ?? T('scrControlNotOn'));
     } finally { setBusy(false); }
   }, [T]);
 
@@ -340,7 +340,7 @@ export default function Screen() {
   }, []);
 
   const controllable = !!caps?.control && !!caps?.enabled;
-  const blocker = controlBlocker(caps);
+  const blocker = controlBlocker(caps, T);
   // The pan responder below cannot read `blocker` off a later render either.
   const blockerRef = useRef<string | null>(null);
   blockerRef.current = blocker;
@@ -608,24 +608,24 @@ export default function Screen() {
           </Pressable>
         )}
         {controllable && (
-          <Pressable onPress={() => { void paste(); }} hitSlop={10} accessibilityLabel="Paste"
+          <Pressable onPress={() => { void paste(); }} hitSlop={10} accessibilityLabel={T('scrPaste')}
             style={{ paddingHorizontal: 12, height: 30, borderRadius: 15, alignItems: 'center',
                      justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.45)' }}>
-            <Text style={{ fontSize: 12, fontWeight: '600', color: '#fff' }}>Paste</Text>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: '#fff' }}>{T('scrPaste')}</Text>
           </Pressable>
         )}
         {controllable && (
-          <Pressable onPress={() => { void copyFromRemote(); }} hitSlop={10} accessibilityLabel="Copy from remote"
+          <Pressable onPress={() => { void copyFromRemote(); }} hitSlop={10} accessibilityLabel={T('scrCopyFromRemote')}
             style={{ paddingHorizontal: 12, height: 30, borderRadius: 15, alignItems: 'center',
                      justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.45)' }}>
-            <Text style={{ fontSize: 12, fontWeight: '600', color: '#fff' }}>Copy from remote</Text>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: '#fff' }}>{T('scrCopyFromRemote')}</Text>
           </Pressable>
         )}
         {controllable && (
           <Pressable onPress={() => setTyping((t) => !t)} hitSlop={10}
             style={{ paddingHorizontal: 12, height: 30, borderRadius: 15, alignItems: 'center',
                      justifyContent: 'center', backgroundColor: typing ? c.accent : 'rgba(0,0,0,0.45)' }}>
-            <Text style={{ fontSize: 12, fontWeight: '600', color: '#fff' }}>keys</Text>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: '#fff' }}>{T('scrKeys')}</Text>
           </Pressable>
         )}
       </View>
@@ -638,7 +638,7 @@ export default function Screen() {
         <View style={{ position: 'absolute', top: insets.top + 12, alignSelf: 'center',
                        paddingHorizontal: 12, paddingVertical: 5, borderRadius: 13,
                        backgroundColor: 'rgba(0,0,0,0.6)', maxWidth: '60%' }}>
-          <Text numberOfLines={3} accessibilityLabel="Why control is unavailable" style={{ fontSize: 12, color: '#fff' }}>
+          <Text numberOfLines={3} accessibilityLabel={T('scrWhyNoControl')} style={{ fontSize: 12, color: '#fff' }}>
             {blocked ? (caps?.reason ?? 'no screen here') : blocker}
           </Text>
         </View>
@@ -654,14 +654,14 @@ export default function Screen() {
             style={({ pressed }) => [{ paddingHorizontal: 16, height: 34, borderRadius: 10, alignItems: 'center',
                                        justifyContent: 'center', backgroundColor: c.accent },
                                       (pressed || busy) && { opacity: 0.6 }]}>
-            {busy ? <Spinner color="#fff" /> : <Text style={{ fontSize: 14, fontWeight: '600', color: '#fff' }}>Turn on</Text>}
+            {busy ? <Spinner color="#fff" /> : <Text style={{ fontSize: 14, fontWeight: '600', color: '#fff' }}>{T('scrTurnOn')}</Text>}
           </Pressable>
         </View>
       )}
 
       {!!note && note !== blocker && (
         <View style={{ paddingHorizontal: 16, paddingVertical: 8, backgroundColor: c.card }}>
-          <Text accessibilityLabel="Screen note" style={{ fontSize: 12, color: c.ink }}>{note}</Text>
+          <Text accessibilityLabel={T('scrNote')} style={{ fontSize: 12, color: c.ink }}>{note}</Text>
         </View>
       )}
 
@@ -692,7 +692,7 @@ export default function Screen() {
             value=""
             onChangeText={(t) => { if (t) send({ kind: 'text', text: t }); }}
             onSubmitEditing={() => send({ kind: 'key', key: 'enter' })}
-            placeholder="Type onto the computer"
+            placeholder={T('scrTypeOnto')}
             placeholderTextColor={c.faint}
             autoCapitalize="none" autoCorrect={false} spellCheck={false}
             blurOnSubmit={false}

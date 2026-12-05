@@ -118,10 +118,11 @@ def main() -> int:
             if NON_LITERAL.search(line) and not found and not KEY_LOOKUP.search(line):
                 unresolved.append(f"{rel}:{n}  {line.strip()[:70]}")
 
-    # settings.tsx (the language labels), login-method.tsx twice, limits.tsx
-    # and one more. ERR_KEYS lives in i18n.ts, which is read separately below.
-    check(tables == 6, f"{tables} lookup tables of keys, read as well",
-          "`grep -rn 'Record<string, Key>' app` should list seven, one of them in i18n.ts")
+    # settings.tsx (the language labels), terminal.tsx (the key bar's names),
+    # login-method.tsx twice, limits.tsx and one more. ERR_KEYS lives in
+    # i18n.ts, which is read separately below.
+    check(tables == 7, f"{tables} lookup tables of keys, read as well",
+          "`grep -rn 'Record<string, Key>' app` should list eight, one of them in i18n.ts")
     check(len(seen) > 300, f"{len(seen)} distinct keys are asked for by name")
     check(not missing, "every one of them is in the table", "\n        " + "\n        ".join(missing))
 

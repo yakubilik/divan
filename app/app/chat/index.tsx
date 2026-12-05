@@ -374,7 +374,7 @@ export default function ChatPlace() {
       {/* Whose chats, on a computer more than one person uses: this phone's
           own person's by default, everyone's one tap away. */}
       {withControls && shared && (
-        <Pressable ref={personCard} accessibilityRole="button" accessibilityLabel="Whose chats"
+        <Pressable ref={personCard} accessibilityRole="button" accessibilityLabel={T('clWhoseChats')}
           onPress={() => void pickPerson()}
           style={({ pressed }) => [{ marginHorizontal: 16, marginBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 8,
             paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: c.line, backgroundColor: c.card },
