@@ -41,6 +41,7 @@ from .db import DB
 from . import hermes, secret_share
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
+from . import brand as brandmod
 from . import plane_gateway as plane_gw
 from . import accounts as acct
 from . import pool as poolmod
@@ -712,6 +713,12 @@ class Server:
         """A language pack for the phone app or the web panel (divan/lang.py):
         `{lang, names?}` -> `{lang, packs: {name: data}}`, client areas only."""
         return await asyncio.to_thread(langmod.client_packs, str(d.get("lang") or ""), d.get("names"))
+
+    async def h_brand_get(self, dev: Device, d: dict) -> dict:
+        """The computer's brand pack (divan/brand.py): `{have?}` ->
+        `{version, brand, assets}`, empty when there is none or `have` is current."""
+        have = d.get("have") if isinstance(d, dict) else None
+        return await asyncio.to_thread(brandmod.get, have if isinstance(have, str) else None)
 
     async def h_agent_list(self, dev: Device, d: dict) -> dict:
         home = self._account(d.get("account_id"), d.get("provider", "claude")).home
