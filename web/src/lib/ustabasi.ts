@@ -109,7 +109,7 @@ export function answerable(s: Status): boolean {
 export function noteHint(s: Status): string {
   if (answerable(s)) return tl('ustabasiThisGoesBackIn');
   if (s === 'done' || s === 'cancelled') return tl('ustabasiThisTicketIsClosed');
-  return 'It is working; the note is picked up at the next stage boundary.';
+  return tl('ustabasiItIsWorkingThe');
 }
 
 /** The queue writes `user` for a note typed by a person. Everything it does not
@@ -198,9 +198,9 @@ export function stateLine(t: Ticket): string {
     case 'queued':
       return ev ? tl('ustabasiWaitingForAFree', { ev }) : tl('ustabasiWaitingForAFree2');
     case 'done':
-      return ev ? `Finished — ${ev}` : 'Finished.';
+      return ev ? tl('ustabasiFinishedEv', { ev }) : tl('ustabasiFinished');
     case 'cancelled':
-      return ev ? `Cancelled — ${ev}` : 'Cancelled.';
+      return ev ? tl('ustabasiCancelledEv', { ev }) : tl('ustabasiCancelled');
     default:
       return ev || tl('ustabasiNothingHasHappenedHere');
   }

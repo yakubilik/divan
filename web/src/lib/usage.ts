@@ -103,9 +103,9 @@ export function runSeconds(r: UsageRun, now: number): number | null {
 const span = (seconds: number) => duration(seconds * 1000);
 
 const BASIS: Record<string, { tag: string; fine: string }> = {
-  estimate: { tag: 'estimate', get fine() { return tl('usageApiListPriceEquivalent'); } },
+  estimate: { get tag() { return tl('usageEstimate'); }, get fine() { return tl('usageApiListPriceEquivalent'); } },
   api: { get tag() { return tl('usageApiUsage'); }, get fine() { return tl('usageWhatTheProviderReported'); } },
-  mixed: { get tag() { return tl('usagePartlyEstimate'); }, fine: 'Some runs used an API key; the rest ran on a subscription and are list-price estimates, not charges.' },
+  mixed: { get tag() { return tl('usagePartlyEstimate'); }, get fine() { return tl('usageSomeRunsUsedAn'); } },
 };
 
 /** The box. `now` is the daemon's clock, so a run that is going is timed

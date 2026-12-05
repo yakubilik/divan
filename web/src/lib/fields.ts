@@ -25,7 +25,8 @@ export type Field = 'model' | 'effort' | 'perm_mode' | 'cwd' | 'account_id';
 export const FIELDS: Field[] = ['account_id', 'model', 'effort', 'perm_mode', 'cwd'];
 
 export const FIELD_LABEL: Record<Field, string> = {
-  model: 'Model', effort: 'Effort', perm_mode: 'Permission mode', cwd: 'Project folder',
+  get model() { return t('fieldsModel'); }, get effort() { return t('fieldsEffort'); },
+  get perm_mode() { return t('fieldsPermissionMode'); }, get cwd() { return t('fieldsProjectFolder'); },
   get account_id() { return t('accountOptions'); },
 };
 

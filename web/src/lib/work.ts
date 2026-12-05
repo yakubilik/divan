@@ -478,7 +478,7 @@ export type Move =
 const REFUSED: Partial<Record<ColumnKey, string>> = {
   get done() { return tl('workOnlyTheQueueMarks'); },
   get blocked() { return tl('workOnlyAWorkerPuts'); },
-  waiting: 'Waiting is the queue holding a ticket back; nothing can be put there.',
+  get waiting() { return tl('workWaitingIsTheQueue'); },
   get failed() { return tl('workOnlyTheQueueMarks2'); },
 };
 

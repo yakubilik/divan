@@ -69,12 +69,15 @@ interface Said { tone: 'ok' | 'error' | 'refused' | 'starting'; text: string }
  *  yet: drawn there as a ghost wearing `word`, its status still the queue's. */
 interface Pending { to: ColumnKey; word: string }
 
+/** An ending in words: the same words as the code in English. */
+const ENDED_WORD = { done: 'toneDone', failed: 'toneFailed', cancelled: 'toneCancelled' } as const;
+
 /** What a card asked to start says, read off the newest snapshot rather than
  *  promised: started once it is running, why not while something holds it,
  *  and starting until the supervisor's next pass takes it. */
 function startWord(f: Flight): string {
-  if (f.phase === 'running') return 'Started.';
-  if (f.ended) return tl('workItBeforeItStarted', { ended: f.ended });
+  if (f.phase === 'running') return tl('workStarted');
+  if (f.ended) return tl('workItBeforeItStarted', { ended: tl(ENDED_WORD[f.ended]) });
   if (f.startBlock) return tl('workFirstInLineBut', { startBlock: f.startBlock });
   return tl('wStarting');
 }

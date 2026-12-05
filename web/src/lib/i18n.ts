@@ -542,8 +542,6 @@ const en = {
   rosterHasNewsForYou: 'Has news for you',
   rosterQuietHours: 'Quiet hours',
   rosterFree: 'Free',
-  rosterDvAgentHop0: 'dv-agent-hop 0.8s steps(2) infinite',
-  rosterGrayscale1Brightness0: 'grayscale(1) brightness(0.8)',
   rosterNeedsYou: 'needs you',
   rosterAgents: 'AGENTS',
   rosterAgentNeeds: 'agent needs',
@@ -607,7 +605,6 @@ const en = {
   rosterResume2: 'Resume {name}',
   rosterPause2: 'Pause {name}',
   rosterAlreadyLooksLikeThis: '{v1} already looks like this',
-  rosterGrayscale1Brightness02: 'grayscale(1) brightness(0.6)',
   rosterYourAgent: 'Your agent',
   rosterItGetsAChat: 'It gets a chat of its own that never resets, works on its own schedule, and comes to you when something needs you.',
   rosterGiveItAName: 'Give it a name',
@@ -671,11 +668,9 @@ const en = {
   shellsNoShellOpenOn: 'No shell open on {name}.',
   shellsIsNotAnswering: '{name} is not answering.',
   shellsOpenAShell: 'Open a shell',
-  shellsPxPx00: '{mark}px {mark2}px 0 0',
   shellsClose: 'Close {title}',
   shellsCloseThisShell: 'Close this shell',
   // components/Sidebar.tsx
-  sidebarGrayscale1Contrast0: 'grayscale(1) contrast(0.6)',
   sidebarNoComputerPairedYet: 'No computer paired yet',
   sidebarComputersOnline: '{length} computers · {onlineCount} online',
   sidebarHideTheChatList: 'Hide the chat list',
@@ -1703,6 +1698,17 @@ const en = {
   waitingSendComment: 'Send comment',
   waitingCommentAdded: 'comment added · {said}',
   // screens/Work.tsx
+  workStarted: 'Started.',
+  workWaitingIsTheQueue: 'Waiting is the queue holding a ticket back; nothing can be put there.',
+  machinesReachable: 'Reachable.',
+  runLogItIsInTheQueue: 'It is in the queue; the log starts when a worker picks it up.',
+  runLogUstabasiRunsOnThe: 'Ustabasi runs on the machine itself; this one does not run it.',
+  usageEstimate: 'estimate',
+  usageSomeRunsUsedAn: 'Some runs used an API key; the rest ran on a subscription and are list-price estimates, not charges.',
+  fieldsModel: 'Model', fieldsEffort: 'Effort', fieldsPermissionMode: 'Permission mode', fieldsProjectFolder: 'Project folder',
+  ustabasiItIsWorkingThe: 'It is working; the note is picked up at the next stage boundary.',
+  ustabasiFinished: 'Finished.', ustabasiFinishedEv: 'Finished — {ev}',
+  ustabasiCancelled: 'Cancelled.', ustabasiCancelledEv: 'Cancelled — {ev}',
   workItBeforeItStarted: 'It {ended} before it started.',
   workFirstInLineBut: 'First in line, but it can\'t start yet: {startBlock}.',
   workDidNotAnswer: 'did not answer',
@@ -1761,7 +1767,9 @@ const LANG_KEY = 'rac.lang';
 const PACK = 'web/i18n';
 
 let pref: LangPref = readPref();
-let browser: string = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en';
+// Only a browser's: Node has a `navigator` of its own, whose language is the
+// machine's, and a test run must not change language with the computer it is on.
+let browser: string = (typeof window !== 'undefined' && window.navigator?.language) || 'en';
 let langVersion = 0;
 const langListeners = new Set<() => void>();
 

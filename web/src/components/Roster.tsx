@@ -82,8 +82,8 @@ export function AgentFace({ r, state, size = 22 }: { r: Pick<Resident, 'characte
         className="dv-agent-moves"
         style={{
           display: 'block', borderRadius: 6, background: C.surface2, imageRendering: 'pixelated',
-          animation: state === 'working' || state === 'thinking' ? tl('rosterDvAgentHop0') : undefined,
-          filter: state === 'paused' ? tl('rosterGrayscale1Brightness0') : undefined,
+          animation: state === 'working' || state === 'thinking' ? 'dv-agent-hop 0.8s steps(2) infinite' : undefined,
+          filter: state === 'paused' ? 'grayscale(1) brightness(0.8)' : undefined,
         }} />
     </div>
   );
@@ -114,8 +114,8 @@ export function AgentFigure({ r, height = 64, state, ring = C.surface }: {
         className="dv-agent-moves"
         style={{
           display: 'block', imageRendering: 'pixelated',
-          animation: state === 'working' ? tl('rosterDvAgentHop0') : undefined,
-          filter: state === 'paused' ? tl('rosterGrayscale1Brightness0') : undefined,
+          animation: state === 'working' ? 'dv-agent-hop 0.8s steps(2) infinite' : undefined,
+          filter: state === 'paused' ? 'grayscale(1) brightness(0.8)' : undefined,
         }}
       />
       <Mark state={state === 'thinking' && !plain ? 'idle' : state} ring={ring} />
@@ -577,7 +577,7 @@ function CharacterGrid({ value, onPick, used = {}, size = 64 }: {
           title={used[c] && c !== value ? tl('rosterAlreadyLooksLikeThis', { v1: used[c] }) : ''}
           style={{
             padding: 4, borderRadius: R.card, cursor: used[c] && c !== value ? 'not-allowed' : 'pointer', position: 'relative',
-            filter: used[c] && c !== value ? tl('rosterGrayscale1Brightness02') : undefined,
+            filter: used[c] && c !== value ? 'grayscale(1) brightness(0.6)' : undefined,
             background: value === c ? C.accentTint : C.surface2,
             border: `2px solid ${value === c ? C.accentRing : 'transparent'}`,
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, width: (size * 3) / 4 + 12,

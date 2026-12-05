@@ -83,7 +83,7 @@ export function ProviderMark({ provider, dim, size = 30, agent, project }: {
         style={{
           width: size, height: size, borderRadius: R.btn, flexShrink: 0, display: 'block',
           boxSizing: 'border-box', border: `1px solid ${C.border}`, objectFit: 'cover',
-          filter: live ? undefined : t('sidebarGrayscale1Contrast0'),
+          filter: live ? undefined : 'grayscale(1) contrast(0.6)',
         }}
       />
     );

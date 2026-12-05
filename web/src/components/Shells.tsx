@@ -111,7 +111,7 @@ function ShellTab({ shell, on, onSelect, onClose }: {
   return (
     <span style={{
       display: 'flex', alignItems: 'center', gap: 2, height: 32, padding: '0 4px 0 12px',
-      borderRadius: t('shellsPxPx00', { mark: RADIUS.mark, mark2: RADIUS.mark }),
+      borderRadius: `${RADIUS.mark}px ${RADIUS.mark}px 0 0`,
       background: on ? STAGE : T.s1, color: on ? MEDIA.ink : T.ink2, fontSize: 13,
     }}>
       <button

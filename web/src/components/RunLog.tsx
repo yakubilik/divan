@@ -28,7 +28,7 @@ import { t } from '../lib/i18n';
 const SILENCE: Record<Exclude<RunSilence, null>, { title: string; body: string }> = {
   neverRun: {
     get title() { return t('runLogNothingHasRunOn'); },
-    body: 'It is in the queue; the log starts when a worker picks it up.',
+    get body() { return t('runLogItIsInTheQueue'); },
   },
   noLog: {
     get title() { return t('runLogThatRunHasBeen'); },
@@ -40,7 +40,7 @@ const SILENCE: Record<Exclude<RunSilence, null>, { title: string; body: string }
   },
   noQueue: {
     get title() { return t('runLogNoTicketQueueOn'); },
-    body: 'Ustabasi runs on the machine itself; this one does not run it.',
+    get body() { return t('runLogUstabasiRunsOnThe'); },
   },
   oldHost: {
     get title() { return t('runLogThisComputerCannotHand'); },

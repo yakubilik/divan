@@ -244,7 +244,7 @@ export function Machines({ view, onView, onFocus }: {
 export function fleetSentence(view: DivanView, quota: string): string {
   const n = view.hosts.length;
   const up = view.hosts.filter((h) => h.reachable).length;
-  const head = up === n ? (n === 1 ? 'Reachable.' : t('machinesAllReachable', { n })) : t('machinesOfReachable', { up, n });
+  const head = up === n ? (n === 1 ? t('machinesReachable') : t('machinesAllReachable', { n })) : t('machinesOfReachable', { up, n });
   const tail = quota === 'ok' ? t('machinesEnoughQuotaToStart')
     : quota === 'warn' ? t('machinesQuotaIsLow')
       : quota === 'stop' ? t('machinesQuotaIsUnderThe')

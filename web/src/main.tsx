@@ -7,12 +7,15 @@ import './styles/divan-components.css';
 import './styles/divan-app.css';
 import { App } from './App';
 import { Fallback } from './components/Fallback';
-import { useLang } from './lib/i18n';
+import { setBrowserLocale, useLang } from './lib/i18n';
 
 // The panel's copy is the English table in src/lib/i18n.ts, or the computer's
 // language pack for the language chosen in Settings (or this browser's own).
 // A change of language draws the panel again from the top: a few rows are
 // memoised and would otherwise keep the words they were drawn in.
+// System follows the browser, also when its language is changed while open.
+window.addEventListener('languagechange', () => setBrowserLocale(navigator.language));
+
 function Root() {
   const lang = useLang();
   return <App key={lang} />;
