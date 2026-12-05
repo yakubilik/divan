@@ -170,6 +170,10 @@ async function run() {
     const heardAt = phone.heard.length;
     const r = await phone.ask('call', { type: 'chat.list', data: { include_archived: true }, ms: 180000 }, 200000);
     check('after: the whole list arrives', r.ok && r.chats >= CHATS, JSON.stringify(r));
+    // Without this, 'no drop' below could pass on a line fast enough for the
+    // list in one frame, and not tell the parts from the old way.
+    check('after: the list came in parts, none of them near the whole list',
+      r.ok && r.parts > 1 && r.biggest < r.chars / 4, `${r.parts} parts, biggest frame ${r.biggest} of ${r.chars}`);
     check('after: it took longer than the daemon gives one send, so the old way would have dropped it',
       r.ok && r.ms > 20000, `${r.ms} ms`);
     const after = peer.log.slice(mark);
