@@ -923,7 +923,7 @@ const en = {
   // audit: language-data — each language is named in its own words in the language picker
   langTr: 'Türkçe',
   // audit: end-language-data
-  langNote: 'System follows the phone. Words other than English come from the computer\'s language pack.',
+  langNote: 'System follows the phone, unless the computer names a language. Words other than English come from the computer\'s language pack.',
   langNoPack: 'This computer has no Turkish pack yet, so the app stays in English.',
   // Composed lines: counts, ages and sentences built around a figure.
   scrCouldNotAsk: 'Could not ask the computer about its screen',

@@ -218,7 +218,7 @@ const en = {
   // audit: language-data — each language is named in its own words in the language picker
   langTr: 'Türkçe',
   // audit: end-language-data
-  langNote: 'System follows this browser. Words other than English come from the computer\'s language pack.',
+  langNote: 'System follows this browser, unless the computer names a language. Words other than English come from the computer\'s language pack.',
   langNoPack: 'No computer has given this browser a Turkish pack yet, so the panel stays in English.',
   // errors whose daemon text names the specific thing: English keeps the
   // daemon's own words, another language reads these (see ERR_GENERAL)
@@ -1018,8 +1018,6 @@ const en = {
   shellPanel: 'Panel',
   shellProjects: 'Projects',
   shellComputers: 'Computers',
-  shellSessions: 'Sessions',
-  shellGeneral: 'General',
   // lib/signin.ts
   signinTheSignInDid: 'The sign-in did not complete.',
   signinThatCodeDidNot: 'That code did not work. Check the newest email from Claude and try again.',
@@ -1961,7 +1959,6 @@ const en = {
   wordLocal: 'local',
   wordRunningEllipsis: 'running…',
   startNumber: 'start #{n}',
-  subSignIns: 'Sign-ins',
   stageIdea: 'idea',
   stageBuild: 'build',
   stageBeta: 'beta',

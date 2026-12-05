@@ -12,8 +12,8 @@ language (today Turkish).
 
 | | Where it is | Where it is kept | What System follows |
 |---|---|---|---|
-| App | Settings › This phone › Language | the phone's preferences (`Prefs.lang`, SecureStore) | the phone's language (`expo-localization`) |
-| Web panel | Preferences › Appearance › Language | this browser (`localStorage["rac.lang"]`) | the browser's language (`navigator.language`) |
+| App | Settings › This phone › Language | the phone's preferences (`Prefs.lang`, SecureStore) | the computer's `default_lang`, else the phone's language (`expo-localization`) |
+| Web panel | Preferences › Appearance › Language | this browser (`localStorage["rac.lang"]`) | the computer's `default_lang`, else the browser's language (`navigator.language`) |
 
 A computer can name the language System opens in: `default_lang = "tr"` (or
 `"en"`) at the top of its `config.toml`, sent in `host_info`. Then System is

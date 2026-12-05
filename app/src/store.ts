@@ -2065,6 +2065,10 @@ export const useStore = create<State>((set, get) => {
   };
 });
 
+// The language the computer in use names for a phone whose person picked none
+// follows the computer: another computer, or none, and it goes with it.
+useStore.subscribe((s, prev) => { if (s.hostInfo !== prev.hostInfo) setComputerLang(s.hostInfo?.default_lang); });
+
 function guessMime(name: string) {
   const ext = name.split('.').pop()?.toLowerCase();
   return ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', pdf: 'application/pdf' } as Record<string, string>)[ext ?? ''] || 'application/octet-stream';

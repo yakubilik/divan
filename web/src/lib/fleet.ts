@@ -614,9 +614,6 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
             ...slot, cfg: named ? { ...slot.cfg, name: named } : slot.cfg,
             info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
           }));
-          // The language a person who picked none opens in is the serving
-          // computer's to set (config.toml `default_lang`), not any other's.
-          if (directoryKey(get()) === key && r.host) setComputerLang(r.host.default_lang);
         })
         .then(() => get().refresh(key))
         .then(() => loadDirectory(key, set, get))
@@ -832,3 +829,12 @@ export function selectRunning(s: FleetState): Running[] {
     return rank(a.chat) - rank(b.chat) || b.chat.updated_at - a.chat.updated_at;
   });
 }
+
+// The language a person who picked none opens in is the serving computer's to
+// set (config.toml `default_lang`), not any other's; read again whenever that
+// computer, or what it said, changes. Before it has answered, the stored one holds.
+useFleet.subscribe((s) => {
+  const k = directoryKey(s);
+  const info = k ? s.hosts[k]?.info : null;
+  if (info) setComputerLang(info.default_lang);
+});
