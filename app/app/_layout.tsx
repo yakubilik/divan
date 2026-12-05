@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { onPacks, packsVersion } from '../src/lang';
+import { followBrandFonts } from '../src/brand-fonts';
 import { AppState, Platform, Settings, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -105,6 +106,8 @@ export default function RootLayout() {
     setTimeout(() => void deliverShare(), CONNECT_GRACE_MS + 100);
   }), [deliverShare]);
   const [fontsLoaded, fontError] = useFonts(FONTS);
+  // A brand pack's typefaces, over Geist once they load (src/brand.ts).
+  useEffect(() => followBrandFonts(), []);
 
   useEffect(() => {
     // The binary allows landscape so that the screen viewer can ask for it.
