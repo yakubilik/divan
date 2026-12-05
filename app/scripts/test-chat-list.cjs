@@ -137,6 +137,11 @@ const ready = (async () => {
   checks.push([`web: a saved order puts those first and the rest after in their own order, Archive last; a search drops empty headings; one folder is a plain list — ${arranged} / ${walk} / ${mini}`,
     arranged.startsWith('Daily 1[a5] | Freya 1[a3] | Ops 1[a13] | Quire') && arranged.endsWith('Archive 1[a8]')
       && walk === 'Chats 3[a7,a12,a10]' && mini === 'Chats 2[m2,m1] | Archive 1[m3]']);
+  const unreadOld = chat('u1', 'Unread report', { cwd: '/home/m/x', updated_at: NOW - DAY, done_at: NOW - DAY, seen_at: NOW - 2 * DAY });
+  const readOld = { ...unreadOld, id: 'u2', seen_at: NOW - 60 };
+  const waits = appCopy.sections([unreadOld, readOld], [], 'h1', false, NOW).map((s) => `${s.title}[${s.chats.map((c) => c.id)}]`).join(' | ');
+  checks.push([`list: a quiet chat whose result nobody read stays out of Archive until it is read — ${waits}`,
+    waits === 'Chats[u1] | Archive[u2]']);
 
   // ── a product only the folder named is no product ───────────────────────
   const guessed = {
