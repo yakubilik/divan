@@ -271,6 +271,7 @@ def test_screen_owned_buttons_are_released_with_control_off(monkeypatch, path):
         srv.clients, srv.outbox, srv.writers, srv._dispatches = {owner: dev}, {}, {}, set()
         srv.terms = SimpleNamespace(detach=Mock())
         srv.broadcast, srv.host_info = AsyncMock(), lambda: {}
+        srv.host_info_async = AsyncMock(return_value={})
         await screen.act({"kind": "down", "x": .5, "y": .5}, owner=owner)
         assert events == ["down"]
         srv.cfg.remote_control = False
@@ -433,6 +434,7 @@ def test_socket_requests_are_bounded_and_ping_still_answers(monkeypatch):
         srv.terms = SimpleNamespace(detach=Mock())
         srv._auth = lambda ws: (dev, "")
         srv._still_paired, srv.host_info = lambda did: True, lambda: {}
+        srv.host_info_async = AsyncMock(return_value={})
         srv.send_to = AsyncMock(side_effect=lambda ws, payload, **kw: seen.append(payload))
         async def writer(*args):
             await asyncio.Event().wait()

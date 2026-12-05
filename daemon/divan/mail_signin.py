@@ -385,7 +385,8 @@ class MailSignIn:
         if sys.platform != "win32":
             # A browser left over from a daemon that died mid sign-in holds the
             # profile; a second one would hand its arguments over and quit.
-            subprocess.run(["pkill", "-f", f"--user-data-dir={prof} "], capture_output=True)
+            await asyncio.to_thread(subprocess.run, ["pkill", "-f", f"--user-data-dir={prof} "],
+                                    capture_output=True)
         args = [self.browser, "--remote-debugging-port=0",
                 f"--user-data-dir={prof}", "--no-first-run", "--no-default-browser-check",
                 "--lang=en-US", "--accept-lang=en-US,en", "--window-size=1280,900",

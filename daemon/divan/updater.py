@@ -858,7 +858,20 @@ class Updater:
                     ok, detail = await self._smoke(self.root, python)
                     if not ok:
                         raise CandidateError(f"activated code failed to import: {detail}")
-                    self._activate_environment(staged_env)
+                    # The switch may run `mklink` (Windows): in a thread, and
+                    # never abandoned half way, like the copy above. Whether it
+                    # happened decides what the cleanup below may remove.
+                    switching = asyncio.create_task(asyncio.to_thread(
+                        self._activate_environment, staged_env))
+                    try:
+                        await asyncio.shield(switching)
+                    except asyncio.CancelledError:
+                        try:
+                            await switching
+                        except Exception:
+                            raise asyncio.CancelledError from None
+                        activated = True
+                        raise
                     activated = True
                 return {"ok": True}
         except BaseException as exc:

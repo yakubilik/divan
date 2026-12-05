@@ -17,6 +17,7 @@ The door, in order:
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import html
@@ -145,7 +146,7 @@ class Provider:
         if self.locked():
             return _page("Too many wrong passwords. Try again in 15 minutes.", status=429)
         given = str(form.get("password") or "")
-        expected = self._password()
+        expected = await asyncio.to_thread(self._password)       # a `security` run
         if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
             self.fails.append(time.time())
             return _page("Wrong password.", rid=rid, status=401)
