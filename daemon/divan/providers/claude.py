@@ -29,7 +29,7 @@ from claude_agent_sdk import (
 
 from ..config import UPLOAD_DIR
 from ..security import MONEY, asked, destructive_reason, prints_secret, redact
-from .. import accounts, agents, held, legacy
+from .. import accounts, agents, held, legacy, widgets
 from . import claude_models
 from .settings import model_effort
 from .base import EXPIRED, EXPIRED_TO_AGENT, Provider, ProviderConfig, TurnResult, is_auth_failure
@@ -442,7 +442,9 @@ class ClaudeProvider(Provider):
         opts.resume, opts.fork_session = self._session_id, True
         opts.max_turns = hermes.REVIEW_MAX_STEPS
         opts.extra_args = {**(opts.extra_args or {}), "no-session-persistence": None}
-        opts.mcp_servers = {**(opts.mcp_servers or {}), hermes.SERVER: {"type": "stdio", **server}}
+        # Not the widgets: a review draws nothing for anybody.
+        opts.mcp_servers = {**{k: v for k, v in (opts.mcp_servers or {}).items() if k != widgets.SERVER},
+                            hermes.SERVER: {"type": "stdio", **server}}
         opts.include_partial_messages = False
 
         def allowed(tool: str) -> bool:
@@ -1109,7 +1111,11 @@ class ClaudeProvider(Provider):
                             open_tools += 1
                             self._open_tools = open_tools
                             await progress(force=True)
-                            payload = {"id": block.id, "tool": block.name, "input": _trim(block.input)}
+                            # A widget's input is the card: a draft cut at 3000
+                            # characters would be copied cut.
+                            drawn = block.name.startswith(f"mcp__{widgets.SERVER}__")
+                            payload = {"id": block.id, "tool": block.name,
+                                       "input": block.input if drawn else _trim(block.input)}
                             if text_open:
                                 pending_tools.append(payload)
                             else:

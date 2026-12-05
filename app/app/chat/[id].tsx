@@ -21,6 +21,9 @@ import { Sheet, useSheet } from '../../src/components/sheet';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
 import { tailCwd, tilde } from '../../src/components/pickers';
+import { CardBoundary, Widget } from '../../src/components/widget';
+import { widgetOf } from '../../src/widgets';
+import { chatOptionAnswers } from '../../src/option-answers';
 import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
 import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
@@ -280,6 +283,8 @@ export function Conversation({ id }: { id: string }) {
   }, [id]);
 
   const items = useMemo(() => buildTimeline(events || []), [events]);
+  // How each options card was answered, from the conversation and the outbox.
+  const answers = useMemo(() => chatOptionAnswers(items, outgoing, events), [items, outgoing, events]);
   const typed = useTypewriter(live?.text ?? '', live ? live.segment : null);
   useEffect(() => {
     if (live?.final && typed.length >= live.text.length) settleLive(id!);
@@ -606,7 +611,15 @@ export function Conversation({ id }: { id: string }) {
         return <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
       case 'tool': return (
         <View style={{ gap: 8 }}>
-          <ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />
+          {widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error) ? (
+            <CardBoundary fallback={<ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}>
+              <Widget tool={item.data.tool} input={item.data.input} shown answer={answers.get(item.data.id)}
+                onSend={async (t) => {
+                  try { await send(id!, t, []); }
+                  catch (e: any) { alert(T('notSent'), e?.message || T('error')); throw e; }
+                }} />
+            </CardBoundary>
+          ) : <ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />}
           {links([item.result])}
         </View>
       );
@@ -630,7 +643,7 @@ export function Conversation({ id }: { id: string }) {
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
   const meta = !online ? (conn === 'connecting' ? T('connecting') : T('offline')) : chat?.perm_mode;

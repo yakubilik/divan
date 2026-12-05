@@ -13,6 +13,7 @@ import type { Field } from './FieldSheet';
 import type { AgentMark, Chat, Group, LimitWindow } from '../lib/protocol';
 import { useLogs, type ChatLog } from '../lib/timeline';
 import { OlderHistory } from './OlderHistory';
+import { newDeliveryId } from '../lib/delivery';
 import { useFleet } from '../lib/fleet';
 import { AgentFigure } from './Roster';
 import type { PresenceState, Resident } from '../lib/protocol';
@@ -455,7 +456,8 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
               </div>
             </div>
           )}
-          <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={tickets} busy={busy} />
+          <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={tickets} busy={busy}
+            onSend={(text) => onSend(text, [], newDeliveryId())} />
         </div>
       </div>
       {/* The same column the conversation reads in, so the box sits under it. */}
