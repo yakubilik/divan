@@ -1698,6 +1698,7 @@ const en = {
   waitingSendComment: 'Send comment',
   waitingCommentAdded: 'comment added · {said}',
   // screens/Work.tsx
+  themeSystem: 'system', themeLight: 'light', themeDark: 'dark',
   workStarted: 'Started.',
   workWaitingIsTheQueue: 'Waiting is the queue holding a ticket back; nothing can be put there.',
   machinesReachable: 'Reachable.',

@@ -1506,13 +1506,13 @@ export function AppearanceSection() {
     <Card inset={false} style={{ padding: '4px 0' }}>
       <Setting
         first title={t('preferenTheme')}
-        note={choice === 'system' ? t('preferenFollowingThisComputerS', { scheme }) : t('preferenSetByHandThis')}
+        note={choice === 'system' ? t('preferenFollowingThisComputerS', { scheme: t(scheme === 'dark' ? 'themeDark' : 'themeLight') }) : t('preferenSetByHandThis')}
       >
         <Choice
           label={t('preferenTheme')} value={choice}
-          options={[{ key: 'system' as const, label: 'system' },
-                    { key: 'light' as const, label: 'light' },
-                    { key: 'dark' as const, label: 'dark' }]}
+          options={[{ key: 'system' as const, label: t('themeSystem') },
+                    { key: 'light' as const, label: t('themeLight') },
+                    { key: 'dark' as const, label: t('themeDark') }]}
           onChange={(v) => set(v)}
         />
       </Setting>
