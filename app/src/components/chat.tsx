@@ -17,6 +17,7 @@ import omitListItemParagraph from 'react-native-markdown-display/src/lib/util/om
 import * as Haptics from 'expo-haptics';
 import { em, family, useColors, type Palette } from '../theme';
 import { useStore, useT } from '../store';
+import { locale as appLocale } from '../i18n';
 import { Icon, SelectableText, Spinner, Text } from './ui';
 import { FileChip, ImageGroup, VideoBubble, VoiceBubble } from './media';
 import { CodeBlock } from './code';
@@ -639,7 +640,7 @@ export function TurnFooter({ cost, duration, error, usage, stopReason }: { cost?
 export function SwitchNote({ to, until, label, from, window: win, reason }: { to?: string | null; until?: number | null; label?: string; from?: string; window?: string; reason?: string }) {
   const T = useT();
   const c = useColors();
-  const back = until ? new Date(until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
+  const back = until ? new Date(until * 1000).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderBottomWidth: 1, borderColor: c.line, paddingVertical: 7 }}>
       <Icon name="swap_horiz" size={16} color={c.muted} />

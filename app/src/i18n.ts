@@ -1,6 +1,8 @@
-// Tiny i18n. The app ships in English; every string it shows is in here. One
-// name per string, in one file, is what keeps adding a language a table rather
-// than a search through the screens.
+// Tiny i18n. Every string the app shows is in here, in English. One name per
+// string, in one file, is what keeps adding a language a table rather than a
+// search through the screens: another language is a pack of the same names
+// (see `t` below).
+import { onPacks, pack, packsVersion } from './lang';
 
 const en = {
   // common
@@ -788,19 +790,120 @@ const en = {
   capSolved: 'Solved. The agent carries on.', capClosed: 'This captcha is no longer waiting.',
   capWaiting: 'Waiting for the box…', capBanner: 'A captcha is waiting for you', capOpen: 'Solve',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
+  couldNotSendRetry: 'Could not send. Please try again.',
+  // the language setting (Settings)
+  sgLanguage: 'language', language: 'Language', langSystem: 'System', langEn: 'English',
+  // audit: language-data — each language is named in its own words in the language picker
+  langTr: 'Türkçe',
+  // audit: end-language-data
+  langNote: 'System follows the phone. Words other than English come from the computer\'s language pack.',
+  langNoPack: 'This computer has no Turkish pack yet, so the app stays in English.',
 };
 export type Key = keyof typeof en;
 
-/** Turkish, for the strings that have one so far, is the computer's language
- *  pack `app/i18n` (lang.ts), not this file: the repository is English only.
- *  `t` still reads English — the app ships in English (`LOCALE`) — and a
- *  Turkish build finds its words there, a key missing in it falling back to
- *  `en`. */
+/** The languages the app can be shown in, and the setting that picks one.
+ *
+ *  English is this file. Every other language is the computer's language pack
+ *  `<lang>/app/i18n.json` (`{"strings": {key: text}}`, delivered by `lang.get`
+ *  and kept by lang.ts), never this repository: it is English only. A key the
+ *  pack does not carry, or carries empty, falls back to English one key at a
+ *  time, so a pack that is behind the table still shows every screen.
+ *
+ *  `system` follows the phone's own language (`setDeviceLocale`, read once at
+ *  launch by the root layout); before anything is set the app is English, which
+ *  is also what every test sees. */
+export type Lang = 'en' | 'tr';
+export type LangPref = 'system' | Lang;
+export const LANG_PREFS: LangPref[] = ['system', 'en', 'tr'];
+/** The packs a language's words are read from, in order. `app/i18n-talk` is
+ *  the call screen's own pack, kept apart so the live call never waits on the
+ *  big one; a key in both reads `app/i18n`. */
+const PACKS = ['app/i18n', 'app/i18n-talk'];
+
+let pref: LangPref = 'system';
+let device = 'en';
+let langVersion = 0;
+const langListeners = new Set<() => void>();
+
+function langChanged(): void {
+  langVersion++;
+  for (const l of langListeners) l();
+}
+
+/** Whether a stored value is a language setting. */
+export function isLangPref(v: unknown): v is LangPref {
+  return v === 'system' || v === 'en' || v === 'tr';
+}
+
+/** The language setting: System, English or Turkish. */
+export function setLangPref(p: LangPref | null | undefined): void {
+  const next = isLangPref(p) ? p : 'system';
+  if (next === pref) return;
+  pref = next;
+  langChanged();
+}
+
+export function langPref(): LangPref {
+  return pref;
+}
+
+/** The phone's own language, as a BCP 47 tag (`tr-TR`, `en-US`), for `system`. */
+export function setDeviceLocale(tag: string | null | undefined): void {
+  const next = String(tag || 'en');
+  if (next === device) return;
+  device = next;
+  langChanged();
+}
+
+/** The language a setting comes to on this phone. */
+export function resolveLang(p: LangPref = pref, deviceTag: string = device): Lang {
+  if (p !== 'system') return p;
+  return /^tr(?:[-_]|$)/i.test(deviceTag) ? 'tr' : 'en';
+}
+
+/** The language the app is shown in now. */
+export function activeLang(): Lang {
+  return resolveLang();
+}
+
+/** The locale dates, times and numbers are written in: the chosen language's. */
+export function locale(): string {
+  return activeLang() === 'tr' ? 'tr-TR' : 'en-US';
+}
+
+/** A number that changes whenever the language or its words do (with `onLang`,
+ *  for `useSyncExternalStore`). */
+export function langVersionNow(): number {
+  return langVersion * 100003 + packsVersion();
+}
+
+/** Call `fn` whenever the language setting, the phone's language or a pack changes. */
+export function onLang(fn: () => void): () => void {
+  langListeners.add(fn);
+  const off = onPacks(fn);
+  return () => { langListeners.delete(fn); off(); };
+}
+
+/** The word a language pack has for `key`, or undefined. */
+export function packText(lang: string, key: string): string | undefined {
+  for (const name of PACKS) {
+    const strings = pack<{ strings?: Record<string, unknown> }>(lang, name)?.strings;
+    const v = strings && typeof strings === 'object' ? strings[key] : undefined;
+    if (typeof v === 'string' && v) return v;
+  }
+  return undefined;
+}
 
 export function t(key: Key, params?: Record<string, string | number>): string {
-  let s = en[key] ?? key;
+  const lang = activeLang();
+  let s = (lang !== 'en' ? packText(lang, key) : undefined) ?? en[key] ?? key;
   if (params) for (const [k, v] of Object.entries(params)) s = s.split(`{${k}}`).join(String(v));
   return s;
+}
+
+/** Every key of the English table: what a language pack has to carry. */
+export function keys(): Key[] {
+  return Object.keys(en) as Key[];
 }
 
 /** Daemon error code -> translation key. The daemon always sends English text
@@ -843,7 +946,6 @@ export function errText(code?: string | null, fallback?: string | null): string 
  *  holds says why — timed out, dropped by a restart — since trying again cannot
  *  help; only a send that never arrived is worth another press. */
 export function sendError(e: any): string {
-  return e?.code && e.code !== 'offline' ? errText(e.code, e.message) : 'Could not send. Please try again.';
+  return e?.code && e.code !== 'offline' ? errText(e.code, e.message) : t('couldNotSendRetry');
 }
 
-export const LOCALE = 'en-US';

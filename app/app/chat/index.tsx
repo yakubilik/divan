@@ -15,7 +15,7 @@ import { useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore, useT } from '../../src/store';
 import { useNavGuard } from '../../src/nav';
-import { LOCALE } from '../../src/i18n';
+import { locale as appLocale } from '../../src/i18n';
 import { em, useColors } from '../../src/theme';
 import { BreathingDot, Chip, Dot, EmptyState, Icon, ProviderBadge, SkeletonCard, SmallButton, Spinner, SwipeActions, SwipeScrollLock, Text, TextInput } from '../../src/components/ui';
 import { bgWhat, chatLight } from '../../src/light';
@@ -81,7 +81,7 @@ export default function ChatPlace() {
       setShowArchived: s.setShowArchived, setPrefs: s.setPrefs,
     })));
   const T = useT();
-  const locale = LOCALE;
+  const locale = appLocale();
   const [q, setQ] = useState('');
   // Off while a row is being swiped, so the list cannot take the gesture over.
   const [swiping, setSwiping] = useState(false);
