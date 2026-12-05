@@ -29,8 +29,11 @@ import type { Attachment } from '../store';
 import { ticketNotice, type TicketNotice } from '../notice';
 import type { OutState } from '../outbox';
 
-export function UserBubble({ text, attachments, queued, onTicket, out, onOut }: {
+export function UserBubble({ text, attachments, queued, onTicket, out, onOut, from }: {
   text: string; attachments?: Attachment[]; queued?: boolean; onTicket?: (n: number) => void;
+  /** The sending agent's name, on a note another agent's chat sent here
+   *  (`from_chat` / `from_name` on the event): drawn as one line, not a bubble. */
+  from?: string;
   /** A message still in the outbox (#292): on its way, or given up on. Absent
    *  for one the timeline already has, which is what "sent" looks like. */
   out?: OutState; onOut?: () => void;
@@ -50,6 +53,7 @@ export function UserBubble({ text, attachments, queued, onTicket, out, onOut }: 
   const T = useT();
   const textIsTranscript = voices.length > 0 && (text === T('voiceMessage') || voices.some((v) => v.transcript && v.transcript === text));
   const media = images.length > 0 || videos.length > 0;
+  if (from !== undefined) return <AgentNoteRow from={from} text={text} attachments={atts} queued={!!queued} />;
   if (notice) {
     return (
       <View style={{ gap: 6 }}>
@@ -83,6 +87,36 @@ export function UserBubble({ text, attachments, queued, onTicket, out, onOut }: 
           <Icon name="error" size={14} color={c.danger} />
           <Text style={{ fontSize: 12, color: c.danger }}>{T('outFailed')}</Text>
         </Pressable>
+      )}
+    </View>
+  );
+}
+
+/** A message another agent sent into this chat (`divan chat send`): not the
+ *  person talking, so one quiet line naming the sender, and a tap opens the
+ *  full text under it, the same as the web's. The reply it started is drawn
+ *  as any other. Each mount starts collapsed. */
+export function AgentNoteRow({ from, text, attachments, queued }: { from: string; text: string; attachments?: Attachment[]; queued?: boolean }) {
+  const c = useColors();
+  const T = useT();
+  const [open, setOpen] = useState(false);
+  const title = T('anNote', { name: from || T('anSomeone') });
+  const files = attachments ?? [];
+  return (
+    <View testID="agent-note" style={{ alignSelf: 'stretch', backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 12, overflow: 'hidden' }}>
+      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }}
+        accessibilityLabel={title}
+        style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 12, opacity: pressed ? 0.6 : 1 })}>
+        <Icon name="chat_bubble" size={15} color={c.muted} />
+        <Text numberOfLines={1} style={{ flex: 1, fontSize: 13.5, color: c.ink }}>{title}</Text>
+        {queued && <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>}
+        <Icon name={open ? 'expand_less' : 'expand_more'} size={16} color={c.faint} />
+      </Pressable>
+      {open && (
+        <View style={{ borderTopWidth: 1, borderTopColor: c.line, paddingTop: 10, paddingBottom: 12, paddingHorizontal: 12, gap: 8 }}>
+          {files.map((f) => <FileChip key={f.path} item={f} />)}
+          <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{withSecrets(text, c)}</SelectableText>
+        </View>
       )}
     </View>
   );

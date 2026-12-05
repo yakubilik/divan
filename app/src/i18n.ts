@@ -634,6 +634,8 @@ const en = {
   // A ticket filed from this chat ended (docs/ticket-notices.md); the words match the web.
   tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnQueued: 'queued',
   tnNoReport: 'No report came with it.', tnReport: 'Ticket #{n} report',
+  // A message another agent's chat sent here (`divan chat send`); the words match the web.
+  anNote: 'Note from {name}', anSomeone: 'another agent',
   dayToday: 'today', dayYesterday: 'yesterday',
   // Machine › Machines (Mobile11 S15): one card per computer, and the quota
   // that belongs to the account rather than to any of them over the top.
