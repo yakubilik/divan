@@ -3875,10 +3875,6 @@ class Server:
         cat = self.catalog()[provider]
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
-        # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
-        # 2026); the catalog no longer offers it either.
-        if provider == "claude" and model == "fable":
-            model = "opus"
         effort = model_effort(cat, model, d.get("effort"), strict=True)
         validate_limits(provider, d)
         # A chat nobody gave a mode opens in the tool's declared default, which
