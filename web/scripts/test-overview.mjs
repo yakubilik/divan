@@ -78,6 +78,12 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
       spec.endsWith('.js') ? m : `${a}${spec}.js${z}`
     )));
 }
+// The chat window's agent mark (Sidebar's ProviderMark) imports the tools'
+// icons; outside vite a picture is its address.
+mkdirSync(join(out, 'web', 'src', 'assets'), { recursive: true });
+for (const f of readdirSync(join(web, 'src', 'assets'))) {
+  if (f.endsWith('.png')) writeFileSync(join(out, 'web', 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
+}
 
 // ── a browser, as far as a static render needs one ──────────────────────────
 

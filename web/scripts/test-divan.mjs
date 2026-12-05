@@ -1036,10 +1036,8 @@ group('the fades that are left are the ones that were decided');
     // leave is visible while the drop target is chosen. The artboard draws the
     // ghost that way itself; nothing is read off it.
     'src/screens/Terminal.tsx': ['lifted ? 0.4 : 1'],
-    // Not a fade but an absence: a diff's gutter holds its width when there is
-    // no sign in it, and a screen share's frames are stacked and only the
-    // front one is shown.
-    'src/components/Timeline.tsx': ["sign === ' ' ? 0 : 1"],
+    // Not a fade but an absence: a screen share's frames are stacked and only
+    // the front one is shown.
     'src/screens/Screen.tsx': ['i === front ? 1 : 0'],
     // A diagram's frame before it has drawn: there but not shown, because a
     // hidden cross-origin frame is not laid out and would measure as nothing.
