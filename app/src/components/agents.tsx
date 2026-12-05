@@ -9,12 +9,13 @@
  */
 import React, { useMemo } from 'react';
 import { Image, Pressable, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
 import { useRouter } from 'expo-router';
 import { agentArt, useStore, useT } from '../store';
 import { useNavGuard } from '../nav';
 import { em, useTokens } from '../theme';
 import type { PresenceState, Resident } from '../protocol';
-import { busy, lineOf, lookOf, nameOf, opensAt, rosterOrder, spriteFile, stateOf } from '../roster';
+import { busy, lineOf, lookOf, nameOf, opensAt, originLabel, rosterOrder, spriteFile, stateOf } from '../roster';
 import { alert } from './overlay';
 import { Spinner, Text } from './ui';
 
@@ -54,6 +55,27 @@ export function AgentMark({ state }: { state: PresenceState }) {
   return (
     <View style={[ring, { minWidth: 18, height: 18, borderRadius: 9, backgroundColor: t.amber, alignItems: 'center', justifyContent: 'center' }]}>
       <Text style={{ fontSize: 11, fontWeight: '700', color: t.onAmber }}>?</Text>
+    </View>
+  );
+}
+
+/** The label over a message an agent sent on its own, as the panel's
+ *  timeline draws it: a clock, then `<routine> · on its own` (or `did not run`,
+ *  in red). Nothing for an ordinary answer. */
+export function OriginLabel({ origin }: { origin: { kind?: string; title?: string; status?: string } | null | undefined }) {
+  const t = useTokens();
+  const T = useT();
+  const said = originLabel(origin, T);
+  if (!said) return null;
+  const color = origin?.status === 'failed' ? t.red : t.ink3;
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+      {/* A clock face and its hands, drawn rather than taken from the icon set
+          (which has none). */}
+      <Svg width={13} height={13} viewBox="0 0 24 24">
+        <Path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zm0 2a7 7 0 1 1 0 14a7 7 0 1 1 0-14zm-1 2v6l5 3l1-1.6l-4-2.4V7z" fill={color} />
+      </Svg>
+      <Text style={{ fontSize: 12.5, color }}>{said}</Text>
     </View>
   );
 }

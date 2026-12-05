@@ -21,9 +21,19 @@ const RN = require('react-native');
 /** A list that really walks what it was handed — `render-divan`'s own
  *  `SectionList`, one prop table over. The transcript is a `FlatList`, so
  *  without this the whole of Mobile4 C1 and Mobile10 renders as an empty box. */
-RN.FlatList = React.forwardRef(function FlatList(props, _ref) {
+const SCROLLS = [];
+RN.FlatList = React.forwardRef(function FlatList(props, ref) {
   const { data = [], renderItem, keyExtractor, ListHeaderComponent, ListFooterComponent,
           ListEmptyComponent, contentContainerStyle } = props;
+  // Where a screen asked its list to go (an agent's home opened at the
+  // question it waits on): recorded with the key of the row it named, since
+  // nothing here scrolls.
+  React.useImperativeHandle(ref, () => ({
+    scrollToIndex: ({ index, viewPosition }) => {
+      SCROLLS.push({ index, viewPosition, key: keyExtractor ? keyExtractor(data[index], index) : data[index]?.key });
+    },
+    scrollToOffset() {}, scrollToEnd() {}, flashScrollIndicators() {},
+  }), [data, keyExtractor]);
   const kids = [];
   const el = (C) => (React.isValidElement(C) ? C : (typeof C === 'function' ? h(C) : null));
   const at = (node, key) => kids.push(h(React.Fragment, { key }, node));
@@ -152,4 +162,4 @@ const STORE = Module._load('./store', { filename: path.join(root, 'src', 'render
 STORE.buildTimeline = require(path.join(root, 'src/store.ts')).buildTimeline;
 STORE.fileUrl = (p) => `file://${p}`;
 
-module.exports = { R };
+module.exports = { R, scrolls: { all: () => SCROLLS.slice(), reset: () => { SCROLLS.length = 0; } } };

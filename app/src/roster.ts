@@ -89,10 +89,9 @@ export function opensAt(r: Resident, home: Chat | undefined): { at: 'approval' }
   const st = stateOf(r);
   if (st === 'needs_you') return { at: 'approval' };
   if (st === 'news' || st === 'failed') {
-    const seen = home?.seen_at ?? null;
-    // Never looked at: its newest message is the news.
-    const since = seen ?? Math.max(0, (r.presence?.since ?? 0) - 1);
-    return { at: 'news', since: String(since) };
+    // Never looked at on any screen: everything it said is news, so the chat
+    // opens at the first thing it said.
+    return { at: 'news', since: String(home?.seen_at ?? 0) };
   }
   return null;
 }

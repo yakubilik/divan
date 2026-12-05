@@ -304,6 +304,12 @@ const STORE = {
   // Where a bubble or the photo viewer reads a file from (`src/store.ts`
   // builds it off the paired computer): the path, readable in the markup.
   fileUrl: (p) => `http://mac/files?path=${encodeURIComponent(p)}`,
+  // An agent's picture (`src/store.ts` asks the paired computer for it with
+  // the token in a header): the file name and the looks' version, readable in
+  // the markup, and nothing before the computer has sent its looks.
+  agentArt: (name) => (name && STATE.looks
+    ? { uri: `http://mac/agent-art?name=${encodeURIComponent(name)}&v=${STATE.looks.version}`, headers: { Authorization: 'Bearer t' } }
+    : null),
   agentAccountOf: (d) => (d.agentAccountId !== undefined ? d.agentAccountId
     : (d.byProvider?.claude?.account_id ?? null)),
   // A screen that takes a slice asks with a selector; one that takes half the

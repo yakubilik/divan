@@ -33,8 +33,8 @@ import { COLUMN_LABEL } from '../../src/board';
 import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
-import { anchorKey, nameOf, originLabel, stateOf } from '../../src/roster';
-import { AgentLine, AgentPicture } from '../../src/components/agents';
+import { anchorKey, nameOf, stateOf } from '../../src/roster';
+import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
@@ -637,12 +637,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
         if (item.data.thinking) return <ThinkingRow text={item.data.thinking.trim().slice(-240)} />;
         {
           // Said without being asked: which routine it came from, as the panel labels it.
-          const said = originLabel(item.data.origin, T);
           const text = <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
-          if (!said) return text;
+          if (item.data.origin?.kind !== 'routine') return text;
           return (
             <View style={{ gap: 4 }}>
-              <Text style={{ fontSize: 12, color: item.data.origin?.status === 'failed' ? c.danger : c.muted }}>{said}</Text>
+              <OriginLabel origin={item.data.origin} />
               {text}
             </View>
           );
