@@ -122,6 +122,7 @@ MAX_ENABLED = 20
 DAILY_CAP = 24
 #: Failures in a row after which a routine is switched off.
 FAIL_LIMIT = 10
+FAIL_TELL = 3    # failures in a row before the owner hears of it
 #: Settling in: routines an agent may set itself there, and the shortest gap
 #: between two runs of one. Tighter than what an owner may ask for, because
 #: nobody asked for these.
@@ -1153,8 +1154,10 @@ class Scheduler:
                 # It comes back by itself; a word only when it is over. The
                 # attempt's chat goes: each one left a failed chat behind.
                 self._arm_again(fresh, SETTLE_RETRY_S[min(streak, len(SETTLE_RETRY_S)) - 1])
-            elif streak == 1:
-                text = f"\"{fresh['title']}\" did not run: {str(failed)[:300]}"
+            elif streak == FAIL_TELL:
+                # One failed run (a timeout, a blip) is the routine's business; the
+                # owner hears when it keeps failing (5 Dec 2026).
+                text = f"\"{fresh['title']}\" failed {streak} times in a row: {str(failed)[:300]}"
             self.store.set_routine(routine["id"], **fields)
             run = self.store.run(run_id)
             if settling and streak < FAIL_LIMIT and run and run.get("chat_id"):
