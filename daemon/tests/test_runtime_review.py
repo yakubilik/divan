@@ -19,7 +19,7 @@ from divan import fleet, processes, residents, screen, server, tools, transcribe
 from divan.db import DB
 from divan.providers import claude
 from divan.talk import engine as engine_mod, models
-from test_talk_policy import do, heard, make_call, read_back
+from test_talk_policy import GOOD, do, heard, make_call, read_back
 
 
 def test_push_never_contains_the_chat_title(monkeypatch):
@@ -317,6 +317,28 @@ def test_yes_must_start_after_readback_for_the_same_proposal(tmp_path):
         await call._event(heard("Yes.", proposal="previous-proposal", speech_t=2000))
         assert srv.stopped == []
         await call._event(heard("Yes.", proposal=proposal, speech_t=2000))
+        assert srv.stopped == ["chat1"]
+    asyncio.run(run())
+
+
+def test_words_begun_before_a_proposal_are_still_answered(tmp_path):
+    """Speech that began before the read-back was staged carries another (or no)
+    proposal. It can never confirm, but it must not vanish: the caller would
+    wait on silence."""
+    async def run():
+        call, srv, _ = make_call(tmp_path)
+        await call._line(do("stop", "c1"))
+        await read_back(call)
+        await call._event(heard("How is the build going?", {**GOOD, "words": 5}, proposal=None))
+        await asyncio.sleep(0.01)
+        assert srv.stopped == [] and call.pending is None
+        assert call.talker.asked[-1].endswith("SAID: How is the build going?")
+        # A yes begun before this proposal is asked about again, never run.
+        await call._line(do("stop", "c1"))
+        await read_back(call)
+        await call._event(heard("Yes.", proposal=None))
+        assert srv.stopped == [] and call.pending is not None
+        await call._event(heard("Yes.", proposal=call.pending.id))
         assert srv.stopped == ["chat1"]
     asyncio.run(run())
 

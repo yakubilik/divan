@@ -557,8 +557,9 @@ class TalkCall:
             if not drop:
                 self._answer(ev)
             return
-        if ev.get("proposal") != p.id:
-            return
+        # Words begun before this proposal was staged (another or no proposal)
+        # can never confirm it: `after` below stays False for them. They are
+        # still weighed, so that a question is answered and a no still cancels.
         if p.expired():
             await self._cancel("lapsed")
             return
