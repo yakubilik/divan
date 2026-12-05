@@ -364,10 +364,17 @@ adding a file, never by editing `package.json` — see
 
 ## Language
 
-Everything is English: the app, the panel, the daemon, the commit log. The app
-keeps every string it shows in one table (`app/src/i18n.ts`) rather than inline,
-which is what makes that checkable — and what a second language would start
-from, if there is ever a reason for one.
+The repository is English: the app, the panel, the daemon, the commit log. The
+app and the panel keep every string they show in one table each
+(`app/src/i18n.ts`, `web/src/lib/i18n.ts`) rather than inline, which is what
+makes that checkable — and what lets them be shown in another language.
+
+Both have a Language setting (System, English, Turkish). The words of a
+language other than English come from a language pack on the computer, outside
+the repository, read key by key with English for any key it lacks; dates,
+error codes and push notifications follow the same setting. Where the packs
+are kept and how to check one for missing keys
+(`node scripts/lang-missing.cjs tr`) is in [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 The daemon tags every error the phone can see with a stable `code`
 (`daemon/divan/errors.py`) and sends English text next to it; the
