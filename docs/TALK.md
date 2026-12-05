@@ -646,7 +646,12 @@ holds that over 2000 generated dictations.
 played through the line's own audio graph, so the echo canceller removes them
 from what the microphone hears. The start sound plays the moment the
 microphone is open, before the socket is; frames heard before the computer
-says `ready` are kept and sent then.
+says `ready` are kept and sent then. Their player is part of the line's
+graph from the start; when the graph is rebuilt under a playing sound (voice
+processing changes the route about 80 ms after the microphone opens, on the
+simulator at least), the rest of the sound plays from where it was cut. Each
+sound logs when it began and when it had played out (`cue start played: …`
+under the `dev.divan.talk` subsystem).
 
 **Kept warm.** A dictation must not wait for a model to load (9.6 s and
 15.9 s, measured below), so where calls are on the daemon starts its own
@@ -690,9 +695,37 @@ Read plainly:
   milliseconds with the engine warm. The phone's own part, the audio
   session and the echo canceller starting, was not measured on a device
   here; the start sound plays as soon as it is done, before the socket is up.
+* On the phone, the native part of it was then measured in the iOS
+  simulator (below): the microphone open and the start sound playing in
+  under 200 ms of the tap.
 * Without the resident engine the first dictation after a quiet quarter of
   an hour would wait for the models: 9.6 s and 15.9 s in the two starts
   measured.
+
+### Measured on the simulator
+
+6 December 2026, a Debug build of the app on an iPhone 17 simulator
+(iOS 27.2), paired with a throwaway daemon on loopback whose engine was warm,
+the same 10.3 s Turkish phrase as `audioFile`. Nobody was at the simulator,
+so the two taps came from the development route parameters
+(`/chat/<id>?dictateFile=…&dictateTap=2500&dictateStopAfter=13000`, which call
+what the mic's `onPress` and the stop button call); the app was paired by the
+`-DivanPair` launch argument. Five runs, each a fresh install:
+
+| | measured |
+|---|---|
+| tap to listening (the line's `listening` event) | 129-185 ms native, 163-213 ms in JavaScript |
+| start sound begins | 139-194 ms after the tap |
+| start sound played out (0.60 s file) | 668-675 ms after it began, the rest resumed after the graph rebuild |
+| words in the box while speaking | yes (the picture taken mid-phrase shows the preview behind the stop button) |
+| last word to final text | 412-700 ms (the engine's own count: 418-903 ms over all simulator runs) |
+| stop sound played out (0.97 s file) | 975-1012 ms after the stop tap; the line ends `done` after it |
+
+Two of the earlier runs, before the fixes this measurement led to, showed
+what was wrong: the start sound was asked for while the engine had not yet
+come up and was skipped, then was cut off 100 ms in by the graph rebuild; and
+the computer closing the socket after `done` ended the line as `lost`, which
+cut off the stop sound.
 
 ## Language packs
 
