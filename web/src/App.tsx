@@ -912,7 +912,11 @@ export function App() {
     <div data-whose="" style={{ padding: '8px 16px', flexShrink: 0 }}><ComputerPicker /></div>
   ) : null;
 
-  if (fleet.ready && !fleet.order.length) {
+  // Until boot knows what is paired — behind the tunnel it may be asking the
+  // computer — neither the setup screen nor an empty panel is the answer yet.
+  if (!fleet.ready) return <style>{themeCss()}</style>;
+
+  if (!fleet.order.length) {
     return (
       <>
         <style>{themeCss()}</style>
