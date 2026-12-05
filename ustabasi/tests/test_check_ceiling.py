@@ -11,6 +11,7 @@ Run: python3 -m unittest discover -s tests -v
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -193,6 +194,17 @@ class DefaultReplacesWholeSuiteTest(LoopCase):
     2026: #327's `python3 -m pytest -q` was killed at the check ceiling nine times)."""
 
     DEFAULT = "sh scripts/test.sh"
+
+    def setUp(self):
+        super().setUp()
+        # `add` and `edit` refuse a check whose program is not on PATH; these cards name
+        # runners this Mac may not have, so they get stand-ins
+        bin_dir = self.tmp / "runners"
+        bin_dir.mkdir()
+        for name in ("pytest", "python", "ruff"):
+            (bin_dir / name).write_text("#!/bin/sh\nexit 0\n")
+            (bin_dir / name).chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}{os.pathsep}{self.env['PATH']}"
 
     def card(self, tid: int) -> dict:
         conn = sqlite3.connect(self.state / "ustabasi.db")

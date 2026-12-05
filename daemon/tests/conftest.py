@@ -48,6 +48,11 @@ os.environ["DIVAN_HOME"] = tempfile.mkdtemp(prefix="divan-pytest-")
 # A run inside a person's daemon chat inherits the keychain file that daemon names
 # (divan/keychain.py); the tests expect `security` command lines without it.
 os.environ.pop("DIVAN_KEYCHAIN", None)
+# A brand pack never comes from the real home or the machine's shared folder:
+# the tests see Divan's own look unless one of them installs a pack.
+if not os.environ.get("DIVAN_BRAND_DIR"):
+    os.environ["DIVAN_BRAND_DIR"] = str(Path(os.environ["DIVAN_HOME"]) / "brand")
+os.environ.setdefault("DIVAN_SHARED_BRAND_DIR", str(Path(os.environ["DIVAN_HOME"]) / "shared-brand"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from divan import config, legacy  # noqa: E402
