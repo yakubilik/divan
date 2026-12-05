@@ -1019,6 +1019,13 @@ async def scenario_wait_it_out(db) -> None:
         check(len(built) >= 2 and all(p.account_id == "acct-2" for p in built) and built[-1].prompts,
               "and carries on there once it resets", str([(p.account_id, len(p.prompts)) for p in built]))
 
+        # The reset can land between the caller's reading and the plan's own:
+        # a sign-in with room again is stayed on, not moved from.
+        racer = stub_host(db, accounts, {}, order={"claude": ["acct-2", "acct-3"]})
+        racer.limits["acct-2"] = spent(-1.0)
+        check(await racer._pool_plan("claude", "acct-2") == "acct-2",
+              "a limit that reset just before the plan is stayed on, not moved from")
+
         chat, built, events = await run_until_limited({"acct-2": 4 * HOUR, "acct-3": 1.0})
         waits = [d for e, d in events if e == "pool.waiting"]
         check(bool(waits) and waits[0]["same_account"] is False,

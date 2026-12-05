@@ -1104,7 +1104,12 @@ class Server:
         """
         now = time.time()
         st = self.pool.state(current, provider, now)
-        if st.blocked and st.until and 0 < st.until - now <= self.pool.settings.wait_under_s:
+        if not st.blocked:
+            # The caller saw it blocked a moment ago, but its window reset
+            # between that reading and this one (a wait that ended right at
+            # the reset, a slow recheck in between). It has room: stay.
+            return current
+        if st.until and 0 < st.until - now <= self.pool.settings.wait_under_s:
             return poolmod.Wait(st.until, True)
         nxt = await self._pool_next(provider, {current})
         if nxt:
