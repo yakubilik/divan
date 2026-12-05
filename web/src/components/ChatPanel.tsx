@@ -32,7 +32,7 @@ import { t } from '../lib/i18n';
 /** What the head says the chat is doing, in the words the other windows use. */
 function doing(status: string | null, busy: boolean): { badge: string | null; tone: Tone } {
   if (status === 'awaiting_approval') return { badge: t('chatPaneAsksYou'), tone: 'amber' };
-  if (status === 'running' || busy) return { badge: 'working', tone: 'run' };
+  if (status === 'running' || busy) return { badge: t('chatPaneWorking'), tone: 'run' };
   return { badge: null, tone: 'ink3' };
 }
 

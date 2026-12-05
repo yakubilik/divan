@@ -102,7 +102,7 @@ export function nowLine(view: DivanView, p: MergedProject): Line {
     clauses.push({
       text: one
         ? t('projectIsOnRunningOn', { executorWord: executorWord(one.executor), title: one.title, v1: one.machine || busyOn })
-        : busy === 1 ? `1 agent is running on ${busyOn}.`
+        : busy === 1 ? t('projectOneAgentIsRunningOn', { busyOn })
         : t('projectAgentsAreRunningOn', { busy, busyOn }),
       tone: 'run',
     });
@@ -121,7 +121,7 @@ export function nowLine(view: DivanView, p: MergedProject): Line {
 /** `1 agent was` / `3 agents were`, which is the one gap the two unknown
  *  clauses share. */
 function count(n: number): string {
-  return n === 1 ? '1 agent was' : t('projectAgentsWere', { n });
+  return n === 1 ? t('projectOneAgentWas') : t('projectAgentsWere', { n });
 }
 
 /** …and what the product is waiting for (the `waiting` row).

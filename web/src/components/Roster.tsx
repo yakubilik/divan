@@ -95,7 +95,8 @@ function StateTag({ state }: { state: PresenceState }) {
     return <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, flexShrink: 0, marginRight: 6,
                                               background: state === 'news' ? C.ok : C.danger }} />;
   }
-  const word = { needs_you: tl('rosterNeedsYou'), working: 'working', thinking: 'thinking', resting: 'quiet', paused: 'paused' }[state as string];
+  const word = { needs_you: tl('rosterNeedsYou'), working: tl('rosterTagWorking'), thinking: tl('rosterTagThinking'),
+                 resting: tl('rosterTagQuiet'), paused: tl('rosterTagPaused') }[state as string];
   if (!word) return null;
   return <span style={{ fontSize: 11.5, flexShrink: 0, marginRight: 4, color: state === 'needs_you' ? C.warn : C.mute,
                         fontWeight: state === 'needs_you' ? 600 : 400 }}>{word}</span>;
@@ -133,7 +134,7 @@ function lineOf(r: Resident): string {
   if (st === 'thinking') return p?.step || SAYS.thinking;
   if (st === 'working' && p?.detail) return p.step ? `${p.detail} · ${p.step}` : `${SAYS.working}: ${p.detail}`;
   if ((st === 'needs_you' || st === 'failed') && p?.detail) return `${SAYS[st]}: ${p.detail}`;
-  if (st === 'news' && r.last) return `New: ${r.last}`;
+  if (st === 'news' && r.last) return tl('rosterNewLine', { last: r.last });
   if (st === 'idle' && r.last) return r.last;
   return SAYS[st];
 }
