@@ -226,7 +226,7 @@ export function Machines({ view, onView, onFocus }: {
           <section>
             <div className="dv-sec">
               <h3>Executors</h3><span className="dv-meta">{workers.length}</span>
-              <button type="button" className="dv-btn dv-btn--ghost dv-hit" style={{ marginLeft: 'auto' }}
+              <button type="button" className="dv-btn dv-btn--ghost dv-hit"
                 onClick={() => onView('executors')}>All</button>
             </div>
             <div className="dv-glass" style={{ borderRadius: 'var(--radius-md)', padding: '2px 14px' }}>

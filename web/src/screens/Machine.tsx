@@ -244,7 +244,7 @@ function Page(props: MachineProps) {
     return (
       <>
         <Preferences only={['defaults', 'appearance', 'about', 'tools', 'security']} />
-        <Update only={only} />
+        <Update only={fs.order.filter((k) => k === only || updateWaiting(fs.hosts[k]?.info?.update))} />
       </>
     );
   }
