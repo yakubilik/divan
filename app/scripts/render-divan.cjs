@@ -123,12 +123,12 @@ function host(tag, kind) {
 const Animated = {
   View: host('div', 'Animated.View'),
   Value: class { constructor(v) { this._v = v; } setValue() {} interpolate() { return this; } },
-  timing: () => ({ start: (cb) => cb && cb() }),
-  spring: () => ({ start: (cb) => cb && cb() }),
-  parallel: () => ({ start: (cb) => cb && cb() }),
-  sequence: () => ({ start: () => {} }),
+  timing: () => ({ start: (cb) => cb && cb(), stop: () => {} }),
+  spring: () => ({ start: (cb) => cb && cb(), stop: () => {} }),
+  parallel: () => ({ start: (cb) => cb && cb(), stop: () => {} }),
+  sequence: () => ({ start: () => {}, stop: () => {} }),
   loop: () => ({ start: () => {}, stop: () => {} }),
-  delay: () => ({ start: () => {} }),
+  delay: () => ({ start: () => {}, stop: () => {} }),
 };
 
 /** A list that really walks what it was handed. The other stubs can afford to
@@ -166,7 +166,9 @@ const ReactNative = {
   Image: host('div', 'Image'),
   Modal: host('div', 'Modal'),
   Animated,
-  Easing: { linear: 0, inOut: () => 0, in: () => 0, out: () => 0, quad: 0, cubic: 0 },
+  Easing: { linear: 0, inOut: () => 0, in: () => 0, out: () => 0, quad: 0, cubic: 0, bezier: () => 0 },
+  // Reduce Motion, off unless a check turns it on.
+  AccessibilityInfo: { isReduceMotionEnabled: () => Promise.resolve(false), addEventListener: () => ({ remove() {} }) },
   PanResponder: { create: () => ({ panHandlers: {} }) },
   StyleSheet: {
     create: (o) => o,
