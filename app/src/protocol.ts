@@ -192,6 +192,16 @@ export interface Agent {
   path: string;
 }
 
+/** A resident agent (`resident.list`), as far as this app reads one: which
+ *  chat it lives in and what its routine runs start on. */
+export interface Resident {
+  agent_id: string;
+  home_chat_id: string | null;
+  provider: string | null;
+  model?: string | null;
+  effort?: string | null;
+}
+
 /** One window of the plan's usage, as the tool last reported it. */
 export interface LimitWindow {
   window: string;

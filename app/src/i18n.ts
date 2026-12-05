@@ -52,6 +52,7 @@ const en = {
   ncUnlimited: 'unlimited', ncBypassWarn: 'bypass skips the permission questions. The dangerous-command list still asks, even here.',
   ncNoModels: 'Could not fetch the model list — the computer may be offline',
   bypassAuth: 'Authenticate for bypass mode',
+  residentModel: 'Its routines run on', residentModelHint: 'Applies from the next routine run, unless a routine names its own model.',
   chatSettings: 'Chat settings', titleLabel: 'Title', limits: 'Limits', maxTurns: 'Max turns', maxBudget: 'Max budget',
   budgetClaudeOnly: 'Budget applies to Claude only.', sessionInfo: 'session {id} · total ${cost}',
   idsSection: 'Identifiers', chatId: 'Chat id', sessionId: 'Session id',
