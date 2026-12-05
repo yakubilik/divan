@@ -16,6 +16,12 @@ Turns are taken one at a time, and a turn is over only when its own answer
 has come back: an answer that is late is interrupted and waited out (or the
 process is stopped), so it can never be taken for the answer to the next
 question, where a DO line would act on words it was not written for.
+
+A turn can replace the one before it: the caller paused, was asked about,
+and went on (`engine.py`, the hold). Each turn's message carries an id, and
+the replaced one is cut out of the conversation (`rewind_conversation`, which
+also takes whatever was written after it) before the whole of what was said
+goes in as one message: the model never sees the half sentence on its own.
 """
 from __future__ import annotations
 
@@ -47,6 +53,10 @@ DRAIN_S = 3.0
 # A process that dies is started again, but not more often than this: one
 # that dies on every start is not started all call long.
 RESTART_EVERY_S = 60.0
+# How long a rewind is waited for. One that does not come leaves the earlier
+# message where it was, and the turn says it replaces it.
+REWIND_S = 2.0
+REPLACES = "NOTE: the caller was not done; this SAID is the whole of the previous one, which is void."
 
 
 class Talker:
@@ -64,6 +74,11 @@ class Talker:
         self._text = ""
         self._on_text = None
         self._done: asyncio.Future | None = None
+        self._controls: dict[str, asyncio.Future] = {}
+        self.last_key = None                 # the turn whose message is the conversation's last
+        self.last_uuid: str | None = None
+        self.rewinds = 0
+        self.sent: list = []                 # keys of the turns written to this process
 
     async def start(self) -> None:
         cli = tools.find_cli("claude")
@@ -85,6 +100,7 @@ class Talker:
             return
         self.proc = proc
         self.generation += 1
+        self.last_key, self.last_uuid, self.sent = None, None, []
         self._reader = asyncio.ensure_future(self._read(proc))
 
     def alive(self) -> bool:
@@ -120,6 +136,12 @@ class Talker:
             except ValueError:
                 continue
             kind = ev.get("type")
+            if kind == "control_response":
+                r = ev.get("response") or {}
+                fut = self._controls.pop(r.get("request_id"), None)
+                if fut and not fut.done():
+                    fut.set_result(r.get("response") or {} if r.get("subtype") == "success" else {})
+                continue
             if kind == "stream_event":
                 e = ev.get("event") or {}
                 delta = e.get("delta") or {}
@@ -138,12 +160,14 @@ class Talker:
             self.error = "exited"
             self._done.set_result(None)
 
-    async def ask(self, text, on_text=None, timeout: float | None = None) -> tuple[str | None, int | None]:
+    async def ask(self, text, on_text=None, timeout: float | None = None, key=None,
+                  replaces=None) -> tuple[str | None, int | None]:
         """One turn: `on_text(so_far)` as the answer is written. Returns the
         answer, or None (and why, in `error`) when there is none, and the ms
         to its first words. `text` may be a function, called when the turn's
         time comes (after a process that died was started again); one that
-        returns None drops the turn."""
+        returns None drops the turn. `key` names the turn; `replaces`, the
+        key of an earlier turn whose message this one takes the place of."""
         async with self.lock:
             if not self.alive() and not await self._revive():
                 self.error = "exited"
@@ -153,6 +177,13 @@ class Talker:
             if text is None:                 # not wanted any more by the time it came to it
                 self.error = "unwanted"
                 return None, None
+            if replaces is not None and replaces == self.last_key and self.last_uuid:
+                # Only the conversation's last message is cut: anything after it would go too.
+                if not await self._rewind(self.last_uuid):
+                    text = REPLACES + "\n" + text
+                self.last_key = self.last_uuid = None
+            elif replaces is not None and replaces in self.sent:
+                text = REPLACES + "\n" + text
             loop = asyncio.get_running_loop()
             self._text, self._done, self.busy, self.error = "", loop.create_future(), True, None
             t0, first = time.monotonic(), [None]
@@ -164,7 +195,11 @@ class Talker:
                     on_text(so_far)
             self._on_text = seen
             try:
-                self._write({"type": "user", "message": {"role": "user", "content": text}})
+                mid = str(uuid.uuid4())
+                self._write({"type": "user", "uuid": mid, "message": {"role": "user", "content": text}})
+                self.last_key, self.last_uuid = key, mid
+                if key is not None:
+                    self.sent = (self.sent + [key])[-32:]
                 try:
                     return await asyncio.wait_for(asyncio.shield(self._done), timeout or TIMEOUT_S), first[0]
                 except asyncio.TimeoutError:
@@ -180,6 +215,27 @@ class Talker:
                     return None, first[0]
             finally:
                 self._on_text, self.busy = None, False
+
+    async def _rewind(self, mid: str) -> bool:
+        """Cut the message `mid` and all after it out of the conversation."""
+        rid = uuid.uuid4().hex
+        fut = asyncio.get_running_loop().create_future()
+        self._controls[rid] = fut
+        self._write({"type": "control_request", "request_id": rid,
+                     "request": {"subtype": "rewind_conversation", "target_message_uuid": mid,
+                                 "interrupt_if_running": True}})
+        try:
+            res = await asyncio.wait_for(fut, REWIND_S)
+        except asyncio.TimeoutError:
+            res = None
+        finally:
+            self._controls.pop(rid, None)
+        if res and res.get("rewound"):
+            self.rewinds += 1
+            return True
+        log.warning("the replaced turn could not be taken out of the conversation (%s)",
+                    (res or {}).get("reason") or "no answer")
+        return False
 
     def interrupt(self) -> None:
         """Stop the answer being written: the caller has said something new."""

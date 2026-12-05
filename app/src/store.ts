@@ -17,6 +17,7 @@ import { OUTBOX_STORAGE } from './outbox-storage';
 import { clearExternalFiles } from './open-file';
 import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
+import { widgetName } from './widgets';
 import { keepPacksIn, setPacks, type Pack } from './lang';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
 
@@ -2135,8 +2136,10 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
 /** What kind of work a tool call is, for folding: commands fold with
  *  commands and searches with searches, so the folded line can say which
  *  ("Ran 5 commands"). An edit never folds — its diff is the point of it. */
-function toolKind(tool: string): 'command' | 'search' | 'edit' | 'other' {
+function toolKind(tool: string): 'command' | 'search' | 'edit' | 'card' | 'other' {
   if (tool === 'Bash') return 'command';
+  // A card is an answer, not a step behind a chevron (src/widgets.ts).
+  if (widgetName(tool)) return 'card';
   if (tool === 'Edit' || tool === 'MultiEdit' || tool === 'Write' || tool === 'NotebookEdit') return 'edit';
   if (tool === 'Grep' || tool === 'Glob' || tool === 'LS' || tool === 'Read' || tool === 'WebSearch' || tool === 'WebFetch') return 'search';
   return 'other';
@@ -2148,7 +2151,7 @@ function toolKind(tool: string): 'command' | 'search' | 'edit' | 'other' {
  *  explained them scrolled off the top. A run is only folded once it is over:
  *  a call still waiting for its answer stays out in the open, because that is
  *  the one the reader is waiting on. Approvals break a run — a decision must
- *  never be hidden behind a chevron. */
+ *  never be hidden behind a chevron, and a card is never folded. */
 function groupTools(items: TimelineItem[]): TimelineItem[] {
   const out: TimelineItem[] = [];
   let run: TimelineItem[] = [];
@@ -2158,7 +2161,7 @@ function groupTools(items: TimelineItem[]): TimelineItem[] {
     run = [];
   };
   for (const it of items) {
-    if (it.kind === 'tool' && it.result && toolKind(it.data.tool) !== 'edit') {
+    if (it.kind === 'tool' && it.result && toolKind(it.data.tool) !== 'edit' && toolKind(it.data.tool) !== 'card') {
       if (run.length && toolKind(run[0].data.tool) !== toolKind(it.data.tool)) flush();
       run.push(it);
       continue;

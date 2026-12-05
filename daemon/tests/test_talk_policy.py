@@ -50,7 +50,7 @@ class FakeTalker:
 
     gate: asyncio.Event | None = None      # set: the answer waits for it
 
-    async def ask(self, text, on_text=None, timeout=None):
+    async def ask(self, text, on_text=None, timeout=None, key=None, replaces=None):
         async with self.lock:                  # one turn at a time, in order, as the real one
             text = text() if callable(text) else text
             if text is None:
