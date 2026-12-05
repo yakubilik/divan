@@ -28,6 +28,7 @@ import {
 import type { Place, Told } from '../lib/tell';
 import { RADIUS, SIZE, T } from '../lib/theme';
 import { mono } from '../ui/kit';
+import { t } from '../lib/i18n';
 
 /** The gap between two panes, which is also where the divider is grabbed. */
 const GAP = 8;
@@ -77,7 +78,7 @@ const PaneChat = memo(function PaneChat({ id, host, chat, maxed, grab }: {
 }) {
   paneRenders.set(id, (paneRenders.get(id) ?? 0) + 1);
   const title = useFleet((s) => s.hosts[host]?.chats.find((c) => c.id === chat)?.title ?? '');
-  const told: Told = useMemo(() => ({ host, chatId: chat, title: title || 'Chat', at: 0 }), [host, chat, title]);
+  const told: Told = useMemo(() => ({ host, chatId: chat, title: title || t('chatMenu'), at: 0 }), [host, chat, title]);
   return (
     <ChatPanel
       told={told} place={NOWHERE} onPlace={stay} fill
@@ -261,7 +262,7 @@ export function Panes() {
         <div
           key={d.key} className="dv-pane-line" data-pane-divider={d.key} data-dir={d.dir}
           role="separator" aria-orientation={d.dir === 'row' ? 'vertical' : 'horizontal'}
-          aria-label="Drag to resize the panes on either side"
+          aria-label={t('panesDragToResizeThe')}
           ref={(el) => { if (el) lines.current.set(d.key, el); else lines.current.delete(d.key); }}
           onMouseDown={(e) => holdLine(d, e)}
           style={{ position: 'absolute', zIndex: 3, ...lineBox(d) }}
@@ -286,10 +287,9 @@ export function Panes() {
           alignItems: 'center', justifyContent: 'center', gap: 8, textAlign: 'center',
           borderRadius: RADIUS.card, border: `1px dashed ${T.line2}`, color: T.ink3, pointerEvents: 'none',
         }}>
-          <div style={{ fontSize: 15, fontWeight: 600, color: T.ink2 }}>No panes open</div>
+          <div style={{ fontSize: 15, fontWeight: 600, color: T.ink2 }}>{t('panesNoPanesOpen')}</div>
           <div style={{ ...mono, fontSize: 11.5, maxWidth: 380, lineHeight: 1.6 }}>
-            drag a chat here from the list — or press one — to open it as a pane. drop it on a
-            pane’s edge to split that pane; drag a pane by its head to move it.
+            {t('panesDragAChatHere')}
           </div>
         </div>
       )}

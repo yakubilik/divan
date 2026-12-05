@@ -6,6 +6,7 @@
  */
 import { toolSummary } from './format';
 import type { Step } from './steps';
+import { t } from './i18n';
 
 /** A cheap line diff: trim the shared head and tail, call the rest changed.
  *  Enough to show what an Edit touched without pretending to be a diff engine. */
@@ -86,7 +87,7 @@ function toolName(name: string): string {
 export function stepFace(step: Step): StepFace {
   if (step.kind === 'thinking') {
     const first = step.text.trim().split('\n')[0] ?? '';
-    return { label: 'Thinking', chip: first, mono: false, counts: null };
+    return { label: t('rosterThinking'), chip: first, mono: false, counts: null };
   }
   const input = step.input && typeof step.input === 'object' ? step.input : {};
   const summary = toolSummary(step.tool, input);

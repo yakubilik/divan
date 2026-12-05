@@ -24,13 +24,21 @@ const root = path.join(__dirname, '..');
 
 function load(file, exports) {
   const src = fs.readFileSync(path.join(root, file), 'utf8');
-  const js = transform(src, { transforms: ['typescript', 'imports'] }).code;
+  // Written elsewhere, so a sibling it imports is named by its own folder.
+  const dir = path.dirname(path.join(root, file));
+  const js = transform(src, { transforms: ['typescript', 'imports'] }).code
+    .replace(/require\('\.\/([^']+)'\)/g, (_, m) => `require(${JSON.stringify(path.join(dir, m))})`);
   const out = path.join(os.tmpdir(), 'rac-' + path.basename(file).replace(/\W/g, '-') + '.cjs');
   fs.writeFileSync(out, js + `\nmodule.exports={${exports.join(',')}};`);
   delete require.cache[out];
   return require(out);
 }
 
+// A module's own imports (./i18n, and its ./lang) are compiled as they are required.
+if (!require.extensions['.ts']) {
+  require.extensions['.ts'] = (mod, filename) => mod._compile(transform(fs.readFileSync(filename, 'utf8'),
+    { transforms: ['typescript', 'imports'], filePath: filename }).code, filename);
+}
 const T = load('src/tickets.ts', ['POLL_MS', 'RUN_POLL_MS', 'STATUS_KEY', 'VOICE_KEY', 'answerable', 'redCount', 'sortTickets',
                                   'marks', 'wall', 'oldHost', 'since', 'first', 'repoName',
                                   'bullets', 'conversation', 'question', 'stateLine', 'noteHint', 'hasDetails',
@@ -48,7 +56,7 @@ const CAP = load('src/captcha.ts', ['capPoints']);
 
 // The real table, so that what the conversation says is what the screen shows
 // rather than a sentence written twice.
-const TR = load('src/i18n.ts', ['t']).t;
+const TR = require(path.join(root, 'src/i18n.ts')).t;
 const ticket = (id, status, updated_at = 1000, extra = {}) =>
   ({ id, status, updated_at, title: `#${id}`, stage: 'worker', round: 1, notes: [], note_count: 0,
      done_criteria: [], escalation: '', verdict: null, last_event: null, goal: '', repo: '', branch: null,

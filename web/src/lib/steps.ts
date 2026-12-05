@@ -12,6 +12,7 @@
  */
 import type { Item } from './timeline';
 import { pack, packRegex } from './lang';
+import { t as tl } from './i18n';
 import { widgetOf } from './widgets';
 
 export type Step = Extract<Item, { kind: 'tool' | 'thinking' }>;
@@ -198,7 +199,7 @@ function cap(s: string, lang: Lang): string {
 /** "14 steps", in the conversation's language. */
 export function counted(n: number, lang: Lang): string {
   const word = stepsPack(lang)?.steps;
-  return word ? word.split('{n}').join(String(n)) : `${n} step${n === 1 ? '' : 's'}`;
+  return word ? word.split('{n}').join(String(n)) : n === 1 ? tl('oneStep') : tl('nSteps', { n });
 }
 
 /** The language the person in this conversation writes in. */

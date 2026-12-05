@@ -14,6 +14,7 @@
  *  a fake client (`scripts/test-term.cjs`).
  */
 import type { RacEvent } from './protocol';
+import { t } from './i18n';
 
 /** What the bridge needs of the socket: `client` in `ws.ts` is one. */
 export interface TermClient {
@@ -267,7 +268,7 @@ export class TermBridge {
   private ended(id: string, code: number | null) {
     if (id !== this.termId || this.state !== 'live') return;
     this.set({ state: 'ended', code });
-    this.output(`\r\n\x1b[2m[shell ended${code != null ? ` with ${code}` : ''}]\x1b[0m\r\n`);
+    this.output(`\r\n\x1b[2m[${code != null ? t('tmShellEndedWith', { code }) : t('tmShellEndedLine')}]\x1b[0m\r\n`);
   }
 
   private onEvent(ev: RacEvent) {

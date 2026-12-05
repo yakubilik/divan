@@ -22,6 +22,7 @@ import {
   Button, Card, Cell, Choice, EmptyState, NameCell, Note, SectionHeader, Table, Well, Write,
   type Column,
 } from '../ui/divan';
+import { t } from '../lib/i18n';
 
 export interface ProjectsProps {
   onNewChatIn: (cwd: string) => void;
@@ -43,9 +44,9 @@ interface GitInfo {
 }
 
 const SORTS = [
-  { key: 'touched', label: 'Last changed' },
-  { key: 'name', label: 'Name' },
-  { key: 'chats', label: 'Open chats' },
+  { key: 'touched', get label() { return t('projectsLastChanged'); } },
+  { key: 'name', get label() { return t('projectsName'); } },
+  { key: 'chats', get label() { return t('projectsOpenChats'); } },
 ] as const;
 type Sort = typeof SORTS[number]['key'];
 
@@ -63,10 +64,10 @@ interface Row {
 /** W12's tracks, with the two columns this page has that a machine does not. */
 const COLUMNS: Column[] = [
   { width: '34px' },
-  { label: 'folder', width: 'minmax(0, 1.3fr)' },
-  { label: 'git', width: 'minmax(0, 1fr)' },
-  { label: 'last commit', width: 'minmax(0, 1.2fr)' },
-  { label: 'chats', width: '110px' },
+  { get label() { return t('colFolder'); }, width: 'minmax(0, 1.3fr)' },
+  { get label() { return t('colGit'); }, width: 'minmax(0, 1fr)' },
+  { get label() { return t('projectsLastCommit'); }, width: 'minmax(0, 1.2fr)' },
+  { get label() { return t('colChats'); }, width: '110px' },
   { width: '150px' },
 ];
 
@@ -75,17 +76,17 @@ const COLUMNS: Column[] = [
  *  already in the index, `untracked` the ones git has never seen. */
 function gitCell(row: Row): React.ReactNode {
   if (!row.git?.is_git) {
-    return <Cell text={row.isGit ? 'a git repository' : 'not under git'} tone="ink3" />;
+    return <Cell text={row.isGit ? t('projectsAGitRepository') : t('projectsNotUnderGit')} tone="ink3" />;
   }
   const dirty = row.git.dirty ?? 0;
   const staged = row.git.staged ?? 0;
   const untracked = row.git.untracked ?? 0;
   return (
     <>
-      <Cell text={row.git.branch || 'HEAD'} style={{ color: T.ink2 }} />
+      <Cell text={row.git.branch || t('projectsHead')} style={{ color: T.ink2 }} />
       {staged > 0 && <Cell text={`+${staged}`} tone="run" />}
       {untracked > 0 && <Cell text={`?${untracked}`} tone="ink3" />}
-      <Cell text={dirty ? `${dirty} changed` : 'clean'} tone={dirty ? 'ink2' : 'ink3'} />
+      <Cell text={dirty ? t('projectsChanged', { dirty }) : t('projectsClean')} tone={dirty ? 'ink2' : 'ink3'} />
     </>
   );
 }
@@ -169,10 +170,8 @@ export function Projects({ onNewChatIn, onOpenChat }: ProjectsProps) {
   if (!slot) {
     return (
       <EmptyState
-        title="No computer is chosen."
-        body="Folders are one computer's own: the directories under its allowed roots that an
-              agent can be pointed at. Pick a computer under Machines and its folders appear
-              here."
+        title={t('projectsNoComputerIsChosen')}
+        body={t('projectsFoldersAreOneComputer')}
       />
     );
   }
@@ -180,22 +179,22 @@ export function Projects({ onNewChatIn, onOpenChat }: ProjectsProps) {
   return (
     <>
       <SectionHeader
-        kind="page" title="Folders"
+        kind="page" title={t('shellFolders')}
         note={roots.map((r) => tilde(r)).join(' · ') || (slot.info?.name ?? '')}
         right={rows.length === projects.length
-          ? `${projects.length} folder${projects.length === 1 ? '' : 's'}`
-          : `${rows.length} of ${projects.length}`}
+          ? t('projectsFolder', { length: projects.length, v1: projects.length === 1 ? '' : 's' })
+          : t('projectsOf', { length: rows.length, length2: projects.length })}
       />
 
       <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
         <Well icon={P.search} />
         <span style={{ flex: 1, minWidth: 0, fontSize: 14 }}>
           <Write
-            value={query} onChange={setQuery} label="Search folders"
-            placeholder="Search the folder list…"
+            value={query} onChange={setQuery} label={t('newChatSearchFolders')}
+            placeholder={t('projectsSearchTheFolderList')}
           />
         </span>
-        <Choice label="Order" value={sort} onChange={setSort}
+        <Choice label={t('projectsOrder')} value={sort} onChange={setSort}
           options={SORTS.map((s) => ({ key: s.key, label: s.label }))} />
       </Card>
 
@@ -216,42 +215,40 @@ export function Projects({ onNewChatIn, onOpenChat }: ProjectsProps) {
               r.git?.subject
                 ? <NameCell title={<span style={{ fontWeight: 400, fontSize: 13 }}>{r.git.subject}</span>}
                     note={[ago(r.git.committed_at), r.git.author].filter(Boolean).join(' · ')} />
-                : <Cell text="nothing committed" tone="ink3" />,
+                : <Cell text={t('projectsNothingCommitted')} tone="ink3" />,
               <Cell
                 text={r.chats.length
-                  ? `${STATE_MARK[state]} ${r.chats.length} open`
-                  : 'none open'}
+                  ? t('projectsOpen', { v1: STATE_MARK[state], length: r.chats.length })
+                  : t('projectsNoneOpen')}
                 tone={r.awaiting ? 'amber' : r.running ? 'run' : 'ink3'}
               />,
               <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
                 {newest && (
-                  <Button small face="outline" label="Open"
-                    title={newest.title || 'the newest chat in this folder'}
+                  <Button small face="outline" label={t('machineOpen')}
+                    title={newest.title || t('projectsTheNewestChatIn')}
                     onClick={() => focus && onOpenChat(focus, newest.id)} />
                 )}
-                <Button small face={newest ? 'outline' : 'ink'} label="New"
-                  title={`Start a chat in ${r.name}`}
+                <Button small face={newest ? 'outline' : 'ink'} label={t('projectsNew')}
+                  title={t('projectsStartAChatIn', { name: r.name })}
                   onClick={() => onNewChatIn(r.path)} />
               </span>,
             ],
           };
         })}
         empty={projects.length
-          ? 'No folder matches what is in the box above.'
-          : 'Nothing shows up under this computer’s allowed roots.'}
+          ? t('projectsNoFolderMatchesWhat')
+          : t('projectsNothingShowsUpUnder')}
       />
 
       {gitMissing && (
         <Note
-          tone="ink3" icon={P.branch} title="No git information came from this computer"
-          body="Restart the daemon and the branch, the changed-file count and the last commit
-                appear in the two middle columns."
+          tone="ink3" icon={P.branch} title={t('projectsNoGitInformationCame')}
+          body={t('projectsRestartTheDaemonAnd')}
         />
       )}
 
       <div style={{ ...mono, fontSize: 12.5, color: T.ink3 }}>
-        every folder here is on {slot.info?.name || slot.cfg.name} · the panel reads them and
-        never holds one
+        {t('projectsEveryFolderHereIs')}{' '}{slot.info?.name || slot.cfg.name}{' '}{t('projectsThePanelReadsThem')}
       </div>
     </>
   );
