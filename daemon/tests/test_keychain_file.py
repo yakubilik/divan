@@ -14,7 +14,7 @@ from divan import accounts as acct
 from divan import keychain, mcp_auth, plane_gateway, preamble, secret_share, secrets
 from divan import security
 
-KC = "/Users/someone/Library/Keychains/divan.keychain-db"
+KC = "/var/keychains/divan.keychain-db"
 
 
 @pytest.fixture
@@ -77,9 +77,9 @@ def test_keychain_store_names_the_file(named, calls):
 
 
 def test_keychain_store_quotes_an_odd_path(monkeypatch, calls):
-    monkeypatch.setenv("DIVAN_KEYCHAIN", '/Users/a b/K"c.keychain-db')
+    monkeypatch.setenv("DIVAN_KEYCHAIN", '/var/a b/K"c.keychain-db')
     secrets.Keychain().store("rac-secret-a", "v")
-    assert calls[0][1].endswith(' -X 76 "/Users/a b/K\\"c.keychain-db"\n')
+    assert calls[0][1].endswith(' -X 76 "/var/a b/K\\"c.keychain-db"\n')
 
 
 def test_secret_share_put_names_the_file(named, calls):
