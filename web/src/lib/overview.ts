@@ -25,6 +25,7 @@ import type { DivanColumn, DivanExecutor } from './protocol';
 import type { DivanView, MergedAgent, MergedCard, MergedProject } from './divan';
 import { spent, stuck, waiting } from './divan';
 import { STATE_MARK, type State, type Tone } from './theme';
+import { locale as uiLocale } from './i18n';
 
 /** How long ago, in whole words. The screen passes the panel's own
  *  (`uptime`); nothing here formats a duration itself. */
@@ -35,7 +36,7 @@ export type Ago = (seconds: number | null) => string;
  *  must not invent. */
 export function clock(at: number | null | undefined): string {
   if (at == null || !Number.isFinite(at)) return '';
-  return new Date(at * 1000).toLocaleTimeString('en-GB',
+  return new Date(at * 1000).toLocaleTimeString(uiLocale(),
     { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 

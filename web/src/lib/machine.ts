@@ -32,6 +32,7 @@ import { executorWord } from './overview';
 import { executorFace } from './sessions';
 import type { Chat, CliAccount, DivanExecutor, LimitWindow, Provider } from './protocol';
 import { EXECUTORS, type State, type Tone } from './theme';
+import { locale as uiLocale } from './i18n';
 
 /** How long ago, in whole words — the panel's own `uptime` where a duration is
  *  said out loud, and `ago` where a moment is. Passed in rather than chosen
@@ -749,8 +750,8 @@ export function resetsWords(at: number | null | undefined, now: number): string 
   const h = Math.floor(left / 3600);
   if (h < 24) return `Resets in ${h}h ${Math.floor((left % 3600) / 60)}m`;
   const d = new Date(at * 1000);
-  return `Resets ${d.toLocaleDateString(undefined, { weekday: 'short' })} `
-    + `${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+  return `Resets ${d.toLocaleDateString(uiLocale(), { weekday: 'short' })} `
+    + `${d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit', hour12: false })}`;
 }
 
 /** How old a reading is. Said out loud because these numbers only move while a

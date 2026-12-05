@@ -20,13 +20,14 @@ import { ago } from '../lib/format';
 import { useThresholds } from '../lib/machine';
 import type { State } from '../lib/theme';
 import { MachinesMenu } from './MachinesMenu';
+import { locale as uiLocale } from '../lib/i18n';
 
 /** The line's clock, which the old bar carried and the frames dropped. Kept
  *  for the screens that still print one. */
 export function stamp(now: number): string {
   const d = new Date(now * 1000);
-  return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
-    + ` · ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  return d.toLocaleDateString(uiLocale(), { weekday: 'short', day: 'numeric', month: 'short' })
+    + ` · ${d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}`;
 }
 
 const SVG = (d: string) => (
@@ -92,7 +93,7 @@ function Sys({ fleet, view, here, dots, onView, inbox, work, board, office }: {
         <>
           <span className="sep" />
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} data-sys="quota"
-            title={week?.resets_at ? `Weekly limit · resets ${new Date(week.resets_at * 1000).toLocaleString()}` : 'Weekly limit'}>
+            title={week?.resets_at ? `Weekly limit · resets ${new Date(week.resets_at * 1000).toLocaleString(uiLocale())}` : 'Weekly limit'}>
             <span className={`dv-ring${low ? ' dv-ring--low' : ''}`} aria-hidden="true"
               style={{ ['--p' as any]: `${Math.round(used * 100)}%` }} />
             <span className="sys-word">weekly </span><b>{Math.round(used * 100)}%</b><span className="sys-word"> used{old ? ` · ${old}` : ''}</span>{low && <span style={{ color: 'var(--amber)' }}>low</span>}

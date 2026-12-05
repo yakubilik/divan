@@ -24,6 +24,7 @@ import { conversation, type Msg, type Ticket } from './ustabasi';
 import { STATE_TONE, type State, type Tone } from './theme';
 import { answers } from './sessions';
 import type { Turn } from './transcript';
+import { locale as uiLocale } from './i18n';
 
 // ── 1 · the human face ──────────────────────────────────────────────────────
 
@@ -375,7 +376,7 @@ const COLUMN_WORD: Record<string, string> = {
 /** `5 Oct`. Empty where nothing was recorded. */
 function day(at: number | null): string {
   if (!at) return '';
-  return new Date(at * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return new Date(at * 1000).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' });
 }
 
 /** What can be done to the queue's ticket behind a card, by its status — the

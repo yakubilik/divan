@@ -31,6 +31,7 @@ import { hostAddr, onAnyEvent, selectRunning, useFleet, type HostSlot, type Runn
 import { interrupt } from '../lib/actions';
 import type { LimitWindow } from '../lib/protocol';
 import { refusalText } from '../lib/refusal';
+import { locale as uiLocale } from '../lib/i18n';
 
 export interface FleetProps {
   onOpenChat: (hostKey: string, chatId: string) => void;
@@ -273,8 +274,8 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
       <SectionHeader
         kind="page" title="Sessions and plan limits"
         note={`${onlineCount} of ${order.length} answering`}
-        right={`${stamp.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} `
-          + stamp.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
+        right={`${stamp.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' })} `
+          + stamp.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}
       >
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
           <Button small face="outline" label={busy ? 'Reading…' : 'Refresh'}

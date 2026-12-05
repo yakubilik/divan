@@ -7,14 +7,20 @@ import './styles/divan-components.css';
 import './styles/divan-app.css';
 import { App } from './App';
 import { Fallback } from './components/Fallback';
+import { useLang } from './lib/i18n';
 
-// The panel's own copy is English. i18n is here for one job: the daemon tags
-// every error it sends with a code, and this turns those codes into a sentence.
-// (The phone is the bilingual client; its table is what src/lib/i18n.ts mirrors.)
+// The panel's copy is the English table in src/lib/i18n.ts, or the computer's
+// language pack for the language chosen in Settings (or this browser's own).
+// A change of language draws the panel again from the top: a few rows are
+// memoised and would otherwise keep the words they were drawn in.
+function Root() {
+  const lang = useLang();
+  return <App key={lang} />;
+}
 
 // Under a boundary, always: a panel that throws while drawing leaves an empty
 // root behind, and an empty root on this page is a black rectangle with the
 // reason in a console nobody has open.
 createRoot(document.getElementById('root')!).render(
-  <StrictMode><Fallback><App /></Fallback></StrictMode>,
+  <StrictMode><Fallback><Root /></Fallback></StrictMode>,
 );

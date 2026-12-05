@@ -38,7 +38,7 @@ import {
   availability, cloudSpeechAllowed, setCloudSpeechAllowed, dictateEngine, dictateLang, install, langChoices, langName,
   setDictateEngine, setDictateLang, support, type Availability, type EnginePref,
 } from '../lib/dictate';
-import { errText, t } from '../lib/i18n';
+import { errText, LANG_LABEL, LANG_PREFS, langPref, packText, setLangPref, t, useLang } from '../lib/i18n';
 import { ago, tilde, until, uptime, windowName } from '../lib/format';
 import { copyText } from '../lib/clipboard';
 import type {
@@ -1484,6 +1484,24 @@ function DictationRows() {
   );
 }
 
+/** Settings › Language: System (this browser's language), English or Turkish.
+ *  Kept in this browser; the words of a language other than English are the
+ *  computer's pack (lib/i18n.ts). */
+export function LanguageRow() {
+  const lang = useLang();
+  const choice = langPref();
+  const missing = lang !== 'en' && !packText(lang, 'language');
+  return (
+    <Setting title={t('language')} note={t(missing ? 'langNoPack' : 'langNote')}>
+      <Choice
+        label={t('language')} value={choice}
+        options={LANG_PREFS.map((key) => ({ key, label: t(LANG_LABEL[key]) }))}
+        onChange={(v) => setLangPref(v)}
+      />
+    </Setting>
+  );
+}
+
 export function AppearanceSection() {
   const { choice, scheme, set } = useTheme();
   return (
@@ -1500,6 +1518,7 @@ export function AppearanceSection() {
           onChange={(v) => set(v)}
         />
       </Setting>
+      <LanguageRow />
       <DictationRows />
     </Card>
   );

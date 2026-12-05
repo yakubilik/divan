@@ -1,6 +1,8 @@
-// Tiny i18n. One table, English. It exists so that every user-facing string has
-// a name and lives in one file — which is what makes adding a second language a
-// table rather than a search through the screens.
+// Tiny i18n. One table, English. Every user-facing string has a name and lives
+// in one file, which is what makes another language a pack of the same names
+// rather than a search through the screens (see `t` below).
+import { useSyncExternalStore } from 'react';
+import { onPacks, pack, packsVersion } from './lang';
 
 const en = {
   planeUnavailable: 'Board unavailable',
@@ -198,6 +200,18 @@ const en = {
   errTerminalDisabled: 'The terminal is turned off on this computer. Set terminal = true in its config.toml to use it.',
   wsNotConnected: 'not connected to the computer', wsDropped: 'connection lost', wsTimeout: 'timed out',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
+  couldNotSendRetry: 'Could not send. Please try again.',
+  errBadTicket: 'That ticket is not in the queue any more',
+  errRestarting: 'The computer is restarting. Your message was not sent — try again in a moment.',
+  errNoSupervisor: 'Nothing would start this daemon again, so it will not stop itself',
+  errNotRestarting: 'This computer is not restarting',
+  // the language setting (Settings)
+  language: 'Language', langSystem: 'System', langEn: 'English',
+  // audit: language-data — each language is named in its own words in the language picker
+  langTr: 'Türkçe',
+  // audit: end-language-data
+  langNote: 'System follows this browser. Words other than English come from the computer\'s language pack.',
+  langNoPack: 'No computer has given this browser a Turkish pack yet, so the panel stays in English.',
   // errors whose daemon text names the specific thing: English keeps the
   // daemon's own words, another language reads these (see ERR_GENERAL)
   errAgentExists: 'An agent with that name is already here.',
@@ -250,10 +264,118 @@ const en = {
 };
 export type Key = keyof typeof en;
 
+/** The languages the panel can be shown in, and the setting that picks one.
+ *
+ *  English is this file. Another language is the computer's language pack
+ *  `<lang>/web/i18n.json` (`{"strings": {key: text}}`, delivered by `lang.get`
+ *  and kept in this browser by lang.ts), never this repository: it is English
+ *  only. A key the pack does not carry, or carries empty, falls back to English
+ *  one key at a time.
+ *
+ *  The setting is kept in this browser (`rac.lang`); `system` follows the
+ *  browser's own language (`navigator.language`). */
+export type Lang = 'en' | 'tr';
+export type LangPref = 'system' | Lang;
+export const LANG_PREFS: LangPref[] = ['system', 'en', 'tr'];
+export const LANG_LABEL: Record<LangPref, Key> = { system: 'langSystem', en: 'langEn', tr: 'langTr' };
+const LANG_KEY = 'rac.lang';
+const PACK = 'web/i18n';
+
+let pref: LangPref = readPref();
+let browser: string = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en';
+let langVersion = 0;
+const langListeners = new Set<() => void>();
+
+function readPref(): LangPref {
+  try {
+    const v = typeof localStorage !== 'undefined' ? localStorage.getItem(LANG_KEY) : null;
+    return isLangPref(v) ? v : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+function langChanged(): void {
+  langVersion++;
+  for (const l of langListeners) l();
+}
+
+export function isLangPref(v: unknown): v is LangPref {
+  return v === 'system' || v === 'en' || v === 'tr';
+}
+
+/** The language setting: System, English or Turkish. Kept in this browser. */
+export function setLangPref(p: LangPref | null | undefined): void {
+  const next = isLangPref(p) ? p : 'system';
+  try { localStorage.setItem(LANG_KEY, next); } catch { /* private mode: this tab only */ }
+  if (next === pref) return;
+  pref = next;
+  langChanged();
+}
+
+export function langPref(): LangPref {
+  return pref;
+}
+
+/** The browser's own language (`navigator.language`), for `system`. */
+export function setBrowserLocale(tag: string | null | undefined): void {
+  const next = String(tag || 'en');
+  if (next === browser) return;
+  browser = next;
+  langChanged();
+}
+
+/** The language a setting comes to in this browser. */
+export function resolveLang(p: LangPref = pref, tag: string = browser): Lang {
+  if (p !== 'system') return p;
+  return /^tr(?:[-_]|$)/i.test(tag) ? 'tr' : 'en';
+}
+
+/** The language the panel is shown in now. */
+export function activeLang(): Lang {
+  return resolveLang();
+}
+
+/** The locale dates, times and numbers are written in. English keeps the
+ *  panel's own `en-GB` (day before month, 24-hour clock). */
+export function locale(): string {
+  return activeLang() === 'tr' ? 'tr-TR' : 'en-GB';
+}
+
+/** Call `fn` whenever the setting, the browser's language or a pack changes. */
+export function onLang(fn: () => void): () => void {
+  langListeners.add(fn);
+  const off = onPacks(fn);
+  return () => { langListeners.delete(fn); off(); };
+}
+
+function langSnapshot(): number {
+  return langVersion * 100003 + packsVersion();
+}
+
+/** Re-render when the language or its words change; returns the active language. */
+export function useLang(): Lang {
+  useSyncExternalStore(onLang, langSnapshot, langSnapshot);
+  return activeLang();
+}
+
+/** The word a language pack has for `key`, or undefined. */
+export function packText(lang: string, key: string): string | undefined {
+  const strings = pack<{ strings?: Record<string, unknown> }>(lang, PACK)?.strings;
+  const v = strings && typeof strings === 'object' ? strings[key] : undefined;
+  return typeof v === 'string' && v ? v : undefined;
+}
+
 export function t(key: Key, params?: Record<string, string | number>): string {
-  let s = en[key] ?? key;
+  const lang = activeLang();
+  let s = (lang !== 'en' ? packText(lang, key) : undefined) ?? en[key] ?? key;
   if (params) for (const [k, v] of Object.entries(params)) s = s.split(`{${k}}`).join(String(v));
   return s;
+}
+
+/** Every key of the English table: what a language pack has to carry. */
+export function keys(): Key[] {
+  return Object.keys(en) as Key[];
 }
 
 /** Daemon error code -> translation key. The daemon always sends English text
@@ -287,6 +409,8 @@ const ERR_KEYS: Record<string, Key> = {
  *  sent, as before; in another language this general sentence is read from the
  *  pack, and the daemon's English only where the pack has none. */
 const ERR_GENERAL: Record<string, Key> = {
+  restarting: 'errRestarting', no_supervisor: 'errNoSupervisor', not_restarting: 'errNotRestarting',
+  bad_ticket: 'errBadTicket',
   agent_exists: 'errAgentExists',
   agent_fetch_failed: 'errAgentFetchFailed',
   agent_not_yours: 'errAgentNotYours',
@@ -338,14 +462,17 @@ const ERR_GENERAL: Record<string, Key> = {
 
 export function errText(code?: string | null, fallback?: string | null): string {
   const key = code ? ERR_KEYS[code] : undefined;
-  return key ? t(key) : (fallback || t('error'));
+  if (key) return t(key);
+  const general = code ? ERR_GENERAL[code] : undefined;
+  const lang = activeLang();
+  if (general && lang !== 'en' && packText(lang, general)) return t(general);
+  return fallback || t('error');
 }
 
 /** What an answer that did not go through says. A request the daemon no longer
  *  holds says why — timed out, dropped by a restart — since trying again cannot
  *  help; only a send that never arrived is worth another press. */
 export function sendError(e: any): string {
-  return e?.code && e.code !== 'offline' ? errText(e.code, e.message) : 'Could not send. Please try again.';
+  return e?.code && e.code !== 'offline' ? errText(e.code, e.message) : t('couldNotSendRetry');
 }
 
-export const LOCALE = 'en-US';

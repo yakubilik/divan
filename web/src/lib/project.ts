@@ -23,6 +23,7 @@ import type { DivanView, MergedCard, MergedProject } from './divan';
 import type { DivanComment, DivanMilestone, DivanOpenState } from './protocol';
 import { age, clock, dormant, executorWord, staleFor, type Ago } from './overview';
 import type { Tone } from './theme';
+import { locale as uiLocale } from './i18n';
 
 const DAY = 24 * 3600;
 
@@ -274,14 +275,14 @@ export function standing(p: MergedProject): Standing {
 /** `14 Mar 2026`, the way the frame writes a date: short month, no comma. */
 export function day(at: number | null | undefined): string {
   if (at == null || !Number.isFinite(at)) return '';
-  return new Date(at * 1000).toLocaleDateString('en-GB',
+  return new Date(at * 1000).toLocaleDateString(uiLocale(),
     { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 /** `Mar 2026`, for the head of the timeline. */
 export function month(at: number | null | undefined): string {
   if (at == null || !Number.isFinite(at)) return '';
-  return new Date(at * 1000).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+  return new Date(at * 1000).toLocaleDateString(uiLocale(), { month: 'short', year: 'numeric' });
 }
 
 /** How long ago, in the units a product's life is measured in: `1 yr 6 mo`,

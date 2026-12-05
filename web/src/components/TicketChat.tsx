@@ -12,6 +12,7 @@ import { RunLog } from './RunLog';
 import { MicButton, MicNote, useMic } from './Mic';
 import { appendSpeech } from '../lib/dictate';
 import { cancelTicket, deleteTicket, editTicket, prioritiseTicket, restartTicket } from '../lib/actions';
+import { locale as uiLocale } from '../lib/i18n';
 
 /** One ticket, opened.
  *
@@ -38,9 +39,9 @@ const VOICE_COLOR: Record<string, string> = {
 function when(ts: number): string {
   if (!ts) return '';
   const d = new Date(ts * 1000);
-  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const time = d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
   if (new Date().toDateString() === d.toDateString()) return `Today ${time}`;
-  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time}`;
+  return `${d.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' })} ${time}`;
 }
 
 function Who({ from, ts, right }: { from: string; ts: number; right?: boolean }) {

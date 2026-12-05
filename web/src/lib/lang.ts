@@ -59,6 +59,17 @@ export function packRegex(source: unknown, flags = 'i'): RegExp | null {
   try { return new RegExp(source, flags); } catch { return null; }
 }
 
+/** A number that changes whenever the packs do. */
+export function packsVersion(): number {
+  return version;
+}
+
+/** Call `fn` whenever the packs change; returns the unsubscribe. */
+export function onPacks(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+
 /** Re-render when a pack arrives (the first visit, before it is kept). */
 export function useLangPacks(): number {
   return useSyncExternalStore(

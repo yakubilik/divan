@@ -20,6 +20,7 @@ import type { Tone } from '../lib/theme';
 import { ago, uptime } from '../lib/format';
 import { daemonStatus } from '../lib/actions';
 import { onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
+import { locale as uiLocale } from '../lib/i18n';
 import type {
   DaemonStatus, LastUpdate, PanelBuild, Release, Restarting, RestartResult, UpdateResult,
   UpdateStatus,
@@ -38,8 +39,8 @@ function stamp(ts: number | null | undefined): string {
   const n = Number(ts);
   if (!Number.isFinite(n) || n <= 0) return '';
   const d = new Date(n * 1000);
-  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} `
-    + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return `${d.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' })} `
+    + d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
 }
 
 /** What this computer calls itself. Falls back to the packaged constant, which

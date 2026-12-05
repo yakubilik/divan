@@ -7,6 +7,7 @@ import {
 import { TicketChat } from '../components/TicketChat';
 import { useFleet } from '../lib/fleet';
 import { duration } from '../lib/format';
+import { locale as uiLocale } from '../lib/i18n';
 import {
   answerable, cardLine, commitCount, groupByProject, roundAge, stageLine, totalAge,
   type Group, type Status, type Ticket,
@@ -308,7 +309,7 @@ export function Ustabasi({ header, open: asked = null, onOpen }: {
           {paused && (
             <Tag
               mark={STATE_MARK.asking} tone="amber"
-              label={`paused until ${paused.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
+              label={`paused until ${paused.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}`}
             />
           )}
         </div>

@@ -14,7 +14,7 @@ import { filedBy, type Filed } from '../lib/filed';
 import { NOTICE_WORD, ticketNotice, type TicketNotice } from '../lib/notice';
 import { blocks, counted, doingNow, langOf, tell, workOf, type Lang, type Step, type Work } from '../lib/steps';
 import { changedFiles, lineDiff, stepFace } from '../lib/step-face';
-import { sendError } from '../lib/i18n';
+import { sendError, locale as uiLocale } from '../lib/i18n';
 
 const OK_BG = C.okBg;
 const BAD_BG = C.dangerBg;
@@ -22,7 +22,7 @@ const BAD_BG = C.dangerBg;
 function Divider({ ts }: { ts: number }) {
   const d = new Date(ts * 1000);
   const today = new Date().toDateString() === d.toDateString();
-  const label = `${today ? 'Today' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })} ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  const label = `${today ? 'Today' : d.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'long' })} ${d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}`;
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '4px 0' }}>
       <div style={{ flex: 1, height: 1, background: C.border }} />

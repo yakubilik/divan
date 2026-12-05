@@ -1,3 +1,4 @@
+import { locale as uiLocale } from './i18n';
 const HOME = /^\/Users\/[^/]+|^\/home\/[^/]+|^C:\\Users\\[^\\]+/i;
 const HOME_ANYWHERE = /\/Users\/[^/\s'"]+|\/home\/[^/\s'"]+|C:\\Users\\[^\\\s'"]+/gi;
 
@@ -61,7 +62,7 @@ export function uptime(seconds: number | null | undefined): string {
 
 /** Wall-clock, for the event feed where the exact second matters. */
 export function clock(ts: number): string {
-  return new Date(ts * 1000).toLocaleTimeString('en-GB', {
+  return new Date(ts * 1000).toLocaleTimeString(uiLocale(), {
     hour: '2-digit', minute: '2-digit', second: '2-digit',
   });
 }
@@ -75,7 +76,7 @@ export function ago(ts: number | null | undefined): string {
   if (diff < 3600) return `${Math.floor(diff / 60)}m`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
   if (diff < 172800) return 'yesterday';
-  return new Date(n * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return new Date(n * 1000).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' });
 }
 
 /** Seconds until a plan window resets, as "2h 14m". */

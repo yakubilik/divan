@@ -15,6 +15,7 @@ import { Icon, P } from '../ui/kit';
 import { Modal } from './Modal';
 import { useFleet } from '../lib/fleet';
 import type { Presence, PresenceState, Resident, Routine, RoutineRun } from '../lib/protocol';
+import { locale as uiLocale } from '../lib/i18n';
 
 export const CHARACTERS = ['doctor', 'engineer', 'avatar-1', 'avatar-2', 'avatar-3', 'avatar-4', 'avatar-5',
   'avatar-6', 'avatar-7', 'avatar-8'] as const;
@@ -22,7 +23,6 @@ export const CHARACTERS = ['doctor', 'engineer', 'avatar-1', 'avatar-2', 'avatar
 /** The characters drawn in more than one pose. */
 const POSED = new Set(['doctor', 'engineer']);
 
-const LOCALE = 'en-GB';
 
 /** The picture for a character in a state. */
 export function spriteFor(character: string | null | undefined, state: PresenceState): string {
@@ -305,9 +305,9 @@ function when(t: number | null): string {
   if (!t) return '–';
   const d = new Date(t * 1000);
   const today = new Date();
-  const time = d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
+  const time = d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
   if (d.toDateString() === today.toDateString()) return `today ${time}`;
-  return `${d.toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
+  return `${d.toLocaleDateString(uiLocale(), { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
 }
 
 /** A schedule as a person says it. */
@@ -322,7 +322,7 @@ function sayAt(schedule: string): string {
   m = /^(daily|weekdays|weekends)\s+(\d{1,2}:\d{2})$/i.exec(s);
   if (m) return `${{ daily: 'Every day', weekdays: 'Weekdays', weekends: 'Weekends' }[m[1].toLowerCase() as 'daily']} at ${m[2]}`;
   m = /^at\s+(\d{4}-\d{2}-\d{2})[ t](\d{1,2}:\d{2})$/i.exec(s);
-  if (m) return `Once, ${new Date(`${m[1]}T${m[2].padStart(5, '0')}`).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })} at ${m[2]}`;
+  if (m) return `Once, ${new Date(`${m[1]}T${m[2].padStart(5, '0')}`).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' })} at ${m[2]}`;
   m = /^([a-z]{3}(?:,[a-z]{3})*)\s+(\d{1,2}:\d{2})$/i.exec(s);
   if (m) return `${m[1].split(',').map((x) => x[0].toUpperCase() + x.slice(1)).join(', ')} at ${m[2]}`;
   return s;

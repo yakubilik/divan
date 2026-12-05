@@ -24,6 +24,7 @@ import {
   answerable, cardLine, projectName, question, roundAge, stageLine, totalAge, type Ticket,
 } from './ustabasi';
 import { answers } from './sessions';
+import { locale as uiLocale } from './i18n';
 
 /** Where a ticket stands, in the order the page puts them: the ones that want
  *  a person first, then what is moving, then what is parked, then what is
@@ -187,8 +188,10 @@ function daysBefore(at: number, now: number): number {
 // board asks for one per finished ticket every second — on a queue of a few
 // hundred that was a third of a second a tick, and a card put down waited
 // behind it.
-const HM = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
-const DAY_MONTH = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+const HM_BY: Record<string, Intl.DateTimeFormat> = {};
+const HM = { format: (d: Date | number) => (HM_BY[uiLocale()] ??= new Intl.DateTimeFormat(uiLocale(), { hour: '2-digit', minute: '2-digit' })).format(d) };
+const DAY_MONTH_BY: Record<string, Intl.DateTimeFormat> = {};
+const DAY_MONTH = { format: (d: Date | number) => (DAY_MONTH_BY[uiLocale()] ??= new Intl.DateTimeFormat(uiLocale(), { day: 'numeric', month: 'short' })).format(d) };
 
 const hm = (at: number) => HM.format(new Date(at * 1000));
 
@@ -425,7 +428,7 @@ export function rangeWords(range: string | null): string {
   if (range === 'today') return 'today';
   const two = range ? /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(range) : null;
   if (two) {
-    const say = (k: string) => new Date((dayStart(k) ?? 0) * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    const say = (k: string) => new Date((dayStart(k) ?? 0) * 1000).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' });
     return two[1] === two[2] ? `on ${say(two[1])}` : `between ${say(two[1])} and ${say(two[2])}`;
   }
   const n = Number(/^(\d+)d$/.exec(range || '')?.[1] || 7);

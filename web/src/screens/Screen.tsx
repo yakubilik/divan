@@ -6,6 +6,7 @@ import { useFleet } from '../lib/fleet';
 import { screenUrl } from '../lib/actions';
 import { refusedFor, refusalText } from '../lib/refusal';
 import { copyText } from '../lib/clipboard';
+import { locale as uiLocale } from '../lib/i18n';
 import {
   CLIPBOARD_MAX, clipboardChord, clipboardMods, controlBlocker, localIsMac, shortcutKey,
   type ScreenCaps,
@@ -258,7 +259,7 @@ export function Screen() {
   const pasteToRemote = useCallback(async (text: string) => {
     if (!key) return;
     if (text.length > CLIPBOARD_MAX) {
-      setError(`That is ${text.length.toLocaleString()} characters; the clipboard takes ${CLIPBOARD_MAX.toLocaleString()} at most.`);
+      setError(`That is ${text.length.toLocaleString(uiLocale())} characters; the clipboard takes ${CLIPBOARD_MAX.toLocaleString(uiLocale())} at most.`);
       return;
     }
     if (text) {
@@ -285,7 +286,7 @@ export function Screen() {
       if (!text) { setNote(`The clipboard on ${machineName || 'that computer'} is empty.`); return; }
       const ok = await copyText(text);
       setNote(ok
-        ? `Copied ${text.length.toLocaleString()} characters from ${machineName || 'that computer'}${r.truncated ? ' (cut short)' : ''}.`
+        ? `Copied ${text.length.toLocaleString(uiLocale())} characters from ${machineName || 'that computer'}${r.truncated ? ' (cut short)' : ''}.`
         : 'The text came back, but this browser would not let it onto the clipboard.');
     } catch (e: any) {
       refused(e, 'The copy did not come back');

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { poolGet, poolSet } from '../lib/actions';
 import { onAnyEvent, useFleet } from '../lib/fleet';
 import { T } from '../lib/theme';
-import { t } from '../lib/i18n';
+import { t, locale as uiLocale } from '../lib/i18n';
 import type { PoolView } from '../lib/protocol';
 import { Card, Choice, SectionHeader } from '../ui/divan';
 import { mono } from '../ui/kit';
@@ -129,7 +129,7 @@ function HostPool({ hostKey, slot }: {
           {!!blocked.length && (
             <div style={{ ...mono, fontSize: 11.5, color: T.ink3 }}>
               {blocked.map((a) => `${a.label} is out${a.until ? ` until ${new Date(a.until * 1000)
-                .toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}`)
+                .toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}` : ''}`)
                 .join(' · ')}
             </div>
           )}
