@@ -17,7 +17,7 @@ import omitListItemParagraph from 'react-native-markdown-display/src/lib/util/om
 import * as Haptics from 'expo-haptics';
 import { em, family, useColors, type Palette } from '../theme';
 import { useStore, useT } from '../store';
-import { Icon, SelectableText, Spinner, Text } from './ui';
+import { Icon, ProviderBadge, SelectableText, Spinner, Text } from './ui';
 import { FileChip, ImageGroup, VideoBubble, VoiceBubble } from './media';
 import { CodeBlock } from './code';
 import { SecretChip } from './secret-chip';
@@ -422,32 +422,6 @@ function toolSummary(tool: string, input: any): string {
   return tildeAll(input.pattern || input.url || input.query || input.description || input.prompt || '');
 }
 
-const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'WebSearch', 'WebFetch', 'LS', 'Read']);
-
-/** A finished run of tool calls, folded into one line until it is asked for.
- *  `Ran 5 commands` beats five cards between two sentences. */
-export function ToolGroup({ items }: { items: { key: string; data: any; result?: any }[] }) {
-  const T = useT();
-  const c = useColors();
-  const [open, setOpen] = useState(false);
-  const failed = items.filter((i) => i.result?.is_error).length;
-  const allBash = items.every((i) => i.data.tool === 'Bash');
-  const allSearch = items.every((i) => SEARCH_TOOLS.has(i.data.tool));
-  const label = allBash ? T('ranCommands', { n: items.length }) : allSearch ? T('ranSearches', { n: items.length }) : T('ranTools', { n: items.length });
-  return (
-    <View style={{ gap: 12 }}>
-      <Pressable onPress={() => setOpen((o) => !o)} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 }}>
-        <Icon name={allSearch && !allBash ? 'search' : 'terminal'} size={16} color={c.muted} />
-        <Text style={{ fontSize: 13, color: c.muted }}>
-          {label}{failed ? <Text style={{ color: c.danger }}> · {T(failed === 1 ? 'nError' : 'nErrors', { n: failed })}</Text> : null}
-        </Text>
-        <Icon name={open ? 'expand_less' : 'expand_more'} size={16} color={c.muted} />
-      </Pressable>
-      {open && items.map((i) => <ToolCard key={i.key} id={i.data.id} tool={i.data.tool} input={i.data.input} result={i.result} />)}
-    </View>
-  );
-}
-
 function DiffLines({ input, pad = 12, max = 8 }: { input: any; pad?: number; max?: number }) {
   const c = useColors();
   const oldS = input?.old_string != null ? String(input.old_string) : null;
@@ -668,21 +642,14 @@ export function LearnedNote({ actions }: { actions: string[] }) {
   );
 }
 
-/** One quiet line while a turn runs: a dot with a halo, then elapsed · tokens ·
- *  open tools · what it is doing. */
-export function WorkingRow({ phase, since, tokens, tools, hint }: {
-  phase: string; since: number; tokens?: number; tools?: number; hint?: string;
+/** While a turn runs: the agent's own mark (Hermes', or the tool's icon for a
+ *  chat without an agent), breathing gently beside the reply that is coming.
+ *  It stands in for every tool row and thinking line; when the turn ends the
+ *  screen stops drawing it and only what the agent said is left. */
+export function WorkingAvatar({ provider, agent }: {
+  provider: string; agent?: { glyph: string; color: string; label?: string; image?: string } | null;
 }) {
   const T = useT();
-  const c = useColors();
-  // The clock ticks here, in the one row that shows it: ticking the screen
-  // would redraw every message in the chat once a second.
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-  const seconds = (now - since) / 1000;
   const pulse = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const a = Animated.loop(Animated.sequence([
@@ -692,37 +659,13 @@ export function WorkingRow({ phase, since, tokens, tools, hint }: {
     a.start();
     return () => a.stop();
   }, [pulse]);
-  const secs = Math.max(0, Math.floor(seconds));
-  const time = `${Math.floor(secs / 60)}${T('unitMin')} ${String(secs % 60).padStart(2, '0')}${T('unitSec')}`;
-  const parts = [time];
-  if (tokens) parts.push(`${tokens >= 1000 ? (tokens / 1000).toFixed(1) + T('unitK') : tokens} ${T('unitTok')}`);
-  if (tools) parts.push(`${tools} ${T('unitTool')}`);
-  parts.push(phase);
   return (
-    <View style={{ gap: 4 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <View style={{ width: 16, height: 16, alignItems: 'center', justifyContent: 'center', marginHorizontal: -4 }}>
-          <Animated.View style={{ position: 'absolute', width: 16, height: 16, borderRadius: 8, backgroundColor: c.halo,
-            opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 0.35] }) }} />
-          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: c.ink }} />
-        </View>
-        <Text mono numberOfLines={1} style={{ fontSize: 12, color: c.text2, flexShrink: 1 }}>{parts.join(' · ')}</Text>
-      </View>
-      {!!hint && (
-        <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 13 * 1.45, color: c.faint, paddingLeft: 16 }}>{hint}</Text>
-      )}
-    </View>
-  );
-}
-
-/** What the model is thinking, while it thinks: the tail of it, three lines. */
-export function ThinkingRow({ text }: { text: string }) {
-  const c = useColors();
-  return (
-    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
-      <View style={{ paddingTop: 4 }}><Spinner /></View>
-      <Text numberOfLines={3} style={{ flex: 1, fontSize: 13, lineHeight: 13 * 1.45, color: c.muted, fontStyle: 'italic' }}>…{text}</Text>
-    </View>
+    <Animated.View accessibilityRole="progressbar" accessibilityLabel={T('wsWorking')} testID="working-avatar"
+      style={{ alignSelf: 'flex-start', paddingVertical: 2,
+               opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 0.5] }),
+               transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 0.9] }) }] }}>
+      <ProviderBadge provider={provider} agent={agent} size={26} />
+    </Animated.View>
   );
 }
 

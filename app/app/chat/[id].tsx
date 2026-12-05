@@ -21,7 +21,7 @@ import { Sheet, useSheet } from '../../src/components/sheet';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
 import { tailCwd, tilde } from '../../src/components/pickers';
-import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
+import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, TranscriptSkeleton, TurnFooter, UserBubble, WorkingAvatar } from '../../src/components/chat';
 import { useDivanView } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
@@ -95,8 +95,6 @@ export function Conversation({ id }: { id: string }) {
   const agentMarks = useStore((s) => s.agentMarks);
   const events = useStore((s) => s.events[id!]);
   const live = useStore((s) => s.live[id!]);
-  const thinking = useStore((s) => s.thinking[id!]);
-  const progress = useStore((s) => s.progress[id!]);
   const busy = useStore((s) => s.busy[id!]);
   const conn = useStore((s) => s.conn);
   const historyDenied = useStore((s) => s.host?.historyDenied);
@@ -138,16 +136,6 @@ export function Conversation({ id }: { id: string }) {
       createGroup: s.createGroup, settleLive: s.settleLive, loadAccounts: s.loadAccounts,
     })));
   const [text, setText] = useState('');
-  // Elapsed is measured from the user message that opened the turn, not from
-  // when this screen mounted: reopening a chat mid-turn — or coming back after
-  // iOS froze the timers in the background — used to restart the clock at 0s
-  // and make a long turn look stuck. The daemon stamps events in seconds.
-  const mounted = useRef(Date.now());
-  const turnStart = useMemo(() => {
-    if (!busy) return null;
-    const u = [...(events || [])].reverse().find((e) => e.event === 'message.user');
-    return u ? u.ts * 1000 : mounted.current;
-  }, [busy, events]);
   const [pending, setPending] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -297,18 +285,15 @@ export function Conversation({ id }: { id: string }) {
       data: { text: m.text, attachments: m.attachments, client_id: m.client_id, out: m.state === 'sent' ? undefined : m.state, error: m.error },
     } as TimelineItem));
     if (live) out.push({ key: 'live', kind: 'assistant', data: { text: typed, live: !live.final || typed.length < live.text.length } });
-    else if (busy) {
-      // No text yet: say what the turn is doing instead of showing nothing.
-      const lastTool = [...items].reverse().find((i) => i.kind === 'tool' && !i.result);
-      const phase = lastTool || progress?.open_tools ? T('wsWorking') : thinking ? T('wsThinking') : T('wsStarting');
-      if (thinking?.trim()) out.push({ key: 'thinking', kind: 'thinking', data: { text: thinking.trim().slice(-240) } } as any);
-      // A turn waiting on a decision is not working; the card says what it
-      // is waiting for.
-      if (!items.some((i) => i.kind === 'approval' && !i.decision)) out.push({ key: 'working', kind: 'working', data: { phase } } as any);
+    // While the turn runs the agent's face pulses under the reply that is
+    // coming; the tools and thoughts behind it are not drawn. A turn waiting
+    // on a decision is not working: the card says what it is waiting for.
+    if ((live || busy) && !items.some((i) => i.kind === 'approval' && !i.decision)) {
+      out.push({ key: 'working', kind: 'working', data: {} } as any);
     }
     out.push(...waiting);
     return out.reverse();
-  }, [items, live, typed, busy, thinking, progress, turnStart, T, outgoing, events]);
+  }, [items, live, typed, busy, outgoing, events]);
 
   // Every photo and video in the chat, oldest first, for the viewer to page
   // through — each message's in the order its bubble draws them: photos, then
@@ -566,12 +551,10 @@ export function Conversation({ id }: { id: string }) {
       );
     });
 
+  const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
   const renderItem = useCallback(({ item }: { item: TimelineItem }) => {
     switch (item.kind as string) {
-      case 'working':
-        return <WorkingRow phase={item.data.phase} since={turnStart ?? Date.now()}
-                 tokens={progress?.output_tokens} tools={progress?.open_tools} />;
-      case 'thinking': return <ThinkingRow text={item.data.text} />;
+      case 'working': return <WorkingAvatar provider={chat?.provider ?? 'claude'} agent={agentMark} />;
       // No long-press wrapper on either bubble: long-press is the gesture that
       // starts a text selection, and a Pressable takes it first. Copying the
       // whole message is still one tap away — iOS offers Select All beside Copy
@@ -579,20 +562,12 @@ export function Conversation({ id }: { id: string }) {
       case 'user': return <UserBubble text={item.data.text} attachments={item.data.attachments} queued={item.data.queued} onTicket={openTicket}
                                       out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
       case 'assistant':
-        if (item.data.thinking) return <ThinkingRow text={item.data.thinking.trim().slice(-240)} />;
+        // A thought is the agent's work, not something it said.
+        if (item.data.thinking) return null;
         return <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
-      case 'tool': return (
-        <View style={{ gap: 8 }}>
-          <ToolCard id={item.data.id} tool={item.data.tool} input={item.data.input} result={item.result} />
-          {links([item.result])}
-        </View>
-      );
-      case 'tools': return (
-        <View style={{ gap: 8 }}>
-          <ToolGroup items={item.data} />
-          {links((item.data as any[]).map((x) => x.result))}
-        </View>
-      );
+      // A tool call is not drawn; a card it filed is a result and stays.
+      case 'tool': return links([item.result])[0] ?? null;
+      case 'tools': return <>{links((item.data as any[]).map((x) => x.result))}</>;
       case 'approval': return (
         <ApprovalCard tool={item.data.tool} input={item.data.input} preview={item.data.preview} danger={item.data.danger} decision={item.decision ?? null} why={item.why ?? null} cwd={chat?.cwd}
           onDecide={(d, response) => respond(id!, item.data.request_id, d, response).catch((e) => {
@@ -607,9 +582,8 @@ export function Conversation({ id }: { id: string }) {
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, turnStart, progress]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, T, accounts, limits, chat?.provider, agentMark]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
   const meta = !online ? (conn === 'connecting' ? T('connecting') : T('offline')) : chat?.perm_mode;
   const metaColor = !online ? c.warn : chat?.perm_mode === 'bypass' ? c.accentText : c.muted;
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
