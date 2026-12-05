@@ -438,7 +438,16 @@ computers and relays to them (`daemon/divan/fleet.py`).
   the browser never sees. A peer that is unknown, someone else's, asleep or
   refusing the credential is declined before the handshake completes (HTTP: 404
   or 502), never with 4401, so the browser's token is not marked refused and the
-  client simply retries. `device.revoke_self` is refused on the relayed socket
+  client simply retries. A peer that did not answer is not dialled again for
+  2 s, then twice as long after each further miss, up to 120 s, and a socket
+  asked for meanwhile is declined at once; one answer starts that over, and
+  the log has one line when a peer stops answering and one when it is back
+  (`fleet.Backoff`). When a browser leaves while the peer is still there, the
+  peer's socket is kept for 30 s and that browser device's next socket to the
+  same peer is relayed over it instead of a new dial (`fleet.Spares`) — not
+  one with an answer still due, one a terminal or a sign-in was started on,
+  or a one-shot (`?once=1`, which is passed on to the peer as one).
+  `device.revoke_self` is refused on the relayed socket
   and `hello` loses its `device_name`, because the credential is shared.
   `account.export` and `account.import` are refused there as well, answered
   `forbidden` by the gateway itself and never forwarded: a sign-in is moved
