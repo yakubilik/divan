@@ -936,7 +936,7 @@ class ChatSession:
             if seq is not None:
                 await self._broadcast_delivery(self.db.delivery_state(seq, "failed"))
                 self._owned_deliveries.discard(seq)
-            if isinstance(exc, Err) and exc.code == "busy":
+            if seq is None and isinstance(exc, Err) and exc.code == "busy":
                 # A sign-in being replaced lasts seconds, and nothing of this
                 # message was written down: a resend under the same id runs.
                 raise

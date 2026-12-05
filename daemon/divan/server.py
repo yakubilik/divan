@@ -4829,8 +4829,12 @@ class Server:
 
     async def _release_chats(self, account_id: str) -> None:
         """Free every chat bound to this account: a running turn is interrupted,
-        the CLI session is dropped and the binding cleared — a resume id from one
-        account is meaningless under another."""
+        the CLI session is dropped and the chat moved to the best subscription
+        sign-in left — a resume id from one account is meaningless under
+        another. Unbound, it would fall to the computer's own account, which
+        may be a key that bills per call, and that is never chosen for the
+        person. With no subscription left it is unbound, as before."""
+        moved_to: dict[str, str | None] = {}
         for chat in self.db.list_chats(include_archived=True):
             if chat.get("account_id") != account_id:
                 continue
@@ -4838,7 +4842,11 @@ class Server:
             if live and live.is_busy():
                 await live.interrupt()
             await self.sessions.drop(chat["id"])
-            updated = self.db.update_chat(chat["id"], account_id=None, provider_session_id=None)
+            provider = chat.get("provider") or "claude"
+            if provider not in moved_to:
+                moved_to[provider] = await self._first_signed_in(provider, {account_id})
+            to = moved_to[provider]
+            updated = self.db.update_chat(chat["id"], account_id=to, provider_session_id=None)
             await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
                                   "data": updated, "ts": time.time()})
 

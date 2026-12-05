@@ -1680,3 +1680,39 @@ def test_send_refused_by_replacement_fence_is_not_written_down(host, tmp_path):
         assert provider.run.await_args.args[0].endswith('Run this once.')
         await s.close()
     asyncio.run(go())
+
+
+def test_released_chats_move_to_a_subscription_not_a_metered_default(host, tmp_path):
+    async def go():
+        # The computer's own account holds a key that bills per call.
+        host.accounts['default-claude'] = replace(host.accounts['default-claude'], api_key='dummy-metered')
+        host._signed_in = AsyncMock(return_value=True)
+        host.sessions.drop = AsyncMock()
+        chat, _ = chat_session(host, tmp_path)
+        await host._release_chats('a')
+        assert host.db.get_chat(chat['id'])['account_id'] == 'b'
+        # With no subscription left, the chat is unbound as before.
+        other = host.db.create_chat(provider='claude', model='dummy', cwd=str(tmp_path),
+                                    account_id='b', title='Dummy')
+        host.accounts.pop('a')
+        await host._release_chats('b')
+        assert host.db.get_chat(other['id'])['account_id'] is None
+    asyncio.run(go())
+
+
+def test_held_message_refused_by_replacement_fence_reports_its_failure(host, tmp_path):
+    async def go():
+        chat, s = chat_session(host, tmp_path)
+        s.pool_pick = host._pool_pick
+        s.resolve_account = host._resolve_account_home
+        await s.hold('Held through a restart.', None, client_id='dummy-held')
+        [held] = host.db.deliveries(chat['id'])
+        async with host._credential_write(host.accounts['a']):
+            with pytest.raises(acct.Err) as caught:
+                await s.release('Held through a restart.', None, held['seq'])
+        # Its bubble is already in the timeline: the failure is told there,
+        # as delivery_failed, not dropped as a silent busy.
+        assert caught.value.code == 'delivery_failed'
+        assert host.db.tail_events(chat['id'], ('turn.error',), 1)
+        await s.close()
+    asyncio.run(go())
