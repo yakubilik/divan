@@ -295,8 +295,10 @@ export function searchWithProject(search: string, key: string | null): string {
 // ── the four tabs (HANDOVER §4.9) ───────────────────────────────────────────
 
 /** One tab of the Machine place, and every page that sits under it. The first
- *  page is the tab's own and the one it opens on; the rest are drawn as a
- *  second, quieter row of links under the tabs. */
+ *  page is the tab's own and the one it opens on; the rest have no link of
+ *  their own (the row of sub-page links went on 6 Dec 2026: "only the computer
+ *  picker stays"). They are opened from the tab's page, or by address, and
+ *  keep their tab lit and its marks. */
 export interface MachineTab {
   key: 'machines' | 'accounts' | 'terminal' | 'settings';
   label: string;
@@ -306,45 +308,31 @@ export interface MachineTab {
 /** Computers · Accounts · Terminal · Settings — the phone's four tabs, the four
  *  things a person comes here for (Yakup, 7 Nov 2026: "I can't find anything").
  *  Everything about a computer is under Computers: its screen, its folders,
- *  what it is running, its update. The sign-ins and the plan they spend are
+ *  what it is running. The sign-ins and the plan they spend are
  *  Accounts — managed right there: add, sign in, rename, sign out. Settings
  *  is what a new chat opens with and how this browser looks (General), the
- *  tools, which folders an agent may open, what the computer is, and the pages
- *  nobody opens daily (who is working, the agents). Each was a section of a
- *  side menu inside a page inside a tab; now each is a page under the tab.
+ *  tools, which folders an agent may open, what the computer is, and its
+ *  update.
  *
  *  Admin left the tabs: every row of it was a link to one of these pages. Its
  *  address still opens it.
  *
  *  Tools and Security left the row under Settings on 26 Nov 2026 ("too
- *  complicated, I cannot find the thing I came for"): both were a card of facts
- *  nobody changes, and they are now two cards of This computer. Their addresses
- *  still open that page. */
+ *  complicated, I cannot find the thing I came for"), and the whole row went
+ *  on 6 Dec 2026. Computers opens its other pages from its own buttons: a
+ *  row's Screen and Folders, the quota's Change and Plan limits, the
+ *  executors' All. Settings is
+ *  one page: General, This computer with its tools and security, and the
+ *  update. The old addresses still open their page. */
 export const MACHINE_TABS: MachineTab[] = [
-  { key: 'machines', get label() { return tl('shellComputers'); }, pages: ['machines', 'screen', 'projects', 'fleet', 'update'] },
-  { key: 'accounts', get label() { return tl('accounts'); }, pages: ['accounts', 'quota'] },
+  { key: 'machines', get label() { return tl('shellComputers'); }, pages: ['machines', 'screen', 'projects', 'fleet', 'quota', 'executors'] },
+  { key: 'accounts', get label() { return tl('accounts'); }, pages: ['accounts'] },
   { key: 'terminal', get label() { return tl('shellTerminal'); }, pages: ['terminal'] },
-  { key: 'settings', get label() { return tl('settings'); }, pages: ['settings', 'about', 'executors'] },
+  { key: 'settings', get label() { return tl('settings'); }, pages: ['settings', 'about', 'tools', 'security', 'update'] },
 ];
-
-/** What a page is called in the row under its tab, where that differs from
- *  its row in the old drawer. */
-const SUB_LABEL: Partial<Record<View, string>> = {
-  get machines() { return tl('shellComputers'); }, get fleet() { return tl('shellSessions'); }, get accounts() { return tl('subSignIns'); }, get screen() { return tl('shellRemoteScreen'); },
-  get settings() { return tl('shellGeneral'); }, get about() { return tl('shellThisComputer'); },
-};
 
 /** Which tab a page is under. A view no tab names is the first tab's, which is
  *  also where the place opens. */
 export function machineTab(view: View): MachineTab {
-  // The two pages folded into This computer are still under Settings.
-  const page = view === 'tools' || view === 'security' ? 'about' : view;
-  return MACHINE_TABS.find((t) => t.pages.includes(page)) ?? MACHINE_TABS[0];
-}
-
-/** What a page is called in the row under its tab. */
-export function machinePageLabel(view: View): string {
-  return SUB_LABEL[view] ?? MACHINE_ROWS.find((r) => r.view === view)?.label
-    ?? MACHINE_ASIDE.find((a) => a.view === view)?.label
-    ?? view;
+  return MACHINE_TABS.find((t) => t.pages.includes(view)) ?? MACHINE_TABS[0];
 }

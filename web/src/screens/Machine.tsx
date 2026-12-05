@@ -1,17 +1,15 @@
 /** The Machine place: everything that is about a computer rather than about
  *  work (HANDOVER §4.9).
  *
- *  Four tabs — Machines, Executors, Terminal, Settings — and under each one the
- *  pages that belong to it, as a row of links (`MACHINE_TABS`). Every page the
- *  old drawer reached is one of them: the remote screen, the sessions and plan
- *  limits, the folders, Admin and the update sit under Machines; the agents on
- *  a computer and the sign-ins they work through under Executors; the quota
- *  thresholds and everything one computer keeps under Settings. The wall of
- *  terminals, the remote screen and this computer's own settings take the
- *  whole width and bring their own scroll.
+ *  Four tabs — Computers, Accounts, Terminal, Settings — and under them only
+ *  the computer picker (`MACHINE_TABS`). Each tab is one page; the other pages
+ *  the old drawer reached are opened from it (a computer's screen and folders,
+ *  the quota and plan limits from Computers; This computer and the update are
+ *  sections of Settings) or by their address. The wall of terminals and the
+ *  remote screen take the whole width and bring their own scroll.
  */
 import { useEffect, useRef } from 'react';
-import { MACHINE_TABS, machinePageLabel, machineTab, updateWaiting, type View } from '../lib/shell';
+import { MACHINE_TABS, machineTab, updateWaiting, type View } from '../lib/shell';
 import { useFleet } from '../lib/fleet';
 import { signIns, signInsWanting, quotaVerdict, useThresholds } from '../lib/machine';
 import type { DivanView } from '../lib/divan';
@@ -72,11 +70,10 @@ const DRAWN_HERE = new Set<View>([
 ]);
 
 /** HANDOVER §4.9: four tabs — Computers · Accounts · Terminal · Settings — each
- *  at its own path (`/machine/<tab>`), and every other page the drawer used to
- *  list sitting in a row of links under the tab it is about (`MACHINE_TABS`).
- *  Nothing the drawer reached is gone; the marks it carried (an approval on the
- *  wall, a sign-in expiring, a thin plan, an update in hand) are on the tab and
- *  on the link they are about. */
+ *  at its own path (`/machine/<tab>`). Nothing the drawer reached is gone; the
+ *  marks it carried (an approval on the wall, a sign-in expiring, a thin plan,
+ *  an update in hand) are on the tab they are about.
+ */
 export function Machine(props: MachineProps) {
   const { view, onView, fleet } = props;
   const { hosts, order } = useFleet();
@@ -120,8 +117,9 @@ export function Machine(props: MachineProps) {
 
   return (
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      {/* The tabs first and on their own line, the pages under the open tab on
-          a quieter line beneath them: two levels that read as two levels. */}
+      {/* The tabs, and under them only which computer the page is about. The
+          row of sub-page links that sat here is gone (6 Dec 2026): each tab is
+          one page, and what those links opened is on it. */}
       <div style={{ flex: 'none', padding: '8px 32px 0' }}>
         <div style={{ maxWidth: 1080, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex' }}>
@@ -143,22 +141,6 @@ export function Machine(props: MachineProps) {
               the tab, and at the end of the line it read as a setting of the
               window (26 Nov 2026). */}
           {tab.key !== 'machines' && <ComputerPicker />}
-          {tab.pages.length > 1 && (
-            <nav aria-label={tl('machineUnder', { label: tab.label })} className="dv-subnav">
-              {tab.pages.map((v) => {
-                const m = mark(v);
-                return (
-                  <a key={v} href={`/machine/${v}`} className="dv-hit"
-                    aria-current={v === view || (v === 'about' && (view === 'tools' || view === 'security')) ? 'page' : undefined}
-                    onClick={(e) => { e.preventDefault(); if (v !== view) onView(v); }}>
-                    <span>{machinePageLabel(v)}</span>
-                    {!!m.count && <b className="dv-badge" aria-label={tl('machineWantYou2', { count: m.count })}>{m.count}</b>}
-                    {!!m.dot && <Mark red={m.red} />}
-                  </a>
-                );
-              })}
-            </nav>
-          )}
         </div>
       </div>
       {DRAWN_HERE.has(view) ? (
@@ -226,8 +208,8 @@ function Page(props: MachineProps) {
   // The computer the picker over the page holds.
   const fs = useFleet.getState();
   const only = (fs.focus && fs.hosts[fs.focus]) ? fs.focus : fs.order[0] ?? null;
-  const onlyName = only ? (fs.hosts[only]?.info?.name || fs.hosts[only]?.cfg.name || only) : null;
-  if (view === 'executors') return <Executors view={fleet} onView={onView} machine={onlyName} />;
+  // Under Computers, where no picker is drawn, so it is every computer's.
+  if (view === 'executors') return <Executors view={fleet} onView={onView} />;
   if (view === 'terminal') {
     return (
       <Terminal onPeek={onPeek} onNewChat={onNewChat} ticket={props.ticket}
@@ -253,14 +235,20 @@ function Page(props: MachineProps) {
   // What the computer is, the tools on it and the folders an agent may open:
   // one page of facts. Tools and Security were pages of their own; their
   // addresses still open this one.
-  if (view === 'tools') return <Preferences only={['about', 'tools', 'security']} />;
-  if (view === 'security') return <Preferences only={['about', 'tools', 'security']} />;
-  if (view === 'about') return <Preferences only={['about', 'tools', 'security']} />;
   if (view === 'quota') return <Quota view={fleet} />;
   if (view === 'admin') return <Admin now={fleet.now} onView={onView} />;
   // General: what a new chat on this computer opens with, and how this
   // browser looks. One page; the side menu it used to lead into is gone.
-  if (view === 'settings') return <Preferences only={['defaults', 'appearance']} />;
+  // Everything one computer is follows on the same page: This computer, its
+  // tools, its security, and the update. They were sub-pages until 6 Dec 2026.
+  if (view === 'settings' || view === 'about' || view === 'tools' || view === 'security') {
+    return (
+      <>
+        <Preferences only={['defaults', 'appearance', 'about', 'tools', 'security']} />
+        <Update only={fs.order.filter((k) => k === only || updateWaiting(fs.hosts[k]?.info?.update))} />
+      </>
+    );
+  }
   if (view === 'fleet') return <Fleet onOpenChat={onOpenChat} onNewChat={onNewChat} />;
   if (view === 'projects') return <Projects onNewChatIn={onNewChatIn} onOpenChat={onOpenChat} />;
   if (view === 'update') return <Update />;

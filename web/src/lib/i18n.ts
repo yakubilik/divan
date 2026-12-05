@@ -1674,6 +1674,7 @@ const en = {
   updateAnUpdateIsA: 'An update is a pull on a computer: the daemon it runs and the panel it serves,\n              moved together. Pair one under Machines and it appears here with what it is\n              running.',
   updateNothingUpdatesByItself: 'nothing updates by itself · the button on each card is the whole of it',
   updateComputer: '{length} computer{v1}',
+  machinesAll: 'All',
   updateWhatEachComputerIs: 'What each computer is running, and whether it matches origin/main. The daemon and the panel are updated together — the panel is build output and would otherwise sit behind the daemon serving it.',
   updateEachCardWasRead: 'each card was read from its own computer, one at a time',
   updateChatRunning: '{busy} chat{v1} running',
