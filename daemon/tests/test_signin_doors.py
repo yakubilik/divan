@@ -121,9 +121,11 @@ def test_tailnet_device_moves_a_signin_as_before(setup):
     out = ws_call(client, phone_tok, "account.import", {"account_id": "acc1", "credentials": BLOB})
     assert out["type"] == "ok" and out["data"]["verified"] is True, out
     active_home = str(Path(HOME) / "acc1")
-    staged_home = calls[1][1]
+    # The second export reads the destination's current sign-in: the staged
+    # copy is bound to it, so a later replacement retires the staging.
+    staged_home = calls[2][1]
     assert staged_home != active_home
-    assert calls == [("export", active_home), ("import", staged_home),
+    assert calls == [("export", active_home), ("export", active_home), ("import", staged_home),
                      ("verify", staged_home), ("export", staged_home)]
     assert not Path(staged_home).exists()
     assert json.loads((Path(active_home) / ".credentials.json").read_text()) == RENEWED_BLOB
