@@ -315,7 +315,7 @@ group('nothing was dropped in the move');
   }
   ok('Accounts and Settings are drawn by Preferences, as pages of their tabs',
     /view === 'accounts'[\s\S]{0,400}<Preferences only=\{\['accounts'\]\}/.test(machine)
-    && /view === 'settings'[^\n]*\{[\s\S]{0,200}<Preferences only=\{\['defaults', 'appearance', 'about', 'tools', 'security'\]\} \/>\s*<Update \/>/.test(machine));
+    && /view === 'settings'[^\n]*\{[\s\S]{0,200}<Preferences only=\{\['defaults', 'appearance', 'about', 'tools', 'security'\]\} \/>\s*<Update only=/.test(machine));
 
   // …and a page with no row of its own is opened from the page above it: a
   // screen that is only in a list is a screen nobody gets to.
