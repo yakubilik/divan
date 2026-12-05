@@ -1132,7 +1132,8 @@ class ChatSession:
         with the next message. Asked again after a review, which may have
         written one; one asking at a time, and one more if asked meanwhile."""
         brain = getattr(self.provider, "brain", None)
-        if brain is None or self.cfg.demo:
+        # Another agent's memory, kept by Hermes's, comes with no skills.
+        if brain is None or self.cfg.demo or getattr(brain, "agent", None):
             return
         if self._noting and not self._noting.done():
             self._note_again = True

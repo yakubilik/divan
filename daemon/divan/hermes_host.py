@@ -32,6 +32,19 @@ Where this differs from a tool called inside Hermes's own loop, and why:
     <hermes launcher> hermes_host.py maintain IDLE_S   # Hermes's curator, if it is due
     <hermes launcher> hermes_host.py skills-note       # skills changed since a prompt
 
+The same server gives the app's other agents a memory of their own
+(`agent_memory.py`). With `DIVAN_AGENT_MEMORY` set to a folder, it serves
+Hermes's `memory` tool and nothing else, and the agent's notes (Hermes's
+`MEMORY.md`) are read from and written to that folder, while the user profile
+(`USER.md`) stays the one in Hermes's home that every agent shares. With
+`DIVAN_AGENT_DIGEST` set to a file that names several such folders, `memory`
+takes one more argument, `agent`, which picks the folder a call writes to:
+that is the nightly digest's. Nothing of Hermes's store is reimplemented for
+either: Hermes's `MemoryStore` reads the path of each file from one function
+of its own (`_path_for`, the one Hermes's own tests replace), and that
+function alone is pointed elsewhere, so the budget, the duplicate and threat
+checks, the locks and the prompt blocks are Hermes's.
+
 Hermes's review after a turn (`agent/background_review.py`) is a fork of the
 agent, handed the conversation and one of Hermes's review prompts, allowed only
 the skill tools (and memory, when the memory review is due). Here the fork is
@@ -54,6 +67,7 @@ import contextlib
 import json
 import os
 import sys
+import threading
 from typing import Any
 
 SERVER_NAME = "divan-hermes"
@@ -83,8 +97,79 @@ INSTRUCTIONS = (
     "keeps the few facts that hold for every session.")
 
 
+#: An agent's own memory folder: the server is that agent's (`agent_memory.py`).
+AGENT_ENV = "DIVAN_AGENT_MEMORY"
+#: A JSON file naming every agent's memory folder: the server is the digest's.
+DIGEST_ENV = "DIVAN_AGENT_DIGEST"
+#: What a call of the digest's `memory` names an agent by.
+AGENT_ARG = "agent"
+
+
 def review_scopes() -> set[str]:
     return {x for x in os.environ.get(REVIEW_ENV, "").split(",") if x in ("memory", "skills")}
+
+
+def agent_dir() -> str | None:
+    """The folder of the agent this server keeps the memory of, if it is one."""
+    return os.environ.get(AGENT_ENV) or None
+
+
+def digest_agents() -> dict[str, dict[str, Any]] | None:
+    """The digest's agents, by the name a call gives (`{name: {"dir", ...}}`),
+    or None when this server is not the digest's."""
+    path = os.environ.get(DIGEST_ENV)
+    if not path:
+        return None
+    try:
+        data = json.loads(open(path, encoding="utf-8").read()).get("agents")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, dict) and v.get("dir")} \
+        if isinstance(data, dict) else {}
+
+
+def offered() -> tuple[str, ...]:
+    """The Hermes tools this server gives: all of them to Hermes, only memory
+    to another agent and to the digest."""
+    return ("memory",) if agent_dir() or digest_agents() is not None else TOOLS
+
+
+#: The folder the agent's notes of the call being answered go to; None: Hermes's own.
+_routed: list[str | None] = [None]
+_routing = None
+
+
+def route_memory() -> str:
+    """Point Hermes's store at the agent's folder for its notes, leaving the
+    user profile where Hermes keeps it. "" when done (or not needed), else
+    why it could not be: a store without the one function this replaces is a
+    Hermes this was not written for, and the agent gets no memory rather
+    than Hermes's own."""
+    global _routing
+    if not agent_dir() and digest_agents() is None:
+        return ""
+    if _routing is not None:
+        return ""
+    from pathlib import Path
+
+    from tools import memory_tool as mt
+
+    cls = getattr(mt, "MemoryStore", None)
+    own = getattr(cls, "__dict__", {}).get("_path_for") if cls is not None else None
+    if not isinstance(own, staticmethod):
+        return "this Hermes's memory store has no _path_for to point at an agent's folder"
+    hermes_path = own.__func__
+
+    def _path_for(target: str):
+        folder = _routed[0]
+        if target != "user" and folder:
+            return Path(folder) / "MEMORY.md"
+        return hermes_path(target)
+
+    cls._path_for = staticmethod(_path_for)
+    _routing = threading.Lock()
+    _routed[0] = agent_dir()
+    return ""
 
 
 def definitions() -> dict[str, dict[str, Any]]:
@@ -103,10 +188,28 @@ def definitions() -> dict[str, dict[str, Any]]:
              if isinstance(d, dict) and d.get("type") == "function"}
     # Hermes registers this one for its own loop only, which answers it with
     # the session's store; here it is answered by its registry entry.
-    entry = _search_entry()
-    if entry is not None:
-        found["session_search"] = entry.schema
-    return {name: found[name] for name in TOOLS if name in found}
+    if "session_search" in offered():
+        entry = _search_entry()
+        if entry is not None:
+            found["session_search"] = entry.schema
+    out = {name: found[name] for name in offered() if name in found}
+    agents = digest_agents()
+    if agents and "memory" in out:
+        out["memory"] = _with_agent(out["memory"], sorted(agents))
+    return out
+
+
+def _with_agent(spec: dict[str, Any], names: list[str]) -> dict[str, Any]:
+    """Hermes's memory tool, with the argument that says whose notes a call
+    of the digest writes."""
+    params = json.loads(json.dumps(spec.get("parameters") or {"type": "object", "properties": {}}))
+    params.setdefault("properties", {})[AGENT_ARG] = {
+        "type": "string", "enum": names,
+        "description": ("Whose notes target 'memory' writes: one agent's. Ignored for target "
+                        "'user', the owner's profile, which every agent shares.")}
+    return {**spec, "parameters": params,
+            "description": (spec.get("description") or "") + " Here each agent has its own notes; "
+                           "name the agent a 'memory' write is for."}
 
 
 def _search_entry():
@@ -136,7 +239,7 @@ def own_sessions() -> list[str]:
 
 def call(name: str, args: dict[str, Any]) -> str:
     """One tool call, answered by Hermes. Returns Hermes's JSON string."""
-    if name not in TOOLS or name == "memory" and review_scopes() and "memory" not in review_scopes():
+    if name not in offered() or name == "memory" and review_scopes() and "memory" not in review_scopes():
         # Hermes's review refuses a tool outside its whitelist where it is
         # called, not only by leaving it out of the list.
         return json.dumps({"success": False, "error": f"{name!r} is not available here"})
@@ -156,6 +259,12 @@ def call(name: str, args: dict[str, Any]) -> str:
     if name == "memory":
         from tools.memory_tool import load_on_disk_store, memory_tool
 
+        why = route_memory()
+        if why:
+            return json.dumps({"success": False, "error": why})
+        agents = digest_agents()
+        if agents is not None:
+            return _digest_memory(args, agents)
         # Every parameter is handed over, present or not, as Hermes's own
         # executor does: a call with no `target` is then refused by Hermes
         # instead of quietly landing in the default store.
@@ -163,6 +272,25 @@ def call(name: str, args: dict[str, Any]) -> str:
     from model_tools import handle_function_call
 
     return handle_function_call(name, args, session_id=os.environ.get("DIVAN_CHAT_ID") or None)
+
+
+def _digest_memory(args: dict[str, Any], agents: dict[str, dict[str, Any]]) -> str:
+    """One memory call of the digest: into the notes of the agent it names,
+    or into the shared user profile. One at a time, since the folder is
+    chosen for the whole process while Hermes answers."""
+    from tools.memory_tool import load_on_disk_store, memory_tool
+
+    who = args.get(AGENT_ARG)
+    if args.get("target") != "user" and who not in agents:
+        return json.dumps({"success": False, "error": (
+            f"Name the agent this is for: {AGENT_ARG!r} is one of {', '.join(sorted(agents))}. "
+            "Nothing was written.")})
+    with _routing:
+        _routed[0] = str(agents[who]["dir"]) if args.get("target") != "user" else None
+        try:
+            return memory_tool(**{k: args.get(k) for k in MEMORY_ARGS}, store=load_on_disk_store())
+        finally:
+            _routed[0] = None
 
 
 def failed(result: str) -> bool:
@@ -214,6 +342,11 @@ def prompt_section() -> dict[str, Any]:
     from agent import prompt_builder as pb
     from tools.memory_tool import get_builtin_memory_store_flags, load_on_disk_store
 
+    routed = route_memory()
+    if routed:
+        return {"tools": [], "cannot_serve": routed}
+    if digest_agents() is not None:
+        return digest_section()
     names = set(definitions())
     memory_on, profile_on = get_builtin_memory_store_flags() if "memory" in names else (False, False)
     guidance = []
@@ -233,6 +366,32 @@ def prompt_section() -> dict[str, Any]:
             "memory": [b for b in blocks if b], "skills": skills_index(names),
             "cannot_serve": cannot_serve(),
             "review": review_settings(names, memory_on or profile_on)}
+
+
+def digest_section() -> dict[str, Any]:
+    """What the digest is shown of the memory it tends: Hermes's guidance for
+    the tool, each agent's notes as Hermes renders them for an agent's prompt
+    (with how full they are), and the shared user profile."""
+    from agent import prompt_builder as pb
+    from tools.memory_tool import get_builtin_memory_store_flags, load_on_disk_store
+
+    names = set(definitions())
+    memory_on, profile_on = get_builtin_memory_store_flags() if "memory" in names else (False, False)
+    agents = digest_agents() or {}
+    blocks: dict[str, str] = {}
+    with _routing:
+        try:
+            for who, spec in sorted(agents.items()):
+                _routed[0] = str(spec["dir"])
+                blocks[who] = (load_on_disk_store().format_for_system_prompt("memory") or "") if memory_on else ""
+            _routed[0] = None
+            user = (load_on_disk_store().format_for_system_prompt("user") or "") if profile_on else ""
+        finally:
+            _routed[0] = None
+    return {"tools": sorted(names), "cannot_serve": cannot_serve(),
+            "guidance": pb.build_memory_guidance(memory_on, profile_on, skill_manage_available=False)
+            if memory_on or profile_on else "",
+            "agents": blocks, "user": user, "memory_on": memory_on, "profile_on": profile_on}
 
 
 def skills_index(names: set[str]) -> str:

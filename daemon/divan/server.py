@@ -40,7 +40,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
-from . import hermes, secret_share
+from . import agent_memory, hermes, secret_share
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -3903,7 +3903,7 @@ class Server:
                 log.info("chat.create: account=%s is not signed in; opening on account=%s",
                          account_id or "default", live)
                 account_id = live
-        if agent_id and agent_id != agents.CREATOR_ID \
+        if agent_id and agent_id not in (agents.CREATOR_ID, agent_memory.DIGEST_ID) \
                 and not agents.find(agent_id, self._account(account_id, provider).home, cwd):
             raise Err("no_agent", "that agent is not on this computer")
         chat = self.db.create_chat(
@@ -5306,6 +5306,10 @@ class Server:
                 await self.drop_empty()
             except Exception as exc:
                 log.warning("empty chats: %s", exc)
+            try:
+                self.arm_digest()
+            except Exception as exc:
+                log.warning("memory digest: %s", exc)
             # Its own task: a curator pass can take minutes, and the reaper's
             # other chores do not wait for it.
             if self._hermes_upkeep is None or self._hermes_upkeep.done():
@@ -5349,6 +5353,16 @@ class Server:
                     log.info("hermes upkeep: %s", out)
         except Exception as exc:
             log.warning("hermes upkeep: %s", exc)
+
+    def arm_digest(self) -> dict | None:
+        """The nightly memory digest as a routine of the scheduler
+        (`agent_memory.arm`): on the sign-in of the newest chat, at the time
+        the config says, and only with Hermes Agent installed."""
+        last = {} if self.db.residents.resident(agent_memory.DIGEST_ID) else (
+            next(iter(self.db.list_chats()), None) or {})
+        return agent_memory.arm(self.db.residents, None if self.cfg.demo else self.cfg.memory_digest,
+                                hermes.launcher() is not None, last.get("provider") or "claude",
+                                last.get("account_id"), self.new_chat_cwd())
 
     def _hermes_home(self, provider: str, account_id: str | None) -> str | None:
         """The home of the sign-in a chat's session ran on (raises for one that
@@ -5473,9 +5487,13 @@ class Server:
             label = (found or {}).get("label") or ("Routines" if _agentless(key) else key.split(":", 1)[-1])
         except Exception:
             pass
+        if key == agent_memory.DIGEST_ID:
+            # Where a digest that failed says so: a plain chat, never one
+            # given every agent's memory to write.
+            label = agent_memory.DIGEST_TITLE
         spec = {"provider": provider, "title": label, "model": res.get("model"),
                 "effort": res.get("effort"), "cwd": res.get("cwd"), "account_id": res.get("account_id")}
-        if not _agentless(key):
+        if not _agentless(key) and key != agent_memory.DIGEST_ID:
             spec["agent_id"] = key
         chat = await self.open_as_agent(spec)
         # Named after its agent for good: the chat is the agent's, whatever it talks about.
@@ -5508,7 +5526,8 @@ class Server:
             return await self.h_chat_create(None, {k: v for k, v in spec.items() if k != "agent_id"})
 
     def _resident_row(self, res: dict) -> dict:
-        n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"] and r["created_by"] != "settle")
+        n = sum(1 for r in self.db.residents.routines(res["agent_id"])
+                if r["enabled"] and r["created_by"] not in residentsmod.HIDDEN)
         home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
         look: dict = {}
         if not _agentless(res["agent_id"]):
@@ -5783,8 +5802,9 @@ class Server:
         agent = None
         if d.get("agent_id") or d.get("chat_id"):
             agent = (await self._resident_for(d))["agent_id"]
-        routines = [r for r in self.db.residents.routines(agent) if r["created_by"] != "settle"]
+        routines = [r for r in self.db.residents.routines(agent) if r["created_by"] not in residentsmod.HIDDEN]
         runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20)))
+        runs = [r for r in runs if r.get("created_by") != "digest"]
         out = []
         for r in routines:
             row = residentsmod.routine_public(r)
@@ -6084,6 +6104,36 @@ class ResidentHost(residentsmod.Host):
                     await s.interrupt()
                 return residentsmod.Outcome(error=f"it took longer than {int(timeout // 60)} minutes")
             await asyncio.sleep(1.0)
+
+    async def digest(self, routine: dict, since: float | None, now: float) -> tuple[str | None, float]:
+        srv = self.s
+        if hermes.runtime() is None:
+            raise RuntimeError("Hermes Agent is not installed, so the agents have no memory to keep")
+        wanted: list[dict] = []
+        seen: set[str] = set()
+        ids = [r["agent_id"] for r in srv.db.residents.residents()]
+        ids += [c.get("agent_id") for c in srv.db.list_chats(include_archived=True)]
+        for aid in ids:
+            if not aid or _agentless(aid) or not agent_memory.has_own(aid) or aid in seen:
+                continue
+            seen.add(aid)
+            res = srv.db.residents.resident(aid) or {}
+            try:
+                found = agents.find(aid, srv._account(res.get("account_id"), res.get("provider") or "claude").home,
+                                    res.get("cwd")) or {}
+            except Exception:
+                found = {}
+            wanted.append({"id": aid, "label": res.get("label") or found.get("label"),
+                           "about": found.get("description") or ""})
+        d = await asyncio.to_thread(agent_memory.digest_prompt, srv.db, wanted, since, now)
+        log.info("memory digest: %d chat(s) since %s for %d agent(s)%s", d.chats,
+                 time.strftime("%Y-%m-%d %H:%M", time.localtime(since or now - agent_memory.FIRST_LOOKBACK_S)),
+                 d.agents, "" if d.prompt else "; nothing to read")
+        return d.prompt, d.until
+
+    def digest_failed(self, why: str) -> str:
+        # In the language of the phone the owner used last.
+        return agent_memory.failed_text(next((d.lang for d in self.s._phones()), "en"), why)
 
     def describe(self, resident: dict) -> tuple[str, str, str]:
         row = self.s._resident_row(resident)

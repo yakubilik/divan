@@ -124,6 +124,57 @@ the chat's own tool and sign-in.
 A review spends the chat's sign-in like a turn does. The Codex review has not
 been run against a signed-in Codex.
 
+## Every other agent's memory
+
+With Hermes Agent installed, the app's other agents (the ones made on the
+panel, by the agent creator, or from the store) get a memory of their own
+through the same install and the same `divan-hermes` server
+(`daemon/divan/agent_memory.py`). Hermes's memory is not copied or rewritten
+for this: the server is started with `DIVAN_AGENT_MEMORY` naming the agent's
+folder, and the one function Hermes's `MemoryStore` reads a file's path from
+(`_path_for`) is pointed there for the agent's notes. Everything else is
+Hermes's: the budget, the checks, the locks, the blocks in the prompt.
+
+- **Whose.** One store per agent, named after its definition file, in this
+  app's home (`agent-memory/<name>/MEMORY.md`), so a chat moved to another
+  sign-in keeps it. Hermes keeps Hermes's own; the agent creator has none.
+- **The profile.** The owner's profile is Hermes's `USER.md`, one for the
+  person: Hermes and every agent read and write the same one.
+- **What the chat gets.** After its own definition, a line saying where its
+  memory is, Hermes's guidance for the memory tool, and its notes and the
+  profile as Hermes renders them. One tool, `memory`, which writes its own
+  notes or the profile and nothing else. Claude Code's own memory is off for
+  the chat, as for Hermes; a write is asked about, as Hermes's is.
+- **The review.** The same review after a turn as a Hermes chat's, on
+  Hermes's memory counter and with Hermes's memory review prompt; it writes
+  to the same two places. These chats have no skills, so there is no skill
+  review.
+- **The budget.** Hermes's `memory.memory_char_limit` and
+  `memory.user_char_limit`: a write that would pass one is refused with the
+  entries to fold it into, as in Hermes.
+
+### The nightly digest
+
+A review sees one chat. Once a day, at `memory_digest` in the daemon's
+config (`"23:00"` by default, `"off"` for never), a background run reads what
+the owner said in every chat since the last digest that worked, from this
+app's own record of the chats, and keeps in each agent's notes the
+corrections, preferences and facts that matter to that agent's job, and in
+the profile what holds for the owner everywhere. It is shown each store with
+how full it is, and asked to fold and replace rather than add. Its `memory`
+tool takes one more argument, `agent`, and writes nowhere else.
+
+It is a routine of the scheduler (`residents.py`): it fires once per day, a
+night the computer was off past the grace window is skipped with one row
+and never replayed, and it is kept out of the owner's lists. A run that
+worked says nothing. A run that failed says so once, in a chat of its own
+called "Memory digest", with a push. A night with nothing said starts
+nothing. Each person's daemon digests only its own chats into its own
+agents' memory.
+
+Without Hermes Agent installed, agents run on Claude Code's memory as they
+always did, and no digest is armed.
+
 ## Skills that change during a chat
 
 A chat keeps the skill index it started with in its system prompt, so that the

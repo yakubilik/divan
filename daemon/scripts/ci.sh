@@ -34,11 +34,14 @@ SCRATCH="$(mktemp -d /tmp/divan-ci.XXXXXX)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 trap 'exit 130' INT TERM
 export DIVAN_HOME="$SCRATCH/home" TMPDIR="$SCRATCH/tmp"
+# Hermes Agent's home as well: an agent's chat may start an installed Hermes
+# (agent_memory.py), and the person's own ~/.hermes is not the tests'.
+export HERMES_HOME="$SCRATCH/hermes"
 unset DIVAN_KEYCHAIN   # a person daemon's keychain file (divan/keychain.py) is not the tests'
 export DIVAN_LANG_DIR="$SCRATCH/lang" DIVAN_SHARED_LANG_DIR="$SCRATCH/shared-lang"
 export DIVAN_BRAND_DIR="$SCRATCH/brand" DIVAN_SHARED_BRAND_DIR="$SCRATCH/shared-brand"
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
-mkdir -p "$DIVAN_HOME" "$TMPDIR"
+mkdir -p "$DIVAN_HOME" "$TMPDIR" "$HERMES_HOME"
 
 failed=""
 for t in $TESTS; do

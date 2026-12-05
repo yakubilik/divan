@@ -283,11 +283,14 @@ class CodexProvider(Provider):
         env = self._env()
         # An agent's own servers go in as config overrides, which is how the
         # tool is given a server without writing into the person's config.toml.
-        await self.attach_agent()
+        unasked = await self.attach_agent()
         extra = [a for name, srv in self.cfg.mcp_servers.items()
                  for a in hermes.codex_overrides(name, srv)]
         # A widget only draws a card: Codex is not to ask the phone first.
         extra += ["-c", f'mcp_servers.{widgets.SERVER}.default_tools_approval_mode="approve"']
+        if (hermes.SERVER, "memory") in unasked:
+            # The memory digest's run: the daemon's own job, nobody to ask.
+            extra += ["-c", f'mcp_servers.{hermes.SERVER}.default_tools_approval_mode="approve"']
         if getattr(getattr(self, "brain", None), "memory", False):
             # Hermes's memory is the chat's only one, as on Claude Code.
             extra += ["-c", "features.memories=false"]
