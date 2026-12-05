@@ -927,16 +927,22 @@ class ChatSession:
         # that was just announced from the transcript, so announcing first
         # costs nothing and keeps the timeline in the order things happened.
         chat = await self._pool_before_turn(chat)
-        if self.dirty:
-            await self._rebuild()
-        if self.resolve_account:
-            # A credential replacement fences already-built idle providers too.
-            self.resolve_account(chat)
-        if self.provider is None:
-            self.provider = self._build_provider(chat)
-            # No resume id means a session with no memory of this chat.
-            self._recap = (None if chat.get("provider_session_id")
-                           else self._build_recap(text))
+        try:
+            if self.dirty:
+                await self._rebuild()
+            if self.resolve_account:
+                # A credential replacement fences already-built idle providers too.
+                self.resolve_account(chat)
+            if self.provider is None:
+                self.provider = self._build_provider(chat)
+                # No resume id means a session with no memory of this chat.
+                self._recap = (None if chat.get("provider_session_id")
+                               else self._build_recap(text))
+        except BaseException:
+            # The pool's plan belongs to this refused turn; left behind, a
+            # replacement fence's hour-long wait would hold the next message.
+            self._pending_wait = None
+            raise
         # Divan's own nudge to carry on is nobody's words: not a name, not a preview.
         if text == getattr(self.db, "CARRY_ON", None):
             await self._set_status("running")

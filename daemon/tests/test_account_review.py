@@ -1632,3 +1632,27 @@ def test_reset_wait_respects_an_existing_delivery_stop(host, tmp_path):
         assert s._wake is None
         host.broadcast.assert_not_awaited()
     asyncio.run(go())
+
+
+def test_fenced_send_leaves_no_reset_wait_for_the_next_message(host, tmp_path):
+    async def go():
+        async with host._credential_write(host.accounts['a']):
+            # A chat loaded while the sign-in is replaced is not among the
+            # sessions the replacement wakes when it ends.
+            chat, s = chat_session(host, tmp_path)
+            s.pool_pick = host._pool_pick
+            s.resolve_account = host._resolve_account_home
+            s._wait_for_reset = AsyncMock(return_value=True)
+            provider = SimpleNamespace(run=AsyncMock(return_value=TurnResult('dummy-new', None, None, None, None, False)),
+                                       close=AsyncMock(), has_pending=lambda: False, interrupt=AsyncMock())
+            s._make_provider = Mock(return_value=provider)
+            with pytest.raises(acct.Err) as caught:
+                await s.send('First try.', None)
+            assert caught.value.code == 'busy'
+        await s.send('Second try.', None)
+        await s.running
+        # The fence's hour-long wait belonged to the refused send only.
+        s._wait_for_reset.assert_not_awaited()
+        assert provider.run.await_args.args[0].endswith('Second try.')
+        await s.close()
+    asyncio.run(go())
