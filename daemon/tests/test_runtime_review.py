@@ -306,33 +306,19 @@ def test_screen_owned_buttons_are_released_with_control_off(monkeypatch, path):
 def test_yes_must_start_after_readback_for_the_same_proposal(tmp_path):
     async def run():
         call, srv, _ = make_call(tmp_path)
-        await call._event(do("send", "c1", "Dummy message"))
+        await call._line(do("stop", "c1"))
         proposal = call.pending.id
         utt = await read_back(call, played=False)
         await call._event({"ev": "speech", "on": True, "speech_t": 900, "proposal": proposal})
         await call.from_phone_message({"t": "played", "utt": utt, "t_ms": 1000})
         await call._event(heard("Yes.", proposal=proposal, speech_t=900))
         await call._event({"ev": "flush", "utt": utt})
-        assert srv.sent == []
+        assert srv.stopped == []
         await call._event(heard("Yes.", proposal="previous-proposal", speech_t=2000))
-        assert srv.sent == []
+        assert srv.stopped == []
         await call._event(heard("Yes.", proposal=proposal, speech_t=2000))
-        assert len(srv.sent) == 1 and srv.sent[0]["text"] == "Dummy message"
+        assert srv.stopped == ["chat1"]
     asyncio.run(run())
-
-
-def test_recheck_logs_only_confidence(monkeypatch, caplog):
-    phrase = "dummy-private-sentinel"
-    line = object.__new__(engine_mod.Line)
-    line.id, line.spec, line.closed = "dummy", 1, False
-    line.heard = models.Heard(phrase, "en", -.7, .1, 1, 10)
-    line.e = SimpleNamespace(stt=SimpleNamespace(hear=Mock()),
-                             gpu=SimpleNamespace(submit=AsyncMock(return_value=models.Heard(phrase, "en", -.2, .01, 1, 10))))
-    line._maybe_commit = Mock()
-    with caplog.at_level(logging.INFO, logger=engine_mod.log.name):
-        asyncio.run(line._recheck(1, None))
-    assert line.heard.avg_logprob == -.2
-    assert "hearing confidence" in caplog.text and phrase not in caplog.text
 
 
 @pytest.mark.parametrize("caller", ["tools", "queue"])

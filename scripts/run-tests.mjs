@@ -27,6 +27,9 @@ const SUITES = {
   'web-ui': { match: /^test-.*-ui\.mjs$/ },
   app: {
     match: /^test-.*\.cjs$/,
+    // These use isolated loopback peers and dummy providers, not a signed-in
+    // daemon. Missing Python must fail the suite rather than skip the sockets.
+    args: ['--require-daemon'],
     // Not run on their own: each is a module `test-ustabasi.cjs` requires and
     // folds into its own run (look for `require('./test-…')` there), so running
     // it again here would only repeat it. A file `test-ustabasi.cjs` stops folding in
@@ -87,7 +90,7 @@ for (const [i, f] of files.entries()) {
   const file = join(dir, f);
   const shown = relative(process.cwd(), file) || file;
   console.log(`\n▶ [${i + 1}/${files.length}] ${shown}`);
-  const run = spawnSync(process.execPath, [file], { stdio: 'inherit' });
+  const run = spawnSync(process.execPath, [file, ...(suite.args ?? [])], { stdio: 'inherit' });
   if (run.status !== 0) {
     const why = run.error ? run.error.message : run.signal ? `signal ${run.signal}` : `exit ${run.status}`;
     console.error(`\n✗ run-tests: ${shown} failed (${why}); ${files.length - i - 1} not run`);

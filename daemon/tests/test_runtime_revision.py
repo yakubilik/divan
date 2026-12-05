@@ -173,7 +173,7 @@ def test_cancelled_multipart_closes_spool_and_releases_admission(upload_server, 
 def test_engine_capability_checked_even_after_build_fallback(tmp_path, monkeypatch, compatible, mismatch):
     async def run():
         link = enginelink.EngineLink(tmp_path, shared="dummy.sock")
-        events = ([{"ev": "error", "message": "build"}] if mismatch else []) + [
+        events = ([{"ev": "error", "message": "build", "v": wire.ENGINE}] if mismatch else []) + [
             {"ev": "ready", **({"capabilities": [wire.CONFIRM_TIMELINE]} if compatible else {})}]
         calls = []
         async def connect():
@@ -293,12 +293,12 @@ def test_legacy_phone_can_confirm_after_capture_margin(tmp_path):
     from test_talk_policy import do, heard, make_call, read_back
     async def run():
         call, srv, _ = make_call(tmp_path)
-        await call._event(do("send", "c1", "Dummy message"))
+        await call._line(do("stop", "c1"))
         proposal = call.pending.id
         utt = await read_back(call, played=False)
         call.last_audio_t = 1000
         await call.from_phone_message({"t": "played", "utt": utt})
         assert call.pending.played_t == 1500
         await call._event(heard("Yes.", proposal=proposal, speech_t=1600))
-        assert len(srv.sent) == 1
+        assert srv.stopped == ["chat1"]
     asyncio.run(run())

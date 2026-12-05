@@ -1,3 +1,6 @@
+import { delivery, saveDelivery, newDeliveryId } from './delivery';
+import { t } from './i18n';
+import { useLogs } from './timeline';
 import { directoryKey, hostKey, useFleet } from './fleet';
 import { httpBase } from './ws';
 import { noteRefusal, refusedFor, refusalText } from './refusal';
@@ -17,10 +20,29 @@ function call<T = any>(key: string, type: string, data: Record<string, any> = {}
   return useFleet.getState().call<T>(key, type, data);
 }
 
-export const send = (key: string, chatId: string, text: string, attachments: any[] = []) =>
-  call<{ accepted: boolean; queued: boolean }>(key, 'chat.send', {
-    chat_id: chatId, text, ...(attachments.length ? { attachments } : {}),
+const sending = new Map<string, Promise<{ accepted: boolean; queued: boolean; client_id?: string }>>();
+export const send = async (key: string, chatId: string, text: string, attachments: any[] = [],
+                           clientId: string = newDeliveryId()) => {
+  const prior = delivery(clientId)?.ack;
+  if (prior?.accepted) return prior;
+  const pending = sending.get(clientId);
+  if (pending) return pending;
+  const work = call<{ accepted: boolean; queued: boolean; client_id?: string }>(key, 'chat.send', {
+    chat_id: chatId, text, client_id: clientId, ...(attachments.length ? { attachments } : {}),
+  }).then((ack) => {
+    if (ack?.accepted !== true || (ack.client_id && ack.client_id !== clientId)) {
+      throw new Error(t('sendUnconfirmed'));
+    }
+    saveDelivery(clientId, { ack });
+    return ack;
   });
+  sending.set(clientId, work);
+  try { return await work; }
+  catch (error: any) {
+    if (error?.code === 'delivery_failed') saveDelivery(clientId, { failed: true });
+    throw error;
+  } finally { sending.delete(clientId); }
+};
 
 /** Set the folder new chats open in on that computer — for the phone as well,
  *  which reads the same answer. Null goes back to the computer's first root.
@@ -183,8 +205,11 @@ export const createChat = (key: string, data: {
 export const updateChat = (key: string, chatId: string, patch: Record<string, any>) =>
   call<Chat>(key, 'chat.update', { chat_id: chatId, ...patch });
 
-export const deleteChat = (key: string, chatId: string) =>
-  call(key, 'chat.delete', { chat_id: chatId });
+export const deleteChat = async (key: string, chatId: string) => {
+  const result = await call(key, 'chat.delete', { chat_id: chatId });
+  useLogs.getState().forget(key, chatId);
+  return result;
+};
 
 /** Install (or reinstall) a tool's CLI on that computer. The daemon streams
  *  what the installer prints as `tool.install.output` events while it runs, and
@@ -238,14 +263,18 @@ function stillWelcome(cfg: HostConfig): void {
  *  page, and the ticket the frame carries there to be let in. `base` empty is
  *  a computer with no way to show it here; `upstream` is Plane's own address,
  *  which the snapshot's links use. */
-export async function planePass(key: string): Promise<{ base: string; upstream: string; ticket?: string }> {
+export async function planePass(key: string): Promise<{ base: string; upstream: string; ticket?: string; ticket_param?: string; forward?: boolean }> {
   const { cfg } = slot(key);
   stillWelcome(cfg);
   const r = await fetch(`${base(cfg)}/plane/pass`, {
     headers: { Authorization: `Bearer ${cfg.token}` }, credentials: 'include',
   });
-  if (!r.ok) throw new Error(`The board did not answer (${r.status})`);
-  return r.json();
+  if (!r.ok) throw new Error(cfg.via && r.status === 404
+    ? t('planeGatewayUnavailable') : `The board did not answer (${r.status})`);
+  const gate = await r.json();
+  // Older direct passes work locally, but do not prove a gateway can forward
+  // a peer's board. Never embed a private peer address on that assumption.
+  return cfg.via && gate.forward !== true ? { ...gate, forward: false } : gate;
 }
 
 /** Uploads go over plain HTTP, not the socket: the daemon shrinks images and
@@ -288,21 +317,36 @@ export async function dictate(key: string, pcm: Int16Array, prompt: string, lang
   // when the computer is busy (`transcribe.dictate`).
   const q = new URLSearchParams({ lang, ...(prompt ? { prompt } : {}), ...(context ? { context } : {}),
     ...(peek ? { peek: '1' } : {}) });
-  const r = await fetch(`${base(cfg)}/dictate?${q}`, {
+  // Admission retries must send the original phrase, even if the microphone
+  // reuses its buffer or the composer advances while this request waits.
+  const url = `${base(cfg)}/dictate?${q}`;
+  const request = {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${cfg.token}`,
       'Content-Type': 'application/octet-stream',
     },
     body: pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer,
-  });
-  if (!r.ok) {
-    if (r.status === 503) throw new Error('That computer has no transcriber installed.');
-    if (r.status === 413) throw new Error('That is more than ten minutes of audio.');
-    if (r.status === 401) throw new Error(refusalText(await noteRefusal(cfg.token, r)).long);
-    throw new Error(`Dictation failed (${r.status})`);
+  };
+  for (let attempt = 0; ; attempt++) {
+    stillWelcome(cfg);
+    const r = await fetch(url, request);
+    if (r.status === 429 && !peek && attempt < 2) {
+      const seconds = Number(r.headers.get('Retry-After') || '1');
+      const delay = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 5) : 1;
+      await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+      continue;
+    }
+    if (!r.ok) {
+      if (r.status === 429) throw new Error(t('dictationBusy'));
+      if (r.status === 504) throw new Error(t('dictationExpired'));
+      if (r.status === 503) throw new Error('That computer has no transcriber installed.');
+      if (r.status === 413) throw new Error('That is more than ten minutes of audio.');
+      if (r.status === 401) throw new Error(refusalText(await noteRefusal(cfg.token, r)).long);
+      throw new Error(`Dictation failed (${r.status})`);
+    }
+    return String((await r.json()).text ?? '');
   }
-  return String((await r.json()).text ?? '');
 }
 
 /** Load the model while the microphone is still opening. Fire and forget: a

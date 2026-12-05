@@ -39,6 +39,7 @@ export interface OutMsg {
   state: OutState;
   /** Why it failed, in words a person can read. */
   error?: string | null;
+  error_code?: string | null;
 }
 
 /** How long a message waits on a connection that is not there before it is
@@ -50,8 +51,10 @@ export const GIVE_UP_MS = 120_000;
 export const TICK_MS = 5_000;
 
 export interface OutboxStorage {
-  read(): Promise<string | null>;
+  read(onRecovery?: () => void): Promise<string | null>;
   write(text: string): Promise<void>;
+  purgeRecovery?(): Promise<void>;
+  dismissRecovery?(): Promise<void>;
 }
 
 /** The request, as `client.call` makes it. */
@@ -86,6 +89,8 @@ export interface OutboxDeps {
   /** Whether the socket is up right now (not what the banner shows). */
   online: () => boolean;
   onChange: (items: OutMsg[]) => void;
+  onRecovery?: () => void;
+  onError?: (error: unknown) => void;
   now?: () => number;
   /** The words for a failure; the store passes its translator. */
   words?: { offline: string };
@@ -93,10 +98,13 @@ export interface OutboxDeps {
 
 export class Outbox {
   items: OutMsg[] = [];
+  private stopped = false;
   private sending = false;
   private again = false;
   private offlineSince: number | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private changes: Promise<void> = Promise.resolve();
+  private removedHosts = new Set<string>();
   private loaded: Promise<void> | null = null;
   /** Every `chat.send` made, for a test to count. */
   attempts = 0;
@@ -112,17 +120,17 @@ export class Outbox {
       this.loaded = (async () => {
         let saved: OutMsg[] = [];
         try {
-          const raw = await this.deps.storage.read();
+          const raw = await this.deps.storage.read(this.deps.onRecovery);
           const parsed = raw ? JSON.parse(raw) : [];
           if (Array.isArray(parsed)) saved = parsed.filter((m) => m && m.client_id && m.chat_id && m.host);
-        } catch {}
+        } catch (e) { this.loaded = null; this.deps.onError?.(e); throw e; }
         const mine = new Set(this.items.map((m) => m.client_id));
         // A message the app was killed in the middle of sending is still only
         // sending: the computer may or may not have it, and the id settles it.
         const back = saved.filter((m) => !mine.has(m.client_id))
           .map((m) => ({ ...m, state: m.state === 'failed' ? 'failed' as const : 'sending' as const }));
         this.items = [...back, ...this.items];
-        this.changed(false);
+        this.publish();
         this.schedule();
       })();
     }
@@ -132,26 +140,35 @@ export class Outbox {
   /** A new message: on disk first, then on its way. */
   async add(host: string, chat_id: string, text: string, attachments: OutAttachment[] = []): Promise<OutMsg> {
     const m: OutMsg = { client_id: newClientId(), host, chat_id, text, attachments, at: this.now(), state: 'sending', error: null };
-    this.items = [...this.items, m];
-    await this.changed();
-    void this.flush();
+    await this.load();
+    await this.commit((items) => {
+      if (this.removedHosts.has(host)) throw new Error('computer was removed');
+      return [...items, m];
+    });
+    this.startFlush();
     return m;
   }
 
-  /** Try a failed message again, as if it had just been written. */
+  /** A definitive preparation failure closes its delivery id. Only this
+   * manual gesture starts a new delivery; uncertain failures keep their id. */
   async retry(client_id: string): Promise<void> {
-    this.items = this.items.map((m) => (m.client_id === client_id && m.state === 'failed'
-      ? { ...m, state: 'sending' as const, at: this.now(), error: null } : m));
-    await this.changed();
-    void this.flush();
+    await this.load();
+    await this.commit((items) => items.map((m) => (m.client_id === client_id && m.state === 'failed'
+      ? { ...m, client_id: m.error_code === 'delivery_failed' ? newClientId() : m.client_id,
+        state: 'sending' as const, at: this.now(), error: null, error_code: null } : m)));
+    this.startFlush();
   }
 
   /** Give up on a failed message for good. */
   async discard(client_id: string): Promise<OutMsg | null> {
-    const m = this.items.find((x) => x.client_id === client_id) ?? null;
-    this.items = this.items.filter((x) => x.client_id !== client_id);
-    await this.changed();
-    return m;
+    await this.load();
+    let removed: OutMsg | null = null;
+    await this.commit((items) => {
+      removed = items.find((x) => x.client_id === client_id) ?? null;
+      return items.filter((x) => x.client_id !== client_id);
+    });
+    await this.deps.storage.purgeRecovery?.();
+    return removed;
   }
 
   /** The timeline has its own copy of these: the waiting bubble can go. One
@@ -168,16 +185,17 @@ export class Outbox {
     }
     const before = this.items.length;
     this.items = this.items.filter((m) => !(m.state === 'sent' && got.has(m.client_id)));
-    if (this.items.length !== before) this.changed(false);
+    if (this.items.length !== before) this.publish();
   }
   /** Ids the timeline has shown, of messages not yet acknowledged. */
   private shown = new Set<string>();
 
   /** The socket came up or went. Up: everything waiting goes now. */
   link(up: boolean) {
+    this.schedule();
     if (!up) { this.offlineSince ??= this.now(); return; }
     this.offlineSince = null;
-    void this.flush();
+    this.startFlush();
   }
 
   /** Waiting messages, looked at: the ones that have waited too long on no
@@ -188,17 +206,17 @@ export class Outbox {
     const host = this.deps.host();
     if (!this.deps.online()) {
       const since = this.offlineSince ?? now;
-      let gaveUp = false;
-      this.items = this.items.map((m) => {
-        if (m.state !== 'sending' || m.host !== host || this.inFlight === m.client_id) return m;
-        if (now - Math.max(m.at, since) < GIVE_UP_MS) return m;
-        gaveUp = true;
-        return { ...m, state: 'failed' as const, error: this.deps.words?.offline ?? 'not connected to the computer' };
-      });
-      if (gaveUp) void this.changed();
+      void this.commit((items) => {
+        const next = items.map((m) => {
+          if (m.state !== 'sending' || m.host !== host || this.inFlight === m.client_id) return m;
+          if (now - Math.max(m.at, since) < GIVE_UP_MS) return m;
+          return { ...m, state: 'failed' as const, error: this.deps.words?.offline ?? 'not connected to the computer' };
+        });
+        return next.some((m, i) => m !== items[i]) ? next : items;
+      }).catch((e) => console.warn('outbox: could not save', e));
       return;
     }
-    void this.flush();
+    this.startFlush();
   }
 
   private inFlight: string | null = null;
@@ -211,11 +229,14 @@ export class Outbox {
     if (this.sending) { this.again = true; return; }
     this.sending = true;
     try {
+      await this.load();
+      await this.changes;
       do {
         this.again = false;
         for (;;) {
+          if (this.stopped) break;
           const host = this.deps.host();
-          const m = this.items.find((x) => x.state === 'sending' && x.host === host);
+          const m = this.items.find((x) => x.state === 'sending' && x.host === host && !this.removedHosts.has(x.host));
           if (!m) break;
           this.inFlight = m.client_id;
           let ack: any;
@@ -225,9 +246,8 @@ export class Outbox {
               chat_id: m.chat_id, text: m.text, attachments: m.attachments, client_id: m.client_id });
           } catch (e: any) {
             if (retryable(e)) break;
-            this.items = this.items.map((x) => (x.client_id === m.client_id
-              ? { ...x, state: 'failed' as const, error: e?.message ?? null } : x));
-            await this.changed();
+            await this.commit((items) => items.map((x) => (x.client_id === m.client_id
+              ? { ...x, state: 'failed' as const, error: e?.message ?? null, error_code: e?.code ?? null } : x)));
             continue;
           } finally {
             this.inFlight = null;
@@ -236,10 +256,9 @@ export class Outbox {
           // older daemon, whose timeline will not carry the id either: nothing
           // would ever hide the bubble, so it goes now — as it does when the
           // timeline's copy has already arrived.
-          this.items = ack?.client_id === m.client_id && !this.shown.delete(m.client_id)
-            ? this.items.map((x) => (x.client_id === m.client_id ? { ...x, state: 'sent' as const } : x))
-            : this.items.filter((x) => x.client_id !== m.client_id);
-          await this.changed();
+          await this.commit((items) => ack?.client_id === m.client_id && !this.shown.delete(m.client_id)
+            ? items.map((x) => (x.client_id === m.client_id ? { ...x, state: 'sent' as const } : x))
+            : items.filter((x) => x.client_id !== m.client_id));
         }
       } while (this.again);
     } finally {
@@ -250,19 +269,53 @@ export class Outbox {
 
   /** The timer runs only while something is waiting. */
   private schedule() {
-    const waiting = this.items.some((m) => m.state === 'sending');
+    const waiting = !this.stopped && this.items.some((m) => m.state === 'sending' && m.host === this.deps.host() && !this.removedHosts.has(m.host));
     if (waiting && !this.timer) this.timer = setInterval(() => this.tick(), TICK_MS);
     else if (!waiting && this.timer) { clearInterval(this.timer); this.timer = null; }
   }
 
-  /** Tell the screen, and write down what is not yet the computer's. */
-  private async changed(persist = true) {
-    this.deps.onChange(this.items);
-    this.schedule();
-    if (!persist) return;
-    const keep = this.items.filter((m) => m.state !== 'sent');
-    try { await this.deps.storage.write(JSON.stringify(keep)); } catch (e) { console.warn('outbox: could not save', e); }
+  /** Serialize changes and publish only after the durable commit succeeds. */
+  private commit(change: (items: OutMsg[]) => OutMsg[]): Promise<void> {
+    const work = this.changes.then(async () => {
+      const next = change(this.items);
+      if (next === this.items) return;
+      await this.deps.storage.write(JSON.stringify(next.filter((m) => m.state !== 'sent')));
+      // A timeline event may have arrived while storage was writing.
+      this.items = next.filter((m) => !(m.state === 'sent' && this.shown.has(m.client_id)));
+      this.publish();
+    });
+    this.changes = work.catch((e) => { this.deps.onError?.(e); });
+    return work;
   }
 
-  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; }
+  private publish() {
+    this.deps.onChange(this.items);
+    this.schedule();
+  }
+
+  private startFlush() {
+    if (this.stopped) return;
+    void this.flush().catch((e) => console.warn('outbox: could not save', e));
+  }
+
+  /** The removal confirmation includes every pending message for this host.
+   *  Block new sends immediately, including while its disk write is pending. */
+  blockHost(host: string) { this.removedHosts.add(host); this.schedule(); }
+
+  async forgetHost(host: string) {
+    this.blockHost(host);
+    try {
+      await this.load();
+      await this.commit((items) => items.filter((m) => m.host !== host));
+      await this.deps.storage.purgeRecovery?.();
+    } catch (e) {
+      this.removedHosts.delete(host);
+      this.schedule();
+      throw e;
+    }
+  }
+
+  allowHost(host: string) { this.removedHosts.delete(host); this.schedule(); }
+
+  stop() { this.stopped = true; if (this.timer) clearInterval(this.timer); this.timer = null; }
 }

@@ -12,7 +12,7 @@ import type { CliAccount } from '../../src/protocol';
 import { useNavGuard } from '../../src/nav';
 import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
 import { getOpenChat, isProtectedChat, setChatOnScreen, setOpenChat } from '../../src/push';
-import { HOME, PLACE_ROUTE } from '../../src/shell';
+import { PLACE_ROUTE } from '../../src/shell';
 import { LimitsRing } from '../../src/components/limits';
 import { em, useColors } from '../../src/theme';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
@@ -101,6 +101,7 @@ export function Conversation({ id }: { id: string }) {
   const progress = useStore((s) => s.progress[id!]);
   const busy = useStore((s) => s.busy[id!]);
   const conn = useStore((s) => s.conn);
+  const historyDenied = useStore((s) => s.host?.historyDenied);
   // A captcha an agent of this chat is waiting on (daemon captcha.py): a bar
   // under the header until it is solved, asked for on open and kept current
   // by the daemon's `captcha` events.
@@ -128,6 +129,8 @@ export function Conversation({ id }: { id: string }) {
   const limits = useStore((s) => s.limits);
   // This chat's messages still on their way (#292), oldest first. A chat id
   // is one computer's, so which computer they are for needs no asking here.
+  const outboxError = useStore((s) => s.outboxError);
+  const outboxRecovered = useStore((s) => s.outboxRecovered);
   const outgoing = useStore(useShallow((s) => (s.outbox ?? []).filter((m) => m.chat_id === id)));
   // Selector-less `useStore()` would subscribe this screen to every store write,
   // so a *different* chat streaming in the background re-rendered this one on
@@ -193,6 +196,8 @@ export function Conversation({ id }: { id: string }) {
   // Whether the computer has history above what is on screen, and whether a
   // page of it is on its way.
   const hasEarlier = useStore((s) => !!s.truncated?.[id!]);
+  const hasLater = useStore((s) => !!s.later?.[id!]);
+  const loadLater = useStore((s) => s.loadLater);
   const loadingEarlier = useStore((s) => !!s.earlier?.[id!]);
   useEffect(() => {
     if (conn !== 'online') return;
@@ -276,18 +281,6 @@ export function Conversation({ id }: { id: string }) {
   }, [id]);
 
   const items = useMemo(() => buildTimeline(events || []), [events]);
-  // Every picture in the chat, oldest first: what the gallery pages through
-  // when one of them is tapped (see GalleryProvider).
-  const pictures = useMemo(() => {
-    const out: Attachment[] = [];
-    for (const it of items) {
-      if (it.kind !== 'user' && it.kind !== 'assistant') continue;
-      for (const a of (it.data?.attachments as Attachment[] | undefined) ?? []) {
-        if (a.kind === 'image' || (!a.kind && /\.(png|jpe?g|gif|webp|heic)$/i.test(a.name || a.path || ''))) out.push(a);
-      }
-    }
-    return out;
-  }, [items]);
   const typed = useTypewriter(live?.text ?? '', live ? live.segment : null);
   useEffect(() => {
     if (live?.final && typed.length >= live.text.length) settleLive(id!);
@@ -302,6 +295,13 @@ export function Conversation({ id }: { id: string }) {
     // Messages the computer has not got yet go last: they are the newest thing
     // said. One the timeline already has — sent before the answer was lost, say
     // — is drawn once, as the timeline's (outbox.ts `delivered`).
+    // A preparation refusal can arrive after message.user. Keep its explicit
+    // retry on that existing bubble instead of hiding the failed outbox item.
+    for (const m of outgoing) {
+      if (m.state !== 'failed' || m.error_code !== 'delivery_failed') continue;
+      const index = out.findIndex((i) => i.kind === 'user' && i.data.client_id === m.client_id);
+      if (index >= 0) out[index] = { ...out[index], data: { ...out[index].data, out: 'failed', error: m.error } };
+    }
     const have = delivered(events);
     const waiting: TimelineItem[] = outgoing.filter((m) => !have.has(m.client_id)).map((m) => ({
       key: `o${m.client_id}`, kind: 'user',
@@ -346,7 +346,8 @@ export function Conversation({ id }: { id: string }) {
     try { await send(id!, body, atts); }
     catch (e: any) {
       alert(T('notSent'), e?.message ? `${T('notSentBody')}\n${e.message}` : T('notSentBody'));
-      setText(t); setPending(atts);
+      setText((current) => current ? `${t}\n${current}` : t);
+      setPending((current) => [...atts, ...current]);
     }
   }
   /** A message given up on: try it again, or take it back into the composer. */
@@ -359,9 +360,9 @@ export function Conversation({ id }: { id: string }) {
             // Back into the composer, unless something new is already there.
             setText((cur) => (cur.trim() ? cur : m.text));
             setPending((p) => (p.length ? p : m.attachments as Attachment[]));
-          });
+          }).catch(err);
         } },
-      { text: T('outRetry'), onPress: () => { void retrySend(clientId); } },
+      { text: T('outRetry'), onPress: () => { void retrySend(clientId).catch(err); } },
     ]);
   }
   // The send button, watched from underneath (press.ts): a tap that lands on
@@ -627,6 +628,14 @@ export function Conversation({ id }: { id: string }) {
   const metaColor = !online ? c.warn : chat?.perm_mode === 'bypass' ? c.accentText : c.muted;
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 
+  if (historyDenied) return (
+    <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: insets.top + 24, paddingHorizontal: 20, gap: 16 }}>
+      <Text>{T('historyDeniedBody')}</Text>
+      <Pressable onPress={() => router.replace('/pair')}><Text>{T('pairConnect')}</Text></Pressable>
+      <Pressable onPress={() => router.back()}><Text>{T('back')}</Text></Pressable>
+    </View>
+  );
+
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: c.bg }}>
       <GalleryProvider items={images}>
@@ -683,6 +692,13 @@ export function Conversation({ id }: { id: string }) {
         </Pressable>
       )}
 
+      {(outboxRecovered || outboxError) && (
+        <View accessibilityRole="alert" style={{ padding: 14, gap: 8, backgroundColor: c.card }}>
+          <Text style={{ fontSize: 13, color: c.muted }}>{outboxError ? T('outStorageError', { error: outboxError }) : T('outRecovered')}</Text>
+          <SmallButton title={T('close')} onPress={() => { void useStore.getState().dismissOutboxWarning().catch(err); }} />
+        </View>
+      )}
+
       {/* The rule says where Hermes filed this one. */}
       {!!filed && (
         <View style={{ paddingHorizontal: 14, paddingTop: 4 }}>
@@ -707,6 +723,11 @@ export function Conversation({ id }: { id: string }) {
           // finger arrives there.
           onEndReached={() => { if (hasEarlier && conn === 'online') void loadEarlier(id!).catch(() => {}); }}
           onEndReachedThreshold={1.5}
+          ListHeaderComponent={hasLater ? (
+            <SmallButton title={T('loadNewer')} onPress={() => {
+              if (conn === 'online') void loadLater(id!).catch(() => {});
+            }} />
+          ) : null}
           ListFooterComponent={loadingEarlier ? (
             <View style={{ alignItems: 'center', paddingVertical: 10 }}><Spinner size={16} track={c.spinTrack} /></View>
           ) : null}

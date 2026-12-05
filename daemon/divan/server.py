@@ -983,7 +983,46 @@ class Server:
         await self._recheck_blocked(provider, [current])
         if not self.pool.state(current, provider).blocked:
             return None
-        return await self._pool_plan(provider, current)
+        plan = await self._pool_plan(provider, current)
+        # A wait no longer than the one the person accepts on a sign-in
+        # (`wait_under_s`) is waited out: moving to another tool is for good.
+        if (isinstance(plan, poolmod.Wait) and not plan.stay
+                and plan.until - time.time() > self.pool.settings.wait_under_s):
+            return await self._pool_codex(chat) or plan
+        return plan
+
+    # A Claude permission mode, as the nearest Codex one that allows no more.
+    CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
+                  "bypass": "bypass"}
+    # Anything in the log that says the model already answered or acted here.
+    SPOKEN = ("turn.done", "message.assistant", "tool.use")
+
+    async def _pool_codex(self, chat: dict) -> dict | None:
+        """A Claude chat that has never run opens on Codex when every Claude
+        sign-in is spent (Yakup, 4 Dec 2026). It has no conversation a move
+        could lose; waiting hours for a reset is what lost the 3 Dec posts.
+
+        "Never run" is read off the log, not off `turn.done` alone: a first
+        turn that ended in an error, or was taken off its sign-in mid-way,
+        has a conversation all the same. A chat of an agent the Codex sign-in
+        cannot find stays, or it would quietly stop being that agent; and a
+        Codex sign-in that bills per call is not used where the person said
+        "never" to spending past a plan."""
+        if (chat.get("provider") or "claude") != "claude" or self.db.tail_events(chat["id"], self.SPOKEN, 1):
+            return None
+        exclude = {aid for aid, a in self.accounts.items()
+                   if a.provider == "codex" and a.api_key and self.pool.must_not_spend(aid)}
+        aid = await self._pool_next("codex", exclude)
+        if not aid:
+            return None
+        agent_id = chat.get("agent_id")
+        if agent_id and (agent_id == agents.CREATOR_ID
+                         or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
+            return None
+        from .providers import codex
+        return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
+                "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
+                "perm_mode": self.CODEX_PERM.get(chat.get("perm_mode"), "suggest")}
 
     async def _recheck_blocked(self, provider: str, keys: list[str]) -> None:
         """Ask the service again about every one of these sign-ins whose stored

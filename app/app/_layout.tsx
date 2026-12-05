@@ -16,6 +16,7 @@ import { CONNECT_GRACE_MS, deliver, shares } from '../src/share';
 import { alert } from '../src/components/overlay';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { skipLaunch } from '../src/launch';
+import { LanConsent } from '../src/components/lan-consent';
 
 /** Presented over the page by the app's own sheet (see components/sheet). */
 const SHEET = { presentation: 'transparentModal', animation: 'none', contentStyle: { backgroundColor: 'transparent' } } as const;
@@ -247,6 +248,7 @@ export default function RootLayout() {
         <Stack.Screen name="diagram-fixtures" />
       </Stack>
       {ready && locked && <LockScreen onUnlock={() => void unlock()} />}
+      <LanConsent />
       <MenuHost />
       <DialogHost />
     </SafeAreaProvider>

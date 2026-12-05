@@ -250,7 +250,11 @@ def main() -> int:
     run_dir = Path(sys.argv[1])
     spec = json.loads((run_dir / "cmd.json").read_text())
     env = dict(os.environ)
-    env.update(spec.get("env", {}))
+    for k, v in spec.get("env", {}).items():
+        if v is None:
+            env.pop(k, None)     # null means unset, e.g. CLAUDE_CONFIG_DIR on the default account
+        else:
+            env[k] = v
     if env.get("USTABASI_KEYCHAIN_KEY"):
         # paid API-key account: the key is read here, at exec time, and never written to the run dir
         key = subprocess.run(["security", "find-generic-password", "-s", env["USTABASI_KEYCHAIN_KEY"], "-w"],

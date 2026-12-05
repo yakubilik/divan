@@ -47,19 +47,12 @@ jobs:
         # restart a daemon: a syntax error here is one a supervisor would
         # otherwise discover by restarting forever.
         run: python -c "import divan, divan.server"
-      - name: Tests
-        working-directory: daemon
-        # Every script that spends no model turns and touches no network, all
-        # of them even when one fails: the list, and why e2e.py and smoke.py
-        # are not on it, is in scripts/ci.sh. Until 10 Nov 2026 this was a loop
-        # inline here that stopped at the first failure, and for a month the
-        # sixteen scripts after test_divan.py did not run at all.
-        run: sh scripts/ci.sh
       - name: Install pytest
         run: uv pip install --system "pytest>=8"
-      - name: Pytest
+      - name: Offline daemon tests
         working-directory: daemon
-        run: python -m pytest -q tests
+        # Discovery and the named live exclusion are shared with local/release.
+        run: sh scripts/ci.sh
 
   ustabasi:
     name: ustabasi · ${{ matrix.os }}
@@ -97,11 +90,8 @@ jobs:
   app:
     name: app · typecheck and judgements
     runs-on: ubuntu-latest
-    # The phone app was the one part of this repository nothing checked, and it
-    # is the part that cannot be run headless. What can be: the compiler, and
-    # the handful of pure judgements the screens are built on — which screen a
-    # notification opens, which tickets sort to the top of the ustabasi wall,
-    # and whether every word those screens show is in the i18n table.
+    # All discovered offline checks, including real loopback socket fixtures
+    # with dummy providers. Only app/node_modules is installed in this job.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -114,11 +104,15 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
         working-directory: app
-      - name: Judgements
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install the socket fixture dependencies
+        run: uv pip install --system -e daemon
+      - name: Offline app tests
         working-directory: app
-        run: |
-          node scripts/test-login-web.cjs
-          node scripts/test-ustabasi.cjs
+        run: PY="$(command -v python)" npm test
 
   audit:
     name: nothing private, nothing not-English

@@ -71,6 +71,7 @@ export function UserBubble({ text, attachments, queued, onTicket, out, onOut }: 
           <SelectableText style={{ color: c.ink, fontSize: 17, lineHeight: 24 }}>{withSecrets(text, c)}</SelectableText>
         </View>
       )}
+      {queued && !out && <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>}
       {out === 'sending' && (
         <View testID="out-sending" style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 }}>
           <Spinner size={10} color={c.faint} />

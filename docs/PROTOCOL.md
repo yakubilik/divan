@@ -68,7 +68,7 @@ socket, not as the device connecting and disconnecting.
 | `host.default_cwd` | `{cwd?}` | `{cwd, chosen}` — the folder a new chat opens in when nothing more specific was chosen (no product page, no folder picked): the one answer both clients use, and what `chat.create` without a `cwd` opens in. With `cwd`, sets it (written to config.toml as `default_cwd`, told to every client as `host.status`); an empty or null `cwd` goes back to the first root. A folder outside the roots or not there is refused. `chosen` is whether one was set; `host.info` carries the same pair as `default_cwd` and `default_cwd_chosen`. A chosen folder that later disappears falls back to the first root |
 | `host.git` | `{paths?}` | `{repos: {<path>: {is_git, branch, dirty, staged, untracked, subject, author, committed_at}}}` — read-only git status, for the desktop panel's project grid. Without `paths`, every allowed project. Runs in a thread pool behind a 20 s cache. `host.projects` does not carry this: the phone's folder picker would have to wait on dozens of git calls every time it opened. |
 | `device.prefs` | `{push_approval?, push_done?, push_token?}` | the device's current preferences |
-| `device.revoke_self` | – | revokes this device's token |
+| `device.revoke_self` | – | `{}` after revoking this device's token; clients wait for this acknowledgement before closing the socket and forgetting the pairing. An unconfirmed request is not proof of revocation; offline forgetting is local only |
 | `lang.get` | `{lang, names?}` | `{lang, packs: {name: data}}` — the language pack a client reads its words of another language from (the repository holds English only; the packs live on the computer, `$DIVAN_LANG_DIR` or `<DIVAN_HOME>/lang`, see `daemon/divan/lang.py`). `names` lists packs such as `app/tts-words` or `web/steps`; without it every pack under `app/` and `web/` is sent. Only those two areas are served, and a name outside them is refused. A pack the computer does not have is left out, so a computer with no pack answers `packs: {}`: a client that has no pack stays in English, and one that already holds a pack from another computer keeps it (an empty answer never replaces a pack) |
 | `group.list` / `group.create {name}` / `group.rename {group_id,name}` / `group.delete {group_id}` | | |
 | `chat.list` | `{include_archived?, archived_limit?}` | `{chats, groups, agent_marks, project_marks, people}`. With `include_archived`, only the newest `archived_limit` archived chats come (100 when not given, all with `null`); the rest are paged with `chat.archived`. A chat carries `project_id` and `project`: the product it is work on and that product's name, filed by this computer from the folders its agent's recent tool calls were in — first by the folder it opened in, then for good by the first turn that works in a product — `""` when nothing claims it. `agent_marks` is `{agent id: {glyph, color, label}}`; `project_marks` is `{project id: {image, label}}`, `image` a PNG data URI from `<data home>/project-icons/<slug>.png`, for each listed chat's product that has one. A row wears its product's picture, else its agent's mark, else its tool's icon. It is read-only: `group_id` is where a person files a chat, and outranks it |
@@ -139,6 +139,17 @@ both "which commit" and "which version".
 `{at, from, to, version, subject, pulled, web, error}`, read off disk because
 the process that did it has since been restarted. `null` on a computer that has
 never updated itself.
+
+Updates validate an isolated source checkout before fast-forwarding. Dependency
+changes are installed and imported in a separate copy of the virtual environment;
+the previous environment is retained beside it as `.venv-previous-*` for recovery.
+The checkout's branch, commit and working tree are checked again before activation.
+An activation failure uses a non-destructive rollback; if concurrent edits prevent
+that rollback, the error says so and those edits are kept.
+
+`daemon.status.supervisor` describes restart after a clean exit. For systemd,
+only `Restart=always` and `Restart=on-success` satisfy that contract. Other modes
+return `supervised: false` with an explanation in `detail`, shown by the panel.
 
 `host.info` carries three more that describe the process rather than the code:
 `started_at` (when this daemon came up), `restarts` (how many times it ever
@@ -582,6 +593,16 @@ than on the list.
 | `term.output` | – | `{term_id, data}` — what the shell printed, as text (UTF-8, bytes that are not are replaced), to the sockets attached to it only. Coalesced every 10 ms, at most 64 KB an event |
 | `term.exit` | – | `{term_id, code}` — the shell ended: `exit`, `term.close`, or the reaper. `code` is its exit status, negative for a signal |
 
+Older daemons send only the arrival-time `queued`/`held` flags. Clients keep
+those messages queued through the preceding turn, consume them in FIFO order
+on the next observed `turn.started`, and reconcile completed turns from
+`turn.done`/`turn.error`. A later answer after that boundary can establish that
+the next message started when a live start event was missed. This fallback does
+not override explicit delivery states. Old history cannot prove a pending
+message's current state until a later turn boundary is available. The phone
+may cache `_clientTurnStarted` in the preceding event's data as local evidence;
+it is never sent as a request or assigned a synthetic durable sequence.
+
 Chat `status`: `idle | running | awaiting_approval`.
 
 Delivery states are `pending | held | running | done | cancelled | failed | unknown`.
@@ -660,11 +681,11 @@ Daemon to phone:
 | `ready` | `{call, codec, up_rate, down_rate, frame_ms, lang, resumed, v}` | the call is open; audio may flow |
 | `state` | `{s}` | `listening`, `hearing` (the caller is speaking), `thinking`, `speaking` |
 | `caption` | `{who: "you" \| "divan", text, final?, dropped?}` | what was heard or is being said. `dropped` names why something heard was not taken as speech for the computer (`noise_phrase`, `low_confidence`, `echo`, `too_short`, ...) |
-| `utt` | `{utt, eos_t}` | audio frames tagged `utt` follow. `eos_t` is the capture-clock time of the last word this answers, or null when it answers nothing (a greeting, a read-back) |
+| `utt` | `{utt, eos_t}` | audio frames tagged `utt` follow. `eos_t` is the capture-clock time of the last word this answers, or null when it answers nothing (a greeting, a read-back, a chat's answer told unasked) |
 | `utt_end` | `{utt, cut}` | no more frames for `utt` |
 | `hold` / `resume` | `{utt}` | the caller may be speaking over `utt`: stop playing but keep what is buffered; play on |
 | `flush` | `{utt}` | the caller did speak: drop every buffered frame up to and including `utt` |
-| `pending` | `{verb, title, text, chat_id, id}` | what the computer proposes to do and is waiting to hear yes or no to, in full: `text` is the instruction, or the whole command or the tool and file an approval is for. `verb: null` when nothing is pending any more |
+| `pending` | `{verb, title, text, chat_id, id}` | what the computer proposes to do and is waiting to hear yes or no to, in full: `verb` is `approve` or `deny` (`text` is the whole command, or the tool and file, the approval is for) or `stop` (a chat this call did not hand work to). Work handed to a chat is sent at once and never pending. `verb: null` when nothing is pending any more |
 | `open` | `{chat_id, request_id}` | an approval that cannot be answered by voice: show it in the app |
 | `pong` | `{n}` | |
 | `error` | `{message}` | the call cannot go on; `bye` follows |

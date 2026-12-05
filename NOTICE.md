@@ -63,12 +63,12 @@ Labs' own permission.
 ## Models and libraries a call uses
 
 The call (`docs/TALK.md`) runs on the computer with models it downloads on
-first use; none is in this repository. Each is used under its own licence:
+first use; none is in this repository. What it says is answered by Claude,
+through the Claude Code CLI already on the computer and its owner's sign-in.
+Each of the others is used under its own licence:
 
 - **Whisper large-v3-turbo** by OpenAI (MIT), as converted for MLX by the
   mlx-community; run with **mlx-whisper** (MIT).
-- **Gemma 4 E4B** by Google (Apache License 2.0), 4-bit, as converted by the
-  mlx-community; run with **mlx-lm** (MIT).
 - **Yazgi-TTS-1** by Erkam K. (<https://huggingface.co/erkamk/yazgi-tts-1>,
   Apache License 2.0, code and weights), the Turkish voice; it brings
   **normalizer-tr** by Erdem Tuna (Apache License 2.0) for numbers and dates.

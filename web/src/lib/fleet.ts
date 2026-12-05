@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { create } from 'zustand';
 import { setPacks } from './lang';
 import { RacClient, dialable, type ConnStatus } from './ws';
@@ -63,6 +64,10 @@ export interface HostSlot {
   info: HostInfo | null;
   catalog: Catalog | null;
   chats: Chat[];
+  archiveMore?: boolean;
+  archiveCursor?: number | null;
+  archiveLoading?: boolean;
+  archiveError?: string | null;
   groups: Group[];
   /** Agent id → its mark, from the last chat.list. */
   agentMarks: Record<string, AgentMark>;
@@ -106,6 +111,23 @@ const ACTIVITY_MAX = 300;
  *  thing that produces it. */
 const clients = new Map<string, RacClient>();
 const unsubs = new Map<string, (() => void)[]>();
+/** List generations prevent a late refresh from replacing a newer snapshot. */
+const refreshes = new Map<string, { listing: boolean }>();
+const listEvents = new Map<string, Set<RacEvent[]>>();
+const ARCHIVE_PAGE = 50;
+
+/** Each pending list replays changes delivered after its request began. */
+function watchList(key: string): { events: RacEvent[]; stop: () => void } {
+  const events: RacEvent[] = [];
+  const watchers = listEvents.get(key) ?? new Set<RacEvent[]>();
+  listEvents.set(key, watchers);
+  watchers.add(events);
+  return { events, stop: () => {
+    watchers.delete(events);
+    if (!watchers.size && listEvents.get(key) === watchers) listEvents.delete(key);
+  } };
+}
+
 /** The `account.list` each computer is answering right now, by key. */
 const accountsInFlight = new Map<string, Promise<void>>();
 
@@ -147,16 +169,19 @@ interface FleetState {
    *  would start on, and the one the other screens look at. */
   allHosts: boolean;
   ready: boolean;
+  /** Survives removing the last row, which opens onboarding. */
+  removalNotice: string | null;
 
   boot: () => void;
   addHost: (cfg: HostConfig) => void;
   /** Register a computer in the shared machine directory from the link its
    *  `divan pair` printed, and show it. Resolves to its row's key. */
   registerPeer: (link: string) => Promise<string>;
-  removeHost: (key: string) => void;
+  removeHost: (key: string) => Promise<'revoked' | 'local' | 'directory'>;
   setFocus: (key: string | null) => void;
   setAllHosts: (on: boolean) => void;
   refresh: (key: string) => Promise<void>;
+  loadArchive: (key: string) => Promise<void>;
   refreshAccounts: (key: string) => Promise<void>;
   refreshLimits: (key: string) => Promise<void>;
   call: <T = any>(key: string, type: string, data?: Record<string, any>) => Promise<T>;
@@ -235,7 +260,7 @@ export const useFleet = create<FleetState>((set, get) => ({
   focus: null,
   pending: null,
   allHosts: loadAllHosts(),
-  ready: false,
+  ready: false, removalNotice: null,
 
   boot: () => {
     if (get().ready) return;
@@ -268,6 +293,7 @@ export const useFleet = create<FleetState>((set, get) => ({
   },
 
   addHost: (cfg) => {
+    set({ removalNotice: null });
     const key = hostKey(cfg);
     const all = loadHosts().filter((h) => hostKey(h) !== key);
     all.push(cfg);
@@ -290,7 +316,7 @@ export const useFleet = create<FleetState>((set, get) => ({
     return peer.addr;
   },
 
-  removeHost: (key) => {
+  removeHost: async (key) => {
     const slot = get().hosts[key];
     if (slot?.cfg.via) {
       // A computer from the shared directory is unpaired there, for every
@@ -298,19 +324,17 @@ export const useFleet = create<FleetState>((set, get) => ({
       // gateway's credential. Nothing is revoked from this browser's token,
       // which is the gateway's own computer's and still in use.
       const home = hostKey({ host: slot.cfg.host, port: slot.cfg.port });
-      void get().call(home, 'fleet.remove', { id: slot.cfg.via }).catch(() => {});
+      await get().call(home, 'fleet.remove', { id: slot.cfg.via });
       saveHosts(loadHosts().filter((h) => hostKey(h) !== key));
       dropSlot(key, set);
-      return;
+      return 'directory';
     }
-    // Unpairing used to be local only: the panel forgot the computer and the
-    // computer went on trusting the token in it forever. So the computer is
-    // told first, while there is still a socket to tell it on — best effort,
-    // because a machine that cannot be reached must not be a machine you
-    // cannot remove.
-    // Through the store's own `call`, which is the one path a request takes.
-    try { void get().call(key, 'device.revoke_self', {}).catch(() => {}); }
-    catch { /* going anyway */ }
+    // Keep the credential and its socket until the server acknowledges revocation.
+    // An online failure is retryable; an offline removal only forgets this panel.
+    const online = slot?.status === 'online';
+    if (online) await get().call(key, 'device.revoke_self', {});
+    // Pairing may have changed while the server was answering.
+    if (get().hosts[key]?.cfg.token !== slot?.cfg.token) throw new Error(t('removeHostChanged'));
     detach(key);
     saveHosts(loadHosts().filter((h) => hostKey(h) !== key));
     if (loadFocus() === key) saveFocus(null);
@@ -318,8 +342,10 @@ export const useFleet = create<FleetState>((set, get) => ({
       const hosts = { ...s.hosts };
       delete hosts[key];
       const order = s.order.filter((k) => k !== key);
-      return { hosts, order, focus: s.focus === key ? (order[0] ?? null) : s.focus };
+      return { hosts, order, focus: s.focus === key ? (order[0] ?? null) : s.focus,
+        removalNotice: t(online ? 'removeHostRevoked' : 'removeHostLocal') };
     });
+    return online ? 'revoked' : 'local';
   },
 
   setFocus: (key) => {
@@ -343,29 +369,71 @@ export const useFleet = create<FleetState>((set, get) => ({
   refresh: async (key) => {
     const c = clients.get(key);
     if (!c) return;
-    const [list, projects, info] = await Promise.allSettled([
-      c.call('chat.list', { include_archived: true }),
-      c.call('host.projects', {}),
-      c.call('host.info', {}),
+    const request = { listing: true };
+    patch(set, key, (slot) => slot.archiveLoading ? { ...slot, archiveLoading: false } : slot);
+    refreshes.set(key, request);
+    const current = () => clients.get(key) === c && refreshes.get(key) === request;
+    const watched = watchList(key);
+    await Promise.allSettled([
+      c.call('chat.list', { include_archived: true, archived_limit: ARCHIVE_PAGE }).then((list) => {
+        if (!current()) return;
+        const archived = (list.chats as Chat[]).filter((chat) => chat.archived);
+        patch(set, key, (slot) => watched.events.reduce(reduce, {
+          ...slot, chats: list.chats, groups: list.groups,
+          agentMarks: list.agent_marks ?? {}, projectMarks: list.project_marks ?? {},
+          people: list.people ?? slot.people,
+          archiveMore: archived.length >= ARCHIVE_PAGE,
+          archiveCursor: archived.length ? Math.min(...archived.map((chat) => chat.updated_at)) : null,
+          archiveLoading: false, archiveError: null,
+        }));
+      }).finally(() => { request.listing = false; watched.stop(); }),
+      c.call('host.projects', {}).then((projects) => {
+        if (current()) patch(set, key, (slot) => ({ ...slot, projects: projects.projects }));
+      }),
+      c.call('host.info', {}).then(async (info) => {
+        if (!current()) return;
+        patch(set, key, (slot) => ({ ...slot, info }));
+        await adoptLocalCwd(key, info);
+      }),
+      loadResidents(key, c, set),
+      c.call('limits.get', {}).then((lim) => {
+        if (current()) patch(set, key, (slot) => ({ ...slot, limits: lim?.accounts ?? {} }));
+      }),
     ]);
-    patch(set, key, (slot) => ({
-      ...slot,
-      chats: list.status === 'fulfilled' ? list.value.chats : slot.chats,
-      groups: list.status === 'fulfilled' ? list.value.groups : slot.groups,
-      agentMarks: list.status === 'fulfilled' ? list.value.agent_marks ?? {} : slot.agentMarks,
-      projectMarks: list.status === 'fulfilled' ? list.value.project_marks ?? {} : slot.projectMarks,
-      people: list.status === 'fulfilled' && list.value.people ? list.value.people : slot.people,
-      projects: projects.status === 'fulfilled' ? projects.value.projects : slot.projects,
-      info: info.status === 'fulfilled' ? info.value : slot.info,
-    }));
-    if (info.status === 'fulfilled') await adoptLocalCwd(key, info.value);
-    void loadResidents(key, c, set);
-    // Plan usage only reaches the phone as an event during a turn, so a panel
-    // that just opened would show nothing. limits.get is the cold-start read.
+  },
+
+  loadArchive: async (key) => {
+    const slot = get().hosts[key];
+    const c = clients.get(key);
+    if (!c || !slot?.archiveMore || slot.archiveLoading || slot.status !== 'online' || refreshes.get(key)?.listing) return;
+    const version = refreshes.get(key);
+    const current = () => clients.get(key) === c && refreshes.get(key) === version;
+    const watched = watchList(key);
+    patch(set, key, (s) => ({ ...s, archiveLoading: true, archiveError: null }));
     try {
-      const lim = await c.call('limits.get', {});
-      patch(set, key, (slot) => ({ ...slot, limits: lim?.accounts ?? {} }));
-    } catch { /* older daemon: no limits.get, events will fill it in */ }
+      const page = await c.call('chat.archived', { before: slot.archiveCursor, limit: ARCHIVE_PAGE });
+      if (!current()) return;
+      patch(set, key, (s) => {
+        const known = new Set(s.chats.map((chat) => chat.id));
+        const chats: Chat[] = page.chats ?? [];
+        return watched.events.reduce(reduce, { ...s,
+          chats: [...s.chats, ...chats.filter((chat) => {
+            if (known.has(chat.id)) return false;
+            known.add(chat.id);
+            return true;
+          })],
+          agentMarks: { ...s.agentMarks, ...page.agent_marks },
+          projectMarks: { ...s.projectMarks, ...page.project_marks },
+          archiveMore: !!page.more,
+          archiveCursor: chats.length ? Math.min(...chats.map((chat) => chat.updated_at)) : s.archiveCursor,
+        });
+      });
+    } catch (e: any) {
+      if (current()) patch(set, key, (s) => ({ ...s, archiveError: e?.message ?? t('loadArchiveFailed') }));
+    } finally {
+      watched.stop();
+      if (current()) patch(set, key, (s) => ({ ...s, archiveLoading: false }));
+    }
   },
 
   /** account.list shells out to both CLIs and can take seconds, so it is never
@@ -431,8 +499,9 @@ type Setter = (fn: (s: FleetState) => Partial<FleetState>) => void;
 function patch(set: Setter, key: string, fn: (slot: HostSlot) => HostSlot) {
   set((s) => {
     const slot = s.hosts[key];
-    if (!slot) return {};
-    return { hosts: { ...s.hosts, [key]: fn(slot) } };
+    if (!slot) return s;
+    const next = fn(slot);
+    return next === slot ? s : { hosts: { ...s.hosts, [key]: next } };
   });
 }
 
@@ -522,6 +591,7 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
 
   const offEvent = c.on((ev: RacEvent) => {
     const name = get().hosts[key]?.info?.name || cfg.name;
+    recordListEvent(key, ev);
     patch(set, key, (slot) => reduce(slot, ev));
     for (const tap of taps) tap(key, ev);
     if (ev.event === 'fleet.changed') void loadDirectory(key, set, get);
@@ -625,6 +695,8 @@ async function loadDirectory(key: string, set: Setter, get: () => FleetState): P
 }
 
 function detach(key: string) {
+  refreshes.delete(key);
+  listEvents.delete(key);
   for (const off of unsubs.get(key) ?? []) off();
   unsubs.delete(key);
   clients.get(key)?.disconnect();
@@ -654,7 +726,8 @@ function reduce(slot: HostSlot, ev: RacEvent): HostSlot {
     case 'chat.created':
       return { ...slot, chats: [d, ...slot.chats.filter((c) => c.id !== d.id)] };
     case 'chat.updated':
-      return { ...slot, chats: slot.chats.map((c) => (c.id === d.id ? d : c)) };
+      return { ...slot, chats: slot.chats.some((c) => c.id === d.id)
+        ? slot.chats.map((c) => (c.id === d.id ? d : c)) : [d, ...slot.chats] };
     case 'chat.deleted':
       return { ...slot, chats: slot.chats.filter((c) => c.id !== d.id) };
     case 'agent.presence':
@@ -664,10 +737,16 @@ function reduce(slot: HostSlot, ev: RacEvent): HostSlot {
   }
 }
 
+function recordListEvent(key: string, ev: RacEvent): void {
+  if (!['chat.created', 'chat.updated', 'chat.deleted', 'chats.changed', 'groups.changed'].includes(ev.event)) return;
+  for (const events of listEvents.get(key) ?? []) events.push(ev);
+}
+
 /** A chat as a computer just answered with it, put in that computer's list
  *  the way its `chat.updated` broadcast would put it: the list says what was
  *  done without waiting on the event behind the answer. */
 export function putChat(key: string, chat: Chat): void {
+  recordListEvent(key, { event: 'chat.updated', data: chat } as RacEvent);
   patch(useFleet.setState, key, (slot) => reduce(slot, { event: 'chat.updated', data: chat } as RacEvent));
 }
 

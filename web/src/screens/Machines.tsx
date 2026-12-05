@@ -10,6 +10,7 @@
  *  it says so instead.
  */
 import { useState } from 'react';
+import { t } from '../lib/i18n';
 import { uptime } from '../lib/format';
 import { STALE_AFTER_S, type DivanView, type HostView } from '../lib/divan';
 import {
@@ -38,10 +39,13 @@ export function Machines({ view, onView, onFocus }: {
 }) {
   const { thresholds } = useThresholds();
   const removeHost = useFleet((s) => s.removeHost);
+  const hosts = useFleet((s) => s.hosts);
   const load = useDivanStore((s) => s.load);
   // Letting a computer go is the one thing on this page that cannot be undone,
   // so the button asks first — in place, on the row it is about, rather than in
   // a window over a table of nine others.
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [removal, setRemoval] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [link, setLink] = useState('');
   const [pairError, setPairError] = useState<string | null>(null);
@@ -70,11 +74,21 @@ export function Machines({ view, onView, onFocus }: {
   const resets = view.quota.resets_at != null ? resetsWords(view.quota.resets_at, view.now) : '';
   const workers = executorLines(view);
 
-  const act = (key: string, action: MachineAction) => {
+  const act = async (key: string, action: MachineAction) => {
     if (action === 'remove') {
       if (confirming !== key) { setConfirming(key); return; }
+      if (removing) return;
       setConfirming(null);
-      removeHost(key);
+      setRemoving(key);
+      setRemoval(t('removingHost'));
+      try {
+        const result = await removeHost(key);
+        setRemoval(t(result === 'revoked' ? 'removeHostRevoked' : result === 'local' ? 'removeHostLocal' : 'removeHostDirectoryDone'));
+      } catch {
+        setRemoval(t('removeHostFailed'));
+      } finally {
+        setRemoving(null);
+      }
       return;
     }
     setConfirming(null);
@@ -93,13 +107,14 @@ export function Machines({ view, onView, onFocus }: {
         title="No computer is paired yet."
         body="Divan is the computers you pair with it. Run the pairing command on one and it
               appears here within a few seconds, with everything it is running."
-        foot={PAIR_CMD}
+        foot={removal ?? PAIR_CMD}
       />
     );
   }
 
   return (
     <>
+      {removal && <div role="status">{removal}</div>}
       <section>
         <h1 style={{ margin: 0, fontSize: 28, lineHeight: '34px', fontWeight: 600, letterSpacing: '-0.025em' }}>
           Computers
@@ -132,11 +147,14 @@ export function Machines({ view, onView, onFocus }: {
                   {m.actions.map((a) => (
                     <button key={a} type="button" className={`dv-btn dv-hit${a === 'remove' ? ' dv-btn--danger' : ''}`}
                       aria-label={a === 'remove' ? `Unpair ${m.machine} from this panel` : `${ACTION_LABEL[a]} · ${m.machine}`}
-                      onClick={() => act(m.key, a)}>
+                      disabled={a === 'remove' && removing !== null}
+                      onClick={() => void act(m.key, a)}>
                       {a === 'remove' && confirming === m.key ? 'Sure?' : ACTION_LABEL[a]}
                     </button>
                   ))}
                 </div>
+                {confirming === m.key && <p>{t(hosts[m.key]?.cfg.via ? 'removeHostDirectory'
+                  : hosts[m.key]?.status === 'online' ? 'removeHostOnline' : 'removeHostOffline')}</p>}
               </article>
             );
           })}

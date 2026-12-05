@@ -8,6 +8,7 @@ engine; and a call is offered only where it was asked for and can run.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import sys
@@ -22,7 +23,7 @@ import pytest
 from divan.talk import engine as engine_mod
 from divan.talk import enginelink, models, policy, wire
 from divan.talk.service import TalkService
-from test_talk_policy import GOOD, FakeEngine, do, heard, make_call, propose_send, read_back, run  # noqa: F401
+from test_talk_policy import GOOD, FakeEngine, do, heard, make_call, propose_stop, read_back, run  # noqa: F401
 
 HOME = str(Path.home())
 
@@ -43,19 +44,19 @@ def test_a_command_is_judged_where_the_shell_stands(tmp_path, cmd):
         ap = {"request_id": "r1", "tool": "Bash", "input": {"command": cmd}, "preview": cmd, "danger": False,
               "reason": None, "hazard": hazard}
         call, server, engine = make_call(tmp_path, ap)
-        await call._event(do("approve"))
+        await call._line(do("approve"))
         assert call.pending is None and engine.said()[-1] == "app_only"
         # as Codex reports it: the shell's folder beside the command
         ap = {"request_id": "r1", "tool": "Bash", "input": {"command": cmd, "cwd": HOME}, "preview": cmd,
               "danger": False, "reason": None}
         call, server, engine = make_call(tmp_path, ap)
-        await call._event(do("approve"))
+        await call._line(do("approve"))
         assert call.pending is None and engine.said()[-1] == "app_only"
         # and with neither, nobody knows where it would run: not by voice
         ap = {"request_id": "r1", "tool": "Bash", "input": {"command": "ls"}, "preview": "ls", "danger": False,
               "reason": None}
         call, server, engine = make_call(tmp_path, ap)
-        await call._event(do("approve"))
+        await call._line(do("approve"))
         assert call.pending is None and engine.said()[-1] == "app_only"
     run(go())
 
@@ -100,7 +101,7 @@ def test_a_minute_of_unbroken_sound_is_a_few_utterances_not_hundreds_of_jobs(mon
 
     async def go():
         e = engine_mod.Engine(0)
-        e.stt, e.turn, e.brain = Stt(), SimpleNamespace(complete=lambda audio: 0.9), None
+        e.stt, e.turn = Stt(), SimpleNamespace(complete=lambda audio: 0.9)
         line = engine_mod.Line(e, lambda data: None, {"call": "t", "lang": "en", "codec": "pcm16"})
         frame = (np.ones(320) * 3000).astype("<i2").tobytes()
         for i in range(60 * 50):                              # a minute, as fast as it arrives after a stall
@@ -139,10 +140,10 @@ def test_a_job_nobody_wants_any_more_is_not_run():
 def test_a_revoked_phone_cannot_confirm_and_its_call_is_closed(tmp_path):
     async def go():
         call, server, engine = make_call(tmp_path)
-        await propose_send(call)
+        await propose_stop(call)
         server.paired = False                                # `divan revoke`, in another process
         await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
-        assert server.sent == [] and call.closing == "revoked"
+        assert server.stopped == [] and call.closing == "revoked"
         # and the sweep that closes a revoked device's sockets closes its calls
         call, server, engine = make_call(tmp_path)
         svc = TalkService(server, tmp_path)
@@ -159,18 +160,18 @@ def test_a_revoked_phone_cannot_confirm_and_its_call_is_closed(tmp_path):
 def test_a_read_back_the_caller_spoke_over_was_not_heard_out(tmp_path):
     async def go():
         call, server, engine = make_call(tmp_path)
-        await call._event(do("send", "c1", "Also update the changelog."))
+        await call._line(do("stop", "c1"))
         await call._event({"ev": "utt", "utt": 7, "tag": "readback", "text": "..."})
         await call._event({"ev": "flush", "utt": 7})                       # the caller spoke over it
         await call._event({"ev": "utt_end", "utt": 7, "tag": "readback", "cut": True})
         await call.from_phone_message({"t": "played", "utt": 7})           # what a phone reports of a dropped utterance
         assert call.pending.played is False
         await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
-        assert server.sent == []
-        assert engine.said()[-2:] == ["readback", "ask"], "it is read out again, so that it can be heard this time"
+        assert server.stopped == []
+        assert engine.said()[-1] == "readback", "it is read out again, so that it can be heard this time"
         utt = await read_back(call)
         await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
-        assert len(server.sent) == 1 and utt
+        assert server.stopped == ["chat1"] and utt
     run(go())
 
 
@@ -186,7 +187,7 @@ def test_the_card_says_what_is_being_approved(tmp_path):
         async def tell(t, **data):
             told.append({"t": t, **data})
         call.tell = tell
-        await call._event(do("approve"))
+        await call._line(do("approve"))
         card = [m for m in told if m["t"] == "pending"][-1]
         assert card["text"] == cmd and card["id"] == call.pending.id
         say = [o for o in engine.ops if o["op"] == "say"][-1]
@@ -207,7 +208,7 @@ def test_what_cannot_be_said_in_full_is_not_approved_by_voice(tmp_path, tool, to
         ap = {"request_id": "r1", "tool": tool, "input": tool_input, "preview": "x", "danger": False, "reason": None,
               "hazard": None}
         call, server, engine = make_call(tmp_path, ap)
-        await call._event(do("approve"))
+        await call._line(do("approve"))
         assert call.pending is None and engine.said()[-1] == "app_only"
     run(go())
 
@@ -217,7 +218,7 @@ def test_a_file_in_the_project_is_named_with_its_folder(tmp_path):
         ap = {"request_id": "r1", "tool": "Edit", "input": {"file_path": str(tmp_path / "shop" / "src" / "tax.py")},
               "preview": "x", "danger": False, "reason": None}
         call, server, engine = make_call(tmp_path, ap)
-        await call._event(do("approve"))
+        await call._line(do("approve"))
         assert call.pending is not None and call.pending.text == "Edit src/tax.py"
     run(go())
 
@@ -276,6 +277,42 @@ def test_an_engine_socket_anybody_could_have_put_there_is_not_trusted():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
+def test_a_daemon_does_not_call_on_an_engine_of_another_protocol():
+    """An engine of the first protocol answers with a model of its own, which
+    this daemon would never hear: a call on it would hear and never answer. It
+    is refused, in words. One of this protocol and other code is called on."""
+    d = tempfile.mkdtemp(prefix="tk", dir="/tmp")
+    path = os.path.join(d, "e.sock")
+    opens: list[dict] = []
+
+    async def go(first_reply: dict):
+        async def handle(r, w):
+            m = json.loads((await wire.read_frame(r))[1])
+            opens.append(m)
+            w.write(wire.jframe(first_reply if m.get("build") else {"ev": "ready", "voices": {},
+                                                                   "capabilities": [wire.CONFIRM_TIMELINE]}))
+            await w.drain()
+            await asyncio.sleep(0.2)
+            w.close()
+        server = await asyncio.start_unix_server(handle, path=path)
+        try:
+            return await enginelink.EngineLink(Path(d), path).open({"call": "x"}, wait_s=5)
+        finally:
+            server.close()
+    try:
+        with pytest.raises(RuntimeError, match="another version"):
+            asyncio.run(go({"ev": "error", "message": "build", "build": "old"}))      # what a first engine says
+        assert len(opens) == 1 and opens[0]["v"] == wire.ENGINE, "and it is not forced"
+        opens.clear()
+        call = asyncio.run(go({"ev": "error", "message": "build", "build": "other", "v": wire.ENGINE}))
+        assert call and [m["build"] for m in opens] == [wire.build(), None]
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+        os.rmdir(d)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
 def test_a_client_with_other_code_cannot_stop_the_engine(monkeypatch):
     async def ready(self):
         self.ready.set()
@@ -290,10 +327,19 @@ def test_a_client_with_other_code_cannot_stop_the_engine(monkeypatch):
                 break
             await asyncio.sleep(0.02)
         r, w = await asyncio.open_unix_connection(path)
-        w.write(wire.jframe({"op": "open", "build": "somebody-elses", "call": "x"}))
+        w.write(wire.jframe({"op": "open", "build": "somebody-elses", "call": "x", "v": wire.ENGINE}))
         kind, payload = await wire.read_frame(r)
         assert b'"build"' in payload
         w.close()
+        # a daemon of the first protocol (it sends no `v`, and would wait for answers this engine never
+        # writes) is refused, and told why, whatever build it claims
+        for build in ("somebody-elses", None):
+            r, w = await asyncio.open_unix_connection(path)
+            w.write(wire.jframe({"op": "open", "build": build, "call": "x"}))
+            kind, payload = await wire.read_frame(r)
+            reply = json.loads(payload)
+            assert reply["ev"] == "error" and reply["message"] != "build" and "version" in reply["message"]
+            w.close()
         await asyncio.sleep(0.3)
         assert os.path.exists(path) and not server.done(), "the engine is still there for everybody else"
         r, w = await asyncio.open_unix_connection(path)
@@ -368,7 +414,7 @@ def test_a_recognition_that_fails_at_the_cap_does_not_deafen_the_call(monkeypatc
     async def go():
         import json
         e = engine_mod.Engine(0)
-        e.stt, e.turn, e.brain = Stt(), SimpleNamespace(complete=lambda audio: 0.9), None
+        e.stt, e.turn = Stt(), SimpleNamespace(complete=lambda audio: 0.9)
 
         def send(data):
             if data[4] == wire.J:
@@ -415,20 +461,20 @@ def test_the_caller_is_told_when_their_words_were_lost(tmp_path):
     run(go())
 
 
-def test_a_flush_that_names_the_question_cuts_the_read_back_before_it(tmp_path):
-    """The read-back and its question are two utterances. Speaking over the
-    first drops both; the flush names the last one dropped."""
+def test_a_flush_that_names_a_later_utterance_cuts_the_read_back_before_it(tmp_path):
+    """Speaking over a read-back that something else followed drops both;
+    the flush names the last one dropped."""
     async def go():
         call, server, engine = make_call(tmp_path)
-        await call._event(do("send", "c1", "Also update the changelog."))
+        await call._line(do("stop", "c1"))
         await call._event({"ev": "utt", "utt": 7, "tag": "readback", "text": "..."})
         await call._event({"ev": "utt_end", "utt": 7, "tag": "readback"})     # sent whole, still playing on the phone
-        await call._event({"ev": "utt", "utt": 8, "tag": "ask", "text": "..."})
+        await call._event({"ev": "utt", "utt": 8, "tag": "notice", "text": "..."})
         await call._event({"ev": "flush", "utt": 8})
         await call.from_phone_message({"t": "played", "utt": 7})
         assert call.pending.played is False and call.pending.cut is True
         await call._event(heard("Yes.", proposal=call.pending.id if call.pending else None))
-        assert server.sent == [] and engine.said()[-2:] == ["readback", "ask"]
+        assert server.stopped == [] and engine.said()[-1] == "readback"
     run(go())
 
 
@@ -465,7 +511,7 @@ def test_a_short_answer_is_judged_without_the_names_hint(monkeypatch):
     async def go():
         import json
         e = engine_mod.Engine(0)
-        e.stt, e.turn, e.brain = Stt(), SimpleNamespace(complete=lambda audio: 0.9), None
+        e.stt, e.turn = Stt(), SimpleNamespace(complete=lambda audio: 0.9)
 
         def send(data):
             if data[4] == wire.J:
@@ -487,3 +533,141 @@ def test_a_short_answer_is_judged_without_the_names_hint(monkeypatch):
     heard = [ev for ev in events if ev.get("ev") == "heard"]
     assert len(heard) == 1 and heard[0]["conf"]["avg_logprob"] == -0.2, heard
     assert hints_seen[-1] is None
+
+
+
+def test_an_answer_is_spoken_from_its_first_clause_and_not_once_the_caller_spoke_on(monkeypatch):
+    """The daemon streams the answer as the model writes it. Its first clause
+    is voiced at once, the rest when the answer is whole; an answer to words
+    the caller has since spoken past is dropped, however much of it comes."""
+    monkeypatch.setattr(models, "Vad", _Switch)              # no onnxruntime session for a test that hears nothing
+
+    async def go():
+        line = engine_mod.Line(engine_mod.Engine(0), lambda data: None, {"call": "t", "lang": "en", "codec": "pcm16"})
+        opened: list[asyncio.Queue] = []
+
+        def open_utt(lang, turn=None, tag=None):
+            opened.append(asyncio.Queue())
+            return len(opened), opened[-1]
+        line._open_utt = open_utt
+        line._reply(5, "Two chats", False, "en")
+        assert not opened, "no clause yet, nothing to say"
+        line._reply(5, "Two chats are running, and", False, "en")
+        assert len(opened) == 1 and opened[0].get_nowait() == "Two chats are running, "
+        line._reply(5, "Two chats are running, and one waits.", True, "en")
+        assert [opened[0].get_nowait(), opened[0].get_nowait()] == ["and one waits.", None]
+        line._reply(6, "Something rather long, about", False, "en")
+        line._drop_replies()                                 # the caller's next words were committed
+        line._reply(6, "Something rather long, about the sea.", True, "en")
+        assert [opened[1].get_nowait(), opened[1].get_nowait()] == ["Something rather long, ", None]
+        assert opened[1].empty() and len(opened) == 2
+        line.close()
+    asyncio.run(go())
+
+
+def test_words_spoken_over_a_read_back_arrive_after_the_cut(monkeypatch):
+    """The daemon weighs a yes by whether the read-back it answers was heard
+    out. The cut used to be sent after the words: a yes spoken over the
+    read-back was taken as unclear ("was that a yes?") before the daemon
+    knew the read-back was cut, and the caller needed three yeses."""
+    monkeypatch.setattr(models, "Vad", _Switch)
+    events = []
+
+    class Stt:
+        def hear(self, pcm, langs, prefer, hints):
+            return models.Heard("Yes.", "en", -0.2, 0.0, 1.0, 10)
+
+    async def go():
+        import json
+        e = engine_mod.Engine(0)
+        e.stt, e.turn = Stt(), SimpleNamespace(complete=lambda audio: 0.9)
+
+        def send(data):
+            if data[4] == wire.J:
+                events.append(json.loads(data[5:]))
+        line = engine_mod.Line(e, send, {"call": "t", "lang": "en", "codec": "pcm16"})
+        line.mode = "confirm"
+        line.speaking = {"utt": 3, "text": "Stop the checkout chat?", "until": time.monotonic() + 30}
+        frame = (np.ones(320) * 3000).astype("<i2").tobytes()
+        t = 0
+        for on, seconds in ((True, 0.6), (False, 1.0)):
+            _Switch.on = on
+            for i in range(int(seconds * 50)):
+                line.feed(t, frame)
+                t += 20
+                await asyncio.sleep(0.005)
+        await asyncio.sleep(0.1)
+        line.close()
+    asyncio.run(go())
+    kinds = [ev["ev"] for ev in events if ev.get("ev") in ("hold", "flush", "heard")]
+    assert kinds == ["hold", "flush", "heard"], kinds
+
+
+def test_a_call_that_cannot_open_leaves_neither_half_behind(tmp_path, monkeypatch):
+    """The engine and the answering model are opened side by side. When one
+    fails, the other is closed too: a claude left running for nobody, or an
+    engine call left open, which keeps the daemon's own engine from leaving."""
+    from divan.talk import service
+
+    class Talker:
+        made: list = []
+
+        def __init__(self, system, env, fail=False):
+            self.closed, self.started = False, False
+            Talker.made.append(self)
+
+        async def start(self):
+            await asyncio.sleep(0.05)
+            if Talker.fail_start:
+                raise RuntimeError("calls are answered by Claude Code, which is not installed on this computer")
+            self.started = True
+
+        async def close(self):
+            self.closed = True
+    monkeypatch.setattr(service, "Talker", Talker)
+
+    async def go(fail_start: bool, fail_open: bool):
+        Talker.fail_start, Talker.made = fail_start, []
+        call, server, _ = make_call(tmp_path)
+        server._account = lambda account_id, provider: SimpleNamespace(env=lambda: {})
+        opened = SimpleNamespace(closed=False, close=lambda: setattr(opened, "closed", True))
+        link = SimpleNamespace(calls=0)
+
+        async def open_(cfg):
+            await asyncio.sleep(0.1)
+            if fail_open:
+                raise RuntimeError("the talk engine is not running")
+            link.calls += 1
+            return opened
+        link.open, link.done = open_, lambda: setattr(link, "calls", link.calls - 1)
+        call.svc.link = link
+        with pytest.raises(RuntimeError):
+            await call.start()
+        await asyncio.sleep(0.2)
+        assert Talker.made[0].closed, "the answering model is not left running"
+        assert link.calls == 0 and (fail_open or opened.closed), "nor an engine call"
+    asyncio.run(go(fail_start=True, fail_open=False))
+    asyncio.run(go(fail_start=False, fail_open=True))
+
+
+def test_what_waited_to_be_said_when_the_caller_spoke_over_is_reported_unsaid(monkeypatch):
+    """A cut drops what was queued behind the sentence being spoken. A chat's
+    answer among it was never heard, and the daemon tells it again only if it
+    hears that it ended unsaid."""
+    monkeypatch.setattr(models, "Vad", _Switch)
+    events = []
+
+    async def go():
+        import json
+        line = engine_mod.Line(engine_mod.Engine(0), lambda data: events.append(json.loads(data[5:]))
+                               if data[4] == wire.J else None, {"call": "t", "lang": "en", "codec": "pcm16"})
+        line.say("One.", "en")
+        line.say("Two.", "en", tag="e3")
+        line.say("Three.", "en")
+        await asyncio.sleep(0)                               # "One." is being said; two wait
+        line._cut()
+        await asyncio.sleep(0.05)
+        line.close()
+    asyncio.run(go())
+    ends = [(e["utt"], e.get("tag"), e.get("spoke")) for e in events if e["ev"] == "utt_end"]
+    assert (2, "e3", False) in ends and (3, None, False) in ends, ends

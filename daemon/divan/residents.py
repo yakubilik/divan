@@ -150,6 +150,7 @@ DELIVERED_SEGMENT = 1_000_000
 NOTES_KEY = "resident_notes:"
 
 SILENT_MARKER = "[SILENT]"
+TOLD_KEEP = 3   # earlier reports a check run is shown, so it does not repeat them
 FAILED_MARKER = "[FAILED]"
 
 
@@ -443,7 +444,8 @@ _BAR = {
 }
 
 
-def run_prompt(routine: dict, proactivity: str, now: float | None = None) -> str:
+def run_prompt(routine: dict, proactivity: str, now: float | None = None,
+               told: list[str] | None = None) -> str:
     """The message a run starts with: the contract, then the routine's own words.
 
     After Hermes Agent's `_CRON_HINT`: the run's last message *is* the
@@ -457,14 +459,21 @@ def run_prompt(routine: dict, proactivity: str, now: float | None = None) -> str
         f"[This is a scheduled run of your routine \"{routine['title']}\" "
         f"({routine['schedule']}). It is {when}, local time.",
         "Your last message is delivered to the owner as a message from you in your home chat, "
-        "and their phone is notified. Write it as that message: short and plain, in the language "
-        "of the instructions below, no preamble, no account of how you did it.",
+        "and their phone is notified. Write it as that message: one or two short sentences, the news "
+        "only, in the language of the instructions below, no preamble, no account of how you did it.",
     ]
     if routine.get("kind", "check") == "check":
         lines.append(
             f"{_BAR.get(proactivity, _BAR['normal'])} If nothing clears that bar, your whole last "
             f"message is exactly {SILENT_MARKER} and nothing else. {SILENT_MARKER} is a literal "
             "control token: never translate it, never put it beside other words.")
+        if told:
+            # Each run starts blank; without these it cannot tell new from
+            # already said, and says the same thing every hour.
+            lines.append("What earlier runs of this routine already told the owner, oldest first. "
+                         "They know it: do not say it again. Report only what changed since; if "
+                         "nothing did, stay silent.")
+            lines += [f"- {t.strip()[:600]}" for t in told]
     lines += [
         f"If you could not do the job, put {FAILED_MARKER} alone on the first line of your last "
         "message, then say why in a sentence.",
@@ -1096,7 +1105,8 @@ class Scheduler:
         try:
             if chat_id is None:
                 prompt = (self._settle_prompt(res, routine) if routine["created_by"] == "settle"
-                          else run_prompt(routine, res.get("proactivity") or "normal", self.clock()))
+                          else run_prompt(routine, res.get("proactivity") or "normal", self.clock(),
+                                          self._told(routine)))
                 chat_id = await self.host.start(res, routine, prompt,
                                                 lambda cid: self.store.set_run(run_id, chat_id=cid))
                 self.store.set_run(run_id, chat_id=chat_id)
@@ -1108,6 +1118,11 @@ class Scheduler:
             log.exception("routine %s run %s could not run", routine["id"], run_id)
             outcome = Outcome(error=str(exc) or exc.__class__.__name__)
         await self._finish(run_id, routine, outcome)
+
+    def _told(self, routine: dict) -> list[str]:
+        sent = [r["result"] for r in self.store.runs(routine["id"], limit=10)
+                if r["status"] == "reported" and r.get("delivered") and r.get("result")]
+        return sent[:TOLD_KEEP][::-1]
 
     async def _finish(self, run_id: int, routine: dict, outcome: Outcome) -> None:
         now = self.clock()

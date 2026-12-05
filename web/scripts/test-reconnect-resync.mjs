@@ -28,6 +28,9 @@ Object.assign(globalThis, { window: dom.window, document: dom.window.document, l
 const { useLogs, logKey } = await import(pathToFileURL(join(out, 'src/lib/timeline.js')));
 const { useFleet, clientFor, hostKey } = await import(pathToFileURL(join(out, 'src/lib/fleet.js')));
 
+const { RacClient } = await import(pathToFileURL(join(out, 'src/lib/ws.js')));
+RacClient.prototype.connect = function () {};
+
 const cfg = { host: '127.0.0.1', port: 9, token: 't', name: 'Test' };
 useFleet.getState().addHost(cfg);
 const key = hostKey(cfg);
@@ -49,6 +52,7 @@ const S = () => useLogs.getState();
 const k = logKey(key, 'c1');
 const running = () => S().logs[k].items.filter((i) => i.kind === 'tool' && i.running).map((i) => i.id);
 
+const release = S().retain(key, 'c1');
 await S().open(key, 'c1');
 assert.deepEqual(running(), ['tA'], 'tool A runs before the drop');
 
@@ -75,5 +79,6 @@ assert.equal(S().logs[k].seq, 14);
 S().feed(key, ev(15, 'tool.result', { id: 'B', output: '', is_error: false }));
 assert.deepEqual(running(), []);
 
+release();
 console.log('ok - a result written while the socket was down reaches the step');
 process.exit(0);

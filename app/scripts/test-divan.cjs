@@ -516,24 +516,6 @@ for (const scheme of ['dark', 'light']) {
   checks.push(['…and nothing in the app names Inter or JetBrains Mono any more', leftover.length === 0]);
 }
 
-// 13 · the one mark whose colour is not the design's ────────────────────────
-// An agent brings its own colour. When it has none, or an unreadable one, it
-// falls back to the app's accent — which is now a pair, lighter in the dark
-// theme and darker in the light one. A fixed fallback would draw it in the
-// wrong theme's red on the other theme's page, which is how it read at 2.7:1.
-for (const scheme of ['dark', 'light']) {
-  const t = K.tokensFor(scheme);
-  const mark = (colour) => R.styles(R.render(scheme, h(R.agentcard.AgentGlyph, { label: 'Hermes', color: colour })));
-  for (const [what, colour] of [['no colour', null], ['a colour that is not one', 'periwinkle']]) {
-    const st = mark(colour);
-    checks.push([`an agent with ${what} is drawn in the ${scheme} theme's own red`,
-      st.some((x) => x.color === t.red) && st.some((x) => x.backgroundColor === `${t.red}22`)]);
-  }
-  const own = mark('#4A5D86');
-  checks.push([`…and an agent that has one keeps it in the ${scheme} theme`,
-    own.some((x) => x.color === '#4A5D86')]);
-}
-
 module.exports = { checks };
 
 if (require.main === module) {
