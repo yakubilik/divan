@@ -198,12 +198,27 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // tap stops it. Holding the mic still records a voice note.
   // Development: `?dictateFile=/path/to.wav` dictates a recording, as the
   // call screen's `file` does (daemon/scripts/dictate_phone.py is the same
-  // thing without a phone).
-  const { dictateFile } = useLocalSearchParams<{ dictateFile?: string }>();
+  // thing without a phone). `&dictateTap=MS&dictateStopAfter=MS` also taps
+  // the mic MS after the screen can dictate and taps it off MS after it
+  // listens, which is how a simulator with nobody at it times the two taps.
+  const { dictateFile, dictateTap, dictateStopAfter } = useLocalSearchParams<{ dictateFile?: string; dictateTap?: string; dictateStopAfter?: string }>();
   const dictation = useDictation({
     chatId: id, text, setText, audioFile: __DEV__ && typeof dictateFile === 'string' ? dictateFile : null,
     onProblem: (why) => alert(T('error'), why === 'microphone' ? T('talkNoMic') : why === 'lost' ? T('dictateLost') : T('dictateFailed', { why })),
   });
+  const devTapped = useRef(false);
+  useEffect(() => {
+    if (!__DEV__ || !dictateTap || !dictation.available || conn !== 'online' || devTapped.current) return;
+    devTapped.current = true;
+    const t = setTimeout(() => void dictation.start(), Number(dictateTap) || 0);
+    return () => clearTimeout(t);
+  }, [dictateTap, dictation.available, conn]); // eslint-disable-line react-hooks/exhaustive-deps
+  const devStopping = useRef(false);
+  useEffect(() => {
+    if (!__DEV__ || !dictateStopAfter || dictation.phase !== 'listening' || devStopping.current) return;
+    devStopping.current = true;
+    setTimeout(() => dictation.stop(), Number(dictateStopAfter) || 0);
+  }, [dictateStopAfter, dictation.phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A transcript that fails to arrive used to leave the screen on its loading
   // skeleton for good: nothing retried, nothing said so, and `chat` stayed
