@@ -308,8 +308,10 @@ What Access does to the address list depends on the mail list:
   listed one has to pass.
 
 Either way the device token and the lock come after, unchanged: whoever Access
-lets in still needs a token made with `--at`, and five wrong ones lock the
-address they came from.
+lets in still needs a tunnel device's token, and five wrong ones lock the
+address they came from. With a mail list that token can come from the sign-in
+itself (below), so the mail list, not the token, is then what keeps a person
+out.
 
 With all three set the panel needs no link either. A browser that has no
 computer paired asks `POST /tunnel/pair` on the page's own origin, and the

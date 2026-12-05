@@ -263,11 +263,11 @@ function hostFromHash(): HostConfig | null {
  *  does not survive the Access login, so without this the person who just
  *  signed in met the setup screen. Anything but a token is no pairing, and the
  *  setup screen is shown as before. Only on https: the tunnel is the only door
- *  served over it. */
+ *  served over it. Given up after ten seconds, since nothing is drawn meanwhile. */
 async function hostFromSignIn(): Promise<HostConfig | null> {
   if (typeof location === 'undefined' || location.protocol !== 'https:') return null;
   try {
-    const r = await fetch('/tunnel/pair', { method: 'POST', cache: 'no-store' });
+    const r = await fetch('/tunnel/pair', { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(10_000) });
     const j = r.ok ? await r.json() : null;
     if (typeof j?.t !== 'string' || !j.t) return null;
     return {
