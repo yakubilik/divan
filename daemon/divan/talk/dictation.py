@@ -56,7 +56,7 @@ FINAL, PREVIEW = 0, 2      # GPU priorities: a call's hearing is 0 and its voice
 
 
 def _norm(text: str) -> str:
-    text = text.replace("İ", "i").casefold().replace("̇", "")
+    text = text.replace("\u0130", "i").casefold().replace("\u0307", "")
     return " ".join(re.sub(r"[^\w\s]", " ", text).split())
 
 
