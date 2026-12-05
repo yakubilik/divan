@@ -34,6 +34,7 @@ SCRATCH="$(mktemp -d /tmp/divan-ci.XXXXXX)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 trap 'exit 130' INT TERM
 export DIVAN_HOME="$SCRATCH/home" TMPDIR="$SCRATCH/tmp"
+unset DIVAN_KEYCHAIN   # a person daemon's keychain file (divan/keychain.py) is not the tests'
 export DIVAN_LANG_DIR="$SCRATCH/lang" DIVAN_SHARED_LANG_DIR="$SCRATCH/shared-lang"
 export DIVAN_BRAND_DIR="$SCRATCH/brand" DIVAN_SHARED_BRAND_DIR="$SCRATCH/shared-brand"
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
