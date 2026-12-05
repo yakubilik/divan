@@ -142,9 +142,12 @@ async function main() {
   L.resetPacks({});
 
   // ── the real pack, when this machine has one ──────────────────────────────
+  // Both packs `t()` reads: the call screen's words are kept in their own.
   const real = require('../../scripts/lang.cjs').load('tr', 'app/i18n');
   if (real && real.strings) {
-    const missing = I.keys().filter((k) => typeof real.strings[k] !== 'string' || !real.strings[k]);
+    const talk = require('../../scripts/lang.cjs').load('tr', 'app/i18n-talk');
+    const words = { ...(talk && talk.strings), ...real.strings };
+    const missing = I.keys().filter((k) => typeof words[k] !== 'string' || !words[k]);
     check('this machine\'s Turkish pack has a value for every key of the table', !missing.length, missing.slice(0, 20).join(', '));
   } else {
     require('../../scripts/lang.cjs').skip('app/i18n');
