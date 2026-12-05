@@ -377,19 +377,25 @@ def cmd_secret(args: argparse.Namespace) -> None:
     print(secret_share.token(service, args.label))
 
 
-def cmd_captcha(args: argparse.Namespace) -> None:
-    """`divan captcha`: an agent stopped by a captcha hands it to the phone and
-    waits. The daemon finds the box in the browser (any tab of any browser
-    with a DevTools port, or the one `--port` names), the phone shows that box
-    alone and passes the person's touches back, and this returns once the box
-    is gone or the page holds its token. Exit 0 solved, 1 not."""
+def cmd_handover(args: argparse.Namespace) -> None:
+    """`divan handover`: an agent whose browser needs a person — a captcha, a
+    site's sign-in page, a one-time code — hands that page to the phone and
+    waits. The daemon finds it in the browser (any tab of any browser with a
+    DevTools port, or the one `--port` names); the chat shows it as a card the
+    person taps, drags and types into; this returns once it is over.
+
+    What comes back is only how it ended — done, cancelled or timeout — and
+    never what the person typed: that goes to the page and nowhere else.
+    Exit 0 done, 1 not. `divan captcha` is this with `--reason captcha`."""
     import websockets
     cfg = Config.load()
     if not _already_serving(cfg.port):
         print(f"Nothing answers on port {cfg.port}: the daemon is not running.", file=sys.stderr)
         sys.exit(2)
-    data = {"port": args.port, "selector": args.selector, "url": args.url, "whole": args.whole,
-            "timeout_s": args.timeout, "wait": True,
+    reason = getattr(args, "reason", None) or "captcha"
+    data = {"port": args.port, "selector": args.selector, "url_match": args.url,
+            "whole": getattr(args, "whole", False), "reason": reason,
+            "until": getattr(args, "until", None), "timeout_s": args.timeout, "wait": True,
             "chat_id": os.environ.get("DIVAN_CHAT_ID") or None}
 
     async def run() -> dict:
@@ -397,7 +403,7 @@ def cmd_captcha(args: argparse.Namespace) -> None:
         try:
             uri = f"ws://127.0.0.1:{cfg.port}/ws?token={token}"
             async with websockets.connect(uri, max_size=8 * 1024 * 1024, ping_interval=20) as ws:
-                await ws.send(json.dumps({"id": 1, "type": "captcha.open", "data": data}))
+                await ws.send(json.dumps({"id": 1, "type": "handover.open", "data": data}))
                 while True:
                     try:
                         raw = await asyncio.wait_for(ws.recv(), args.timeout + 60)
@@ -408,19 +414,30 @@ def cmd_captcha(args: argparse.Namespace) -> None:
                         continue
                     if msg.get("type") == "error":
                         d = msg.get("data") or {}
+                        if d.get("code") == "unknown_type" or "unknown type" in str(d.get("message")):
+                            raise SystemExit("this daemon is older than `divan handover`; update it")
                         raise SystemExit(f"{d.get('code') or 'refused'}: {d.get('message')}")
                     return msg.get("data") or {}
         finally:
             cfg.drop_call_device(dev.id)
 
-    print("captcha sent to the phone; waiting for it to be solved…", flush=True)
+    what = {"captcha": "captcha", "login": "sign-in page", "code": "code prompt"}[reason]
+    print(f"{what} handed to the phone; waiting for the person…", flush=True)
     out = asyncio.run(run())
     state = out.get("state")
-    print({"solved": "solved — carry on",
-           "gone": "the tab or browser closed before it was solved",
-           "cancelled": "the person gave up on it",
-           "timeout": "nobody solved it in time"}.get(state, f"ended: {state}"))
-    sys.exit(0 if state == "solved" else 1)
+    outcome = out.get("outcome") or {"solved": "done", "timeout": "timeout"}.get(state, "cancelled")
+    print({"solved": "done — carry on",
+           "gone": "cancelled — the tab or browser closed first",
+           "cancelled": "cancelled — the person gave up on it",
+           "timeout": "timeout — nobody came in time"}.get(state, f"{outcome}"))
+    print(f"outcome: {outcome}")
+    sys.exit(0 if outcome == "done" else 1)
+
+
+def cmd_captcha(args: argparse.Namespace) -> None:
+    """`divan captcha`: the older name of `divan handover --reason captcha`."""
+    args.reason = "captcha"
+    cmd_handover(args)
 
 
 def _pair_link(cfg: Config, name: str) -> None:
@@ -1293,6 +1310,18 @@ def main() -> None:
     s.add_argument("--whole", action="store_true", help="show the whole tab instead of a box")
     s.add_argument("--timeout", type=float, default=600, help="seconds to wait (default 600)")
     s.set_defaults(fn=cmd_captcha)
+    s = sub.add_parser("handover", help="hand a captcha, a site sign-in or a 2FA code in a browser to the "
+                                        "person's phone and wait; prints only how it ended")
+    s.add_argument("--reason", choices=["captcha", "login", "code"], default="captcha",
+                   help="captcha: the box alone; login: the sign-in page, the person types their own "
+                        "password; code: a page asking for a one-time code")
+    s.add_argument("--url-match", dest="url", help="only a tab whose address contains this")
+    s.add_argument("--port", type=int, help="the browser's DevTools port (default: every one found)")
+    s.add_argument("--selector", help="a CSS selector for the part of the page to show")
+    s.add_argument("--until", help="when it is over: url:SUBSTRING, selector:CSS or gone (default: the "
+                                   "captcha box goes; for login and code, the page leaves its address)")
+    s.add_argument("--timeout", type=float, default=600, help="seconds to wait (default 600)")
+    s.set_defaults(fn=cmd_handover)
     # Parsed by talk.engine.main itself (see above); listed here for --help.
     sub.add_parser("talk-engine", help="the call's models as one process for the whole computer: every daemon "
                                        "whose config names its socket uses it (docs/TALK.md)")

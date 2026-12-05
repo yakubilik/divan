@@ -111,6 +111,12 @@ PUSH_TEXT = {
 CAPTCHA_PUSH_TEXT = {
     "en": "A captcha is waiting for you: {where}",
 }
+# The other two handovers (`divan handover`): a site's sign-in page, and a page
+# asking for a one-time code. Pack key `handover_push`, by reason.
+HANDOVER_PUSH_TEXT = {
+    "en": {"login": "A sign-in is waiting for you: {where}",
+           "code": "A code is waiting for you: {where}"},
+}
 
 # A phone paired through the link door (link.py). Sent to every phone that was
 # already paired: a pairing nobody here made is the one thing about that door
@@ -131,6 +137,8 @@ if isinstance(_TR.get("push_text"), dict):
     PUSH_TEXT["tr"] = {**PUSH_TEXT["en"], **_TR["push_text"]}
 if isinstance(_TR.get("captcha_push"), str):
     CAPTCHA_PUSH_TEXT["tr"] = _TR["captcha_push"]
+if isinstance(_TR.get("handover_push"), dict):
+    HANDOVER_PUSH_TEXT["tr"] = {**HANDOVER_PUSH_TEXT["en"], **_TR["handover_push"]}
 if isinstance(_TR.get("tunnel_push"), dict):
     TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
 if isinstance(_TR.get("link_push"), str):
@@ -139,6 +147,12 @@ if isinstance(_TR.get("link_push"), str):
 # The languages a device may ask its notifications to be worded in (`hello`,
 # `device.prefs`). English is the tables above; any other is its pack.
 DEVICE_LANGS = ("en", "tr")
+
+
+def _bare_url(url: str) -> str:
+    """An address without its query and fragment: a sign-in page's address can
+    carry a one-time token, and the chat's log and a push have no use for it."""
+    return re.split(r"[?#]", url or "", maxsplit=1)[0]
 
 
 def push_words(table: dict, pack_key: str, lang: str | None):
@@ -2576,37 +2590,65 @@ class Server:
             raise Err("screen_failed", str(exc))
         return {"ok": True}
 
-    # ── captchas (captcha.py) ─────────────────────────────────────────────
+    # ── handovers: captchas, sign-ins and codes (captcha.py) ──────────────
     async def _captcha_told(self, what: str, c: "captchamod.Case") -> None:
-        """Every phone hears that a captcha opened or closed; on opening, the
+        """Every phone hears that a handover opened or closed; on opening, the
         ones with push on are sent one, since nobody solves a captcha they do
-        not know about."""
+        not know about.
+
+        One that belongs to a chat is also written into that chat's event log
+        (`handover.open`, `handover.closed`), so the card sits in the thread
+        where the agent asked, outlives a reconnect, and is closed as
+        `dropped` by the next start if this process dies with it open
+        (db.py). The `captcha` event stays for app builds from before it."""
         await self.broadcast({"event": "captcha", "chat_id": c.chat_id,
                               "data": {"what": what, **c.public()}, "ts": time.time()})
+        if c.chat_id and self.db.get_chat(c.chat_id) is not None:
+            if what == "open":
+                chat = self.db.unarchive(c.chat_id)
+                if chat is not None:
+                    await self.broadcast({"seq": None, "chat_id": c.chat_id, "event": "chat.updated",
+                                          "data": chat, "ts": time.time()})
+                payload = {"handover_id": c.id, "reason": c.reason, "url": _bare_url(c.url),
+                           "title": (c.title or "")[:200], "deadline": c.deadline}
+                await self.broadcast(self.db.append_event(c.chat_id, "handover.open", payload))
+            else:
+                await self.broadcast(self.db.append_event(c.chat_id, "handover.closed", {
+                    "handover_id": c.id, "reason": c.reason, "state": c.outcome or "cancelled"}))
         if what != "open":
             return
-        where = (c.title or c.url or "browser")[:80]
+        where = (c.title or _bare_url(c.url) or "browser")[:80]
         for d in self._phones():
-            text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
+            if c.reason == "captcha":
+                text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
+            else:
+                text = push_words(HANDOVER_PUSH_TEXT, "handover_push", d.lang)[c.reason]
+            # A handover in a chat opens that chat at its card; one with no
+            # chat (a sign-in of the computer's own) opens the full screen.
+            data = ({"kind": "handover", "handover_id": c.id, "reason": c.reason}
+                    if c.chat_id else {"kind": "captcha", "captcha_id": c.id})
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
-                "kind": "captcha", "captcha_id": c.id, "chat_id": c.chat_id,
-                "device_id": d.id, "host_name": self.cfg.host_name,
+                **data, "chat_id": c.chat_id, "device_id": d.id, "host_name": self.cfg.host_name,
             })
 
     def _captcha_err(self, exc: "captchamod.CaptchaError") -> Err:
         return Err(exc.code, str(exc))
 
     async def h_captcha_open(self, dev: Device, d: dict) -> dict:
-        """An agent's `divan captcha`: find the box and hold it for the phone.
-        With `wait`, answered only once it is solved, given up or timed out."""
+        """An agent's `divan captcha` (and `divan handover`): find the box, or
+        the page, and hold it for the phone. With `wait`, answered only once it
+        is done, given up or timed out — with how it ended, never with what
+        was typed."""
         try:
             c = await self.captchas.open(
                 port=int(d["port"]) if d.get("port") else None,
                 chat_id=str(d.get("chat_id") or "") or None,
                 selector=str(d.get("selector") or "") or None,
-                url_match=str(d.get("url") or "") or None,
+                url_match=str(d.get("url_match") or d.get("url") or "") or None,
                 whole=bool(d.get("whole")),
-                timeout_s=float(d.get("timeout_s") or captchamod.DEFAULT_TIMEOUT_S))
+                timeout_s=float(d.get("timeout_s") or captchamod.DEFAULT_TIMEOUT_S),
+                reason=str(d.get("reason") or "captcha"),
+                until=str(d.get("until") or "") or None)
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
         if d.get("wait"):
@@ -2635,6 +2677,22 @@ class Server:
         """The person says it is done (or gives up) before the page does."""
         state = "cancelled" if d.get("cancel") else "solved"
         return await self.captchas.finish(str(d.get("id") or ""), state)
+
+    # The handover names for the same five (docs/PROTOCOL.md, Handovers).
+    async def h_handover_open(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_open(dev, d)
+
+    async def h_handover_list(self, dev: Device, d: dict) -> dict:
+        return {"handovers": self.captchas.open_cases()}
+
+    async def h_handover_frame(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_frame(dev, d)
+
+    async def h_handover_input(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_input(dev, d)
+
+    async def h_handover_finish(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_finish(dev, d)
 
     def _control_gate(self) -> None:
         """The one switch in front of everything that touches this computer:

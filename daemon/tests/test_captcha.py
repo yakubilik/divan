@@ -137,3 +137,102 @@ def test_expired_frame_forces_a_fresh_image_even_when_pixels_are_unchanged():
         await desk.input(c.id, [], fresh["frame"])
         await desk.input(c.id, [])
     asyncio.run(run())
+
+
+# ── handovers: login and code (`divan handover`) ─────────────────────────────
+
+def test_until_is_read_or_refused():
+    assert captcha.parse_until(None) is None and captcha.parse_until("") is None
+    assert captcha.parse_until("url:/home") == ("url", "/home")
+    assert captcha.parse_until("selector:#welcome .x") == ("selector", "#welcome .x")
+    assert captcha.parse_until("gone") == ("gone", "")
+    for bad in ("url:", "title:x", "somewhere"):
+        with pytest.raises(captcha.CaptchaError) as error:
+            captcha.parse_until(bad)
+        assert error.value.code == "bad_until"
+
+
+def test_the_view_follows_the_focused_field_and_stays_in_the_page():
+    vp = {"w": 1280, "h": 800}
+    assert captcha.around(None, vp) == {"x": 0, "y": 0, "w": 1280, "h": 800}
+    box = captcha.around({"x": 600, "y": 400, "w": 200, "h": 30}, vp)
+    assert box["w"] == captcha.FOCUS_MIN_W and box["x"] <= 600 and box["x"] + box["w"] >= 800
+    assert box["y"] <= 400 and box["y"] + box["h"] >= 430
+    corner = captcha.around({"x": 1250, "y": 790, "w": 20, "h": 8}, vp)
+    assert corner["x"] + corner["w"] == 1280 and corner["y"] + corner["h"] == 800
+    mark = captcha._within({"x": 600, "y": 400, "w": 200, "h": 30, "secret": True}, box)
+    assert 0 <= mark["x"] <= 1 and 0 <= mark["y"] <= 1 and mark["secret"] is True
+    assert set(mark) == {"x", "y", "w", "h", "secret"}       # never the field's value
+
+
+def test_a_password_manager_paste_is_typed_whole():
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+        long = "k" * 900
+        await desk.input("c1", [{"type": "text", "text": long}], 1)
+        assert c.page.sent == [("Input.insertText", {"text": long})]
+        c.page.sent.clear()
+        await desk.input("c1", [{"type": "text", "text": "x" * 5000}], 1)
+        assert len(c.page.sent[0][1]["text"]) == captcha.TEXT_MAX >= 1000
+    asyncio.run(run())
+
+
+def test_outcome_is_all_the_agent_hears():
+    desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+    c = _case(desk, {"x": 0, "y": 0, "w": 10, "h": 10})
+    c.reason = "login"
+    assert c.public()["outcome"] is None
+    for state, outcome in (("solved", "done"), ("cancelled", "cancelled"), ("timeout", "timeout"),
+                           ("gone", "cancelled")):
+        c.state = state
+        assert c.public()["outcome"] == outcome and c.public()["reason"] == "login"
+
+
+def test_a_login_ends_when_the_page_reaches_until():
+    class Nav(StubPage):
+        url = "https://site.example/login"
+        current_url = captcha.Page.current_url
+
+        async def __call__(self, method, timeout=15, **params):
+            self.sent.append((method, params))
+            if method == "Page.getNavigationHistory":
+                return {"currentIndex": 0, "entries": [{"url": self.url}]}
+            return {}
+
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 10, "h": 10})
+        c.page, c.reason, c.whole, c.start_url = Nav(), "login", True, Nav.url
+        c.until = ("url", "/home")
+        assert not await desk._over(c)
+        c.page.url = "https://site.example/two-step"
+        assert not await desk._over(c)
+        c.page.url = "https://site.example/home"
+        assert await desk._over(c)
+        c.until = None                       # no --until: the page leaving its address
+        c.page.url = Nav.url + "#again"
+        assert not await desk._over(c)
+        c.page.url = "https://site.example/code"
+        assert await desk._over(c)
+        assert all(m != "Runtime.enable" for m, _ in c.page.sent)
+    asyncio.run(run())
+
+
+def test_a_restart_closes_an_open_handover_as_dropped(tmp_path):
+    from divan.db import DB
+    path = tmp_path / "db.sqlite"
+    db = DB(path)
+    chat = db.create_chat(provider="claude", model="opus", effort="high", perm_mode="ask", cwd="/tmp")
+    db.append_event(chat["id"], "handover.open", {"handover_id": "h-open", "reason": "login"})
+    db.append_event(chat["id"], "handover.open", {"handover_id": "h-done", "reason": "code"})
+    db.append_event(chat["id"], "handover.closed", {"handover_id": "h-done", "reason": "code", "state": "done"})
+    db._c.close()
+
+    db = DB(path)          # the daemon starting again
+    closed = [e["data"] for e in db.events(chat["id"]) if e["event"] == "handover.closed"]
+    assert closed == [{"handover_id": "h-done", "reason": "code", "state": "done"},
+                      {"handover_id": "h-open", "reason": "login", "state": "dropped"}]
+    db._c.close()
+    db = DB(path)          # and once only
+    assert len([e for e in db.events(chat["id"]) if e["event"] == "handover.closed"]) == 2
