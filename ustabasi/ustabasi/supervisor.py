@@ -2538,6 +2538,37 @@ def blank_command(cmd) -> bool:
         return False
 
 
+_SHELL_WORDS = {"cd", "export", "test", "[", "true", "false", "set", "unset", ".", "source",
+                "exit", "echo", "env", "if", "then", "else", "elif", "fi", "for", "do", "done",
+                "while", "until", "case", "esac", "!", "{", "}", "time", "exec", "command"}
+
+
+def missing_programs(cmd) -> list[str]:
+    """The programs a check names that are not on PATH (a bare `python` on a Mac with only
+    `python3`). Such a check exits 127 every round whatever the worker did (#12, #15 on
+    6 Dec 2026). Paths, variable assignments and shell words are not looked up."""
+    if not cmd:
+        return []
+    try:
+        words = shlex.split(re.sub(r"(&&|\|\||[;|()\n])", r" ; ", str(cmd)))
+    except ValueError:
+        return []
+    missing, first = [], True
+    for w in words:
+        if w == ";":
+            first = True
+            continue
+        if not first or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
+            continue
+        first = False
+        if w in _SHELL_WORDS or "/" in w or "$" in w:
+            first = w in {"!", "{", "then", "else", "do", "time", "exec", "command"}
+            continue
+        if not shutil.which(w) and w not in missing:
+            missing.append(w)
+    return missing
+
+
 def _fix_verify_cmd(conn, t, out: dict) -> str | None:
     """Let triage correct a `verify_cmd` that cannot run in this repository. Returns the note line.
 

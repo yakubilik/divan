@@ -16,6 +16,7 @@ import groupTextTokens from 'react-native-markdown-display/src/lib/util/groupTex
 import omitListItemParagraph from 'react-native-markdown-display/src/lib/util/omitListItemParagraph';
 import * as Haptics from 'expo-haptics';
 import { em, family, useColors, type Palette } from '../theme';
+import { brandChanges } from '../brand';
 import { useStore, useT } from '../store';
 import { Icon, SelectableText, Spinner, Text } from './ui';
 import { FileChip, ImageGroup, VideoBubble, VoiceBubble } from './media';
@@ -258,8 +259,14 @@ function mdStyles(c: Palette) {
   } as const;
 }
 
+/** One renderer per scheme, built for the brand as it stands: its styles bake
+ *  in the palette and `family()`, so a brand that arrives, is replaced or has
+ *  its fonts finish loading (each one a `brandChanges()` tick) starts afresh. */
 const renderers = new Map<string, any>();
+let renderersFor = -1;
 function rendererFor(c: Palette) {
+  const v = brandChanges();
+  if (v !== renderersFor) { renderers.clear(); renderersFor = v; }
   let r = renderers.get(c.scheme);
   if (!r) {
     r = new (AstRenderer as any)(

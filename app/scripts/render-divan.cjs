@@ -97,6 +97,9 @@ function host(tag, kind) {
     // A picture's address, so a photograph of the markup can draw it.
     if (kind === 'Image' && typeof rest.source?.uri === 'string') attrs['data-src'] = rest.source.uri;
     if (rest.numberOfLines) attrs['data-lines'] = String(rest.numberOfLines);
+    // An SVG drawn from text (a brand pack's icon or logo) and its colour.
+    if (typeof rest.xml === 'string') attrs['data-xml'] = rest.xml;
+    if (typeof rest.color === 'string') attrs['data-color'] = rest.color;
     // An empty box's only words. They are a prop rather than a child, so without
     // this a check cannot tell a composer from an empty view.
     if (rest.placeholder) attrs['data-placeholder'] = String(rest.placeholder);
@@ -192,7 +195,8 @@ const STUBS = {
   'react-native': ReactNative,
   // The board face is Plane in a web view: drawn as a tag carrying its address.
   'react-native-webview': { WebView: (props) => React.createElement('iframe', { 'data-webview': props.source?.uri || '' }) },
-  'react-native-svg': { __esModule: true, default: host('span', 'Svg'), Svg: host('span', 'Svg'), Path: host('span', 'Path') },
+  'react-native-svg': { __esModule: true, default: host('span', 'Svg'), Svg: host('span', 'Svg'), Path: host('span', 'Path'),
+                         SvgXml: host('span', 'SvgXml') },
   'react-native-safe-area-context': {
     useSafeAreaInsets: () => ({ top: 47, bottom: 34, left: 0, right: 0 }),
     SafeAreaProvider: host('div', 'SafeAreaProvider'),
