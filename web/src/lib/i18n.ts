@@ -338,6 +338,11 @@ const en = {
   bubbleTheKeychainRefusedIt: 'The keychain refused it, so it was not saved',
   // components/ChatComposer.tsx
   chatCompAttachAFile: 'Attach a file',
+  // components/PlusMenu.tsx: the + and the two round buttons it opens into.
+  chatCompAddFileOrPhoto: 'Add a file or photo',
+  chatCompCloseMenu: 'Close menu',
+  chatCompAttachFile: 'Attach file',
+  chatCompPhoto: 'Photo',
   chatCompYouCanAlreadyType: 'You can already type the next message…',
   chatCompMessage: 'Message {folder}…',
   chatCompStop: 'Stop',

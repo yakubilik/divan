@@ -56,6 +56,15 @@
 /* A Composer at the foot of a pane opens its menus upward: under it there is
    only the pane's edge, which clips them. */
 .dv-menus-up .dv-menu{top:auto;bottom:calc(100% + 6px)}
+/* A chat box's + menu (components/PlusMenu.tsx): the droplets' glyphs clear
+   out of the way before the merge and come in once the split is under way,
+   and the + turns into an x. The droplets' own travel is liquid-gooey's, which
+   snaps without motion under prefers-reduced-motion; these follow it. */
+.dv-plus-menu-icon{display:flex;opacity:0;filter:blur(2px);transition:opacity 110ms ease,filter 110ms ease}
+[data-plus-menu=open] .dv-plus-menu-icon{opacity:1;filter:none;transition-duration:200ms}
+.dv-plus-menu-plus{display:flex;transition:transform 260ms cubic-bezier(.22,1,.36,1)}
+[data-plus-menu=open] .dv-plus-menu-plus{transform:rotate(45deg)}
+@media (prefers-reduced-motion:reduce){.dv-plus-menu *{transition:none!important}}
 /* Files waiting on the Composer, and the edge it takes while one is over it. */
 .dv-composer[data-dragging="true"]{outline:2px dashed var(--ink-3);outline-offset:-2px}
 .dv-attached{list-style:none;margin:0 0 10px;padding:0;display:flex;flex-wrap:wrap;gap:8px}

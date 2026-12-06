@@ -838,7 +838,7 @@ group('what needs a person opens itself as a conversation');
   ok('the window has the chat’s own box, with a send you can press',
     inWindow('textarea[name="composer"]').length === 1
     && inWindow('button[title="Send"], button[title="Stop"]').length === 1
-    && inWindow('button[title="Attach a file"]').length === 1,
+    && inWindow('button[title="Attach file"]').length === 1,
     inWindow('button').map((b) => b.getAttribute('title')).join(' | '));
   queueAsks.length = 0;
   await type(inWindow('textarea[name="composer"]')[0], 'and one more thing');
