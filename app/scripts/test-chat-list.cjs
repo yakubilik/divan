@@ -129,7 +129,7 @@ const ready = (async () => {
     const order = (zetaAt) => web.sections([
       chat('p1', 'Plan', { project_id: 'pa', project: 'Alpha', updated_at: NOW - 600 }),
       chat('p2', 'Ship', { project_id: 'pz', project: 'Zeta', updated_at: zetaAt }),
-    ], [], 'h', false, NOW).map((x) => x.title).join(' | ');
+    ], [], 'h', false, NOW).filter((x) => x.kind === 'project').map((x) => x.title).join(' | ');
     const before = order(NOW - 900);
     const after = order(NOW - 5);
     checks.push([`product headings stand by name, not by their newest chat: one answering does not move it — ${before} / ${after}`,
