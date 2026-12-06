@@ -36,4 +36,5 @@ for (const [key, input] of Object.entries(F as Record<string, any>)) {
   events.push(ev('tool.use', { id, tool, input }), ev('tool.result', { id, output: 'Shown', is_error: false }));
 }
 const items = events.reduce<Item[]>((acc, e) => apply(acc, e), []);
-createRoot(root).render(createElement(Timeline, { items, hostKey: 'h', chatId: 'c', onRespond: async () => {} }));
+// A send that is accepted: the options card is drawn open, as in a live chat.
+createRoot(root).render(createElement(Timeline, { items, hostKey: 'h', chatId: 'c', onRespond: async () => {}, onSend: async () => {} }));

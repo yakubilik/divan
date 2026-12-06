@@ -5,6 +5,7 @@ import { Card, Row, SectionHeader, StatusDot, Tag, Write } from '../ui/divan';
 import { tilde } from '../lib/format';
 import { useFleet } from '../lib/fleet';
 import { ProviderMark } from './Sidebar';
+import { t } from '../lib/i18n';
 
 export interface Command {
   id: string;
@@ -52,8 +53,8 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
         if (!hit(c.title) && !hit(c.cwd)) continue;
         out.push({
           key: `chat:${key}:${c.id}`,
-          group: 'Chats',
-          label: c.title || 'New chat',
+          group: t('chats'),
+          label: c.title || t('newChat'),
           hint: [many ? (slot.info?.name ?? slot.cfg.name) : null, c.cwd.split(/[/\\]/).pop()].filter(Boolean).join(' · '),
           mark: c.provider === 'claude' ? 'chat-claude' : 'chat-codex',
           running: c.status !== 'idle',
@@ -68,9 +69,9 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
       if (!hit(p.name) && !hit(p.path)) continue;
       out.push({
         key: `proj:${p.path}`,
-        group: 'Projects',
+        group: t('shellProjects'),
         label: tilde(p.path),
-        hint: 'new chat here',
+        hint: t('paletteNewChatHere'),
         mark: 'folder',
         run: () => { onNewChatIn(p.path); onClose(); },
       });
@@ -79,7 +80,7 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
     for (const c of commands) {
       if (!hit(c.label)) continue;
       out.push({
-        key: `cmd:${c.id}`, group: 'Commands', label: c.label, hint: c.hint,
+        key: `cmd:${c.id}`, group: t('paletteCommands'), label: c.label, hint: c.hint,
         shortcut: c.shortcut, danger: c.danger, mark: 'command',
         run: () => { c.run(); onClose(); },
       });
@@ -126,10 +127,10 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
           <Icon path={P.search} size={17} color={T.ink3} />
           <Write
             value={query} onChange={setQuery} onKeyDown={onKey} autoFocus
-            label="Search folders, chats and commands"
-            placeholder="folder, chat, command…"
+            label={t('paletteSearchFoldersChatsAnd')}
+            placeholder={t('paletteFolderChatCommand')}
           />
-          <Tag label="esc" />
+          <Tag label={t('paletteEsc')} />
         </div>
 
         <div ref={listRef} style={{ maxHeight: 420, overflowY: 'auto', padding: '6px 0' }}>
@@ -176,8 +177,7 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
             <div style={{
               padding: '28px 18px', fontSize: 13.5, lineHeight: 1.5, color: T.ink2,
             }}>
-              Nothing here matches those words — a chat, a folder on the computer you are on,
-              or one of the panel’s own commands.
+              {t('paletteNothingHereMatchesThose')}
             </div>
           )}
         </div>
@@ -186,9 +186,9 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
           display: 'flex', alignItems: 'center', gap: 14, padding: '0 18px', height: 36,
           borderTop: `1px solid ${T.line}`, ...mono, fontSize: 11, color: T.ink3,
         }}>
-          <span>↑↓ move</span>
-          <span>⏎ open</span>
-          <span>⌘K close</span>
+          <span>{t('paletteMove')}</span>
+          <span>{t('paletteOpen')}</span>
+          <span>{t('paletteKClose')}</span>
           <span style={{ flex: 1 }} />
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <StatusDot
@@ -196,8 +196,8 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
               hollow={focused?.status !== 'online'} size={6}
             />
             {focused
-              ? `${focused.info?.name ?? focused.cfg.name} ${focused.status === 'online' ? 'online' : 'offline'}`
-              : 'no computer paired'}
+              ? `${focused.info?.name ?? focused.cfg.name} ${focused.status === 'online' ? t('wordOnline') : t('offline')}`
+              : t('paletteNoComputerPaired')}
           </span>
         </div>
       </Card>

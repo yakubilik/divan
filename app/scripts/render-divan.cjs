@@ -97,6 +97,9 @@ function host(tag, kind) {
     // A picture's address, so a photograph of the markup can draw it.
     if (kind === 'Image' && typeof rest.source?.uri === 'string') attrs['data-src'] = rest.source.uri;
     if (rest.numberOfLines) attrs['data-lines'] = String(rest.numberOfLines);
+    // An SVG drawn from text (a brand pack's icon or logo) and its colour.
+    if (typeof rest.xml === 'string') attrs['data-xml'] = rest.xml;
+    if (typeof rest.color === 'string') attrs['data-color'] = rest.color;
     // An empty box's only words. They are a prop rather than a child, so without
     // this a check cannot tell a composer from an empty view.
     if (rest.placeholder) attrs['data-placeholder'] = String(rest.placeholder);
@@ -125,12 +128,12 @@ function host(tag, kind) {
 const Animated = {
   View: host('div', 'Animated.View'),
   Value: class { constructor(v) { this._v = v; } setValue() {} interpolate() { return this; } },
-  timing: () => ({ start: (cb) => cb && cb() }),
-  spring: () => ({ start: (cb) => cb && cb() }),
-  parallel: () => ({ start: (cb) => cb && cb() }),
-  sequence: () => ({ start: () => {} }),
+  timing: () => ({ start: (cb) => cb && cb(), stop: () => {} }),
+  spring: () => ({ start: (cb) => cb && cb(), stop: () => {} }),
+  parallel: () => ({ start: (cb) => cb && cb(), stop: () => {} }),
+  sequence: () => ({ start: () => {}, stop: () => {} }),
   loop: () => ({ start: () => {}, stop: () => {} }),
-  delay: () => ({ start: () => {} }),
+  delay: () => ({ start: () => {}, stop: () => {} }),
 };
 
 /** A list that really walks what it was handed. The other stubs can afford to
@@ -168,7 +171,9 @@ const ReactNative = {
   Image: host('div', 'Image'),
   Modal: host('div', 'Modal'),
   Animated,
-  Easing: { linear: 0, inOut: () => 0, in: () => 0, out: () => 0, quad: 0, cubic: 0 },
+  Easing: { linear: 0, inOut: () => 0, in: () => 0, out: () => 0, quad: 0, cubic: 0, bezier: () => 0 },
+  // Reduce Motion, off unless a check turns it on.
+  AccessibilityInfo: { isReduceMotionEnabled: () => Promise.resolve(false), addEventListener: () => ({ remove() {} }) },
   PanResponder: { create: () => ({ panHandlers: {} }) },
   StyleSheet: {
     create: (o) => o,
@@ -190,7 +195,8 @@ const STUBS = {
   'react-native': ReactNative,
   // The board face is Plane in a web view: drawn as a tag carrying its address.
   'react-native-webview': { WebView: (props) => React.createElement('iframe', { 'data-webview': props.source?.uri || '' }) },
-  'react-native-svg': { __esModule: true, default: host('span', 'Svg'), Svg: host('span', 'Svg'), Path: host('span', 'Path') },
+  'react-native-svg': { __esModule: true, default: host('span', 'Svg'), Svg: host('span', 'Svg'), Path: host('span', 'Path'),
+                         SvgXml: host('span', 'SvgXml') },
   'react-native-safe-area-context': {
     useSafeAreaInsets: () => ({ top: 47, bottom: 34, left: 0, right: 0 }),
     SafeAreaProvider: host('div', 'SafeAreaProvider'),

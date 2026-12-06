@@ -2,10 +2,10 @@ import { create } from 'zustand';
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
-import { useCallback } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
 import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
-import { t as tt, type Key } from './i18n';
+import { activeLang, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
 import type { Agent, AgentLooks, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
 import { oldHost } from './tickets';
@@ -19,6 +19,7 @@ import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
 import { widgetName } from './widgets';
 import { keepPacksIn, setPacks, type Pack } from './lang';
+import { brandVersion, keepBrandIn, setBrand, type BrandAnswer } from './brand';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
 
 const HOSTS_KEY = 'rac.hosts';
@@ -35,6 +36,17 @@ void keepPacksIn({
   },
   write: (text) => {
     try { const f = langFile(); if (!f.exists) f.create(); f.write(text); } catch { /* this launch only */ }
+  },
+});
+
+/** The brand pack, kept the same way (brand.ts): the next launch is drawn in it. */
+const brandFile = () => new File(Paths.document, 'brand-pack.json');
+void keepBrandIn({
+  read: async () => {
+    try { const f = brandFile(); return f.exists ? await f.text() : null; } catch { return null; }
+  },
+  write: (text) => {
+    try { const f = brandFile(); if (!f.exists) f.create(); f.write(text); } catch { /* this launch only */ }
   },
 });
 
@@ -104,6 +116,9 @@ export interface Prefs {
   /** The computer a cold start connects to and opens its empty chat on
    *  (`src/launch.ts`). Absent: the first one paired. */
   launchHost?: string;
+  /** The language the app is shown in (Settings › Language): `system`
+   *  follows the phone. Absent is `system`. */
+  lang?: LangPref;
 }
 export interface DeviceInfo { id: string; name: string; push_approval: boolean; push_done: boolean; has_push_token: boolean }
 /** `path` is the file the message names — what a link opens, and what the text
@@ -621,13 +636,18 @@ export const useStore = create<State>((set, get) => {
     try {
       // Why the last socket went, so the daemon's log can say (see ws.ts).
       const reconnect = client.takeReconnect() ?? undefined;
-      const hello = await client.call('hello', { device_name: 'iPhone', push_token: get().pushToken ?? undefined, reconnect });
+      const hello = await client.call('hello', { device_name: 'iPhone', push_token: get().pushToken ?? undefined, reconnect, lang: activeLang() });
       if (get().activeHostId !== host || get().host?.historyDenied) return;
       set({ hostInfo: hello.host, catalog: hello.catalog, device: hello.device ?? null });
       // Turkish is the one other language the phone speaks; its words are the
       // computer's (lang.ts). A daemon from before lang.get just says no.
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
         .then((r) => setPacks('tr', r?.packs))
+        .catch(() => {});
+      // The computer's brand pack, if it has one (brand.ts). `have` spares
+      // the fonts a second trip; an empty answer keeps the brand the phone has.
+      client.call<BrandAnswer>('brand.get', { have: brandVersion() || undefined })
+        .then((r) => setBrand(r))
         .catch(() => {});
       // What the computer already knows about the plan, so the ring is filled
       // in before the first turn rather than after it.
@@ -1178,6 +1198,7 @@ export const useStore = create<State>((set, get) => {
       // so a phone that set its chat view under the old default holds a `false`
       // nobody chose; only a switch the person moved themselves outlives this.
       if (!prefs.faceIdLaunchChosen) prefs.faceIdLaunch = true;
+      setLangPref(prefs.lang);
       const last = (await SecureStore.getItemAsync(ACTIVE_KEY).catch(() => null)) || null;
       // A cold start always opens on the launch computer, not on whichever one
       // was in use when the app was last killed (src/launch.ts).
@@ -1317,7 +1338,14 @@ export const useStore = create<State>((set, get) => {
 
     setPrefs: async (p) => {
       const prefs = { ...get().prefs, ...p };
+      const was = activeLang();
+      if ('lang' in p) setLangPref(prefs.lang);
       set({ prefs });
+      // The computer words its notifications in the language the phone is
+      // shown in (`device.prefs`, docs/PROTOCOL.md); an older one ignores it.
+      if (activeLang() !== was && get().conn === 'online') {
+        void client.call('device.prefs', { lang: activeLang() }).catch(() => {});
+      }
       await SecureStore.setItemAsync(PREFS_KEY, JSON.stringify(prefs));
     },
 
@@ -2032,6 +2060,16 @@ export const useStore = create<State>((set, get) => {
   };
 });
 
+// The language the computer in use names for a phone whose person picked none
+// follows the computer: another computer, or none, and it goes with it.
+// The push text follows what the phone then shows.
+useStore.subscribe((s, prev) => {
+  if (s.hostInfo === prev.hostInfo) return;
+  const shown = activeLang();
+  setComputerLang(s.hostInfo?.default_lang);
+  if (activeLang() !== shown && client.status === 'online') void client.call('device.prefs', { lang: activeLang() }).catch(() => {});
+});
+
 function guessMime(name: string) {
   const ext = name.split('.').pop()?.toLowerCase();
   return ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', pdf: 'application/pdf' } as Record<string, string>)[ext ?? ''] || 'application/octet-stream';
@@ -2173,9 +2211,12 @@ function groupTools(items: TimelineItem[]): TimelineItem[] {
   return out;
 }
 
-/** Translation hook: re-renders when the language pref changes. */
+/** Translation hook: re-renders when the language setting, the phone's
+ *  language or a language pack changes (i18n.ts). */
 export function useT() {
-  return useCallback((key: Key, params?: Record<string, string | number>) => tt(key, params), []);
+  const v = useSyncExternalStore(onLang, langVersionNow, langVersionNow);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useCallback((key: Key, params?: Record<string, string | number>) => tt(key, params), [v]);
 }
 
 /** One picture of an agent's look on the active computer, as an <Image>

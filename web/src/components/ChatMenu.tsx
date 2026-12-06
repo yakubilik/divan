@@ -6,6 +6,7 @@ import { GroupNameDialog } from './GroupDialogs';
 import { Btn } from '../ui/kit';
 import { bareTitle } from '../lib/format';
 import type { Chat, Group } from '../lib/protocol';
+import { t } from '../lib/i18n';
 
 interface Entry {
   label: string;
@@ -71,26 +72,26 @@ function Sheet({ entries, groups, people, chat, onMove, onOwner, onNewGroup, onC
     >
       {moving ? (
         <>
-          <div style={{ fontSize: 11, color: C.mute, padding: '4px 12px 6px' }}>Move to group</div>
-          {row('Daily', P.folder, () => { onMove(null); onClose(); }, false, !chat.group_id && !chat.project_id)}
+          <div style={{ fontSize: 11, color: C.mute, padding: '4px 12px 6px' }}>{t('moveToGroup')}</div>
+          {row(t('ungrouped'), P.folder, () => { onMove(null); onClose(); }, false, !chat.group_id && !chat.project_id)}
           {groups.map((g) => row(g.name, P.folder, () => { onMove(g.id); onClose(); }, false, chat.group_id === g.id))}
           {/* The group this chat belongs in may not exist yet, and this is
               where somebody finds that out. */}
-          {row('New group…', P.plus, onNewGroup)}
+          {row(t('chatMenuNewGroup'), P.plus, onNewGroup)}
           <div style={{ height: 1, background: C.border, margin: '6px 0' }} />
-          {row('Back', P.chevronLeft, () => setMoving(false))}
+          {row(t('chatMenuBack'), P.chevronLeft, () => setMoving(false))}
         </>
       ) : (
         <>
           {entries.map((e) => row(e.label, e.icon, () => { e.onPick(); if (!e.keepOpen) onClose(); }, e.danger))}
           <div style={{ height: 1, background: C.border, margin: '6px 0' }} />
-          {row('Move to group…', P.folder, () => setMoving(true))}
+          {row(t('chatMenuMoveToGroup'), P.folder, () => setMoving(true))}
           {/* On a computer two people use, a chat can be handed to the other
               one — the only way a chat from before there were people gets to
               whoever it was really for. */}
           {people.length > 1 && people
             .filter((p) => p !== (chat.owner && people.includes(chat.owner) ? chat.owner : people[0]))
-            .map((p) => row(`Give to ${p}`, P.users, () => { onOwner(p); onClose(); }))}
+            .map((p) => row(t('chatMenuGiveTo', { p }), P.users, () => { onOwner(p); onClose(); }))}
         </>
       )}
     </div>
@@ -108,13 +109,13 @@ export function DeleteChatDialog({ title, onDelete, onClose }: {
   return (
     <Modal onClose={onClose} width={440}>
       <div style={{ padding: 20 }}>
-        <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>Delete chat</div>
+        <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>{t('deleteChat')}</div>
         <div style={{ fontSize: 13, color: C.mute, lineHeight: '19px', marginBottom: 16 }}>
-          “{title || 'New chat'}” and its whole history are deleted from the computer. This cannot be undone.
+          “{title || t('newChat')}{t('chatMenuAndItsWholeHistory')}
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <Btn onClick={onClose}>Cancel</Btn>
-          <Btn kind="danger" onClick={() => { onDelete(); onClose(); }}>Delete</Btn>
+          <Btn onClick={onClose}>{t('cancel')}</Btn>
+          <Btn kind="danger" onClick={() => { onDelete(); onClose(); }}>{t('delete')}</Btn>
         </div>
       </div>
     </Modal>
@@ -139,18 +140,18 @@ export function ChatMenu({ chat, groups, people = [], onUpdate, onNewGroup, onDe
   const [grouping, setGrouping] = useState(false);
 
   const entries: Entry[] = [
-    { label: 'Rename', icon: P.gear, keepOpen: true, onPick: () => setRenaming(true) },
+    { label: t('rename'), icon: P.gear, keepOpen: true, onPick: () => setRenaming(true) },
     {
-      label: chat.pinned ? 'Unpin' : 'Pin',
+      label: chat.pinned ? t('unpin') : t('pin'),
       icon: P.bolt,
       onPick: () => onUpdate({ pinned: chat.pinned ? 0 : 1 }),
     },
     {
-      label: chat.archived ? 'Unarchive' : 'Archive',
+      label: chat.archived ? t('unarchive') : t('archive'),
       icon: P.layout,
       onPick: () => onUpdate({ archived: chat.archived ? 0 : 1 }),
     },
-    { label: 'Delete chat', icon: P.x, danger: true, keepOpen: true, onPick: () => setConfirming(true) },
+    { label: t('deleteChat'), icon: P.x, danger: true, keepOpen: true, onPick: () => setConfirming(true) },
   ];
 
   if (renaming) {
@@ -160,7 +161,7 @@ export function ChatMenu({ chat, groups, people = [], onUpdate, onNewGroup, onDe
           onSubmit={(e) => { e.preventDefault(); onUpdate({ title: title.trim() || chat.title }); onClose(); }}
           style={{ padding: 20 }}
         >
-          <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Rename chat</div>
+          <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>{t('chatMenuRenameChat')}</div>
           <input
             autoFocus name="chat-title"
             value={title} onChange={(e) => setTitle(e.target.value)}
@@ -171,8 +172,8 @@ export function ChatMenu({ chat, groups, people = [], onUpdate, onNewGroup, onDe
             }}
           />
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <Btn onClick={onClose}>Cancel</Btn>
-            <Btn kind="primary" type="submit">Save</Btn>
+            <Btn onClick={onClose}>{t('cancel')}</Btn>
+            <Btn kind="primary" type="submit">{t('save')}</Btn>
           </div>
         </form>
       </Modal>
@@ -184,7 +185,7 @@ export function ChatMenu({ chat, groups, people = [], onUpdate, onNewGroup, onDe
   }
 
   if (grouping) {
-    return <GroupNameDialog title="New group" confirm="Create" onSubmit={onNewGroup} onClose={onClose} />;
+    return <GroupNameDialog title={t('newGroupTitle')} confirm={t('chatMenuCreate')} onSubmit={onNewGroup} onClose={onClose} />;
   }
 
   return (

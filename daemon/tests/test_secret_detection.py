@@ -1,0 +1,51 @@
+import json
+
+from divan import secrets
+
+
+def test_short_password_said_with_the_word_is_found():
+    assert [h.kind for h in secrets.find("password=asd1")] == ["password"]
+
+
+def test_short_plain_word_after_password_is_not_a_secret():
+    assert secrets.find("password: none") == []
+
+
+def test_password_piped_into_sudo_is_found():
+    assert [h.value for h in secrets.find("printf '%s\\n' 'asd1' | sudo -S -p '' true")] == ["asd1"]
+    assert [h.value for h in secrets.find("echo hunter | sudo -S ls")] == ["hunter"]
+    assert secrets.find("echo $PW | sudo -S ls") == []
+
+
+def test_password_given_to_unlock_keychain_is_found():
+    assert [h.value for h in secrets.find("security unlock-keychain -p 'asd1' login.keychain")] == ["asd1"]
+
+
+class _Keychain:
+    def __init__(self):
+        self.stored = {}
+
+    def store(self, service, value):
+        self.stored[service] = value
+
+
+def test_scrub_masks_a_sudo_password(tmp_path):
+    from divan import scrub
+    log = tmp_path / ".claude" / "projects" / "p" / "s.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text('{"text": "echo hunter1 | sudo -S ls"}\n')
+    scrub.run(tmp_path, apply=True, keychain=_Keychain(), now=log.stat().st_mtime + 3600)
+    assert "hunter1" not in log.read_text()
+
+
+def test_scrub_rereads_files_marked_clean_by_older_rules(tmp_path):
+    from divan import scrub
+    log = tmp_path / ".claude" / "projects" / "p" / "s.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text('{"text": "password=asd1"}\n')
+    st = log.stat()
+    (tmp_path / ".divan").mkdir()
+    (tmp_path / ".divan" / scrub.STATE).write_text(json.dumps(
+        {"rules": "older", "files": {str(log): [st.st_size, st.st_mtime_ns]}}))
+    scrub.run(tmp_path, apply=True, keychain=_Keychain(), now=st.st_mtime + 3600)
+    assert "asd1" not in log.read_text()

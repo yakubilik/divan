@@ -20,6 +20,7 @@
 // `scripts/test-share.cjs` drives it without a phone.
 import { openFresh, type FreshDeps } from './fresh-chat';
 import type { Chat } from './protocol';
+import { t } from './i18n';
 
 /** The first http(s) link in some text, or null. Trailing punctuation a
  *  sentence puts after a link (`see https://x.com/a/status/1.`) is not part of
@@ -170,7 +171,7 @@ export async function openShared(url: string, deps: FreshDeps & {
   send: (id: string, text: string) => Promise<void>;
 }): Promise<Chat> {
   const chat = await openFresh(deps);
-  if (!chat) throw new Error('No folder to open a chat in');
+  if (!chat) throw new Error(t('shNoFolder'));
   await deps.send(chat.id, shareMessage(url));
   return chat;
 }

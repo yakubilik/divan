@@ -24,6 +24,7 @@ import {
   answerable, cardLine, projectName, question, roundAge, stageLine, totalAge, type Ticket,
 } from './ustabasi';
 import { answers } from './sessions';
+import { locale as uiLocale, t as tl } from './i18n';
 
 /** Where a ticket stands, in the order the page puts them: the ones that want
  *  a person first, then what is moving, then what is parked, then what is
@@ -36,6 +37,16 @@ export const PHASES: Phase[] = ['red', 'running', 'waiting', 'queued', 'finished
 export type Ending = 'done' | 'failed' | 'cancelled';
 
 const ENDINGS: Ending[] = ['done', 'failed', 'cancelled'];
+
+/** How a ticket ended, in the panel's language. */
+export function endingWord(e: Ending): string {
+  return e === 'done' ? tl('endedDone') : e === 'failed' ? tl('endedFailed') : tl('endedCancelled');
+}
+
+/** `5 done`, `1 failed`: a count of tickets that ended one way. */
+function endingCount(e: Ending, n: number): string {
+  return e === 'done' ? tl('nEndedDone', { n }) : e === 'failed' ? tl('nEndedFailed', { n }) : tl('nEndedCancelled', { n });
+}
 
 const DAY = 86400;
 
@@ -104,14 +115,14 @@ export function parked(t: Ticket, snap: QueueSnap, now: number): string | null {
   if (t.status !== 'queued') return null;
   const x = t as Ticket & Extra;
   const kind = t.last_event?.kind;
-  if ((x.wake_at && x.wake_at > now) || kind === 'waiting') return 'worker waiting';
-  if (kind === 'limit' || (snap.queue?.paused_until && snap.queue.paused_until > now)) return 'usage limit';
+  if ((x.wake_at && x.wake_at > now) || kind === 'waiting') return tl('workWorkerWaiting');
+  if (kind === 'limit' || (snap.queue?.paused_until && snap.queue.paused_until > now)) return tl('inboxUsageLimit');
   if (x.depends_on) {
     const dep = snap.tickets.find((o) => o.id === x.depends_on);
-    if (!dep || dep.status !== 'done') return `waits for #${x.depends_on}`;
+    if (!dep || dep.status !== 'done') return tl('workWaitsFor', { v1: x.depends_on });
   } else if (kind === 'depends') {
     const n = /#(\d+)/.exec(t.last_event?.msg || '')?.[1];
-    return n ? `waits for #${n}` : 'waits for another ticket';
+    return n ? tl('workWaitsFor2', { n }) : tl('workWaitsForAnotherTicket');
   }
   return null;
 }
@@ -128,32 +139,32 @@ export function startBlock(t: Ticket, snap: QueueSnap, now: number): string | nu
   const x = t as Ticket & Extra;
   const ev = t.last_event;
   const until = (msg: string | undefined) => /until (\d{1,2}:\d{2})/.exec(msg || '')?.[1];
-  if (x.wake_at && x.wake_at > now) return `the worker asked to wait until ${hm(x.wake_at)}`;
+  if (x.wake_at && x.wake_at > now) return tl('workTheWorkerAskedTo', { hm: hm(x.wake_at) });
   if (ev?.kind === 'waiting') {
     const u = until(ev.msg);
-    return u ? `the worker asked to wait until ${u}` : 'the worker asked to wait';
+    return u ? tl('workTheWorkerAskedTo2', { u }) : tl('workTheWorkerAskedTo3');
   }
   if (x.depends_on) {
     const dep = snap.tickets.find((o) => o.id === x.depends_on);
-    if (!dep || dep.status !== 'done') return `waits for #${x.depends_on}`;
+    if (!dep || dep.status !== 'done') return tl('workWaitsFor', { v1: x.depends_on });
   } else if (ev?.kind === 'depends') {
     const n = /#(\d+)/.exec(ev.msg || '')?.[1];
-    return n ? `waits for #${n}` : 'waits for another ticket';
+    return n ? tl('workWaitsFor2', { n }) : tl('workWaitsForAnotherTicket');
   }
   if (x.lane) {
     const holder = snap.tickets.find((o) => o.id !== t.id && o.status === 'running' && (o as Ticket & Extra).lane === x.lane);
-    if (holder) return `waits for #${holder.id} (lane ${x.lane})`;
+    if (holder) return tl('workWaitsForLane', { id: holder.id, lane: x.lane });
   }
   const paused = snap.queue?.paused_until;
-  if (paused && paused > now) return `usage limit until ${hm(paused)}`;
+  if (paused && paused > now) return tl('workUsageLimitUntil', { hm: hm(paused) });
   if (ev?.kind === 'limit') {
     const u = until(ev.msg);
-    return u ? `usage limit until ${u}` : 'usage limit';
+    return u ? tl('workUsageLimitUntil2', { u }) : tl('inboxUsageLimit');
   }
-  if (snap.queue?.disk_low_since) return 'the disk is nearly full, so the queue starts nothing';
+  if (snap.queue?.disk_low_since) return tl('workTheDiskIsNearly');
   const slots = snap.queue?.slots || SLOTS;
   const running = snap.tickets.filter((o) => o.status === 'running').length;
-  if (running >= slots) return `all ${slots} slots are busy; it starts next`;
+  if (running >= slots) return tl('workSlotsBusy', { slots });
   return null;
 }
 
@@ -187,16 +198,18 @@ function daysBefore(at: number, now: number): number {
 // board asks for one per finished ticket every second — on a queue of a few
 // hundred that was a third of a second a tick, and a card put down waited
 // behind it.
-const HM = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
-const DAY_MONTH = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+const HM_BY: Record<string, Intl.DateTimeFormat> = {};
+const HM = { format: (d: Date | number) => (HM_BY[uiLocale()] ??= new Intl.DateTimeFormat(uiLocale(), { hour: '2-digit', minute: '2-digit' })).format(d) };
+const DAY_MONTH_BY: Record<string, Intl.DateTimeFormat> = {};
+const DAY_MONTH = { format: (d: Date | number) => (DAY_MONTH_BY[uiLocale()] ??= new Intl.DateTimeFormat(uiLocale(), { day: 'numeric', month: 'short' })).format(d) };
 
 const hm = (at: number) => HM.format(new Date(at * 1000));
 
 /** `today 16:19`, `yesterday 09:02`, `12 Oct 16:19`. */
 export function whenLine(at: number, now: number): string {
   const n = daysBefore(at, now);
-  if (n <= 0) return `today ${hm(at)}`;
-  if (n === 1) return `yesterday ${hm(at)}`;
+  if (n <= 0) return tl('todayAt', { time: hm(at) });
+  if (n === 1) return tl('yesterdayAt', { time: hm(at) });
   return `${DAY_MONTH.format(new Date(at * 1000))} ${hm(at)}`;
 }
 
@@ -214,9 +227,9 @@ export function flights(host: string, snap: QueueSnap | null | undefined, now: n
   return (snap.tickets || []).filter(inFlight).map((t) => {
     const hold = parked(t, snap, now);
     const phase: Phase = t.status === 'blocked' ? 'red' : t.status === 'running' ? 'running' : hold ? 'waiting' : 'queued';
-    const word = t.status === 'blocked' ? 'needs you'
-      : phase === 'running' ? 'running'
-      : hold ?? 'queued';
+    const word = t.status === 'blocked' ? tl('rosterNeedsYou')
+      : phase === 'running' ? tl('wordRunning')
+      : hold ?? tl('wordQueued');
     const tone = t.status === 'blocked' ? 'ask' : phase === 'running' ? 'run' : 'idle';
     const round = roundAge(t, now);
     const project = projectName(t);
@@ -224,7 +237,7 @@ export function flights(host: string, snap: QueueSnap | null | undefined, now: n
       host, key: `${host}:${t.id}`, ticket: t, project, phase, ended: null, word, tone,
       at: lastMoved(t), when: '', merged: false,
       meta: [project, stageLine(t), round, totalAge(t, now)].filter(Boolean).join(' · '),
-      line: cardLine(t) || 'nothing has happened yet',
+      line: cardLine(t) || tl('workNothingHasHappenedYet'),
       startBlock: startBlock(t, snap, now),
     };
   });
@@ -243,10 +256,10 @@ export function finished(host: string, snap: QueueSnap | null | undefined, now: 
     const project = projectName(t);
     return {
       host, key: `${host}:${t.id}`, ticket: t, project, phase: 'finished' as Phase, ended,
-      word: ended, tone: ended === 'done' ? 'done' : ended === 'failed' ? 'stuck' : 'idle',
+      word: endingWord(ended), tone: ended === 'done' ? 'done' : ended === 'failed' ? 'stuck' : 'idle',
       at, when, merged,
-      meta: [project, `${ended} ${when}`, merged ? 'merged' : '', stageLine(t)].filter(Boolean).join(' · '),
-      line: cardLine(t) || 'nothing happened',
+      meta: [project, tl('endedWhen', { ended: endingWord(ended), when }), merged ? tl('wordMerged') : '', stageLine(t)].filter(Boolean).join(' · '),
+      line: cardLine(t) || tl('workNothingHappened'),
       startBlock: null,
     };
   });
@@ -274,13 +287,13 @@ function byQueue(a: Flight, b: Flight): number {
 export type ColumnKey = 'queued' | 'waiting' | 'running' | 'blocked' | 'done' | 'failed' | 'cancelled';
 
 export const COLUMNS: { key: ColumnKey; title: string; holds: (f: Flight) => boolean }[] = [
-  { key: 'queued', title: 'Queued', holds: (f) => f.phase === 'queued' },
-  { key: 'waiting', title: 'Waiting', holds: (f) => f.phase === 'waiting' },
-  { key: 'running', title: 'In progress', holds: (f) => f.phase === 'running' },
-  { key: 'blocked', title: 'Needs you', holds: (f) => f.phase === 'red' },
-  { key: 'done', title: 'Done', holds: (f) => f.ended === 'done' },
-  { key: 'failed', title: 'Failed', holds: (f) => f.ended === 'failed' },
-  { key: 'cancelled', title: 'Cancelled', holds: (f) => f.ended === 'cancelled' },
+  { key: 'queued', get title() { return tl('overviewQueued'); }, holds: (f) => f.phase === 'queued' },
+  { key: 'waiting', get title() { return tl('projectWaiting'); }, holds: (f) => f.phase === 'waiting' },
+  { key: 'running', get title() { return tl('workInProgress'); }, holds: (f) => f.phase === 'running' },
+  { key: 'blocked', get title() { return tl('overviewNeedsYou'); }, holds: (f) => f.phase === 'red' },
+  { key: 'done', get title() { return tl('loginDone'); }, holds: (f) => f.ended === 'done' },
+  { key: 'failed', get title() { return tl('noticeFailed'); }, holds: (f) => f.ended === 'failed' },
+  { key: 'cancelled', get title() { return tl('boardCancelled'); }, holds: (f) => f.ended === 'cancelled' },
 ];
 
 /** One column per status, every column drawn; Queued in the queue's own
@@ -314,7 +327,7 @@ export function tintOf(f: Flight): Tint {
  *  ended, and its age. `worker r2 · open 3h`, `done today 16:19 · merged`.
  *  The project is not in it: it is the card's heading, over the title. */
 export function cardMeta(f: Flight, now: number): string {
-  if (f.ended) return [`${f.ended} ${f.when}`, f.merged ? 'merged' : ''].filter(Boolean).join(' · ');
+  if (f.ended) return [tl('endedWhen', { ended: endingWord(f.ended), when: f.when }), f.merged ? tl('wordMerged') : ''].filter(Boolean).join(' · ');
   return [stageLine(f.ticket), totalAge(f.ticket, now)].join(' · ');
 }
 
@@ -333,12 +346,12 @@ export interface Talk {
 export function talkOf(f: Flight): Talk {
   const t = f.ticket;
   const asked = answerable(t.status) ? question(t) : '';
-  const says = t.status === 'blocked' ? 'asks you'
-    : t.status === 'failed' ? 'stopped'
-    : f.phase === 'running' ? 'working'
+  const says = t.status === 'blocked' ? tl('chatPaneAsksYou')
+    : t.status === 'failed' ? tl('wordStopped')
+    : f.phase === 'running' ? tl('wordWorking')
     : f.word;
   const tone = t.status === 'blocked' ? 'amber' : t.status === 'failed' ? 'red' : f.phase === 'running' ? 'run' : 'ink3';
-  return { who: 'Coder', says, tone, question: asked, answers: asked ? answers(asked) : [] };
+  return { who: tl('overviewCoder'), says, tone, question: asked, answers: asked ? answers(asked) : [] };
 }
 
 /** The head line, in words: `3 running · 1 needs you · 2 waiting · 2 queued ·
@@ -347,24 +360,24 @@ export function talkOf(f: Flight): Talk {
 export function headLine(rows: Flight[], range: string | null = null): string {
   const n = (p: Phase) => rows.filter((f) => f.phase === p).length;
   const said: string[] = [];
-  if (n('running')) said.push(`${n('running')} running`);
-  if (n('red')) said.push(`${n('red')} ${n('red') === 1 ? 'needs' : 'need'} you`);
-  if (n('waiting')) said.push(`${n('waiting')} waiting`);
-  if (n('queued')) said.push(`${n('queued')} queued`);
+  if (n('running')) said.push(tl('nRunning', { n: n('running') }));
+  if (n('red')) said.push(n('red') === 1 ? tl('oneNeedsYou') : tl('nNeedYou', { n: n('red') }));
+  if (n('waiting')) said.push(tl('nWaiting', { n: n('waiting') }));
+  if (n('queued')) said.push(tl('nQueued', { n: n('queued') }));
   const ends = ENDINGS
     .map((e) => [e, rows.filter((f) => f.ended === e).length] as const)
     .filter(([, c]) => c > 0)
-    .map(([e, c]) => `${c} ${e}`);
+    .map(([e, c]) => endingCount(e, c));
   if (ends.length) {
-    const list = ends.length === 1 ? ends[0] : `${ends.slice(0, -1).join(', ')} and ${ends[ends.length - 1]}`;
-    said.push(`${list} ${rangeWords(range)}`);
+    const list = ends.length === 1 ? ends[0] : tl('listAnd', { list: ends.slice(0, -1).join(', '), last: ends[ends.length - 1] });
+    said.push(tl('endedInRange', { list, range: rangeWords(range) }));
   }
   return said.join(' · ');
 }
 
 /** The page with nothing on it, in one sentence. */
 export function nothing(range: string | null = null): string {
-  return `Nothing moved and nothing finished ${rangeWords(range)}.`;
+  return tl('workNothingMovedAndNothing', { rangeWords: rangeWords(range) });
 }
 
 // ── the date picker ─────────────────────────────────────────────────────────
@@ -376,7 +389,7 @@ export interface Span { from: number; end: number; first: string; last: string }
 /** The presets beside the two dates, by the value they put in the address;
  *  null is the default, the last seven days. */
 export const PRESETS: { key: string | null; label: string }[] = [
-  { key: 'today', label: 'Today' }, { key: null, label: '7 days' }, { key: '30d', label: '30 days' },
+  { key: 'today', get label() { return tl('timelineToday'); } }, { key: null, get label() { return tl('nDays', { n: 7 }); } }, { key: '30d', get label() { return tl('nDays', { n: 30 }); } },
 ];
 
 /** A day as an `<input type="date">` writes it, where the person is. */
@@ -422,14 +435,14 @@ export function within(f: Flight, span: Span): boolean {
 
 /** The span finished tickets are counted over, in words. */
 export function rangeWords(range: string | null): string {
-  if (range === 'today') return 'today';
+  if (range === 'today') return tl('wordToday');
   const two = range ? /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(range) : null;
   if (two) {
-    const say = (k: string) => new Date((dayStart(k) ?? 0) * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-    return two[1] === two[2] ? `on ${say(two[1])}` : `between ${say(two[1])} and ${say(two[2])}`;
+    const say = (k: string) => new Date((dayStart(k) ?? 0) * 1000).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' });
+    return two[1] === two[2] ? tl('onDay', { day: say(two[1]) }) : tl('workBetweenAnd', { say: say(two[1]), say2: say(two[2]) });
   }
   const n = Number(/^(\d+)d$/.exec(range || '')?.[1] || 7);
-  return `in the last ${n} days`;
+  return tl('workInTheLastDays', { n });
 }
 
 // ── the search box ──────────────────────────────────────────────────────────
@@ -473,10 +486,10 @@ export type Move =
 
 /** Why a column takes nothing from a person: the queue puts tickets there. */
 const REFUSED: Partial<Record<ColumnKey, string>> = {
-  done: 'Only the queue marks a ticket done, once its work has passed and been merged.',
-  blocked: 'Only a worker puts a ticket on you, by asking you something.',
-  waiting: 'Waiting is the queue holding a ticket back; nothing can be put there.',
-  failed: 'Only the queue marks a ticket failed.',
+  get done() { return tl('workOnlyTheQueueMarks'); },
+  get blocked() { return tl('workOnlyAWorkerPuts'); },
+  get waiting() { return tl('workWaitingIsTheQueue'); },
+  get failed() { return tl('workOnlyTheQueueMarks2'); },
 };
 
 export function moveOf(f: Flight, to: ColumnKey): Move {
@@ -488,24 +501,24 @@ export function moveOf(f: Flight, to: ColumnKey): Move {
   if (to === 'running') {
     if (f.phase === 'queued' || f.phase === 'waiting') return { kind: 'start' };
     if (f.phase === 'red') {
-      return { kind: 'refuse', reason: `#${f.ticket.id} is waiting on you: answer it, or drag it to Queued to run it again.` };
+      return { kind: 'refuse', reason: tl('moveRefuseWaitingOnYou', { id: f.ticket.id }) };
     }
-    return { kind: 'refuse', reason: `#${f.ticket.id} is ${f.ended}; drag it to Queued to run it again.` };
+    return { kind: 'refuse', reason: tl('moveRefuseEnded', { id: f.ticket.id, ended: f.ended ? endingWord(f.ended) : '' }) };
   }
   if (to === 'cancelled') {
-    if (f.ended === 'done') return { kind: 'refuse', reason: `#${f.ticket.id} is done; there is nothing left to cancel.` };
+    if (f.ended === 'done') return { kind: 'refuse', reason: tl('moveRefuseDone', { id: f.ticket.id }) };
     return { kind: 'cancel', confirm: f.phase === 'running' };
   }
   if (to === 'queued') {
     if (f.phase === 'running') {
-      return { kind: 'refuse', reason: `#${f.ticket.id} is running; cancel it first, then put it back in the queue.` };
+      return { kind: 'refuse', reason: tl('moveRefuseRunning', { id: f.ticket.id }) };
     }
     if (f.phase === 'waiting') {
-      return { kind: 'refuse', reason: `#${f.ticket.id} is queued already; the queue is holding it back (${f.word}).` };
+      return { kind: 'refuse', reason: tl('moveRefuseHeld', { id: f.ticket.id, word: f.word }) };
     }
     return { kind: 'restart' };
   }
-  return { kind: 'refuse', reason: REFUSED[to] ?? 'The queue cannot make that move.' };
+  return { kind: 'refuse', reason: REFUSED[to] ?? tl('workTheQueueCannotMake') };
 }
 
 /** The `ustabasi priority` calls that put `f` at `index` of the Queued column

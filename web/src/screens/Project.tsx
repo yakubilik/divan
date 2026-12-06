@@ -34,6 +34,7 @@ import { sessions } from '../lib/sessions';
 import type { DivanView, MergedCard, MergedProject } from '../lib/divan';
 import { StillOpen } from '../components/StillOpen';
 import { Wait } from './Dashboard';
+import { t as tl } from '../lib/i18n';
 
 /** The head over a product. Compact over its board. */
 export function ProjectHead({ project: p, now, compact }: {
@@ -48,7 +49,7 @@ export function ProjectHead({ project: p, now, compact }: {
       <section className="dv-phead dv-phead--compact">
         <span className="dv-mono" aria-hidden="true">{p.name.charAt(0).toUpperCase()}</span>
         <h1 data-project-head="">{p.name}</h1>
-        <span className="dv-meta">{`${live} open · ${open[3].n} done this month`}</span>
+        <span className="dv-meta">{tl('projectOpenDoneThisMonth', { live, n: open[3].n })}</span>
       </section>
     );
   }
@@ -95,7 +96,7 @@ export function Project({ view, project: p, today, onCard, onBoard, composer }: 
           <Today rows={today} />
           {waiting.length > 0 && (
             <section aria-labelledby="p-needs-you">
-              <div className="dv-sec"><h3 id="p-needs-you">Needs you</h3><span className="dv-meta">{waiting.length}</span></div>
+              <div className="dv-sec"><h3 id="p-needs-you">{tl('overviewNeedsYou')}</h3><span className="dv-meta">{waiting.length}</span></div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {waiting.map((s) => <Wait key={s.id} session={s} onOpen={() => onCard?.(s.card)} />)}
               </div>
@@ -130,7 +131,7 @@ function StageCard({ project: p, now }: { project: MergedProject; now: number })
     <section aria-labelledby="p-stage" data-stage-card="" data-stage={at.kind === 'set' ? at.stage : at.kind}
       style={{ marginTop: 28 }}>
       <div className="dv-sec">
-        <h3 id="p-stage">Stage</h3>
+        <h3 id="p-stage">{tl('projectStage')}</h3>
         {at.kind === 'set' && <span className="dv-meta" data-stage-position="">{at.position}</span>}
       </div>
       <div className="dv-glass dv-life">
@@ -140,15 +141,15 @@ function StageCard({ project: p, now }: { project: MergedProject; now: number })
               <p className="dv-life-now" data-stage-now="">
                 <b>{at.label}</b> <span>{at.means}</span>
               </p>
-              <ol className="dv-life-steps" aria-label={`Stage: ${at.label}, ${at.position}`}>
+              <ol className="dv-life-steps" aria-label={tl('projectStage2', { label: at.label, position: at.position })}>
                 {at.steps.map((s) => <Bar key={s.key} step={s} />)}
               </ol>
             </>
           ) : (
             <p className="dv-life-now" data-stage-now="">
               {at.kind === 'unset'
-                ? <><b>No stage set</b> <span>Nobody has said where this product is yet. Tell an agent in a chat, for example “set its stage to build”.</span></>
-                : <><b>{`“${at.word}”`}</b> <span>{`is not a stage on the rail (${STAGES.join(', ')}), so none is drawn.`}</span></>}
+                ? <><b>{tl('projectNoStageSet')}</b> <span>{tl('projectNobodyHasSaidWhere')}</span></>
+                : <><b>{`“${at.word}”`}</b> <span>{tl('projectIsNotAStage', { v1: STAGES.join(', ') })}</span></>}
             </p>
           )}
           {!!last && (
@@ -194,9 +195,9 @@ function BoardSummary({ view, project: p, onCard, onBoard }: {
   return (
     <section aria-labelledby="p-board">
       <div className="dv-sec">
-        <h3 id="p-board">Board</h3>
+        <h3 id="p-board">{tl('shellBoard')}</h3>
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 16, fontSize: 12.5, fontWeight: 500 }}>
-          <a href={href} onClick={go} style={{ color: 'var(--ink-2)' }}>Open board</a>
+          <a href={href} onClick={go} style={{ color: 'var(--ink-2)' }}>{tl('projectOpenBoard')}</a>
         </span>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12 }} data-counts="">
@@ -211,11 +212,11 @@ function BoardSummary({ view, project: p, onCard, onBoard }: {
       </div>
       {blank(p) ? (
         <p style={{ margin: '16px 4px 0', fontSize: 13.5, lineHeight: '20px', color: 'var(--ink-2)' }}>
-          A new board. {blankBody()}
+          {tl('projectANewBoard', { blankBody: blankBody() })}
         </p>
       ) : rows.length > 0 && (
         <>
-          <div className="dv-sec" style={{ marginTop: 24 }}><h3>In progress now</h3><span className="dv-meta">{rows.length}</span></div>
+          <div className="dv-sec" style={{ marginTop: 24 }}><h3>{tl('projectInProgressNow')}</h3><span className="dv-meta">{rows.length}</span></div>
           <div className="dv-glass" data-in-progress="" style={{ borderRadius: 'var(--radius-md)', padding: '4px 14px' }}>
             {rows.map((t) => (
               <button key={t.card.id} type="button" className="dv-live press" style={{ flexWrap: 'wrap', padding: '12px 4px' }}
@@ -242,7 +243,7 @@ function Repositories({ project: p, now }: { project: MergedProject; now: number
   return (
     <section aria-labelledby="p-repos" data-repos="" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0, marginTop: 24 }}>
       <div className="dv-sec" style={{ margin: 0 }}>
-        <h3 id="p-repos">Repositories</h3>
+        <h3 id="p-repos">{tl('projectRepositories')}</h3>
         {p.repos.length > 0 && <span className="dv-meta">{p.repos.length}</span>}
       </div>
       <div className="dv-glass" style={{ borderRadius: 'var(--radius-md)', padding: '12px 16px' }}>
@@ -255,10 +256,10 @@ function Repositories({ project: p, now }: { project: MergedProject; now: number
             ))}
           </ul>
         ) : (
-          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-2)' }}>No repository attached yet.</p>
+          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--ink-2)' }}>{tl('projectNoRepositoryAttachedYet')}</p>
         )}
         <p className="dv-meta" style={{ margin: '10px 0 0', paddingTop: 10, borderTop: '1px solid var(--hairline)' }}>
-          {git ? `${git.value} ${git.label} · ${git.moved}` : 'no machine could read its history'}
+          {git ? `${git.value} ${git.label} · ${git.moved}` : tl('projectNoMachineCouldRead')}
         </p>
       </div>
     </section>
@@ -274,8 +275,8 @@ function Today({ rows }: { rows: Did[] }) {
   return (
     <section aria-labelledby="p-today">
       <div className="dv-sec">
-        <h3 id="p-today">Today</h3>
-        {rows.length > 0 && <span className="dv-meta">{rows.length} done</span>}
+        <h3 id="p-today">{tl('timelineToday')}</h3>
+        {rows.length > 0 && <span className="dv-meta">{tl('projectDone', { length: rows.length })}</span>}
       </div>
       {rows.length ? (
         <div className="dv-glass" data-today="" style={{ borderRadius: 'var(--radius-md)', padding: '14px 18px' }}>
@@ -285,13 +286,13 @@ function Today({ rows }: { rows: Did[] }) {
           {more > 0 && (
             <button type="button" className="dv-btn dv-btn--ghost dv-hit" aria-expanded={all}
               style={{ height: 28, marginTop: 8, marginLeft: -6 }} onClick={() => setAll((v) => !v)}>
-              {all ? 'Show fewer' : `Show all ${rows.length}`}
+              {all ? tl('dashboarShowFewer') : tl('projectShowAll', { length: rows.length })}
             </button>
           )}
         </div>
       ) : (
         <p style={{ margin: '0 4px', fontSize: 13.5, lineHeight: '20px', color: 'var(--ink-2)' }}>
-          Nothing finished yet today. What the chats on this product get done is written here.
+          {tl('projectNothingFinishedYetToday')}
         </p>
       )}
     </section>

@@ -1,6 +1,7 @@
 import React from 'react';
-import Svg, { Path } from 'react-native-svg';
+import Svg, { Path, SvgXml } from 'react-native-svg';
 import { ICON_BOX, ICON_PATHS } from '../icons.gen';
+import { brandIcon } from '../brand';
 import { useColors } from '../theme';
 
 type Cut = { weight: number; opsz: number; d: string };
@@ -29,11 +30,15 @@ function pick(name: string, size: number, weight: number): string | null {
 }
 
 /** A Material Symbols Rounded glyph. `size` is the font size it is drawn at in
- *  the design, which is also the square it occupies. */
+ *  the design, which is also the square it occupies. A brand pack's SVG of the
+ *  same name is drawn in its place (brand.ts), in the same colour: the pack
+ *  draws in `currentColor`. */
 export function Icon({ name, size = 20, weight = 300, color }: {
   name: string; size?: number; weight?: number; color?: string;
 }) {
   const c = useColors();
+  const own = brandIcon(name);
+  if (own) return <SvgXml xml={own} width={size} height={size} color={color ?? c.ink} />;
   const d = pick(name, size, weight);
   if (!d) {
     if (__DEV__) console.warn(`icon: ${name} was not generated (scripts/gen-icons.py)`);

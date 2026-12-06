@@ -17,6 +17,7 @@ The door, in order:
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import html
@@ -36,6 +37,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from . import keychain
 from .config import resolve_home
 
 PASSWORD_SERVICE = os.environ.get("DIVAN_MCP_PASSWORD_SERVICE", "rac-secret-divan-mcp")
@@ -59,7 +61,8 @@ def _hash(token: str) -> str:
 
 def keychain_password() -> str | None:
     try:
-        out = subprocess.run(["security", "find-generic-password", "-s", PASSWORD_SERVICE, "-w"],
+        out = subprocess.run(["security", "find-generic-password", "-s", PASSWORD_SERVICE, "-w",
+                              *keychain.args()],
                              capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -143,7 +146,7 @@ class Provider:
         if self.locked():
             return _page("Too many wrong passwords. Try again in 15 minutes.", status=429)
         given = str(form.get("password") or "")
-        expected = self._password()
+        expected = await asyncio.to_thread(self._password)       # a `security` run
         if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
             self.fails.append(time.time())
             return _page("Wrong password.", rid=rid, status=401)

@@ -14,7 +14,7 @@
  */
 import { create } from 'zustand';
 import { onAnyEvent, useFleet } from './fleet';
-import { errText } from './i18n';
+import { errText, t } from './i18n';
 import type { RacEvent } from './protocol';
 
 export type ShellState = 'opening' | 'live' | 'ended' | 'failed';
@@ -124,7 +124,7 @@ export function terminalOff(hostKey: string): boolean {
 
 function shellName(path: unknown): string {
   const s = typeof path === 'string' ? path.split('/').pop() : '';
-  return s || 'shell';
+  return s || t('wordShell');
 }
 
 export const useShells = create<ShellsState>((set, get) => {
@@ -149,7 +149,7 @@ export const useShells = create<ShellsState>((set, get) => {
       const id = `sh${++seq}`;
       const n = get().shells.filter((x) => x.hostKey === hostKey).length + 1;
       const shell: Shell = {
-        id, hostKey, termId: null, state: 'opening', title: `shell ${n}`,
+        id, hostKey, termId: null, state: 'opening', title: t('shellN', { n }),
         cols, rows, error: null, code: null,
       };
       set((s) => ({ shells: [...s.shells, shell], active: { ...s.active, [hostKey]: id } }));
@@ -182,7 +182,7 @@ export const useShells = create<ShellsState>((set, get) => {
           refuse();
           return null;
         }
-        patch(id, { state: 'failed', error: e?.message ?? 'The shell did not open' });
+        patch(id, { state: 'failed', error: e?.message ?? t('termTheShellDidNot') });
         return find(id) ?? null;
       }
     },
@@ -238,7 +238,7 @@ function ended(hostKey: string, termId: string, code: number | null) {
   useShells.setState((s) => ({
     shells: s.shells.map((x) => (x.id === sh.id ? { ...x, state: 'ended', code } : x)),
   }));
-  emit(sh.id, `\r\n\x1b[2m[shell ended${code != null ? ` with ${code}` : ''}]\x1b[0m\r\n`);
+  emit(sh.id, t('term2mShellEnded0m', { v1: code != null ? t('withCode', { code }) : '' }));
 }
 
 /** Where `term.output` and `term.exit` from every computer come in. Exported so

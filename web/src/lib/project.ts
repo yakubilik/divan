@@ -23,6 +23,7 @@ import type { DivanView, MergedCard, MergedProject } from './divan';
 import type { DivanComment, DivanMilestone, DivanOpenState } from './protocol';
 import { age, clock, dormant, executorWord, staleFor, type Ago } from './overview';
 import type { Tone } from './theme';
+import { locale as uiLocale, t } from './i18n';
 
 const DAY = 24 * 3600;
 
@@ -74,8 +75,8 @@ export function nowLine(view: DivanView, p: MergedProject): Line {
     const where = p.staleMachines.join(', ') || on;
     clauses.push({
       text: p.lastSeen == null
-        ? `${count(n)} running on ${where}, and nothing has been heard from it since.`
-        : `${count(n)} running on ${where}, which has not answered since ${clock(p.lastSeen)}.`,
+        ? t('projectRunningOnAndNothing', { count: count(n), where })
+        : t('projectRunningOnWhichHas', { count: count(n), where, clock: clock(p.lastSeen) }),
       tone: 'amber',
     });
   }
@@ -85,10 +86,10 @@ export function nowLine(view: DivanView, p: MergedProject): Line {
     const where = names(held.map((a) => a.machine)) || on;
     clauses.push({
       text: p.pausedUntil == null
-        ? `${n === 1 ? '1 agent' : `${n} agents`} on ${where} ${n === 1 ? 'is' : 'are'} stopped`
-          + ` where ${n === 1 ? 'it stood' : 'they stood'}: the quota ran out.`
-        : `${n === 1 ? '1 agent' : `${n} agents`} on ${where} ${n === 1 ? 'is' : 'are'} stopped`
-          + ` until ${clock(p.pausedUntil)}: the quota ran out.`,
+        ? t('projectOnStopped', { v1: n === 1 ? t('oneAgent') : t('nAgents', { n }), where, v2: n === 1 ? 'is' : 'are' })
+          + t('projectWhereTheQuotaRan', { v1: n === 1 ? t('projectItStood') : t('projectTheyStood') })
+        : t('projectOnStopped', { v1: n === 1 ? t('oneAgent') : t('nAgents', { n }), where, v2: n === 1 ? 'is' : 'are' })
+          + t('projectUntilTheQuotaRan', { clock: clock(p.pausedUntil) }),
       tone: 'red',
     });
   }
@@ -100,9 +101,9 @@ export function nowLine(view: DivanView, p: MergedProject): Line {
     const one = busy === 1 ? live[0] : undefined;
     clauses.push({
       text: one
-        ? `${executorWord(one.executor)} is on ${one.title}, running on ${one.machine || busyOn}.`
-        : busy === 1 ? `1 agent is running on ${busyOn}.`
-        : `${busy} agents are running on ${busyOn}.`,
+        ? t('projectIsOnRunningOn', { executorWord: executorWord(one.executor), title: one.title, v1: one.machine || busyOn })
+        : busy === 1 ? t('projectOneAgentIsRunningOn', { busyOn })
+        : t('projectAgentsAreRunningOn', { busy, busyOn }),
       tone: 'run',
     });
   } else if (busy > 0 && !clauses.length) {
@@ -110,17 +111,17 @@ export function nowLine(view: DivanView, p: MergedProject): Line {
     // this product is on has gone quiet or run out, and the figure came off one
     // of them before it did. That is a figure nobody can vouch for, and it is
     // said as one — never as work on a machine that stopped.
-    clauses.push({ text: `${count(busy)} running on ${on}, and nothing has been heard from it since.`,
+    clauses.push({ text: t('projectRunningOnAndNothing2', { count: count(busy), on }),
                    tone: 'amber' });
   }
-  if (!clauses.length) return { text: `Nothing is running on ${busyOn || on}.`, tone: null };
+  if (!clauses.length) return { text: t('projectNothingIsRunningOn', { v1: busyOn || on }), tone: null };
   return { text: clauses.map((c) => c.text).join(' '), tone: clauses[0].tone };
 }
 
 /** `1 agent was` / `3 agents were`, which is the one gap the two unknown
  *  clauses share. */
 function count(n: number): string {
-  return n === 1 ? '1 agent was' : `${n} agents were`;
+  return n === 1 ? t('projectOneAgentWas') : t('projectAgentsWere', { n });
 }
 
 /** …and what the product is waiting for (the `waiting` row).
@@ -137,15 +138,15 @@ export function waitingLine(p: MergedProject): Line {
   const list = p.cards.filter(waiting).sort((a, b) => rank(a) - rank(b)
     || (b.agent_status_at ?? 0) - (a.agent_status_at ?? 0)
     || a.title.localeCompare(b.title));
-  if (!list.length) return { text: 'Nothing is waiting on you.', tone: null };
+  if (!list.length) return { text: t('projectNothingIsWaitingOn'), tone: null };
   const worst: Tone = list.some(stuck) ? 'red' : 'amber';
-  if (list.length > 1) return { text: `${list.length} things are waiting on you.`, tone: worst };
+  if (list.length > 1) return { text: t('projectThingsAreWaitingOn', { length: list.length }), tone: worst };
   const one = list[0];
   const who = executorWord(one.executor);
-  if (one.executor === 'human') return { text: `Yours to do: ${one.title}.`, tone: 'amber' };
+  if (one.executor === 'human') return { text: t('projectYoursToDo', { title: one.title }), tone: 'amber' };
   return stuck(one)
-    ? { text: `${who} has stopped: ${one.title}.`, tone: 'red' }
-    : { text: `${who} is waiting for an answer: ${one.title}.`, tone: 'amber' };
+    ? { text: t('projectHasStopped', { who, title: one.title }), tone: 'red' }
+    : { text: t('projectIsWaitingForAn', { who, title: one.title }), tone: 'amber' };
 }
 
 /** Which machine of this product's has gone quiet, and how old what is on the
@@ -155,14 +156,14 @@ export function waitingLine(p: MergedProject): Line {
 export function oldLine(p: MergedProject, now: number, ago: Ago): string | null {
   if (!p.stale) return null;
   if (p.staleMachines.length > 1) {
-    return `${p.staleMachines.length} of its machines have not answered.`
-      + ` What follows is as it was at ${clock(p.lastSeen)}.`;
+    return t('projectOfItsMachinesHave', { length: p.staleMachines.length })
+      + t('projectWhatFollowsIsAs', { clock: clock(p.lastSeen) });
   }
   const name = p.staleMachines[0] ?? '';
   return p.lastSeen == null
-    ? `${name} has never answered, so part of this product is not on this page.`
-    : `${name} has not answered for ${ago(staleFor(p, now))}.`
-      + ` What follows is as it was at ${clock(p.lastSeen)}.`;
+    ? t('projectHasNeverAnsweredSo', { name })
+    : t('projectHasNotAnsweredFor', { name, ago: ago(staleFor(p, now)) })
+      + t('projectWhatFollowsIsAs', { clock: clock(p.lastSeen) });
 }
 
 // ── the product nothing has touched in weeks ────────────────────────────────
@@ -178,11 +179,11 @@ export function quiet(p: MergedProject, now: number, ago: Ago):
   const since = age(p, now) ?? 0;
   const shelved = (p.counts.ice_box || 0) + (p.counts.queued || 0);
   return {
-    title: `Quiet for ${Math.floor(since / DAY)} days.`,
+    title: t('projectQuietForDays', { floor: Math.floor(since / DAY) }),
     body: shelved > 0
-      ? `No agents are running. ${shelved === 1 ? 'One card is' : `${shelved} cards are`} waiting`
-        + ` on the board, and the last commit was ${ago(since)} ago.`
-      : `No agents are running, nothing is queued, and the last commit was ${ago(since)} ago.`,
+      ? t('projectNoAgentsAreRunning2', { v1: shelved === 1 ? t('projectOneCardIs') : t('projectCardsAre', { shelved }) })
+        + t('projectOnTheBoardAnd', { ago: ago(since) })
+      : t('projectNoAgentsAreRunning', { ago: ago(since) }),
   };
 }
 
@@ -200,7 +201,7 @@ export function blank(p: MergedProject): boolean {
 /** …and what it says. The branches used to be named in it; with no branch
  *  drawn anywhere, naming them would point at something the page does not show. */
 export function blankBody(): string {
-  return 'Nothing is on it yet. A card needs a title and a couple of sentences to begin.';
+  return t('projectNothingIsOnIt');
 }
 
 // ── where a product is in its life ──────────────────────────────────────────
@@ -210,6 +211,15 @@ export function blankBody(): string {
  *  a sixth step would be a rail nobody could read at a glance, and a product
  *  that is none of them is a product nobody has said, which draws no rail. */
 export const STAGES = ['idea', 'build', 'beta', 'live', 'growth'] as const;
+
+/** A stage in the panel's language: `Idea` on the rail, `idea` in a line.
+ *  A stage somebody wrote that is not one of the five stays as written. */
+export function stageWord(written: string, capital = true): string {
+  const stage = written.trim().toLowerCase();
+  const w = stage === 'idea' ? t('stageIdea') : stage === 'build' ? t('stageBuild') : stage === 'beta' ? t('stageBeta')
+    : stage === 'live' ? t('stageLive') : stage === 'growth' ? t('stageGrowth') : written;
+  return capital ? w.charAt(0).toLocaleUpperCase(uiLocale()) + w.slice(1) : w;
+}
 
 export type Stage = typeof STAGES[number];
 
@@ -229,7 +239,7 @@ export function rail(p: MergedProject): Step[] | null {
   if (at < 0) return null;
   return STAGES.map((key, i) => ({
     key,
-    label: key[0].toUpperCase() + key.slice(1),
+    label: stageWord(key),
     passed: i <= at,
     here: i === at,
   }));
@@ -241,11 +251,11 @@ export function rail(p: MergedProject): Step[] | null {
  *  glossary — and kept off the ticket words (`running`, `testing`, `review`),
  *  which are where one card is, not where the product is. */
 export const STAGE_MEANS: Record<Stage, string> = {
-  idea: 'Not built yet',
-  build: 'In development',
-  beta: 'In beta, tried by people before launch',
-  live: 'Live for its users',
-  growth: 'Live and growing',
+  get idea() { return t('projectNotBuiltYet'); },
+  get build() { return t('projectInDevelopment'); },
+  get beta() { return t('projectInBetaTriedBy'); },
+  get live() { return t('projectLiveForItsUsers'); },
+  get growth() { return t('projectLiveAndGrowing'); },
 };
 
 /** Where a product stands, as the stage card draws it: on the rail, with
@@ -267,36 +277,38 @@ export function standing(p: MergedProject): Standing {
   if (!steps || !here) return { kind: 'unknown', word };
   return {
     kind: 'set', stage: here.key, label: here.label, means: STAGE_MEANS[here.key], steps,
-    position: `step ${STAGES.indexOf(here.key) + 1} of ${STAGES.length}`,
+    position: t('stepOf', { n: STAGES.indexOf(here.key) + 1, of: STAGES.length }),
   };
 }
 
 /** `14 Mar 2026`, the way the frame writes a date: short month, no comma. */
 export function day(at: number | null | undefined): string {
   if (at == null || !Number.isFinite(at)) return '';
-  return new Date(at * 1000).toLocaleDateString('en-GB',
+  return new Date(at * 1000).toLocaleDateString(uiLocale(),
     { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 /** `Mar 2026`, for the head of the timeline. */
 export function month(at: number | null | undefined): string {
   if (at == null || !Number.isFinite(at)) return '';
-  return new Date(at * 1000).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+  return new Date(at * 1000).toLocaleDateString(uiLocale(), { month: 'short', year: 'numeric' });
 }
 
 /** How long ago, in the units a product's life is measured in: `1 yr 6 mo`,
  *  `4 mo`, `12 days`, `today`. Not `uptime`, which counts in days and hours
  *  because it is for machines that have been up since Tuesday. */
+const wholeDays = (seconds: number) => Math.floor(Math.max(0, Math.round(seconds)) / DAY);
+
 export function span(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   const days = Math.floor(s / DAY);
-  if (days < 1) return 'today';
-  if (days < 31) return `${days} day${days === 1 ? '' : 's'}`;
+  if (days < 1) return t('wordToday');
+  if (days < 31) return days === 1 ? t('oneDay') : t('nDays', { n: days });
   const months = Math.round(days / 30.44);
-  if (months < 12) return `${months} mo`;
+  if (months < 12) return t('nMo', { n: months });
   const years = Math.floor(months / 12);
   const rest = months % 12;
-  return rest ? `${years} yr ${rest} mo` : `${years} yr`;
+  return rest ? t('projectYrMo', { years, rest }) : t('nYr', { n: years });
 }
 
 /** One of the three things said beside the rail: what it is, what it says, and
@@ -325,22 +337,22 @@ export function facts(p: MergedProject, now: number): Fact[] {
   const history = milestones(p);
   if (p.started_at != null) {
     out.push({
-      key: 'started', label: 'Started', value: day(p.started_at),
-      note: `${span(now - p.started_at)} ago`, tone: null,
+      key: 'started', label: t('projectStarted'), value: day(p.started_at),
+      note: t('agoWords', { ago: span(now - p.started_at) }), tone: null,
     });
   }
   const live = history.find((m) => m.kind === 'live');
   if (live) {
     out.push({
-      key: 'live', label: 'Live since', value: day(live.at), note: live.title, tone: null,
+      key: 'live', label: t('projectLiveSince'), value: day(live.at), note: live.title, tone: null,
     });
   }
   const next = history.find((m) => m.at > now);
   if (next) {
     const away = span(next.at - now);
     out.push({
-      key: 'next', label: 'Next milestone', value: day(next.at),
-      note: `${next.title} · ${away === 'today' ? 'today' : `in ${away}`}`,
+      key: 'next', label: t('projectNextMilestone'), value: day(next.at),
+      note: `${next.title} · ${wholeDays(next.at - now) < 1 ? t('wordToday') : t('inSpan', { span: away })}`,
       tone: next.at - now < 7 * DAY ? 'amber' : null,
     });
   }
@@ -403,26 +415,24 @@ export function processes(p: MergedProject, now: number, ago: Ago): Process[] {
         key: c.id,
         ...word(c),
         title: c.title,
-        body: said || (c.summary || '').trim() || NOTHING_SAID,
+        body: said || (c.summary || '').trim() || t('projNothingSaid'),
         since: stamp == null ? '' : ago(Math.max(0, now - stamp)),
         card: c,
       };
     });
 }
 
-/** What a card with nothing written on it says under its title. */
-export const NOTHING_SAID = 'nothing has been said about it yet';
 
 /** The label and its colour: what kind of happening this card is. The words are
  *  the ones the rest of the product already uses for these states — a card that
  *  reads `asking` on the board does not become `question` here. */
 function word(c: MergedCard): { label: string; tone: Tone } {
-  if (stuck(c)) return { label: 'Stopped', tone: 'red' };
-  if (c.agent_status === 'asking') return { label: 'Waiting for you', tone: 'amber' };
+  if (stuck(c)) return { label: t('terminalStopped'), tone: 'red' };
+  if (c.agent_status === 'asking') return { label: t('projectWaitingForYou'), tone: 'amber' };
   if (c.executor === 'human' && c.agent_status !== 'running') {
-    return { label: 'Yours to do', tone: 'amber' };
+    return { label: t('projectYoursToDo2'), tone: 'amber' };
   }
-  return { label: 'Running', tone: 'run' };
+  return { label: t('overviewRunning'), tone: 'run' };
 }
 
 // ── …and what it has been through ───────────────────────────────────────────
@@ -460,7 +470,7 @@ export function timeline(p: MergedProject, now: number): Moment[] {
     key: m.id, at: m.at, date: day(m.at), title: m.title, note: m.note,
     kind: m.kind, future: m.at > now, today: false,
   }));
-  rows.push({ key: 'today', at: now, date: day(now), title: 'Today', note: '',
+  rows.push({ key: 'today', at: now, date: day(now), title: t('timelineToday'), note: '',
               kind: '', future: false, today: true });
   return rows.sort((a, b) => b.at - a.at || (a.today ? 1 : -1));
 }
@@ -469,7 +479,7 @@ export function timeline(p: MergedProject, now: number): Moment[] {
  *  Null where there is no history to be since. */
 export function since(p: MergedProject): string | null {
   const first = milestones(p)[0];
-  return first ? `since ${month(first.at)}` : null;
+  return first ? t('sinceMonth', { month: month(first.at) }) : null;
 }
 
 /** The meta line under a product's name (HANDOVER §4.2): its stage as one
@@ -480,8 +490,8 @@ export function metaLine(p: MergedProject): string {
   const stage = (p.stage || '').trim().toLowerCase();
   const reached = stage ? milestones(p).filter((m) => m.kind === stage).pop() : undefined;
   return [
-    stage ? (reached ? `${stage} since ${day(reached.at)}` : stage) : '',
-    p.machines.length ? `runs on ${p.machines.join(', ')}` : '',
+    stage ? (reached ? t('stageSince', { stage: stageWord(stage, false), day: day(reached.at) }) : stageWord(stage, false)) : '',
+    p.machines.length ? t('projectRunsOn', { v1: p.machines.join(', ') }) : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -515,7 +525,7 @@ export interface OpenRow {
 }
 
 const OPEN_LABEL: Record<DivanOpenState, string> = {
-  blocked: 'Blocked', waiting: 'Waiting', todo: 'To do', done: 'Done',
+  get blocked() { return t('projectBlocked'); }, get waiting() { return t('projectWaiting'); }, get todo() { return t('projectToDo'); }, get done() { return t('loginDone'); },
 };
 
 const OPEN_TONE: Record<DivanOpenState, Tone> = {
@@ -528,8 +538,8 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
     // Who it is on belongs in the label rather than beside it: "Waiting" alone
     // is the fact nobody can act on, and "Waiting on Sam" is the one that
     // tells you whether to go and ask.
-    const label = state === 'waiting' && o.owner ? `Waiting on ${o.owner}`
-      : state === 'todo' && o.owner ? `${o.owner} to do`
+    const label = state === 'waiting' && o.owner ? t('projectWaitingOn', { owner: o.owner })
+      : state === 'todo' && o.owner ? t('projectToDo2', { owner: o.owner })
       : OPEN_LABEL[state];
     const at = state === 'done' ? (o.closed_at ?? o.updated_at) : o.created_at;
     return {
@@ -543,8 +553,8 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
       area: o.area,
       comments: o.comments ?? [],
       thread: o.comments?.length
-        ? `${o.comments.length} note${o.comments.length === 1 ? '' : 's'}` : '',
-      since: at ? `${state === 'done' ? 'closed' : 'open'} ${forDays(now - at, ago)}` : '',
+        ? (o.comments.length === 1 ? t('oneNote') : t('nNotes', { n: o.comments.length })) : '',
+      since: at ? (state === 'done' ? t('closedFor', { span: forDays(now - at, ago) }) : t('ageOpen', { span: forDays(now - at, ago) })) : '',
       done: state === 'done',
     };
   });
@@ -555,7 +565,7 @@ export function openRows(p: MergedProject, now: number, ago: Ago): OpenRow[] {
  *  worth saying on the first day. */
 function forDays(seconds: number, ago: Ago): string {
   const days = Math.floor(Math.max(0, seconds) / 86_400);
-  return days ? `${days} day${days === 1 ? '' : 's'}` : ago(Math.max(0, seconds));
+  return days ? (days === 1 ? t('oneDay') : t('nDays', { n: days })) : ago(Math.max(0, seconds));
 }
 
 /** The line beside the heading: what is stopping work, and what is merely
@@ -564,9 +574,9 @@ function forDays(seconds: number, ago: Ago): string {
 export function openLine(rows: OpenRow[]): string {
   const n = (state: DivanOpenState) => rows.filter((r) => r.state === state).length;
   const parts = [
-    n('blocked') ? `${n('blocked')} blocked` : '',
-    n('waiting') ? `${n('waiting')} waiting` : '',
-    n('todo') ? `${n('todo')} to do` : '',
+    n('blocked') ? t('nBlocked', { n: n('blocked') }) : '',
+    n('waiting') ? t('nWaiting', { n: n('waiting') }) : '',
+    n('todo') ? t('projectToDo3', { n: n('todo') }) : '',
   ].filter(Boolean);
   return parts.join(' · ');
 }
@@ -574,6 +584,4 @@ export function openLine(rows: OpenRow[]): string {
 /** What a product with an empty list says. Not "nothing to do": nobody has
  *  written anything down, which on a product with eight months behind it is
  *  almost certainly not the same thing. */
-export const NOTHING_OPEN =
-  'Nothing is written down here yet. This is where the things an agent cannot do go —'
-  + ' a token to make, an approval to chase, a decision nobody has taken.';
+export const nothingOpen = (): string => t('projNothingOpen');

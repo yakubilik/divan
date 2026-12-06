@@ -15,6 +15,7 @@ import { stuck } from './divan';
 import type { DivanOpenItem } from './protocol';
 import type { State } from './theme';
 import { short } from './compose';
+import { t as tl } from './i18n';
 
 /** Where one open ticket is, worst first. */
 export type TicketStage = 'stuck' | 'asking' | 'yours' | 'running' | 'review' | 'started' | 'queued';
@@ -23,13 +24,13 @@ export type TicketStage = 'stuck' | 'asking' | 'yours' | 'running' | 'review' | 
  *  `asking` is only the word: the question itself is read in the floating chat
  *  and the Needs you row, never repeated on a project card. */
 export const STAGE_WORD: Record<TicketStage, { word: string; pill: string; state: State | null }> = {
-  stuck: { word: 'stopped', pill: 'dv-status--stuck', state: 'stuck' },
-  asking: { word: 'asks you', pill: 'dv-status--ask', state: 'asking' },
-  yours: { word: 'your call', pill: 'dv-status--ask', state: 'yours' },
-  running: { word: 'working', pill: 'dv-status--run', state: 'running' },
-  review: { word: 'in review', pill: 'dv-status--review', state: null },
-  started: { word: 'in progress', pill: '', state: null },
-  queued: { word: 'queued', pill: 'dv-status--idle', state: null },
+  stuck: { get word() { return tl('wordStopped'); }, pill: 'dv-status--stuck', state: 'stuck' },
+  asking: { get word() { return tl('chatPaneAsksYou'); }, pill: 'dv-status--ask', state: 'asking' },
+  yours: { get word() { return tl('progressYourCall'); }, pill: 'dv-status--ask', state: 'yours' },
+  running: { get word() { return tl('wordWorking'); }, pill: 'dv-status--run', state: 'running' },
+  review: { get word() { return tl('progressInReview'); }, pill: 'dv-status--review', state: null },
+  started: { get word() { return tl('progressInProgress'); }, pill: '', state: null },
+  queued: { get word() { return tl('wordQueued'); }, pill: 'dv-status--idle', state: null },
 };
 
 const RANK: TicketStage[] = ['stuck', 'asking', 'yours', 'running', 'review', 'started', 'queued'];
@@ -69,7 +70,7 @@ export function activeTickets(p: MergedProject, now: number): ActiveTicket[] {
     const at = card.agent_status_at ?? card.moved_at;
     out.push({
       card, stage,
-      word: card.stale && (stage === 'running' || stage === 'review') ? 'last seen working' : STAGE_WORD[stage].word,
+      word: card.stale && (stage === 'running' || stage === 'review') ? tl('progressLastSeenWorking') : STAGE_WORD[stage].word,
       number: card.ustabasi_id == null ? '' : `#${card.ustabasi_id}`,
       stale: card.stale,
       since: at == null || !at ? null : Math.max(0, now - at),
@@ -124,18 +125,18 @@ function statusLine(p: MergedProject, now: number,
                     n: { working: number; queued: number; needs: number; open: number }): string {
   if (n.open) {
     const bits: string[] = [];
-    if (n.needs) bits.push(`${n.needs} need${n.needs === 1 ? 's' : ''} you`);
-    if (n.working) bits.push(`${n.working} working`);
-    if (n.queued) bits.push(`${n.queued} queued`);
+    if (n.needs) bits.push(tl('progressNeedYou', { needs: n.needs, v1: n.needs === 1 ? 's' : '' }));
+    if (n.working) bits.push(tl('nWorking', { n: n.working }));
+    if (n.queued) bits.push(tl('nQueued', { n: n.queued }));
     const rest = n.open - n.needs - n.working - n.queued;
-    if (rest) bits.push(`${rest} in progress`);
+    if (rest) bits.push(tl('progressInProgress2', { rest }));
     return bits.join(' · ');
   }
-  const bits = ['No active work'];
+  const bits = [tl('progressNoActiveWork')];
   const at = p.activity?.at;
-  if (at != null) bits.push(`last commit ${short(now - at)} ago`);
-  else if (p.activity) bits.push('no commits yet');
-  if (p.counts.ice_box) bits.push(`${p.counts.ice_box} in ice box`);
+  if (at != null) bits.push(tl('progressLastCommitAgo', { short: short(now - at) }));
+  else if (p.activity) bits.push(tl('overviewNoCommitsYet'));
+  if (p.counts.ice_box) bits.push(tl('progressInIceBox', { v1: p.counts.ice_box }));
   return bits.join(' · ');
 }
 

@@ -25,7 +25,7 @@
 //     how old it is.
 import { spent, stuck, waiting, type DivanView, type MergedAgent, type MergedCard,
          type MergedProject } from './divan';
-import { LOCALE, type Key } from './i18n';
+import { locale as appLocale, type Key } from './i18n';
 import type { DivanExecutor } from './protocol';
 import { STATE_MARK, type State, type Tone } from './tokens';
 
@@ -50,7 +50,7 @@ export type Ago = (seconds: number | null) => string;
 /** `21:02`, the way every frame writes a time of day — the app's own locale, and
  *  24 hours because the frames are. Null in, empty out: a clock for a moment
  *  nobody recorded is the one thing this must not invent. */
-export function clock(at: number | null | undefined, locale = LOCALE): string {
+export function clock(at: number | null | undefined, locale = appLocale()): string {
   if (at == null || !Number.isFinite(at)) return '';
   return new Date(at * 1000).toLocaleTimeString(locale,
     { hour: '2-digit', minute: '2-digit', hour12: false });
