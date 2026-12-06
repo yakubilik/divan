@@ -256,7 +256,7 @@ const ready = (async () => {
   }
 })();
 
-module.exports = { ready, checks };
+module.exports = { ready, checks, stand, FRAME, HandoverCard };
 
 if (require.main === module) {
   ready.then(() => {
