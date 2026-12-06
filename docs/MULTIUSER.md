@@ -214,9 +214,18 @@ start.
 sudo divan-person list                       # name port state listening-addresses
 sudo divan-person check NAME                 # the isolation probes, as NAME
 sudo divan-person door NAME TEAM AUD MAIL    # let them in from outside (and add them to doors.json)
+sudo divan-person account NAME               # sign their own account in (token on stdin)
 python3 ops/people/divan-people requests list --new
 python3 ops/people/divan-people requests approve NAME/ID
 ```
+
+A Claude sign-in made with a token (the default way, `claude setup-token`)
+can be given to everyone from the admin's own Accounts screen: **Share** runs
+`divan-person account NAME --add ID LABEL` for each person, the token on its
+stdin, and each daemon gets an account of that id beside its own; **Stop
+sharing** runs `--remove ID`. A browser sign-in cannot be shared: its refresh
+token is good for one use, and two daemons holding copies sign each other out
+([PROTOCOL.md](PROTOCOL.md#sharing-a-sign-in)).
 
 A person's agent prototypes on a clone of a mirror, shows it with a preview
 link, and only when the person asks for it sends `divan-request send`. The
