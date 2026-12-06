@@ -103,7 +103,10 @@ LOGIN_METHODS: dict[str, list[dict]] = {
         # `claude setup-token`: the same page and code as a subscription
         # sign-in, but what comes back is a token that works for a year where
         # a sign-in ends after 30 days (is_oauth_token). First, so the default.
-        {"id": "token", "wants_email": True, "needs_code": True},
+        # No address: the link goes to the phone or panel, whose browser a
+        # person approves in. The consent page now waits on an invisible
+        # hCaptcha check that the computer's own browser does not clear.
+        {"id": "token", "needs_code": True},
         {"id": "subscription", "wants_email": True, "needs_code": True},
         {"id": "console", "wants_email": True, "needs_code": True},
         {"id": "sso", "wants_email": True, "needs_code": True},
@@ -584,7 +587,7 @@ class LoginSession:
         p = self.account.provider
         if p == "claude":
             if self.method == "token":
-                # It takes no address: the computer's browser fills one in (_start_mail).
+                # It takes no address; the link goes to the phone or panel.
                 return [cli, "setup-token"]
             flag = {"subscription": "--claudeai", "console": "--console", "sso": "--sso"}.get(self.method)
             if flag is None:
@@ -724,10 +727,10 @@ class LoginSession:
     # ── the computer signs in, the phone brings the e-mail ─────────────────
     def _start_mail(self) -> bool:
         """Hand the sign-in page to a browser on this computer instead of the
-        phone. Only for a claude.ai subscription or token with an address to
-        fill in, and only when a browser is there to do it."""
+        phone. Only for a claude.ai subscription with an address to fill in,
+        and only when a browser is there to do it."""
         if (self.mail is not None or self.mailed or self.account.provider != "claude"
-                or self.method not in ("subscription", "token") or not self.email
+                or self.method != "subscription" or not self.email
                 or os.environ.get("DIVAN_MAIL_SIGNIN") == "0"):
             return False
         browser = mail_signin.find_browser()

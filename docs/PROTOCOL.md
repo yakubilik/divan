@@ -1373,11 +1373,12 @@ Claude's first `login_methods` entry, `token`, runs `claude setup-token`: the sa
 page and code as a subscription sign-in (`needs_code`), but what the CLI prints at
 the end is a token that works for a year, where a sign-in ends after 30 days. It is
 kept as a pasted token is (`has_key`), with `expires_at` a year from when it was
-made. `email` is optional: with one, this computer's browser drives the page and
-the prompt asks only for the code Claude e-mails (`mail: true`), as for
-`subscription`; without one the link goes to the client and the code the page shows
-at the end is pasted back. The token itself never leaves the daemon: no event,
-error or log line carries it.
+made. It takes no `email`: the link goes to the client, a person approves it in
+their own browser, and the code the page shows at the end is pasted back. (This
+computer's browser does not drive it as it does a `subscription` sign-in: the
+consent page waits on an invisible hCaptcha check that a driven browser does not
+clear.) The token itself never leaves the daemon: no event, error or log line
+carries it.
 
 ### Sharing a sign-in
 

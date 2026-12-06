@@ -295,11 +295,8 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   const { stage, prompt } = state;
   // A Claude subscription is signed in by the computer's own browser: the
   // address is all it needs to have Claude e-mail a code, and the code is all
-  // that comes back from here (daemon mail_signin.py). The token method is
-  // too when it is given an address; without one its page is opened here and
-  // the code the page shows at the end is pasted back.
-  const mailed = account.provider === 'claude'
-    && (method.id === 'subscription' || (method.id === 'token' && !!email.trim()));
+  // that comes back from here (daemon mail_signin.py).
+  const mailed = account.provider === 'claude' && method.id === 'subscription';
   const mailCode = !!prompt?.mail;
 
   // The daemon sends login events only down the socket that asked for the
@@ -436,11 +433,9 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
               <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                 <Field value={email} onChange={setEmail} autoFocus placeholder={t('loginEmail')} onEnter={start} />
                 <div style={{ fontSize: 12.5, color: T.ink3, lineHeight: 1.45 }}>
-                  {method.id === 'token'
-                    ? t('preferenOptionalWithItThat')
-                    : mailed
-                      ? t('preferenClaudeEmailsACode')
-                      : t('preferenTheAccountSEmail')}
+                  {mailed
+                    ? t('preferenClaudeEmailsACode')
+                    : t('preferenTheAccountSEmail')}
                 </div>
               </div>
             )}

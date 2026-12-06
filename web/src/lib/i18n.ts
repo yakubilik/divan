@@ -1397,7 +1397,6 @@ const en = {
   preferenSignInTo: 'Sign in to {v1}',
   preferenClaudeEmailsACode: 'Claude emails a code to this address, and you paste it here. That computer does the rest.',
   preferenTheAccountSEmail: 'The account’s email, so the page opens on the right one. Optional.',
-  preferenOptionalWithItThat: 'Optional. With it, that computer signs in and Claude emails a code to paste here; without it, you open the page and paste the code it shows.',
   preferenKeptOnThatComputer: 'Kept on that computer, never in the panel.',
   preferenATokenFromClaude: ' A token from `claude setup-token` goes here too.',
   preferenSignInAnotherWay: 'Sign in another way',

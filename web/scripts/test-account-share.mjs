@@ -10,7 +10,7 @@
  *  carries `sharing` (the admin's, on the admin's daemon) offers Share and Stop
  *  sharing; Share asks first, sends `account.share`, and says whom it did not
  *  work for; and the token method, first in the computer's list, starts with
- *  the address only when one is typed.
+ *  no address and asks for the code the page shows.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -98,7 +98,7 @@ const accounts = () => [
   { id: 'claude-2a2b2c', provider: 'claude', label: 'Old', logged_in: false, detail: '', is_default: false },
 ];
 const METHODS = [
-  { id: 'token', wants_email: true, needs_code: true },
+  { id: 'token', needs_code: true },
   { id: 'subscription', wants_email: true, needs_code: true },
   { id: 'api_key', needs_key: true },
 ];
@@ -198,34 +198,18 @@ await remount();
 ok('shared with all of the Mac’s people is "everyone"', /Shared with everyone/.test(card('Work')?.textContent ?? ''),
   card('Work')?.textContent);
 
-group('the token sign-in comes first, the address optional');
+group('the token sign-in comes first, and asks for no address');
 await click(button(card('Old'), 'Sign in'));
 await settle();
 ok('the sheet opens on the token method', /Claude token \(1 year\)/.test(text())
   && /lasts a year instead of 30 days/.test(text()), text().slice(0, 600));
-ok('…saying what the address is for', /Optional\. With it, that computer signs in/.test(text()));
+ok('…with no address to fill in', !doc.querySelector('input[placeholder="you@example.com"]'));
 await click(button(doc.body, 'Start'));
 await settle();
 const first = sent('account.login').at(-1)?.data;
-ok('without an address it starts with none', first?.method === 'token' && !('email' in first),
+ok('it starts the token method with no address', first?.method === 'token' && !('email' in first),
   JSON.stringify(first));
 ok('…and asks for the code the page shows', /Paste the code the page shows at the end/.test(text()));
-
-await click(button(doc.body, 'Cancel'));
-await settle();
-await click(button(card('Old'), 'Sign in'));
-await settle();
-const field = doc.querySelector('input[placeholder="you@example.com"]');
-await act(async () => {
-  Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set.call(field, 'old@example.com');
-  field.dispatchEvent(new w.Event('input', { bubbles: true }));
-});
-await click(button(doc.body, 'Start'));
-await settle();
-const second = sent('account.login').at(-1)?.data;
-ok('with one it goes along, and that computer is asked to sign in by mail',
-  second?.method === 'token' && second?.email === 'old@example.com'
-  && /Asking Claude to email old@example\.com/.test(text()), `${JSON.stringify(second)} ${text().slice(0, 400)}`);
 
 await act(async () => { root.unmount(); });
 rmSync(out, { recursive: true, force: true });

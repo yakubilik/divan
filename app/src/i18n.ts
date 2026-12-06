@@ -119,7 +119,6 @@ const en = {
   creatingAccount: 'Adding\u2026',
   otherWay: 'Use another way', continueBtn: 'Continue',
   mToken: 'Claude token (1 year)', mTokenBody: 'Sign in once on a page; the sign-in lasts a year instead of 30 days.',
-  tokenEmailOptional: 'Optional. With it, the computer signs in and you only paste the code Claude emails. Without it, the sign-in page opens here.',
   mSubscription: 'Subscription', mSubscriptionBody: 'Pro, Max or Team plan. Opens the sign-in page here.',
   mConsole: 'Console', mConsoleBody: 'Usage-billed organization account.',
   mSso: 'SSO', mSsoBody: "Your company's identity provider.",
