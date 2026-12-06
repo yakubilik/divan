@@ -69,6 +69,18 @@ elsewhere is a question for Anthropic.
   `app/scripts/gen-xterm.cjs`, so the phone's Terminal draws without fetching
   anything. The web panel installs the same packages from npm.
 
+- **Thinking orbs** by Jakub Antalik (<https://libraries.dev/orbs>,
+  Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
+  Antalik. The web panel installs the `thinking-orbs` package from npm; the app
+  installs the same package for its geometry and ships the library's React
+  Native port, `thinking-orbs-native`, copied unchanged into
+  `app/vendor/thinking-orbs-native/` with its licence beside it. Only the MIT
+  library is used, nothing else from Libraries.dev.
+- **React Native Skia** (`@shopify/react-native-skia`, MIT, Copyright
+  2021-present Shopify Inc.) and Software Mansion's **Reanimated** and
+  **Worklets** (`react-native-reanimated`, `react-native-worklets`, MIT), which
+  the app draws the orbs with. All three are installed from npm.
+
 ## Models and libraries a call uses
 
 The call (`docs/TALK.md`) runs on the computer with models it downloads on

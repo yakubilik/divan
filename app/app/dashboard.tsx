@@ -34,6 +34,8 @@ import {
 } from '../src/compose';
 import { WARN_AT } from '../src/machine';
 import { EmptyState, ListRow, SectionHeader, Segments, Tap } from '../src/components/divan';
+import { AgentOrb } from '../src/components/orb';
+import { orbOfCount } from '../src/orb';
 import {
   Greeting, LiveRow, Note, NoteFoot, QuietRow, Rows, Tile, WaitCard,
 } from '../src/components/dashboard';
@@ -169,7 +171,11 @@ export function Dashboard() {
         )}
         {!!rows.length && (
           <View style={{ gap: 12 }}>
-            <SectionHeader title={T('cmWorkingNow')} right={String(rows.length)} />
+            {/* One agent at work is `working`; several at once, `weaving`. */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <AgentOrb state={orbOfCount(rows.length)} label={T('cmWorkingNow')} style={{ marginLeft: 4 }} />
+              <SectionHeader title={T('cmWorkingNow')} right={String(rows.length)} style={{ flex: 1 }} />
+            </View>
             <Rows>
               {rows.map((r, i) => {
                 const name = view.projects[r.index]?.name ?? r.agent.project;
