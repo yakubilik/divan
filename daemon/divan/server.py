@@ -677,8 +677,8 @@ class Server:
     # ── tools (installing a CLI) ───────────────────────────────────────────────
     async def h_tool_status(self, dev: Device, d: dict) -> dict:
         tools.forget()
-        return {"tools": [{"provider": p, "version": tools.version(p),
-                           "path": tools.find_cli(p),
+        return {"tools": [{"provider": p, "version": await tools.version_async(p),
+                           "path": await tools.find_cli_async(p),
                            "login_methods": acct.methods_for(p)} for p in ("claude", "codex")],
                 "npm": tools.npm_available()}
 
@@ -688,8 +688,8 @@ class Server:
             raise Err("unknown_tool", "unknown tool")
         if self._installing:
             raise Err("install_running", "an installation is already running")
-        if tools.find_cli(provider) and not d.get("force"):
-            return {"provider": provider, "version": tools.version(provider), "already": True}
+        if await tools.find_cli_async(provider) and not d.get("force"):
+            return {"provider": provider, "version": await tools.version_async(provider), "already": True}
 
         async def out(line: str) -> None:
             await self.send_to(ws, {"type": "event", "event": "tool.install.output",
@@ -707,7 +707,7 @@ class Server:
             self._installing = None
         self._versions = None                      # host.info reports the new version
         await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                              "data": self.host_info(), "ts": time.time()})
+                              "data": await self.host_info_async(), "ts": time.time()})
         return res
 
     # ── accounts ───────────────────────────────────────────────────────────
@@ -1177,7 +1177,7 @@ class Server:
     async def _signed_in(self, a: acct.Account, fresh: bool = False) -> bool:
         now = time.time()
         if not fresh and a.logged_in and now - self._live_checked.get(a.id, 0) < self.LIVE_TRUST_S \
-                and not acct.auth_broken(a, now):
+                and not await asyncio.to_thread(acct.auth_broken, a, now):
             return True
         try:
             await asyncio.to_thread(acct.refresh, a)
@@ -1730,7 +1730,7 @@ class Server:
         which is why it is not the default; the chats it interrupts are told so
         in their own timelines on the way back up.
         """
-        sup = supervisor()
+        sup = await asyncio.to_thread(supervisor)
         if sup["supervised"] is False and not d.get("force"):
             raise Err("no_supervisor",
                       f"nothing would start this daemon again — {sup['detail']}")
@@ -1746,7 +1746,7 @@ class Server:
                 "pending": self.sessions.pending(),
                 "draining": self.draining,
                 "last_restart": self.db.meta_get("last_restart"),
-                "supervisor": supervisor()}
+                "supervisor": await asyncio.to_thread(supervisor)}
 
     async def h_daemon_restart_cancel(self, dev: Device, d: dict) -> dict:
         """Changed your mind while it was still waiting."""
@@ -2485,7 +2485,7 @@ class Server:
             await screenmod.release_inputs()
         if changed:
             await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                  "data": self.host_info(), "ts": time.time()})
+                                  "data": await self.host_info_async(), "ts": time.time()})
         return {"enabled": self.cfg.remote_control}
 
     async def h_screen_frame(self, dev: Device, d: dict) -> dict:
@@ -3480,7 +3480,7 @@ class Server:
             "%s connected: %s (%s) transport=%s peer=%s%s", "one-shot socket" if once else "device",
             dev.name, dev.id, conn.transport, conn.peer, f", signed in as {email}" if email else "")
         await self.send_to(ws, {"type": "event", "event": "host.status", "chat_id": None,
-                                "seq": None, "data": self.host_info(), "ts": time.time()})
+                                "seq": None, "data": await self.host_info_async(), "ts": time.time()})
         code, reason = None, ""
         pending: set[asyncio.Task] = set()
         sends: set[asyncio.Task] = set()
@@ -3693,14 +3693,14 @@ class Server:
             dev.lang = d["lang"]
         self.cfg.save()
         await self.learn_transcription()
-        return {"host": self.host_info(), "catalog": await self.catalog_async(),
+        return {"host": await self.host_info_async(), "catalog": await self.catalog_async(),
                 "device": {"id": dev.id, "name": dev.name, "push_approval": dev.push_approval,
                            "push_done": dev.push_done, "has_push_token": bool(dev.push_token),
                            "can_be_called": bool(dev.voip_token)}}
 
     async def h_host_info(self, dev: Device, d: dict) -> dict:
         await self.learn_transcription()
-        return self.host_info()
+        return await self.host_info_async()
 
     async def h_device_prefs(self, dev: Device, d: dict) -> dict:
         if "push_approval" in d:
@@ -3759,7 +3759,7 @@ class Server:
                 log.info("default folder set to %s by device %s",
                          want or "(first root)", dev.name if dev else "?")
                 await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                      "data": self.host_info(), "ts": time.time()})
+                                      "data": await self.host_info_async(), "ts": time.time()})
         return {"cwd": self.new_chat_cwd(), "chosen": bool(self.cfg.default_cwd)}
 
     async def h_host_rename(self, dev: Device, d: dict) -> dict:
@@ -3780,7 +3780,7 @@ class Server:
             log.info("computer renamed from %s to %s by device %s",
                      was, name, dev.name if dev else "?")
             await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                  "data": self.host_info(), "ts": time.time()})
+                                  "data": await self.host_info_async(), "ts": time.time()})
         return {"name": self.cfg.host_name}
 
     async def h_host_projects(self, dev: Device, d: dict) -> dict:
@@ -5259,6 +5259,16 @@ class Server:
             self._models[name] = models
             self._models_at[name] = time.time()
 
+    async def host_info_async(self) -> dict:
+        """`host_info` for async code. The first call after a start or an
+        install asks each CLI its version, a subprocess apiece: that runs in a
+        thread, so the event loop answers the phone's pings meanwhile."""
+        if self._versions is None and not self.cfg.demo:
+            versions = {p: await tools.version_async(p) for p in ("claude", "codex")}
+            if self._versions is None:
+                self._versions = versions
+        return self.host_info()
+
     def host_info(self) -> dict:
         # `terminal` below is the file's answer, not one read at startup.
         self.cfg.refresh_tunnel()
@@ -5982,7 +5992,7 @@ class Server:
                 self.cfg.save()
                 log.info("auto-archive set to %gh by device %s", hours, dev.name)
                 await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                      "data": self.host_info(), "ts": time.time()})
+                                      "data": await self.host_info_async(), "ts": time.time()})
             await self.archive_quiet()
         return {"hours": self.cfg.auto_archive_h}
 

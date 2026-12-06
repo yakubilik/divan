@@ -318,7 +318,7 @@ class Terms:
             code = await self._wait(t)
         except Exception as exc:
             log.warning("term %s: ending it failed: %r", t.id, exc)
-            code = _reap_now(t)
+            code = await asyncio.to_thread(_reap_now, t)
         finally:
             try:
                 self._stop_reading(t)
@@ -342,16 +342,18 @@ class Terms:
         cleared: an unreaped leader keeps its pid, so the group id cannot have
         been handed to some unrelated process by the time it is signalled.
         """
+        # `_exited` and `_kill_session` may ask `ps`, a subprocess each: in a
+        # thread, so the event loop serves everybody else meanwhile.
         deadline = time.monotonic() + KILL_GRACE_S
-        while not _exited(t.pid) and time.monotonic() < deadline:
+        while not await asyncio.to_thread(_exited, t.pid) and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
-        while not _exited(t.pid):
+        while not await asyncio.to_thread(_exited, t.pid):
             _signal_group(t.pid, signal.SIGKILL)
             await asyncio.sleep(0.02)
         # Whatever the shell left running in its own group, or in the groups
         # job control gave its background jobs, would keep running with nobody
         # to see it: end it too.
-        _kill_session(t.pid)
+        await asyncio.to_thread(_kill_session, t.pid)
         return await asyncio.get_running_loop().run_in_executor(None, t.proc.wait)
 
     async def kill(self, t: Term, why: str) -> None:

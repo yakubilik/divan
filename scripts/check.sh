@@ -63,7 +63,7 @@ modules() {                       # modules <dir> <npm ci flags>
 part_audit() {
   cd "$ROOT" && "$PYTHON" scripts/test_audit.py && "$PYTHON" scripts/audit.py \
     && "$PYTHON" scripts/test_i18n_keys.py && "$PYTHON" scripts/test_required_checks.py \
-    && "$PYTHON" scripts/test_no_old_name.py
+    && "$PYTHON" scripts/test_no_old_name.py && "$PYTHON" scripts/test_async_blocking.py
 }
 
 part_docs() {
