@@ -1497,6 +1497,7 @@ def test_disconnected_chat_send_stays_owned_but_shutdown_can_cancel(rig, checkpo
         host.terms = SimpleNamespace(detach=Mock())
         host._auth = lambda ws: (dev, '')
         host._still_paired, host.host_info = lambda did: True, lambda: {}
+        host.host_info_async = AsyncMock(return_value={})
         async def writer(*args):
             await asyncio.Event().wait()
         host._writer = writer
@@ -1569,6 +1570,7 @@ def test_reconnecting_send_limit_is_per_device_and_reclaims_finished_requests(ri
         dev = SimpleNamespace(id='first-phone', name='Dummy', last_seen=0, push_token=None)
         host._auth = lambda ws: (dev, '')
         host._still_paired, host.host_info = lambda did: True, lambda: {}
+        host.host_info_async = AsyncMock(return_value={})
         replies = []
         host.send_to = AsyncMock(side_effect=lambda ws, payload, **kw: replies.append(payload))
         async def writer(*args):
@@ -1638,6 +1640,7 @@ def test_missing_or_malformed_request_type_does_not_close_the_socket(rig):
         host.terms = SimpleNamespace(detach=Mock())
         host._auth = lambda ws: (dev, '')
         host._still_paired, host.host_info = lambda did: True, lambda: {}
+        host.host_info_async = AsyncMock(return_value={})
         replies = []
         host.send_to = AsyncMock(side_effect=lambda ws, payload, **kw: replies.append(payload))
         async def writer(*args):

@@ -30,6 +30,7 @@
  *     it, and a composer that could not deliver is worse than none.
  */
 import { pack, packRegex } from './lang';
+import { t as tl } from './i18n';
 import { create } from 'zustand';
 import type { DivanExecutor } from './protocol';
 import type { DivanView, MergedCard } from './divan';
@@ -233,7 +234,7 @@ export function sessions(view: DivanView): Session[] {
       kind,
       face: executorFace(card),
       who: kind === 'yours' ? 'Divan' : executorWord(card.executor),
-      says: kind === 'stuck' ? 'stopped' : kind === 'yours' ? 'your call' : 'asks you',
+      says: kind === 'stuck' ? tl('wordStopped') : kind === 'yours' ? tl('progressYourCall') : tl('chatPaneAsksYou'),
       // A card no product claims is named by its folder, as the queue names it.
       project: view.projects[index]?.name ?? ((card.repo || '').split('/').filter(Boolean).pop() || card.branch),
       projectKey: card.projectKey,

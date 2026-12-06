@@ -13,6 +13,7 @@
 import type { DivanView, MergedProject } from './divan';
 import type { DivanOpenItem } from './protocol';
 import { sessions, type Session } from './sessions';
+import { t } from './i18n';
 
 /** One thing on your plate: a card that is yours, or a Still open item. */
 export type Plate =
@@ -58,10 +59,10 @@ export function waitingOn(view: DivanView): Waiting {
 export function headline(w: Waiting): string {
   const answers = w.asking.length + w.decision.length;
   const tasks = w.plate.length;
-  if (!answers && !tasks) return 'Nothing is waiting on you.';
+  if (!answers && !tasks) return t('projectNothingIsWaitingOn');
   const parts = [
-    answers ? `${answers} ${answers === 1 ? 'answer' : 'answers'}` : '',
-    tasks ? `${tasks} ${tasks === 1 ? 'task' : 'tasks'}` : '',
+    answers ? (answers === 1 ? t('oneAnswer') : t('nAnswers', { n: answers })) : '',
+    tasks ? (tasks === 1 ? t('oneTask') : t('nTasks', { n: tasks })) : '',
   ].filter(Boolean);
   return `${parts.join(', ')}.`;
 }

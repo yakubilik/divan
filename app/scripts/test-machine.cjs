@@ -157,7 +157,7 @@ checks.push(
     && at('mini').figures[0].value.said.params.d === ago(QUIET)],
   ['…and says it in red, as a word, with that what it last reported may be stale and when it was last seen',
     at('mini').tone === 'red' && at('mini').state === 'stuck'
-    && at('mini').line.some((w) => w.said?.key === 'maStale') && at('mini').seen.said.key === 'maLastSeen'
+    && at('mini').line.some((w) => w.said?.key === 'maStale') && at('mini').seen.said.key.startsWith('maLastSeen')
     && R.styles(page('machines')).some((s) => s.color === K.DARK.red)
     && page('machines').includes('maStale') && page('machines').includes('maLastSeen')],
   ['…and what it was running is not read as what it is running',

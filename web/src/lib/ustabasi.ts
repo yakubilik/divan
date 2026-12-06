@@ -17,6 +17,7 @@
  */
 
 import { uptime } from './format';
+import { t as tl } from './i18n';
 
 export type Status = 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'cancelled';
 
@@ -78,11 +79,11 @@ export interface Ticket {
 export type Voice = 'you' | 'worker' | 'verifier' | 'triage' | 'supervisor';
 
 export const VOICE: Record<Voice, string> = {
-  you: 'You',
-  worker: 'Worker',
-  verifier: 'Verifier',
-  triage: 'Triage',
-  supervisor: 'Supervisor',
+  get you() { return tl('ustabasiYou'); },
+  get worker() { return tl('ustabasiWorker'); },
+  get verifier() { return tl('ustabasiVerifier'); },
+  get triage() { return tl('ustabasiTriage'); },
+  get supervisor() { return tl('ustabasiSupervisor'); },
 };
 
 export interface Msg {
@@ -106,9 +107,9 @@ export function answerable(s: Status): boolean {
 /** The one line under the box, saying what sending will actually do. The three
  *  answers are the queue's own three answers to `note`. */
 export function noteHint(s: Status): string {
-  if (answerable(s)) return 'This goes back in the queue with your answer, straight away.';
-  if (s === 'done' || s === 'cancelled') return 'This ticket is closed — the note is kept on it.';
-  return 'It is working; the note is picked up at the next stage boundary.';
+  if (answerable(s)) return tl('ustabasiThisGoesBackIn');
+  if (s === 'done' || s === 'cancelled') return tl('ustabasiThisTicketIsClosed');
+  return tl('ustabasiItIsWorkingThe');
 }
 
 /** The queue writes `user` for a note typed by a person. Everything it does not
@@ -175,16 +176,16 @@ export function question(t: Ticket): string {
   const items = bullets(t.escalation);
   if (!items.length) {
     return failed
-      ? 'This one fell over and it left nothing behind saying why. Do you want me to run it again?'
-      : 'I have stopped and I am waiting on you, but I left no note saying what for. Can you tell me how to carry on?';
+      ? tl('ustabasiThisOneFellOver')
+      : tl('ustabasiIHaveStoppedAnd');
   }
   const body = items.map(sentence).join(' ');
   const lead = failed
-    ? 'This one fell over and I could not get myself past it.'
-    : 'I stopped here, because there is something I need from you.';
+    ? tl('ustabasiThisOneFellOver2')
+    : tl('ustabasiIStoppedHereBecause');
   const close = /\?$/.test(body) ? ''
-    : failed ? ' What do you want me to do with it?'
-    : ' Can you sort that out, or tell me another way round it?';
+    : failed ? tl('ustabasiWhatDoYouWant')
+    : tl('ustabasiCanYouSortThat');
   return `${lead} ${body}${close}`;
 }
 
@@ -193,15 +194,15 @@ export function stateLine(t: Ticket): string {
   const ev = eventLine(t.last_event);
   switch (t.status) {
     case 'running':
-      return ev ? `Still on it — ${ev}` : `Still on it: ${t.stage}, round ${t.round}.`;
+      return ev ? tl('ustabasiStillOnIt', { ev }) : tl('ustabasiStillOnItRound', { stage: t.stage, round: t.round });
     case 'queued':
-      return ev ? `Waiting for a free slot — ${ev}` : 'Waiting for a free slot. Nothing has started yet.';
+      return ev ? tl('ustabasiWaitingForAFree', { ev }) : tl('ustabasiWaitingForAFree2');
     case 'done':
-      return ev ? `Finished — ${ev}` : 'Finished.';
+      return ev ? tl('ustabasiFinishedEv', { ev }) : tl('ustabasiFinished');
     case 'cancelled':
-      return ev ? `Cancelled — ${ev}` : 'Cancelled.';
+      return ev ? tl('ustabasiCancelledEv', { ev }) : tl('ustabasiCancelled');
     default:
-      return ev || 'Nothing has happened here yet.';
+      return ev || tl('ustabasiNothingHasHappenedHere');
   }
 }
 
@@ -337,6 +338,25 @@ export function sortTickets(tickets: Ticket[]): Ticket[] {
   });
 }
 
+/** A verifier's verdict (`pass`, `fail`) in the panel's language. */
+export function verdictWord(v: string): string {
+  return v === 'pass' ? tl('verdictPass') : v === 'fail' ? tl('verdictFail') : v;
+}
+
+/** A queue status (`queued`, `running`, `blocked`, `done`, `failed`,
+ *  `cancelled`) in the panel's language; anything else as it came. */
+export function statusWord(status: string): string {
+  switch (status) {
+    case 'queued': return tl('wordQueued');
+    case 'running': return tl('wordRunning');
+    case 'blocked': return tl('wordBlocked');
+    case 'done': return tl('endedDone');
+    case 'failed': return tl('endedFailed');
+    case 'cancelled': return tl('endedCancelled');
+    default: return status;
+  }
+}
+
 /** The project a ticket is work on. The daemon names it — `quire/app` is
  *  quire — and the folder name is the fallback for a repository its path
  *  policy has nothing to say about. */
@@ -344,7 +364,7 @@ export function projectName(t: Ticket): string {
   const named = (t.project || '').trim();
   if (named) return named;
   const parts = (t.repo || '').split('/').filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : 'unfiled';
+  return parts.length ? parts[parts.length - 1] : tl('unfiledProject');
 }
 
 export interface Group { project: string; tickets: Ticket[] }
@@ -381,7 +401,7 @@ export function groupByProject(tickets: Ticket[]): Group[] {
  *  for an age, with seconds only while there is nothing else to say. */
 function span(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
-  return s < 60 ? `${s}s` : uptime(s);
+  return s < 60 ? tl('durS', { n: s }) : uptime(s);
 }
 
 /** How long this has been a ticket — the figure a person means by "how long has
@@ -389,8 +409,8 @@ function span(seconds: number): string {
 export function totalAge(t: Ticket, now: number): string {
   const end = closedAt(t);
   return end
-    ? `took ${span(end - t.created_at)}`
-    : `open ${span(now - t.created_at)}`;
+    ? tl('ageTook', { span: span(end - t.created_at) })
+    : tl('ageOpen', { span: span(now - t.created_at) });
 }
 
 /** How long the current round has been going, which is the smaller figure and
@@ -399,7 +419,7 @@ export function totalAge(t: Ticket, now: number): string {
  *  still in the queue has not had one. */
 export function roundAge(t: Ticket, now: number): string | null {
   if (closedAt(t) || !t.round_started_at) return null;
-  return `${span(now - t.round_started_at)} in this round`;
+  return tl('ustabasiInThisRound', { span: span(now - t.round_started_at) });
 }
 
 /** Whose hands it is in, and for the how-many-th time. */
@@ -412,7 +432,7 @@ export function stageLine(t: Ticket): string {
 export function commitCount(t: Ticket): string | null {
   const n = t.git?.commits;
   if (!n) return null;
-  return `${n} ${n === 1 ? 'commit' : 'commits'}`;
+  return n === 1 ? tl('oneCommit') : tl('nCommits', { n });
 }
 
 /** The line under the title: what last happened here, in words.

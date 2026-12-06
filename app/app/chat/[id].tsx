@@ -54,7 +54,7 @@ function planName(account: CliAccount | undefined, provider: string | undefined)
   return provider === 'codex' ? 'Codex' : 'Claude';
 }
 
-const WINDOW_WORDS: Record<string, string> = { five_hour: '5-hour', seven_day: 'weekly', seven_day_opus: 'weekly Opus', seven_day_sonnet: 'weekly Sonnet' };
+const WINDOW_WORDS: Record<string, Key> = { five_hour: 'win5h', seven_day: 'winWeekly', seven_day_opus: 'winWeeklyOpus', seven_day_sonnet: 'winWeeklySonnet' };
 
 function fmt(sec: number) { const s = Math.max(0, Math.floor(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 
@@ -601,7 +601,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   };
   const fullest = (accId?: string | null) => {
     const w = [...(limits[accId || ''] ?? [])].sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0))[0];
-    return w ? WINDOW_WORDS[w.window] : undefined;
+    return w && WINDOW_WORDS[w.window] ? T(WINDOW_WORDS[w.window]) : undefined;
   };
 
   // HANDOVER §4.8: where Hermes filed this conversation, and the cards it filed.

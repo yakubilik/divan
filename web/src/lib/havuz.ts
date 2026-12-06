@@ -10,6 +10,7 @@
 import { useEffect, useState } from 'react';
 import { fileUrl } from './actions';
 import { useFleet } from './fleet';
+import { t as tl } from './i18n';
 
 export const HAVUZ_FILE = '~/projects/.havuz/havuz.json';
 
@@ -47,16 +48,16 @@ export interface PoolSnapshot {
 
 /** The groups in the order the page lists them, with the words it uses. */
 export const GROUPS: { key: string; word: string }[] = [
-  { key: 'design', word: 'Design' },
+  { key: 'design', get word() { return tl('havuzDesign'); } },
   { key: 'ui', word: 'UI' },
-  { key: 'video', word: 'Video' },
-  { key: 'testing', word: 'Testing' },
-  { key: 'security', word: 'Security' },
-  { key: 'seo-marketing', word: 'SEO & marketing' },
-  { key: 'research', word: 'Research' },
-  { key: 'code-graph', word: 'Code graph' },
-  { key: 'local-llm', word: 'Local LLM' },
-  { key: 'other', word: 'Other' },
+  { key: 'video', get word() { return tl('video'); } },
+  { key: 'testing', get word() { return tl('havuzTesting'); } },
+  { key: 'security', get word() { return tl('shellSecurity'); } },
+  { key: 'seo-marketing', get word() { return tl('havuzSeoMarketing'); } },
+  { key: 'research', get word() { return tl('overviewResearch'); } },
+  { key: 'code-graph', get word() { return tl('havuzCodeGraph'); } },
+  { key: 'local-llm', get word() { return tl('havuzLocalLlm'); } },
+  { key: 'other', get word() { return tl('havuzOther'); } },
 ];
 
 export function groupWord(key: string): string {

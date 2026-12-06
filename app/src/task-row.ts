@@ -74,7 +74,7 @@ export const NOTICE_ROW: Record<NoticeState, RowState> = { done: 'done', blocked
  *  finished one stays `Done`. A queued or running ticket has no pill: its ring
  *  says it. */
 export const PILL: Partial<Record<RowState, Key>> = {
-  done: 'trCompleted', failed: 'tnFailed', blocked: 'tnBlocked', cancelled: 'trCancelled',
+  done: 'trCompleted', failed: 'tnFailed', blocked: 'tnBlocked', cancelled: 'bdCancelled',
 };
 
 /** The movements, in milliseconds, after the reference the owner picked. */

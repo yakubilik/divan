@@ -46,18 +46,20 @@ export function filedStatus(
 /** A notice is a ticket that ended: its state is the notice's own. */
 export const NOTICE_ROW: Record<NoticeState, RowState> = { done: 'done', blocked: 'blocked', failed: 'failed' };
 
-/** The notice's own word for each way a ticket ends, as the row says it. */
-export const NOTICE_KEY: Record<NoticeState, Key> = { done: 'tnDone', blocked: 'tnBlocked', failed: 'tnFailed' };
+/** The notice's own word for each way a ticket ends, as the row says it: the
+ *  keys `NOTICE_WORD` (lib/notice.ts) reads. */
+export const NOTICE_KEY: Record<NoticeState, Key> = { done: 'loginDone', blocked: 'noticeNeedsAnAnswer', failed: 'noticeFailed' };
 
 /** The pill: `Completed` for a finished ticket, the notice's word for the
  *  others. A queued or running one has none. */
 export const PILL: Partial<Record<RowState, Key>> = {
-  done: 'trCompleted', failed: 'tnFailed', blocked: 'tnBlocked', cancelled: 'trCancelled',
+  done: 'trCompleted', failed: 'noticeFailed', blocked: 'noticeNeedsAnAnswer', cancelled: 'boardCancelled',
 };
 
 /** A ticket with no card, by its status in the queue: the phone's words. */
 export const STATUS_KEY: Record<string, Key> = {
-  queued: 'tsQueued', running: 'tsRunning', done: 'tsDone', blocked: 'tsBlocked', failed: 'tsFailed', cancelled: 'tsCancelled',
+  queued: 'toneQueued', running: 'toneWorking', done: 'toneDone', blocked: 'terminalWaitingOnYou', failed: 'terminalWaitingOnYou',
+  cancelled: 'toneCancelled',
 };
 
 /** The dropdown's length, which the closing waits for: `--dv-task-drop`. */

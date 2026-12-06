@@ -45,8 +45,8 @@ let items = events.reduce((acc, e) => apply(acc, e), []);
 await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {} })));
 const cards = document.querySelectorAll('[data-widget]').length;
 const text = document.getElementById('root').textContent;
-// Links and images are drawn without a frame of their own; the rest each have one.
-assert.equal(cards, keys.length - 2, `cards drawn: ${cards}`);
+// Every card names itself, frame or not (links, pictures).
+assert.equal(cards, keys.length, `cards drawn: ${cards}`);
 for (const word of ['Shakshuka', 'Capitals of Europe', 'Monthly visitors', 'Moving Thursday', 'Lisbon', 'PostgreSQL',
                     'Pair the phone', 'Download Python', 'Which plan', 'Porto', 'Coffee nearby', 'Onde fica', 'A placeholder from a url']) {
   assert.ok(text.includes(word), word);
@@ -124,10 +124,127 @@ items = call(P + 'options_card_display_v0', opts).reduce((acc, e) => apply(acc, 
 await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {}, onSend })));
 assert.ok(!document.querySelector('[data-option="0"]').disabled);
 
+// A step's timer, read off the clock: the clock here is ours. Its name says
+// what a press does; a hidden tab gets no ticks and the timer still ends on
+// time; its state is the recipe's, so cooking mode and the list share it; its
+// end is said once to a screen reader.
+const realNow = Date.now;
+let NOW = 1_800_000_000_000;
+Date.now = () => NOW;
+const showTab = async () => act(async () => { document.dispatchEvent(new window.Event('visibilitychange')); });
+await act(async () => root.render(h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true, hostKey: 'h' })));
+const tb = (i = 0) => document.querySelectorAll('.dv-wg-timer')[i];
+assert.equal(tb().getAttribute('data-state'), 'idle');
+assert.equal(tb().getAttribute('aria-label'), 'Start a 5:00 timer');
+assert.ok(!document.querySelector('.dv-wg-reset'), 'nothing to reset yet');
+await act(async () => tb().click());
+assert.equal(tb().getAttribute('data-state'), 'running');
+assert.equal(tb().getAttribute('aria-label'), 'Pause the timer, 5:00 left');
+assert.ok(tb().querySelector('svg circle'), 'a ring of what is left');
+// Two minutes in a background tab, not one tick: shown again, it is where the clock says.
+NOW += 125_000;
+await showTab();
+assert.equal(tb().getAttribute('aria-label'), 'Pause the timer, 2:55 left');
+// Into cooking mode and around it: the same timer, still running.
+const press = async (label) => {
+  const b = [...document.querySelectorAll('button')].find((x) => x.textContent === label || x.getAttribute('aria-label') === label);
+  assert.ok(b, label);
+  await act(async () => b.click());
+};
+await press('Start cooking');
+assert.equal(tb().getAttribute('data-state'), 'running', 'cooking mode shows the running timer');
+assert.ok(tb().classList.contains('dv-wg-timer--big'));
+await press('Next');
+assert.equal(tb().getAttribute('data-state'), 'idle', 'step 2 has its own');
+await press('Back');
+assert.equal(tb().getAttribute('aria-label'), 'Pause the timer, 2:55 left');
+await press('Leave cooking mode');
+assert.equal(tb(0).getAttribute('data-state'), 'running', 'and the list shows it running too');
+// Paused, it keeps what was left however long it waits.
+await act(async () => tb().click());
+NOW += 600_000;
+await showTab();
+assert.equal(tb().getAttribute('aria-label'), 'Resume the timer, 2:55 left');
+await act(async () => tb().click());
+NOW += 176_000;
+await showTab();
+assert.equal(tb().getAttribute('data-state'), 'done');
+assert.equal(tb().getAttribute('aria-label'), 'Timer done. Start it again');
+// Said a moment later, after the region was emptied: heard even when it is
+// the same words as last time.
+await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+assert.equal([...document.querySelectorAll('[role="status"]')].map((x) => x.textContent).join(''), 'Step 1: timer finished');
+await act(async () => document.querySelector('.dv-wg-reset').click());
+assert.equal(tb().getAttribute('data-state'), 'idle');
+// Not monospace: the card's own type with figures that do not jump.
+assert.ok(!/monospace|Mono/.test(tb().getAttribute('style') ?? ''));
+Date.now = realNow;
+
+// The quiz keeps its place when the flashcards are looked at.
+await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input: F.quiz_display_v0, shown: true, hostKey: 'h' })));
+await act(async () => document.querySelector('[data-option="1"]').click());
+await press('Next');
+assert.ok(document.getElementById('root').textContent.includes('Question 2 of 2'));
+await press('Flashcards');
+await press('Next');
+assert.ok(document.getElementById('root').textContent.includes('2 / 2'));
+await press('Quiz');
+assert.ok(document.getElementById('root').textContent.includes('Question 2 of 2'), 'the quiz is where it was');
+await press('Flashcards');
+assert.ok(document.getElementById('root').textContent.includes('2 / 2'), 'and so are the cards');
+
+// Start cooking: one step at a time, its timer with it, and back to the card.
+await act(async () => root.render(h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true, hostKey: 'h' })));
+await press('Start cooking');
+assert.ok(document.getElementById('root').textContent.includes('Step 1 of 4'));
+assert.equal(document.activeElement?.textContent, 'Step 1 of 4', 'focus moves to the step');
+assert.ok(document.querySelector('.dv-wg-timer--big'), 'the step has its timer');
+for (let k = 0; k < 3; k++) await press('Next');
+assert.ok(document.getElementById('root').textContent.includes('Step 4 of 4'));
+await press('Done');
+assert.ok(document.getElementById('root').textContent.includes('Ingredients'), 'back to the card');
+await press('Start cooking');
+await press('Leave cooking mode');
+assert.ok(document.getElementById('root').textContent.includes('Ingredients'));
+assert.equal(document.activeElement?.textContent, 'Start cooking', 'and back to where it was');
+
 // The quiz is checked here.
 await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input: F.quiz_display_v0, shown: true, hostKey: 'h' })));
 await act(async () => document.querySelector('[data-option="1"]').click());
 assert.ok(document.getElementById('root').textContent.includes('Lisbon has been the capital'), 'explanation after an answer');
+
+// In the person's language: every word through the panel's table and its
+// pack, English where the pack has none, figures and days written that way.
+// The pack is a stand-in (its words are marked, not translated): what is
+// checked is that the card asks for them.
+const I18N = await import(pathToFileURL(join(out, 'src/lib/i18n.js')));
+const LANG = await import(pathToFileURL(join(out, 'src/lib/lang.js')));
+await act(async () => LANG.resetPacks({ tr: { 'web/i18n': { strings: {
+  wgServings: 'XX-Servings', wgIngredients: 'XX-Ingredients', wgStartCooking: 'XX-Start', wgTimerStart: 'XX-start {t}',
+  wgQuiz: 'XX-Quiz', wgFlashcards: 'XX-Cards', wgQuestionOf: 'XX {n}/{total}', copy: 'XX-Copy', wgOpenMail: 'XX-Mail',
+} } } }));
+await act(async () => I18N.setLangPref('tr'));
+await act(async () => root.render(h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true, hostKey: 'h' })));
+let said = document.getElementById('root').textContent;
+assert.ok(said.includes('XX-Servings') && said.includes('XX-Ingredients') && said.includes('XX-Start'), said.slice(0, 200));
+assert.ok(said.includes('Steps'), 'a word the pack lacks is English');
+assert.equal(document.querySelector('.dv-wg-timer').getAttribute('aria-label'), 'XX-start 5:00');
+assert.equal(document.querySelector('[data-widget]').getAttribute('lang'), 'tr', 'casing follows the language');
+const half = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 2 }).format(0.5);
+assert.ok(said.includes(`${half} tsp`), `amounts in the language's figures: ${half}`);
+await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input: F.quiz_display_v0, shown: true, hostKey: 'h' })));
+said = document.getElementById('root').textContent;
+assert.ok(said.includes('XX-Quiz') && said.includes('XX-Cards') && said.includes('XX 1/2'), said.slice(0, 200));
+await act(async () => root.render(h(Widget, { tool: P + 'message_compose_v1', input: F.message_compose_v1, shown: true, hostKey: 'h' })));
+said = document.getElementById('root').textContent;
+assert.ok(said.includes('XX-Copy') && said.includes('XX-Mail'));
+const weather = { location: 'Oslo', current: { temp: 3 }, hourly: [{ time: '2026-12-07T14:00', temp: 2 }], daily: [{ day: '2026-12-07', high: 4, low: 1 }] };
+await act(async () => root.render(h(Widget, { tool: P + 'weather_display_v0', input: weather, shown: true, hostKey: 'h' })));
+said = document.getElementById('root').textContent;
+const wd = new Date(2026, 11, 7, 12).toLocaleDateString('tr-TR', { weekday: 'short' });
+const hr = new Date(2026, 11, 7, 14).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+assert.ok(said.includes(wd) && said.includes(hr), `an ISO day and hour in the language: ${wd} ${hr}`);
+await act(async () => { I18N.setLangPref('en'); LANG.resetPacks({}); });
 
 await act(async () => root.unmount());
 rmSync(out, { recursive: true, force: true });

@@ -40,6 +40,7 @@ import { ExecutorBadge, Panel, PanelHead, Pill, Quoted, DockMore, DockTab } from
 import { mono } from '../ui/kit';
 import { ChatPanel } from './ChatPanel';
 import { DictatingComposer } from './Mic';
+import { t as tl } from '../lib/i18n';
 
 /** Where the windows and the dock sit: over the page, in the corner the frames
  *  put them in. Fixed rather than absolute — the page under it scrolls, and a
@@ -154,11 +155,11 @@ export function Sessions({ view }: { view: DivanView }) {
             <DockTab
               key={s.id} open={open} label={s.card.title}
               lead={<ExecutorBadge executor={s.face} size={20} />}
-              title={open ? `Put ${s.card.title} away` : `${s.who} ${s.says} — ${s.card.title}`}
+              title={open ? tl('askingPutAway', { title: s.card.title }) : `${s.who} ${s.says} — ${s.card.title}`}
               onClick={() => (open ? dock.minimise(s.id) : dock.restore(s.id))}
             />
           ))}
-          {more > 0 && <DockMore n={more} title={`${more} more waiting on you`} />}
+          {more > 0 && <DockMore n={more} title={tl('sessionsMoreWaitingOnYou', { more })} />}
           {/* …and the chats, nearest the corner, in the order they were
               started: the tab is where one goes when it is put away, and the
               row is how the Dashboard holds more than two of them. */}
@@ -166,11 +167,11 @@ export function Sessions({ view }: { view: DivanView }) {
             <DockTab
               key={idOfTold(t)} open={open} label={t.title}
               lead={<ExecutorBadge executor="divan" size={20} />}
-              title={open ? `Put ${t.title} away` : `Open ${t.title}`}
+              title={open ? tl('askingPutAway', { title: t.title }) : tl('sessionsOpen', { title: t.title })}
               onClick={() => (open ? told.minimise(idOfTold(t)) : told.restore(idOfTold(t)))}
             />
           ))}
-          {mine.more > 0 && <DockMore n={mine.more} title={`${mine.more} more chats on this page`} />}
+          {mine.more > 0 && <DockMore n={mine.more} title={tl('sessionsMoreChatsOnThis', { more: mine.more })} />}
         </div>
       )}
     </>
@@ -203,7 +204,7 @@ function Ask({ session: s }: { session: Session }) {
       // holds it rather than waiting out the poll.
       void useDivanStore.getState().load(s.host);
     } catch (e: any) {
-      setError(e?.message ?? 'That did not reach the computer');
+      setError(e?.message ?? tl('chatPaneThatDidNotReach'));
     } finally {
       setBusy(false);
     }
@@ -223,12 +224,12 @@ function Ask({ session: s }: { session: Session }) {
       )}
       foot={s.ticket == null ? (
         <div style={{ ...mono, flex: 'none', padding: '0 14px 14px', fontSize: 11, color: T.ink3 }}>
-          no queue behind this card on {s.machine} — nothing to send an answer to
+          {tl('askingNoQueueBehindThis', { machine: s.machine })}
         </div>
       ) : (
         <DictatingComposer
           hostKey={s.host}
-          placeholder={busy ? 'Sending…' : `Reply to ${s.who}…`} value={text}
+          placeholder={busy ? tl('askingSending') : tl('askingReplyTo', { who: s.who })} value={text}
           onChange={setText}
           onSend={() => { const words = text.trim(); if (words) void answer(words); }}
         />
@@ -236,7 +237,7 @@ function Ask({ session: s }: { session: Session }) {
     >
       {s.stale && (
         <div style={{ ...mono, fontSize: 11, color: T.ink3 }}>
-          {s.machine} has gone quiet — this is what it last said
+          {tl('sessionsHasGoneQuietThis', { machine: s.machine })}
         </div>
       )}
       <div style={{ fontSize: 13.5, lineHeight: 1.45, maxWidth: '94%' }}>{s.said}</div>
@@ -246,7 +247,7 @@ function Ask({ session: s }: { session: Session }) {
           {s.answers.map((words, i) => (
             <Pill
               key={words} label={words} face={i === 0 ? 'amber' : 'outline'}
-              title={`Answer ${s.who}: ${words}`}
+              title={tl('askingAnswer', { who: s.who, words })}
               onClick={() => void answer(words)}
             />
           ))}
@@ -254,7 +255,7 @@ function Ask({ session: s }: { session: Session }) {
       )}
       {sent.map((words) => (
         <div key={words} style={{ ...mono, fontSize: 11, color: T.ink3 }}>
-          {STATE_MARK.done} sent · {words}
+          {tl('sessionsSent', { done: STATE_MARK.done, words })}
         </div>
       ))}
       {!!error && <div style={{ ...mono, fontSize: 11, color: T.red }}>{error}</div>}

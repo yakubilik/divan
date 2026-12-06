@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { C, ON_COLOUR, R, chartPalette, tokensFor, useTheme } from '../lib/theme';
 import { mono } from '../ui/kit';
+import { t as tl } from '../lib/i18n';
 
 /** A closed ```mermaid fence, drawn.
  *
@@ -154,7 +155,7 @@ export function Diagram({ code }: { code: string }) {
       {srcDoc ? <iframe
         key={srcDoc}
         ref={frame}
-        title="diagram"
+        title={tl('diagramDiagram')}
         sandbox="allow-scripts"
         srcDoc={srcDoc}
         style={{

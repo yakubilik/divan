@@ -1,11 +1,12 @@
 #!/bin/sh
 # Every check CI runs, on this computer, side by side.
 #
-#     sh scripts/check.sh                 # all five parts
+#     sh scripts/check.sh                 # all six parts
 #     sh scripts/check.sh daemon web      # only those
 #
 # The parts are the jobs of .github/workflows/ci.yml, command for command:
-# audit, docs, daemon, app, web. Each writes to a log of its own; the last
+# audit, docs, daemon, app, web; and people, the multi-user tools of
+# ops/people, which need macOS and so are checked here, not on CI. Each writes to a log of its own; the last
 # lines printed say which passed, and a failed part's log tail is shown. The
 # exit status is non-zero if any part failed.
 #
@@ -62,7 +63,7 @@ modules() {                       # modules <dir> <npm ci flags>
 part_audit() {
   cd "$ROOT" && "$PYTHON" scripts/test_audit.py && "$PYTHON" scripts/audit.py \
     && "$PYTHON" scripts/test_i18n_keys.py && "$PYTHON" scripts/test_required_checks.py \
-    && "$PYTHON" scripts/test_no_old_name.py
+    && "$PYTHON" scripts/test_no_old_name.py && "$PYTHON" scripts/test_async_blocking.py
 }
 
 part_docs() {
@@ -81,6 +82,13 @@ part_daemon() {
     && PYTHON="$PYTHON" sh scripts/ci.sh
 }
 
+part_people() {
+  # A daemon home of its own, as for the daemon part.
+  DIVAN_HOME="$LOGS/people-home"; export DIVAN_HOME
+  mkdir -p "$DIVAN_HOME"
+  PYTHON="$PYTHON" sh "$ROOT/ops/people/tests/run.sh"
+}
+
 part_app() {
   cd "$ROOT/app" && npx tsc --noEmit \
     && PY="$PYTHON" npm test
@@ -94,9 +102,9 @@ part_web() {
   test -s ../daemon/divan/webui/build.json
 }
 
-PARTS="${*:-audit docs daemon app web}"
+PARTS="${*:-audit docs daemon app web people}"
 for part in $PARTS; do
-  case "$part" in audit|docs|daemon|app|web) ;; *) echo "no such part: $part" >&2; exit 2 ;; esac
+  case "$part" in audit|docs|daemon|app|web|people) ;; *) echo "no such part: $part" >&2; exit 2 ;; esac
 done
 # Installed before anything runs, and not side by side: two `npm ci` at once
 # fight over the cache.

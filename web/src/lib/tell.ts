@@ -28,6 +28,7 @@ import { useFleet } from './fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from './prefs';
 import { PANELS, TABS } from './sessions';
 import { useLogs } from './timeline';
+import { activeLang, packText, t as tl } from './i18n';
 
 /** A chat the bar started, as the Dashboard remembers it.
  *
@@ -62,7 +63,7 @@ export const TITLE_CHARS = 48;
  *  rather than mid-syllable, and never on a trailing comma. */
 export function chatTitle(text: string): string {
   const line = (text || '').replace(/\s+/g, ' ').trim();
-  if (!line) return 'New chat';
+  if (!line) return tl('newChat');
   if (line.length <= TITLE_CHARS) return line;
   const cut = line.slice(0, TITLE_CHARS);
   const space = cut.lastIndexOf(' ');
@@ -192,6 +193,8 @@ export interface ToldPicks {
   effort?: string;
   perm_mode?: string;
   cwd?: string;
+  /** A group heading's + files the chat in that group. */
+  group_id?: string;
 }
 
 const sending = new Map<string, Promise<Told>>();
@@ -209,16 +212,17 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
   const previous = delivery(clientId);
   if (previous?.told) return deliver(previous.told, text, files, clientId, previous.project);
   // Files with nothing typed still say something: the line a chat's own box
-  // gives an attachment sent on its own.
-  const words = (text || '').trim() || (files.length ? 'Have a look at this.' : '');
-  if (!words) throw new Error('Nothing to send');
+  // gives an attachment sent on its own, in the panel's language (the agent
+  // answers in the language it is written to).
+  const words = (text || '').trim() || (files.length ? tl('lookAtFile') : '');
+  if (!words) throw new Error(tl('errNothingToSend'));
   const fleet = useFleet.getState();
   // A page about one product opens the chat in that product; anywhere else it
   // is the computer in focus and its own usual folder.
   const at = whereFor(scope, fleet.hosts, fleet.focus);
   const host = at.host;
   const slot = host ? fleet.hosts[host] : null;
-  if (!host || !slot) throw new Error('No computer is paired');
+  if (!host || !slot) throw new Error(tl('errNoComputerPaired'));
   // Use the selected provider and its account; Hermes can accompany either.
   const prefs = usePrefs.getState().defaults;
   const open = picks.provider
@@ -226,7 +230,7 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
     : toldDefaults(slot, prefs, host);
   if (!open) {
     const name = slot.info?.name ?? slot.cfg?.name ?? host;
-    throw new Error(`${name} has not said what it can open a chat on yet`);
+    throw new Error(tl('errNoChatDefaultsYet', { name }));
   }
   const cwd = picks.cwd ?? at.cwd ?? open.cwd;
   const account = picks.account_id ?? open.account_id;
@@ -245,6 +249,7 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
     perm_mode: picks.perm_mode ?? open.perm_mode ?? undefined,
     account_id: account || undefined,
     cwd: cwd ?? undefined,
+    group_id: picks.group_id,
     title,
     ...(agent ? { agent_id: agent } : {}),
   });
@@ -281,11 +286,21 @@ async function deliver(told: Told, text: string, files: SendFile[], clientId: st
   // own box captions one (`ChatComposer`), and they exist only once it is up.
   const said = (text || '').trim()
     || attached.map((a) => a?.transcript).filter(Boolean).join('\n')
-    || 'Have a look at this.';
-  await send(host, chatId, project
-    ? `${said}\n\n(This is about ${project}.)`
-    : said, attached, clientId);
+    || tl('lookAtFile');
+  await send(host, chatId, project ? `${said}\n\n${projectHint(project)}` : said, attached, clientId);
   return told;
+}
+
+/** The line that tells a chat with no repository which product it is about.
+ *  It goes out under the person's own message, so it is in the panel's
+ *  language: English, the pack's words for another language, and where the
+ *  pack has none, only the product's name, so the agent is never handed an
+ *  English sentence to answer in. */
+export function projectHint(project: string): string {
+  const lang = activeLang();
+  return lang === 'en' || packText(lang, 'aboutProject')
+    ? tl('aboutProject', { project })
+    : `(${project})`;
 }
 
 /** The id of the agent a new chat opens with on that computer, under that
@@ -441,7 +456,7 @@ function read(): Kept {
     const chats = (held?.chats ?? [])
       .filter((c: any) => c && typeof c.host === 'string' && typeof c.chatId === 'string')
       .map((c: any) => ({
-        host: c.host, chatId: c.chatId, title: String(c.title ?? 'New chat'), at: Number(c.at) || 0,
+        host: c.host, chatId: c.chatId, title: String(c.title ?? tl('newChat')), at: Number(c.at) || 0,
       }));
     const minimised = (held?.minimised ?? []).filter((x: any) => typeof x === 'string');
     const places = Object.fromEntries(Object.entries(held?.places ?? {})

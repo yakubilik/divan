@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { useStore, useT } from '../store';
-import { LOCALE, type Key } from '../i18n';
+import { locale as appLocale, type Key } from '../i18n';
 import { em, useColors, type Palette } from '../theme';
 import { Dot, Icon, Text } from './ui';
 import { alert, Layer, measure, noteClosed, type Rect } from './overlay';
@@ -27,7 +27,7 @@ function resetLabel(ts: number | null, T: ReturnType<typeof useT>): string {
   const h = Math.floor(ms / 3600000);
   if (h < 24) return T('limResetsIn', { h: String(h), m: String(Math.floor((ms % 3600000) / 60000)) });
   const d = new Date(ts * 1000);
-  return T('limResetsAt', { when: `${d.toLocaleDateString(LOCALE, { weekday: 'short' })} ${d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false })}` });
+  return T('limResetsAt', { when: `${d.toLocaleDateString(appLocale(), { weekday: 'short' })} ${d.toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false })}` });
 }
 
 /** How long ago the tool last measured. Shown because these numbers are only
