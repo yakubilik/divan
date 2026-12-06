@@ -99,7 +99,9 @@ export function DraftHead({ hostKey, picks, onPicks }: {
   if (!slot) return null;
   const name = slot.info?.name ?? slot.cfg?.name ?? hostKey;
   if (!draft || !named) {
-    return <span data-draft-head="" aria-busy="true" style={{ display: 'inline-flex', height: 26 }} />;
+    // Keyed apart from the button, so the button comes in as a node of its
+    // own rather than this one grown leftwards into it.
+    return <span key="pending" data-draft-head="" aria-busy="true" style={{ display: 'inline-flex', height: 26 }} />;
   }
 
   const src = {
