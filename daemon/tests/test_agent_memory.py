@@ -711,6 +711,34 @@ def test_a_digest_the_install_cannot_serve_fails_once_and_asks_no_model(install,
     assert len(out) == 1 and "_path_for" in out[0]["data"]["text"] and pushed == [("report", home)]
 
 
+def test_a_digest_whose_install_went_fails_before_it_opens_a_chat(install, monkeypatch):
+    """Armed while Hermes Agent was installed, run after it went: the digest
+    finds that before its run opens a chat, so none is opened, and the owner
+    is told once why, in the digest's home chat."""
+    tmp = install
+    srv, told, pushed = _server(tmp, monkeypatch)
+    routine = srv.arm_digest()
+    chat = srv.db.create_chat(account_id=None, agent_id="user:alpha", pool_pinned=0, provider="claude",
+                              model="opus", effort=None, perm_mode="bypass", cwd=str(tmp), group_id=None,
+                              title="Books", max_turns=None, max_budget_usd=None, owner=None)
+    _said(srv.db, chat["id"], time.time() - 120, "Alpha, round every total to whole euros.")
+    monkeypatch.setattr(hermes, "launcher", lambda: None)
+    monkeypatch.setattr(hermes, "_runtime", (0.0, None))
+    assert hermes.runtime() is None
+
+    async def run():
+        run_id = srv.db.residents.claim(routine, time.time())
+        await srv.residents._execute(run_id, routine)
+        return srv.db.residents.run(run_id)
+    row = asyncio.run(run())
+    assert row["status"] == "failed" and "not installed" in row["note"] and row["delivered"] == 1
+    home = srv.db.residents.resident(agent_memory.DIGEST_ID)["home_chat_id"]
+    assert row["chat_id"] is None
+    assert sorted(c["id"] for c in srv.db.list_chats(include_archived=True)) == sorted([chat["id"], home])
+    out = srv.db.tail_events(home, ("message.assistant",), 10)
+    assert len(out) == 1 and "not installed" in out[0]["data"]["text"] and pushed == [("report", home)]
+
+
 def test_a_failed_digest_whose_home_cannot_open_is_told_once_when_it_can(install, monkeypatch):
     """The digest fails, and its notice cannot get in: the home chat it goes
     to cannot be opened (its folder refused, as on a computer whose roots
