@@ -130,7 +130,7 @@ function DiagramView({ code }: { code: string }) {
 }
 
 /** A diagram over the whole screen at its own size, moved with a finger and
- *  pinched larger or smaller by the WebView itself, so it stays sharp. The same
+ *  pinched larger. The WebView does both itself, so it stays sharp. The same
  *  page as in the chat and as shut; it is not listened to, because all it could
  *  say is the size the chat already has. */
 function FullSize({ code, onClose }: { code: string; onClose: () => void }) {
