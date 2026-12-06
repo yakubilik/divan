@@ -55,6 +55,12 @@ export const PLACE_LABEL: Record<Place, Key> = {
   dashboard: 'tabDashboard', chat: 'tabChat', machine: 'tabMachine',
 };
 
+/** The company board is not a fourth place: it is one press from the line over
+ *  any of them, on a phone that is paired with a computer that has one
+ *  (`board.ts boardHost`), and Back leads to where it was pressed. */
+export const BOARD_ROUTE = '/board';
+export const BOARD_ICON = 'grid_view';
+
 /** Which place a route is in, or null for a screen that is not one of the three
  *  — a pushed page like the ticket wall or Settings, which draws no tab bar.
  *

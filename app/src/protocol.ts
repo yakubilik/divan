@@ -717,6 +717,71 @@ export interface DivanCardDetail {
   run: RunPage | null;
 }
 
+// ── the company board (docs/PROTOCOL.md, "The company board") ────────────────
+// `board.*`: one board everybody who shares the computer reads, the agent's
+// items and every person's together.
+
+/** Where an item sits. `review` is a ticket being checked, which the four
+ *  columns a person reads draw inside In progress. */
+export type BoardColumn = DivanColumn | 'review';
+export type BoardPriority = 'urgent' | 'high' | 'medium' | 'low' | 'none';
+export interface BoardPerson { key: string; name: string }
+/** The caller, as the daemon sees them. */
+export interface BoardYou extends BoardPerson { admin: boolean }
+export type BoardAssignee = { kind: 'agent' } | { kind: 'person'; key: string; name: string } | null;
+
+export interface BoardItem {
+  id: string;
+  /** `NAV-62`: the product's key and the item's number in it. */
+  ref: string | null; seq: number | null;
+  project_id: string; title: string;
+  column: BoardColumn; position: number;
+  priority: BoardPriority; labels: string[];
+  assignee: BoardAssignee; created_by: string;
+  /** What the agent on it is doing; null on a person's item. */
+  status: AgentStatus | null; ticket: number | null;
+  asking: boolean; waiting_approval: boolean;
+  /** A production request's state; null on any other item. */
+  request_state: 'new' | 'approved' | 'rejected' | 'queued' | 'done' | null;
+  cancelled: boolean;
+  created_at: number; updated_at: number; moved_at: number | null;
+}
+
+export interface BoardProject { id: string; key: string; name: string; slug: string; hidden: boolean }
+
+export interface BoardSnapshot {
+  rev: number;
+  /** The computer the board lives on, which is not the one asked where that
+   *  one relays. */
+  home: string;
+  you: BoardYou; admin: BoardPerson; people: BoardPerson[];
+  projects: BoardProject[]; items: BoardItem[];
+}
+
+/** The answer to a poll that changed nothing. */
+export interface BoardSame { rev: number; same: true }
+
+/** One thing that happened to an item. `data` is values, never a sentence. */
+export interface BoardEvent { id: number | null; at: number | null; kind: string; who: string; data: Record<string, any> }
+
+/** A person's request to put their prototype live, in their own words. */
+export interface BoardRequest {
+  ref: string; person: string; id: string; repo: string; branch: string; title: string;
+  what_and_why: string; preview_note: string;
+  state: BoardItem['request_state']; note: string; ticket: number | null;
+}
+
+export interface BoardItemDetail {
+  item: BoardItem;
+  summary: string;
+  /** The English title its ticket is filed with; empty where nobody wrote one. */
+  ticket_title: string;
+  agent: { goal: string; done_criteria: string[] } | null;
+  question: { text: string; since: number | null } | null;
+  request: BoardRequest | null;
+  activity: BoardEvent[];
+}
+
 // ── resident agents (docs/RESIDENTS.md) ─────────────────────────────────────
 // The web's `web/src/lib/protocol.ts` types of the same names, for the same
 // requests: `resident.list`, `agent.presence`, `routine.list`, `agent.looks`.
