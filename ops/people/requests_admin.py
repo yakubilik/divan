@@ -34,10 +34,10 @@ the notice is written; one that failed is said again on the next change.
 
 `list --json` is what the admin's daemon reads to keep one card per request
 on the company board (daemon/divan/golive.py): `{"projects": "<the folder the
-admin's clones are in>", "requests": [{person, id, repo, branch, title,
-what_and_why, preview_note, state, note, ticket}, ...]}`. A request that cannot
-be read is left out, and a spool that is not there is an error, not an empty
-list.
+admin's clones are in>", "branch_prefix": "<requests.branch_prefix>",
+"requests": [{person, id, repo, branch, title, what_and_why, preview_note,
+state, note, ticket}, ...]}`. A request that cannot be read is left out, and a
+spool that is not there is an error, not an empty list.
 
 An answer reaches the person the moment it is given: approve, reject and done
 write status.json and then `sudo -n divan-person tell PERSON`, which puts it in
@@ -397,7 +397,7 @@ def listing() -> dict:
                     "preview_note": req["preview_note"], "state": st["state"],
                     "note": st.get("note") if isinstance(st.get("note"), str) else "",
                     "ticket": ticket if isinstance(ticket, int) and not isinstance(ticket, bool) else None})
-    return {"projects": str(PROJECTS), "requests": out}
+    return {"projects": str(PROJECTS), "branch_prefix": BRANCH_PREFIX, "requests": out}
 
 
 def cmd_list(a) -> None:
