@@ -105,6 +105,8 @@ conf = sitepack.render_conf(v)
 check(sitepack.read_conf(TMP / "site.conf") == v, "site.conf reads back as written")
 r = bash(f'. "{TMP / "site.conf"}"; echo "$ADMIN $FIRST_PORT $BRANCH_PREFIX"')
 check(r.stdout.strip() == f"{ME} 8801 request/", "and sources in a shell to the same values", r.stdout + r.stderr)
+check(sitepack.conf_values(site({"people": {"default_lang": "tr"}}), pack)["PEOPLE_DEFAULT_LANG"] == "tr"
+      and v["PEOPLE_DEFAULT_LANG"] == "", "a new person's default language reaches site.conf, empty unless set")
 for label, over, words in [
         ("an unknown field", {"colour": "red"}, "not a field"),
         ("a path with a quote", {"paths": {"code": "/opt/it's"}}, "plain absolute path"),
@@ -116,7 +118,8 @@ for label, over, words in [
         ("a branch prefix with no slash", {"requests": {"branch_prefix": "x"}}, "branch_prefix"),
         ("a legacy job that is not Divan's", {"legacy": {"agents": ["com.apple.thing"]}}, "legacy.agents"),
         ("a memory author with a quote", {"memory": {"author": "O'Neil"}}, "memory.author"),
-        ("a group name with a space", {"people": {"group": "a b"}}, "people.group")]:
+        ("a group name with a space", {"people": {"group": "a b"}}, "people.group"),
+        ("a language no client speaks", {"people": {"default_lang": "de"}}, "people.default_lang")]:
     try:
         site(over); got = ""
     except sitepack.SiteError as exc:

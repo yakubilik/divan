@@ -80,6 +80,7 @@ SPOOL=/opt/divan-requests
 REQUEST_TOOL=/usr/local/bin/divan-request
 FIRST_PORT=8801
 LAST_PORT=8899
+PEOPLE_DEFAULT_LANG=
 SERVE=/usr/local/sbin/divan-serve
 CLEAN_CHAT=/usr/local/sbin/divan-clean-chat.py
 FIREWALL=/usr/local/sbin/divan-firewall
@@ -549,6 +550,7 @@ terminal = false
 remote_control = false
 office = false
 CFG
+      if [ -n "$4" ]; then printf "default_lang = \"%s\"\n" "$4" >> "$HOME/.divan/config.toml"; fi
     fi
     if [ ! -e "$HOME/.claude/CLAUDE.md" ]; then
       printf "%s\n" "@$3/CLAUDE.md" > "$HOME/.claude/CLAUDE.md"
@@ -556,7 +558,7 @@ CFG
     if [ ! -e "$HOME/.claude/skills" ] && [ -d "$3/skills" ]; then
       ln -s "$3/skills" "$HOME/.claude/skills"
     fi
-  ' sh "$name" "$port" "$BRAIN"
+  ' sh "$name" "$port" "$BRAIN" "$PEOPLE_DEFAULT_LANG"
 
   keychain_setup "$name" || die "could not set up the keychain of $name"
   hermes_home_setup "$name" || echo "divan-person: $name will get Hermes at the next Hermes update (or: divan-person hermes $name)" >&2
