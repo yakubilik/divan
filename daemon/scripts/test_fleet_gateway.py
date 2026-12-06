@@ -368,6 +368,10 @@ def run(srv: Server, client: TestClient, peer: FakePeer, peers_file: Path,
     check(ans["type"] == "ok", "the home computer stays usable while the peer is away", str(ans)[:120])
     check(srv.peers.get(pid) is not None, "the peer stays registered while it is away")
     peer.start()
+    # Not dialled again until its wait is out (fleet.Backoff,
+    # scripts/test_peer_churn.py): a moment later, as far as the gateway knows.
+    later = time.monotonic() + fleet.Backoff.CAP_S
+    srv.peer_backoff.clock = lambda: later
     check(ws_refusal(client, f"/peer/{pid}/ws", owner_tok) == "open", "it is reachable again without re-pairing")
 
     print("── this computer is not its own peer")
