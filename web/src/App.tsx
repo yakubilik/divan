@@ -140,10 +140,10 @@ export function App() {
   const newDraftKey = draftKey(fleet.focus ?? '', 'new');
   const draftPicks = useDrafts((s) => draftChoices(s, newDraftKey)) as ToldPicks;
   const setDraftPicks = (next: ToldPicks) => useDrafts.getState().setChoices(newDraftKey, next);
-  /** The group a heading's + files the next chat in. Not one of the saved
-   *  picks: the empty chat's head does not draw it, so it lasts only while that
-   *  empty composer is the one on screen. */
-  const [draftGroup, setDraftGroup] = useState<string | null>(null);
+  /** The group a heading's + files the next chat in, on the computer that
+   *  group is on. Not one of the saved picks: the empty chat's head does not
+   *  draw it, so it lasts only while that empty composer is the one on screen. */
+  const [draftGroup, setDraftGroup] = useState<{ host: string; id: string } | null>(null);
 
   // Whether the sidebar is a list or a rail. Remembered because it is a way of
   // working — terminal mode wants the width, the chat screen wants the list —
@@ -506,7 +506,7 @@ export function App() {
       useFleet.getState().setFocus(host);
       useDrafts.getState().setChoices(draftKey(host, 'new'), cwd ? { cwd } : {});
     }
-    setDraftGroup(groupId ?? null);
+    setDraftGroup(host && groupId ? { host, id: groupId } : null);
     setView('chats');
     setSel(null);
     setFresh(true);
@@ -1068,7 +1068,9 @@ export function App() {
                       placeholder={t('appTalkToHermes')} autoFocus={fresh} fieldRef={firstWordRef}
                       onInterrupt={() => {}}
                       onSend={async (text, held, clientId) => {
-                        const told = await tell(text, null, draftGroup ? { ...draftPicks, group_id: draftGroup } : draftPicks,
+                        // Another computer picked since the + has none of that one's groups.
+                        const group = draftGroup?.host === fleet.focus ? draftGroup.id : undefined;
+                        const told = await tell(text, null, group ? { ...draftPicks, group_id: group } : draftPicks,
                           held.map((a) => a.file ?? a), clientId);
                         useTold.getState().close(idOfTold(told));
                         // The chat takes over the empty composer's entry: Back

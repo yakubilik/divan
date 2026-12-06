@@ -260,8 +260,8 @@ const ready = (async () => {
     const appWeb = fs.readFileSync(path.join(WEB, 'src/App.tsx'), 'utf8');
     const tellWeb = fs.readFileSync(path.join(WEB, 'src/lib/tell.ts'), 'utf8');
     const webWiring = /onNewChatIn\(s\.hostKey, cwd, s\.kind === 'group' \? s\.key : undefined\)/.test(sidebar)
-      && /onNewChatIn=\{composeIn\}/.test(appWeb) && /setDraftGroup\(groupId \?\? null\)/.test(appWeb)
-      && /group_id: draftGroup/.test(appWeb)
+      && /onNewChatIn=\{composeIn\}/.test(appWeb) && /setDraftGroup\(host && groupId \? \{ host, id: groupId \} : null\)/.test(appWeb)
+      && /group_id: group \}/.test(appWeb)
       && /cwd: cwd \?\? undefined,\s*group_id: picks\.group_id,/.test(tellWeb);
     stand();
     R.params.set(toGroup?.params ?? {});
