@@ -9,6 +9,9 @@
  *  whose machine refuses the connection. Pressing a card, answering the window
  *  it opens and dragging a card between columns are in `test-drive.mjs`, where
  *  there is a document to do them in.
+ *
+ *  The company board (`src/screens/Board.tsx`) is here too, for every judgement
+ *  of its that needs no document; `test-board-ui.mjs` drives the page itself.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -214,6 +217,92 @@ group('the board is Plane, and the page around it stands up on every board');
   ok('…and before any computer has answered, it waits rather than saying there is none',
     !plane('').includes('No board yet') && plane('').includes('data-plane="loading"'));
   // ("No board yet" once a computer has answered without one: test-drive.)
+}
+
+// ── 5 · the company board ──────────────────────────────────────────────────
+
+const CB = await (async () => {
+  const { company } = await import(pathToFileURL(join(web, 'scripts', 'board-fixture.js')).href);
+  const snapshot = (you) => company({ you, at: NOW }).answer('board.snapshot', {});
+  return { company, admin: await snapshot('ada'), member: await snapshot('bora') };
+})();
+const ANY = { state: [], assignee: [], priority: [], labels: [] };
+const of = (ref, snap = CB.admin) => snap.items.find((i) => i.ref === ref);
+const refs = (items) => items.map((i) => i.seq);
+const grouped = (filter = ANY, order = 'manual') => B.groupsOf(CB.admin.items, 'b-quire', { ...ANY, ...filter }, order);
+const inColumns = (g) => g.groups.map((x) => refs(x.items));
+
+group('the company board: what is in which column, in what order, behind which icon');
+{
+  ok('what the queue is checking stands in In progress, and what is cancelled is put away under Done',
+    eq(inColumns(grouped()), [[69, 67, 65, 64, 63], [62, 61, 60, 59], [58, 66, 68], [49, 48]]) && eq(refs(grouped().cancelled), [50]),
+    JSON.stringify(inColumns(grouped())));
+  ok('every item wears the icon of what is true of it',
+    eq([69, 62, 68, 58, 66, 49, 50].map((n) => B.stateIcon(of(`QUI-${n}`))),
+      ['backlog', 'queued', 'progress', 'review', 'asking', 'done', 'cancelled'])
+    && B.stateIcon({ ...of('QUI-68'), status: 'failed' }) === 'stuck');
+  ok('only an item that asks or waits for approval is amber',
+    eq(CB.admin.items.filter(B.needsSomebody).map((i) => i.seq), [69, 66]));
+  ok('Display orders by urgency or by the last change, and a tie stays as it was put',
+    eq(inColumns(grouped({}, 'priority'))[0], [64, 63, 69, 67, 65]) && eq(inColumns(grouped({}, 'updated'))[1], [59, 60, 61, 62]));
+  ok('Filters ask for state, assignee, priority and label, together; an empty one asks for nothing',
+    eq(inColumns(grouped({ assignee: ['ada', B.NOBODY] }))[0], [65, 64])
+    && eq(inColumns(grouped({ assignee: [B.AGENT], labels: ['identity'], priority: ['high'] })), [[], [], [66, 68], [48]])
+    && eq(inColumns(grouped({ state: ['queued'] })).map((c) => c.length), [0, 4, 0, 0]));
+  ok('the holding place is in the sidebar only while something is in it',
+    eq(B.listed(CB.admin.projects, CB.admin.items).map((p) => p.key), ['QUI', 'HUS'])
+    && B.listed(CB.admin.projects, [{ ...of('QUI-67'), project_id: 'b-none' }]).some((p) => p.hidden));
+}
+
+group('the company board: who may pick an item up, and where it lands');
+{
+  const lifts = (snap) => refs(snap.items.filter((i) => B.mayLift(snap.you, i) && i.project_id === 'b-quire'));
+  ok('a person picks up what is theirs, or what they wrote down and nobody has: never the agent’s, a request or another’s',
+    eq(lifts(CB.member), [67, 65]), JSON.stringify(lifts(CB.member)));
+  ok('the admin picks up anything that is not cancelled',
+    lifts(CB.admin).length === 14 && !lifts(CB.admin).includes(50));
+  ok('what they write down lands in the Backlog, whatever was asked for',
+    B.landsIn(CB.member.you, 'queued') === 'ice_box' && B.landsIn(CB.admin.you, 'queued') === 'queued');
+
+  // Every drop on every column, made both here and by the computer.
+  const wrong = [];
+  for (const item of CB.admin.items.filter((i) => i.project_id === 'b-quire' && !i.cancelled && i.seq !== 63)) {
+    for (const g of grouped().groups) {
+      for (const before of [...g.items.filter((i) => i.id !== item.id).map((i) => i.id), null]) {
+        const move = B.landing(item, g.state, g.items, before, 'manual');
+        if (!move) continue;
+        const daemon = CB.company({ you: 'ada', at: NOW });
+        await daemon.answer('board.item.move', { item_id: move.id, column: move.column, position: move.position });
+        const places = (items) => Object.fromEntries(items.map((i) => [i.ref, `${i.column} ${i.position}`]));
+        const here = places(B.afterMove(CB.admin.items, move));
+        const there = places(daemon.items);
+        if (Object.keys(there).some((r) => here[r] !== there[r])) wrong.push(`${item.ref} → ${g.state} before ${before}`);
+        const list = B.groupsOf(daemon.items, 'b-quire', ANY, 'manual').groups.find((x) => x.state === g.state).items.map((i) => i.id);
+        const next = before && g.items.find((i) => i.id === before);
+        // In In progress a card keeps to its half, so the neighbour counts there.
+        if (next && next.column === move.column && list[list.indexOf(item.id) + 1] !== before) wrong.push(`${item.ref} is not before ${before}`);
+      }
+    }
+  }
+  ok('a drop lands in front of the card it was let go over, and what is drawn meanwhile is what the computer does', !wrong.length,
+    wrong.slice(0, 5).join('\n    '));
+  const queued = grouped().groups[1].items;
+  ok('a drop where it already is moves nothing; by urgency there are columns to drop in and no places',
+    B.landing(of('QUI-62'), 'queued', queued, 'i61', 'manual') === null
+    && B.landing(of('QUI-62'), 'queued', queued, null, 'priority') === null
+    && eq(B.landing(of('QUI-67'), 'queued', queued, 'i61', 'priority'), { id: 'i67', column: 'queued' }));
+  ok('only the letters the queue refuses make a title ask for an English one',
+    !B.isEnglish(of('QUI-63').title) && B.isEnglish('Café menú, 2nd try') && B.isEnglish(''));
+}
+
+group('the company board: a poll redraws only what changed');
+{
+  const daemon = CB.company({ you: 'ada', at: NOW });
+  daemon.put('QUI-62', { column: 'in_progress', status: 'running' });
+  const next = B.fold(CB.admin, await daemon.answer('board.snapshot', {}));
+  const redrawn = next.items.filter((i) => { const was = of(i.ref); return was !== i && B.face(was) !== B.face(i); });
+  ok('the item the queue moved is a new card and no other is', eq(redrawn.map((i) => i.ref), ['QUI-62']),
+    redrawn.map((i) => i.ref).join(', '));
 }
 
 console.log(failures ? `\n${failures} failed` : '\nall good');
