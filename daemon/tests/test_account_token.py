@@ -50,7 +50,10 @@ if args == ["setup-token"]:
     w("Your\x1b[6GOAuth token (valid\x1b[24Gfor 1 year):\r\n\r\n")
     for i in range(0, len(token), 24):
         w("\x1b[2G" + token[i:i + 24] + "\r\n")
-    w("\r\nStore\x1b[7Gthis token securely. You won't be able to see it again.\r\n")
+    # FAKE_ECHO: the token once more after the end marker, as a hint or a
+    # redraw might put it.
+    echo = (" export CLAUDE_CODE_OAUTH_TOKEN=" + token) if os.environ.get("FAKE_ECHO") else ""
+    w("\r\nStore\x1b[7Gthis token securely. You won't be able to see it again." + echo + "\r\n")
     sys.stdout.flush()
 elif args[:1] == ["-p"]:
     print("ok" if signed_in else "Invalid API key · Please run /login")
@@ -110,6 +113,7 @@ def test_the_token_method_keeps_the_token_for_a_year_and_says_it_nowhere(
         fake_claude, tmp_path, monkeypatch, caplog, accepted):
     if not accepted:
         monkeypatch.setenv("FAKE_REJECT", "1")
+        monkeypatch.setenv("FAKE_ECHO", "1")
     a = acct.Account("claude-0a1b2c", "claude", "Work", home=str(tmp_path / "work"))
     s = host(tmp_path, accounts=[a])
     dev = SimpleNamespace(id="d1", name="Dummy phone", tunnel=False)
@@ -207,12 +211,15 @@ def test_a_browser_signin_is_not_shared(tmp_path, monkeypatch):
     assert not [c for c in made() if c[0][0] == "account"] and browser.shared_with == []
 
 
-@pytest.mark.parametrize("who", ["another person's device", "a daemon that may not sudo"])
+@pytest.mark.parametrize("who", ["another person's device", "a daemon that may not sudo",
+                                 "a person's daemon whose user may sudo"])
 def test_only_the_admin_shares(tmp_path, monkeypatch, who):
     people = {"ada": ["dev-ada"], "ben": ["dev-ben"]}
     dev = ADMIN
     if who == "another person's device":
         dev = SimpleNamespace(id="dev-ben", name="Ben's phone", tunnel=False)
+    if who == "a person's daemon whose user may sudo":
+        monkeypatch.setattr(acct.getpass, "getuser", lambda: "ann")
     s, token, _, made = share_host(tmp_path, monkeypatch, people=people,
                                    refuse=who == "a daemon that may not sudo")
     assert "sharing" not in asyncio.run(s.h_account_list(dev, {}))
@@ -220,3 +227,27 @@ def test_only_the_admin_shares(tmp_path, monkeypatch, who):
         asyncio.run(s.h_account_share(dev, {"account_id": token.id}))
     assert e.value.code == "not_allowed"
     assert not [c for c in made() if c[0][0] == "account"] and token.shared_with == []
+
+
+@pytest.mark.parametrize("reached", [True, False])
+def test_a_shared_account_is_taken_back_before_it_is_deleted(tmp_path, monkeypatch, reached):
+    s, token, _, made = share_host(tmp_path, monkeypatch, refuse=not reached)
+    token.shared_with = ["ann", "bob"]
+    s._release_chats = AsyncMock()                 # no chats on this stand-in host
+    if reached:
+        asyncio.run(s.h_account_delete(ADMIN, {"account_id": token.id}))
+        assert token.id not in s.accounts
+    else:
+        with pytest.raises(Err) as e:
+            asyncio.run(s.h_account_delete(ADMIN, {"account_id": token.id}))
+        assert e.value.code == "still_shared" and "ann" in str(e.value)
+        assert s.accounts[token.id].shared_with == ["ann", "bob"]
+    assert [c[0] for c in made() if c[0][0] == "account"] == [
+        ["account", p, "--remove", token.id] for p in ("ann", "bob")]
+
+
+def test_a_shared_account_whose_name_is_taken_gets_a_number(tmp_path, monkeypatch):
+    s, token, _, _ = share_host(tmp_path, monkeypatch)
+    got = asyncio.run(s.h_account_create(ADMIN, {"provider": "claude", "label": "Team token",
+                                                 "account_id": "claude-ee33ff"}))
+    assert got["id"] == "claude-ee33ff" and got["label"] == "Team token 2"

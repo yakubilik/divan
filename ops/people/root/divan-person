@@ -582,7 +582,10 @@ async def main():
     if aid not in have:
         await _protocol(cfg, "account.create", {"provider": "claude", "label": label, "account_id": aid})
     elif have[aid].get("label") != label:
-        await _protocol(cfg, "account.rename", {"account_id": aid, "label": label})
+        try:
+            await _protocol(cfg, "account.rename", {"account_id": aid, "label": label})
+        except SystemExit:
+            pass                      # a name taken there: it keeps the one it has
     await _protocol(cfg, "account.login", {"account_id": aid, "method": "api_key", "api_key": key})
     for a in (await _protocol(cfg, "account.list", {})).get("accounts", []):
         if a.get("id") == aid and a.get("logged_in"):

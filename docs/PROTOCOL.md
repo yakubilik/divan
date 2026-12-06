@@ -1393,10 +1393,16 @@ have it.
 
 Only the admin may ask: the asking device is config.people's first name's (any
 device where nobody is listed), and this daemon can run
-`sudo -n /usr/local/sbin/divan-person list` — a person's daemon cannot. Otherwise
-`not_allowed`. Only a token or key the daemon keeps can be shared; a browser
+`sudo -n /usr/local/sbin/divan-person list` — a person's daemon cannot, and one whose
+user is on that list is a person's even where its sudo can. Otherwise `not_allowed`. Only a token or key the daemon keeps can be shared; a browser
 sign-in is `needs_token` (its refresh token is single-use, so two daemons with
 copies sign each other out), and the computer's own account is `default_account`.
+
+A person whose own account has the same name gets the shared one with a number
+after it. `account.delete` of a shared account takes it back from everyone first,
+and is `still_shared` (saying from whom) while that did not work for somebody.
+Taking a sign-in back deletes their copies; it does not revoke the token, which
+keeps working for its year for anyone who read it from their own config.
 
 ### Codex structured approvals
 

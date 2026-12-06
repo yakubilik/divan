@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import codecs
+import getpass
 import hashlib
 import json
 from datetime import datetime
@@ -650,7 +651,9 @@ class LoginSession:
         self._partial += self._decoder.decode(chunk)
         *complete, self._partial = re.split(r"\r\n?|\n", self._partial)
         for raw in complete:
-            line = self._divert(ANSI_RE.sub("", CURSOR_RE.sub(" ", raw)))
+            # Whatever the markers missed (a redraw, a second token after the
+            # end marker) is masked all the same.
+            line = TOKEN_RE.sub("[token]", self._divert(ANSI_RE.sub("", CURSOR_RE.sub(" ", raw))))
             if line.strip():
                 self.lines.append(line)
 
@@ -1669,7 +1672,9 @@ async def person_tool(*args: str, stdin: str | None = None,
 async def mac_people() -> list[str] | None:
     """Everyone with a daemon of their own on this Mac, by `divan-person
     list`; None where this daemon may not run it — a person's, or a Mac that
-    is not shared at all, where nothing is run."""
+    is not shared at all, where nothing is run. A person whose user may sudo
+    without a password can run it too, so a daemon whose user is on the list
+    is a person's all the same."""
     if not Path(PERSON_TOOL[-1]).exists():
         return None
     try:
@@ -1679,7 +1684,8 @@ async def mac_people() -> list[str] | None:
     if status != 0:
         return None
     names = [line.split()[0] for line in out.splitlines() if line.split()]
-    return [n for n in names if PERSON_NAME_RE.fullmatch(n)]
+    names = [n for n in names if PERSON_NAME_RE.fullmatch(n)]
+    return None if getpass.getuser() in names else names
 
 
 def person_label(label: str, fallback: str) -> str:

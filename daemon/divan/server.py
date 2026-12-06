@@ -4586,10 +4586,17 @@ class Server:
 
     async def h_account_create(self, dev: Device, d: dict) -> dict:
         label = str(d.get("label") or "").strip()[:40]
-        self._check_label(d.get("provider", ""), label)
         aid = d.get("account_id")
         if aid is not None and (not isinstance(aid, str) or aid in self.accounts):
             raise Err("bad_request", "that account id is taken")
+        if aid is not None:
+            # A sign-in the admin shares is nobody's choice of name here: one
+            # already taken gets a number rather than refusing the share.
+            base, n = label[:37], 2
+            while any(a.provider == d.get("provider") and a.label.strip().casefold() == label.casefold()
+                      for a in self.accounts.values()):
+                label, n = f"{base} {n}", n + 1
+        self._check_label(d.get("provider", ""), label)
         a = acct.new_account(d.get("provider", ""), label, aid)
         self.accounts[a.id] = a
         self._save_accounts()
@@ -4785,6 +4792,14 @@ class Server:
             raise Err("account_gone", "that account was removed")
         if not a.home:
             raise Err("default_account", "this computer's own account cannot be removed")
+        if a.shared_with:
+            # Gone from here, it could no longer be taken back from them.
+            done, failed = await self._person_accounts(list(a.shared_with), "--remove", a.id)
+            a.shared_with = [p for p in a.shared_with if p not in done]
+            if failed:
+                self._save_accounts()
+                raise Err("still_shared", "could not take it back from "
+                          + ", ".join(f"{p} ({why})" for p, why in failed.items()))
         await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
@@ -4842,8 +4857,11 @@ class Server:
             if isinstance(r, BaseException):
                 failed[person] = str(r)[:200]
             elif r[0] != 0:
+                # The helper's own last line only says it failed; the line
+                # before it, from that person's daemon, says why.
                 said = (r[2].strip() or r[1].strip()).splitlines()
-                failed[person] = (said[-1] if said else f"divan-person exited {r[0]}")[:200]
+                why = [s for s in said if not s.startswith("divan-person:")] or said
+                failed[person] = (why[-1] if why else f"divan-person exited {r[0]}")[:200]
             else:
                 done.append(person)
         if stdin:
