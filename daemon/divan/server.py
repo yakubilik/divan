@@ -5294,6 +5294,8 @@ class Server:
             return
         found = await asyncio.to_thread(boarddoor.clones, list(self.cfg.allowed_roots))
         if await asyncio.to_thread(self.db.divan.adopt_company, self._company[1], found):
+            log.info("the company's products: %s",
+                     ", ".join(p["slug"] for p in self._company[1]) or "none")
             await asyncio.to_thread(self.db._file_unfiled)
 
     async def company_loop(self) -> None:
