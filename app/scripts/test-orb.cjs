@@ -192,9 +192,10 @@ const OLD = [
 ];
 for (const [file, re] of OLD) ok(`${file}: no Spinner where an agent works`, !re.test(src(file)));
 
-// The loading that is not an agent keeps its Spinner, place for place.
+// The loading that is not an agent keeps its Spinner, place for place. The
+// chat screen's third is the mic button while dictation opens or finishes.
 const KEPT = {
-  'app/chat/[id].tsx': 2, 'app/chat/index.tsx': 1, 'app/login-web.tsx': 2, 'app/move-signin.tsx': 2,
+  'app/chat/[id].tsx': 3, 'app/chat/index.tsx': 1, 'app/login-web.tsx': 2, 'app/move-signin.tsx': 2,
   'app/office.tsx': 1, 'app/screen.tsx': 1, 'app/ticket/[id].tsx': 3, 'app/ticket-about/[id].tsx': 1,
   'src/components/chat.tsx': 2, 'src/components/plane.tsx': 1,
 };
