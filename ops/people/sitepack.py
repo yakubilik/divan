@@ -66,7 +66,9 @@ DEFAULTS: dict = {
         "loopback_ports": [],             # the admin's own loopback doors (link door, gateways)
         "browser_ports": [9222],          # DevTools ports of the admin's browsers
     },
-    "people": {"group": "divanpeople", "first_port": 8801, "last_port": 8899},
+    # default_lang: the language a new person's panel and app open in
+    # (config.toml `default_lang`, `en` or `tr`); empty, their device's.
+    "people": {"group": "divanpeople", "first_port": 8801, "last_port": 8899, "default_lang": ""},
     "paths": {
         "code": "/opt/divan",
         "hermes": "/opt/hermes",
@@ -300,6 +302,8 @@ def check(s: dict) -> None:
     first, last = _port(p["first_port"], "people.first_port"), _port(p["last_port"], "people.last_port")
     if first > last:
         raise SiteError("people.first_port is above people.last_port")
+    if p["default_lang"] not in ("", "en", "tr"):
+        raise SiteError("people.default_lang: en, tr or empty")
     for k, v in s["paths"].items():
         if k == "chrome_app" and v == "":
             continue
@@ -394,6 +398,7 @@ def conf_values(s: dict, pack: Path) -> Dict[str, str]:
         "ADMIN_LOOPBACK_PORTS": ints(a["loopback_ports"]), "ADMIN_BROWSER_PORTS": ints(a["browser_ports"]),
         "GROUP": s["people"]["group"],
         "FIRST_PORT": str(s["people"]["first_port"]), "LAST_PORT": str(s["people"]["last_port"]),
+        "PEOPLE_DEFAULT_LANG": s["people"]["default_lang"],
         "CODE": p["code"], "HERMES": p["hermes"], "BRAIN": p["brain"], "BROWSERS": p["browsers"],
         "CHROME": p["browsers"] + "/chrome-bin", "CHROME_APP": p["chrome_app"],
         "REPOS": p["repos"], "SPOOL": p["requests"], "DOCUMENTS": p["documents"],
