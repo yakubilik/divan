@@ -400,6 +400,10 @@ class Config:
     # unset). `via` is where this machine itself dials Plane when it cannot
     # reach `url`: a local port that leads there. Written by hand.
     plane: dict = field(default_factory=dict)
+    # The person's passwords: a Vaultwarden account this daemon signs in to
+    # (vault.py). `url`, `email`, and `password_item`, the keychain item that
+    # holds the account's master password. Written by hand.
+    vault: dict = field(default_factory=dict)
 
     # ── persistence ────────────────────────────────────────────────────────
     @classmethod
@@ -451,6 +455,8 @@ class Config:
         cfg.pool = pool if isinstance(pool, dict) else {}
         if not isinstance(cfg.plane, dict):
             cfg.plane = {}
+        if not isinstance(cfg.vault, dict):
+            cfg.vault = {}
         cfg._devices_mtime = _mtime(CONFIG_PATH)
         cfg._disk_ids = set(devices)
         # The port of a second daemon on the same machine, beside DIVAN_HOME.
@@ -545,6 +551,7 @@ class Config:
             "demo": self.demo,
             "scrub_extra_paths": self.scrub_extra_paths,
             "plane": self.plane,
+            "vault": self.vault,
         }
         # A temporary file of this write's own, made 0600: one fixed name
         # shared by every process was a file another writer could replace or
@@ -792,6 +799,9 @@ class Config:
         plane = raw.get("plane", {})
         if isinstance(plane, dict):
             self.plane = plane
+        vault = raw.get("vault", {})
+        if isinstance(vault, dict):
+            self.vault = vault
         # What still asks the phone is only ever written by hand too, and was lost the
         # same way: on 4 Nov 2026 config.toml had all three categories back although
         # Yakup had kept only money on 28 Oct — a running daemon saves its own copy

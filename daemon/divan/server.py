@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values
+from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -226,6 +226,8 @@ PART_CHARS = 32 * 1024
 # Answers that say "this socket is alive" and nothing else. They go out ahead of
 # whatever is queued for the client (see Outbox).
 URGENT_TYPES = {"ping"}
+#: Answers that carry a secret on purpose, so the keychain masker leaves them alone.
+UNSCRUBBED_TYPES = {"secret.copy", "vault.reveal"}
 
 
 async def _body_chunks(request: Request, limit: int):
@@ -405,6 +407,8 @@ class Server:
         # Whether the items chats shared before this start are watched again
         # (`_keep_secret_values`).
         self._shares_seeded = False
+        # The person's passwords, on the Vaultwarden account `[vault]` names.
+        self.vault = vaultmod.Vault(lambda: self.cfg.vault)
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
@@ -1882,7 +1886,7 @@ class Server:
 
         A known keychain value is blanked in it (secret_values.py): a chat
         list or a history stored before the value was known is sent without
-        it too. `scrub=False` is for the `secret.copy` answer alone.
+        it too. `scrub=False` is for the answers in UNSCRUBBED_TYPES alone.
         """
         if label is None:
             label = (f"event {payload.get('event')}" if payload.get("type") == "event"
@@ -3738,9 +3742,9 @@ class Server:
             log.warning("%s failed: %s", typ, exc)
             out = {"id": rid, "type": "error",
                    "data": {"message": str(exc), "code": getattr(exc, "code", None)}}
-        # `secret.copy` answers with a shared key's value: that is what it is for.
+        # `secret.copy` and `vault.reveal` answer with a value: that is what they are for.
         await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}",
-                           scrub=typ != "secret.copy")
+                           scrub=typ not in UNSCRUBBED_TYPES)
 
     # ── handlers ───────────────────────────────────────────────────────────
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
@@ -3757,6 +3761,31 @@ class Server:
             raise secret_share.ShareError("that key is no longer in the keychain", "secret_gone")
         log.info("chat %s: shared key %s copied on %s", chat_id, service, dev.name)
         return {"value": value, "expires": shared + secret_share.TTL_S}
+
+    async def h_vault_list(self, dev: Device, d: dict) -> dict:
+        """The person's login items and the collections they may share into,
+        without a single password (`vault.py`)."""
+        return await self.vault.listing()
+
+    async def h_vault_reveal(self, dev: Device, d: dict) -> dict:
+        """One item's password and notes, answered on this socket only: never
+        logged, never an event."""
+        item_id = str(d.get("id") or "")
+        answer = await self.vault.reveal(item_id)
+        log.info("vault item %s opened on %s", item_id, dev.name)
+        return answer
+
+    async def h_vault_save(self, dev: Device, d: dict) -> dict:
+        """Add an item (into a collection, to share it), or change one."""
+        answer = await self.vault.save(d)
+        log.info("vault item %s %s on %s", answer["id"], "changed" if d.get("id") else "added", dev.name)
+        return answer
+
+    async def h_vault_delete(self, dev: Device, d: dict) -> dict:
+        item_id = str(d.get("id") or "")
+        await self.vault.delete(item_id)
+        log.info("vault item %s moved to the trash on %s", item_id, dev.name)
+        return {}
 
     #: Notes a client may write into the daemon's log in a minute, per device.
     NOTES_PER_MIN = 20

@@ -829,6 +829,24 @@ the CLI closes and when the daemon starts. A row is lit, worst news first: await
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
 
+## Passwords
+
+The person's passwords live in a Vaultwarden account the daemon signs in to
+(`daemon/divan/vault.py`, `[vault]` in config.toml). The daemon decrypts; a
+client never sees a key, and sees a password only on `vault.reveal`.
+
+| type | data | answer |
+|---|---|---|
+| `vault.list` | `{}` | `{items: [{id, name, username, uri, has_password, has_notes, shared, collections, edit, revised}], collections: [{id, name, org, read_only}], unreadable}`. No password and no notes in it. `shared` is an item in an organization's collection, seen by every member given it; `edit` false is one this account may only read. `unreadable` counts items that did not decrypt and are left out |
+| `vault.reveal` | `{id}` | `{password, notes}`, on this socket only: never an event, never logged, not masked |
+| `vault.save` | `{id?, name?, username?, password?, uri?, notes?, collection_id?}` | `{id}`. Without `id`, a new item (`name` required), into `collection_id` to share it, else the account's own. With `id`, a field left out stays as it was, and a replaced password goes into the item's history. An item does not move between the account's own vault and a collection |
+| `vault.delete` | `{id}` | `{}`; the item goes to the server's trash |
+
+Errors carry a `code`: `vault_not_set_up` (no `[vault]` here), `vault_unreachable`,
+`vault_auth`, `vault_no_password` (the master password is not in the keychain),
+`vault_kdf`, `vault_missing`, `vault_read_only`, `vault_invalid`, `vault_refused`,
+`vault_crypto`.
+
 ## Handovers
 
 An agent whose browser needs a person runs `divan handover` and blocks:
