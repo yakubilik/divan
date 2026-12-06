@@ -572,14 +572,14 @@ def test_a_real_install_keeps_them_apart(tmp_path, monkeypatch):
     a = agent_memory.attach("user:alpha", "chat-a", str(tmp_path))
     b = agent_memory.attach("user:beta", "chat-b", str(tmp_path))
     assert a and b and a.review["skills_every"] == 0
-    _, out = _call(a.server, [_add("Alpha fact."), _add("Owner prefers short answers.", "user")])
+    _, out = _call(a.server, [_add("Alpha fact."), _add("Short answers are wanted.", "user")])
     assert all(r["success"] for r in out)
     big = "Filler " + "z" * 1000
     _, out = _call(b.server, [_add(f"{i} {big}") for i in range(3)])
     assert [r["success"] for r in out] == [True, True, False] and "current_entries" in out[2]
     assert "Alpha fact." in agent_memory.attach("user:alpha", "c", str(tmp_path)).prompt
     beta = agent_memory.attach("user:beta", "c", str(tmp_path)).prompt
-    assert "Alpha fact." not in beta and "Owner prefers short answers." in beta
+    assert "Alpha fact." not in beta and "Short answers are wanted." in beta
     assert not (tmp_path / "hermes-home" / "memories" / "MEMORY.md").exists()
 
 
