@@ -67,6 +67,9 @@ class ProviderConfig:
     ask_for: list[str] | None = None
     # Config.approval_timeout_s: a hook has to outlive it (`ClaudeProvider._options`).
     approval_timeout_s: int = 900
+    # Variables the daemon adds to the agent's environment: SUDO_ASKPASS when
+    # `sudo_secret` is set (askpass.py). Empty adds nothing.
+    extra_env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
