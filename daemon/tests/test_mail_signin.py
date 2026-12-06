@@ -55,7 +55,8 @@ def test_a_short_link_names_its_sign_in_once_it_has_redirected():
                 "https://evil.example\\@claude.ai/oauth/authorize?client_id=cli1&state=s1",
                 "https://u:p@claude.ai/oauth/authorize?client_id=cli1&state=s1",
                 "https://claude.ai:8443/oauth/authorize?client_id=cli1&state=s1",
-                "https://[x/oauth/authorize?client_id=cli1"):
+                "https://[x/oauth/authorize?client_id=cli1",
+                "https://claude.ai/login?returnTo=%2F%2F%5Bx%2Foauth%2Fauthorize%3Fclient_id%3Dcli1"):
         assert M.authorize_request(url) is None, url
 
 

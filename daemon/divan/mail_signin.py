@@ -196,7 +196,10 @@ def authorize_request(url: str) -> str | None:
         return None
     if not _claude_page(url, "/oauth/authorize"):
         back = (urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("returnTo") or [""])[0]
-        url = urllib.parse.urljoin(url, back) if back else ""
+        try:
+            url = urllib.parse.urljoin(url, back) if back else ""
+        except ValueError:
+            return None
         if not _claude_page(url, "/oauth/authorize"):
             return None
     return url if same_client(url, url) else None
@@ -630,7 +633,8 @@ class MailSignIn:
             log.info("mail sign-in: code read off the e-mailed link")
             value = code
         if not await self.tab.eval(f"({FILL_JS})('input#code', {json.dumps(value)})"):
-            return False                     # the code box is gone; the next look says what is there
+            self.waiting = False             # the code box is gone; ask again when it is back
+            return False
         log.info("mail sign-in: code entered")
         await asyncio.sleep(0.4)
         await self.tab.eval(CLICK_CONTINUE_JS)
