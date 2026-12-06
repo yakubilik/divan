@@ -660,7 +660,11 @@ def _server(tmp, monkeypatch):
     from divan.config import Config
 
     monkeypatch.setattr(servermod, "DB_PATH", tmp / "daemon.sqlite")
-    srv = servermod.Server(Config.load())
+    cfg = Config.load()
+    # The digest runs in the first root; the default, ~/projects, is not
+    # there on a CI runner.
+    cfg.allowed_roots = [str(tmp)]
+    srv = servermod.Server(cfg)
     told, pushed = [], []
 
     async def hear(msg):
