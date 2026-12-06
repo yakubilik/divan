@@ -430,20 +430,22 @@ function toolSummary(tool: string, input: any): string {
 
 const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'WebSearch', 'WebFetch', 'LS', 'Read']);
 
-/** A finished run of tool calls, folded into one line until it is asked for.
+/** A run of tool calls, folded into one line until it is asked for.
  *  `Ran 5 commands` beats five cards between two sentences. */
 export function ToolGroup({ items }: { items: { key: string; data: any; result?: any }[] }) {
   const T = useT();
   const c = useColors();
   const [open, setOpen] = useState(false);
   const failed = items.filter((i) => i.result?.is_error).length;
+  const running = items.some((i) => !i.result);
   const allBash = items.every((i) => i.data.tool === 'Bash');
   const allSearch = items.every((i) => SEARCH_TOOLS.has(i.data.tool));
-  const label = allBash ? T('ranCommands', { n: items.length }) : allSearch ? T('ranSearches', { n: items.length }) : T('ranTools', { n: items.length });
+  const one = items.length === 1;
+  const label = T(allBash ? (one ? 'ranCommand' : 'ranCommands') : allSearch ? (one ? 'ranSearch' : 'ranSearches') : one ? 'ranTool' : 'ranTools', { n: items.length });
   return (
     <View style={{ gap: 12 }}>
       <Pressable onPress={() => setOpen((o) => !o)} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 }}>
-        <Icon name={allSearch && !allBash ? 'search' : 'terminal'} size={16} color={c.muted} />
+        {running ? <AgentOrb state="working" /> : <Icon name={allSearch && !allBash ? 'search' : 'terminal'} size={16} color={c.muted} />}
         <Text style={{ fontSize: 13, color: c.muted }}>
           {label}{failed ? <Text style={{ color: c.danger }}> · {T(failed === 1 ? 'nError' : 'nErrors', { n: failed })}</Text> : null}
         </Text>

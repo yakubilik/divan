@@ -241,8 +241,8 @@ const ready = (async () => {
     const off = R.render('dark', h(ChatPlace));
     stand({ residents: [] });
     const none = R.render('dark', h(ChatPlace));
-    checks.push(['strip: none while the computer is offline, and none on a computer with no agents',
-      !off.includes('Hermes') && !none.includes('>Agents<')]);
+    checks.push(['strip: drawn from the known roster while the computer is offline, none on a computer with no agents',
+      off.includes('Hermes') && !none.includes('>Agents<')]);
   }
 
   // ── 2 · a card opens the home chat at the message ────────────────────────

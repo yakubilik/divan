@@ -405,12 +405,12 @@ const en = {
   prefillsPage: 'Pre-fills the sign-in page.',
   ranCommands: 'Ran {n} commands',
   ranSearches: 'Ran {n} searches',
+  ranCommand: 'Ran 1 command', ranSearch: 'Ran 1 search', ranTool: 'Ran 1 tool',
   returning: 'Returning…',
   skillsWhere: "Skills are written to the account's folder.",
   toolInput: 'Input',
   toolOutput: 'Output',
   uploadsLimits: 'Up to 4 photos · videos up to 120 s',
-  worksInLabel: 'Working in ',
   // An empty chat opens on one of these, picked at random; `{name}` is
   // ", <name>" or nothing.
   hello1: "What's up{name}?", hello2: 'What are we building today{name}?', hello3: 'Where were we{name}?',
