@@ -174,3 +174,45 @@ def test_an_ordinary_error_is_not_moved():
         assert db.get_chat(s.chat_id)["account_id"] == "claude-a"
         assert "turn.error" in events and "account.switched" not in events
     asyncio.run(go())
+
+
+def test_a_refusal_the_windows_do_not_show_moves_through_the_real_pool():
+    """6 Dec 2026: the pool's plan once stayed on any sign-in whose stored
+    windows read as allowed, which is exactly the sign-in a monthly spend
+    limit refuses. Through the real `Server._pool_next_for`, with the quiet
+    retry spent on a second refusal, the chat must still move."""
+    from divan import server as server_mod
+    from divan.accounts import Account
+
+    accounts = {aid: Account(id=aid, provider="claude", label=aid, home=f"/tmp/{aid}", created_at=i)
+                for i, aid in enumerate(("claude-a", "claude-b"))}
+
+    async def go():
+        db, s, calls, events = _setup([_refused(), _refused(), _ok()], [])
+        s._windows_allow = lambda _aid: True     # nothing on record backs the refusal
+
+        class Host:
+            pass
+        host = Host()
+        host.db, host.accounts, host.limits = db, accounts, {}
+        host.sessions = type("S", (), {"sessions": {s.chat_id: s}})()
+        host._credential_writes = set()
+        host.pool = Pool(Settings.from_dict({"enabled": True}), lambda: accounts, lambda _key: [])
+        for name in ("_pool_on", "_pool_pick", "_pool_plan", "_pool_next", "_pool_next_for",
+                     "_recheck_blocked", "_pool_codex"):
+            setattr(host, name, getattr(Server, name).__get__(host))
+        s.pool_next = host._pool_next_for
+        s._provider_quota_generation = db.quota_generation("claude-a")
+        await s._run(None, None, continuation=True)
+        chat = db.get_chat(s.chat_id)
+        assert chat["account_id"] == "claude-b"
+        assert "account.switched" in events and "turn.error" not in events
+        assert len(calls) == 3 and sessmod.HANDOVER_NOTE in calls[2][1]
+
+    real_refresh, real_delay = server_mod.acct.refresh, sessmod.LIMIT_BLIP_DELAY_S
+    server_mod.acct.refresh = lambda a: (setattr(a, "logged_in", True), a)[1]
+    sessmod.LIMIT_BLIP_DELAY_S = 0.0
+    try:
+        asyncio.run(go())
+    finally:
+        server_mod.acct.refresh, sessmod.LIMIT_BLIP_DELAY_S = real_refresh, real_delay

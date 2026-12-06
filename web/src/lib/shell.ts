@@ -23,6 +23,7 @@
 import type { DivanView, MergedProject } from './divan';
 import { stuck } from './divan';
 import type { State } from './theme';
+import { t as tl } from './i18n';
 
 /** The three. */
 export type Place = 'dashboard' | 'chat' | 'machine';
@@ -58,7 +59,7 @@ export const PLACE_ICON: Record<Place, string> = {
 
 /** …and the name beside it, which is the frames' own word for each. */
 export const PLACE_LABEL: Record<Place, string> = {
-  dashboard: 'Dashboard', chat: 'Chat', machine: 'Machine',
+  get dashboard() { return tl('shellDashboard'); }, get chat() { return tl('chatMenu'); }, get machine() { return tl('shellMachine'); },
 };
 
 /** A page of the Machine place: the row in the side panel, and the screen it
@@ -86,36 +87,36 @@ export interface MachineRow {
  *  the half of "findable, forgettable" a list of bare words is missing. */
 export const MACHINE_ROWS: MachineRow[] = [
   {
-    view: 'machines', label: 'Machines', icon: 'cpu',
-    note: 'every paired computer, what it is running and how full its plans are',
+    view: 'machines', get label() { return tl('shellMachines'); }, icon: 'cpu',
+    get note() { return tl('shellEveryPairedComputerWhat'); },
   },
   {
-    view: 'executors', label: 'Executors', icon: 'users',
-    note: 'who can do work, where they are and what they are on',
+    view: 'executors', get label() { return tl('shellExecutors'); }, icon: 'users',
+    get note() { return tl('shellWhoCanDoWork'); },
   },
   {
-    view: 'terminal', label: 'Terminal', icon: 'terminal',
-    note: 'every chat at once, and the ticket queue',
+    view: 'terminal', get label() { return tl('shellTerminal'); }, icon: 'terminal',
+    get note() { return tl('shellEveryChatAtOnce'); },
   },
   {
-    view: 'screen', label: 'Remote screen', icon: 'monitor',
-    note: "this computer's own screen, watched and driven",
+    view: 'screen', get label() { return tl('shellRemoteScreen'); }, icon: 'monitor',
+    get note() { return tl('shellThisComputerSOwn'); },
   },
   {
-    view: 'accounts', label: 'Accounts & sign-ins', icon: 'key',
-    note: 'what the agents work through, and which of them is expiring',
+    view: 'accounts', get label() { return tl('shellAccountsSignIns'); }, icon: 'key',
+    get note() { return tl('shellWhatTheAgentsWork'); },
   },
   {
-    view: 'quota', label: 'Quota thresholds', icon: 'gauge',
-    note: 'when a thin plan is said in amber, and when new work stops being started',
+    view: 'quota', get label() { return tl('shellQuotaThresholds'); }, icon: 'gauge',
+    get note() { return tl('shellWhenAThinPlan'); },
   },
   {
-    view: 'admin', label: 'Admin', icon: 'shield',
-    note: 'the update, the logs, the keys and what an agent may open',
+    view: 'admin', get label() { return tl('shellAdmin'); }, icon: 'shield',
+    get note() { return tl('shellTheUpdateTheLogs'); },
   },
   {
-    view: 'settings', label: 'Settings', icon: 'gear', shortcut: '⌘,',
-    note: 'appearance, what a new chat opens with, and the tools',
+    view: 'settings', get label() { return tl('settings'); }, icon: 'gear', shortcut: '⌘,',
+    get note() { return tl('shellAppearanceWhatANew'); },
   },
 ];
 
@@ -135,13 +136,13 @@ export const MACHINE_ROWS: MachineRow[] = [
 export interface MachineAside { view: View; under: View; label: string }
 
 export const MACHINE_ASIDE: MachineAside[] = [
-  { view: 'fleet', under: 'machines', label: 'Sessions and plan limits' },
-  { view: 'projects', under: 'machines', label: 'Folders' },
-  { view: 'update', under: 'admin', label: 'Update' },
-  { view: 'preferences', under: 'settings', label: 'This computer' },
-  { view: 'tools', under: 'settings', label: 'Tools' },
-  { view: 'security', under: 'settings', label: 'Security' },
-  { view: 'about', under: 'settings', label: 'About' },
+  { view: 'fleet', under: 'machines', get label() { return tl('shellSessionsAndPlanLimits'); } },
+  { view: 'projects', under: 'machines', get label() { return tl('shellFolders'); } },
+  { view: 'update', under: 'admin', get label() { return tl('shellUpdate'); } },
+  { view: 'preferences', under: 'settings', get label() { return tl('shellThisComputer'); } },
+  { view: 'tools', under: 'settings', get label() { return tl('shellTools'); } },
+  { view: 'security', under: 'settings', get label() { return tl('shellSecurity'); } },
+  { view: 'about', under: 'settings', get label() { return tl('shellAbout'); } },
 ];
 
 /** Which row of the drawer is filled while a page is on screen: its own, or —
@@ -168,16 +169,16 @@ export function placeOf(view: View): Place {
  *  it. Written down so that a check can hold the new shell to it: three places
  *  and one list have to reach all eight, or something was dropped in the move. */
 export const OLD_PANEL: { view: View; was: string }[] = [
-  { view: 'chats', was: 'Chats' },
-  { view: 'terminal', was: 'Terminal' },
-  { view: 'screen', was: 'Screen' },
-  { view: 'fleet', was: 'Panel' },
-  { view: 'projects', was: 'Projects' },
+  { view: 'chats', get was() { return tl('chats'); } },
+  { view: 'terminal', get was() { return tl('shellTerminal'); } },
+  { view: 'screen', get was() { return tl('shellScreen'); } },
+  { view: 'fleet', get was() { return tl('shellPanel'); } },
+  { view: 'projects', get was() { return tl('shellProjects'); } },
   // The two the drawer took the names of: the frames' Admin and Settings are
   // pages of rows, and what the old panel called Admin and Settings — the pull
   // and the restart, every default a new chat takes — is a page under each.
-  { view: 'update', was: 'Admin' },
-  { view: 'preferences', was: 'Settings' },
+  { view: 'update', get was() { return tl('shellAdmin'); } },
+  { view: 'preferences', get was() { return tl('settings'); } },
 ];
 
 /** …and whether the shell can get to one: it is a place's own page, or a row of
@@ -227,7 +228,6 @@ export interface Chip {
   selected: boolean;
 }
 
-export const ALL_LABEL = 'All';
 
 /** How a product's chip is coloured. Red where an agent stopped or was turned
  *  down, amber where something is waiting for a person, grey where the numbers
@@ -255,7 +255,7 @@ export function allState(view: DivanView): State {
  *  key that is no longer in the view — a product on a machine that has been
  *  unpaired — leaves the All chip selected rather than nothing. */
 export function chips(view: DivanView, selected: string | null,
-                      allLabel: string = ALL_LABEL): Chip[] {
+                      allLabel: string = tl('shellAll')): Chip[] {
   const known = selected != null && view.projects.some((p) => p.key === selected);
   return [
     { key: null, label: allLabel, state: allState(view), selected: !known },
@@ -295,8 +295,10 @@ export function searchWithProject(search: string, key: string | null): string {
 // ── the four tabs (HANDOVER §4.9) ───────────────────────────────────────────
 
 /** One tab of the Machine place, and every page that sits under it. The first
- *  page is the tab's own and the one it opens on; the rest are drawn as a
- *  second, quieter row of links under the tabs. */
+ *  page is the tab's own and the one it opens on; the rest have no link of
+ *  their own (the row of sub-page links went on 6 Dec 2026: "only the computer
+ *  picker stays"). They are opened from the tab's page, or by address, and
+ *  keep their tab lit and its marks. */
 export interface MachineTab {
   key: 'machines' | 'accounts' | 'terminal' | 'settings';
   label: string;
@@ -306,45 +308,31 @@ export interface MachineTab {
 /** Computers · Accounts · Terminal · Settings — the phone's four tabs, the four
  *  things a person comes here for (Yakup, 7 Nov 2026: "I can't find anything").
  *  Everything about a computer is under Computers: its screen, its folders,
- *  what it is running, its update. The sign-ins and the plan they spend are
+ *  what it is running. The sign-ins and the plan they spend are
  *  Accounts — managed right there: add, sign in, rename, sign out. Settings
  *  is what a new chat opens with and how this browser looks (General), the
- *  tools, which folders an agent may open, what the computer is, and the pages
- *  nobody opens daily (who is working, the agents). Each was a section of a
- *  side menu inside a page inside a tab; now each is a page under the tab.
+ *  tools, which folders an agent may open, what the computer is, and its
+ *  update.
  *
  *  Admin left the tabs: every row of it was a link to one of these pages. Its
  *  address still opens it.
  *
  *  Tools and Security left the row under Settings on 26 Nov 2026 ("too
- *  complicated, I cannot find the thing I came for"): both were a card of facts
- *  nobody changes, and they are now two cards of This computer. Their addresses
- *  still open that page. */
+ *  complicated, I cannot find the thing I came for"), and the whole row went
+ *  on 6 Dec 2026. Computers opens its other pages from its own buttons: a
+ *  row's Screen and Folders, the quota's Change and Plan limits, the
+ *  executors' All. Settings is
+ *  one page: General, This computer with its tools and security, and the
+ *  update. The old addresses still open their page. */
 export const MACHINE_TABS: MachineTab[] = [
-  { key: 'machines', label: 'Computers', pages: ['machines', 'screen', 'projects', 'fleet', 'update'] },
-  { key: 'accounts', label: 'Accounts', pages: ['accounts', 'quota'] },
-  { key: 'terminal', label: 'Terminal', pages: ['terminal'] },
-  { key: 'settings', label: 'Settings', pages: ['settings', 'about', 'executors'] },
+  { key: 'machines', get label() { return tl('shellComputers'); }, pages: ['machines', 'screen', 'projects', 'fleet', 'quota', 'executors'] },
+  { key: 'accounts', get label() { return tl('accounts'); }, pages: ['accounts'] },
+  { key: 'terminal', get label() { return tl('shellTerminal'); }, pages: ['terminal'] },
+  { key: 'settings', get label() { return tl('settings'); }, pages: ['settings', 'about', 'tools', 'security', 'update'] },
 ];
-
-/** What a page is called in the row under its tab, where that differs from
- *  its row in the old drawer. */
-const SUB_LABEL: Partial<Record<View, string>> = {
-  machines: 'Computers', fleet: 'Sessions', accounts: 'Sign-ins', screen: 'Remote screen',
-  settings: 'General', about: 'This computer',
-};
 
 /** Which tab a page is under. A view no tab names is the first tab's, which is
  *  also where the place opens. */
 export function machineTab(view: View): MachineTab {
-  // The two pages folded into This computer are still under Settings.
-  const page = view === 'tools' || view === 'security' ? 'about' : view;
-  return MACHINE_TABS.find((t) => t.pages.includes(page)) ?? MACHINE_TABS[0];
-}
-
-/** What a page is called in the row under its tab. */
-export function machinePageLabel(view: View): string {
-  return SUB_LABEL[view] ?? MACHINE_ROWS.find((r) => r.view === view)?.label
-    ?? MACHINE_ASIDE.find((a) => a.view === view)?.label
-    ?? view;
+  return MACHINE_TABS.find((t) => t.pages.includes(view)) ?? MACHINE_TABS[0];
 }

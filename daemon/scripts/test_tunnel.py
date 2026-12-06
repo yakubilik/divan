@@ -434,6 +434,45 @@ def main() -> None:
         check(any(ln.startswith("device connected: laptop") and ME in ln for ln in logged),
               "the connection log names the mail", repr(logged))
 
+        print("\n7b. a sign-in pairs the panel by itself")
+        site = "beyin.example.com"
+
+        def pair(via: str | None = ROAMING, host: str = site, origin: str | None = "", **kw):
+            headers = {**carrying(via, kw.get("access", signed()), None), "Host": host}
+            if origin is not None:
+                headers["Origin"] = origin or f"https://{host}"
+            return client.post("/tunnel/pair", headers=headers)
+
+        before = set(Config.load().devices)
+        refused = [pair(None).status_code, pair(HOUSE, access=signed(email="you@example.com")).status_code,
+                   pair(origin=None).status_code, pair(origin="https://evil.example").status_code]
+        check(refused == [404, 403, 403, 403] and set(Config.load().devices) == before,
+              "off the tunnel, a mail off the list, no Origin or another site's: no device", repr(refused))
+        first, again = pair(), pair(HOUSE)
+        made = set(Config.load().devices) - before
+        got = first.json()
+        check(first.status_code == 200 and again.json() == got and made == {got["d"]},
+              "a listed mail gets one tunnel device for this hostname, and the same one again", repr(made))
+        dev = Config.load().devices[got["d"]]
+        check(dev.tunnel and dev.access_for == f"{ME} {site}" and first.headers["cache-control"] == "no-store",
+              "made as `web --at` makes them, and not cached", repr(dev))
+        check(ws_code(client, got["t"], ROAMING, access=signed()) == 0
+              and ws_close(client, got["t"])[1] == "tunnel_only",
+              "its token opens the tunnel, and only the tunnel")
+        other = pair(host="other.example.com").json()
+        check(other["d"] != got["d"], "another hostname is another device")
+        configure(tunnel_access_emails=[])
+        check(pair(HOUSE).status_code == 404 and both(access=signed()) == [0, 200],
+              "Access without a mail list pairs nothing, though the listed address still gets in")
+        configure(tunnel_access_emails=["Me@Example.com"])
+        srv.cfg.revoke(got["d"])
+        fresh = pair().json()
+        check(fresh["d"] != got["d"] and ws_close(client, got["t"], ROAMING, access=signed())[1] == "revoked"
+              and ws_code(client, fresh["t"], ROAMING, access=signed()) == 0,
+              "a revoked one stays revoked, and the next sign-in is given a new one")
+        for d in (fresh["d"], other["d"]):
+            srv.cfg.revoke(d, remember=False)
+
     published = None
     srv, client = start()
     with client:

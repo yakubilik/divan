@@ -1,4 +1,4 @@
-import { t } from './i18n';
+import { setComputerLang, t } from './i18n';
 import { create } from 'zustand';
 import { setPacks } from './lang';
 import { brandVersion, setBrand } from './brand';
@@ -256,6 +256,30 @@ function hostFromHash(): HostConfig | null {
   return Number.isFinite(cfg.port) && cfg.port > 0 ? cfg : null;
 }
 
+/** A pairing the tunnel's Cloudflare Access sign-in stands for: the daemon
+ *  answers `POST /tunnel/pair` only for a mail on its `tunnel_access_emails`,
+ *  with the device it keeps for that mail and this hostname (see
+ *  `tunnel_pair` in daemon/divan/server.py). The `web --at` link's fragment
+ *  does not survive the Access login, so without this the person who just
+ *  signed in met the setup screen. Anything but a token is no pairing, and the
+ *  setup screen is shown as before. Only on https: the tunnel is the only door
+ *  served over it. Given up after ten seconds, since nothing is drawn meanwhile. */
+async function hostFromSignIn(): Promise<HostConfig | null> {
+  if (typeof location === 'undefined' || location.protocol !== 'https:') return null;
+  try {
+    const r = await fetch('/tunnel/pair', { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(10_000) });
+    const j = r.ok ? await r.json() : null;
+    if (typeof j?.t !== 'string' || !j.t) return null;
+    return {
+      token: j.t, host: location.hostname, name: location.hostname,
+      port: Number(location.port || 443), device_id: typeof j.d === 'string' ? j.d : undefined,
+    };
+  } catch { return null; }
+}
+
+/** Set while `boot` waits on `hostFromSignIn`, so a second call does not ask again. */
+let booting = false;
+
 export const useFleet = create<FleetState>((set, get) => ({
   hosts: {},
   order: [],
@@ -266,35 +290,27 @@ export const useFleet = create<FleetState>((set, get) => ({
   ready: false, removalNotice: null,
 
   boot: () => {
-    if (get().ready) return;
+    if (get().ready || booting) return;
     const stored = loadHosts();
     const fromUrl = hostFromHash();
+    if (!stored.length && !fromUrl) {
+      // Nothing paired: behind the tunnel, the Access sign-in may be enough.
+      booting = true;
+      void hostFromSignIn().then((cfg) => {
+        booting = false;
+        if (cfg) saveHosts([cfg]);
+        start(cfg ? [cfg] : [], set, get);
+      });
+      return;
+    }
     const all = [...stored];
     if (fromUrl) {
       const i = all.findIndex((h) => hostKey(h) === hostKey(fromUrl));
       if (i >= 0) all[i] = fromUrl; else all.push(fromUrl);
       saveHosts(all);
     }
-    const hosts: Record<string, HostSlot> = {};
-    for (const cfg of all) hosts[hostKey(cfg)] = emptySlot(cfg);
-    const order = all.map(hostKey);
-    const kept = loadFocus();
-    set({ hosts, order, ready: true, focus: kept && hosts[kept] ? kept : (order[0] ?? null) });
-    // Only a directory can bring a computer that is not in storage.
-    if (kept && !hosts[kept] && directoryKey(get())) set({ pending: kept });
-    for (const cfg of all) attach(cfg, set, get);
-
-    // Dev server only: `npm run dev` runs on its own origin with no pairing in
-    // the URL, so a gitignored public/dev-host.json stands in for one. Vite
-    // strips this whole block from a production build.
-    if (import.meta.env.DEV && !all.length) {
-      fetch('/dev-host.json')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((cfg) => { if (cfg?.token && cfg?.host) get().addHost(cfg); })
-        .catch(() => {});
-    }
+    start(all, set, get);
   },
-
   addHost: (cfg) => {
     set({ removalNotice: null });
     const key = hostKey(cfg);
@@ -313,7 +329,7 @@ export const useFleet = create<FleetState>((set, get) => ({
 
   registerPeer: async (link) => {
     const home = directoryKey(get());
-    if (!home) throw new Error('No computer here keeps a machine directory.');
+    if (!home) throw new Error(t('errNoMachineDirectory'));
     const peer = await get().call<DirectoryPeer>(home, 'fleet.add', { link });
     await loadDirectory(home, set, get);
     return peer.addr;
@@ -365,7 +381,7 @@ export const useFleet = create<FleetState>((set, get) => ({
 
   call: async (key, type, data = {}) => {
     const c = clients.get(key);
-    if (!c) throw new Error('That computer is not connected');
+    if (!c) throw new Error(t('errComputerNotConnected'));
     return c.call(type, data);
   },
 
@@ -460,7 +476,7 @@ export const useFleet = create<FleetState>((set, get) => ({
       } catch (e: any) {
         // Kept on the slot, so whoever draws the list says why it is empty
         // rather than that the computer has no accounts.
-        const why = e?.message || String(e) || 'The accounts could not be read';
+        const why = e?.message || String(e) || t('fleetTheAccountsCouldNot');
         patch(set, key, (s) => ({ ...s, accountsError: why }));
         throw e;
       } finally {
@@ -522,13 +538,13 @@ function activityText(ev: RacEvent): string | null {
   const d = ev.data || {};
   switch (ev.event) {
     case 'tool.use': return `${d.tool} ${firstArg(d.input)}`.trim();
-    case 'tool.result': return d.is_error ? 'the tool errored' : null;
-    case 'approval.request': return `awaiting approval · ${d.tool}`;
-    case 'approval.resolved': return `approval ${d.decision}`;
-    case 'turn.started': return 'turn started';
-    case 'turn.done': { const c = fmtCost(d.cost_usd); return c ? `turn done · ${c}` : 'turn done'; }
-    case 'turn.error': return `error · ${String(d.message ?? '').slice(0, 120)}`;
-    case 'message.user': return d.queued ? 'message queued' : 'message sent';
+    case 'tool.result': return d.is_error ? t('fleetTheToolErrored') : null;
+    case 'approval.request': return t('fleetAwaitingApproval', { tool: d.tool });
+    case 'approval.resolved': return t('fleetApprovalResolved', { decision: d.decision === 'allow' ? t('decisionAllow') : d.decision === 'deny' ? t('decisionDeny') : String(d.decision ?? '') });
+    case 'turn.started': return t('fleetTurnStarted');
+    case 'turn.done': { const c = fmtCost(d.cost_usd); return c ? t('fleetTurnDone', { c }) : t('fleetTurnDone2'); }
+    case 'turn.error': return t('fleetTurnError', { message: String(d.message ?? '').slice(0, 120) });
+    case 'message.user': return d.queued ? t('fleetMessageQueued') : t('fleetMessageSent');
     default: return null;
   }
 }
@@ -544,6 +560,28 @@ function firstArg(input: any): string {
 function fmtCost(v: any): string {
   const n = Number(v);
   return Number.isFinite(n) ? `$${n.toFixed(3)}` : '';
+}
+
+/** Show what is paired, and connect to it. */
+function start(all: HostConfig[], set: Setter, get: () => FleetState) {
+  const hosts: Record<string, HostSlot> = {};
+  for (const cfg of all) hosts[hostKey(cfg)] = emptySlot(cfg);
+  const order = all.map(hostKey);
+  const kept = loadFocus();
+  set(() => ({ hosts, order, ready: true, focus: kept && hosts[kept] ? kept : (order[0] ?? null) }));
+  // Only a directory can bring a computer that is not in storage.
+  if (kept && !hosts[kept] && directoryKey(get())) set(() => ({ pending: kept }));
+  for (const cfg of all) attach(cfg, set, get);
+
+  // Dev server only: `npm run dev` runs on its own origin with no pairing in
+  // the URL, so a gitignored public/dev-host.json stands in for one. Vite
+  // strips this whole block from a production build.
+  if (import.meta.env.DEV && !all.length) {
+    fetch('/dev-host.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => { if (cfg?.token && cfg?.host) get().addHost(cfg); })
+      .catch(() => {});
+  }
 }
 
 function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
@@ -791,3 +829,15 @@ export function selectRunning(s: FleetState): Running[] {
     return rank(a.chat) - rank(b.chat) || b.chat.updated_at - a.chat.updated_at;
   });
 }
+
+// The language a person who picked none opens in is the serving computer's to
+// set (config.toml `default_lang`), not any other's; read again whenever that
+// computer, or what it said, changes. Before it has answered, the stored one holds.
+useFleet.subscribe((s, prev) => {
+  if (s.hosts === prev.hosts && s.order === prev.order) return;
+  // Every slot the panel makes has a cfg; a test may fill the store with less.
+  if (!s.order.every((k) => s.hosts[k]?.cfg)) return;
+  const k = directoryKey(s);
+  const info = k ? s.hosts[k]?.info : null;
+  if (info) setComputerLang(info.default_lang);
+});

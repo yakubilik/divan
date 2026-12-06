@@ -93,6 +93,9 @@ export interface HostInfo {
   /** What the person is called (config.toml `owner_name`), for the empty
    *  chat's greeting. Empty or missing, it greets without a name. */
   owner_name?: string;
+  /** The language a client opens in when its person picked none
+   *  (config.toml `default_lang`); null, it follows the device. */
+  default_lang?: 'en' | 'tr' | null;
   transcription?: boolean;
   /** Whether this computer answers `term.*` (`terminal` in its config.toml).
    *  Missing on a daemon from before the switch, which always did. */

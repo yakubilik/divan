@@ -29,9 +29,9 @@ export function ApprovalForm({ input, onDecide }: { input: any; onDecide: (decis
     {!!input.serverName && <Text style={{ color: c.muted }}>{input.serverName}</Text>}
     {!!input.message && <Text>{input.message}</Text>}
     {input.mode === 'url' ? url ? <>
-      <Text>Open the link, finish the request, then confirm below.</Text>
-      <Pressable onPress={() => void Linking.openURL(url).catch(() => setError('Could not open this link.'))}><Text selectable style={{ color: c.accentText }}>{url}</Text></Pressable>
-    </> : <Text style={{ color: c.danger }}>Unsupported or unsafe link. Deny this request.</Text>
+      <Text>{T('afOpenLink')}</Text>
+      <Pressable onPress={() => void Linking.openURL(url).catch(() => setError(T('afCouldNotOpen')))}><Text selectable style={{ color: c.accentText }}>{url}</Text></Pressable>
+    </> : <Text style={{ color: c.danger }}>{T('afUnsafeLink')}</Text>
       : fields ? fields.map((f) => <View key={f.id} style={{ gap: 6 }}>
         <Text>{f.label}{f.required ? ' *' : ''}</Text>
         {!!f.description && <Text style={{ color: c.muted }}>{f.description}</Text>}
@@ -45,14 +45,14 @@ export function ApprovalForm({ input, onDecide }: { input: any; onDecide: (decis
         })}
         {(!f.choices?.length || (f.type === 'answer' && f.allowOther)) && <TextInput accessibilityLabel={f.label} value={String(values[f.id] ?? '')}
           onChangeText={(v) => choose(f.id, v)} editable={!busy} secureTextEntry={f.secret} autoCorrect={false} autoCapitalize="none"
-          placeholder={f.type === 'answer' ? 'Choose an option or type your answer' : undefined}
+          placeholder={f.type === 'answer' ? T('afChooseOrType') : undefined}
           keyboardType={['number', 'integer'].includes(f.type) ? 'numbers-and-punctuation' : 'default'}
           style={{ padding: 10, borderWidth: 1, borderColor: c.line, borderRadius: 8 }} />}
-      </View>) : <Text style={{ color: c.danger }}>Unsupported input form. Deny this request and ask the agent to use a supported form.</Text>}
+      </View>) : <Text style={{ color: c.danger }}>{T('afUnsupportedForm')}</Text>}
     {!!error && <Text style={{ color: c.danger }}>{error}</Text>}
     <View style={{ flexDirection: 'row', gap: 12 }}>
       <Pressable disabled={busy} onPress={() => void submit('deny')} style={{ padding: 10 }}><Text>{T('deny')}</Text></Pressable>
-      <Pressable disabled={busy || !response} onPress={() => void submit('allow')} style={{ padding: 10, opacity: busy || !response ? 0.4 : 1 }}><Text>{input.mode === 'url' ? 'I have completed the request' : 'Submit answers'}</Text></Pressable>
+      <Pressable disabled={busy || !response} onPress={() => void submit('allow')} style={{ padding: 10, opacity: busy || !response ? 0.4 : 1 }}><Text>{input.mode === 'url' ? T('afCompleted') : T('afSubmit')}</Text></Pressable>
     </View>
   </View>;
 }

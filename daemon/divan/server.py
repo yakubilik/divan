@@ -8,7 +8,9 @@ import json
 import logging
 import mimetypes
 import platform
+import base64
 import hashlib
+import hmac
 import re
 import shutil
 import sqlite3
@@ -50,6 +52,7 @@ from .errors import Err
 from . import agent_art, agents, projectmarks, tools
 from . import fleet as fleetmod
 from . import link_peer
+from . import preview as previewmod
 from .push import send_push
 from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available, Busy as TranscriberBusy
 from .transcribe import known as transcribe_known, disable as transcribe_disable
@@ -130,6 +133,31 @@ if isinstance(_TR.get("captcha_push"), str):
     CAPTCHA_PUSH_TEXT["tr"] = _TR["captcha_push"]
 if isinstance(_TR.get("tunnel_push"), dict):
     TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
+if isinstance(_TR.get("link_push"), str):
+    LINK_PUSH_TEXT["tr"] = _TR["link_push"]
+
+# The languages a device may ask its notifications to be worded in (`hello`,
+# `device.prefs`). English is the tables above; any other is its pack.
+DEVICE_LANGS = ("en", "tr")
+
+
+def push_words(table: dict, pack_key: str, lang: str | None):
+    """A push text in a device's language: the pack's words for `lang`
+    (`<lang>/daemon/server.json`, key `pack_key`) as they are when the push
+    goes out, else the table's own row for it, else English. A dict merges
+    over English key by key, so a pack that lacks one message still sends it."""
+    en = table["en"]
+    lang = str(lang or "")
+    if lang in ("", "en"):
+        return en
+    got = langmod.load(lang, "daemon/server").get(pack_key) if langmod.valid(lang, "daemon/server") else None
+    if isinstance(en, dict):
+        row = {**en, **table.get(lang, {})}
+        if isinstance(got, dict):
+            row.update({k: v for k, v in got.items() if k in en and isinstance(v, str) and v})
+        return row
+    return got if isinstance(got, str) and got else table.get(lang, en)
+
 
 # How far a client may fall behind before it is cut loose, and how long one
 # write may take before the socket counts as gone.
@@ -145,6 +173,9 @@ if isinstance(_TR.get("tunnel_push"), dict):
 # for what it missed, which is a round trip, not a dead chat.
 OUTBOX_MAX = 1024
 REQUESTS_MAX = 32
+#: Every method a dev server may be asked with through /preview/<port>/.
+PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
 # The largest attachment /upload takes, and the size it is read in.
 UPLOAD_MAX = 100 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
@@ -439,6 +470,8 @@ class Server:
         self.tunnel_lock = TunnelLock()
         self.tunnel_access = TunnelAccess()
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
+        # What a tunnel sign-in's browser token is derived from (`tunnel_pair`).
+        self.pair_key = plane_gw.load_key(CONFIG_DIR / "tunnel-pair.key")
         from .plane_sync import PlaneSync
         self.plane_sync = PlaneSync(
             self.cfg, repos_for=lambda slug: list((self.db.divan.find_project(slug) or {}).get("repos") or []),
@@ -451,6 +484,9 @@ class Server:
         self._allow_cross_origin()
         # Added after CORS and therefore outermost: an address that is not
         # allowed in gets its 403 before anything here looks at the request.
+        # Inside the tunnel's gate, outside CORS: previews on their own host
+        # only, and nothing else on it (preview.HostGate, docs/PREVIEW.md).
+        self.app.add_middleware(previewmod.HostGate, cfg=self.cfg)
         self.app.add_middleware(TunnelGate, cfg=self.cfg, access=self.tunnel_access)
         self.app.websocket("/ws")(self.ws_endpoint)
         # The realtime call: its own socket, behind the same doors (talk/service.py).
@@ -458,6 +494,8 @@ class Server:
         self.app.websocket("/talk")(self.talk.endpoint)
         self.app.get("/health")(lambda: {"ok": True, "version": __version__})
         self.app.get("/lan/proof")(self.lan_proof)
+        self.app.post("/tunnel/pair")(self.tunnel_pair)
+        self._pairing = asyncio.Lock()
         self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
         self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
         self.app.post("/upload")(self.upload_request)
@@ -496,6 +534,15 @@ class Server:
         # that computer (fleet.py). Before the panel, which would take any path.
         self.app.websocket("/peer/{peer_id}/ws")(self.peer_ws)
         self.app.api_route("/peer/{peer_id}/{rest:path}", methods=["GET", "POST"])(self.peer_http)
+        # A dev server on this computer's loopback, through this door
+        # (preview.py, docs/PREVIEW.md). Before the panel, which would take any path.
+        self.preview_key = previewmod.load_key(previewmod.key_path(CONFIG_DIR))
+        self.preview_used = previewmod.Used()
+        self.preview_clock = time.time
+        self._preview_client: tuple[asyncio.AbstractEventLoop, object] | None = None
+        self.app.api_route("/preview/{port}", methods=PREVIEW_METHODS)(self.preview_bare)
+        self.app.api_route("/preview/{port}/{rest:path}", methods=PREVIEW_METHODS)(self.preview_http)
+        self.app.websocket("/preview/{port}/{rest:path}")(self.preview_ws)
         self._mount_panel()
         # The board mirror runs one at a time (`_mirrored_queue`): two of them
         # over one database connection is what left the board a poll behind
@@ -634,8 +681,8 @@ class Server:
     # ── tools (installing a CLI) ───────────────────────────────────────────────
     async def h_tool_status(self, dev: Device, d: dict) -> dict:
         tools.forget()
-        return {"tools": [{"provider": p, "version": tools.version(p),
-                           "path": tools.find_cli(p),
+        return {"tools": [{"provider": p, "version": await tools.version_async(p),
+                           "path": await tools.find_cli_async(p),
                            "login_methods": acct.methods_for(p)} for p in ("claude", "codex")],
                 "npm": tools.npm_available()}
 
@@ -645,8 +692,8 @@ class Server:
             raise Err("unknown_tool", "unknown tool")
         if self._installing:
             raise Err("install_running", "an installation is already running")
-        if tools.find_cli(provider) and not d.get("force"):
-            return {"provider": provider, "version": tools.version(provider), "already": True}
+        if await tools.find_cli_async(provider) and not d.get("force"):
+            return {"provider": provider, "version": await tools.version_async(provider), "already": True}
 
         async def out(line: str) -> None:
             await self.send_to(ws, {"type": "event", "event": "tool.install.output",
@@ -664,7 +711,7 @@ class Server:
             self._installing = None
         self._versions = None                      # host.info reports the new version
         await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                              "data": self.host_info(), "ts": time.time()})
+                              "data": await self.host_info_async(), "ts": time.time()})
         return res
 
     # ── accounts ───────────────────────────────────────────────────────────
@@ -1039,9 +1086,10 @@ class Server:
         # here. Ask the service before acting on it: a week reset early, or a
         # window that has room again, is only ever seen this way.
         await self._recheck_blocked(provider, [current])
-        if not self.pool.state(current, provider).blocked:
+        seen = time.time()
+        if not self.pool.state(current, provider, seen).blocked:
             return None
-        plan = await self._pool_plan(provider, current)
+        plan = await self._pool_plan(provider, current, blocked_at=seen)
         # A wait no longer than the one the person accepts on a sign-in
         # (`wait_under_s`) is waited out: moving to another tool is for good.
         if (isinstance(plan, poolmod.Wait) and not plan.stay
@@ -1091,7 +1139,8 @@ class Server:
         if blocked:
             await asyncio.gather(*(self._fresh_usage(k) for k in blocked), return_exceptions=True)
 
-    async def _pool_plan(self, provider: str, current: str) -> "str | poolmod.Wait | poolmod.Stop":
+    async def _pool_plan(self, provider: str, current: str,
+                         blocked_at: float | None = None) -> "str | poolmod.Wait | poolmod.Stop":
         """What a chat on a spent sign-in does next.
 
         Prefer a short wait, then another sign-in, then the earliest reset.
@@ -1101,10 +1150,20 @@ class Server:
         With none left, the earliest moment any of them comes back, so the chat
         picks itself up then instead of stopping for good. Stop when no
         eligible account says when it will be back.
+
+        `blocked_at` is when `_pool_pick` last read `current` as blocked by
+        its stored windows. Only that caller passes it: after a provider
+        refusal (`_pool_next_for`) the refusal itself is the evidence, and a
+        sign-in whose windows show room must still be moved from.
         """
         now = time.time()
         st = self.pool.state(current, provider, now)
-        if st.blocked and st.until and 0 < st.until - now <= self.pool.settings.wait_under_s:
+        if (blocked_at is not None and not st.blocked
+                and self.pool.state(current, provider, blocked_at).blocked):
+            # A known window reset between the caller's reading and this one
+            # (a slow recheck in between). It has room again: stay.
+            return current
+        if st.until and 0 < st.until - now <= self.pool.settings.wait_under_s:
             return poolmod.Wait(st.until, True)
         nxt = await self._pool_next(provider, {current})
         if nxt:
@@ -1122,7 +1181,7 @@ class Server:
     async def _signed_in(self, a: acct.Account, fresh: bool = False) -> bool:
         now = time.time()
         if not fresh and a.logged_in and now - self._live_checked.get(a.id, 0) < self.LIVE_TRUST_S \
-                and not acct.auth_broken(a, now):
+                and not await asyncio.to_thread(acct.auth_broken, a, now):
             return True
         try:
             await asyncio.to_thread(acct.refresh, a)
@@ -1675,7 +1734,7 @@ class Server:
         which is why it is not the default; the chats it interrupts are told so
         in their own timelines on the way back up.
         """
-        sup = supervisor()
+        sup = await asyncio.to_thread(supervisor)
         if sup["supervised"] is False and not d.get("force"):
             raise Err("no_supervisor",
                       f"nothing would start this daemon again — {sup['detail']}")
@@ -1691,7 +1750,7 @@ class Server:
                 "pending": self.sessions.pending(),
                 "draining": self.draining,
                 "last_restart": self.db.meta_get("last_restart"),
-                "supervisor": supervisor()}
+                "supervisor": await asyncio.to_thread(supervisor)}
 
     async def h_daemon_restart_cancel(self, dev: Device, d: dict) -> dict:
         """Changed your mind while it was still waiting."""
@@ -1956,17 +2015,17 @@ class Server:
             return
         for d in self._phones():
             if kind == "approval" and d.push_approval:
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["approval"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["approval"]
             elif kind == "report" and d.push_done:
                 # Something an agent did on its own: a routine's result in
                 # its home chat. The banner carries no conversation content.
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["report"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["report"]
             elif kind == "done" and d.push_done:
                 # Sent to connected phones too. A phone that is looking at this
                 # very chat silences it itself — the computer cannot know what
                 # is on screen, and staying silent for every open app meant the
                 # notification never arrived at all.
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["done"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["done"]
             else:
                 continue
             # Which computer this came from, named by the pairing it was sent
@@ -1989,7 +2048,7 @@ class Server:
 
     async def _tunnel_push(self, kind: str, **words) -> None:
         for d in self._phones():
-            text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])[kind]
+            text = push_words(TUNNEL_PUSH_TEXT, "tunnel_push", d.lang)[kind]
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
             })
@@ -2000,7 +2059,7 @@ class Server:
             for d in self._phones():
                 if d.id == new.id:
                     continue
-                text = LINK_PUSH_TEXT.get(d.lang, LINK_PUSH_TEXT["en"])
+                text = push_words(LINK_PUSH_TEXT, "link_push", d.lang)
                 await send_push([d.push_token], self.cfg.host_name, text.format(name=new.name), {
                     "kind": "link_paired", "device_id": d.id, "host_name": self.cfg.host_name,
                 })
@@ -2430,7 +2489,7 @@ class Server:
             await screenmod.release_inputs()
         if changed:
             await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                  "data": self.host_info(), "ts": time.time()})
+                                  "data": await self.host_info_async(), "ts": time.time()})
         return {"enabled": self.cfg.remote_control}
 
     async def h_screen_frame(self, dev: Device, d: dict) -> dict:
@@ -2532,7 +2591,7 @@ class Server:
             return
         where = (c.title or c.url or "browser")[:80]
         for d in self._phones():
-            text = CAPTCHA_PUSH_TEXT.get(d.lang, CAPTCHA_PUSH_TEXT["en"])
+            text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
                 "kind": "captcha", "captcha_id": c.id, "chat_id": c.chat_id,
                 "device_id": d.id, "host_name": self.cfg.host_name,
@@ -2723,6 +2782,190 @@ class Server:
             return base if base and plane_gw.shared_domain(host, urlsplit(base).hostname or "") else ""
         h = f"[{host}]" if ":" in host else host
         return f"http://{h}:{self.cfg.port + 1}"
+
+    # ── previews (preview.py) ──────────────────────────────────────────────
+    async def h_preview_open(self, dev: Device, d: dict) -> dict:
+        """A link that opens the dev server on `port` for this device: good
+        once, for ten minutes, through the door this device uses."""
+        try:
+            port = int(d.get("port"))
+        except (TypeError, ValueError):
+            raise Err("bad_request", "port must be a number")
+        if self._preview_port(str(port)) is None:
+            raise Err("forbidden", f"port {port} is not in this computer's preview range")
+        self.cfg.refresh_preview_host()
+        origin = previewmod.origin_for(self.cfg.preview_host, dev.tunnel, self.cfg.port)
+        if origin is None:
+            raise Err("previews_off", "previews are off: set preview_host in config.toml (docs/PREVIEW.md)")
+        now = self.preview_clock()
+        keep = d.get("keep_prefix") is True
+        ticket = previewmod.mint_ticket(self.preview_key, port, dev.id, now, keep=keep)
+        base = previewmod.prefix(port) + "/"
+        path = f"{base}?{previewmod.TICKET_PARAM}={ticket}"
+        return {"port": port, "base": base, "keep_prefix": keep, "path": path, "url": origin + path,
+                "ticket": ticket, "expires_at": int(now) + previewmod.TICKET_TTL_S,
+                "listening": await asyncio.to_thread(previewmod.listening, port)}
+
+    def _preview_port(self, text: str) -> int | None:
+        """The port in a preview path if `preview_ports` allows it, read as the
+        file says now: a hand edit needs no restart."""
+        self.cfg.refresh_tunnel()
+        return previewmod.port_of(text, self.cfg.preview_ports)
+
+    def _preview_door(self, device_id: str | None, via: str | None) -> Device | None:
+        """The device a ticket or cookie was made for, if it is still paired and
+        this request came in by its door: a tunnel device only through the
+        tunnel and not while the address is locked, any other only off it —
+        the rule `_admit` holds a token to."""
+        if not device_id:
+            return None
+        self.cfg.reload_devices()
+        dev = self.cfg.devices.get(device_id)
+        if dev is None:
+            return None
+        if via is None:
+            return None if dev.tunnel else dev
+        if self.tunnel_lock.locked_until(self.cfg.tunnel_key(via)) is not None:
+            return None
+        return dev if dev.tunnel else None
+
+    def _preview_http_client(self):
+        """One connection pool per event loop: a test client runs each on its own."""
+        import httpx
+        loop = asyncio.get_running_loop()
+        if self._preview_client is None or self._preview_client[0] is not loop:
+            # No proxy from the environment (trust_env), no redirect followed:
+            # the only place this client goes is 127.0.0.1.
+            self._preview_client = (loop, httpx.AsyncClient(
+                trust_env=False, follow_redirects=False,
+                timeout=httpx.Timeout(connect=5.0, read=None, write=None, pool=30.0),
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16)))
+        return self._preview_client[1]
+
+    async def preview_close(self) -> None:
+        """Let go of the dev servers' connections, at shutdown."""
+        held, self._preview_client = self._preview_client, None
+        if held is not None and held[0] is asyncio.get_running_loop():
+            await held[1].aclose()
+
+    def _is_device_token(self, token: str) -> bool:
+        return bool(token) and (self.cfg.find_device_by_token(token) is not None
+                                or self.cfg.was_revoked(token))
+
+    @staticmethod
+    def _preview_refused(status: int, text: str) -> Response:
+        return Response(text + "\n", status_code=status, media_type="text/plain",
+                        headers={"Cache-Control": "no-store"})
+
+    async def preview_bare(self, request: Request, port: str) -> Response:
+        """`/preview/5173` is `/preview/5173/`: the cookie's path ends in a slash."""
+        if self._preview_port(port) is None:
+            return self._preview_refused(403, f"port {port} is not open to previews")
+        qs = request.url.query
+        return Response(status_code=308, headers={
+            "Location": f"/preview/{port}/" + (f"?{qs}" if qs else ""), "Cache-Control": "no-store"})
+
+    async def preview_http(self, request: Request, port: str, rest: str) -> Response:
+        p = self._preview_port(port)
+        if p is None:
+            return self._preview_refused(403, f"port {port} is not open to previews")
+        peer = request.client.host if request.client else None
+        try:
+            via = tunnel_via(request.headers.get("cf-connecting-ip"), peer)
+        except ForgedTunnel:
+            return self._preview_refused(403, "forbidden")
+        proto = "https" if via is not None or request.url.scheme == "https" else "http"
+        now = self.preview_clock()
+        ticket = request.query_params.get(previewmod.TICKET_PARAM)
+        if ticket is not None and request.method in ("GET", "HEAD"):
+            got = previewmod.read_ticket(self.preview_key, ticket, now)
+            # A ticket minted before this daemon started may already have been
+            # spent with the one before it, which kept the record of that.
+            if got is None or got.port != p or got.minted < int(self.started) \
+                    or not self.preview_used.spend(got.nonce, got.minted, now):
+                return self._preview_refused(401, "this preview link was used or has expired: "
+                                                  f"run `divan preview {p}` again")
+            dev = self._preview_door(got.device, via)
+            if dev is None:
+                return self._preview_refused(401, "this preview link is not for this device or door")
+            log.info("preview of port %d opened by %s (%s)", p, dev.name, dev.id)
+            clean = previewmod.clean_query(request.url.query)
+            path = (request.scope.get("raw_path") or request.url.path.encode()).decode("latin-1")
+            cookie = (f"{previewmod.COOKIE}={previewmod.mint_cookie(self.preview_key, p, dev.id, now, keep=got.keep)}; "
+                      f"Path={previewmod.prefix(p)}/; Max-Age={previewmod.COOKIE_TTL_S}; HttpOnly; "
+                      f"SameSite=Lax" + ("; Secure" if proto == "https" else ""))
+            return Response(status_code=303, headers={
+                "Location": path + (f"?{clean}" if clean else ""),
+                "Set-Cookie": cookie, "Cache-Control": "no-store"})
+        held = request.cookies.get(previewmod.COOKIE) or ""
+        got = previewmod.read_cookie(self.preview_key, held, p, now) if held else None
+        dev = self._preview_door(got[0], via) if got else None
+        if dev is None:
+            return self._preview_refused(401, f"open this preview with a fresh link: divan preview {p}")
+        import httpx
+        client = self._preview_http_client()
+        headers = previewmod.upstream_headers(
+            request.headers.items(), p, proto=proto, host=request.headers.get("host", ""),
+            client=via or peer, is_device_token=self._is_device_token,
+            preview_host=self.cfg.preview_host)
+        has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
+        url = httpx.URL(f"http://127.0.0.1:{p}/").copy_with(raw_path=previewmod.target(request.scope, port, got[1]))
+        req = client.build_request(request.method, url, headers=headers,
+                                   content=request.stream() if has_body else None)
+        try:
+            r = await client.send(req, stream=True)
+        except httpx.ConnectError:
+            return self._preview_refused(502, f"nothing is listening on port {p}")
+        except httpx.HTTPError as exc:
+            return self._preview_refused(502, f"the dev server on port {p} did not answer ({type(exc).__name__})")
+
+        async def body():
+            try:
+                async for chunk in r.aiter_raw():
+                    yield chunk
+            finally:
+                await r.aclose()
+
+        out = StreamingResponse(body(), status_code=r.status_code)
+        out.raw_headers = previewmod.downstream_headers(r.headers.multi_items(), p)
+        return out
+
+    async def preview_ws(self, ws: WebSocket, port: str, rest: str) -> None:
+        """A dev server's WebSocket (hot reload), by the same cookie and door."""
+        import websockets
+        p = self._preview_port(port)
+        peer = ws.client.host if ws.client else None
+        try:
+            via = tunnel_via(ws.headers.get("cf-connecting-ip"), peer)
+        except ForgedTunnel:
+            via, p = None, None
+        held = ws.cookies.get(previewmod.COOKIE) or ""
+        got = previewmod.read_cookie(self.preview_key, held, p, self.preview_clock()) if p and held else None
+        dev = self._preview_door(got[0], via) if got else None
+        if dev is None:
+            await ws.close(code=1008)
+            return
+        proto = "https" if via is not None or ws.url.scheme == "wss" else "http"
+        skip = {"sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions",
+                "sec-websocket-protocol", "host"}
+        headers = [(k, v) for k, v in previewmod.upstream_headers(
+            ws.headers.items(), p, proto=proto, host=ws.headers.get("host", ""),
+            client=via or peer, is_device_token=self._is_device_token,
+            preview_host=self.cfg.preview_host) if k.lower() not in skip]
+        url = f"ws://127.0.0.1:{p}" + previewmod.target(ws.scope, port, got[1]).decode("latin-1")
+        protocols = list(ws.scope.get("subprotocols") or [])
+        extra = {"proxy": None} if plane_gw.PROXY_ARG else {}
+        try:
+            up = await websockets.connect(url, additional_headers=headers, subprotocols=protocols or None,
+                                          user_agent_header=None, open_timeout=10, ping_interval=None,
+                                          max_size=None, **extra)
+        except Exception as exc:  # noqa: BLE001 - any failure is "the dev server does not answer"
+            log.info("preview websocket to port %d refused: %s", p, exc)
+            await ws.close(code=1011)
+            return
+        await ws.accept(subprotocol=up.subprotocol)
+        dev_id = dev.id
+        await previewmod.pump_ws(ws, up, lambda: self._preview_door(dev_id, via) is not None)
 
     # ── auth ───────────────────────────────────────────────────────────────
     def _admit(self, token: str, via: str | None, peer: str | None = None) -> tuple[Device | None, str]:
@@ -3215,6 +3458,51 @@ class Server:
         proof = hashlib.sha256(f"{dev.token_hash}:{nonce}".encode()).hexdigest()
         return JSONResponse({"proof": proof})
 
+    async def tunnel_pair(self, request: Request) -> JSONResponse:
+        """Pair the panel of somebody Cloudflare Access signed in, by itself.
+
+        The panel behind the tunnel needs a device token as well as the Access
+        sign-in, and the `web --at` link that carried one loses it across the
+        Access login. So a tunnelled request whose Access token `TunnelGate`
+        verified for a mail on `tunnel_access_emails` — the case where the mail
+        alone lets a person in — is given a tunnel device for that mail and
+        this hostname (`Config.access_device`), the same kind `web --at` makes.
+
+        Nothing else is: off the tunnel, without Access, without a mail list,
+        or a mail not on it is a 404, as if the route were not here. The token
+        and the lock check every connection made with it as before.
+        """
+        try:
+            via = tunnel_via(request.headers.get("cf-connecting-ip"),
+                             request.client.host if request.client else None)
+        except ForgedTunnel:
+            return JSONResponse({"detail": "forbidden"}, status_code=403)
+        email = ACCESS_EMAIL.get()
+        want = self.cfg.tunnel_access()
+        signs_in = (want is not None and bool(want[1]) and all(t and a for t, a in want[0])
+                    and bool(email) and email in want[1])
+        if via is None or not signs_in:
+            return JSONResponse({"error": "not_here"}, status_code=404)
+        host = (request.headers.get("host") or "").split(":")[0].strip().lower()
+        # Only the page this hostname served may ask: another site posting here
+        # with the person's Access cookie gets nothing it could read anyway,
+        # but is not let make a device either.
+        if (not re.fullmatch(r"[a-z0-9.-]{1,253}", host)
+                or request.headers.get("origin") != f"https://{host}"):
+            return JSONResponse({"error": "wrong_origin"}, status_code=403)
+
+        def token_of(device_id: str) -> str:
+            mac = hmac.new(self.pair_key, f"tunnel-pair:{device_id}".encode(), hashlib.sha256)
+            return base64.urlsafe_b64encode(mac.digest()).decode().rstrip("=")
+
+        async with self._pairing:
+            known = {d.id for d in self.cfg.devices.values() if d.access_for == f"{email} {host}"}
+            dev, token = self.cfg.access_device(email, host, token_of)
+        if dev.id not in known:
+            log.warning("tunnel device %s (%s) paired for %s, signed in by Access at %s",
+                        dev.name, dev.id, email, host)
+        return JSONResponse({"t": token, "d": dev.id}, headers={"Cache-Control": "no-store"})
+
     # ── websocket ──────────────────────────────────────────────────────────
     async def ws_endpoint(self, ws: WebSocket) -> None:
         dev, why = self._auth(ws)
@@ -3251,7 +3539,7 @@ class Server:
             "%s connected: %s (%s) transport=%s peer=%s%s", "one-shot socket" if once else "device",
             dev.name, dev.id, conn.transport, conn.peer, f", signed in as {email}" if email else "")
         await self.send_to(ws, {"type": "event", "event": "host.status", "chat_id": None,
-                                "seq": None, "data": self.host_info(), "ts": time.time()})
+                                "seq": None, "data": await self.host_info_async(), "ts": time.time()})
         code, reason = None, ""
         pending: set[asyncio.Task] = set()
         sends: set[asyncio.Task] = set()
@@ -3460,18 +3748,18 @@ class Server:
             dev.voip_token = d["voip_token"] or None
         if d.get("device_name"):
             dev.name = d["device_name"]
-        if d.get("lang") in ("en", "tr"):
+        if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
         await self.learn_transcription()
-        return {"host": self.host_info(), "catalog": await self.catalog_async(),
+        return {"host": await self.host_info_async(), "catalog": await self.catalog_async(),
                 "device": {"id": dev.id, "name": dev.name, "push_approval": dev.push_approval,
                            "push_done": dev.push_done, "has_push_token": bool(dev.push_token),
                            "can_be_called": bool(dev.voip_token)}}
 
     async def h_host_info(self, dev: Device, d: dict) -> dict:
         await self.learn_transcription()
-        return self.host_info()
+        return await self.host_info_async()
 
     async def h_device_prefs(self, dev: Device, d: dict) -> dict:
         if "push_approval" in d:
@@ -3482,6 +3770,10 @@ class Server:
             dev.push_token = d["push_token"] or None
         if "voip_token" in d:
             dev.voip_token = d["voip_token"] or None
+        # The language its notifications are worded in, changed in the app's
+        # Settings without waiting for the next `hello`.
+        if d.get("lang") in DEVICE_LANGS:
+            dev.lang = d["lang"]
         self.cfg.save()
         return {"push_approval": dev.push_approval, "push_done": dev.push_done,
                 "has_push_token": bool(dev.push_token), "can_be_called": bool(dev.voip_token)}
@@ -3526,7 +3818,7 @@ class Server:
                 log.info("default folder set to %s by device %s",
                          want or "(first root)", dev.name if dev else "?")
                 await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                      "data": self.host_info(), "ts": time.time()})
+                                      "data": await self.host_info_async(), "ts": time.time()})
         return {"cwd": self.new_chat_cwd(), "chosen": bool(self.cfg.default_cwd)}
 
     async def h_host_rename(self, dev: Device, d: dict) -> dict:
@@ -3547,7 +3839,7 @@ class Server:
             log.info("computer renamed from %s to %s by device %s",
                      was, name, dev.name if dev else "?")
             await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                  "data": self.host_info(), "ts": time.time()})
+                                  "data": await self.host_info_async(), "ts": time.time()})
         return {"name": self.cfg.host_name}
 
     async def h_host_projects(self, dev: Device, d: dict) -> dict:
@@ -3671,10 +3963,6 @@ class Server:
         cat = self.catalog()[provider]
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
-        # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
-        # 2026); the catalog no longer offers it either.
-        if provider == "claude" and model == "fable":
-            model = "opus"
         effort = model_effort(cat, model, d.get("effort"), strict=True)
         validate_limits(provider, d)
         # A chat nobody gave a mode opens in the tool's declared default, which
@@ -5030,6 +5318,16 @@ class Server:
             self._models[name] = models
             self._models_at[name] = time.time()
 
+    async def host_info_async(self) -> dict:
+        """`host_info` for async code. The first call after a start or an
+        install asks each CLI its version, a subprocess apiece: that runs in a
+        thread, so the event loop answers the phone's pings meanwhile."""
+        if self._versions is None and not self.cfg.demo:
+            versions = {p: await tools.version_async(p) for p in ("claude", "codex")}
+            if self._versions is None:
+                self._versions = versions
+        return self.host_info()
+
     def host_info(self) -> dict:
         # `terminal` below is the file's answer, not one read at startup.
         self.cfg.refresh_tunnel()
@@ -5059,6 +5357,9 @@ class Server:
             "auto_archive_h": self.cfg.auto_archive_h,
             # Who the empty chat greets by name (config.toml `owner_name`).
             "owner_name": self.cfg.owner_name.strip(),
+            # The language a client opens in when its person picked none
+            # (config.toml `default_lang`); null, it follows the device.
+            "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
             "lan": list(self.lan_addrs),
@@ -5750,7 +6051,7 @@ class Server:
                 self.cfg.save()
                 log.info("auto-archive set to %gh by device %s", hours, dev.name)
                 await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                      "data": self.host_info(), "ts": time.time()})
+                                      "data": await self.host_info_async(), "ts": time.time()})
             await self.archive_quiet()
         return {"hours": self.cfg.auto_archive_h}
 
