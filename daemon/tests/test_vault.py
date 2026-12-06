@@ -12,11 +12,13 @@ import base64
 import os
 import re
 
+from types import SimpleNamespace
+
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from divan import vault
+from divan import secret_values, vault
 from divan.vault import VaultError, decrypt, encrypt
 
 EMAIL = "agent@example.com"
@@ -45,7 +47,10 @@ class Server:
         self.calls: list[tuple[str, str, object]] = []
         self.unauthorized_once = False
         self.tokens = 0
+        self.grants: list[str] = []
         self.revision = 0
+        self.rounds = ITERATIONS
+        self.always_unauthorized = False
 
     def item(self, name, username, password, *, org=False, collections=(), own_key=False, kind=1,
              notes=""):
@@ -70,15 +75,16 @@ class Server:
         self.calls.append((method, path, body))
         auth = headers.get("Authorization", "")
         if path == "/identity/accounts/prelogin":
-            return 200, {"kdf": 0, "kdfIterations": ITERATIONS}
+            return 200, {"kdf": 0, "kdfIterations": self.rounds}
         if path == "/identity/connect/token":
+            self.grants.append(body["grant_type"])
             if body["grant_type"] == "password" and body["password"] != self.hash:
                 return 400, {"error_description": "Username or password is incorrect"}
             self.tokens += 1
             return 200, {"access_token": f"t{self.tokens}", "refresh_token": "r", "expires_in": 3600,
                          "Key": encrypt(self.stretched, self.user_key),
                          "PrivateKey": encrypt(self.user_key, self.private_der)}
-        if not auth.startswith("Bearer t"):
+        if not auth.startswith("Bearer t") or self.always_unauthorized:
             return 401, None
         if self.unauthorized_once:
             self.unauthorized_once = False
@@ -110,6 +116,12 @@ class Server:
             cipher.update({k: v for k, v in body.items() if k != "lastKnownRevisionDate"})
             return 200, {"id": cipher["id"]}
         return 404, "not here"
+
+
+@pytest.fixture(autouse=True)
+def few_rounds(monkeypatch):
+    """Real servers ask for 600,000 PBKDF2 rounds; the stand-in for a thousand."""
+    monkeypatch.setattr(vault, "ITERATIONS", (1000, 2_000_000))
 
 
 @pytest.fixture
@@ -224,14 +236,106 @@ def test_delete_moves_the_item_to_the_trash(server):
     assert asyncio.run(v.listing())["items"] == []
 
 
-def test_a_refused_token_signs_in_again_once(server):
+def test_a_refused_token_is_renewed_once(server):
     server.item("Mail", "me", "pw")
     v = make(server)
     asyncio.run(v.listing())
     server.unauthorized_once = True
     v._sync = None
     assert len(asyncio.run(v.listing())["items"]) == 1
-    assert server.tokens == 2
+    assert server.grants == ["password", "refresh_token"]
+
+
+def test_a_second_refusal_is_a_sign_in_error_not_a_loop(server):
+    v = make(server)
+    server.always_unauthorized = True
+    with pytest.raises(VaultError) as e:
+        asyncio.run(v.listing())
+    assert e.value.code == "vault_auth"
+    assert len(server.grants) == 2
+
+
+def test_a_refused_sign_in_is_not_tried_again_at_once(server):
+    v = make(server, password="wrong password")
+    for _ in range(3):
+        with pytest.raises(VaultError) as e:
+            asyncio.run(v.listing())
+        assert e.value.code == "vault_auth"
+    assert server.grants == ["password"]
+
+
+def test_rounds_out_of_range_are_refused_before_the_password_is_read(server):
+    read = []
+    server.rounds = 10**9
+    v = vault.Vault(lambda: CONF, read_secret=lambda item: read.append(item) or PASSWORD, fetch=server)
+    with pytest.raises(VaultError) as e:
+        asyncio.run(v.listing())
+    assert e.value.code == "vault_kdf" and read == []
+
+
+def test_a_hidden_password_stays_hidden(server):
+    item = server.item("Board", "x", "pw-hidden", org=True, collections=["c1"])
+    item["viewPassword"] = False
+    v = make(server)
+    assert asyncio.run(v.listing())["items"][0]["view_password"] is False
+    with pytest.raises(VaultError) as e:
+        asyncio.run(v.reveal(item["id"]))
+    assert e.value.code == "vault_hidden"
+
+
+def test_one_odd_item_does_not_break_the_list(server):
+    server.item("Mail", "me", "pw")
+    server.item("Bytes", "me", "pw")["name"] = encrypt(server.user_key, b"\xff\xfe")
+    server.item("Torn", "me", "pw")["name"] = "2.not|an|encstring"
+    server.item("Bare", "me", "pw")["login"] = "not a dict"
+    answer = asyncio.run(make(server).listing())
+    assert [i["name"] for i in answer["items"]] == ["Mail"] and answer["unreadable"] == 3
+
+
+def _checksum_matches(key, uri_entry, uri):
+    want = base64.b64encode(__import__("hashlib").sha256(uri.encode()).digest())
+    return decrypt(key, uri_entry["uriChecksum"]) == want
+
+
+def test_every_address_written_carries_its_checksum(server):
+    v = make(server)
+    asyncio.run(v.save({"name": "VPN", "uri": "https://vpn.example", "collection_id": "c1"}))
+    body = [c for c in server.calls if c[1].startswith("/api/ciphers")][-1][2]
+    assert _checksum_matches(server.org_key, body["cipher"]["login"]["uris"][0], "https://vpn.example")
+    item = server.item("GitHub", "team", "pw", org=True, collections=["c1"], own_key=True)
+    item["login"]["uris"].append({"uri": encrypt(server.org_key, b"https://second.example"), "match": 1})
+    asyncio.run(v.save({"id": item["id"], "uri": "https://github.com"}))
+    uris = [c for c in server.calls if c[1].startswith("/api/ciphers")][-1][2]["login"]["uris"]
+    own = decrypt(server.org_key, item["key"])
+    assert _checksum_matches(own, uris[0], "https://github.com") and len(uris) == 2
+    assert uris[1]["match"] == 1
+
+
+@pytest.mark.parametrize("data", [
+    {"name": ["a"]}, {"name": "x", "password": 5}, {"name": "x", "notes": "n" * 7001}, {"id": 3, "name": "x"},
+])
+def test_a_save_takes_only_text_of_sane_length(server, data):
+    with pytest.raises(VaultError) as e:
+        asyncio.run(make(server).save(data))
+    assert e.value.code == "vault_invalid"
+    assert not [c for c in server.calls if c[1].startswith("/api/ciphers")]
+
+
+def test_a_revealed_password_is_masked_from_then_on():
+    from divan.server import UNSCRUBBED_TYPES, Server
+
+    class Stub:
+        async def reveal(self, item_id):
+            return {"password": "pw-revealed-123", "notes": ""}
+
+    srv = Server.__new__(Server)
+    srv.vault = Stub()
+    try:
+        answer = asyncio.run(srv.h_vault_reveal(SimpleNamespace(name="phone"), {"id": "i1"}))
+        assert answer["password"] == "pw-revealed-123" and "vault.reveal" in UNSCRUBBED_TYPES
+        assert "pw-revealed-123" not in secret_values.scrub("printed: pw-revealed-123")
+    finally:
+        secret_values.clear()
 
 
 @pytest.mark.parametrize("conf, password, code", [
@@ -244,4 +348,4 @@ def test_without_a_usable_account_it_says_why(server, conf, password, code):
     with pytest.raises(VaultError) as e:
         asyncio.run(make(server, conf, password).listing())
     assert e.value.code == code
-    assert PASSWORD not in str(e.value)
+    assert PASSWORD not in str(e.value) and "wrong password" not in str(e.value)

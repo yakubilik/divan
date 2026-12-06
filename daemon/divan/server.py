@@ -3772,18 +3772,22 @@ class Server:
         logged, never an event."""
         item_id = str(d.get("id") or "")
         answer = await self.vault.reveal(item_id)
+        # Masked from now on wherever else it turns up: an agent that printed
+        # `divan vault get` in a tool result, a message that quotes it.
+        secret_values.set_value(f"vault:{item_id}", answer["password"])
         log.info("vault item %s opened on %s", item_id, dev.name)
         return answer
 
     async def h_vault_save(self, dev: Device, d: dict) -> dict:
-        """Add an item (into a collection, to share it), or change one."""
-        answer = await self.vault.save(d)
+        """Add an item (into a collection, to share it), or change one. A
+        socket that drops mid-save does not cut the write short."""
+        answer = await asyncio.shield(self.vault.save(d))
         log.info("vault item %s %s on %s", answer["id"], "changed" if d.get("id") else "added", dev.name)
         return answer
 
     async def h_vault_delete(self, dev: Device, d: dict) -> dict:
         item_id = str(d.get("id") or "")
-        await self.vault.delete(item_id)
+        await asyncio.shield(self.vault.delete(item_id))
         log.info("vault item %s moved to the trash on %s", item_id, dev.name)
         return {}
 

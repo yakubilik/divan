@@ -837,15 +837,16 @@ client never sees a key, and sees a password only on `vault.reveal`.
 
 | type | data | answer |
 |---|---|---|
-| `vault.list` | `{}` | `{items: [{id, name, username, uri, has_password, has_notes, shared, collections, edit, revised}], collections: [{id, name, org, read_only}], unreadable}`. No password and no notes in it. `shared` is an item in an organization's collection, seen by every member given it; `edit` false is one this account may only read. `unreadable` counts items that did not decrypt and are left out |
-| `vault.reveal` | `{id}` | `{password, notes}`, on this socket only: never an event, never logged, not masked |
+| `vault.list` | `{}` | `{items: [{id, name, username, uri, has_password, has_notes, shared, collections, edit, view_password, revised}], collections: [{id, name, org, read_only}], unreadable}`. No password and no notes in it. `shared` is an item in an organization's collection, seen by every member given it; `edit` false is one this account may only read; `view_password` false is one whose password its collection hides. `unreadable` counts items that did not decrypt and are left out |
+| `vault.reveal` | `{id}` | `{password, notes}`, on this socket only: never an event, never logged, not masked. From then on the daemon masks that password wherever else it turns up |
 | `vault.save` | `{id?, name?, username?, password?, uri?, notes?, collection_id?}` | `{id}`. Without `id`, a new item (`name` required), into `collection_id` to share it, else the account's own. With `id`, a field left out stays as it was, and a replaced password goes into the item's history. An item does not move between the account's own vault and a collection |
 | `vault.delete` | `{id}` | `{}`; the item goes to the server's trash |
 
 Errors carry a `code`: `vault_not_set_up` (no `[vault]` here), `vault_unreachable`,
 `vault_auth`, `vault_no_password` (the master password is not in the keychain),
-`vault_kdf`, `vault_missing`, `vault_read_only`, `vault_invalid`, `vault_refused`,
-`vault_crypto`.
+`vault_kdf` (an Argon2 account, or PBKDF2 rounds out of range), `vault_missing`,
+`vault_read_only`, `vault_hidden`, `vault_invalid`, `vault_refused`, `vault_crypto`.
+A refused sign-in is not tried again for a minute.
 
 ## Handovers
 

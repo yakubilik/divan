@@ -56,7 +56,14 @@ TIMEOUT_S = 15.0
 CLIENT = {"Bitwarden-Client-Name": "web", "Bitwarden-Client-Version": "2025.12.0", "Device-Type": "10"}
 #: Old passwords a changed item keeps, as Bitwarden's own clients do.
 HISTORY = 5
-MAX_FIELD = 10_000
+#: Plain-text lengths; the server limits a sealed note to 10,000 characters.
+MAX_LEN = {"name": 1000, "username": 1000, "password": 1000, "uri": 2000, "notes": 7000}
+#: The PBKDF2 rounds a server may ask for: below is not Bitwarden's, above
+#: would hold a thread for seconds on every sign-in.
+ITERATIONS = (100_000, 2_000_000)
+#: A refused sign-in is not tried again for this long: every daemon on the
+#: Mac dials the server from 127.0.0.1, and its login limit is per address.
+AUTH_BACKOFF_S = 60.0
 
 
 class VaultError(Exception):
@@ -85,12 +92,18 @@ def encrypt(key: bytes, data: bytes) -> str:
     return f"2.{_b64(iv)}|{_b64(ct)}|{_b64(mac)}"
 
 
+def _kind(value: str) -> str:
+    """An EncString's type, for a message: never more of the value than that."""
+    kind = str(value).partition(".")[0]
+    return kind if kind.isdigit() and len(kind) <= 2 else "?"
+
+
 def decrypt(key: bytes, value: str) -> bytes:
     """The bytes inside a type-2 EncString, after its MAC is checked."""
     kind, _, rest = str(value).partition(".")
     parts = rest.split("|")
     if kind != "2" or len(parts) != 3 or len(key) != 64:
-        raise VaultError(f"an item is encrypted in a way Divan does not read (type {kind})",
+        raise VaultError(f"an item is encrypted in a way Divan does not read (type {_kind(value)})",
                          "vault_crypto")
     try:
         iv, ct, mac = (base64.b64decode(p) for p in parts)
@@ -111,14 +124,21 @@ def rsa_decrypt(private_der: bytes, value: str) -> bytes:
     kind, _, rest = str(value).partition(".")
     algo = {"3": hashes.SHA256(), "4": hashes.SHA1()}.get(kind)
     if algo is None:
-        raise VaultError(f"an organization key is sealed in a way Divan does not read (type {kind})",
+        raise VaultError(f"an organization key is sealed in a way Divan does not read (type {_kind(value)})",
                          "vault_crypto")
-    key = serialization.load_der_private_key(private_der, None)
     try:
+        key = serialization.load_der_private_key(private_der, None)
         return key.decrypt(base64.b64decode(rest.split("|")[0]),  # type: ignore[union-attr]
                            padding.OAEP(padding.MGF1(algo), algo, None))
-    except ValueError:
+    except (ValueError, TypeError):
         raise VaultError("an organization key did not open with this account's key", "vault_crypto") from None
+
+
+def uri_checksum(key: bytes, uri: str) -> str:
+    """What Bitwarden's apps check an address against: the sealed base64 of its
+    SHA-256. An address without it, on an item with its own key, is dropped
+    by those apps, and their next save deletes it."""
+    return encrypt(key, _b64(hashlib.sha256(uri.encode()).digest()).encode())
 
 
 def master_keys(password: str, email: str, iterations: int) -> tuple[bytes, str]:
@@ -197,6 +217,7 @@ class Vault:
         self._synced = 0.0
         self._org_keys: dict[str, bytes] = {}
         self._user_id = ""
+        self._refused: tuple[float, VaultError] | None = None
 
     # ── settings ──
     def _settings(self) -> tuple[str, str, str]:
@@ -218,13 +239,15 @@ class Vault:
         for attempt in (1, 2):
             headers = {"Authorization": f"Bearer {await self._bearer()}"} if auth else {}
             status, answer = await asyncio.to_thread(self._fetch, method, url + path, body, form, headers)
-            if status == 401 and auth and attempt == 1:
-                self._token = ""  # revoked or expired early: sign in again once
-                continue
+            if status == 401 and auth:
+                self._token = ""  # revoked or expired early: sign in again, once
+                if attempt == 1:
+                    continue
+                raise VaultError("the vault does not accept this account's sign-in", "vault_auth")
             if status >= 400:
                 raise VaultError(f"the vault refused it: {_server_says(answer)}", "vault_refused")
             return answer
-        raise VaultError("the vault does not accept this account's sign-in", "vault_auth")
+        raise AssertionError("unreachable")
 
     async def _bearer(self) -> str:
         if self._token and time.time() < self._expires:
@@ -251,18 +274,33 @@ class Vault:
         return True
 
     async def _sign_in(self) -> None:
+        if self._refused and time.time() < self._refused[0]:
+            raise self._refused[1]
+        try:
+            await self._signing_in()
+        except VaultError as e:
+            if e.code == "vault_auth":
+                self._refused = (time.time() + AUTH_BACKOFF_S, e)
+            raise
+        self._refused = None
+
+    async def _signing_in(self) -> None:
         url, email, item = self._settings()
         status, pre = await asyncio.to_thread(self._fetch, "POST", url + "/identity/accounts/prelogin",
                                               {"email": email}, False, {})
         if status != 200 or not isinstance(pre, dict):
             raise VaultError(f"the vault did not answer the sign-in ({status})", "vault_unreachable")
-        if int(pre.get("kdf") or 0) != 0:
+        if pre.get("kdf") not in (0, None):
             raise VaultError("this vault account uses Argon2; Divan signs in only with PBKDF2 accounts",
                              "vault_kdf")
+        rounds = pre.get("kdfIterations")
+        if not isinstance(rounds, int) or not ITERATIONS[0] <= rounds <= ITERATIONS[1]:
+            raise VaultError(f"the vault asks for {rounds} PBKDF2 rounds; Divan takes "
+                             f"{ITERATIONS[0]} to {ITERATIONS[1]}", "vault_kdf")
         password = await asyncio.to_thread(self._read, item)
         if not password:
             raise VaultError(f"the vault password is not in the keychain ({item})", "vault_no_password")
-        stretched, server_hash = master_keys(password, email, int(pre.get("kdfIterations") or 600_000))
+        stretched, server_hash = await asyncio.to_thread(master_keys, password, email, rounds)
         del password
         status, answer = await asyncio.to_thread(self._fetch, "POST", url + "/identity/connect/token", {
             "grant_type": "password", "username": email, "password": server_hash,
@@ -272,8 +310,11 @@ class Vault:
         }, True, {})
         if status != 200 or not isinstance(answer, dict):
             raise VaultError(f"the vault refused this account's sign-in: {_server_says(answer)}", "vault_auth")
-        user_key = decrypt(stretched, answer.get("Key") or answer.get("key") or "")
-        private = decrypt(user_key, answer.get("PrivateKey") or answer.get("privateKey") or "")
+        try:
+            user_key = decrypt(stretched, answer.get("Key") or answer.get("key") or "")
+            private = decrypt(user_key, answer.get("PrivateKey") or answer.get("privateKey") or "")
+        except VaultError:
+            raise VaultError("this account's keys do not open with its password", "vault_auth") from None
         self._took(answer)
         self._user_key, self._private = user_key, private
         log.info("vault: signed in as %s", email)
@@ -290,8 +331,8 @@ class Vault:
             if org.get("key") and org.get("status") == 2:  # confirmed members hold the key
                 try:
                     org_keys[org["id"]] = rsa_decrypt(self._private, org["key"])
-                except VaultError as e:
-                    log.warning("vault: organization %s: %s", org.get("id"), e)
+                except Exception as e:  # one organization's key, not the whole vault
+                    log.warning("vault: organization %s: %s", org.get("id"), type(e).__name__)
         self._sync, self._synced, self._org_keys = sync, time.time(), org_keys
         self._user_id = str((sync.get("profile") or {}).get("id") or "")
         return sync
@@ -305,7 +346,10 @@ class Vault:
 
     @staticmethod
     def _text(key: bytes, value: Any) -> str:
-        return decrypt(key, value).decode() if value else ""
+        try:
+            return decrypt(key, value).decode() if value else ""
+        except UnicodeDecodeError:
+            raise VaultError("an item holds text that is not UTF-8", "vault_crypto") from None
 
     def _logins(self, sync: dict) -> list[dict]:
         return [c for c in sync.get("ciphers") or []
@@ -327,7 +371,7 @@ class Vault:
                     continue
                 try:
                     name = self._text(key, c.get("name"))
-                except VaultError:
+                except Exception:
                     continue
                 collections.append({"id": c["id"], "name": name, "org": orgs.get(c["organizationId"], ""),
                                     "read_only": bool(c.get("readOnly"))})
@@ -349,8 +393,9 @@ class Vault:
                         "collections": [names[i] for i in c.get("collectionIds") or [] if i in names],
                         "edit": c.get("edit") is not False,
                         "revised": c.get("revisionDate") or "",
+                        "view_password": c.get("viewPassword") is not False,
                     })
-                except VaultError:
+                except Exception:  # one odd item, not the whole list; its content is never logged
                     unreadable += 1
             if unreadable:
                 log.warning("vault: %d item(s) did not decrypt", unreadable)
@@ -364,6 +409,8 @@ class Vault:
             cipher = self._find(await self._load(), item_id) or self._find(await self._load(fresh=True), item_id)
             if cipher is None:
                 raise VaultError("that item is not in the vault", "vault_missing")
+            if cipher.get("viewPassword") is False:
+                raise VaultError("this item's password is hidden from this account", "vault_hidden")
             key = self._key_for(cipher)
             return {"password": self._text(key, (cipher.get("login") or {}).get("password")),
                     "notes": self._text(key, cipher.get("notes"))}
@@ -373,12 +420,18 @@ class Vault:
         """Add an item, or change one. On a change, a field left out stays as
         it is, and a replaced password goes into the item's history."""
         fields = {}
-        for k in ("name", "username", "password", "uri", "notes"):
-            if k in d and d[k] is not None:
-                v = str(d[k])
-                if len(v) > MAX_FIELD:
-                    raise VaultError(f"{k} is too long", "vault_invalid")
-                fields[k] = v.strip() if k in ("name", "username", "uri") else v
+        for k, most in MAX_LEN.items():
+            v = d.get(k)
+            if v is None:
+                continue
+            if not isinstance(v, str):
+                raise VaultError(f"{k} must be text", "vault_invalid")
+            if len(v) > most:
+                raise VaultError(f"{k} is longer than {most} characters", "vault_invalid")
+            fields[k] = v.strip() if k in ("name", "username", "uri") else v
+        for k in ("id", "collection_id"):
+            if d.get(k) is not None and not isinstance(d[k], str):
+                raise VaultError(f"{k} must be text", "vault_invalid")
         item_id = str(d.get("id") or "")
         if not item_id and not fields.get("name"):
             raise VaultError("an item needs a name", "vault_invalid")
@@ -407,7 +460,8 @@ class Vault:
         cipher = {
             "type": LOGIN, "name": enc(fields["name"]), "notes": enc(fields.get("notes", "")),
             "login": {"username": enc(fields.get("username", "")), "password": enc(fields.get("password", "")),
-                      "uris": [{"uri": enc(fields["uri"]), "match": None}] if fields.get("uri") else None,
+                      "uris": [{"uri": enc(fields["uri"]), "uriChecksum": uri_checksum(key, fields["uri"]),
+                                "match": None}] if fields.get("uri") else None,
                       "totp": None},
             "organizationId": org, "folderId": None, "favorite": False, "reprompt": 0,
             "encryptedFor": self._user_id,
@@ -437,7 +491,8 @@ class Vault:
             login["passwordRevisionDate"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         if "uri" in fields:  # the first address is the one shown; the rest stay
             uris = list(login.get("uris") or [])
-            first = {**(uris[0] if uris else {}), "uri": enc(fields["uri"]), "uriChecksum": None}
+            first = {**(uris[0] if uris else {}), "uri": enc(fields["uri"]),
+                     "uriChecksum": uri_checksum(key, fields["uri"]) if fields["uri"] else None}
             login["uris"] = (([first] if fields["uri"] else []) + uris[1:]) or None
         body = {
             "type": LOGIN,
