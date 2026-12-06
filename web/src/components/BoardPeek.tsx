@@ -80,8 +80,12 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
     return () => window.removeEventListener('keydown', esc);
   }, [covered, naming, onClose]);
 
-  return (
-    <div className="dv-cb-over" style={{ background: T.scrim }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+  return (<>
+    <div className="dv-cb-over" style={{ background: T.scrim }} onMouseDown={(e) => {
+      if (e.target !== e.currentTarget) return;
+      e.preventDefault(); // the press would take the focus off the card it goes back to
+      onClose();
+    }}>
       <aside ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label={item?.ref ?? t('wordBoard')}
         className="dv-cb-peek" data-peek={id}>
         <header>
@@ -99,12 +103,18 @@ export function BoardPeek({ hostKey, id, board, live, why, covered, onClose, onE
         {!!item && !!may && !live.opened?.refused ? (
           <div className="body">
             <Main hostKey={hostKey} item={item} detail={detail} board={board} live={live} may={may} />
-            <Properties item={item} detail={detail} board={board} live={live} may={may} why={why} naming={naming} onNaming={setNaming} />
+            <Properties item={item} detail={detail} board={board} live={live} may={may} why={why} onNaming={() => setNaming(true)} />
           </div>
         ) : !!live.opened?.refused && <EmptyState title={live.opened.refused} />}
       </aside>
     </div>
-  );
+    {naming && !!item && (
+      <AskEnglish title={item.title} onGive={async (title) => {
+        if (title != null) await live.update(id, { assignee: { kind: 'agent' }, ticket_title: title });
+        setNaming(false);
+      }} />
+    )}
+  </>);
 }
 
 // ── the head ────────────────────────────────────────────────────────────────
@@ -170,26 +180,28 @@ function Main({ hostKey, item, detail, board, live, may }: {
     [detail?.activity, detail?.request, board.you, board.admin, board.people, activeLang()]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="main">
-      <h1>{item.title}</h1>
-      <div className="words">
-        {!!words && <p className="said">{words}</p>}
-        {!!request?.preview_note?.trim() && <p className="said" data-preview="">{linked(request.preview_note.trim()).map((part, i) => (
-          part.href ? <a key={i} href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a> : part.text))}</p>}
-        {!!agent && (!!agent.goal.trim() || !!criteria.length) && (
-          <details className="agent">
-            <summary><Line path={LINE.right} size={12} />{t('ticketAgentFace')}</summary>
-            {!!agent.goal.trim() && <><h2>{t('ticketChGoal')}</h2><p className="said">{agent.goal.trim()}</p></>}
-            {!!criteria.length && <><h2>{t('ticketDoneWhen')}</h2><ol>{criteria.map((c, i) => <li key={i}>{c}</li>)}</ol></>}
-          </details>
+      <div className="top">
+        <h1>{item.title}</h1>
+        <div className="words">
+          {!!words && <p className="said">{words}</p>}
+          {!!request?.preview_note?.trim() && <p className="said" data-preview="">{linked(request.preview_note.trim()).map((part, i) => (
+            part.href ? <a key={i} href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a> : part.text))}</p>}
+          {!!agent && (!!agent.goal.trim() || !!criteria.length) && (
+            <details className="agent">
+              <summary><Line path={LINE.right} size={12} />{t('ticketAgentFace')}</summary>
+              {!!agent.goal.trim() && <><h2>{t('ticketChGoal')}</h2><p className="said">{agent.goal.trim()}</p></>}
+              {!!criteria.length && <><h2>{t('ticketDoneWhen')}</h2><ol>{criteria.map((c, i) => <li key={i}>{c}</li>)}</ol></>}
+            </details>
+          )}
+        </div>
+        <Question hostKey={hostKey} id={id} now={asked(item, detail)} may={may}
+          onAnswer={(text) => say(() => live.answer(id, text))} />
+        {may.decide ? (
+          <Decide hostKey={hostKey} id={id} busy={live.deciding.includes(id)} onDecide={(d, note) => live.decide(id, d, note)} />
+        ) : item.waiting_approval && !!may.waitingFor && (
+          <section className="ask"><Waiting name={may.waitingFor} /></section>
         )}
       </div>
-      <Question hostKey={hostKey} id={id} now={asked(item, detail)} may={may}
-        onAnswer={(text) => say(() => live.answer(id, text))} />
-      {may.decide ? (
-        <Decide hostKey={hostKey} id={id} busy={live.deciding.includes(id)} onDecide={(d, note) => live.decide(id, d, note)} />
-      ) : item.waiting_approval && !!may.waitingFor && (
-        <section className="ask"><Waiting name={may.waitingFor} /></section>
-      )}
       <section className="activity" aria-label={t('boardActivity')}>
         <h2>{t('boardActivity')}</h2>
         {rows ? <Activity rows={rows} sent={sent} /> : <div className="log" />}
@@ -200,7 +212,7 @@ function Main({ hostKey, item, detail, board, live, may }: {
 }
 
 /** One of the answers, as long as its words are. */
-const ANSWER = { height: 'auto', minHeight: 34, maxWidth: '100%', padding: '7px 16px', fontSize: 13.5, lineHeight: '20px',
+const ANSWER = { height: 'auto', maxWidth: '100%', padding: '7px 16px', fontSize: 13.5, lineHeight: '20px',
                  whiteSpace: 'normal', textAlign: 'left', overflowWrap: 'anywhere' } as const;
 
 const Waiting = ({ name }: { name: string }) => (
@@ -437,9 +449,11 @@ const Said = ({ lead, text, quiet, code }: { lead?: ReactNode; text: string; qui
   <span className="value" data-quiet={quiet || undefined} data-code={code || undefined}>{lead}<span className="t" title={text}>{text}</span></span>
 );
 
-function Properties({ item, detail, board, live, may, why, naming, onNaming }: {
+function Properties({ item, detail, board, live, may, why, onNaming }: {
   item: BoardItem; detail: BoardItemDetail | null; board: BoardSnapshot; live: BoardLive; may: BoardControls;
-  why?: string; naming: boolean; onNaming: (on: boolean) => void;
+  why?: string;
+  /** It goes to the agent, and its title is not one the queue takes. */
+  onNaming: () => void;
 }) {
   const [refused, setRefused] = useState('');
   const change = async (fields: BoardChange) => {
@@ -482,7 +496,7 @@ function Properties({ item, detail, board, live, may, why, naming, onNaming }: {
                 if (v === who) return;
                 // The queue files a ticket under an English title, and once it
                 // is the agent's only the admin could still write one.
-                if (v === AGENT && !isEnglish(item.title) && !detail?.ticket_title) onNaming(true);
+                if (v === AGENT && !isEnglish(item.title) && !detail?.ticket_title) onNaming();
                 else void change({ assignee: assignTo(v) });
               }}
               choices={[...board.people.map((p) => ({ value: p.key, label: p.name })), { value: AGENT, label: t('overviewCoder') },
@@ -510,12 +524,6 @@ function Properties({ item, detail, board, live, may, why, naming, onNaming }: {
         {!!request?.branch && <Property label={t('overviewBranch')}><Said text={request.branch} code /></Property>}
       </dl>
       {!!(refused || why) && <p role="alert" className="refused">{refused || why}</p>}
-      {naming && (
-        <AskEnglish title={item.title} onGive={async (title) => {
-          if (title != null) await live.update(item.id, { assignee: { kind: 'agent' }, ticket_title: title });
-          onNaming(false);
-        }} />
-      )}
     </div>
   );
 }

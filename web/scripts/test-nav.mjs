@@ -544,6 +544,7 @@ group('every place reads back from its own address; old links are rewritten');
     { ...nav.HOME, view: 'preferences', sub: 'tools', machine: 'Someone’s Mac' },
     { ...nav.HOME, view: 'screen', machine: 'studio' },
     { ...nav.HOME, view: 'projects', machine: 'studio.local' },
+    { ...nav.HOME, view: 'board' }, { ...nav.HOME, view: 'board', item: 'i66' },
     { ...nav.HOME, project: 'quire' }, { ...nav.HOME, project: 'quire', tab: 'board' },
     { ...nav.HOME, project: 'quire', tab: 'board', card: 'k1' },
     { ...nav.HOME, project: 'quire', tab: 'chat', chat: 'c1' },

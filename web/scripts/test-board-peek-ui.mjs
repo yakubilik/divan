@@ -1,0 +1,280 @@
+#!/usr/bin/env node
+/** An item of the company board, opened (`src/components/BoardPeek.tsx`), in a
+ *  real browser: the panel as it ships over the board in `board-fixture.js`,
+ *  where Ada is the admin and Bora (`member`) is not. One check for each thing
+ *  it promises; what needs no page is in `test-board.mjs`.
+ *
+ *      CHROME=/path/to/a/browser node scripts/test-board-peek-ui.mjs
+ *
+ *  Pictures go to `USTABASI_SHOTS`, or beside the build. */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { TURKISH } from './board-fixture.js';
+import { checker, launch } from './walk-browser.mjs';
+
+const { ok, done } = checker();
+const b = await launch('board-peek-ui');
+const shots = process.env.USTABASI_SHOTS || join(b.build, 'shots');
+mkdirSync(shots, { recursive: true });
+const picture = async (name) => {
+  const { data } = await b.page('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(join(shots, `${name}.png`), Buffer.from(data, 'base64'));
+};
+const say = (v) => JSON.stringify(v);
+const same = (a, c) => say(a) === say(c);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const POLL = 4600;
+
+const asked = (type) => b.evaluate(`return window.__asked.filter((a) => a.type === ${say(type)}).map((a) => a.data);`);
+const press = async (x, y) => {
+  for (const type of ['mousePressed', 'mouseReleased']) await b.page('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+  await wait(150);
+};
+/** The middle of an element, or of the one among them that says `text`. */
+const click = async (selector, text) => {
+  const at = await b.evaluate(`const el = [...document.querySelectorAll(${say(selector)})].find((x) => ${say(text ?? null)} == null || x.textContent.trim() === ${say(text ?? '')});
+    if (!el) return null; const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];`);
+  if (!at) throw new Error(`nothing to press: ${selector} ${text ?? ''}`);
+  await press(...at);
+};
+const type = (text) => b.page('Input.insertText', { text });
+const key = async (name, code) => {
+  for (const t of ['keyDown', 'keyUp']) await b.page('Input.dispatchKeyEvent', { type: t, key: name, code: name, windowsVirtualKeyCode: code, text: name === 'Enter' && t === 'keyDown' ? '\r' : undefined });
+  await wait(150);
+};
+const until = (test, ms = POLL) => b.evaluate(`const t0 = performance.now();
+  while (performance.now() - t0 < ${ms} && !(${test})) await new Promise((r) => setTimeout(r, 40));
+  return (${test}) ? Math.round(performance.now() - t0) : null;`);
+
+const peek = '.dv-cb-peek';
+/** What the open item says and offers. */
+const reads = () => b.evaluate(`
+  const el = document.querySelector('${peek}');
+  if (!el) return null;
+  const ask = el.querySelector('.ask');
+  return { path: location.pathname, ref: el.querySelector('header .ref').textContent, title: el.querySelector('h1').textContent,
+    q: ask?.querySelector('.q')?.textContent ?? null, waiting: ask?.querySelector('.waiting')?.textContent ?? null,
+    buttons: [...(ask?.querySelectorAll('fieldset button') ?? [])].map((x) => x.textContent + (x.matches(':disabled') ? ' (off)' : '')),
+    boxes: ask?.querySelectorAll('input, textarea').length ?? 0,
+    state: el.querySelector('[data-property=State] dd').textContent };`);
+/** Where everything in it stands, and how far the activity is scrolled. */
+const stands = () => b.evaluate(`
+  const box = (s) => { const r = document.querySelector(s)?.getBoundingClientRect(); return r && [r.left, r.top, r.width, r.height].map(Math.round).join(' '); };
+  const log = document.querySelector('${peek} .lines');
+  return { peek: box('${peek}'), log: box('${peek} .log'), say: box('${peek} .say'), side: box('${peek} .side'),
+    page: document.scrollingElement.scrollHeight - innerHeight, main: document.querySelector('${peek} .main').scrollHeight - document.querySelector('${peek} .main').clientHeight,
+    end: Math.round(log.scrollHeight - log.clientHeight - log.scrollTop), over: log.scrollHeight > log.clientHeight, at: Math.round(log.scrollTop) };`);
+const lines = () => b.evaluate(`return [...document.querySelectorAll('${peek} .lines li')].map((li) => { const c = li.cloneNode(true); for (const x of c.querySelectorAll('time, i, .dv-cb-letter')) x.remove(); return c.textContent.replace(/\\s+/g, ' ').trim(); });`);
+
+try {
+  await b.size(1440, false);
+
+  console.log('── opening and closing');
+  const wrong = [];
+  for (const theme of ['dark', 'light']) {
+    await b.cold('/board', { theme, fixture: 'long' });
+    const scrolls = `[document.querySelector('section[data-state=ice_box] .cards').scrollTop, document.querySelector('.dv-cb-kanban').scrollLeft]`;
+    await b.evaluate(`document.querySelector('section[data-state=ice_box] .cards').scrollTop = 900; await new Promise((r) => setTimeout(r, 150));`);
+    const was = await b.evaluate(`return ${scrolls};`);
+    const closers = { esc: () => key('Escape', 27), close: () => click(`${peek} .tool[aria-label=Close]`), beside: () => press(200, 700) };
+    for (const [how, close] of Object.entries(closers)) {
+      await click('[data-item="i66"] h3');
+      const open = await reads();
+      await close();
+      const after = await b.evaluate(`return { open: !!document.querySelector('${peek}'), path: location.pathname, at: ${scrolls}, on: document.activeElement.closest('[data-item]')?.dataset.item };`);
+      if (open?.path !== '/board/i66' || open.ref !== 'QUI-66' || !same(after, { open: false, path: '/board', at: was, on: 'i66' })) wrong.push(say({ theme, how, open, was, after }));
+    }
+    await b.cold('/board', { theme });
+    await click('[data-item="i66"] .dv-cb-disc');
+    await b.reload();
+    const drawn = await b.evaluate(`
+      const el = document.querySelector('${peek}'), s = getComputedStyle(el), r = el.getBoundingClientRect();
+      const token = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; el.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+      return { box: [r.left, r.top, r.right, r.bottom], lift: s.backgroundColor === token('--glass-strong'), round: s.borderRadius,
+        amber: getComputedStyle(el.querySelector('.ask')).boxShadow.includes(token('--amber')), face: el.querySelector('.agent').open,
+        tools: [...el.querySelectorAll('header button')].map((x) => x.getAttribute('aria-label')),
+        properties: [...el.querySelectorAll('.property')].map((x) => x.textContent) };`);
+    if (!same(drawn, { box: [532, 8, 1432, 892], lift: true, round: '22px', amber: true, face: false,
+      tools: ['Copy link', 'Open full page', 'More', 'Close'],
+      properties: ['StateIn progress', 'Assignee</>Coder', 'PriorityHigh', 'Labelsidentity', 'ProjectQQuire'] }) || (await reads())?.ref !== 'QUI-66') wrong.push(say(drawn));
+    await picture(`peek-asking-${theme}`);
+  }
+  ok('a press opens it over the board in both themes; Esc, close and a press beside it give the board back as it was; a reload opens it again', !wrong.length, wrong.join('\n    '));
+  await b.cold('/board');
+  await click('.dv-cb-tab:last-child');
+  await click('[data-item="i64"] .ref');
+  const row = await reads();
+  await b.cold('/board/h7');
+  const other = [(await reads())?.ref, await b.evaluate(`return document.querySelector('.dv-cb-top h1').textContent.trim();`)];
+  await b.cold('/board/nothing');
+  const gone = await b.evaluate(`return document.querySelector('${peek}')?.textContent ?? null;`);
+  ok('a list row opens it too; a link to another product’s item comes with that product’s board; one to nothing says so',
+    row?.ref === 'QUI-64' && same(other, ['HUS-7', 'Hush']) && !!gone, say({ row, other, gone }));
+
+  console.log('── the agent asks');
+  const Q = 'This is finished and passed its check, but it could not be merged: another ticket touched the same lines. Merge it by hand, or run it again?';
+  await b.cold('/board/i66', { fixture: 'member' });
+  const member = await reads();
+  await picture('peek-asking-member-dark');
+  await b.cold('/board/i66');
+  const admin = await reads();
+  await click(`${peek} .ask fieldset button`, 'Run it again');
+  const given = await reads();
+  await wait(POLL);
+  const still = await reads();
+  await b.evaluate(`window.__board.put('QUI-66', { asking: false, status: 'running' });`);
+  const taken = await until(`!document.querySelector('${peek} .ask')`, 5000);
+  ok('the admin answers with the question’s own words, and the block stays until the item is no longer asking',
+    same([admin.q, admin.buttons, admin.boxes, admin.waiting], [Q, ['Merge it by hand', 'Run it again'], 1, null])
+    && same(await asked('board.answer'), [{ item_id: 'i66', text: 'Run it again' }])
+    && given.q === Q && same(given.buttons, ['Merge it by hand (off)', 'Run it again (off)']) && still.q === Q && taken != null,
+    say({ admin, given, still, taken, sent: await asked('board.answer') }));
+  await b.cold('/board/i66');
+  await click(`${peek} .ask input`);
+  await type('By hand, and keep the new middleware');
+  await key('Enter', 13);
+  const replied = [await asked('board.answer'), (await lines()).at(-1)];
+  ok('…or in their own; anybody else reads the same question with whose turn it is, and no button or box',
+    same(replied, [[{ item_id: 'i66', text: 'By hand, and keep the new middleware' }], 'AdaBy hand, and keep the new middleware'])
+    && same([member.q, member.buttons, member.boxes, member.waiting], [Q, [], 0, 'Waiting for Ada']), say({ replied, member }));
+
+  console.log('── a request');
+  await b.cold('/board/i69', { fixture: 'member' });
+  const requester = await reads();
+  await b.cold('/board/i69');
+  await picture('peek-request-dark');
+  const request = await reads();
+  const words = await b.evaluate(`const el = document.querySelector('${peek} .words');
+    return { said: el.querySelector('.said').textContent, made: el.querySelectorAll('b, strong, em').length,
+      links: [...el.querySelectorAll('a')].map((a) => [a.textContent, a.href, a.target, a.rel]),
+      repo: [...document.querySelectorAll('${peek} [data-property=Repository] dd, ${peek} [data-property=Branch] dd')].map((x) => x.textContent) };`);
+  ok('a request is the person’s own plain words, its https address a link, its repository and branch',
+    words.said.includes('<b>Nothing</b> else **changes**') && !words.made && same(words.repo, ['quire', 'dark-mode'])
+    && same(words.links, [['https://preview.example.com/dark?page=2', 'https://preview.example.com/dark?page=2', '_blank', 'noopener noreferrer']]), say(words));
+  await b.evaluate('window.__board.slow = 900;');
+  await click(`${peek} .ask fieldset button`, 'Approve');
+  const pending = await reads();
+  const approved = await until(`document.querySelector('${peek} [data-property=State] dd').textContent === 'Queued' && !document.querySelector('${peek} .ask')`);
+  const yes = await asked('board.request.decide');
+  await b.cold('/board/i69');
+  await click(`${peek} .ask fieldset button`, 'Reject');
+  const unsaid = [(await asked('board.request.decide')).length, await b.evaluate(`return document.activeElement.placeholder;`)];
+  await type('Not before the launch');
+  await click(`${peek} .ask fieldset button`, 'Reject');
+  const rejected = await until(`document.querySelector('${peek} [data-property=State] dd').textContent === 'Cancelled' && !document.querySelector('${peek} .ask')`);
+  ok('the admin approves it, or rejects it with a reason and not without one, and its state changes within a poll',
+    same(request.buttons, ['Approve', 'Reject']) && same(pending.buttons, ['Approve (off)', 'Reject (off)']) && approved != null && rejected != null
+    && same(yes.map((d) => [d.item_id, d.decision]), [['i69', 'approve']]) && same(unsaid, [0, 'Reason'])
+    && same((await asked('board.request.decide')).map((d) => [d.decision, d.note]), [['reject', 'Not before the launch']])
+    && (await lines()).at(-1) === 'Ada rejected the requestNot before the launch',
+    say({ request, pending, approved, rejected, yes, unsaid, last: (await lines()).at(-1) }));
+  ok('…and the one who asked reads whose turn it is', same([requester.buttons, requester.boxes, requester.waiting], [[], 0, 'Waiting for Ada']), say(requester));
+
+  console.log('── a comment');
+  await b.cold('/board/i66', { fixture: 'member' });
+  const button = `document.querySelector('${peek} .say [type=submit]')`;
+  const empty = await b.evaluate(`return ${button}.disabled;`);
+  await click(`${peek} textarea`);
+  await type('   ');
+  const blank = await b.evaluate(`return ${button}.disabled;`);
+  await b.page('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 4 });
+  const sentBlank = (await asked('board.comment')).length;
+  await b.evaluate('window.__board.down = true;');
+  await type('I can take the session file out of mine.');
+  const before = await stands();
+  await click(`${peek} .say [type=submit]`);
+  const failed = await b.evaluate(`return { kept: document.querySelector('${peek} textarea').value.trim(), why: document.querySelector('${peek} .say [role=alert]').textContent };`);
+  await b.evaluate('window.__board.down = false;');
+  await click(`${peek} .say [type=submit]`);
+  await wait(700);
+  const after = await stands();
+  const said = { last: (await lines()).slice(-2), box: await b.evaluate(`return document.querySelector('${peek} textarea').value;`) };
+  ok('anybody comments on any item: it is the last line, in view; an empty one is not sent, and one that failed is still in the box',
+    empty && blank && !sentBlank && failed.kept === 'I can take the session file out of mine.' && !!failed.why
+    && same(said, { last: ['AdaLooking at the diff now.', 'BoraI can take the session file out of mine.'], box: '' })
+    && after.end === 0 && same([before.peek, before.log, before.say], [after.peek, after.log, after.say]), say({ empty, blank, sentBlank, failed, said, before, after }));
+
+  console.log('── the activity');
+  await b.cold('/board/i68');
+  const few = await stands();
+  await b.cold('/board');
+  await b.evaluate(`for (let i = 0; i < 30; i++) window.__board.happen('QUI-68', 'comment', i % 2 ? 'ada' : 'bora', { text: 'Line ' + i });`);
+  await click('[data-item="i68"] h3');
+  await until(`document.querySelectorAll('${peek} .lines li').length > 30`);
+  const many = await stands();
+  await picture('peek-activity-dark');
+  // Somebody reading further up, and writing, while others go on.
+  await b.evaluate(`document.querySelector('${peek} .lines').scrollTop = 300; await new Promise((r) => setTimeout(r, 100));`);
+  await click(`${peek} textarea`);
+  await type('Half a thou');
+  const top = `[...document.querySelectorAll('${peek} .lines li')].map((li) => [li.dataset.row, Math.round(li.getBoundingClientRect().top)])`;
+  const [reading, rows] = [await stands(), await b.evaluate(`return ${top};`)];
+  await b.evaluate(`window.__board.happen('QUI-68', 'comment', 'bora', { text: 'A new one' }); window.__board.happen('QUI-68', 'step', '', { stage: 'worker', round: 1, outcome: 'ok' });`);
+  await until(`document.querySelectorAll('${peek} .lines li').length === ${rows.length + 2}`, 5000);
+  await wait(300);
+  const [stayed, now] = [await stands(), await b.evaluate(`return ${top};`)];
+  const last = (await lines()).at(-1);
+  const typing = await b.evaluate(`return [document.activeElement.tagName, document.activeElement.value];`);
+  // …and where there is hardly room: the item with the most over its activity.
+  await b.page('Emulation.setDeviceMetricsOverride', { width: 1100, height: 640, deviceScaleFactor: 1, mobile: false });
+  await b.cold('/board/i66');
+  const short = { ...await stands(), foot: await b.evaluate(`return Math.round(document.querySelector('${peek}').getBoundingClientRect().bottom - document.querySelector('${peek} .say').getBoundingClientRect().bottom);`) };
+  await b.size(1440, false);
+  const size = (x) => [x.peek, x.log, x.say, x.side, x.page, x.main];
+  ok('with more than it can show it scrolls inside its own height, opens at the newest, and the box under it does not move',
+    !few.over && many.over && many.end === 0 && many.page === 0 && many.main === 0 && same(size(few), size(many))
+    && short.over && short.end === 0 && short.page === 0 && short.main === 0 && short.foot === 20, say({ few, many, short }));
+  ok('what a poll brings moves neither what is being read nor what is being written',
+    same(size(reading), size(stayed)) && reading.at === stayed.at && same(now.slice(0, rows.length), rows) && now.length === rows.length + 2
+    && same(typing, ['TEXTAREA', 'Half a thou']) && last === 'Coder finished the build', say({ reading, stayed, typing, last }));
+
+  console.log('── the properties and the agent face');
+  const editable = () => b.evaluate(`return Object.fromEntries([...document.querySelectorAll('${peek} .property')].map((p) => [p.dataset.property, !!p.querySelector('button')]));`);
+  const may = {};
+  for (const [who, id] of [['member', 'i66'], ['member', 'i64'], ['member', 'i69'], ['member', 'i67'], ['busy', 'i66'], ['busy', 'i67']]) {
+    await b.cold(`/board/${id}`, { fixture: who });
+    may[`${who} ${id}`] = Object.entries(await editable()).filter(([, on]) => on).map(([n]) => n).join(' ');
+    if (who === 'member') may[`${who} ${id}`] += await b.evaluate(`return document.querySelector('${peek} [aria-label="Open full page"]') ? ' page' : '';`);
+  }
+  const choose = async (property, value) => { await click(`${peek} [data-property=${property}] button`); await click(`${peek} .dv-menu .dv-cb-choice > .t`, value); await wait(250); };
+  await b.cold('/board/i67', { fixture: 'member' });
+  await choose('Priority', 'Urgent');
+  await choose('State', 'Done');
+  const changed = { sent: [await asked('board.item.update'), (await asked('board.item.move')).map((m) => [m.item_id, m.column])],
+    shown: await b.evaluate(`return ['State', 'Priority'].map((p) => document.querySelector('${peek} [data-property=' + p + '] dd').textContent);`) };
+  ok('a property is a choice where the computer allows it to this caller and plain text everywhere else, and a choice is written',
+    same(may, { 'member i66': '', 'member i64': '', 'member i69': '', 'member i67': 'State Assignee Priority Labels',
+      'busy i66': 'State Priority Labels', 'busy i67': 'State Assignee Priority Labels' })
+    && same(changed, { sent: [[{ item_id: 'i67', priority: 'urgent' }], [['i67', 'done']]], shown: ['Done', 'Urgent'] }), say({ may, changed }));
+  await b.cold('/board');
+  await b.evaluate(`window.__board.put('QUI-67', { title: ${say(TURKISH)} });`);
+  await click('[data-item="i67"] h3');
+  await until(`document.querySelector('${peek} h1')?.textContent === ${say(TURKISH)}`, 5000);
+  await choose('Assignee', 'Coder');
+  const field = await b.evaluate(`return document.activeElement?.name;`);
+  await type('Simplify the payment page');
+  await key('Enter', 13);
+  await wait(300);
+  ok('handed to the agent, an item whose title is not English asks for an English one first',
+    field === 'ticket_title' && same(await asked('board.item.update'), [{ item_id: 'i67', assignee: { kind: 'agent' }, ticket_title: 'Simplify the payment page' }]),
+    say({ field, sent: await asked('board.item.update') }));
+  await b.cold('/board/i66');
+  const goal = () => b.evaluate(`const d = document.querySelector('${peek} .agent'); return [d.open, d.querySelector('.said').checkVisibility(), d.querySelectorAll('li').length];`);
+  const shut = await goal();
+  await click(`${peek} .agent summary`);
+  const face = await goal();
+  const held = await stands();
+  await click(`${peek} [aria-label="Open full page"]`);
+  await wait(300);
+  const page = await b.evaluate(`return location.pathname;`);
+  ok('the agent face is folded until it is pressed, and opening it pushes nothing out; the admin goes on to the ticket’s own page',
+    same([shut, face], [[false, false, 2], [true, true, 2]]) && held.page === 0 && held.main === 0 && held.say === many.say && page !== '/board/i66' && !page.startsWith('/board'),
+    say({ shut, face, held, page }));
+
+  await b.size(390, true);
+  await b.cold('/board/i66');
+  await picture('peek-asking-phone-dark');
+  const problems = b.drain();
+  ok('no console errors on the way', !problems.length, problems.join('\n    '));
+} finally { b.close(); }
+process.exit(done());

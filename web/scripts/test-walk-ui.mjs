@@ -20,7 +20,7 @@ const ROUTES = [
   ['dashboard', '/'], ['waiting', '/waiting'],
   ['project', '/p/quire'], ['project-dormant', '/p/hush'], ['board', '/p/quire/board'],
   ['project-chat', '/p/quire/chat/c1'], ['ticket', '/p/quire/c/k1'],
-  ['chat', '/chats'], ['company-board', '/board'],
+  ['chat', '/chats'], ['company-board', '/board'], ['company-board-item', '/board/i66'],
   ...['machines', 'executors', 'terminal', 'settings', 'screen', 'accounts', 'quota', 'admin', 'fleet',
       'projects', 'update', 'preferences'].map((v) => [`machine-${v}`, `/machine/${v}`]),
 ];
