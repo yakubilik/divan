@@ -140,14 +140,14 @@ console.log('── the theme');
 console.log('── the screens');
 const src = (f) => readFileSync(join(web, f), 'utf8');
 const PLACES = [
-  ['src/components/ChatView.tsx', /<AgentOrb state="working" label="running" \/>/],
+  ['src/components/ChatView.tsx', /<AgentOrb state="working" label=\{t\('chatViewRunning'\)\} \/>/],
   ['src/components/Sidebar.tsx', /running \? <AgentOrb state="working"/, /<AgentOrb state=\{ORB_CONNECTING\}/,
     /<AgentOrb state=\{orbOfCount\(bgWhat\(chat\)\.count\)\}/],
   ['src/components/Palette.tsx', /r\.running && <AgentOrb state="working" \/>/],
   ['src/screens/Fleet.tsx', /<AgentOrb state="working" label=\{doing\} \/>/, /<AgentOrb state=\{ORB_CONNECTING\}/],
   ['src/screens/Terminal.tsx', /t\.phase === 'working'\s*\? <AgentOrb state="working"/, /<AgentOrb state=\{orbOfCount\(counts\.working\)\}/],
-  ['src/screens/Dashboard.tsx', /<AgentOrb state=\{orbOfCount\(s\.n\)\}/, /<AgentOrb state="working" label="working" \/>/],
-  ['src/components/RunLog.tsx', /<AgentOrb state="working" label="working…" \/>/],
+  ['src/screens/Dashboard.tsx', /<AgentOrb state=\{orbOfCount\(s\.n\)\}/, /<AgentOrb state="working" label=\{tl\('dashboarWorking'\)\} \/>/],
+  ['src/components/RunLog.tsx', /<AgentOrb state="working" label=\{t\('runLogWorking'\)\} \/>/],
   ['src/components/TicketChat.tsx', /step\.state === 'running' \? <AgentOrb state="working"/],
 ];
 for (const [file, ...want] of PLACES) ok(`${file}: draws its orb`, want.every((re) => re.test(src(file))));
@@ -160,13 +160,13 @@ ok('the chat list\'s background work is an orb, not a breathing dot (the row its
   !/rac-breathe/.test(src('src/components/Sidebar.tsx')));
 ok('the pixel Loader is gone from the kit', !/export function Loader/.test(src('src/ui/kit.tsx')));
 ok('RunLog\'s live line and TicketChat\'s running step no longer turn a Spinner',
-  !/<Spinner size=\{11\} \/>\s*<span[^>]*>working…/.test(src('src/components/RunLog.tsx'))
+  !/<Spinner size=\{11\} \/>\s*<span[^>]*>(working…|\{t\('runLogWorking'\)\})/.test(src('src/components/RunLog.tsx'))
   && !/step\.state === 'running' \? <Spinner/.test(src('src/components/TicketChat.tsx')));
 
 // Loading that is not an agent keeps its Spinner, place for place.
 const KEPT = {
   'src/components/ChatComposer.tsx': 3, 'src/components/ChatView.tsx': 1, 'src/components/Mic.tsx': 2,
-  'src/components/NewChat.tsx': 1, 'src/components/RunLog.tsx': 2, 'src/components/TicketChat.tsx': 1,
+  'src/components/RunLog.tsx': 2, 'src/components/TicketChat.tsx': 1,
   'src/screens/Fleet.tsx': 1, 'src/screens/Onboarding.tsx': 2, 'src/screens/Preferences.tsx': 4,
   'src/screens/Screen.tsx': 1, 'src/screens/Update.tsx': 1, 'src/screens/Ustabasi.tsx': 1,
 };
