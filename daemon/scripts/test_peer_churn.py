@@ -198,10 +198,11 @@ def visit(gw: int, pid: str, token: str, lines: Lines, **kw):
     its `finally`). A browser's next socket comes after a page load; a test's
     could come in that moment, find nothing kept yet and dial a second
     session (5 of 20 runs on a loaded Mac, 6 Dec 2026). So the test waits
-    for the line the gateway writes when it is done."""
-    left = len(lines.about(" left peer "))
+    until the gateway has written, for every browser socket it said was
+    connected, that it left: this one's, and one the gateway let in after
+    its browser had already given up."""
     name = browse(gw, pid, token, **kw)
-    until(lambda: len(lines.about(" left peer ")) > left, 10)
+    until(lambda: len(lines.about(" left peer ")) == len(lines.about(" connected to peer ")), 10)
     return name
 
 
@@ -338,15 +339,16 @@ def churn(gw: int, pid: str, toks: tuple, peer: FakePeer, srv: Server, lines: Li
 
     print("── and a kept session ends when nobody came back for it")
     # Each device comes once more and goes; this time what it leaves is kept
-    # for a short KEEP_S, and the test waits it out.
+    # for a short KEEP_S, and the test waits it out. Not counted as kept
+    # after the last one went: on a slow computer the first may be gone by then.
     srv.peer_spares.KEEP_S = SHORT
     kept = [s for s in peer.sessions if s["closed"] is None]
     before, began = len(peer.sessions), time.monotonic()
     for t in toks:
         visit(gw, pid, t, lines)
-    check(len(kept) == len(toks) and len(peer.sessions) == before and len(srv.peer_spares) == len(toks),
+    check(len(kept) == len(toks) and len(peer.sessions) == before,
           "each browser's last socket is on the session kept for it",
-          f"{len(kept)} {len(peer.sessions) - before} {len(srv.peer_spares)}")
+          f"{len(kept)} kept, {len(peer.sessions) - before} dialled")
     check(until(lambda: peer.open_sessions() == 0, SHORT + 10), "closed once KEEP_S has passed",
           f"{peer.open_sessions()} open")
     check(all(s["closed"] is not None and s["closed"] - began >= SHORT for s in kept),
