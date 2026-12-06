@@ -309,15 +309,16 @@ ok('stopped: the settings have the line again, with no hints back', !recording()
   && !composer().querySelector("[data-composer-hints]") && settings().length === 2, foot()?.textContent);
 ok('the speech engine was the one asked', recognizers.length >= 1, String(recognizers.length));
 
-group('New chat has no settings under its box, so it keeps its hints');
+group('New chat has its one model button under its box too');
 await click(nav('Chats'));
 await settle();
 const fresh = [...doc.querySelectorAll('button')].find((b) => /^New chat/.test(words(b)));
 await click(fresh);
 await settle();
 ok('the box of a chat not made yet', !!doc.querySelector('[data-first-word]') && !!field(), location.pathname);
-ok('…with its hints under it and no row of settings',
-  /⇧⏎ newline/.test(composer()?.textContent ?? '') && !row(), composer()?.textContent);
+ok('…with the model button under it and the hints gone, as in a chat',
+  !/⇧⏎ newline/.test(composer()?.textContent ?? '') && settings().map((el) => el.getAttribute('data-chat-setting')).join(',') === 'model',
+  composer()?.textContent);
 
 // ── the small box ───────────────────────────────────────────────────────────
 

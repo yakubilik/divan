@@ -295,7 +295,7 @@ function ChatControls({ chat, hostKey, accountLabel, accountLimits, context, now
       <span ref={ref} style={{ position: 'relative', display: 'inline-flex', minWidth: 0 }}>
         <button
           type="button" onClick={() => setOpen((o) => !o)} title={t('chatSettings')} data-chat-setting="model"
-          aria-haspopup="menu" aria-expanded={open} className="dv-chatsetting"
+          aria-expanded={open} className="dv-chatsetting"
           style={{
             display: 'inline-flex', alignItems: 'center', gap: 3, height: 26, padding: '0 7px', margin: 0,
             borderRadius: R.btn, border: 'none', cursor: 'pointer', whiteSpace: 'nowrap',
@@ -306,14 +306,15 @@ function ChatControls({ chat, hostKey, accountLabel, accountLimits, context, now
           <Icon path={P.chevronDown} size={12} color={C.mute} />
         </button>
         {open && (
-          <div role="menu" data-chat-settings-menu="" style={{
+          <div data-chat-settings-menu="" style={{
             position: 'absolute', bottom: 'calc(100% + 8px)', right: 0, width: 280, zIndex: 40,
+            maxHeight: 'min(320px, 60vh)', overflowY: 'auto',
             background: C.surface, border: `1px solid ${C.borderStrong}`, borderRadius: R.card,
             boxShadow: SHADOW.pop, padding: 6, display: 'flex', flexDirection: 'column',
           }}>
             {rows.map((r) => (
               <button
-                key={r.field} type="button" role="menuitem" data-chat-field={r.field} title={r.title}
+                key={r.field} type="button" data-chat-field={r.field} title={r.title}
                 className="dv-chatsetting"
                 onClick={() => { setOpen(false); onEdit(r.field); }}
                 style={{
