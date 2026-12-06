@@ -58,18 +58,20 @@ export async function copyForAMinute(text: string): Promise<boolean> {
   pending?.();
   if (!(await copyText(text))) return false;
   let due = false;
-  const wipe = (e: ClipboardEvent) => { e.clipboardData?.setData('text/plain', ''); e.preventDefault(); };
-  const clear = (e: Event) => {
-    // Escape is no press a browser lets write the clipboard.
-    if (!due || (e as KeyboardEvent).key === 'Escape') return;
-    stop();
+  // Until a write is taken, every press tries again: a browser refuses one
+  // from a key like Shift or Escape, and `execCommand` from a password field.
+  const clear = () => {
+    if (!due) return;
     // Inside the press, with nothing awaited first: all Safari counts.
     if (window.isSecureContext && navigator.clipboard) {
-      navigator.clipboard.writeText('').catch(() => {});
+      navigator.clipboard.writeText('').then(stop, () => {});
       return;
     }
+    let wiped = false;
+    const wipe = (e: ClipboardEvent) => { e.clipboardData?.setData('text/plain', ''); e.preventDefault(); wiped = true; };
     document.addEventListener('copy', wipe);
-    try { document.execCommand('copy'); } catch { /* it stays */ } finally { document.removeEventListener('copy', wipe); }
+    try { document.execCommand('copy'); } catch { /* the next press */ } finally { document.removeEventListener('copy', wipe); }
+    if (wiped) stop();
   };
   // `contextmenu`: the browser's own Copy link address, which fires no `copy`.
   const away = ['blur', 'copy', 'cut', 'contextmenu'];
@@ -79,7 +81,8 @@ export async function copyForAMinute(text: string): Promise<boolean> {
     window.clearTimeout(timer);
     for (const k of away) window.removeEventListener(k, stop);
     for (const k of press) window.removeEventListener(k, clear, true);
-    pending = null;
+    // A write that lands late must not let go of a newer copy's clear.
+    if (pending === stop) pending = null;
   };
   for (const k of away) window.addEventListener(k, stop);
   for (const k of press) window.addEventListener(k, clear, true);
