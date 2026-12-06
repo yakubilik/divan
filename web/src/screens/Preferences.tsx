@@ -39,6 +39,7 @@ import {
   setDictateEngine, setDictateLang, support, type Availability, type EnginePref,
 } from '../lib/dictate';
 import { errText, LANG_LABEL, LANG_PREFS, langPref, packText, setLangPref, t } from '../lib/i18n';
+import { talkLang } from '../lib/talk';
 import { useLang } from '../lib/use-lang';
 import { ago, tilde, until, uptime, windowName } from '../lib/format';
 import { copyText } from '../lib/clipboard';
@@ -1395,8 +1396,9 @@ function AboutSection({ slot, whole }: {
  *
  *  The line under it is the honest state of the engines (`lib/dictate.ts`),
  *  because they are not interchangeable: the computer's whisper gets the words
- *  right and hands them over a phrase at a time, the browser's own model shows
- *  them as they are spoken, and the browser's cloud service sends the audio to
+ *  right and hands them over as they are spoken where it takes `/talk` and a
+ *  phrase at a time where it does not, the browser's own model shows them as
+ *  they are spoken, and the browser's cloud service sends the audio to
  *  its maker. Which one you get is worth being told before you talk, not
  *  after — and where there is a choice between the first and the rest, it is
  *  offered.
@@ -1408,6 +1410,7 @@ function DictationRows() {
   const [state, setState] = useState<Availability | null>(null);
   const [busy, setBusy] = useState(false);
   const canWhisper = useFleet((s) => Object.values(s.hosts).some((h) => h.info?.transcription));
+  const talks = useFleet((s) => Object.values(s.hosts).some((h) => h.info?.transcription && h.info.talk));
   const s = support();
 
   const read = useCallback(() => {
@@ -1433,7 +1436,7 @@ function DictationRows() {
         : state === 'cloud'
           ? t('preferenThisBrowserHasNo', { langName: langName(lang) })
           : state === 'whisper'
-            ? t('preferenWhisperRunsOnThe')
+            ? t(talks && talkLang(lang) ? 'preferenTheComputerHearsYou' : 'preferenWhisperRunsOnThe')
             : t('preferenNothingHereCanTurn');
 
   return (

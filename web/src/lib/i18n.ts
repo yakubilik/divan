@@ -1440,6 +1440,7 @@ const en = {
   preferenIsOnThisComputer: '{langName} is on this computer. Nothing is sent anywhere and the words appear while you talk.',
   preferenThisBrowserCanFetch: 'This browser can fetch a {langName} model and then run it here. A few hundred megabytes, once.',
   preferenThisBrowserHasNo: 'This browser has no {langName} model of its own, so cloud recognition requires your permission to send audio to its maker\'s speech service.',
+  preferenTheComputerHearsYou: 'Whisper runs on the computer the chat is on. Nothing is sent anywhere else, and the words appear while you talk.',
   preferenWhisperRunsOnThe: 'Whisper runs on the computer the chat is on. Nothing is sent anywhere else, and the words arrive a phrase at a time, each time you pause.',
   preferenNothingHereCanTurn: 'Nothing here can turn speech into text, so the composer draws no microphone.',
   preferenDictationLanguage: 'Dictation language',

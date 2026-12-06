@@ -423,6 +423,7 @@ function CommentBox({ hostKey, id, me, onSend }: {
       <Letter name={me} size={26} />
       <div>
         <textarea name="comment" rows={2} maxLength={MAX_COMMENT} value={mic.interim ? appendSpeech(text, mic.interim) : text}
+          readOnly={mic.locked}
           aria-label={t('boardLeaveComment')} placeholder={mic.state === 'listening' ? t('micListening') : t('boardLeaveComment')}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } }} />

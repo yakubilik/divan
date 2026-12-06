@@ -157,7 +157,7 @@ function Composer({ t, hostKey, busy, error, onSend }: {
         borderRadius: R.composer, background: C.surface, border: `1px solid ${C.border}`,
       }}>
         <textarea
-          ref={ref} name={`ustabasi-note-${t.id}`} value={shown} rows={1}
+          ref={ref} name={`ustabasi-note-${t.id}`} value={shown} rows={1} readOnly={mic.locked}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }}
           placeholder={mic.state === 'listening' ? tl('micListening') : tl('ticketChAnswer', { id: t.id })}

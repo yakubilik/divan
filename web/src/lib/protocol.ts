@@ -101,6 +101,10 @@ export interface HostInfo {
    *  (config.toml `default_lang`); null, it follows the device. */
   default_lang?: 'en' | 'tr' | null;
   transcription?: boolean;
+  /** True when the computer takes `/talk` (docs/TALK.md): the panel dictates
+   *  to it over that. Missing on a daemon from before it, false where it is
+   *  switched off (`talk = false`). */
+  talk?: boolean;
   /** Whether this computer answers `term.*` (`terminal` in its config.toml).
    *  Missing on a daemon from before the switch, which always did. */
   terminal?: boolean;

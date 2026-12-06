@@ -1,7 +1,8 @@
-"""Dictation on the call's audio path: words into the phone's text box, nothing said back.
+"""Dictation on the call's audio path: words into a text box, nothing said back.
 
 The phone opens `/talk` with `mode: "dictate"` (docs/PROTOCOL.md, "Dictation")
-and streams the same 20 ms Opus frames a call does. The daemon opens a
+and streams the same 20 ms Opus frames a call does; the web panel does the same
+with PCM frames (web/src/lib/talk.ts). The daemon opens a
 dictation on the talk engine instead of a call: no Claude, no voice, no
 read-backs. The engine already holds Whisper large-v3-turbo warm, so the words
 of a phrase are known about a third of a second after it ends, where the old
@@ -281,7 +282,7 @@ class Dictation:
 
 # ── the daemon's side ──────────────────────────────────────────────────────
 class DictationCall:
-    """A phone dictating, as the daemon sees it: the phone's socket on one
+    """A phone or a panel dictating, as the daemon sees it: its socket on one
     side, a dictation on the talk engine on the other, and the words passed
     back. Nothing is answered, nothing is done and nothing is kept: the words
     land in the phone's text box and are sent, or not, by the person.
@@ -292,6 +293,7 @@ class DictationCall:
 
     kind = "dictation"
     PROMPT_NAMES = 20
+    HINT_CHARS = 300
 
     def __init__(self, service, dev, hello: dict):
         import uuid
@@ -306,6 +308,7 @@ class DictationCall:
         self.lang = lang
         self.codec = codec_mod.pick(hello.get("codecs"))
         self.chat_id = hello.get("chat_id") if isinstance(hello.get("chat_id"), str) else None
+        self.prompt = hello["prompt"].strip() if isinstance(hello.get("prompt"), str) else ""
         self.engine = None
         self.ws = None
         self.closing: str | None = None
@@ -321,7 +324,11 @@ class DictationCall:
     def _hint(self) -> str:
         """The names Whisper should spell right: the computer's projects, the
         chat's title and the work's own words. Dictated words are about the
-        work on this computer."""
+        work on this computer. A panel sends its own list (`prompt`, the one
+        `POST /dictate` takes): it sees the projects of every computer it is
+        paired with, and the box may be another computer's."""
+        if self.prompt:
+            return self.prompt[:self.HINT_CHARS]
         names: list[str] = []
         try:
             names += [p["name"] for p in self.server.policy.list_projects()[: self.PROMPT_NAMES]]
@@ -334,7 +341,7 @@ class DictationCall:
                     names.append(str(chat["title"])[:60])
             except Exception:
                 pass
-        return ", ".join(dict.fromkeys([*(n for n in names if n), *self.TRADE]))[:300]
+        return ", ".join(dict.fromkeys([*(n for n in names if n), *self.TRADE]))[:self.HINT_CHARS]
 
     async def tell(self, t: str, **data) -> None:
         import json

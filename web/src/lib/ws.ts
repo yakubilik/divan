@@ -47,6 +47,11 @@ export function wsUrl(host: string, port: number, token: string, via?: string): 
   return `${scheme}://${host}:${port}${peerPath(via)}/ws?token=${encodeURIComponent(token)}`;
 }
 
+/** The socket the panel dictates over (`lib/talk.ts`), by the same rule. */
+export function talkUrl(host: string, port: number, token: string, via?: string): string {
+  return wsUrl(host, port, token, via).replace('/ws?', '/talk?');
+}
+
 /** Where `/upload`, `/files` and `/screen.jpg` live, by the same rule. */
 export function httpBase(host: string, port: number, via?: string): string {
   return `${overTunnel(host) ? 'https' : 'http'}://${host}:${port}${peerPath(via)}`;

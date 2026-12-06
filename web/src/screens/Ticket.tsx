@@ -347,7 +347,7 @@ function SayBox({ inputRef, hostKey, busy, onSend }: {
     <>
       <form className="dv-say" onSubmit={(e) => { e.preventDefault(); void send(); }}>
         <label htmlFor="t-say" className="dv-hidden">{t('ticketSayOneSentenceTo2')}</label>
-        <input id="t-say" ref={inputRef} value={shown} autoComplete="off"
+        <input id="t-say" ref={inputRef} value={shown} readOnly={mic.locked} autoComplete="off"
           placeholder={mic.state === 'listening' ? t('micListening') : t('ticketSayOneSentenceTo2')}
           onChange={(e) => setWords(e.target.value)} />
         <MicButton mic={mic} size={34} />

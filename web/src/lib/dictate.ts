@@ -18,11 +18,19 @@
  *
  *  So, two engines:
  *
- *  · **computer** — the daemon's whisper, over `POST /dictate`. The default
- *    wherever the chat's computer has a transcriber. The audio is captured as
- *    the 16 kHz mono PCM whisper wants and cut at the pauses (`Phrases`), so a
- *    phrase is sent as it ends and its words land about a second later — the
- *    same way, in every browser. Nothing leaves the person's own machines.
+ *  · **computer** — the daemon's whisper. The default wherever the chat's
+ *    computer has a transcriber, and nothing leaves the person's own machines.
+ *    It hears one of two ways:
+ *    – over `/talk` (`lib/talk.ts`), where the computer holds the voice call's
+ *      engine (`talk: true` in its `host.status`). The microphone is streamed
+ *      as it is heard, words appear while somebody is speaking and a phrase is
+ *      final about half a second after it ends. This is the phone's dictation,
+ *      with its start and stop sounds (docs/TALK.md, "Dictation").
+ *    – over `POST /dictate` everywhere else, and for a dictation whose `/talk`
+ *      never opened. The audio is captured as the 16 kHz mono PCM whisper
+ *      wants and cut at the pauses (`Phrases`), so a phrase is sent as it ends
+ *      and its words land about a second later — the same way, in every
+ *      browser.
  *  · **browser** — `SpeechRecognition`. On-device where Chromium has a model
  *    for the language (`available()`, `install()`, `processLocally`), the
  *    browser maker's cloud service otherwise. Its words appear as they are
@@ -38,7 +46,12 @@
  *  `scripts/test-dictate.mjs` is about those.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { appendSpeech, Reveal, REVEAL_MS } from './dictation';
 import { locale as uiLocale, t } from './i18n';
+import { Line, loadCues, playCue, talkLang } from './talk';
+
+export { appendSpeech };
 
 export function cloudSpeechAllowed(): boolean {
   try { return localStorage.getItem('rac.cloud-speech') === 'allowed'; } catch { return false; }
@@ -47,7 +60,9 @@ export function setCloudSpeechAllowed(allowed: boolean) {
   try { localStorage.setItem('rac.cloud-speech', allowed ? 'allowed' : 'denied'); } catch { /* fail closed */ }
 }
 
-export type Engine = 'local' | 'cloud' | 'whisper';
+/** `talk` and `whisper` are the same computer, heard over `/talk` or over
+ *  `POST /dictate`. */
+export type Engine = 'local' | 'cloud' | 'whisper' | 'talk';
 
 /** `opening` is permission and a microphone starting; `installing` is the
  *  browser's one-time model download; `thinking` is whisper after the stop,
@@ -94,24 +109,6 @@ export function support(): Support {
 }
 
 /* ── the words, before and after ──────────────────────────────────────────── */
-
-/** What the mic adds to what is already typed.
- *
- *  Dictation arrives a phrase at a time and has to land in a sentence. The
- *  engines punctuate and capitalise their own output, so this does the one
- *  thing they cannot: decide whether a space belongs in front. A chunk that
- *  opens with punctuation is the tail of the phrase before it and takes none;
- *  anything else takes one, unless the box already ends in whitespace — a
- *  newline the person typed on purpose is left as a newline.
- */
-export function appendSpeech(prev: string, chunk: string): string {
-  const next = chunk.trim();
-  if (!next) return prev;
-  if (!prev) return next;
-  if (/\s$/.test(prev)) return prev + next;
-  if (/^[,.!?;:…)\]}»]/.test(next)) return prev + next;
-  return `${prev} ${next}`;
-}
 
 /** The words the engine is told to expect.
  *
@@ -493,7 +490,10 @@ interface Capture {
   phrase: () => number;
 }
 
-async function capture(onPhrase: (pcm: Int16Array) => void): Promise<Capture> {
+/** The microphone, open and handing over samples at 16 kHz until it is closed. */
+interface Mic { close: () => void }
+
+async function openMic(onBlock: (block: Float32Array) => void): Promise<Mic> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
       channelCount: 1,
@@ -530,30 +530,45 @@ async function capture(onPhrase: (pcm: Int16Array) => void): Promise<Capture> {
   void ctx.resume();
   const node = new AudioWorkletNode(ctx, 'rac-tap');
   const down = resampler(ctx.sampleRate);
-  const phrases = new Phrases();
-  node.port.onmessage = (e) => {
-    const phrase = phrases.push(down(e.data));
-    if (phrase) onPhrase(phrase);
-  };
+  node.port.onmessage = (e) => onBlock(down(e.data));
   // Connected to nothing: a node with no output is still pulled in both engines
   // the panel runs in, `process` returning true keeps it alive, and one
   // connected to the speakers is a howl.
   source.connect(node);
 
-  const end = () => {
-    node.port.onmessage = null;
-    node.disconnect();
-    close();
-  };
   return {
-    cancel: end,
-    stop: () => { end(); return phrases.flush(); },
-    peek: () => {
-      const pcm = phrases.peek();
-      return pcm ? { pcm, phrase: phrases.taken } : null;
+    close: () => {
+      node.port.onmessage = null;
+      node.disconnect();
+      close();
     },
-    phrase: () => phrases.taken,
   };
+}
+
+/** Samples cut into phrases: `push` takes them, `from` is the `Capture` of the
+ *  microphone they come from. */
+function cutter(onPhrase: (pcm: Int16Array) => void) {
+  const phrases = new Phrases();
+  return {
+    push: (block: Float32Array) => {
+      const phrase = phrases.push(block);
+      if (phrase) onPhrase(phrase);
+    },
+    from: (mic: Mic): Capture => ({
+      cancel: mic.close,
+      stop: () => { mic.close(); return phrases.flush(); },
+      peek: () => {
+        const pcm = phrases.peek();
+        return pcm ? { pcm, phrase: phrases.taken } : null;
+      },
+      phrase: () => phrases.taken,
+    }),
+  };
+}
+
+async function capture(onPhrase: (pcm: Int16Array) => void): Promise<Capture> {
+  const cut = cutter(onPhrase);
+  return cut.from(await openMic(cut.push));
 }
 
 /* ── the hook the composer uses ───────────────────────────────────────────── */
@@ -566,8 +581,13 @@ export interface Dictation {
   seconds: number;
   /** Words not committed yet: the live half. The browser's engine gives them
    *  as it hears; with whisper they are the open phrase heard so far, written
-   *  over by the phrase's own answer once the speaker pauses. */
+   *  over by the phrase's own answer once the speaker pauses. Over `/talk` they
+   *  are what `Reveal` has shown and not handed over. */
   interim: string;
+  /** The box is the dictation's while it runs over `/talk`, as it is on the
+   *  phone: words arrive several times a second, and one typed among them
+   *  would be written over or twice. */
+  locked: boolean;
   /** The computer has a phrase and is writing it down. The only sign whisper
    *  can give that it heard, for the second its words take. */
   writing: boolean;
@@ -598,8 +618,14 @@ export interface DictationOptions {
     /** `context` is what this dictation has said so far, so a phrase is
      *  heard as the next part of a sentence rather than on its own. */
     send: (pcm: Int16Array, prompt: string, lang: string, context: string, peek?: boolean) => Promise<string>;
+    /** The address of its `/talk`, where it has one (`talk: true`): it is
+     *  dictated to over that, and `send` is for when that does not open. */
+    talk?: () => string;
   };
 }
+
+/** A dictation over `/talk` while it runs. */
+interface Live { stop: () => void; cancel: () => void }
 
 export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: DictationOptions): Dictation {
   const [needsConsent, setNeedsConsent] = useState(false);
@@ -620,6 +646,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
 
   const rec = useRef<any>(null);
   const cap = useRef<Capture | null>(null);
+  const live = useRef<Live | null>(null);
   /** Set while the person still means it. An engine that ends on its own —
    *  Chromium's does, after a long enough pause — is restarted rather than
    *  treated as a stop, which is what makes a sentence with a thought in the
@@ -646,6 +673,9 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
     return () => { alive = false; };
   }, [lang, !!whisper]);
 
+  const talks = !!whisper?.talk;
+  useEffect(() => { if (talks) loadCues(); }, [talks]);
+
   useEffect(() => {
     if (state !== 'listening') return;
     const t = setInterval(() => setSeconds((s) => s + 1), 1000);
@@ -656,6 +686,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
     wanted.current = false;
     rec.current = null;
     cap.current = null;
+    live.current = null;
     restarts.current = [];
     run.current += 1;
     heard.current = '';
@@ -727,6 +758,114 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
     setState('listening');
   }, [finish, sendPhrase]);
 
+  /** The microphone is closing with phrases still to be written down: the one
+   *  they stopped in the middle of goes up like the others, and it is not
+   *  `idle` until every one of them has answered. */
+  const drain = useCallback((c: Capture) => {
+    const rest = c.stop();
+    if (rest) sendPhrase(rest);
+    if (!waiting.current) { finish(); return; }
+    setState('thinking');
+    const mine = run.current;
+    void queue.current.then(() => { if (mine === run.current) finish(); });
+  }, [finish, sendPhrase]);
+
+  /** The computer's engine, over `/talk` where it has one: the line is dialled
+   *  and the microphone opened side by side, the start sound plays the moment
+   *  the microphone is open, and what is said before the line is up goes once
+   *  it is. A line that never opens is not a dictation that failed: the same
+   *  microphone, and what it has heard, go the `POST /dictate` way. */
+  const startComputer = useCallback(async () => {
+    const mine = run.current;
+    const target = active.current;
+    const w = target.whisper;
+    const code = talkLang(lang);
+    if (!w?.talk || !code || !wanted.current) return startWhisper();
+    let url: string;
+    try { url = w.talk(); } catch (e: any) { setError(e?.message ?? errorText('')); finish(); return; }
+
+    const reveal = new Reveal();
+    let mic: Mic | null = null;
+    let words = false;
+    let stopped = false;
+    /** Cuts the phrases here, once the line was refused. */
+    let cut = null as ReturnType<typeof cutter> | null;
+    const closeMic = () => { mic?.close(); mic = null; };
+    /** The refused line's microphone, as `startWhisper` would have had it. */
+    const adopt = (c: Capture) => {
+      cap.current = { ...c, stop: () => { playCue('stop'); return c.stop(); } };
+    };
+    /** What is final goes into the box and leaves the live half in the same
+     *  render, or a frame would show it twice. */
+    const put = (keep: string, rest: string) => flushSync(() => {
+      if (keep) target.onCommit(keep);
+      setInterim(rest);
+    });
+
+    let line: Line;
+    try {
+      line = new Line({
+        url, lang: code, prompt: promptFor(target.phrases),
+        onWords: (w) => { words ||= !!w.text; reveal.hear(w); },
+        onEnd: (how) => {
+          clearInterval(tick);
+          if (how === 'refused') {
+            live.current = null;
+            setEngine('whisper');
+            w.warm();
+            cut = cutter((pcm) => { if (mine === run.current) sendPhrase(pcm); });
+            for (const block of line.unsent()) cut.push(block);
+            const c = cut.from({ close: closeMic });
+            if (stopped) drain(c);
+            else if (mic) adopt(c);
+            return;
+          }
+          closeMic();
+          // Whatever was heard is in the box, whole, the moment the line ends.
+          put(reveal.all(), '');
+          // Nobody asked it to stop, or it has nothing to show for it.
+          if (how === 'lost' && (!stopped || !words)) setError(errorText(''));
+          finish();
+        },
+      });
+    } catch { return startWhisper(); }
+    setEngine('talk');
+    const tick = setInterval(() => {
+      const next = reveal.step();
+      if (next) put(next.keep, next.rest);
+    }, REVEAL_MS);
+    const cancel = () => { clearInterval(tick); closeMic(); line.close(); };
+    live.current = {
+      cancel,
+      stop: () => {
+        // Nothing was heard yet, so there is nothing to wait for.
+        if (!mic) { cancel(); finish(); return; }
+        stopped = true;
+        playCue('stop');
+        closeMic();
+        setState('thinking');
+        line.end();
+      },
+    };
+
+    try {
+      const opened = await openMic((block) => (cut ? cut.push(block) : line.feed(block)));
+      if (mine !== run.current) { opened.close(); return; }
+      mic = opened;
+    } catch (e: any) {
+      if (mine !== run.current) return;
+      cancel();
+      setError(e?.name === 'NotAllowedError'
+        ? errorText('not-allowed')
+        : t('dictateNoMicrophoneAnswered'));
+      finish();
+      return;
+    }
+    playCue('start');
+    if (cut) adopt(cut.from({ close: closeMic }));
+    setState('listening');
+  }, [lang, finish, drain, sendPhrase, startWhisper]);
+
   /** Live words with whisper: every LOOK the phrase being spoken goes up as it
    *  stands and comes back as the grey tail in the box. Whisper on the
    *  computer writes a sentence down in a sixth of the time it took to say,
@@ -764,7 +903,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
     const target = active.current;
     if (!wanted.current) return;
     const SR = speechClass();
-    if (!SR) return startWhisper();
+    if (!SR) return startComputer();
     if (local) {
       const a = await availability(lang, !!target.whisper);
       if (mine !== run.current || !wanted.current) return;
@@ -828,7 +967,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
         // spend a second failing at the cloud every single time.
         setDictateEngine('computer');
         rec.current = null;
-        void startWhisper();
+        void startComputer();
         return;
       }
       setError(errorText(code));
@@ -856,9 +995,9 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
       r.start();
     } catch {
       rec.current = null;
-      void startWhisper();
+      void startComputer();
     }
-  }, [lang, finish, startWhisper]);
+  }, [lang, finish, startComputer]);
 
   const start = useCallback(() => {
     if (state !== 'idle' || wanted.current) return;
@@ -876,10 +1015,10 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
     wanted.current = true;
     setState('opening');
     const computer = !!active.current.whisper && s.capture;
-    if (computer && (dictateEngine() === 'computer' || !s.speech)) void startWhisper();
+    if (computer && (dictateEngine() === 'computer' || !s.speech)) void startComputer();
     else if (s.speech) void startSpeech(s.onDevice);
-    else void startWhisper();
-  }, [state, startSpeech, startWhisper]);
+    else void startComputer();
+  }, [state, startSpeech, startComputer]);
 
   const stop = useCallback(() => {
     if (!wanted.current) return;
@@ -893,23 +1032,18 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
       setSeconds(0);
       return;
     }
+    if (live.current) { live.current.stop(); return; }
     const c = cap.current;
     if (!c) { finish(); return; }
     cap.current = null;
-    // The phrase they stopped in the middle of goes up like the others, and
-    // the microphone is not `idle` until every one of them has answered.
-    const rest = c.stop();
-    if (rest) sendPhrase(rest);
-    if (!waiting.current) { finish(); return; }
-    setState('thinking');
-    const mine = run.current;
-    void queue.current.then(() => { if (mine === run.current) finish(); });
-  }, [finish, sendPhrase]);
+    drain(c);
+  }, [finish, drain]);
 
   const cancel = useCallback(() => {
     setNeedsConsent(false);
     wanted.current = false;
     try { rec.current?.abort(); } catch { /* already gone */ }
+    live.current?.cancel();
     cap.current?.cancel();
     finish();
   }, [finish]);
@@ -926,6 +1060,8 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
     if (!cloudSpeechAllowed()) { setNeedsConsent(false); setError(t('cloudSpeechBlocked')); return; }
     start();
   };
-  return { state, engine, seconds, interim: active.current.scopeKey === scopeKey ? interim : '',
+  const here = active.current.scopeKey === scopeKey;
+  return { state, engine, seconds, interim: here ? interim : '',
+    locked: here && engine === 'talk' && (state === 'listening' || state === 'thinking'),
     writing, error, availability: avail, listens: canListen(!!whisper), needsConsent, allowCloud, start, stop, cancel };
 }
