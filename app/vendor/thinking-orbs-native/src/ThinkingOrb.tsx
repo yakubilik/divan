@@ -22,7 +22,7 @@ import { View } from 'react-native';
 import { Canvas, PaintStyle, Picture, Skia, createPicture } from '@shopify/react-native-skia';
 import type { SkPicture } from '@shopify/react-native-skia';
 import { useSharedValue } from 'react-native-reanimated';
-import { MODE_FRAMES, resolvePreset } from 'thinking-orbs/engine';
+import { MODE_FRAMES, resolvePreset } from '../../../src/orb-engine';
 import { nowSeconds, useAppActive, useReducedMotion, useResolvedDark } from './theme';
 import type { ThinkingOrbProps } from './types';
 

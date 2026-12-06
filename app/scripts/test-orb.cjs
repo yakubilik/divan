@@ -157,6 +157,31 @@ for (const [file, n] of Object.entries(KEPT)) {
   ok(`${file}: its ${n} non-agent Spinner${n > 1 ? 's' : ''} unchanged`, got === n, String(got));
 }
 
+// ── the vendored copy is upstream's ─────────────────────────────────────────
+// Each file against its SHA-256 at the vendored commit (VENDORED.md), with the
+// one import that differs put back the way upstream writes it.
+{
+  const crypto = require('crypto');
+  const UPSTREAM = {
+    'src/ThinkingOrb.tsx': 'cf6139d527a949e7263f64ddcb8189005a15086807c8d098d1f6e00cc1d93828',
+    'src/index.ts': '366639a1fef30b9bb4e7bfa4f25bc2b24fdca3df9e3e128708a53c9013875e9e',
+    'src/theme.ts': '86c462c7e078636b476bd2569fa6c479df4f6f2c6fbc53d8c4c971c2da4e6e13',
+    'src/types.ts': '9ec6fe72078cc6d698d508e50f0786fcf5b8d02ffab6fc7d3f3d0534ba219819',
+    'README.md': '7fba9d6e2c9c0034cd99bdfa2b5a545bd3e09bbc5f27b4d383c438072db3149c',
+    'package.json': '50d344c9016a5a4e61c51b742ff1930fd1bb406ed287d581ff8c6c29dae50cdc',
+    'tsconfig.json': '37386e5426689cede8f1c4170773205aa8f746c2159b2b41a01a1747bbf7cb6a',
+    'LICENSE': '915a283980628a0ca9e7b423ebafc6f3a0fa1e630ff17d34e59034808d92011c',
+  };
+  const OURS = "from '../../../src/orb-engine';";
+  for (const [file, sum] of Object.entries(UPSTREAM)) {
+    const text = src(`vendor/thinking-orbs-native/${file}`);
+    const back = file === 'src/ThinkingOrb.tsx' ? text.replace(OURS, "from 'thinking-orbs/engine';") : text;
+    ok(`vendor: ${file} is upstream's${file === 'src/ThinkingOrb.tsx' ? ', but for its one engine import' : ''}`,
+      crypto.createHash('sha256').update(back).digest('hex') === sum
+      && (file !== 'src/ThinkingOrb.tsx' || text.split(OURS).length === 2));
+  }
+}
+
 // ── the port itself ─────────────────────────────────────────────────────────
 // A stand-in Skia that records each picture's circles, and a stand-in
 // Reanimated whose shared value is a plain box. Animation frames are queued by
@@ -248,6 +273,31 @@ const grey = (dots) => dots.map((d) => d.c[0]);
       `${last.length} vs ${still.length}`);
     act(() => a.tree.unmount());
     reduce = false;
+  }
+
+  {
+    // The engine gives some weaving dots an opacity a hair over 1, which a
+    // canvas clamps and Skia does not: the port must never hand Skia one.
+    const { MODE_FRAMES: RAW } = require('thinking-orbs/engine');
+    const { mode, opts, speed } = resolvePreset('weaving', 64);
+    const over = [];
+    for (let ms = 0; ms < 6000; ms += 50) {
+      if (RAW[mode](64, ms / 1000 * speed, opts).dots.some((d) => (d.a ?? 1) > 1)) over.push(ms);
+    }
+    const realNow = performance.now;
+    let drawnOver = 0;
+    let drawn = 0;
+    for (const ms of over.slice(0, 5)) {
+      performance.now = () => ms;
+      const w = await draw({ state: 'weaving', size: 64, theme: 'dark' });
+      const dots = w.first[w.first.length - 1];
+      drawn += dots.length;
+      drawnOver += dots.filter((d) => d.c[3] > 1).length;
+      act(() => w.tree.unmount());
+    }
+    performance.now = realNow;
+    ok('port: an opacity over 1 from the engine reaches Skia as 1, the way a canvas reads it',
+      over.length > 0 && drawn > 0 && drawnOver === 0, `${over.length} engine frames over 1, ${drawnOver} dots drawn over 1`);
   }
 
   let failed = 0;
