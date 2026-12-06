@@ -28,7 +28,7 @@ import logging
 import sys
 from pathlib import Path
 
-from . import keychain, residents
+from . import askpass, keychain, residents
 
 log = logging.getLogger("rac.preamble")
 
@@ -168,6 +168,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"- {DIAGRAM_LINE}",
         f"- {WIDGETS_LINE}",
         f"- {secret_line()}",
+        *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
         f"- {residents.skill_line(sys.executable)}",
         "",

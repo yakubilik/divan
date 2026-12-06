@@ -91,18 +91,30 @@ def _parse_g(stderr: str) -> str | None:
     return None
 
 
-def read(service: str, timeout: float = 10.0) -> str | None:
+#: `security`'s exit status when there is no such item (errSecItemNotFound),
+#: as opposed to one it could not read.
+NOT_FOUND = 44
+
+
+def lookup(service: str, timeout: float = 10.0) -> tuple[str | None, bool]:
+    """`(value, missing)`: the item's value, or None and whether that is
+    because the keychain has no such item (rather than one it could not read:
+    refused, timed out, not parsed)."""
     if not valid_service(service):
-        return None
+        return None, False
     try:
         r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", service, "-g",
                             *keychain.args()],
                            capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        return None, False
     if r.returncode != 0:
-        return None
-    return _parse_g(r.stderr)
+        return None, r.returncode == NOT_FOUND
+    return _parse_g(r.stderr), False
+
+
+def read(service: str, timeout: float = 10.0) -> str | None:
+    return lookup(service, timeout)[0]
 
 
 def check(service: str, shared_at: float | None, now: float | None = None) -> None:

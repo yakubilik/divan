@@ -40,7 +40,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
-from . import hermes, secret_share
+from . import askpass, hermes, secret_share, secret_values
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -391,6 +391,9 @@ class Server:
         # when Hermes's upkeep was last asked for, and the asking (`hermes_upkeep`)
         self._hermes_upkeep_at = self._hermes_curator_at = float("-inf")
         self._hermes_upkeep: asyncio.Task | None = None
+        # Whether the items chats shared before this start are watched again
+        # (`_keep_secret_values`).
+        self._shares_seeded = False
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
@@ -1804,8 +1807,10 @@ class Server:
                 # The phone keys its ring by slot too; retired readings must
                 # enforce the old turn without redrawing the new account.
                 return
+        # Nothing a client is sent holds the value of a keychain item the daemon knows.
         msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
-                          "seq": event.get("seq"), "data": event.get("data"), "ts": event.get("ts")},
+                          "seq": event.get("seq"), "data": secret_values.scrub_obj(event.get("data")),
+                          "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
         label = f"event {event['event']}"
         for ws in list(self.outbox):
@@ -1843,17 +1848,23 @@ class Server:
         q.put_nowait(msg, urgent=urgent, label=label)
 
     async def send_to(self, ws: WebSocket, payload: dict, urgent: bool = False,
-                      label: str | None = None) -> None:
+                      label: str | None = None, *, scrub: bool = True) -> None:
         """One message to one client, through that client's queue.
 
         Replies go the same way as events so the two keep their order: a
         `chat.get` answer that overtook the events it was meant to precede
         would be folded in twice by the client. `urgent` is for the one answer
         that has no order to keep — a heartbeat's (see Outbox).
+
+        A known keychain value is blanked in it (secret_values.py): a chat
+        list or a history stored before the value was known is sent without
+        it too. `scrub=False` is for the `secret.copy` answer alone.
         """
         if label is None:
             label = (f"event {payload.get('event')}" if payload.get("type") == "event"
                      else str(payload.get("type")))
+        if scrub:
+            payload = secret_values.scrub_obj(payload)
         self._enqueue(ws, json.dumps(payload, ensure_ascii=False, default=str), urgent, label)
 
     def _mark_dropped(self, ws: WebSocket, why: str) -> None:
@@ -3699,7 +3710,9 @@ class Server:
             log.warning("%s failed: %s", typ, exc)
             out = {"id": rid, "type": "error",
                    "data": {"message": str(exc), "code": getattr(exc, "code", None)}}
-        await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}")
+        # `secret.copy` answers with a shared key's value: that is what it is for.
+        await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}",
+                           scrub=typ != "secret.copy")
 
     # ── handlers ───────────────────────────────────────────────────────────
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
@@ -5454,9 +5467,11 @@ class Server:
         # Started here because it starts with the daemon: Starlette 1.x has no
         # on_startup, and the office has to be listening before anybody looks.
         await self._start_office()
+        await self._keep_secret_values()
         while True:
             await asyncio.sleep(60)
             await self._start_office()
+            await self._keep_secret_values()
             try:
                 await self.sessions.reap_idle()
             except Exception as exc:
@@ -5473,6 +5488,25 @@ class Server:
             # other chores do not wait for it.
             if self._hermes_upkeep is None or self._hermes_upkeep.done():
                 self._hermes_upkeep = asyncio.create_task(self.hermes_upkeep())
+
+    async def _keep_secret_values(self) -> None:
+        """Follow `sudo_secret` (askpass.py) and read the watched keychain items
+        again when it is time (secret_values.py), off the loop. The first time,
+        the items chats shared before this start are watched again: the
+        watched set lives in memory only, and a share outlives a restart."""
+        try:
+            self.cfg.refresh_tunnel()
+            await asyncio.to_thread(askpass.configure, self.cfg)
+            if not self._shares_seeded:
+                shared = await asyncio.to_thread(self.db.shared_services, secret_values.MAX_WATCHED)
+                secret_values.seed(shared)
+                self._shares_seeded = True
+                if shared:
+                    log.info("secret values: %d shared keychain item(s) watched again", len(shared))
+            if secret_values.due():
+                await asyncio.to_thread(secret_values.refresh)
+        except Exception as exc:
+            log.warning("secret values: %s", type(exc).__name__)
 
     async def hermes_upkeep(self) -> None:
         """Hermes Agent's own upkeep, once an hour: the chats taken into its
