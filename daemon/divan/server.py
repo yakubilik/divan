@@ -193,6 +193,10 @@ REQUESTS_MAX = 32
 #: board is polled every few seconds by every screen that shows it, and a
 #: ticket's status does not need reading more often than this to move its card.
 BOARD_MIRROR_EVERY_S = 5.0
+#: How many writes to the company board one person may send in a minute, the
+#: admin included. Nobody's hands are this fast; a loop in somebody's agent is,
+#: and what it writes is everybody's board.
+BOARD_WRITES_PER_MIN = 60
 #: Every method a dev server may be asked with through /preview/<port>/.
 PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -579,6 +583,8 @@ class Server:
         self._board_clock = time.monotonic
         self._board_mirrored_at: float | None = None
         self._board_said: str | None = None
+        # person's key -> when each of their recent writes arrived, same clock.
+        self._board_writes: dict[str, list[float]] = {}
         self.golive = golivemod.GoLive(self.db.divan)
         self._versions: dict | None = None
         # Whether transcription is installed, worked out on a thread: see
@@ -5264,6 +5270,26 @@ class Server:
             raise Err("not_allowed", f"you may not {action} this item")
         return card
 
+    def _board_write(self, actor: dict) -> None:
+        """Count a write by `actor`, or refuse it with `rate_limited` once they
+        have sent `BOARD_WRITES_PER_MIN` in the last minute. Asked after the
+        rights, so what somebody may not do is `not_allowed` at any speed, and
+        a refused write does not push the next one further away."""
+        key, now = str(actor.get("key") or ""), self._board_clock()
+        recent = [t for t in self._board_writes.get(key, []) if now - t < 60]
+        if len(recent) >= BOARD_WRITES_PER_MIN:
+            self._board_writes[key] = recent
+            raise Err("rate_limited", "too many changes to the board in a minute; try again shortly")
+        self._board_writes[key] = recent + [now]
+
+    def _board_known(self, key: str) -> None:
+        """Refuse an assignee who is not one of the people: config.people and
+        the admin, exactly as written there. Not `_board_people`, which also
+        lists whoever a card already names: a key nobody has is how an item
+        comes to say it is the admin's."""
+        if key and key not in (self._board_admin()["key"], *self.cfg.person_names()):
+            raise Err("no_person", "nobody by that name is on this board")
+
     def _board_item(self, card: dict) -> dict:
         """One card as the company board draws it."""
         names = {p["key"]: p["name"] for p in self._board_people()}
@@ -5339,8 +5365,10 @@ class Server:
         project = board.get_project(str(d.get("project_id") or ""))
         if project is None or project["hidden"] or project["archived"]:
             raise Err("no_such_project", "no such project")
+        self._board_write(actor)
         try:
             executor, assignee = divanmod.item_assignee(d.get("assignee"))
+            self._board_known(assignee)
             column = str(d.get("column") or "ice_box")
             draft = {"column": column, "executor": executor, "assignee": assignee,
                      "created_by": actor["key"]}
@@ -5352,7 +5380,7 @@ class Server:
                 machine=self.cfg.host_name, assignee=assignee,
                 priority=d.get("priority"), labels=d.get("labels"),
                 created_by=actor["key"], ticket_title=d.get("ticket_title"))
-        except Err:                     # `needs_english_title`, not `bad_card`
+        except Err:                     # a code of its own, not `bad_card`
             raise
         except ValueError as exc:
             raise Err("bad_card", str(exc))
@@ -5360,14 +5388,22 @@ class Server:
 
     async def h_board_item_update(self, dev: Device, d: dict) -> dict:
         """Change an item's title, description, ticket title, assignee,
-        priority or labels. Only what is sent is touched."""
+        priority or labels. Only what is sent is touched. Handed to the agent
+        by anybody but the admin, it goes to the Backlog, where one they create
+        for the agent lands."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "edit")
+        self._board_write(actor)
         fields = {k: d[k] for k in ("title", "summary", "ticket_title", "assignee",
                                     "priority", "labels") if k in d}
         try:
-            card = self.db.divan.edit_item(card["id"], actor["key"], **fields)
-        except Err:                     # `needs_english_title`, not `bad_card`
+            if "assignee" in fields:
+                _, key = divanmod.item_assignee(fields["assignee"], card["executor"])
+                if key != card["assignee"]:     # who has it already may keep it
+                    self._board_known(key)
+            card = self.db.divan.edit_item(card["id"], actor["key"],
+                                           admin=bool(actor.get("admin")), **fields)
+        except Err:                     # a code of its own, not `bad_card`
             raise
         except ValueError as exc:
             raise Err("bad_card", str(exc))
@@ -5376,14 +5412,17 @@ class Server:
     async def h_board_item_move(self, dev: Device, d: dict) -> dict:
         """Move an item to a column, at a place in it. Into In Progress on the
         agent, it is filed with the queue, by the same rule as
-        `divan.card.move`; that half failing leaves the move standing and says
+        `divan.card.move`: a change of column files it, putting In Progress in
+        order does not. That half failing leaves the move standing and says
         why in `error`. The one thing asked first is a title the queue will
         take: without one the item is refused where it is, so the client can
         ask for the English title and send the same move again."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "move")
+        self._board_write(actor)
         column = str(d.get("column") or "")
-        if divanmod.wants_ustabasi({**card, "column": column}):
+        if (divanmod.wants_ustabasi({**card, "column": column})
+                and (card["column"] != column or self.db.divan.start_owed(card["id"]))):
             divanmod.filing_title(card)             # raises `needs_english_title`
         try:
             card = self.db.divan.move(card["id"], column, d.get("position"),
@@ -5403,6 +5442,7 @@ class Server:
         text = str(d.get("text") or "").strip()[:divanmod.MAX_COMMENT]
         if not text:
             raise Err("bad_card", "a comment needs something in it")
+        self._board_write(actor)
         event = self.db.divan.add_event(card["id"], "comment", actor["key"], {"text": text})
         return {"event": event}
 
@@ -5414,6 +5454,7 @@ class Server:
         text = str(d.get("text") or "").strip()
         if not text:
             raise Err("bad_card", "an answer needs something in it")
+        self._board_write(actor)
         if not card["ustabasi_id"]:
             raise Err("not_asking", "this item has no ticket asking anything")
         # Asked of the queue as it is now, not as the last board read saw it:
@@ -5443,6 +5484,7 @@ class Server:
         note = " ".join(str(d.get("note") or "").split())
         if decision == "reject" and not note:
             raise Err("bad_card", "say why: the person reads the note")
+        self._board_write(actor)
         try:
             await self.golive.decide(card["request_ref"], decision, note)
         except golivemod.Refused as exc:
