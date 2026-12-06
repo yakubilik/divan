@@ -581,6 +581,25 @@ const en = {
   bdNothing: 'Nothing in this column.',
   bdDoneNote: 'The last month of finished work, out of {n}.',
   bdDoneNone: 'Nothing finished in the last month is on this phone. {n} in all.',
+  // The company board (src/board.ts, app/board.tsx, app/board-item/[id].tsx).
+  // Labels and names only: the board explains nothing. The activity's phrases
+  // follow a name drawn before them ("Coder finished the build").
+  boBacklog: 'Backlog', boInProgress: 'In progress',
+  boState: 'State', boAssignee: 'Assignee', boPriority: 'Priority', boLabels: 'Labels',
+  boUrgent: 'Urgent', boHigh: 'High', boMedium: 'Medium', boLow: 'Low',
+  boFilters: 'Filters', boClear: 'Clear', boNewItem: 'New item', boNewLabel: 'New label',
+  boPerson: 'Person', boDescription: 'Add description', boEnglishTitle: 'English title',
+  boComment: 'Leave a comment', boWaitingFor: 'Waiting for {name}',
+  boApprove: 'Approve', boReject: 'Reject', boReason: 'Reason',
+  boCreated: 'created the item', boMoved: 'moved it to {column}',
+  boAssigned: 'assigned it to {name}', boUnassigned: 'removed the assignee',
+  boPrioritySet: 'set the priority to {priority}',
+  boLabelsSet: 'set the labels to {labels}', boLabelsNone: 'removed the labels',
+  boReqNew: 'asked to put it live', boReqApproved: 'approved the request', boReqRejected: 'rejected the request',
+  boReqQueued: 'took it into the queue', boReqDone: 'put it live',
+  boBuilt: 'finished the build', boBuildFailed: 'could not finish the build', boAsked: 'asked a question',
+  boTestsPassed: 'passed the tests', boTestsFailed: 'found failing tests',
+  boChecked: 'passed the check', boSentBack: 'sent it back',
   // …and carrying a card between those columns (src/drag.ts). The first four are
   // the one mono line above the cards while a card is in the air, and they say
   // "to start" only where the release actually starts a worker. The last three
@@ -917,6 +936,7 @@ const en = {
   errCredentialsLocked: 'The tool is using that file. Close it and try again.',
   errForbidden: 'That is not allowed from this device.',
   errInvalidApprovalResponse: 'That answer does not fit the question.',
+  errNeedsEnglishTitle: 'The agent needs an English title.',
   errNoAccount: 'Choose an account for this agent.',
   errNoAgent: 'That agent is not on this computer.',
   errNoCredentials: 'That account is not signed in on this computer.',
@@ -925,8 +945,11 @@ const en = {
   errNoProject: 'There is no such project.',
   errNoResident: 'There is no such agent.',
   errNoSuchCard: 'There is no such card.',
+  errNoSuchItem: 'That item is not on the board any more.',
   errNoSuchProject: 'There is no such project.',
   errNoTerm: 'That terminal has ended.',
+  errNotAllowed: 'That is not yours to change.',
+  errNotAsking: 'The agent is not asking anything now.',
   errPeerIsSelf: 'That link is for this computer.',
   errScreenFailed: 'The screen could not be reached.',
   errTermBusy: 'The terminal is not reading its input.',
@@ -1136,7 +1159,8 @@ const ERR_KEYS: Record<string, Key> = {
   bad_ticket: 'errBadTicket',
   // `ustabasi_refused` is deliberately absent: the queue's CLI answers in its
   // own words ("ustabasi is not installed on this machine", "note too long"),
-  // and a sentence of ours in its place would say less than it does.
+  // and a sentence of ours in its place would say less than it does. So is
+  // `request_refused`, the same of the tool that keeps the requests.
 };
 
 /** Daemon error codes whose English text is already the best thing to show
@@ -1173,6 +1197,7 @@ const ERR_GENERAL: Record<string, Key> = {
   credentials_locked: 'errCredentialsLocked',
   forbidden: 'errForbidden',
   invalid_approval_response: 'errInvalidApprovalResponse',
+  needs_english_title: 'errNeedsEnglishTitle',
   no_account: 'errNoAccount',
   no_agent: 'errNoAgent',
   no_credentials: 'errNoCredentials',
@@ -1181,8 +1206,11 @@ const ERR_GENERAL: Record<string, Key> = {
   no_project: 'errNoProject',
   no_resident: 'errNoResident',
   no_such_card: 'errNoSuchCard',
+  no_such_item: 'errNoSuchItem',
   no_such_project: 'errNoSuchProject',
   no_term: 'errNoTerm',
+  not_allowed: 'errNotAllowed',
+  not_asking: 'errNotAsking',
   peer_is_self: 'errPeerIsSelf',
   screen_failed: 'errScreenFailed',
   term_busy: 'errTermBusy',

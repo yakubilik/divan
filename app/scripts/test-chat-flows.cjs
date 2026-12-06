@@ -259,10 +259,11 @@ const ready = (async () => {
     const sidebar = fs.readFileSync(path.join(WEB, 'src/components/Sidebar.tsx'), 'utf8');
     const appWeb = fs.readFileSync(path.join(WEB, 'src/App.tsx'), 'utf8');
     const tellWeb = fs.readFileSync(path.join(WEB, 'src/lib/tell.ts'), 'utf8');
-    const webWiring = /onNewChatIn\(s\.hostKey, cwd, s\.kind === 'group' \? s\.key : undefined\)/.test(sidebar)
-      && /onNewChatIn=\{composeIn\}/.test(appWeb) && /setDraftGroup\(host && groupId \? \{ host, id: groupId \} : null\)/.test(appWeb)
-      && /group_id: group \}/.test(appWeb)
-      && /cwd: cwd \?\? undefined,\s*group_id: picks\.group_id,/.test(tellWeb);
+    const webWiring = /onNewChatIn\(s\.hostKey, cwd, s\.kind === 'group' \? s\.key : undefined, projectId\)/.test(sidebar)
+      && /onNewChatIn=\{composeIn\}/.test(appWeb)
+      && /setDraftFiling\(host && \(groupId \|\| projectId\) \? \{ host, group: groupId, project: projectId \} : null\)/.test(appWeb)
+      && /group_id: filing\.group, project_id: filing\.project \}/.test(appWeb)
+      && /cwd: cwd \?\? undefined,\s*group_id: picks\.group_id,\s*project_id: picks\.project_id,/.test(tellWeb);
     stand();
     R.params.set(toGroup?.params ?? {});
     PHONE_RPC.length = 0;
@@ -275,6 +276,34 @@ const ready = (async () => {
       webWiring && !!quire && toGroup?.pathname === '/new-chat' && eq(toGroup.params, { cwd: webIn.cwd, group: webIn.groupId })
       && created.group_id === webIn.groupId && created.cwd === webIn.cwd
       && eq(toOps, { pathname: '/new-chat', params: { cwd: '/Users/y/r/notes' } })]);
+
+    // A product's heading: its + files the chat under that product, so the
+    // first turn's work cannot file it under another one (a chat opened from
+    // one product's + once landed in another).
+    const withProduct = [...CHATS(), chat('a7', 'Board rights',
+      { project: 'Freya', project_id: 'pf', project_by: 'work', cwd: '/Users/y/r', updated_at: NOW - 20 })];
+    await reset(withProduct);
+    list();
+    R.nav.reset();
+    R.presses().find((p) => p.label === 'New chat in Freya')?.press();
+    await flush();
+    const toProduct = R.nav.pushed()[0];
+    const freya = web.hostSections({ chats: withProduct, groups: GROUPS, hostKey: 'h1', query: '', who: 'Yakup', names: PEOPLE.names, saved: [], now: NOW })
+      .find((s) => s.kind === 'project' && s.title === 'Freya');
+    const webProduct = freya && web.newChatIn(freya, PROJECTS);
+    stand();
+    R.params.set(toProduct?.params ?? {});
+    PHONE_RPC.length = 0;
+    R.render('light', h(require(path.join(root, 'app/new-chat.tsx')).default, {}));
+    R.presses().find((p) => p.text === 'Start chat')?.press();
+    await flush();
+    const productChat = PHONE_RPC.find(([t]) => t === 'chat.create')?.[1] ?? {};
+    R.params.reset();
+    checks.push([`+: a product heading's + names the product — the web's newChatIn gives ${JSON.stringify(webProduct)}, the phone opens New chat with ${JSON.stringify(toProduct?.params)} — and chat.create carries project_id ${productChat.project_id}`,
+      webWiring && webProduct?.projectId === 'pf' && webProduct?.cwd === '/Users/y/r'
+      && eq(toProduct, { pathname: '/new-chat', params: { cwd: '/Users/y/r', project: 'pf' } })
+      && productChat.project_id === 'pf' && productChat.cwd === '/Users/y/r'
+      && web.newChatIn(g1, PROJECTS).projectId === undefined && created.project_id === undefined]);
 
     // ── 3 · a chat's menu: the web's entries, in its order ───────────────────
     const cases = [['Refund flow', 'a1'], ['Pinned plan', 'a3'], ['Old archived', 'a5']];

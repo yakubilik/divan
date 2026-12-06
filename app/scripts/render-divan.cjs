@@ -295,6 +295,11 @@ const camera = {
  *  of a plain object a check can fill in first (`store.set`). Left empty, every
  *  selector answers `undefined`, which is what it did before there was one. */
 const STATE = {};
+/** …but for what the line over every place and the board it opens read, as in a
+ *  store that has just started: nothing paired, and no computer has said that it
+ *  has a company board. */
+const FRESH = { hosts: [], boardDoors: {}, boards: {}, boardAt: { host: null, project: null }, boardItem: null };
+Object.assign(STATE, FRESH);
 /** What `useT()` answers: the key, so a check reads the one thing a typo cannot
  *  fake — unless a picture wants the sentences (`words.real()`). */
 const WORDS = { t: (key) => key };
@@ -334,7 +339,7 @@ const STORE = {
 /** What a screen being rendered will find in the store, and in the address. */
 const store = {
   set(patch) { Object.assign(STATE, patch); },
-  reset() { for (const k of Object.keys(STATE)) delete STATE[k]; },
+  reset() { for (const k of Object.keys(STATE)) delete STATE[k]; Object.assign(STATE, FRESH); },
 };
 const params = {
   set(patch) { Object.assign(PARAMS, patch); },
@@ -446,5 +451,5 @@ function paint(markup) {
 /** What the last render's viewfinders would do with a code they read. */
 function scans() { return SCANS.slice(); }
 
-module.exports = { React, theme, parts, ui, gallery, render, styles, paint, flatten,
+module.exports = { React, theme, parts, ui, gallery, render, styles, paint, flatten, state: () => STATE,
                    store, params, nav, camera, presses, pressOn, holds, buzzes, typeInto, menus, words, scans };

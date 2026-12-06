@@ -961,13 +961,14 @@ group('the board is Plane, one press away');
   ok('…still on the Dashboard, and still the page the bar is over',
     place() === 'Dashboard' && head() === 'Quire', `${place()} · ${head()}`);
 
-  // The Board app on the line: the whole workspace, the page under the line.
+  // The Board app on the line: the company board (screens/Board.tsx), which is
+  // the panel's own page and no frame. This computer's daemon has none to send.
   await click(labelledBtn('Board'));
   for (let i = 0; i < 3; i++) await act(async () => {});
-  ok('Board on the line opens the workspace, framed, under its own address',
-    w.location.pathname === '/board'
-    && framed() === 'http://100.1.2.3:8791/skola/projects/',
-    `${w.location.pathname} · ${frame()?.getAttribute('src')}`);
+  ok('Board on the line opens the computer’s own board under its own address, with no Plane in it',
+    w.location.pathname === '/board' && !!doc.querySelector('[data-board-screen]') && !doc.querySelector('iframe')
+    && asked.some((a) => a.type === 'board.snapshot') && text().includes('No board on '),
+    `${w.location.pathname} · ${frame()?.getAttribute('src')} · ${text().slice(0, 200)}`);
 
   // A computer that cannot serve it: Plane in a tab of its own, as before.
   gate = null;

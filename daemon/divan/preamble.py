@@ -100,11 +100,14 @@ def agent_note_line() -> str:
     )
 
 
-# The phone app draws a closed ```mermaid fence as a diagram (#645). One
-# sentence, so agents know a chart needs no picture file.
+# The phone app draws a closed ```mermaid fence as a diagram (#645). Said so
+# agents know a chart needs no picture file, and that a wide one is shrunk to
+# the chat's width, where its words are too small to read.
 DIAGRAM_LINE = (
     "A ```mermaid block (flowchart, sequence, pie, xychart-beta) is drawn as a "
-    "diagram in the app; for a simple chart or diagram prefer it over rendering a PNG."
+    "diagram in the app; for a simple chart or diagram prefer it over rendering a PNG. "
+    "Keep it narrow enough for a phone screen: top-down flowcharts, at most four sequence "
+    "participants, short labels."
 )
 
 # The widgets server's cards (widgets.py). Without this a model that has the

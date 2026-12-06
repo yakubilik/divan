@@ -780,6 +780,16 @@ const en = {
   boardNextUp2: 'next up',
   boardThisMonth: 'this month',
   boardAgentsWorking: 'agents working',
+  // the company board (lib/board.ts, screens/Board.tsx, components/Board*.tsx)
+  boardBacklog: 'Backlog', boardQueued: 'Queued', boardInProgress: 'In progress', boardInReview: 'In review', boardDone: 'Done',
+  boardUrgent: 'Urgent', boardHigh: 'High', boardMedium: 'Medium', boardLow: 'Low',
+  boardLayout: 'Layout', boardKanban: 'Kanban', boardList: 'List',
+  boardFilters: 'Filters', boardDisplay: 'Display', boardNewItem: 'New item', boardAddTo: 'Add to {name}',
+  boardState: 'State', boardAssignee: 'Assignee', boardPriority: 'Priority', boardLabels: 'Labels', boardAny: 'Any',
+  boardProperties: 'Properties', boardManual: 'Manual', boardLastUpdated: 'Last updated',
+  boardNeeds: 'Needs {name}',
+  boardTitle: 'Title', boardEnglishTitle: 'English title', boardAddDescription: 'Add description',
+  boardWhoDoesIt: 'Who does it', boardPerson: 'Person', boardNewLabel: 'New label',
   // lib/chat-list.ts
   chatlistBackground: 'Background',
   // lib/compose.ts

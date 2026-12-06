@@ -566,7 +566,8 @@ button a client hides:
 **How fast.** One person, the admin included, may send 60 writes a minute
 (`board.item.create`, `board.item.update`, `board.item.move`, `board.comment`,
 `board.answer`, `board.request.decide` together); the next is `rate_limited` and
-nothing is written. Reads are not counted. Through the door (below) it is 30.
+nothing is written. Reads are not counted. Through the door (below) it is 30
+writes and 120 reads a minute.
 
 **History.** Comments and the board's own events are kept in an append-only
 table, one row per event, never a list read and written back: `created`,
@@ -635,7 +636,7 @@ again.
 | `not_asking` | `board.answer` on an item whose ticket is not asking |
 | `no_such_item` | no item has that `item_id` |
 | `no_person` | the assignee's `key` is neither a name in `people` nor the admin's |
-| `rate_limited` | the caller has sent 60 writes to the board in the last minute, or 30 through the door; nothing was written, try again shortly |
+| `rate_limited` | the caller has sent 60 writes to the board in the last minute, or, through the door, 30 writes or 120 reads; nothing was written or read, try again shortly |
 | `needs_english_title` | the item would be filed under a title that is not English and has no `ticket_title`, or the `ticket_title` sent is not English |
 | `request_refused` | `divan-people requests` said no to a decision; the message is its own words |
 

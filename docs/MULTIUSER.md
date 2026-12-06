@@ -253,14 +253,34 @@ board comes to them through a socket each, and nothing else of the admin's does.
   `user:NAME allow read,write`. The group is read again every minute, so adding
   or removing a person adds or removes their socket. The system decides who may
   connect, and which socket a request arrived on is the only thing that says who
-  sent it.
+  sent it. The daemon then asks the system whose process is at the other end, and
+  closes a connection that is not `NAME`'s without reading it: the admin's own
+  processes, which can open the socket because the admin owns it, and root's are
+  not answered as `NAME`.
 - **A person's daemon** has `board_home`, the path of that person's socket, and
   forwards every `board.*` request through it. It first makes sure the socket is
   one the admin put there, as it does for the shared voice engine's.
 - **Behind a socket** are six requests: read the board, read an item, create,
   edit and move one, comment. Answering the agent and deciding production
   requests are refused there, and refused once more by the board's own rights.
-  A request is at most 64 KB, and a person makes at most 30 changes a minute.
+
+A socket is served by the same process as the admin's phones and agents, so what
+one person can take of it is fixed, whatever their processes send. Every limit is
+counted per person: reaching one is felt on that person's socket and on no other.
+
+| Limit | What happens past it |
+|---|---|
+| 32 open connections on a socket | the one that has been silent the longest is closed; if every one is in the middle of a request, the new one is |
+| 5 seconds for the request line and the headers | the connection is closed |
+| 16 KB of request line and headers | the connection is closed, with a 400 when it is still listening |
+| 64 KB of body, within 8 seconds | `too_large`, or `bad_request` when it is late |
+| one request per connection, 30 seconds from connecting to the end of the answer | the connection is closed; a person's daemon makes a new one for every request and waits 8 seconds |
+| 120 reads a minute (`board.snapshot` and `board.item.get` together) | `rate_limited`, and the board is not read |
+| 30 changes a minute | `rate_limited`, and nothing is written |
+
+A client with the board open reads it every four seconds, and as often again for
+the item it has open, so 120 reads are four such clients at once. The limits are
+constants in `daemon/divan/boarddoor.py`, not settings.
 
 | Key in `config.toml` | Whose | Meaning |
 |---|---|---|

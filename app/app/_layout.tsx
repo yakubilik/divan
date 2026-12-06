@@ -219,6 +219,10 @@ export default function RootLayout() {
             Dashboard the way the Waiting screen is — it is a card of one of its
             boards opened up, and Back leads to the board it came from. */}
         <Stack.Screen name="card/[id]" />
+        {/* The company board, one press from the line over every place, and one
+            of its items opened over it. */}
+        <Stack.Screen name="board" />
+        <Stack.Screen name="board-item/[id]" />
         {/* Writing one down (Mobile8 S9). A modal over the board rather than a
             page pushed onto it: it is a thing you do mid-thought, and Cancel
             has to leave the board exactly where it was. */}

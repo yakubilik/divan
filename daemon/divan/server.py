@@ -4097,6 +4097,7 @@ class Server:
         if agent_id and agent_id not in (agents.CREATOR_ID, agent_memory.DIGEST_ID) \
                 and not agents.find(agent_id, self._account(account_id, provider).home, cwd):
             raise Err("no_agent", "that agent is not on this computer")
+        project_id = self._heading_project(d)
         chat = self.db.create_chat(
             account_id=account_id, agent_id=agent_id, pool_pinned=1 if d.get("pool_pinned") else 0,
             provider=provider, model=model, effort=effort, perm_mode=perm,
@@ -4109,9 +4110,21 @@ class Server:
             # the person's own archive (26 Nov 2026).
             background=1 if d.get("background") else 0,
         )
+        if project_id:
+            chat = self.db.set_project(chat["id"], project_id)
         await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
                               "data": chat, "ts": time.time()})
         return chat
+
+    def _heading_project(self, d: dict) -> str | None:
+        """The product a heading's + names for a new chat, checked before the
+        chat exists so a bad id leaves nothing behind. The chat is then filed
+        there as a person files one, so what its first turn touches cannot move
+        it elsewhere."""
+        pid = d.get("project_id") or None
+        if pid and not self.db.divan.get_project(pid):
+            raise Err("no_project", "no such project")
+        return pid
 
     async def _demo_chat_create(self, d: dict) -> dict:
         """A chat on a demo machine: the demo tool, whatever the client named.
@@ -4124,6 +4137,7 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
+        project_id = self._heading_project(d)
         cat = DemoProvider.catalog()
         models = [m["id"] for m in cat["models"]]
         chat = self.db.create_chat(
@@ -4136,6 +4150,8 @@ class Server:
                                self.policy.project_for(cwd)),
             max_turns=None, max_budget_usd=None,
         )
+        if project_id:
+            chat = self.db.set_project(chat["id"], project_id)
         await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
                               "data": chat, "ts": time.time()})
         return chat
