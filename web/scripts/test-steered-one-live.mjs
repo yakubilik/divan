@@ -34,7 +34,7 @@ const root = createRoot(document.getElementById('root'));
 const now = Date.now() / 1000;
 const ev = (event, data, seq) => ({ seq, chat_id: 'c', event, data, ts: now - 60 + seq });
 const fold = (evs) => evs.reduce(apply, []);
-const live = () => document.querySelectorAll('.dv-loader').length;
+const live = () => document.querySelectorAll('[data-orb]').length;
 const waiting = () => document.querySelectorAll('[data-waiting]').length;
 const show = (items, busy) => act(async () => root.render(h(Timeline, { hostKey: 'test', items, busy, onRespond: async () => {} })));
 

@@ -265,6 +265,8 @@ export default function RootLayout() {
         {/* The Divan design system, part by part. Nothing links here outside a
             development build, and the screen itself turns away in one. */}
         <Stack.Screen name="divan-gallery" />
+        <Stack.Screen name="orb-gallery" />
+        <Stack.Screen name="orb-chat" />
         {/* Photo and video bubbles over fixture media, for the simulator. */}
         <Stack.Screen name="media-fixtures" />
         {/* Answers with ```mermaid diagrams in them, for the simulator. */}

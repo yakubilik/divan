@@ -21,7 +21,9 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { T, type Tone } from '../lib/theme';
-import { Icon, P, Pulse, Spinner, mono } from '../ui/kit';
+import { Icon, P, Spinner, mono } from '../ui/kit';
+import { AgentOrb } from '../ui/orb';
+import { ORB_CONNECTING } from '../lib/orb';
 import {
   Button, Card, Cell, EmptyState, NameCell, Quoted, Row, SectionHeader, Slider, StatusDot,
   Table, Tag, Well, type Column,
@@ -159,7 +161,7 @@ function sessionRow(r: Running, live: Live, now: number,
       awaiting
         ? <Cell text={live.approval || t('fleetWaitingForYouTo')} tone="amber" />
         : <>
-            <Pulse color={T.run} />
+            <AgentOrb state="working" label={doing} />
             <Cell text={doing} tone={live.done ? 'ink3' : undefined} />
           </>,
       <Cell text={elapsed(now / 1000 - since)} tone={awaiting ? 'amber' : undefined} />,
@@ -304,7 +306,9 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
                   : t('fleetNoDaemonInformation')}
               />,
               <>
-                <StatusDot state={conn.state} hollow={slot.status !== 'online'} />
+                {slot.status === 'connecting'
+                  ? <AgentOrb state={ORB_CONNECTING} label={conn.says} />
+                  : <StatusDot state={conn.state} hollow={slot.status !== 'online'} />}
                 <Cell text={conn.says} tone={conn.tone} />
               </>,
               <Cell

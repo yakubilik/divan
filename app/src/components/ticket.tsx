@@ -23,7 +23,8 @@ import { Shell } from './shell';
 import { measure, openMenu } from './overlay';
 import { answerable, cardLine, commitCount, first, roundAge, since, STATUS_KEY, stepLine,
          totalAge } from '../tickets';
-import { Dot, Icon, Spinner, Text } from './ui';
+import { Dot, Icon, Text } from './ui';
+import { AgentOrb } from './orb';
 import type { Ticket, TicketStatus } from '../protocol';
 
 /** The colour a status is read by, in the app's palette rather than the panel's.
@@ -97,7 +98,7 @@ export function TicketCard({ t, now, onPress, onAbout }: {
       style={({ pressed }) => [{ backgroundColor: pressed ? c.fill : c.card, borderWidth: 1, borderColor: wants ? ph.color : c.line,
                                  borderRadius: 14, padding: 14, gap: 8 }]}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-        {t.status === 'running' ? <Spinner size={11} color={c.ink} /> : <Dot color={ph.color} size={7} />}
+        {t.status === 'running' ? <AgentOrb state="working" /> : <Dot color={ph.color} size={7} />}
         <Text mono style={{ fontSize: 12, fontWeight: '600', color: ph.color }}>#{t.id}</Text>
         {/* The status, in a word, in its own colour, at the size of something
             meant to be read rather than filed. It used to be grey mono type in
@@ -155,7 +156,7 @@ export function TicketHeader({ t, now, onBack, right }: {
       </Pressable>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          {t.status === 'running' ? <Spinner size={11} color={c.ink} /> : <Dot color={ph.color} size={7} />}
+          {t.status === 'running' ? <AgentOrb state="working" /> : <Dot color={ph.color} size={7} />}
           <Text mono style={{ fontSize: 12, fontWeight: '600', color: ph.color }}>#{t.id}</Text>
           <Text numberOfLines={1} style={{ flex: 1, fontSize: 16, fontWeight: '600' }}>{t.title}</Text>
         </View>

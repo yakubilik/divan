@@ -13,7 +13,8 @@ import { useStore, useT } from '../src/store';
 import { useNavGuard } from '../src/nav';
 import { em, useTokens } from '../src/theme';
 import { Card, ListRow, RowButton, Switch } from '../src/components/divan';
-import { BackBar, Icon, Spinner, Text } from '../src/components/ui';
+import { BackBar, Icon, Text } from '../src/components/ui';
+import { AgentOrb } from '../src/components/orb';
 import { alert, measure, openMenu, prompt } from '../src/components/overlay';
 import { AgentLine, AgentPicture, useOpenAgent } from '../src/components/agents';
 import type { Routine, RoutineRun } from '../src/protocol';
@@ -212,7 +213,7 @@ function RoutineRow({ x, first, running, name, onMenu }: {
               !first && { borderTopWidth: 1, borderTopColor: t.line }]}>
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          {running && <Spinner size={13} color={t.run} track={t.line2} />}
+          {running && <AgentOrb state="working" />}
           <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 16, fontWeight: '500', color: x.enabled ? t.ink : t.ink3 }}>{x.title}</Text>
           {x.created_by === 'self' && (
             <View style={{ backgroundColor: t.line2, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 }}>

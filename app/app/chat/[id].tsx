@@ -24,6 +24,7 @@ import { tailCwd, tilde } from '../../src/components/pickers';
 import { CardBoundary, Widget } from '../../src/components/widget';
 import { widgetOf } from '../../src/widgets';
 import { chatOptionAnswers } from '../../src/option-answers';
+import { orbOfTool, orbOfTurn } from '../../src/orb';
 import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
 import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
@@ -344,12 +345,14 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       // No text yet: say what the turn is doing instead of showing nothing.
       const lastTool = [...items].reverse().find((i) => i.kind === 'tool' && !i.result);
       const phase = lastTool || progress?.open_tools ? T('wsWorking') : thinking ? T('wsThinking') : T('wsStarting');
+      // The orb says the same: the tool that is running, or else thinking.
+      const orb = lastTool ? orbOfTool(lastTool.data.tool) : progress?.open_tools ? 'working' : orbOfTurn(null);
       if (thinking?.trim()) out.push({ key: 'thinking', kind: 'thinking', data: { text: thinking.trim().slice(-240) } } as any);
       // A turn waiting on a decision is not working; the card says what it
       // is waiting for.
       // So is one waiting on the person's hands in its browser.
       if (!items.some((i) => (i.kind === 'approval' && !i.decision) || (i.kind === 'handover' && !i.closed))) {
-        out.push({ key: 'working', kind: 'working', data: { phase } } as any);
+        out.push({ key: 'working', kind: 'working', data: { phase, orb } } as any);
       }
     }
     out.push(...waiting);
@@ -668,7 +671,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const renderItem = useCallback(({ item }: { item: TimelineItem }) => {
     switch (item.kind as string) {
       case 'working':
-        return <WorkingRow phase={item.data.phase} since={turnStart ?? Date.now()}
+        return <WorkingRow phase={item.data.phase} orb={item.data.orb} since={turnStart ?? Date.now()}
                  tokens={progress?.output_tokens} tools={progress?.open_tools} />;
       case 'thinking': return <ThinkingRow text={item.data.text} />;
       // No long-press wrapper on either bubble: long-press is the gesture that

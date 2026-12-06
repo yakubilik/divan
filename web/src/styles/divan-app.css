@@ -486,7 +486,7 @@
 .dv-step{display:flex;align-items:center;gap:8px;width:calc(100% + 12px);min-width:0;height:32px;margin:0 -6px;padding:0 6px;background:transparent;border:0;border-radius:var(--dv-r-sm,8px);cursor:pointer;text-align:left;font-size:13px;line-height:19px;transition:background .1s}
 .dv-step:hover{background:var(--dv-s2)}
 .dv-step:focus-visible{outline:2px solid var(--dv-ink);outline-offset:-2px}
-.dv-step-mark{position:relative;display:flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0}
+.dv-step-mark{position:relative;display:flex;align-items:center;justify-content:center;width:20px;height:20px;flex-shrink:0}
 .dv-step-ico,.dv-step-chev{display:flex;transition:opacity .1s,transform .15s}
 .dv-step-chev{position:absolute;opacity:0}
 .dv-step:hover .dv-step-ico,.dv-step[aria-expanded="true"] .dv-step-ico{opacity:0}

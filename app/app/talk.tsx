@@ -9,6 +9,8 @@ import { wsUrl } from '../src/ws';
 import { hasLang } from '../src/lang';
 import { useTokens } from '../src/theme';
 import { Button, Pill } from '../src/components/divan';
+import { AgentOrb } from '../src/components/orb';
+import { orbOfTalk } from '../src/orb';
 import { Text } from '../src/components/text';
 import type { Key } from '../src/i18n';
 import { talkClock, talkMs, talkUrl, withCaption, type TalkLineOfText } from '../src/talk';
@@ -158,6 +160,9 @@ export default function Talk() {
   const say = (k: string) => (/^talk[A-Z]\w+$/.test(k) ? T(k as Key) : k);
   const big = 96 + 56 * Math.max(level.mic, level.out);
   const ring = phase === 'speaking' ? t.amber : phase === 'hearing' ? t.run : t.ink3;
+  // What the call is doing, at the size the orb is the subject: hearing you is
+  // `listening`, thinking `solving`, getting the line back `connecting`.
+  const orb = orbOfTalk(phase);
 
   return (
     <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: insets.top + 18, paddingBottom: insets.bottom + 18,
@@ -173,7 +178,8 @@ export default function Talk() {
       <View style={{ height: 190, alignItems: 'center', justifyContent: 'center' }}>
         <View style={{ width: big, height: big, borderRadius: big / 2, borderWidth: 2, borderColor: ring,
                        opacity: ended ? 0.35 : 1, alignItems: 'center', justifyContent: 'center' }}>
-          <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: ended ? t.s2 : ring }} />
+          {orb ? <AgentOrb state={orb} size={64} label={T(PHASE_KEY[phase])} />
+            : <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: ended ? t.s2 : ring }} />}
         </View>
       </View>
       <Text style={{ fontSize: 15, fontWeight: '500', color: t.ink2, textAlign: 'center' }}>
