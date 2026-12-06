@@ -739,6 +739,52 @@ def test_a_digest_whose_install_went_fails_before_it_opens_a_chat(install, monke
     assert len(out) == 1 and "not installed" in out[0]["data"]["text"] and pushed == [("report", home)]
 
 
+def test_a_failed_digest_whose_push_fails_is_not_said_again_by_its_retry(install, monkeypatch):
+    """The digest fails and its notice is written in the home chat, but the
+    push after it raises: the delivery is not finished, and is tried again.
+    The retry finishes it, with the push, and does not write the notice a
+    second time."""
+    tmp = install
+    mt = tmp / "hermes-agent" / "tools" / "memory_tool.py"
+    mt.write_text(mt.read_text().replace("_path_for", "_where"))
+    srv, told, pushed = _server(tmp, monkeypatch)
+    routine = srv.arm_digest()
+    chat = srv.db.create_chat(account_id=None, agent_id="user:alpha", pool_pinned=0, provider="claude",
+                              model="opus", effort=None, perm_mode="bypass", cwd=str(tmp), group_id=None,
+                              title="Books", max_turns=None, max_budget_usd=None, owner=None)
+    _said(srv.db, chat["id"], time.time() - 120, "Alpha, round every total to whole euros.")
+    tries = []
+
+    async def push(kind, c):
+        tries.append(kind)
+        if len(tries) == 1:
+            raise RuntimeError("the push service is down")
+        pushed.append((kind, c["id"]))
+    srv.notify = push
+    sched = srv.residents
+
+    def notices():
+        home = srv.db.residents.resident(agent_memory.DIGEST_ID)["home_chat_id"]
+        return home, srv.db.tail_events(home, ("message.assistant",), 10)
+
+    async def run():
+        run_id = srv.db.residents.claim(routine, time.time())
+        await sched._execute(run_id, routine)
+        first = srv.db.residents.run(run_id)
+        # written, but the push raised: the delivery waits to be tried again
+        assert first["status"] == "failed" and first["delivered"] == 2 and first["chat_id"] is None
+        assert len(notices()[1]) == 1 and tries == ["report"] and not pushed
+        sched.clock = lambda: first["delivery_at"] + 1
+        sched._retry_deliveries()
+        await asyncio.gather(*list(sched.tasks.values()))
+        return srv.db.residents.run(run_id)
+    row = asyncio.run(run())
+    home, said = notices()
+    assert row["delivered"] == 1 and row["delivery_attempts"] == 2
+    assert len(said) == 1 and "_path_for" in said[0]["data"]["text"]
+    assert tries == ["report", "report"] and pushed == [("report", home)]
+
+
 def test_a_failed_digest_whose_home_cannot_open_is_told_once_when_it_can(install, monkeypatch):
     """The digest fails, and its notice cannot get in: the home chat it goes
     to cannot be opened (its folder refused, as on a computer whose roots
