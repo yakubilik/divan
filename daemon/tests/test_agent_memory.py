@@ -644,13 +644,14 @@ def test_a_digest_never_reads_half_an_instant_and_always_reads_something(tmp_pat
     assert "A" * 1000 in text and "B" * 1000 not in text and until == t1
     text, n, until = agent_memory.collect(db, until, end, limit=2500)
     assert "B" * 1000 in text and "C" * 1000 in text and until == end
-    # one message more than the whole limit is read anyway, alone
+    # one message more than the whole limit is read anyway, alone (B's text is
+    # looked for, not the letter: the chat's folder, a temporary one, may hold it)
     text, n, until = agent_memory.collect(db, t1 - 1, end, limit=500)
-    assert "A" * 1000 in text and "B" not in text and until == t1
+    assert "A" * 1000 in text and "B" * 10 not in text and until == t1
     # more messages than one read fetches: read on from the last whole instant
     monkeypatch.setattr(agent_memory, "DIGEST_ROWS", 2)
     text, n, until = agent_memory.collect(db, t1 - 1, end)
-    assert "A" * 1000 in text and "B" not in text and until == t1
+    assert "A" * 1000 in text and "B" * 10 not in text and until == t1
 
 
 def _server(tmp, monkeypatch):
