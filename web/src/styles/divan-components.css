@@ -1,5 +1,7 @@
 /* Divan components (dv-*). Copied from the Divan design system. Load AFTER divan-tokens.css. */
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap');
+/* Geist and Geist Mono are the panel's own files, declared in index.html: from
+   a font server they arrived after the first paint and every line of text was
+   laid out twice. */
 
 /* ---------- Divan Glass · base ---------- */
 .dv-root{font-family:var(--font-sans);color:var(--ink);-webkit-font-smoothing:antialiased;font-feature-settings:"ss01","cv11"}

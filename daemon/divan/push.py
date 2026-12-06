@@ -6,6 +6,8 @@ import logging
 
 import httpx
 
+from . import secret_values
+
 log = logging.getLogger("rac.push")
 EXPO_URL = "https://exp.host/--/api/v2/push/send"
 
@@ -51,6 +53,8 @@ async def send_push(tokens: list[str], title: str, body: str, data: dict | None 
     if not tokens:
         return
     data = dict(data or {})
+    # The values of the keychain items the daemon knows never ride a banner.
+    title, body = secret_values.scrub(title), secret_values.scrub(body)
     # Only the id is added: the banner still says nothing but the ticket's
     # number, title and what happened (the queue's own rule, notify._rac_payload).
     if data.get("source") == "ustabasi" and not data.get("chat_id"):

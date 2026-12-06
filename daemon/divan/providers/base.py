@@ -67,6 +67,9 @@ class ProviderConfig:
     ask_for: list[str] | None = None
     # Config.approval_timeout_s: a hook has to outlive it (`ClaudeProvider._options`).
     approval_timeout_s: int = 900
+    # Variables the daemon adds to the agent's environment: SUDO_ASKPASS when
+    # `sudo_secret` is set (askpass.py). Empty adds nothing.
+    extra_env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -149,9 +152,16 @@ class Provider(ABC):
         listing only when the install was attached, so that a server of the
         person's own with Hermes's name is asked about as it always was.
         """
-        from .. import hermes, widgets
+        from .. import agent_memory, hermes, widgets
         self.cfg.mcp_servers = {**self.cfg.mcp_servers, widgets.SERVER: widgets.server()}
         drawn = [(widgets.SERVER, tool) for tool in widgets.TOOLS]
+        if self.cfg.agent_name == agent_memory.DIGEST_ID:
+            # Raises when the install cannot give the digest its memory: the
+            # run then fails with the reason, before the model is asked.
+            return drawn + await self._attach_memory(agent_memory.attach_digest, digest=True)
+        if agent_memory.has_own(self.cfg.agent_name, self.cfg.cwd):
+            return drawn + await self._attach_memory(
+                lambda chat_id, cwd: agent_memory.attach(self.cfg.agent_name, chat_id, cwd))
         if not (self.cfg.agent_installed and self._pack_prompt
                 and hermes.is_agent(self.cfg.agent_name)):
             return drawn
@@ -170,6 +180,28 @@ class Provider(ABC):
                 servers[hermes.SERVER] = brain.server
             self.cfg.mcp_servers = servers
         return drawn + ([(hermes.SERVER, tool) for tool in hermes.READ_TOOLS] if brain else [])
+
+    async def _attach_memory(self, attach, digest: bool = False) -> list[tuple[str, str]]:
+        """An agent's own memory (`agent_memory.py`), kept by Hermes Agent's:
+        its notes and the owner's profile after the agent's own definition,
+        and Hermes's server with only the memory tool. Asked again at each
+        start, as Hermes is; without an install the chat is what it was.
+        The digest's run is the daemon's own job, out of sight: its memory
+        writes are not asked about, and one the install cannot give its
+        memory does not run at all (`agent_memory.Unarmed` is raised)."""
+        from .. import hermes
+        async with self._agent_lock:
+            brain = await asyncio.to_thread(attach, self.cfg.chat_id, self.cfg.cwd)
+            servers = {k: v for k, v in self.cfg.mcp_servers.items() if k != hermes.SERVER}
+            self.brain = brain
+            self.skills_note = self.skills_told = None
+            if brain is None:
+                self.cfg.agent_prompt = self._pack_prompt
+            else:
+                self.cfg.agent_prompt = "\n\n".join(p for p in (self._pack_prompt, brain.prompt) if p)
+                servers[hermes.SERVER] = brain.server
+            self.cfg.mcp_servers = servers
+        return [(hermes.SERVER, "memory")] if brain is not None and digest else []
 
     async def review(self, prompt: str, server: dict) -> list[dict] | None:
         """Hermes's review of this chat (`hermes.review`): a copy of the

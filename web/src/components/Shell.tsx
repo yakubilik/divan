@@ -22,6 +22,7 @@ import type { State } from '../lib/theme';
 import { MachinesMenu } from './MachinesMenu';
 import { locale as uiLocale, t as tl } from '../lib/i18n';
 import { brandLogo, brandShortName, hasBrand, useBrand } from '../lib/brand';
+import { useAnswered } from '../lib/first-pass';
 
 /** The line's clock, which the old bar carried and the frames dropped. Kept
  *  for the screens that still print one. */
@@ -84,13 +85,18 @@ function Sys({ fleet, view, here, dots, onView, inbox, work, board, office }: {
   // Machine place is behind its foot, and Settings is the line's own button.
   const settings = view === 'settings';
   const inMachine = here === 'machine' && !settings;
+  // The count and the week are what the computers' boards and greetings say:
+  // drawn once those are in, at the free end of the line, so that they move
+  // nothing when they come. Drawn before, the count said `0/2` while both were
+  // still being dialled and the week pushed it aside when it arrived.
+  const heard = useAnswered(['board', 'info']);
   return (
     <div className="sys">
-      {!!fleet && !!t && t.machines > 0 && (
+      {heard && !!fleet && !!t && t.machines > 0 && (
         <MachinesMenu fleet={fleet} here={inMachine} needsYou={!!dots?.machine}
           onAll={() => { if (view !== 'machines') onView('machines'); }} />
       )}
-      {used != null && (
+      {heard && used != null && (
         <>
           <span className="sep" />
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} data-sys="quota"
@@ -126,8 +132,11 @@ function PlaceButton({ label, icon, on, dot, onClick }: {
       // Machine page you are reading for the first one in its list.
       onClick={() => { if (!on) onClick(); }}
       title={on ? undefined : tl('shellGoTo', { label })} aria-label={label}>
-      {SVG(icon)}<span className="sys-word">{label}</span>
-      {!!dot && <><i className="dv-dot dv-dot--ask" aria-hidden="true" /><span className="dv-hidden">{tl('rosterNeedsYou')}</span></>}
+      {/* The light sits on the icon's corner rather than after the word: a
+          button that grew when it lit would push every button before it. */}
+      <span className="dv-badged">{SVG(icon)}{!!dot && <i className="dv-dot dv-dot--ask" aria-hidden="true" />}</span>
+      <span className="sys-word">{label}</span>
+      {!!dot && <span className="dv-hidden">{tl('rosterNeedsYou')}</span>}
     </button>
   );
 }

@@ -256,6 +256,40 @@ def trim_closed(snap: dict, limit=None) -> dict:
             "closed_total": len(closed)}
 
 
+#: The events that open or close a step (`_steps`), as SQL.
+STEP_KINDS = ("'start', 'check', 'report', 'done', 'failed', 'blocked',"
+              " 'cancelled', 'requeue', 'stuck', 'crash', 'limit'")
+
+
+def ticket_steps(ticket_id: int) -> list[dict]:
+    """One ticket's steps, oldest first, exactly as `snapshot` reports them on
+    that ticket — read from the queue when asked, never copied anywhere. Empty
+    where there is no queue or no such ticket."""
+    if not available():
+        return []
+    with _connect() as conn:
+        row = conn.execute("SELECT status FROM tickets WHERE id=?",
+                           (int(ticket_id),)).fetchone()
+        if row is None:
+            return []
+        events = conn.execute(
+            "SELECT ticket_id, ts, kind, msg FROM events "
+            f"WHERE ticket_id=? AND kind IN ({STEP_KINDS}) ORDER BY id",
+            (int(ticket_id),)).fetchall()
+    return _steps(events, row["status"])
+
+
+def ticket_base(ticket_id: int) -> str | None:
+    """The branch a ticket starts from, or None where there is no such ticket.
+    A production request's ticket starts from the request's own branch, and
+    that is how its card is known to be that request's (`golive`)."""
+    if not available():
+        return None
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM tickets WHERE id=?", (int(ticket_id),)).fetchone()
+    return (_col(row, "base_branch") or "") if row is not None else None
+
+
 def snapshot(project_for: Callable[[str], str | None] | None = None,
              git: bool = True) -> dict:
     """Everything the wall draws, in one read.
@@ -288,8 +322,7 @@ def snapshot(project_for: Callable[[str], str | None] | None = None,
         # in one query for the whole wall rather than one per ticket.
         history = conn.execute(
             "SELECT ticket_id, ts, kind, msg FROM events "
-            "WHERE kind IN ('start', 'check', 'report', 'done', 'failed', 'blocked',"
-            " 'cancelled', 'requeue', 'stuck', 'crash', 'limit') ORDER BY id"
+            f"WHERE kind IN ({STEP_KINDS}) ORDER BY id"
         ).fetchall()
         # And the newest merge event of every ticket, for whether its work is
         # in the base: a finished ticket says so on the Work page.
@@ -368,6 +401,36 @@ async def _cli(*args: str, stdin: str | None = None) -> str:
         if proc.returncode != 0:
             raise ValueError(msg or "ustabasi refused")
         return msg
+
+
+#: Letters only Turkish uses among the languages a title is likely to be typed
+#: in, as the queue's own `cli.check_title` lists them. Escapes, so this file
+#: carries none of them.
+TURKISH_LETTERS = frozenset("\u00e7\u011f\u0131\u00f6\u015f\u00fc"
+                            "\u00c7\u011e\u0130\u00d6\u015e\u00dc")
+
+
+def check_title(title: str) -> str | None:
+    """Why the queue would refuse this title, or None: its `cli.check_title`,
+    asked before anything is filed.
+
+    A ticket's title becomes its branch name and its merge commit, so a queue
+    whose `artifact_language` is English (the default) takes no title with a
+    Turkish letter in it. Said again here rather than imported because the
+    queue is another program and may not be in this checkout at all;
+    `tests/test_board_language.py` holds the two to the same answers.
+    """
+    # The config the CLI itself will read: it inherits this daemon's environment.
+    cfg = _queue_config(os.environ.get("USTABASI_CONFIG"))
+    language = str(cfg.get("artifact_language") or "").strip()
+    if language.lower() != "en" and language not in ("", "English"):
+        return None
+    found = sorted(set(title) & TURKISH_LETTERS)
+    if not found:
+        return None
+    return ("a ticket's title is in English, because it becomes the branch name and the"
+            f" merge commit: this one contains {' '.join(found)}")
+
 
 # What `add` prints when it has queued something: `#41 queued: the title …`.
 QUEUED = re.compile(r"#(\d+)\s+queued\b")
@@ -1234,10 +1297,11 @@ def wants_chat(kind: str) -> bool:
     return bool(kind) and kind not in QUIET_KINDS
 
 
-def _queue_config() -> dict:
-    """The queue's config.json, next to its CLI; empty when there is none."""
+def _queue_config(path: str | None = None) -> dict:
+    """The queue's config.json, next to its CLI unless `path` names another;
+    empty when there is none."""
     try:
-        return json.loads((CLI.parent.parent / "config.json").read_text()) or {}
+        return json.loads(Path(path or CLI.parent.parent / "config.json").read_text()) or {}
     except (OSError, ValueError):
         return {}
 

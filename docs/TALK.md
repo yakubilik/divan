@@ -601,6 +601,142 @@ The one engine a daemon does replace is its own: the one it started, known by
 the pid it wrote beside the socket in its own home, and only when no call is
 on it.
 
+## Dictation
+
+The chat screen's microphone on the phone dictates into the text box through
+the same path a call uses (`daemon/divan/talk/dictation.py`; the wire is
+"Dictation" in `docs/PROTOCOL.md`). A tap plays the start sound and opens the
+microphone; words appear in the box while the person speaks; a second tap
+plays the stop sound, and the last phrase's final words land a moment later.
+Holding the microphone still records a voice note.
+
+It used to record the whole thing as an m4a, upload it when the person
+stopped, and wait for the daemon's whisper: nothing was in the box while they
+spoke, and the text arrived after the upload and a recognition of the whole
+recording.
+
+**What the engine does.** The phone streams the call's 20 ms Opus frames; the
+engine runs the call's Silero VAD over them and the call's Whisper
+large-v3-turbo, and nothing else: no turn model, no Claude, no voice. While a
+phrase is spoken it is recognised as it stands every half second of new
+speech, and that is sent as a preview. After 64 ms of silence the phrase so far
+is recognised again; if the silence reaches 384 ms that recognition *is* the
+phrase's final text, so the words land about a recognition after the pause
+began rather than after the pause and then a recognition. Finals go out in the
+order spoken, each recognised with the finals before it as Whisper's prompt
+(with the project names, the chat's title and a few words of the trade), so a
+sentence cut at a pause keeps its topic and spelling. `end` closes the phrase
+being spoken at once.
+
+**Accuracy is the call's.** Every word that becomes final is Whisper
+large-v3-turbo with its full 30 s context, the model the table above chose.
+The previews are the same model on less audio: a smaller, faster model would
+have been allowed for them, and was not needed, since the large one keeps up
+at one preview per half second (about 0.3 s of GPU each, below a call's
+hearing in the GPU queue).
+
+**What the box shows** (`app/src/dictation.ts`): the finals in order after
+whatever was typed before the tap, then the preview of the phrase still being
+spoken, revealed a word at a time. A final word, once shown, is never
+rewritten; only the trailing preview changes. `app/scripts/test-dictation.cjs`
+holds that over 2000 generated dictations.
+
+**Leaving the app** (`app/src/use-dictation.ts`): a dictation that is up ends
+the moment the app is not in front, with what it heard kept, so no microphone
+is left open in a pocket. A start that is still opening is given up only when
+the app goes to the background: iOS asks for the microphone inside the start,
+and asking makes the app inactive, not backgrounded, so a first dictation has
+to survive the question. The box is locked while it dictates; text the screen
+puts there itself before a word is shown (a message taken back from the
+outbox) stays, and the words go after it. `app/scripts/test-dictation-screen.cjs`
+covers each case.
+
+**The sounds** are Claude Desktop's own dictation cues (start:
+`enter_voice_mode.mp3`, stop: `exit_voice_mode.mp3`, in `app/assets/sounds/`),
+played through the line's own audio graph, so the echo canceller removes them
+from what the microphone hears. The start sound plays the moment the
+microphone is open, before the socket is; frames heard before the computer
+says `ready` are kept and sent then. Their player is part of the line's
+graph from the start; when the graph is rebuilt under a playing sound (voice
+processing changes the route about 80 ms after the microphone opens, on the
+simulator at least), the rest of the sound plays from where it was cut. Each
+sound logs when it began and when it had played out (`cue start played: …`
+under the `dev.divan.talk` subsystem).
+
+**Kept warm.** A dictation must not wait for a model to load (9.6 s and
+15.9 s, measured below), so where calls are on the daemon starts its own
+engine when it starts, keeps it for as long as it runs (`--idle-exit 0`),
+checks it once a minute and starts it again if it died, and replaces one left
+from other code when nobody is on it. `talk_resident = false` in config.toml
+goes back to an engine started on the first call or dictation that leaves
+after fifteen idle minutes. A shared engine (`talk_engine`) is its owner's to
+keep up.
+
+What it costs: the engine, idle and warm, had a resident set of **4.29 GB**
+(4 286 000 KB and, after a restart, 4 299 808 KB, `ps -o rss`), the same
+models a call holds: Whisper large-v3-turbo (about 1.6 GB of it), the two
+Turkish voices, Kokoro, Silero and Smart Turn. A dictation adds no model.
+
+### Measured
+
+6 December 2026, this computer, a throwaway daemon on loopback with the engine
+warm, the machine's load average between 7 and 16 (other jobs on the GPU and
+CPU). The phrase: 9.9 s of Turkish, one sentence (a spoken request to fix the
+payment page's bug, open a branch, run the tests and summarise), made with
+macOS `say` and sent in real time as 20 ms Opus frames by
+`daemon/scripts/dictate_phone.py`, which is the app's development `audioFile`
+path without the phone. The old way was timed with the same script's
+`--before`: the recording as an m4a, `POST /upload`, the daemon's whisper.
+
+| | before (upload, then transcribe) | after (streamed) |
+|---|---|---|
+| tap to listening | the recorder starts on the phone; no words until the stop | dial to `ready` 27-64 ms (8 runs; the daemon's part 1-21 ms) |
+| first words in the box | after the stop, all at once | 750-772 ms after the first speech (1515 ms on the first run after the engine started), then a new preview about every 0.5 s: 20 while the 9.9 s were spoken |
+| last word to final text | 2284 ms for the first after a start, 692-733 ms after (3 runs), counted from the stop tap; on a phone add the m4a's finishing and the upload over the real network | 475-555 ms (8 runs, median 479 ms), on the phone's capture clock |
+| the words | right but for "branch", written in a Turkish spelling | the same, "branch" in another Turkish spelling (the synthetic voice says it the Turkish way) |
+
+Read plainly:
+
+* The final text lands in about half a second after the last word, where the
+  ticket that asked for this wanted under one; the old way's own best case,
+  a warm model and an upload over loopback, is 0.7 s from the stop tap, and
+  it showed nothing at all for the ten seconds before.
+* "Tap to listening" on the computer's side is the socket: tens of
+  milliseconds with the engine warm. The phone's own part, the audio
+  session and the echo canceller starting, was not measured on a device
+  here; the start sound plays as soon as it is done, before the socket is up.
+* On the phone, the native part of it was then measured in the iOS
+  simulator (below): the microphone open and the start sound playing in
+  under 200 ms of the tap.
+* Without the resident engine the first dictation after a quiet quarter of
+  an hour would wait for the models: 9.6 s and 15.9 s in the two starts
+  measured.
+
+### Measured on the simulator
+
+6 December 2026, a Debug build of the app on an iPhone 17 simulator
+(iOS 27.2), paired with a throwaway daemon on loopback whose engine was warm,
+the same 10.3 s Turkish phrase as `audioFile`. Nobody was at the simulator,
+so the two taps came from the development route parameters
+(`/chat/<id>?dictateFile=…&dictateTap=2500&dictateStopAfter=13000`, which call
+what the mic's `onPress` and the stop button call); the app was paired by the
+`-DivanPair` launch argument. Five runs, each a fresh install:
+
+| | measured |
+|---|---|
+| tap to listening (the line's `listening` event) | 129-185 ms native, 163-213 ms in JavaScript |
+| start sound begins | 139-194 ms after the tap |
+| start sound played out (0.60 s file) | 668-675 ms after it began, the rest resumed after the graph rebuild |
+| words in the box while speaking | yes (the picture taken mid-phrase shows the preview behind the stop button) |
+| last word to final text | 412-700 ms (the engine's own count: 418-903 ms over all simulator runs) |
+| stop sound played out (0.97 s file) | 975-1012 ms after the stop tap; the line ends `done` after it |
+
+Two of the earlier runs, before the fixes this measurement led to, showed
+what was wrong: the start sound was asked for while the engine had not yet
+come up and was skipped, then was cut off 100 ms in by the graph rebuild; and
+the computer closing the socket after `done` ended the line as `lost`, which
+cut off the stop sound.
+
 ## Language packs
 
 Everything said and listened for in a language other than English comes from

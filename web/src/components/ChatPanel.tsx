@@ -29,6 +29,7 @@ import { OlderHistory } from './OlderHistory';
 import { ProviderMark } from './Sidebar';
 import { Timeline } from './Timeline';
 import { t } from '../lib/i18n';
+import { live, useAnswered } from '../lib/first-pass';
 
 /** What the head says the chat is doing, in the words the other windows use. */
 function doing(status: string | null, busy: boolean): { badge: string | null; tone: Tone } {
@@ -61,7 +62,16 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
     () => slot?.chats.find((c) => c.id === told.chatId) ?? null,
     [slot?.chats, told.chatId],
   );
-  const log = useLogs((s) => s.logs[logKey(told.host, told.chatId)]) ?? emptyLog();
+  const kept = useLogs((s) => s.logs[logKey(told.host, told.chatId)]);
+  const log = kept ?? emptyLog();
+  // On a refresh the window is drawn whole once its chat is known and its
+  // conversation read: drawn as each came in, the settings row grew under the
+  // title, "opening…" gave way to the box, and the conversation then came in
+  // under them, all in the window's own frame. Until then the frame is all
+  // there is, the size it will be. A chat that is not on the computer, or a
+  // computer that is not answering, has nothing to wait for.
+  const shown = useAnswered(['chats', 'info'], [told.host],
+    !chat || !live(slot) || (!!kept && !kept.loading));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState<Field | null>(null);
@@ -93,7 +103,8 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
     const scroll = () => { following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 80; };
     box.addEventListener('scroll', scroll);
     return () => box.removeEventListener('scroll', scroll);
-  }, [told.host, told.chatId]);
+    // `shown`: the box to watch is only there once the window is drawn whole.
+  }, [told.host, told.chatId, shown]);
 
   // A window 500 pt tall holds a few turns; what is being read is the end of
   // the conversation, so it is kept there as the turn writes itself.
@@ -103,7 +114,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
     if (prepended) following.current = false;
     if (log.loadingOlder || !following.current) return;
     foot.current?.scrollIntoView({ block: 'nearest' });
-  }, [log.items.length, log.busy]);
+  }, [log.items.length, log.busy, shown]);
 
   const { badge, tone } = doing(chat?.status ?? null, log.busy);
   const machine = slot?.info?.name ?? slot?.cfg.name ?? told.host;
@@ -204,9 +215,18 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
     height: Math.min(880, Math.max(320, view.height - 64)),
   } : place;
 
+  // Two frames rather than one filled in: the waiting one's empty body stood
+  // where the head then goes, and is put away rather than moved down.
+  if (!shown) {
+    return (
+      <Panel key="waiting" tone={tone} width={room.width} height={room.height}
+        style={fill ? { width: '100%', height: '100%' } : undefined} />
+    );
+  }
+
   return (
     <Panel
-      tone={tone} width={room.width} height={room.height}
+      key="shown" tone={tone} width={room.width} height={room.height}
       style={fill ? { width: '100%', height: '100%' } : undefined}
       head={(
         <div

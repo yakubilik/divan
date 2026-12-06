@@ -69,6 +69,10 @@ export interface SavedList {
   people: any;
   agentMarks: Record<string, any>;
   projectMarks: Record<string, any>;
+  /** The agents over the list and their pictures, so their row is drawn from
+   *  the start instead of their home chats standing in as plain chats. */
+  residents: any[];
+  looks: any;
   at: number;
 }
 
@@ -103,7 +107,8 @@ export function parseList(text: string | null): SavedList | null {
   if (!j || j.v !== 1 || !Array.isArray(j.chats) || !Array.isArray(j.groups)) return null;
   if (j.chats.some((c: any) => !c || typeof c.id !== 'string')) return null;
   return { v: 1, chats: j.chats, groups: j.groups, people: j.people ?? null,
-           agentMarks: j.agentMarks ?? {}, projectMarks: j.projectMarks ?? {}, at: Number(j.at) || 0 };
+           agentMarks: j.agentMarks ?? {}, projectMarks: j.projectMarks ?? {},
+           residents: Array.isArray(j.residents) ? j.residents : [], looks: j.looks ?? null, at: Number(j.at) || 0 };
 }
 
 /** What is written for a chat: its end, and whether anything is above it. */

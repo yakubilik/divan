@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { panelFonts } from './panel-fonts.mjs';
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const build = join(web, '.test-build', 'prose-ui');
@@ -56,7 +57,7 @@ await esbuild.build({
     },
   }],
 });
-const html = '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/harness.css">'
+const html = '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/harness.css">' + panelFonts()
   + '<style>html,body{margin:0;background:var(--bg,#18191c)}</style></head><body><div id="root"></div><script src="/harness.js"></script></body></html>';
 let mermaidHits = 0;
 const server = createServer((req, res) => {

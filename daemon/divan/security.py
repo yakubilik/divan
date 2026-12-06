@@ -18,7 +18,7 @@ from typing import NamedTuple
 import httpx
 import jwt
 
-from . import keychain, legacy
+from . import askpass, keychain, legacy, secret_values
 from .secrets import FAMILIES, find as find_secrets
 
 # The daemon's data home by name, now and before the rename: the migration
@@ -893,7 +893,13 @@ def prints_secret(cmd: str) -> str | None:
     `$(…)` or backticks its output is a value handed to another command, which
     is the way to use a key; piped into a program that consumes it, likewise.
     Asked in every permission mode — no approval makes printing a key safe.
+
+    The item `sudo_secret` names is refused however it is read, `$(…)` included,
+    and so is running the askpass script by hand: sudo -A is the only reader
+    it has (askpass.py).
     """
+    if askpass.reads_sudo_item(cmd):
+        return askpass.REFUSED
     if not cmd or "security" not in cmd:
         return None
     try:
@@ -965,6 +971,9 @@ SECRET_PATTERNS = [f.pattern for f in FAMILIES]
 def redact(text: str) -> str:
     if not text:
         return text
+    # The values of the keychain items the daemon knows (secret_values.py): a
+    # plain password has no shape for the families to find.
+    text = secret_values.scrub(text)
     out, pos = [], 0
     for h in find_secrets(text):
         out.append(text[pos:h.start])

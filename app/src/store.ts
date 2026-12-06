@@ -17,7 +17,7 @@ import { OUTBOX_STORAGE } from './outbox-storage';
 import { clearExternalFiles } from './open-file';
 import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
-import { widgetName } from './widgets';
+import { widgetOf } from './widgets';
 import { keepPacksIn, setPacks, type Pack } from './lang';
 import { brandVersion, keepBrandIn, setBrand, type BrandAnswer } from './brand';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
@@ -887,7 +887,9 @@ export const useStore = create<State>((set, get) => {
       const st = get();
       if (st.activeHostId !== host || !st.chatsLoaded) return null;
       return { v: 1, chats: Object.values(st.chats), groups: st.groups, people: st.people,
-               agentMarks: st.agentMarks, projectMarks: st.projectMarks, at: Date.now() };
+               agentMarks: st.agentMarks, projectMarks: st.projectMarks, at: Date.now(),
+               // What an agent is doing is news only while it is live: the copy keeps who they are.
+               residents: st.residents.map(({ presence, ...r }) => r), looks: st.looks };
     });
   }
 
@@ -937,6 +939,9 @@ export const useStore = create<State>((set, get) => {
   }
 
   let historyEpoch = 0;
+  /** The computer whose roster has answered: its answer, even an empty one,
+   *  is never replaced by the phone's older copy. */
+  let rosterFrom: string | null = null;
 
   /** Draw a computer's chat list from this phone's copy of it, until the
    *  computer answers with the real one: the chats are on screen the moment
@@ -950,7 +955,10 @@ export const useStore = create<State>((set, get) => {
     const chats: Record<string, Chat> = {};
     for (const c of saved.chats as Chat[]) chats[c.id] = c;
     const list = { chats, groups: saved.groups as Group[], people: saved.people ?? NOBODY,
-                   agentMarks: saved.agentMarks, projectMarks: saved.projectMarks };
+                   agentMarks: saved.agentMarks, projectMarks: saved.projectMarks,
+                   // The roster may have answered already; a copy never replaces it.
+                   ...(rosterFrom === hostId ? {} : { residents: saved.residents as Resident[] }),
+                   ...(st.looks ? {} : { looks: saved.looks as AgentLooks | null }) };
     // Mid-switch this is the new computer's list arriving, from disk rather
     // than from the socket: the outgoing one's goes, as it would on refresh.
     if (st.switching) settleSwitch(list); else set(list);
@@ -1071,6 +1079,7 @@ export const useStore = create<State>((set, get) => {
 
   function connectTo(h: StoredHost | null, keepList = false) {
     historyEpoch++;
+    rosterFrom = null;
     inFlightOpen.clear();
     client.disconnect();
     set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
@@ -1786,6 +1795,7 @@ export const useStore = create<State>((set, get) => {
         client.call<AgentLooks>('agent.looks', {}),
       ]);
       if (get().activeHostId !== host) return;
+      if (list.status === 'fulfilled') rosterFrom = host;
       set({
         ...(list.status === 'fulfilled' ? { residents: list.value?.residents ?? [] } : {}),
         // The same version is the same pictures: keep the object, so nothing
@@ -1793,6 +1803,7 @@ export const useStore = create<State>((set, get) => {
         looks: looks.status === 'fulfilled'
           ? (get().looks?.version === looks.value?.version ? get().looks : looks.value ?? null) : null,
       });
+      saveListSoon();
     },
 
     residentHome: async (agentId) => {
@@ -2077,13 +2088,16 @@ function guessMime(name: string) {
 
 export interface TimelineItem {
   key: string;
-  kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch' | 'learned';
+  kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch' | 'learned' | 'handover';
   data: any;
   legacy?: 'active' | 'pending' | 'blocked' | 'done';
   result?: any;
   decision?: string | null;
   /** Why an `expired` approval expired: 'timeout', or 'restart' when the daemon dropped it. */
   why?: string | null;
+  /** How a handover ended (`handover.closed`): done, cancelled, timeout or
+   *  dropped; null while it is still waiting on the person. */
+  closed?: string | null;
   /** When the event was written, in seconds: a shared key's hour runs from it. */
   ts?: number;
 }
@@ -2093,6 +2107,7 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   const toolIdx = new Map<string, number>();
   const userIdx = new Map<number, number>();
   const apprIdx = new Map<string, number>();
+  const handIdx = new Map<string, number>();
   function legacyBoundary(event: string, data: any) {
     if (event === 'pool.exhausted' || event === 'message.user' && data?.delivery_state == null && !data?.queued) {
       for (const item of items) if (item.legacy && (event === 'pool.exhausted' || item.legacy !== 'active')) {
@@ -2156,6 +2171,17 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
         break;
       }
       case 'approval.resolved': { const i = apprIdx.get(ev.data.request_id); if (i != null) items[i] = { ...items[i], decision: ev.data.decision, why: ev.data.why ?? null }; break; }
+      // An agent waiting on the person's hands in its browser (`divan
+      // handover`): a card where it asked, collapsed to a line once it ended.
+      case 'handover.open':
+        handIdx.set(ev.data?.handover_id, items.length);
+        items.push({ key: `ho${ev.seq}`, kind: 'handover', data: ev.data, closed: null, ts: ev.ts });
+        break;
+      case 'handover.closed': {
+        const i = handIdx.get(ev.data?.handover_id);
+        if (i != null) items[i] = { ...items[i], closed: ev.data?.state || 'cancelled' };
+        break;
+      }
       case 'turn.done': items.push({ key: `d${ev.seq}`, kind: 'done', data: ev.data }); break;
       case 'turn.error': items.push({ key: `e${ev.seq}`, kind: 'error', data: ev.data }); break;
       // The pool moved this chat to another sign-in, or found it had nowhere
@@ -2171,39 +2197,21 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   return groupTools(items);
 }
 
-/** What kind of work a tool call is, for folding: commands fold with
- *  commands and searches with searches, so the folded line can say which
- *  ("Ran 5 commands"). An edit never folds — its diff is the point of it. */
-function toolKind(tool: string): 'command' | 'search' | 'edit' | 'card' | 'other' {
-  if (tool === 'Bash') return 'command';
-  // A card is an answer, not a step behind a chevron (src/widgets.ts).
-  if (widgetName(tool)) return 'card';
-  if (tool === 'Edit' || tool === 'MultiEdit' || tool === 'Write' || tool === 'NotebookEdit') return 'edit';
-  if (tool === 'Grep' || tool === 'Glob' || tool === 'LS' || tool === 'Read' || tool === 'WebSearch' || tool === 'WebFetch') return 'search';
-  return 'other';
-}
-
-/** Fold a run of tool calls into one card.
- *
- *  A turn that reads six files used to cost six cards, and the sentence that
- *  explained them scrolled off the top. A run is only folded once it is over:
- *  a call still waiting for its answer stays out in the open, because that is
- *  the one the reader is waiting on. Approvals break a run — a decision must
- *  never be hidden behind a chevron, and a card is never folded. */
+/** Fold every run of tool calls into one line, as the web panel does
+ *  (web/src/lib/steps.ts): between two things the agent said, the calls are
+ *  one "Ran 5 commands" row, and the cards are behind its chevron. A running
+ *  call folds too; the working row under the transcript says the turn is
+ *  live. Approvals and handovers break a run, and a widget call is an answer
+ *  drawn as its card (src/widgets.ts), so it is never folded. */
 function groupTools(items: TimelineItem[]): TimelineItem[] {
   const out: TimelineItem[] = [];
   let run: TimelineItem[] = [];
   const flush = () => {
-    if (run.length > 1) out.push({ key: `g${run[0].key}`, kind: 'tools', data: run });
-    else out.push(...run);
+    if (run.length) out.push({ key: `g${run[0].key}`, kind: 'tools', data: run });
     run = [];
   };
   for (const it of items) {
-    if (it.kind === 'tool' && it.result && toolKind(it.data.tool) !== 'edit' && toolKind(it.data.tool) !== 'card') {
-      if (run.length && toolKind(run[0].data.tool) !== toolKind(it.data.tool)) flush();
-      run.push(it);
-      continue;
-    }
+    if (it.kind === 'tool' && !widgetOf(it.data.tool, it.data.input, !!it.result && !it.result.is_error)) { run.push(it); continue; }
     flush();
     out.push(it);
   }

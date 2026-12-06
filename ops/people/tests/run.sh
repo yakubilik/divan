@@ -5,8 +5,9 @@
 #
 #     PYTHON=/path/to/daemon/python sh ops/people/tests/run.sh
 #
-# PYTHON is the daemon's interpreter: the door's test needs its packages, and
-# PYTHONPATH is pointed at this tree's daemon folder for it.
+# PYTHON is the daemon's interpreter: the door's test and the notice's (a real
+# daemon of its own) need its packages, and PYTHONPATH is pointed at this
+# tree's daemon folder for them.
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 PYTHON="${PYTHON:-python3}"
@@ -15,7 +16,7 @@ if [ "$(uname -s)" != Darwin ]; then
   exit 0
 fi
 failed=""
-for t in test_root_helpers.py test_requests.py test_door.py; do
+for t in test_root_helpers.py test_requests.py test_notice.py test_door.py; do
   echo "== $t"
   PYTHONPATH="$ROOT/daemon" "$PYTHON" "$HERE/$t" || failed="$failed $t"
 done

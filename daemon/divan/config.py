@@ -245,6 +245,13 @@ class Config:
     # page never shares an origin with the panel and the device tokens it
     # keeps. Empty is no previews at all. Re-read like `preview_ports`.
     preview_host: str = ""
+    # The keychain item sudo's password is kept in, by its name after
+    # `rac-secret-` (`password-eda746de` is the item `rac-secret-password-eda746de`).
+    # Set, every chat's agent gets SUDO_ASKPASS, a script that reads that item
+    # for sudo alone (askpass.py), and the item's value is blanked wherever the
+    # daemon stores or sends text (secret_values.py). Empty is off. Written by
+    # hand and re-read like `preview_host`.
+    sudo_secret: str = ""
     # Cloudflare Access in front of the tunnel's hostname: a sign-in at the
     # edge, which then puts a signed token on every request it lets through.
     # The team is the name in `<team>.cloudflareaccess.com` and the aud is the
@@ -287,6 +294,9 @@ class Config:
     # (see Server.archive_quiet): never deleted, never while it is running or
     # waiting on an answer, and any new message brings it back. 0 is off.
     auto_archive_h: float = 6
+    # When the nightly memory digest runs (agent_memory.py), local time,
+    # "HH:MM"; "off" turns it off. Only with Hermes Agent installed.
+    memory_digest: str = "23:00"
     # Whether a bypass chat still puts the destructive list to the phone. Off
     # is bypass meaning bypass: nothing at all asks.
     bypass_asks: bool = True
@@ -321,6 +331,13 @@ class Config:
     # Keep what was said on a call (both sides' captions) in its talk.jsonl
     # line. Off: a call keeps no words unless whoever runs it asks.
     talk_transcript: bool = False
+    # Keep the talk engine and its models (Whisper large-v3-turbo first of
+    # all) loaded for as long as the daemon runs, so a dictation from the
+    # phone opens on a warm model instead of waiting seconds for a load.
+    # About 4 GB of memory while calls are on (docs/TALK.md, "Dictation");
+    # `false` starts the engine on the first call or dictation and lets it
+    # leave fifteen idle minutes later.
+    talk_resident: bool = True
     # The office (office.py): this computer's agents as a pixel office, from
     # the hook lines of pixtuoid's shim. Off unless set by hand: the socket is
     # per macOS user, so a second daemon under the same user (another person's
@@ -404,6 +421,8 @@ class Config:
             cfg.default_lang = ""
         if not isinstance(cfg.preview_host, str):
             cfg.preview_host = ""
+        if not isinstance(cfg.sudo_secret, str):
+            cfg.sudo_secret = ""
         cfg._preview_host_mtime = _mtime(CONFIG_PATH)
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
@@ -412,6 +431,7 @@ class Config:
             if isinstance(raw.get(key), str) and raw[key]:
                 setattr(cfg, key, raw[key])
         cfg.talk_transcript = raw.get("talk_transcript") is True
+        cfg.talk_resident = raw.get("talk_resident") is not False
         cfg._hand_seen = cfg._hand_values()
         cfg.devices = devices
         cfg.accounts = accounts
@@ -460,6 +480,7 @@ class Config:
             # Only when somebody wrote one: the default is a formula, not a value.
             **({"preview_ports": self.preview_ports} if self.preview_ports else {}),
             **({"preview_host": self.preview_host} if self.preview_host else {}),
+            **({"sudo_secret": self.sudo_secret} if self.sudo_secret else {}),
             "people": self.people,
             "allowed_roots": self.allowed_roots,
             "default_cwd": self.default_cwd,
@@ -467,6 +488,7 @@ class Config:
             "idle_disconnect_s": self.idle_disconnect_s,
             "approval_timeout_s": self.approval_timeout_s,
             "auto_archive_h": self.auto_archive_h,
+            "memory_digest": self.memory_digest,
             # Written back, not just read: every pairing calls save(), so a
             # setting left out here is one somebody turns off by hand and finds
             # back on the next time they add a device.
@@ -747,6 +769,8 @@ class Config:
         self.preview_ports = ports if isinstance(ports, str) else ""
         host = raw.get("preview_host", "")
         self.preview_host = host if isinstance(host, str) else ""
+        sudo = raw.get("sudo_secret", "")
+        self.sudo_secret = sudo if isinstance(sudo, str) else ""
         # Plane is written by hand as well, and the same save would undo it.
         plane = raw.get("plane", {})
         if isinstance(plane, dict):

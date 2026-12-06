@@ -15,7 +15,22 @@
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>Divan</title>
+    <!-- The panel's two typefaces come with it, from this computer, and are
+         asked for first: text drawn in a stand-in face and then again in Geist
+         is a page that moves once the font arrives, and from a third party's
+         server that was on most loads (6 Dec 2026). The licence texts are
+         beside the files. src/main.tsx waits for them before it draws. -->
+    <link rel="preload" href="/fonts/Geist-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/Geist-Medium.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/Geist-SemiBold.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/GeistMono-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/GeistMono-Medium.ttf" as="font" type="font/ttf" crossorigin />
     <style>
+      @font-face { font-family: "Geist"; font-style: normal; font-weight: 400; font-display: swap; src: url(/fonts/Geist-Regular.ttf) format("truetype"); }
+      @font-face { font-family: "Geist"; font-style: normal; font-weight: 500; font-display: swap; src: url(/fonts/Geist-Medium.ttf) format("truetype"); }
+      @font-face { font-family: "Geist"; font-style: normal; font-weight: 600; font-display: swap; src: url(/fonts/Geist-SemiBold.ttf) format("truetype"); }
+      @font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url(/fonts/GeistMono-Regular.ttf) format("truetype"); }
+      @font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url(/fonts/GeistMono-Medium.ttf) format("truetype"); }
       html, body, #root { height: 100%; margin: 0; background: Canvas; }
       body {
         font-family: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;

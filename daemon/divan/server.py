@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import unicodedata
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -40,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
-from . import hermes, secret_share
+from . import agent_memory, askpass, hermes, secret_share, secret_values
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -68,6 +69,7 @@ from . import term as termmod
 from . import ustabasi as ustabasimod
 from . import residents as residentsmod
 from . import divan as divanmod
+from . import golive as golivemod
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
                       approval_gone, plain,
                       with_project)
@@ -111,6 +113,12 @@ PUSH_TEXT = {
 CAPTCHA_PUSH_TEXT = {
     "en": "A captcha is waiting for you: {where}",
 }
+# The other two handovers (`divan handover`): a site's sign-in page, and a page
+# asking for a one-time code. Pack key `handover_push`, by reason.
+HANDOVER_PUSH_TEXT = {
+    "en": {"login": "A sign-in is waiting for you: {where}",
+           "code": "A code is waiting for you: {where}"},
+}
 
 # A phone paired through the link door (link.py). Sent to every phone that was
 # already paired: a pairing nobody here made is the one thing about that door
@@ -131,6 +139,8 @@ if isinstance(_TR.get("push_text"), dict):
     PUSH_TEXT["tr"] = {**PUSH_TEXT["en"], **_TR["push_text"]}
 if isinstance(_TR.get("captcha_push"), str):
     CAPTCHA_PUSH_TEXT["tr"] = _TR["captcha_push"]
+if isinstance(_TR.get("handover_push"), dict):
+    HANDOVER_PUSH_TEXT["tr"] = {**HANDOVER_PUSH_TEXT["en"], **_TR["handover_push"]}
 if isinstance(_TR.get("tunnel_push"), dict):
     TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
 if isinstance(_TR.get("link_push"), str):
@@ -139,6 +149,12 @@ if isinstance(_TR.get("link_push"), str):
 # The languages a device may ask its notifications to be worded in (`hello`,
 # `device.prefs`). English is the tables above; any other is its pack.
 DEVICE_LANGS = ("en", "tr")
+
+
+def _bare_url(url: str) -> str:
+    """An address without its query and fragment: a sign-in page's address can
+    carry a one-time token, and the chat's log and a push have no use for it."""
+    return re.split(r"[?#]", url or "", maxsplit=1)[0]
 
 
 def push_words(table: dict, pack_key: str, lang: str | None):
@@ -173,6 +189,10 @@ def push_words(table: dict, pack_key: str, lang: str | None):
 # for what it missed, which is a round trip, not a dead chat.
 OUTBOX_MAX = 1024
 REQUESTS_MAX = 32
+#: How often a read of the company board (`board.*`) runs the queue mirror. The
+#: board is polled every few seconds by every screen that shows it, and a
+#: ticket's status does not need reading more often than this to move its card.
+BOARD_MIRROR_EVERY_S = 5.0
 #: Every method a dev server may be asked with through /preview/<port>/.
 PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -377,6 +397,9 @@ class Server:
         # when Hermes's upkeep was last asked for, and the asking (`hermes_upkeep`)
         self._hermes_upkeep_at = self._hermes_curator_at = float("-inf")
         self._hermes_upkeep: asyncio.Task | None = None
+        # Whether the items chats shared before this start are watched again
+        # (`_keep_secret_values`).
+        self._shares_seeded = False
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
@@ -496,6 +519,8 @@ class Server:
         self.app.get("/lan/proof")(self.lan_proof)
         self.app.post("/tunnel/pair")(self.tunnel_pair)
         self._pairing = asyncio.Lock()
+        # One notice at a time: its key is looked for and written in one step.
+        self._noticing = asyncio.Lock()
         self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
         self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
         self.app.post("/upload")(self.upload_request)
@@ -548,6 +573,13 @@ class Server:
         # over one database connection is what left the board a poll behind
         # with a card in the wrong column.
         self._mirror_lock = asyncio.Lock()
+        # The company board (`board.*`): a board read runs the mirror at most
+        # every `BOARD_MIRROR_EVERY_S` on this clock, and reads the production
+        # requests at most every `golive.READ_EVERY_S`.
+        self._board_clock = time.monotonic
+        self._board_mirrored_at: float | None = None
+        self._board_said: str | None = None
+        self.golive = golivemod.GoLive(self.db.divan)
         self._versions: dict | None = None
         # Whether transcription is installed, worked out on a thread: see
         # transcribe.available and learn_transcription.
@@ -1617,7 +1649,9 @@ class Server:
                 raise RuntimeError("Could not confirm that the previous provider stopped; retry this send.")
             return cid if (state or {}).get("in_turn") or self.db.deliveries(cid, ("running", "pending")) else None
 
-        live = [c for c in held.live_keys() if chat_id is None or c == chat_id]
+        # Off the loop: a holder keeping a dead CLI is stopped there, by signal,
+        # and its chat is resumed below like one whose CLI died in the restart.
+        live = [c for c in await asyncio.to_thread(held.live_keys) if chat_id is None or c == chat_id]
         lost = [c for c in await asyncio.gather(*(one(c) for c in live)) if c]
         # Running when the last daemon stopped, held when this one opened the
         # database, and gone by now: its CLI died in the restart, and only a
@@ -1790,8 +1824,10 @@ class Server:
                 # The phone keys its ring by slot too; retired readings must
                 # enforce the old turn without redrawing the new account.
                 return
+        # Nothing a client is sent holds the value of a keychain item the daemon knows.
         msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
-                          "seq": event.get("seq"), "data": event.get("data"), "ts": event.get("ts")},
+                          "seq": event.get("seq"), "data": secret_values.scrub_obj(event.get("data")),
+                          "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
         label = f"event {event['event']}"
         for ws in list(self.outbox):
@@ -1829,17 +1865,23 @@ class Server:
         q.put_nowait(msg, urgent=urgent, label=label)
 
     async def send_to(self, ws: WebSocket, payload: dict, urgent: bool = False,
-                      label: str | None = None) -> None:
+                      label: str | None = None, *, scrub: bool = True) -> None:
         """One message to one client, through that client's queue.
 
         Replies go the same way as events so the two keep their order: a
         `chat.get` answer that overtook the events it was meant to precede
         would be folded in twice by the client. `urgent` is for the one answer
         that has no order to keep — a heartbeat's (see Outbox).
+
+        A known keychain value is blanked in it (secret_values.py): a chat
+        list or a history stored before the value was known is sent without
+        it too. `scrub=False` is for the `secret.copy` answer alone.
         """
         if label is None:
             label = (f"event {payload.get('event')}" if payload.get("type") == "event"
                      else str(payload.get("type")))
+        if scrub:
+            payload = secret_values.scrub_obj(payload)
         self._enqueue(ws, json.dumps(payload, ensure_ascii=False, default=str), urgent, label)
 
     def _mark_dropped(self, ws: WebSocket, why: str) -> None:
@@ -2580,37 +2622,67 @@ class Server:
             raise Err("screen_failed", str(exc))
         return {"ok": True}
 
-    # ── captchas (captcha.py) ─────────────────────────────────────────────
+    # ── handovers: captchas, sign-ins and codes (captcha.py) ──────────────
     async def _captcha_told(self, what: str, c: "captchamod.Case") -> None:
-        """Every phone hears that a captcha opened or closed; on opening, the
+        """Every phone hears that a handover opened or closed; on opening, the
         ones with push on are sent one, since nobody solves a captcha they do
-        not know about."""
+        not know about.
+
+        One that belongs to a chat is also written into that chat's event log
+        (`handover.open`, `handover.closed`), so the card sits in the thread
+        where the agent asked, outlives a reconnect, and is closed as
+        `dropped` by the next start if this process dies with it open
+        (db.py). The `captcha` event stays for app builds from before it."""
         await self.broadcast({"event": "captcha", "chat_id": c.chat_id,
                               "data": {"what": what, **c.public()}, "ts": time.time()})
+        if c.chat_id and self.db.get_chat(c.chat_id) is not None:
+            if what == "open":
+                chat = self.db.unarchive(c.chat_id)
+                if chat is not None:
+                    await self.broadcast({"seq": None, "chat_id": c.chat_id, "event": "chat.updated",
+                                          "data": chat, "ts": time.time()})
+                payload = {"handover_id": c.id, "reason": c.reason, "url": _bare_url(c.url),
+                           "title": (c.title or "")[:200], "deadline": c.deadline}
+                await self.broadcast(self.db.append_event(c.chat_id, "handover.open", payload))
+            else:
+                await self.broadcast(self.db.append_event(c.chat_id, "handover.closed", {
+                    "handover_id": c.id, "reason": c.reason, "state": c.outcome or "cancelled"}))
         if what != "open":
             return
-        where = (c.title or c.url or "browser")[:80]
+        where = (c.title or _bare_url(c.url) or "browser")[:80]
         for d in self._phones():
-            text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
+            if c.reason == "captcha":
+                text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
+            else:
+                text = push_words(HANDOVER_PUSH_TEXT, "handover_push", d.lang)[c.reason]
+            # A handover in a chat opens that chat at its card; one with no
+            # chat (a sign-in of the computer's own) opens the full screen.
+            # Either way it says what kind it is, so the full screen is titled
+            # and masks a password as the card would.
+            data = ({"kind": "handover", "handover_id": c.id, "reason": c.reason}
+                    if c.chat_id else {"kind": "captcha", "captcha_id": c.id, "reason": c.reason})
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
-                "kind": "captcha", "captcha_id": c.id, "chat_id": c.chat_id,
-                "device_id": d.id, "host_name": self.cfg.host_name,
+                **data, "chat_id": c.chat_id, "device_id": d.id, "host_name": self.cfg.host_name,
             })
 
     def _captcha_err(self, exc: "captchamod.CaptchaError") -> Err:
         return Err(exc.code, str(exc))
 
     async def h_captcha_open(self, dev: Device, d: dict) -> dict:
-        """An agent's `divan captcha`: find the box and hold it for the phone.
-        With `wait`, answered only once it is solved, given up or timed out."""
+        """An agent's `divan captcha` (and `divan handover`): find the box, or
+        the page, and hold it for the phone. With `wait`, answered only once it
+        is done, given up or timed out — with how it ended, never with what
+        was typed."""
         try:
             c = await self.captchas.open(
                 port=int(d["port"]) if d.get("port") else None,
                 chat_id=str(d.get("chat_id") or "") or None,
                 selector=str(d.get("selector") or "") or None,
-                url_match=str(d.get("url") or "") or None,
+                url_match=str(d.get("url_match") or d.get("url") or "") or None,
                 whole=bool(d.get("whole")),
-                timeout_s=float(d.get("timeout_s") or captchamod.DEFAULT_TIMEOUT_S))
+                timeout_s=float(d.get("timeout_s") or captchamod.DEFAULT_TIMEOUT_S),
+                reason=str(d.get("reason") or "captcha"),
+                until=str(d.get("until") or "") or None)
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
         if d.get("wait"):
@@ -2621,9 +2693,15 @@ class Server:
         return {"captchas": self.captchas.open_cases()}
 
     async def h_captcha_frame(self, dev: Device, d: dict) -> dict:
+        # One view of it (the card, the full screen, the card after a reopen)
+        # is what holds a picture, not the phone: an app that names its view
+        # gets a picture in every new one. An older app names none, and its
+        # one full screen is the device's.
+        view = str(d.get("viewer") or "")[:64]
         try:
             return await self.captchas.frame(str(d.get("id") or ""),
-                                             int(d.get("width") or captchamod.FRAME_W), viewer=dev.id)
+                                             int(d.get("width") or captchamod.FRAME_W),
+                                             viewer=f"{dev.id}/{view}" if view else dev.id)
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
 
@@ -2639,6 +2717,22 @@ class Server:
         """The person says it is done (or gives up) before the page does."""
         state = "cancelled" if d.get("cancel") else "solved"
         return await self.captchas.finish(str(d.get("id") or ""), state)
+
+    # The handover names for the same five (docs/PROTOCOL.md, Handovers).
+    async def h_handover_open(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_open(dev, d)
+
+    async def h_handover_list(self, dev: Device, d: dict) -> dict:
+        return {"handovers": self.captchas.open_cases()}
+
+    async def h_handover_frame(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_frame(dev, d)
+
+    async def h_handover_input(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_input(dev, d)
+
+    async def h_handover_finish(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_finish(dev, d)
 
     def _control_gate(self) -> None:
         """The one switch in front of everything that touches this computer:
@@ -3633,7 +3727,9 @@ class Server:
             log.warning("%s failed: %s", typ, exc)
             out = {"id": rid, "type": "error",
                    "data": {"message": str(exc), "code": getattr(exc, "code", None)}}
-        await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}")
+        # `secret.copy` answers with a shared key's value: that is what it is for.
+        await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}",
+                           scrub=typ != "secret.copy")
 
     # ── handlers ───────────────────────────────────────────────────────────
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
@@ -3987,7 +4083,7 @@ class Server:
                 log.info("chat.create: account=%s is not signed in; opening on account=%s",
                          account_id or "default", live)
                 account_id = live
-        if agent_id and agent_id != agents.CREATOR_ID \
+        if agent_id and agent_id not in (agents.CREATOR_ID, agent_memory.DIGEST_ID) \
                 and not agents.find(agent_id, self._account(account_id, provider).home, cwd):
             raise Err("no_agent", "that agent is not on this computer")
         chat = self.db.create_chat(
@@ -5048,36 +5144,11 @@ class Server:
                                       d.get("position"))
         except ValueError as exc:
             raise Err("bad_move", str(exc))
-        error = None
-        if divanmod.wants_bumping(card):
-            # The queue already holds this one, so the drag cannot start it —
-            # there are only so many slots, and what runs is the queue's
-            # decision. What it can say is *which one is next*, which is what a
-            # person dragging a card to the front of In Progress means. The
-            # card stays where the thumb put it (`agent_column`) until the
-            # ticket really moves, so the board does not spring back a second
-            # later and read as a drag that did nothing.
-            try:
-                await ustabasimod.prioritise(int(card["ustabasi_id"]))
-                self.db.divan.placed_by_hand(card_id, "in_progress")
-                card = self.db.divan.get_card(card_id) or card
-            except (ValueError, OSError, sqlite3.Error) as exc:
-                log.warning("divan: prioritising %s: %s", card_id, exc)
-                error = str(exc)
-        elif divanmod.wants_ustabasi(card):
-            try:
-                card = await divanmod.file_with_ustabasi(
-                    self.db.divan, card_id, is_allowed=self.policy.is_allowed_cwd)
-            except (ValueError, OSError, sqlite3.Error) as exc:
-                # Every way the other program can decline, including not being
-                # runnable at all, and every way the board can refuse to record
-                # what it said. The move has already happened and stays: a card
-                # that springs back under a thumb is worse than one carrying a
-                # line saying why nothing started.
-                log.warning("divan: filing %s with ustabasi: %s", card_id, exc)
-                error = str(exc)
-                card = self.db.divan.get_card(card_id) or card
-        return {"card": card, "error": error}
+        # What the move starts, if anything: one rule for this request and
+        # `board.item.move` (`divan.after_move`).
+        card, error, code = await divanmod.after_move(
+            self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
+        return {"card": card, "error": error, "code": code}
 
     async def h_divan_card_update(self, dev: Device, d: dict) -> dict:
         """Rewrite a card's faces. Only the fields sent are touched.
@@ -5134,6 +5205,252 @@ class Server:
             out["usage"] = await asyncio.to_thread(
                 ustabasimod.telemetry, card["ustabasi_id"])
         return out
+
+    # ── the company board ──────────────────────────────────────────────────
+    #
+    # The same Board as `divan.*`, under names of its own: a person's daemon
+    # has a local `divan.*` board, so the company's must be asked for by names
+    # a relay can forward whole. Every request here asks `divan.may` before it
+    # reads or writes anything, and a refusal is the daemon's, never only a
+    # button a client hid.
+
+    def _board_admin(self) -> dict:
+        """The admin: the first name in config.people (`owner` where there is
+        none), called what `owner_name` says, else by that key."""
+        names = self.cfg.person_names()
+        key = names[0] if names else "owner"
+        return {"key": key, "name": (self.cfg.owner_name or "").strip() or key}
+
+    def _board_actor(self, dev: Device | None) -> dict:
+        """Who is asking, as `divan.may` reads it: `{key, name, admin}`.
+
+        Every device paired with this daemon is its owner's, and the owner is
+        the admin. The people who reach the company board from daemons of
+        their own will come through a socket of their own, and pass a different
+        actor here; nothing below asks anything else of the caller.
+        """
+        return {**self._board_admin(), "admin": True}
+
+    def _board_people(self) -> list[dict]:
+        """Everyone the board can name, admin first: config.people, then anyone
+        a card or its history names (who has it, who wrote it down, who said
+        something under it, who sent a request)."""
+        admin = self._board_admin()
+        out, seen = [admin], {admin["key"]}
+        for key in [*self.cfg.person_names(), *sorted(self.db.divan.people_keys())]:
+            if key not in seen:
+                seen.add(key)
+                out.append({"key": key, "name": key})
+        return out
+
+    async def _board_fresh(self) -> None:
+        """What a board read runs first: the queue mirror, at most every
+        `BOARD_MIRROR_EVERY_S`, so an agent's card moves with nothing open but
+        the board; and the production requests, at most every
+        `golive.READ_EVERY_S`. Neither can fail the read."""
+        now = self._board_clock()
+        if (self._board_mirrored_at is None
+                or now - self._board_mirrored_at >= BOARD_MIRROR_EVERY_S):
+            self._board_mirrored_at = now
+            await self._mirrored_queue(git=False)
+        await self.golive.read()
+
+    def _board_card(self, d: dict, actor: dict, action: str) -> dict:
+        """The card a request names, once `action` on it is allowed."""
+        card = self.db.divan.get_card(str(d.get("item_id") or ""), agent=True)
+        if card is None:
+            raise Err("no_such_item", "no such item")
+        if not divanmod.may(actor, action, card):
+            raise Err("not_allowed", f"you may not {action} this item")
+        return card
+
+    def _board_item(self, card: dict) -> dict:
+        """One card as the company board draws it."""
+        names = {p["key"]: p["name"] for p in self._board_people()}
+        request = self.db.divan.request_state(card["id"]) if card.get("request_ref") else None
+        return divanmod.item_view(card, names, request)
+
+    async def h_board_snapshot(self, dev: Device, d: dict) -> dict:
+        """The whole company board, or `{rev, same: true}` when nothing on it
+        changed since the `since` the caller holds."""
+        actor = self._board_actor(dev)
+        await self._board_fresh()
+        board = self.db.divan
+        people = self._board_people()
+        # The people are not in the board's tables, so a change in them is a
+        # new revision said by hand. Not the caller: two people polling the
+        # same board must not make each other's `since` stale.
+        said = json.dumps([people, self.cfg.host_name], sort_keys=True)
+        if said != self._board_said:
+            self._board_said = said
+            board.touch()
+        rev = board.rev
+        since = d.get("since")
+        if since is not None and str(since) == str(rev):
+            return {"rev": rev, "same": True}
+        names = {p["key"]: p["name"] for p in people}
+
+        def build() -> tuple[list[dict], list[dict]]:
+            projects, cards = board.company()
+            states = board.request_states()
+            return projects, [divanmod.item_view(c, names, states.get(c["id"]))
+                              for c in cards if divanmod.may(actor, "read", c)]
+
+        projects, items = await asyncio.to_thread(build)
+        return {"rev": rev, "home": self.cfg.host_name, "you": actor,
+                "admin": self._board_admin(), "people": people,
+                "projects": projects, "items": items}
+
+    async def h_board_item_get(self, dev: Device, d: dict) -> dict:
+        """One item: its description, the agent's face, the question it is
+        asking, the request it is, and what happened to it."""
+        actor = self._board_actor(dev)
+        await self._board_fresh()
+        card = self._board_card(d, actor, "read")
+        board = self.db.divan
+        agent = divanmod.is_agent_item(card)
+        activity = await asyncio.to_thread(board.events, card["id"])
+        if agent and card["ustabasi_id"]:
+            # The ticket's steps, read off the queue now and never copied:
+            # the queue is where they are true.
+            steps = await asyncio.to_thread(ustabasimod.ticket_steps, card["ustabasi_id"])
+            activity += [{"id": None, "at": step.get("at"), "kind": "step", "who": "",
+                          "data": step} for step in steps]
+        activity.sort(key=lambda e: (e["at"] or 0))
+        recorded = board.request_state(card["id"]) if card["request_ref"] else None
+        return {
+            "item": self._board_item(card),
+            "summary": card["summary"],
+            "ticket_title": card["ticket_title"],
+            "agent": ({"goal": card["agent"]["goal"],
+                       "done_criteria": card["agent"]["done_criteria"]} if agent else None),
+            "question": ({"text": card["agent_detail"], "since": card["agent_status_at"]}
+                         if card["agent_status"] == divanmod.ASKING else None),
+            "request": (self.golive.block(card, recorded) if card["request_ref"] else None),
+            "activity": activity[-divanmod.MAX_ACTIVITY:],
+        }
+
+    async def h_board_item_create(self, dev: Device, d: dict) -> dict:
+        """An item, for a person or for the agent. Anyone may write one down;
+        one written by somebody who is not the admin lands in the Backlog
+        whatever column was asked for."""
+        actor = self._board_actor(dev)
+        board = self.db.divan
+        project = board.get_project(str(d.get("project_id") or ""))
+        if project is None or project["hidden"] or project["archived"]:
+            raise Err("no_such_project", "no such project")
+        try:
+            executor, assignee = divanmod.item_assignee(d.get("assignee"))
+            column = str(d.get("column") or "ice_box")
+            draft = {"column": column, "executor": executor, "assignee": assignee,
+                     "created_by": actor["key"]}
+            if not divanmod.may(actor, "create", draft):
+                column = "ice_box"
+            card = board.create_card(
+                project["id"], title=" ".join(str(d.get("title") or "").split()),
+                summary=str(d.get("summary") or ""), column=column, executor=executor,
+                machine=self.cfg.host_name, assignee=assignee,
+                priority=d.get("priority"), labels=d.get("labels"),
+                created_by=actor["key"], ticket_title=d.get("ticket_title"))
+        except Err:                     # `needs_english_title`, not `bad_card`
+            raise
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        return {"item": self._board_item(card)}
+
+    async def h_board_item_update(self, dev: Device, d: dict) -> dict:
+        """Change an item's title, description, ticket title, assignee,
+        priority or labels. Only what is sent is touched."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "edit")
+        fields = {k: d[k] for k in ("title", "summary", "ticket_title", "assignee",
+                                    "priority", "labels") if k in d}
+        try:
+            card = self.db.divan.edit_item(card["id"], actor["key"], **fields)
+        except Err:                     # `needs_english_title`, not `bad_card`
+            raise
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        return {"item": self._board_item(card)}
+
+    async def h_board_item_move(self, dev: Device, d: dict) -> dict:
+        """Move an item to a column, at a place in it. Into In Progress on the
+        agent, it is filed with the queue, by the same rule as
+        `divan.card.move`; that half failing leaves the move standing and says
+        why in `error`. The one thing asked first is a title the queue will
+        take: without one the item is refused where it is, so the client can
+        ask for the English title and send the same move again."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "move")
+        column = str(d.get("column") or "")
+        if divanmod.wants_ustabasi({**card, "column": column}):
+            divanmod.filing_title(card)             # raises `needs_english_title`
+        try:
+            card = self.db.divan.move(card["id"], column, d.get("position"),
+                                      who=actor["key"])
+        except (ValueError, TypeError) as exc:
+            raise Err("bad_move", str(exc))
+        card, error, code = await divanmod.after_move(
+            self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
+        if code:                        # the title was changed while it was being filed
+            raise Err(code, error)
+        return {"item": self._board_item(card), "error": error}
+
+    async def h_board_comment(self, dev: Device, d: dict) -> dict:
+        """A comment under an item. Anyone who can read it may say something."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "comment")
+        text = str(d.get("text") or "").strip()[:divanmod.MAX_COMMENT]
+        if not text:
+            raise Err("bad_card", "a comment needs something in it")
+        event = self.db.divan.add_event(card["id"], "comment", actor["key"], {"text": text})
+        return {"event": event}
+
+    async def h_board_answer(self, dev: Device, d: dict) -> dict:
+        """Answer the agent on an item whose ticket is asking: the queue's
+        note, then an `answer` event. The admin's alone."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "answer")
+        text = str(d.get("text") or "").strip()
+        if not text:
+            raise Err("bad_card", "an answer needs something in it")
+        if not card["ustabasi_id"]:
+            raise Err("not_asking", "this item has no ticket asking anything")
+        # Asked of the queue as it is now, not as the last board read saw it:
+        # a ticket answered a second ago from the wall is no longer asking.
+        await self._mirrored_queue(git=False)
+        card = self.db.divan.get_card(card["id"]) or card
+        if card["agent_status"] != divanmod.ASKING:
+            raise Err("not_asking", "the agent is not asking anything now")
+        try:
+            await ustabasimod.note(int(card["ustabasi_id"]), text)
+        except ValueError as exc:
+            raise Err("ustabasi_refused", str(exc))
+        event = self.db.divan.add_event(card["id"], "answer", actor["key"], {"text": text})
+        return {"item": self._board_item(self.db.divan.get_card(card["id"]) or card),
+                "event": event}
+
+    async def h_board_request_decide(self, dev: Device, d: dict) -> dict:
+        """Approve or reject the production request an item is, through
+        `divan-people requests`; the tool's own words when it says no."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "decide")
+        if not card["request_ref"]:
+            raise Err("bad_card", "this item is not a production request")
+        decision = str(d.get("decision") or "")
+        if decision not in golivemod.DECISIONS:
+            raise Err("bad_card", "a decision is approve or reject")
+        note = " ".join(str(d.get("note") or "").split())
+        if decision == "reject" and not note:
+            raise Err("bad_card", "say why: the person reads the note")
+        try:
+            await self.golive.decide(card["request_ref"], decision, note)
+        except golivemod.Refused as exc:
+            raise Err("request_refused", str(exc))
+        # Read straight away, so the card moves now and its activity says who
+        # decided, rather than whoever's board read comes next.
+        await self.golive.read(force=True, decided_by={card["request_ref"]: actor["key"]})
+        return {"item": self._board_item(self.db.divan.get_card(card["id"]) or card)}
 
     @staticmethod
     def _quota_identity(account: acct.Account) -> str | None:
@@ -5388,9 +5705,13 @@ class Server:
         # Started here because it starts with the daemon: Starlette 1.x has no
         # on_startup, and the office has to be listening before anybody looks.
         await self._start_office()
+        self._warm_talk()
+        await self._keep_secret_values()
         while True:
             await asyncio.sleep(60)
             await self._start_office()
+            self._warm_talk()
+            await self._keep_secret_values()
             try:
                 await self.sessions.reap_idle()
             except Exception as exc:
@@ -5403,10 +5724,49 @@ class Server:
                 await self.drop_empty()
             except Exception as exc:
                 log.warning("empty chats: %s", exc)
+            try:
+                self.arm_digest()
+            except Exception as exc:
+                log.warning("memory digest: %s", exc)
             # Its own task: a curator pass can take minutes, and the reaper's
             # other chores do not wait for it.
             if self._hermes_upkeep is None or self._hermes_upkeep.done():
                 self._hermes_upkeep = asyncio.create_task(self.hermes_upkeep())
+
+    def _warm_talk(self) -> None:
+        """The talk engine loaded before anybody taps the mic (`talk_resident`):
+        its own task, because a start that loads models takes seconds."""
+        task = getattr(self, "_talk_warm", None)
+        if task is not None and not task.done():
+            return
+
+        async def warm() -> None:
+            try:
+                did = await self.talk.warm()
+                if did in ("started",):
+                    log.info("talk engine: started to keep the speech model warm")
+            except Exception as exc:
+                log.warning("talk engine warm-up: %s", exc)
+        self._talk_warm = asyncio.create_task(warm())
+
+    async def _keep_secret_values(self) -> None:
+        """Follow `sudo_secret` (askpass.py) and read the watched keychain items
+        again when it is time (secret_values.py), off the loop. The first time,
+        the items chats shared before this start are watched again: the
+        watched set lives in memory only, and a share outlives a restart."""
+        try:
+            self.cfg.refresh_tunnel()
+            await asyncio.to_thread(askpass.configure, self.cfg)
+            if not self._shares_seeded:
+                shared = await asyncio.to_thread(self.db.shared_services, secret_values.MAX_WATCHED)
+                secret_values.seed(shared)
+                self._shares_seeded = True
+                if shared:
+                    log.info("secret values: %d shared keychain item(s) watched again", len(shared))
+            if secret_values.due():
+                await asyncio.to_thread(secret_values.refresh)
+        except Exception as exc:
+            log.warning("secret values: %s", type(exc).__name__)
 
     async def hermes_upkeep(self) -> None:
         """Hermes Agent's own upkeep, once an hour: the chats taken into its
@@ -5446,6 +5806,16 @@ class Server:
                     log.info("hermes upkeep: %s", out)
         except Exception as exc:
             log.warning("hermes upkeep: %s", exc)
+
+    def arm_digest(self) -> dict | None:
+        """The nightly memory digest as a routine of the scheduler
+        (`agent_memory.arm`): on the sign-in of the newest chat, at the time
+        the config says, and only with Hermes Agent installed."""
+        last = {} if self.db.residents.resident(agent_memory.DIGEST_ID) else (
+            next(iter(self.db.list_chats()), None) or {})
+        return agent_memory.arm(self.db.residents, None if self.cfg.demo else self.cfg.memory_digest,
+                                hermes.launcher() is not None, last.get("provider") or "claude",
+                                last.get("account_id"), self.new_chat_cwd())
 
     def _hermes_home(self, provider: str, account_id: str | None) -> str | None:
         """The home of the sign-in a chat's session ran on (raises for one that
@@ -5542,7 +5912,8 @@ class Server:
                     key, home_chat_id=chat["id"], provider=chat["provider"],
                     account_id=chat.get("account_id"), model=chat.get("model"),
                     effort=chat.get("effort"), cwd=chat.get("cwd"))
-                self.db.update_chat(chat["id"], pinned=1, title_by="user")
+                if not _agentless(key):
+                    self.db.update_chat(chat["id"], pinned=1, title_by="user")
                 log.info("agent %s lives in chat %s from now on", key, chat["id"])
             return res
         key = str(d.get("agent_id") or "")
@@ -5570,13 +5941,18 @@ class Server:
             label = (found or {}).get("label") or ("Routines" if _agentless(key) else key.split(":", 1)[-1])
         except Exception:
             pass
+        if key == agent_memory.DIGEST_ID:
+            # Where a digest that failed says so: a plain chat, never one
+            # given every agent's memory to write.
+            label = agent_memory.DIGEST_TITLE
         spec = {"provider": provider, "title": label, "model": res.get("model"),
                 "effort": res.get("effort"), "cwd": res.get("cwd"), "account_id": res.get("account_id")}
-        if not _agentless(key):
+        if not _agentless(key) and key != agent_memory.DIGEST_ID:
             spec["agent_id"] = key
         chat = await self.open_as_agent(spec)
         # Named after its agent for good: the chat is the agent's, whatever it talks about.
-        self.db.update_chat(chat["id"], pinned=1, title_by="user")
+        if not _agentless(key):
+            self.db.update_chat(chat["id"], pinned=1, title_by="user")
         self.db.residents.put_resident(key, home_chat_id=chat["id"], provider=chat["provider"],
                                        account_id=chat.get("account_id"), model=chat.get("model"),
                                        cwd=chat.get("cwd"))
@@ -5605,7 +5981,8 @@ class Server:
             return await self.h_chat_create(None, {k: v for k, v in spec.items() if k != "agent_id"})
 
     def _resident_row(self, res: dict) -> dict:
-        n = sum(1 for r in self.db.residents.routines(res["agent_id"]) if r["enabled"] and r["created_by"] != "settle")
+        n = sum(1 for r in self.db.residents.routines(res["agent_id"])
+                if r["enabled"] and r["created_by"] not in residentsmod.HIDDEN)
         home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
         look: dict = {}
         if not _agentless(res["agent_id"]):
@@ -5840,7 +6217,9 @@ class Server:
         # Agent files are read for every row: off the loop.
         def rows() -> list[dict]:
             self._distinct_characters()
-            return [self._resident_row(r) for r in self.db.residents.residents()]
+            # Routines set from a plain chat are not an agent: no roster row.
+            return [self._resident_row(r) for r in self.db.residents.residents()
+                    if not _agentless(r["agent_id"])]
         return {"residents": await asyncio.to_thread(rows)}
 
     async def h_resident_home(self, dev: Device, d: dict) -> dict:
@@ -5880,8 +6259,9 @@ class Server:
         agent = None
         if d.get("agent_id") or d.get("chat_id"):
             agent = (await self._resident_for(d))["agent_id"]
-        routines = [r for r in self.db.residents.routines(agent) if r["created_by"] != "settle"]
-        runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20)))
+        routines = [r for r in self.db.residents.routines(agent) if r["created_by"] not in residentsmod.HIDDEN]
+        runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20),
+                                                   own=agent is not None))
         out = []
         for r in routines:
             row = residentsmod.routine_public(r)
@@ -5943,6 +6323,87 @@ class Server:
         runs = self.db.residents.runs(routine_id=d.get("routine_id"), agent_id=d.get("agent_id"),
                                       limit=min(100, int(d.get("limit") or 20)))
         return {"runs": self._titled(runs)}
+
+    #: How long a notice waits for a turn in the home chat to end before it
+    #: goes in anyway. Well under the two minutes `divan`'s commands wait for
+    #: an answer: a caller that hears nothing says the notice again.
+    NOTICE_WAIT_S = 60.0
+
+    async def h_resident_notice(self, dev: Device, d: dict) -> dict:
+        """`{agent_id, title, text, key?}` -> `{chat_id, seq, posted}`: words this
+        computer has for the owner (a new production request, from `divan-people
+        requests notify`), said by the agent in its home chat as a message of
+        its own, without a turn: drawn on the agent's side, never as the
+        owner's, and taken the way a routine's report is (the list's light, a
+        push that names the chat, a note in front of the agent's next turn
+        there). Answered once it is written. The same `key` again in that chat
+        posts nothing and answers `posted: false` with the first one's `seq`,
+        so a caller that lost the answer may simply ask again."""
+        self._not_from_a_run(d)
+        agent = str(d.get("agent_id") or "")
+        if not agent:
+            raise Err("no_resident", "say which agent")
+        text = d.get("text")
+        title = d.get("title") or "Notice"
+        key = d.get("key")
+        if not isinstance(text, str) or not text.strip() or len(text) > residentsmod.NOTICE_CHARS:
+            raise Err("bad_notice", f"a notice is text of 1-{residentsmod.NOTICE_CHARS} characters")
+        if key is not None and (not isinstance(key, str) or not key or len(key) > 200):
+            raise Err("bad_notice", "a notice's key is text of 1-200 characters")
+        # Controls (in the text, but line breaks and tabs), and format
+        # characters (bidi overrides among them) that hide or reorder what the
+        # owner reads.
+        hidden = ("Cc", "Cf", "Zl", "Zp")
+        if (not isinstance(title, str) or not title.strip() or len(title) > 120
+                or any(unicodedata.category(c) in hidden for c in title + (key or ""))):
+            raise Err("bad_notice", "a notice's title is one line of at most 120 characters")
+        if any(unicodedata.category(c) in hidden and c not in "\n\t" for c in text):
+            raise Err("bad_notice", "a notice has no control or format characters")
+        text, title = text.strip(), title.strip()
+        res = await self._resident_for({"agent_id": agent}, create=True)
+        home = await self.resident_home(res)
+        async with self._noticing:
+            said = self.db.notice_event(home, key) if key else None
+            if said is not None:
+                return {"chat_id": home, "seq": said["seq"], "posted": False}
+            await self.after_turn(home, self.NOTICE_WAIT_S)
+            mark = int(hashlib.sha256((key or text).encode()).hexdigest()[:8], 16) % residentsmod.DELIVERED_SEGMENT
+            ev = await self.say_at_home(
+                home, text, residentsmod.NOTICE_SEGMENT + mark,
+                {"kind": "notice", "title": title, **({"key": key} if key else {})},
+                {"kind": "notice", "title": title})
+        if ev is None:
+            raise Err("no_chat", "the agent's home chat went away")
+        self._presence_soon()
+        log.info("notice %r said by %s in %s", title, res["agent_id"], home)
+        return {"chat_id": home, "seq": ev.get("seq"), "posted": True}
+
+    async def after_turn(self, chat_id: str, wait_s: float) -> None:
+        """Wait, at most `wait_s`, for a turn running in a chat to end. What is
+        said there without a turn goes in after the answer being written, not
+        through it: that answer would be split around it, and the turn's
+        closing preview would be it."""
+        loop = asyncio.get_running_loop()
+        until = loop.time() + wait_s
+        while (s := self.sessions.peek(chat_id)) and s.is_busy() and loop.time() < until:
+            await asyncio.sleep(2.0)
+
+    async def say_at_home(self, home: str, text: str, segment: int, origin: dict, note: dict,
+                          failed: bool = False) -> dict | None:
+        """Something an agent says in its home chat without a turn: a routine's
+        report, or a notice. A durable `message.assistant` carrying `origin`;
+        the home chat's "not seen" light; a push that names the chat and holds
+        none of the words; and `note` (with the text) in front of the agent's
+        next turn there. The event as written, or None when the chat is gone."""
+        now = time.time()
+        ev = await self.sessions.get(home).emit("message.assistant", {
+            "segment": segment, "text": text, "origin": origin}, True)
+        self.db.update_chat(home, last_preview=plain(text)[:200])
+        chat = self.db.mark_chat(home, done_at=now, done_failed=1 if failed else 0)
+        await self.broadcast({"seq": None, "chat_id": home, "event": "chat.updated", "data": chat, "ts": now})
+        residentsmod.push_note(self.db, home, {"at": now, **note, "text": text})
+        await self.notify("report", chat)
+        return ev
 
     # presence
     def _presence_of(self, res: dict) -> dict:
@@ -6182,6 +6643,48 @@ class ResidentHost(residentsmod.Host):
                 return residentsmod.Outcome(error=f"it took longer than {int(timeout // 60)} minutes")
             await asyncio.sleep(1.0)
 
+    async def digest(self, routine: dict, since: float | None, now: float) -> tuple[str | None, float]:
+        srv = self.s
+        if hermes.runtime() is None:
+            raise agent_memory.Unarmed("Hermes Agent is not installed, so the agents have no memory to keep")
+        wanted: list[dict] = []
+        seen: set[str] = set()
+        # Each agent with the folder it runs in: a repository's agent has one store per folder.
+        pairs = [(r["agent_id"], r.get("cwd")) for r in srv.db.residents.residents()]
+        pairs += [(c.get("agent_id"), c.get("cwd")) for c in srv.db.list_chats(include_archived=True)]
+        for aid, cwd in pairs:
+            if not aid or _agentless(aid):
+                continue
+            where = agent_memory.store_of(aid, cwd)
+            if where is None or where in seen:
+                continue
+            seen.add(where)
+            res = srv.db.residents.resident(aid) or {}
+            try:
+                found = agents.find(aid, srv._account(res.get("account_id"), res.get("provider") or "claude").home,
+                                    cwd) or {}
+            except Exception:
+                found = {}
+            wanted.append({"id": aid, "cwd": cwd, "label": res.get("label") or found.get("label"),
+                           "about": found.get("description") or ""})
+        d = await asyncio.to_thread(agent_memory.digest_prompt, srv.db, wanted, since, now)
+        log.info("memory digest: %d chat(s) since %s for %d agent(s)%s", d.chats,
+                 time.strftime("%Y-%m-%d %H:%M", time.localtime(since or now - agent_memory.FIRST_LOOKBACK_S)),
+                 d.agents, "" if d.prompt else "; nothing to read")
+        if d.prompt is not None:
+            # Whether the install can give the run the agents' memory, asked
+            # before its chat is opened: one it cannot fails here, with the
+            # reason, and leaves no failed chat behind beside the notice
+            # (`agent_memory.Unarmed`). The run's start asks again, for an
+            # install that changed in between.
+            res = srv.db.residents.resident(routine["agent_id"]) or {}
+            await asyncio.to_thread(agent_memory.attach_digest, None, routine.get("cwd") or res.get("cwd"))
+        return d.prompt, d.until
+
+    def digest_failed(self, why: str) -> str:
+        # In the language of the phone the owner used last.
+        return agent_memory.failed_text(next((d.lang for d in self.s._phones()), "en"), why)
+
     def describe(self, resident: dict) -> tuple[str, str, str]:
         row = self.s._resident_row(resident)
         return (row.get("label") or resident["agent_id"], (row.get("description") or "").strip().rstrip("."),
@@ -6195,24 +6698,12 @@ class ResidentHost(residentsmod.Host):
     async def deliver(self, resident: dict, routine: dict, run: dict, text: str, status: str) -> None:
         srv = self.s
         home = await srv.resident_home(srv.db.residents.resident(resident["agent_id"]) or resident)
-        # Not into the middle of a turn: the answer being written would be
-        # split around it, and the turn's closing preview would be the report.
-        loop = asyncio.get_running_loop()
-        until = loop.time() + self.DELIVER_WAIT_S
-        while (s := srv.sessions.peek(home)) and s.is_busy() and loop.time() < until:
-            await asyncio.sleep(2.0)
-        now = time.time()
-        await srv.sessions.get(home).emit("message.assistant", {
-            "segment": residentsmod.DELIVERED_SEGMENT + int(run["id"]), "text": text,
-            "origin": {"kind": "routine", "routine_id": routine["id"], "run_id": run["id"],
-                       "title": routine["title"], "status": status, "chat_id": run.get("chat_id")},
-        }, True)
-        srv.db.update_chat(home, last_preview=plain(text)[:200])
-        chat = srv.db.mark_chat(home, done_at=now, done_failed=1 if status == "failed" else 0)
-        await srv.broadcast({"seq": None, "chat_id": home, "event": "chat.updated", "data": chat, "ts": now})
-        residentsmod.push_note(srv.db, home, {"at": now, "title": routine["title"], "status": status,
-                                              "text": text, "run_id": run["id"]})
-        await srv.notify("report", chat)
+        await srv.after_turn(home, self.DELIVER_WAIT_S)
+        await srv.say_at_home(
+            home, text, residentsmod.DELIVERED_SEGMENT + int(run["id"]),
+            {"kind": "routine", "routine_id": routine["id"], "run_id": run["id"],
+             "title": routine["title"], "status": status, "chat_id": run.get("chat_id")},
+            {"title": routine["title"], "status": status, "run_id": run["id"]}, failed=status == "failed")
         log.info("routine %s run %s: delivered to %s (%s)", routine["id"], run["id"], home, status)
 
     def changed(self, agent_id: str) -> None:

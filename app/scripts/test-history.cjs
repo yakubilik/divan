@@ -337,6 +337,12 @@ async function list() {
     const l = H.parseList(JSON.stringify({ v: 1, chats: [row('x', 'X')], groups: [], people: null, at: 1 }));
     return !!l && l.chats[0].id === 'x' && same(l.agentMarks, {});
   })());
+  check('list: the agents come back with it', (() => {
+    const l = H.parseList(JSON.stringify({ v: 1, chats: [], groups: [], people: null, at: 1,
+                                           residents: [{ agent_id: 'a', home_chat_id: 'x' }], looks: { version: '1', looks: [] } }));
+    const old = H.parseList(JSON.stringify({ v: 1, chats: [], groups: [], people: null, at: 1 }));
+    return l.residents[0].home_chat_id === 'x' && l.looks.version === '1' && same(old.residents, []) && old.looks === null;
+  })());
   check('list: a broken one is no list', H.parseList('{"v":1,"chats":[{}],"groups":[]}') === null
     && H.parseList('{"v":1,"chats":') === null && H.parseList(null) === null);
 

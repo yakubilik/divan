@@ -3,6 +3,8 @@ import { structuredInput, type ApprovalResponse } from '../lib/approval-input';
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import { C, MEDIA, R } from '../lib/theme';
 import { Icon, P, mono } from '../ui/kit';
+import { AgentOrb } from '../ui/orb';
+import { ORB_QUEUED } from '../lib/orb';
 import { cost, duration, tokens, toolSummary, clock } from '../lib/format';
 import type { Item } from '../lib/timeline';
 import { Bubble, Prose, withSecrets } from './Bubble';
@@ -13,7 +15,9 @@ import { CardBoundary, Widget } from './Widget';
 import { optionAnswers } from '../lib/widgets';
 import { bubbleSize, isPhoto, isVideo, viewerSources } from '../lib/media-size';
 import { filedBy, type Filed } from '../lib/filed';
-import { NOTICE_WORD, ticketNotice, type TicketNotice } from '../lib/notice';
+import { ticketNotice, type TicketNotice } from '../lib/notice';
+import { filedStatus, NOTICE_KEY, NOTICE_ROW, type RowStatus } from '../lib/task-row';
+import { DetailLine, TaskRow, TaskStack } from './TaskRow';
 import { blocks, type Step } from '../lib/steps';
 import { sendError, locale as uiLocale, t as tl } from '../lib/i18n';
 
@@ -272,7 +276,9 @@ function UserBubble({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; 
   return (
     <Bubble>
       {item.queued && (
-        <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4 }}>{tl('timelineQueued')}</div>
+        <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <AgentOrb state={ORB_QUEUED} label={tl('timelineQueued')} /><span>{tl('timelineQueued')}</span>
+        </div>
       )}
       <Attachments list={item.attachments} hostKey={hostKey} />
       {withSecrets(item.text)}
@@ -280,65 +286,29 @@ function UserBubble({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; 
   );
 }
 
-const NOTICE_TONE = {
-  done: { color: C.ok, icon: P.check },
-  blocked: { color: C.warn, icon: P.info },
-  failed: { color: C.danger, icon: P.warn },
-} as const;
-
 /** A ticket that ended, told to the chat that filed it (`lib/notice.ts`).
  *
- *  One quiet line — state, number, title — and the report behind it. The
- *  paragraph that tells the agent what to do is part of the stored message and
- *  of what the agent read; it is not drawn here at all. */
+ *  One capsule row — its badge, number, title and pill — and the report behind
+ *  it. The paragraph that tells the agent what to do is part of the stored
+ *  message and of what the agent read; it is not drawn here at all. */
 function Notice({ notice, queued }: { notice: TicketNotice; queued: boolean }) {
-  const [open, setOpen] = useState(false);
-  const tone = NOTICE_TONE[notice.state];
-  const detail = `ticket-notice-${notice.ticket}-${useId()}`;
+  const word = tl(NOTICE_KEY[notice.state]);
   return (
-    <div
-      data-notice={notice.ticket} data-state={notice.state}
-      style={{
-        alignSelf: 'stretch', minWidth: 0, background: C.surface, border: `1px solid ${C.border}`,
-        borderRadius: R.card, overflow: 'hidden',
-      }}
-    >
-      <button
-        type="button" className="dv-hit" onClick={() => setOpen((o) => !o)}
-        aria-expanded={open} aria-controls={detail}
-        title={`#${notice.ticket} ${NOTICE_WORD[notice.state]}: ${notice.title}`}
-        style={{
-          display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 36,
-          padding: '0 12px', background: 'transparent', border: 'none', cursor: 'pointer',
-          textAlign: 'left', fontSize: 13, lineHeight: '19px', color: C.text2,
-        }}
-      >
-        <Icon path={tone.icon} size={13} color={tone.color} width={2.6} />
-        <span style={{ flexShrink: 0, color: tone.color, fontWeight: 600 }}>{NOTICE_WORD[notice.state]}</span>
-        <span style={{ ...mono, flexShrink: 0, fontSize: 12, color: C.mute }}>#{notice.ticket}</span>
-        <span data-notice-title style={{
-          flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-          color: C.text,
-        }}>{notice.title}</span>
-        {queued && <span style={{ ...mono, flexShrink: 0, fontSize: 11, color: C.mute }}>{tl('timelineQueued')}</span>}
-        <Icon path={open ? P.chevronDown : P.chevronRight} size={12} color={C.faint} />
-      </button>
-      {open && (
-        <div id={detail} role="region" aria-label={tl('timelineTicketReport', { ticket: notice.ticket })} style={{
-          borderTop: `1px solid ${C.border}`, padding: '10px 12px 12px',
-          display: 'flex', flexDirection: 'column', gap: 8,
-        }}>
-          <div style={{ fontSize: 14, lineHeight: '21px', whiteSpace: 'pre-wrap', color: C.text }}>
-            {notice.report ? withSecrets(notice.report) : <span style={{ color: C.mute }}>{tl('timelineNoReportCameWith')}</span>}
-          </div>
-          {notice.facts.length > 0 && (
-            <div style={{ ...mono, fontSize: 12, lineHeight: '18px', color: C.mute, display: 'flex', flexDirection: 'column', gap: 2 }}>
-              {notice.facts.map((f, i) => <div key={i} style={{ whiteSpace: 'pre-wrap' }}>{withSecrets(f, `f${i}`)}</div>)}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+    <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word}
+      label={`#${notice.ticket} ${word}: ${notice.title}`}
+      rootProps={{ 'data-notice': notice.ticket }} titleProps={{ 'data-notice-title': '' }}
+      region={{ label: tl('timelineTicketReport', { ticket: notice.ticket }), id: `ticket-notice-${notice.ticket}-${useId()}` }}
+      after={queued ? (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <AgentOrb state={ORB_QUEUED} label={tl('timelineQueued')} />{tl('timelineQueued')}
+        </span>
+      ) : undefined}
+      details={[
+        notice.report
+          ? <div className="dv-task-text">{withSecrets(notice.report)}</div>
+          : <div className="dv-task-text is-quiet">{tl('timelineNoReportCameWith')}</div>,
+        ...notice.facts.map((f, i) => <div key={i} className="dv-task-fact">{withSecrets(f, `f${i}`)}</div>),
+      ]} />
   );
 }
 
@@ -502,42 +472,42 @@ type Respond = (requestId: string, d: 'allow' | 'allow_session' | 'deny', respon
  *  "freezes" and wants a refresh: the refresh does not fix anything, it just
  *  gives it a shorter conversation to redraw.
  */
-/** A card the conversation filed, as the small entry under the message that
- *  filed it: which column it is in and its title. A press opens the card in
- *  place, under the entry; leaving the chat is a second, explicit press. */
+/** A card the conversation filed, as a capsule row under the message that
+ *  filed it: its real status, its title and its number. A press drops the card
+ *  open in place, under the row; leaving the chat is a second, explicit press. */
 export interface TicketLink {
   open: (id: number) => void;
-  /** What the board says about that ticket now, where it has a card for it. */
-  describe: (id: number) => { column: string; title: string; project?: string | null } | null;
+  /** What the board and the queue say about that ticket now: where it is in
+   *  words, its title where a board has a card for it, and its status. */
+  describe: (id: number) => {
+    column: string; title?: string; project?: string | null;
+    /** The card's latest word: what the agent last said, else its summary. */
+    detail?: string | null;
+    /** The board card's own state, which the status is read from. */
+    card?: { column: string; agent_status?: string | null } | null;
+    status?: RowStatus;
+  } | null;
 }
 
-function CardLink({ filed, link }: { filed: Filed; link: TicketLink }) {
-  const [open, setOpen] = useState(false);
+function CardLink({ filed, link, index }: { filed: Filed; link: TicketLink; index: number }) {
   const known = link.describe(filed.id);
   const title = known?.title ?? filed.title;
-  const column = known?.column ?? tl('overviewQueued');
-  const detail = `ticket-card-${filed.id}-${useId()}`;
+  const column = known?.column ?? tl('timelineTicket', { id: filed.id });
+  const status = known?.status ?? filedStatus(known?.card ?? null, null);
   return (
-    <div className="dv-filedcard" data-filed={filed.id}>
-      <button type="button" className="dv-glass dv-cardlink" data-ticket={filed.id}
-        aria-expanded={open} aria-controls={detail} title={`#${filed.id} ${title}`}
-        onClick={() => setOpen((o) => !o)}>
-        <span className="dv-meta">{column}</span>
-        <span className="t">{title}</span>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} /></svg>
-      </button>
-      {open && (
-        <div id={detail} role="region" aria-label={tl('timelineTicket', { id: filed.id })}
-          className="dv-glass dv-ticketcard" data-ticket-card={filed.id}>
-          <div className="dv-meta">
-            #{filed.id} · {column}{known?.project ? ` · ${known.project}` : ''}
-          </div>
-          <div className="t">{title}</div>
-          <button type="button" className="dv-btn dv-btn--primary dv-hit" data-go-details={filed.id}
-            onClick={() => link.open(filed.id)}>{tl('timelineGoDetails')}</button>
-        </div>
-      )}
-    </div>
+    <TaskRow state={status.state} round={status.round} title={title} meta={`#${filed.id}`} word={column} index={index}
+      label={`#${filed.id} ${title}`}
+      rootProps={{ className: 'dv-filedcard', 'data-filed': filed.id }}
+      buttonProps={{ className: 'dv-cardlink', 'data-ticket': filed.id }}
+      region={{ label: tl('timelineTicket', { id: filed.id }), id: `ticket-card-${filed.id}-${useId()}`,
+                props: { 'data-ticket-card': filed.id } }}
+      details={[
+        <DetailLine label={column} meta={`#${filed.id}${known?.project ? ` · ${known.project}` : ''}`} />,
+        <div className="dv-task-text">{title}</div>,
+        known?.detail ? <div className="dv-task-text is-quiet" data-filed-detail={filed.id}>{known.detail}</div> : null,
+        <button type="button" className="dv-btn dv-btn--primary dv-hit" data-go-details={filed.id}
+          onClick={() => link.open(filed.id)}>{tl('timelineGoDetails')}</button>,
+      ]} />
   );
 }
 
@@ -570,7 +540,7 @@ function FiledCards({ steps, link }: { steps: Step[]; link: TicketLink }) {
     return f ? [f] : [];
   }).filter((f, i, all) => all.findIndex((g) => g.id === f.id) === i);
   if (!filed.length) return null;
-  return <>{filed.map((f) => <CardLink key={f.id} filed={f} link={link} />)}</>;
+  return <TaskStack>{filed.map((f, i) => <CardLink key={f.id} filed={f} link={link} index={i} />)}</TaskStack>;
 }
 
 /** A turn is running: the agent's face, pulsing, where its reply is coming.
@@ -606,10 +576,18 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
 }) {
   const ticketsNow = useRef(tickets);
   ticketsNow.current = tickets;
+  // What is said about each ticket this chat filed. The stand-in below changes
+  // only when that does — a card moved, a ticket started or ended — so a row
+  // redraws for its own news and not for every render of the screen above.
+  const filedIds = useMemo(() => [...new Set(items.flatMap((it) => {
+    const f = it.kind === 'tool' && !it.isError ? filedBy(it.output) : null;
+    return f ? [f.id] : [];
+  }))], [items]);
+  const told = tickets ? JSON.stringify(filedIds.map((id) => tickets.describe(id))) : '';
   const link = useMemo<TicketLink | null>(() => (tickets ? {
     open: (id) => ticketsNow.current?.open(id),
     describe: (id) => ticketsNow.current?.describe(id) ?? null,
-  } : null), [!!tickets]);
+  } : null), [!!tickets, told]); // eslint-disable-line react-hooks/exhaustive-deps
   // The handler is rebuilt on every render of the screen above; a row must not
   // redraw because of that, so what the rows hold is a stable stand-in for it.
   const latest = useRef(onRespond);

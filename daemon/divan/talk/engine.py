@@ -54,6 +54,7 @@ import numpy as np
 from . import codec as codecs
 from . import hold as holds
 from . import models, wire
+from .dictation import Dictation
 
 log = logging.getLogger("divan.talk.engine")
 
@@ -188,6 +189,7 @@ class Engine:
 
     def stats(self) -> dict:
         return {"calls": len(self.calls), "gpu_queue": self.gpu.depth(), "up_s": int(time.time() - self.started),
+                "build": wire.build(),
                 "ready": self.ready.is_set(), "error": self.error,
                 "voices": {"tr": self.turkish_loaded, "en": bool(self.english)}}
 
@@ -783,7 +785,7 @@ async def serve(path: str, idle_exit: float = 0.0) -> None:
     build, last_call = wire.build(), [time.monotonic()]
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        line: Line | None = None
+        line: Line | Dictation | None = None
 
         def send(data: bytes) -> None:
             if not writer.is_closing():
@@ -811,10 +813,11 @@ async def serve(path: str, idle_exit: float = 0.0) -> None:
                     if engine.error or not engine.stt:
                         send(wire.jframe({"ev": "error", "message": engine.error or "models did not load"}))
                         break
-                    line = Line(engine, send, m)
+                    # A dictation hears and says nothing back: words only (dictation.py).
+                    line = Dictation(engine, send, m) if m.get("mode") == "dictate" else Line(engine, send, m)
                     engine.calls.add(line)
                     send(wire.jframe({"ev": "ready", "voices": engine.stats()["voices"],
-                                      "capabilities": [wire.CONFIRM_TIMELINE]}))
+                                      "capabilities": [wire.CONFIRM_TIMELINE, wire.DICTATION]}))
                 elif op == "close":
                     break
                 elif line:

@@ -39,7 +39,7 @@ async function main() {
       const model = provider === 'claude' ? 'large' : 'next';
       const chat = { id: 'dummy', provider, model, effort: 'high', perm_mode: 'bypass',
         cwd, title: 'Sample', total_cost_usd: 0, max_turns: 3, max_budget_usd: 2.5 };
-      R.store.set({ catalog, defaults: { provider, model, effort: 'high', perm_mode: 'bypass', lastAgent: null },
+      R.store.set({ conn: 'online', catalog, defaults: { provider, model, effort: 'high', perm_mode: 'bypass', lastAgent: null },
         chats: { dummy: chat }, projects: [], projectsLoaded: true, groups: [], accounts: [], accountsLoaded: true,
         hostInfo: { versions: {}, default_cwd: '/dummy', roots: ['/dummy'] }, prefs: {}, pool: null,
         updateChat: async (id, patch) => sent.push(patch), setDefaults: () => {},

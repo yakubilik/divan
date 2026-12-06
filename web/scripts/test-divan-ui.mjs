@@ -21,6 +21,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { panelFonts } from './panel-fonts.mjs';
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build', 'divan');
@@ -70,7 +71,7 @@ execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
 
 writeFileSync(join(out, 'ui-harness.html'),
   '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-  + '<title>Divan · both themes</title><link rel="stylesheet" href="./ui-harness.css"><style>'
+  + '<title>Divan · both themes</title><link rel="stylesheet" href="./ui-harness.css">' + panelFonts() + '<style>'
   + 'html,body,#root{margin:0;background:Canvas;color:CanvasText;'
   + 'font-family:-apple-system,system-ui,sans-serif}</style></head>'
   + '<body><div id="root"></div><script src="./ui-harness.js"></script></body></html>');

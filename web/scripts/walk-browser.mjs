@@ -1,9 +1,13 @@
 /** The whole panel over a made-up computer, built once and served at real
  *  paths, with a headless browser on the end of a DevTools socket.
  *
- *  Shared by `test-walk-ui.mjs` and `test-audit-ui.mjs`. Any path that is not a
+ *  Shared by `test-walk-ui.mjs` and the other `-ui` tests. Any path that is not a
  *  file is answered with the panel's page, the way the daemon serves it
- *  (`server.py`, `_mount_panel`), so a reload of `/p/quire/board` is a reload. */
+ *  (`server.py`, `_mount_panel`), so a reload of `/p/quire/board` is a reload.
+ *
+ *  `harness` is the entry that is built (the walk's own by default); `boot`
+ *  serves index.html's own root, with what stands in it until the bundle runs,
+ *  rather than an empty one. */
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -12,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 export const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-export async function launch(name) {
+export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot = false } = {}) {
   const build = join(web, '.test-build', name);
   rmSync(build, { recursive: true, force: true });
   mkdirSync(build, { recursive: true });
@@ -26,14 +30,17 @@ export async function launch(name) {
   if (!chrome) { console.error('no browser found — set CHROME to one'); process.exit(2); }
 
   execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
-    'scripts/walk-harness.tsx', '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
+    harness, '--bundle', '--format=iife', '--jsx=automatic', '--target=es2022',
     `--outfile=${join(build, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
     '--define:import.meta.env.DEV=false', '--loader:.svg=dataurl', '--loader:.png=dataurl', '--log-level=warning',
   ], { cwd: web, stdio: 'inherit' });
-  const head = readFileSync(join(web, 'index.html'), 'utf8').match(/<head>([\s\S]*?)<\/head>/)[1];
+  const shell = readFileSync(join(web, 'index.html'), 'utf8');
+  const head = shell.match(/<head>([\s\S]*?)<\/head>/)[1];
+  const root = boot ? shell.match(/<div id="root"[\s\S]*?(?=\s*<script)/)[0]
+    : '<div id="root" class="dv-root dv-ambient" data-theme="dark"></div>';
   writeFileSync(join(build, 'index.html'),
     `<!doctype html><html lang="en"><head>${head}<link rel="stylesheet" href="/harness.css"></head>`
-    + '<body><div id="root" class="dv-root dv-ambient" data-theme="dark"></div><script src="/harness.js"></script></body></html>');
+    + `<body>${root}<script src="/harness.js"></script></body></html>`);
 
   const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
                   '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.png': 'image/png' };
@@ -69,7 +76,7 @@ export async function launch(name) {
   const listeners = [];
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.method) { for (const l of listeners) l(msg); return; }
+    if (msg.method) { for (const l of [...listeners]) l(msg); return; }
     const w = waiting.get(msg.id);
     if (!w) return;
     waiting.delete(msg.id);
@@ -153,8 +160,16 @@ export async function launch(name) {
     if (tall > height) await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
   }
   const drain = () => { const p = problems; problems = []; return p; };
+  /** The page's next `method` event (`Page.fileChooserOpened`…), or null if
+   *  none comes within `ms`. Ask before doing what fires it. */
+  const next = (method, ms = 5000) => new Promise((done) => {
+    const heard = (msg) => { if (msg.sessionId === sessionId && msg.method === method) { stop(); done(msg.params); } };
+    const timer = setTimeout(() => { stop(); done(null); }, ms);
+    const stop = () => { clearTimeout(timer); listeners.splice(listeners.indexOf(heard), 1); };
+    listeners.push(heard);
+  });
   const close = () => { ws.close(); browser.kill(); server.close(); };
-  return { page, evaluate, settle, size, cold, reload, shot, drain, close, origin, build };
+  return { page, evaluate, settle, size, cold, reload, shot, drain, next, close, origin, build };
 }
 
 export function checker() {

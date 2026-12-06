@@ -40,6 +40,18 @@ Whether a relay going away means "the daemon is restarting, keep the CLI" or
 "this chat is done with it, stop it" is the relay's to say. It says detach when
 its daemon has written the detach marker (`mark_detaching`, at shutdown) or has
 died under it; stop otherwise — the session closing the client on purpose.
+
+A CLI that dies must end its turn, wherever the daemon is. The holder learns
+of the exit from the CLI's output ending, and that is not enough: a reader that
+is gone (4 Dec 2026, a full disk) or a pipe a child of the CLI still holds open
+never ends it. On 6 Dec 2026 a holder kept a dead CLI's chat "running" for 21
+hours: every returning daemon took it back mid-turn, the holder answered the
+handshake from its cache, and it waited on an exit it would never see, deaf to
+SIGTERM. So the holder also watches the process itself (`watch_cli`) and tells
+its relay the CLI is gone, which ends the turn as a kill and the session picks
+it up again; a holder found keeping a dead CLI it never saw exit is not taken
+back but stopped, by signal (`live_keys`); and SIGTERM ends a holder whatever
+it was waiting on.
 """
 from __future__ import annotations
 
@@ -66,6 +78,11 @@ ORPHAN_HARD_S = 24 * 3600
 HANDSHAKE_S = 10
 #: How long the tail of a CLI that exited waits for a daemon to collect it.
 EXITED_KEEP_S = 3600
+#: How long a CLI's output may stay silent after its process has exited before
+#: the holder records the exit without waiting for the output to end.
+EXIT_DRAIN_S = 2.0
+#: How long a holder told to stop by SIGTERM has before it leaves regardless.
+TERM_S = 15.0
 #: Environment the provider sets for the relay; none of it reaches the CLI.
 ENV_KEY, ENV_DIALECT, ENV_CLI = "DIVAN_HELD_KEY", "DIVAN_HELD_DIALECT", "DIVAN_HELD_CLI"
 #: …and where the holders are: the daemon's own, named outright, so a relay and
@@ -133,13 +150,88 @@ def read_state(key: str) -> dict | None:
 
 
 def live_keys() -> list[str]:
-    """The chats whose CLI a holder is still keeping, oldest first."""
+    """The chats whose CLI a holder is still keeping, oldest first.
+
+    A holder whose CLI is dead and was never seen to exit keeps nothing: it is
+    stopped here (`reap`) and left out, so its chat is recovered as one whose
+    CLI was killed rather than taken back onto a CLI that is gone. One whose
+    CLI exited and was recorded is still here: it has the tail to hand over.
+
+    It may wait a few seconds on such a holder: call it off the event loop.
+    """
     out = []
     for p in sorted(held_dir().glob("*.json"), key=lambda p: p.stat().st_mtime):
         st = read_state(p.stem)
-        if st and _alive(st.get("pid")) and sock_path(p.stem).exists():
-            out.append(p.stem)
+        if not (st and _alive(st.get("pid")) and sock_path(p.stem).exists()):
+            continue
+        if cli_lost(st) and reap(p.stem, st):
+            continue
+        out.append(p.stem)
     return out
+
+
+def cli_lost(st: dict) -> bool:
+    """The holder's CLI is dead, and the holder has not recorded its exit."""
+    cli = st.get("cli_pid")
+    return st.get("exit") is None and bool(cli) and not _alive(cli)
+
+
+def _is_holder(pid: int, key: str) -> bool:
+    """Whether `pid` is still the holder of `key`, not a process that took its
+    number: it is about to be signalled."""
+    try:
+        r = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)],
+                           capture_output=True, text=True, timeout=5)
+    except Exception:
+        return False
+    args = r.stdout.split()
+    return "divan.held" in r.stdout and "hold" in args and key in args
+
+
+def reap(key: str, st: dict) -> bool:
+    """Stop a holder whose CLI died without it noticing; True once it is gone.
+
+    A holder that is only a moment late — its CLI has just exited — records the
+    exit within EXIT_DRAIN_S and is left alone (False): its tail is still the
+    daemon's to collect. One that does not is stopped by signal, never over
+    its socket: the one of 6 Dec 2026 answered a stop by waiting for good, and
+    took SIGTERM no better; only SIGKILL ended it.
+    """
+    pid = st.get("pid")
+    end = time.time() + EXIT_DRAIN_S + 1
+    while True:
+        now = read_state(key)
+        if not now or not _alive(pid):
+            return True
+        if now.get("pid") != pid:
+            return False                        # a new holder has the chat now
+        if not cli_lost(now):
+            return False
+        if time.time() >= end:
+            break
+        time.sleep(0.1)
+    if not _is_holder(pid, key):
+        return True                             # its number went to another process
+    note(key, f"holder {pid} keeps a dead CLI ({st.get('cli_pid')}) it never saw exit; stopping it")
+    for sig, wait in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 2.0)):
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            break
+        until = time.time() + wait
+        while time.time() < until and _alive(pid):
+            time.sleep(0.05)
+        if not _alive(pid):
+            break
+    # A holder that was killed leaves its socket and state behind.
+    if (read_state(key) or {}).get("pid") == pid:
+        for p in (state_path(key), sock_path(key)):
+            try:
+                p.unlink()
+            except FileNotFoundError:
+                pass
+    note(key, f"holder {pid} " + ("still there after SIGKILL" if _alive(pid) else "stopped"))
+    return True
 
 
 def mark_detaching() -> None:
@@ -271,6 +363,9 @@ class Holder:
         self.proc: asyncio.subprocess.Process | None = None
         self.done = asyncio.Event()
         self._stopping = False
+        self._exiting = False                # the exit is being recorded (`_exited`)
+        self._read = 0                       # lines read from the CLI so far
+        self._reader: asyncio.Task | None = None
         # One hand-over at a time: the CLI's reader and a relay's replay both
         # deliver, and two of them walking `delivered` would send a line twice.
         self.pump = asyncio.Lock()
@@ -299,9 +394,14 @@ class Holder:
               "turn_id": self.turn_id, "attaches": self.attaches,
               "delivery_ids": self.delivery_ids, "completed_delivery_ids": self.completed_delivery_ids,
               "exit": self.exit_code, "at": time.time()}
-        tmp = state_path(self.key).with_suffix(".tmp")
-        tmp.write_text(json.dumps(st))
-        tmp.replace(state_path(self.key))
+        # A state file not written is logged, never raised: on 4 Dec 2026 a
+        # full disk killed the CLI's reader here and its holder hung for a day.
+        try:
+            tmp = state_path(self.key).with_suffix(".tmp")
+            tmp.write_text(json.dumps(st))
+            tmp.replace(state_path(self.key))
+        except Exception as e:
+            note(self.key, f"state not saved: {e!r}")
 
     # what the CLI says
     def _complete_delivery(self) -> None:
@@ -400,24 +500,86 @@ class Holder:
 
     async def read_cli(self) -> None:
         assert self.proc and self.proc.stdout
-        while True:
-            raw = await self.proc.stdout.readline()
-            if not raw:
-                break
-            line = raw.decode(errors="replace").rstrip("\n")
-            off = self._end()
-            o = _obj(line)
-            keep = self._classify_out(off, o) if o is not None else True
-            self.lines.append(line if keep else None)
-            await self._pump_out()
-        self.exit_code = await self.proc.wait()
-        note(self.key, f"cli exited {self.exit_code}" + (" (stopped)" if self._stopping else ""))
-        self._save()
-        # A client still attaching is told by `serve_client`, after its replay.
-        if self.writer is not None and not self.gated:
-            await self._pump_out()
-            await self._send({"x": self.exit_code})
-        self.done.set()
+        try:
+            while True:
+                raw = await self.proc.stdout.readline()
+                if not raw:
+                    break
+                self._read += 1
+                line = raw.decode(errors="replace").rstrip("\n")
+                off = self._end()
+                o = _obj(line)
+                try:
+                    keep = self._classify_out(off, o) if o is not None else True
+                except Exception as e:
+                    note(self.key, f"bookkeeping failed: {e!r}")
+                    keep = True
+                self.lines.append(line if keep else None)
+                await self._pump_out()
+        except Exception as e:
+            note(self.key, f"reading the cli failed: {e!r}")
+        # Whatever went wrong above, the exit is recorded and `done` is set:
+        # stop() and run() wait on it.
+        await self._exited()
+
+    async def _exited(self) -> None:
+        """Record the CLI's exit and tell the relay attached, once, by whichever
+        sees it first: the reader at the end of the output, or `watch_cli`
+        when the output does not end. `done` is set whatever fails."""
+        if self._exiting:
+            return
+        self._exiting = True
+        try:
+            self.exit_code = await self._cli_exit()
+            note(self.key, f"cli exited {self.exit_code}" + (" (stopped)" if self._stopping else ""))
+            self._save()
+            # A client still attaching is told by `serve_client`, after its replay.
+            if self.writer is not None and not self.gated:
+                await self._pump_out()
+                await self._send({"x": self.exit_code})
+        finally:
+            self.done.set()
+
+    async def _cli_exit(self, every: float = 0.05) -> int:
+        """The CLI's exit status, once it has exited.
+
+        Not `proc.wait()`: on Python 3.12, which the daemon runs, that returns
+        only once every pipe of the CLI has closed as well (CPython gh-119710,
+        changed in later versions), and a child the CLI left behind — a
+        background job — can hold one open for good. The status is there as
+        soon as the process is reaped.
+        """
+        assert self.proc
+        while self.proc.returncode is None:
+            await asyncio.sleep(every)
+        return self.proc.returncode
+
+    async def watch_cli(self) -> None:
+        """Notice the CLI's exit from the process, not from its output.
+
+        The output normally ends with the process, and the reader records the
+        exit. When it does not — the reader is gone, or a child the CLI left
+        behind still holds the pipe — nothing else would: the holder waited
+        on it for 21 hours on 6 Dec 2026. So once the process has exited and
+        its output has gone quiet for EXIT_DRAIN_S, the exit is recorded here,
+        what was read is handed over, and the relay is told.
+        """
+        await self._cli_exit(every=0.5)
+        seen = -1
+        while not self.done.is_set() and not self._exiting and self._read != seen:
+            seen = self._read
+            try:
+                await asyncio.wait_for(self.done.wait(), EXIT_DRAIN_S)
+            except asyncio.TimeoutError:
+                pass
+        if self.done.is_set() or self._exiting:
+            return
+        note(self.key, "the cli exited but its output did not end; recording the exit without it")
+        if self._reader is not None and not self._reader.done():
+            # Nothing it reads now may reach the relay after the exit.
+            self._reader.cancel()
+            await asyncio.gather(self._reader, return_exceptions=True)
+        await self._exited()
 
     async def read_err(self) -> None:
         assert self.proc and self.proc.stderr
@@ -602,18 +764,29 @@ class Holder:
             try:
                 if p.stdin:
                     p.stdin.close()
-                await asyncio.wait_for(p.wait(), 3)
+                await asyncio.wait_for(self._cli_exit(), 3)
             except Exception:
                 try:
                     p.terminate()
-                    await asyncio.wait_for(p.wait(), 5)
+                    await asyncio.wait_for(self._cli_exit(), 5)
                 except Exception:
                     try:
                         p.kill()
-                        await p.wait()
+                        await asyncio.wait_for(self._cli_exit(), 5)
                     except Exception:
                         pass
-        await self.done.wait()
+        # The CLI is gone; its exit is normally recorded by now or a moment
+        # after. If nothing records it — the reader and the watcher both gone —
+        # it is recorded here: a stop that waited on it for good is what kept
+        # a holder through SIGTERM on 6 Dec 2026.
+        try:
+            await asyncio.wait_for(self.done.wait(), EXIT_DRAIN_S + 1)
+        except asyncio.TimeoutError:
+            note(self.key, "stopping: nothing recorded the cli's exit; recording it now")
+            await self._exited()
+            # …or a recorder already at it is stuck telling a relay that does
+            # not read: the holder ends all the same.
+            self.done.set()
 
     async def watch_orphan(self) -> None:
         while not self.done.is_set():
@@ -643,8 +816,9 @@ class Holder:
             raise
         os.chmod(sp, 0o600)
         self._save()
-        tasks = [asyncio.create_task(self.read_cli()), asyncio.create_task(self.read_err()),
-                 asyncio.create_task(self.watch_orphan())]
+        self._reader = asyncio.create_task(self.read_cli())
+        tasks = [self._reader, asyncio.create_task(self.read_err()),
+                 asyncio.create_task(self.watch_cli()), asyncio.create_task(self.watch_orphan())]
         await self.done.wait()
         # The tail of a CLI that exited is kept for a daemon that is not here
         # to collect it, for a while.
@@ -660,14 +834,29 @@ class Holder:
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        self._remove_files()
+        return self.exit_code or 0
+
+    def _remove_files(self) -> None:
         # Removing the socket last lets stop() wait for all keyed files to go.
         for p in (state_path(self.key), held_dir() / f"{self.key}.err",
-                  held_dir() / f"{self.key}.log", sp):
+                  held_dir() / f"{self.key}.log", sock_path(self.key)):
             try:
                 p.unlink()
             except FileNotFoundError:
                 pass
-        return self.exit_code or 0
+
+    def abandon(self) -> None:
+        """Leave now: a SIGTERM was not enough to end this holder in TERM_S."""
+        note(self.key, f"still here {TERM_S:.0f}s after SIGTERM; leaving")
+        if self.proc is not None and self.proc.returncode is None:
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
+        if (read_state(self.key) or {}).get("pid") == os.getpid():
+            self._remove_files()
+        os._exit(1)
 
 
 def hold_main(key: str, dialect: str, fp: str, argv: list[str]) -> int:
@@ -677,7 +866,15 @@ def hold_main(key: str, dialect: str, fp: str, argv: list[str]) -> int:
 
     async def go() -> int:
         loop = asyncio.get_running_loop()
-        loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.ensure_future(h.stop("SIGTERM")))
+        deadline: list[asyncio.TimerHandle] = []
+
+        def term() -> None:
+            asyncio.ensure_future(h.stop("SIGTERM"))
+            # Whatever the stop ends up waiting on, the holder goes: one that
+            # stayed through SIGTERM kept a chat stuck for 21 hours (6 Dec 2026).
+            if not deadline:
+                deadline.append(loop.call_later(TERM_S, h.abandon))
+        loop.add_signal_handler(signal.SIGTERM, term)
         return await h.run()
     return asyncio.run(go())
 
@@ -730,6 +927,13 @@ def _spawn_holder(key: str, dialect: str, fp: str, argv: list[str]) -> None:
 
 
 async def _attach(key: str, dialect: str, fp: str, argv: list[str], fresh: bool = False):
+    st = read_state(key)
+    if st and _alive(st.get("pid")) and cli_lost(st) and await asyncio.to_thread(reap, key, st):
+        # A holder keeping a CLI that died unseen answers the handshake from
+        # its cache and then nothing more. It is stopped; a turn being taken
+        # back is not in any new CLI, so it is left to the daemon to resume.
+        if not fresh:
+            raise RuntimeError(f"the held CLI of {key} is gone")
     for attempt in range(2):
         try:
             r, w, first = await _connect(key, fp, fresh)
@@ -856,7 +1060,11 @@ async def relay(argv_in: list[str]) -> int:
         w.close()
     except Exception:
         pass
-    return exit_code[0] if exit_code else 0
+    code = exit_code[0] if exit_code else 0
+    # A CLI ended by a signal exits here as a shell reports it (SIGKILL: 137),
+    # which is how the daemon tells a killed CLI from one that failed; a
+    # negative status would leave the process as 256 minus it.
+    return code if code >= 0 else 128 - code
 
 
 def main(argv: list[str]) -> int:

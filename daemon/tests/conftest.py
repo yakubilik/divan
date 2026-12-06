@@ -45,6 +45,9 @@ if not os.environ.get("DIVAN_LANG_DIR"):
     os.environ["DIVAN_LANG_DIR"] = str(_home / "lang")
 
 os.environ["DIVAN_HOME"] = tempfile.mkdtemp(prefix="divan-pytest-")
+# Hermes Agent's home too: a chat a test starts with an agent may start an
+# installed Hermes, which must read and write a home of the tests' own.
+os.environ["HERMES_HOME"] = tempfile.mkdtemp(prefix="hermes-pytest-")
 # A run inside a person's daemon chat inherits the keychain file that daemon names
 # (divan/keychain.py); the tests expect `security` command lines without it.
 os.environ.pop("DIVAN_KEYCHAIN", None)
@@ -87,3 +90,15 @@ if len(str(config.CONFIG_DIR / "held" / ("x" * 40 + ".sock"))) > 100 and not os.
 from divan import usage as _usage  # noqa: E402
 
 _usage.read = lambda a: []
+
+# Hermes Agent on this computer is never started by a test that did not put a
+# stand-in of its own in place (`test_hermes_brain.py`, `test_agent_memory.py`):
+# a chat with any agent now asks the install for that agent's memory, and a
+# real install prepares its dependencies anew for the tests' empty home.
+from divan import hermes as _hermes  # noqa: E402
+
+if not os.environ.get("DIVAN_TEST_REAL_HERMES"):
+    def _no_hermes() -> None:
+        return None
+    _no_hermes.unpatched = _hermes.launcher   # for a test of how the launcher is found
+    _hermes.launcher = _no_hermes

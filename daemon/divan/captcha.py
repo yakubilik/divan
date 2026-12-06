@@ -24,6 +24,14 @@ Two things that matter and are easy to undo by accident:
   Runtime.evaluate works without it.
 * A touch can only land inside the box being shown. The phone is handed a
   captcha, not a browser.
+
+The same desk serves every *handover* (`divan handover`): a captcha, a site's
+sign-in page where the person types their own password (`login`), and a page
+asking for a code from an authenticator app or an e-mail (`code`). A login or
+a code is shown as the whole visible page, closing in on the field that has
+the focus, and typed text goes in with Input.insertText. What the person typed
+goes to the page and nowhere else: not into a log line, an event, an answer or
+the agent's output. The agent hears only how it ended.
 """
 from __future__ import annotations
 
@@ -82,6 +90,57 @@ FRAME_W = 720
 QUALITY = 62
 #: How long an answer of "nothing changed" waits before it is given.
 SAME_PAUSE_S = 0.08
+#: A viewer that has not asked for this long is taken to hold no picture: its
+#: screen went away, and whatever asks next under its name is drawn afresh. A
+#: viewer that is looking asks several times a second.
+VIEWER_IDLE_S = 3.0
+#: The most text one input action may carry. A password manager's generated
+#: passwords run to 64 characters and more, a passphrase longer still.
+TEXT_MAX = 1024
+
+#: What a person can be handed. A captcha is the box alone; the other two are
+#: the page, for the person's own sign-in details or a one-time code.
+REASONS = ("captcha", "login", "code")
+#: How a handover ended, as the agent and the chat are told: the desk's own
+#: states, folded into the three an agent acts on.
+OUTCOMES = {"solved": "done", "cancelled": "cancelled", "timeout": "timeout", "gone": "cancelled"}
+
+# The field the page has the focus on, where it is in the viewport, and whether
+# it is a password field. Never its value. A field scrolled out of the window
+# is brought back into it first, so the view can follow the person from field
+# to field on a long form.
+FOCUS_JS = """(() => {
+  let e = document.activeElement;
+  while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
+  if (!e || e === document.body) return null;
+  const tag = (e.tagName || '').toLowerCase();
+  if (!(tag === 'input' || tag === 'textarea' || e.isContentEditable)) return null;
+  let r = e.getBoundingClientRect();
+  if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) {
+    e.scrollIntoView({block: 'center', inline: 'nearest'});
+    r = e.getBoundingClientRect();
+  }
+  return {x: r.left, y: r.top, w: r.width, h: r.height,
+          secret: tag === 'input' && (e.type || '').toLowerCase() === 'password'};
+})()"""
+#: The least of the page shown around a focused field, in CSS pixels: enough
+#: to see the label above it and the button under it.
+FOCUS_MIN_W = 480
+FOCUS_PAD = 80
+
+
+def parse_until(until: str | None) -> tuple[str, str] | None:
+    """`url:SUBSTR`, `selector:CSS` or `gone`, as (kind, value). None for
+    no condition at all."""
+    u = (until or "").strip()
+    if not u:
+        return None
+    if u == "gone":
+        return ("gone", "")
+    kind, _, value = u.partition(":")
+    if kind in ("url", "selector") and value.strip():
+        return (kind, value.strip())
+    raise CaptchaError("bad_until", "--until is url:SUBSTRING, selector:CSS or gone")
 
 
 class CaptchaError(Exception):
@@ -229,6 +288,40 @@ class Page:
         out.sort(key=lambda b: b["w"] * b["h"], reverse=True)
         return out
 
+    async def current_url(self) -> str:
+        """Where the tab is now. From the navigation history, which needs no
+        script in the page."""
+        h = await self("Page.getNavigationHistory", timeout=5)
+        entries = h.get("entries") or []
+        i = h.get("currentIndex", len(entries) - 1)
+        return str(entries[i].get("url") or "") if 0 <= i < len(entries) else ""
+
+    async def has(self, selector: str) -> bool:
+        """Whether something on the page matches `selector` right now."""
+        doc = await self("DOM.getDocument", depth=-1, pierce=True)
+        try:
+            r = await self("DOM.querySelector", nodeId=doc["root"]["nodeId"], selector=selector)
+        except CaptchaError as exc:
+            if exc.code == "browser_gone":
+                raise
+            return False
+        return bool(r.get("nodeId"))
+
+    async def focused(self) -> dict | None:
+        """The rectangle of the field with the focus, in viewport CSS pixels,
+        and whether it takes a password; None when no field has it."""
+        try:
+            r = await self("Runtime.evaluate", expression=FOCUS_JS, returnByValue=True, timeout=5)
+        except CaptchaError as exc:
+            if exc.code == "browser_gone":
+                raise
+            return None
+        v = (r.get("result") or {}).get("value")
+        if not isinstance(v, dict) or not v.get("w") or not v.get("h"):
+            return None
+        return {k: (float(v[k]) if k != "secret" else bool(v.get("secret")))
+                for k in ("x", "y", "w", "h", "secret") if k in v}
+
     async def solved_token(self) -> bool:
         try:
             r = await self("Runtime.evaluate", expression=TOKEN_JS, returnByValue=True, timeout=5)
@@ -237,7 +330,53 @@ class Page:
             return False
 
 
+def around(focus: dict | None, vp: dict) -> dict:
+    """The part of the viewport a login or code shows: all of it until a field
+    has the focus, then a piece of it centred on that field, wide enough for
+    the form around it and at most the viewport. A touch outside it cannot
+    land, so the person moves to the next field with Tab or a tap inside."""
+    W, H = vp["w"], vp["h"]
+    if not focus or not W or not H:
+        return {"x": 0, "y": 0, "w": W, "h": H}
+    w = min(W, max(FOCUS_MIN_W, focus["w"] + 2 * FOCUS_PAD))
+    h = min(H, max(w * 0.75, focus["h"] + 2 * FOCUS_PAD))
+    cx, cy = focus["x"] + focus["w"] / 2, focus["y"] + focus["h"] / 2
+    x = min(max(0.0, cx - w / 2), W - w)
+    y = min(max(0.0, cy - h / 2), H - h)
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
+def _within(focus: dict | None, box: dict) -> dict | None:
+    """The focused field in 0..1 across the box shown, for the phone to mark
+    it and to hide what is typed into a password field. Never its value."""
+    if not focus or not box.get("w") or not box.get("h"):
+        return None
+    return {"x": (focus["x"] - box["x"]) / box["w"], "y": (focus["y"] - box["y"]) / box["h"],
+            "w": focus["w"] / box["w"], "h": focus["h"] / box["h"], "secret": bool(focus.get("secret"))}
+
+
 # ── one captcha ──────────────────────────────────────────────────────────────
+
+def _base(url: str) -> str:
+    """An address without its query and fragment."""
+    return url.split("#")[0].split("?")[0]
+
+
+def url_reached(sub: str, url: str, start: str) -> bool:
+    """Whether `--until url:SUB` holds at `url`, for a handover opened at
+    `start`.
+
+    A match already there when it opened is not the page moving on: a sign-in
+    page at `/login?next=/home` has `/home` in it before anyone has typed a
+    thing. Then only an address of another page with SUB in its own path (not
+    in a query or a fragment) counts."""
+    if not url or sub not in url:
+        return False
+    if sub not in start:
+        return True
+    here = _base(url)
+    return sub in here and here != _base(start)
+
 
 @dataclass
 class Case:
@@ -252,17 +391,28 @@ class Case:
     box: dict | None = None          # what the last frame showed, viewport CSS px
     shown: dict[int, dict] = field(default_factory=dict)   # frame number -> its box
     seq: int = 0
-    sent: dict[str, str] = field(default_factory=dict)      # viewer -> digest of its last frame
+    # viewer -> (digest of the last frame it was sent, when it last asked)
+    sent: dict[str, tuple[str, float]] = field(default_factory=dict)
     box_at: float = 0.0
     state: str = "open"              # open | solved | gone | cancelled | timeout
     created: float = field(default_factory=time.time)
     deadline: float = 0.0
     done: asyncio.Event = field(default_factory=asyncio.Event)
     watcher: asyncio.Task | None = None
+    reason: str = "captcha"          # captcha | login | code
+    until: tuple[str, str] | None = None
+    start_url: str = ""
+    focus: dict | None = None        # the focused field, viewport CSS px (login, code)
+
+    @property
+    def outcome(self) -> str | None:
+        """done | cancelled | timeout once it ended; None while open."""
+        return None if self.state == "open" else OUTCOMES.get(self.state, "cancelled")
 
     def public(self) -> dict:
         return {"id": self.id, "chat_id": self.chat_id, "url": self.url, "title": self.title,
-                "state": self.state, "created": self.created, "deadline": self.deadline}
+                "state": self.state, "created": self.created, "deadline": self.deadline,
+                "reason": self.reason, "outcome": self.outcome}
 
 
 class Desk:
@@ -283,8 +433,21 @@ class Desk:
 
     async def open(self, *, port: int | None = None, chat_id: str | None = None,
                    selector: str | None = None, url_match: str | None = None,
-                   whole: bool = False, timeout_s: float = DEFAULT_TIMEOUT_S) -> Case:
-        """Find the tab with the captcha and hold it for the phone."""
+                   whole: bool = False, timeout_s: float = DEFAULT_TIMEOUT_S,
+                   reason: str = "captcha", until: str | None = None) -> Case:
+        """Find the tab with the captcha (or the sign-in page, or the code
+        prompt) and hold it for the phone.
+
+        A login or a code is the whole page unless `selector` names the part
+        of it to show. `until` says when it is over: the address containing a
+        string, an element appearing, or (`gone`) the box going away; without
+        it a captcha ends when its box goes and a login or code when the page
+        leaves the address it was opened at."""
+        if reason not in REASONS:
+            raise CaptchaError("bad_reason", f"reason is one of {', '.join(REASONS)}")
+        cond = parse_until(until)
+        if reason != "captcha" and not selector:
+            whole = True
         ports = [port] if port else await asyncio.to_thread(debug_ports)
         if not ports:
             raise CaptchaError("no_browser", "no browser on this computer has a DevTools port open"
@@ -310,9 +473,10 @@ class Desk:
                 if not found and not (whole and (url_match or len(tabs) == 1)):
                     await pg.close()
                     continue
-                c = Case(id=_secrets.token_hex(4), chat_id=chat_id, port=p, url=t.get("url", ""),
+                c = Case(id=_secrets.token_hex(8), chat_id=chat_id, port=p, url=t.get("url", ""),
                          title=t.get("title", ""), selector=selector, whole=whole, page=pg,
-                         deadline=time.time() + timeout_s)
+                         deadline=time.time() + timeout_s, reason=reason, until=cond,
+                         start_url=t.get("url", ""))
                 # A hidden tab answers everything but a screenshot, which hangs.
                 try:
                     await pg("Page.bringToFront")
@@ -322,11 +486,16 @@ class Desk:
                     pass
                 self.cases[c.id] = c
                 c.watcher = asyncio.create_task(self._watch(c))
-                log.info("captcha %s opened on :%s %s (%s)", c.id, p, c.url[:80],
+                log.info("%s %s opened on :%s %s (%s)", reason, c.id, p, c.url[:80],
                          found[0]["sel"] if found else "whole page")
                 await self._tell("open", c)
                 return c
         detail = f" ({'; '.join(tried[:3])})" if tried else ""
+        if whole and not url_match:
+            raise CaptchaError("no_captcha", "several tabs are open: name the one with --url-match"
+                               f" (or --url){detail}")
+        if whole:
+            raise CaptchaError("no_captcha", f"no open tab's address contains {url_match!r}{detail}")
         raise CaptchaError("no_captcha", f"no captcha box found on any open tab{detail}")
 
     async def _watch(self, c: Case) -> None:
@@ -340,6 +509,18 @@ class Desk:
                 if c.page.ws is None:
                     await self.finish(c.id, "gone")
                     return
+                if (c.until and c.until[0] != "gone") or c.reason != "captcha":
+                    try:
+                        if await self._over(c):
+                            await self.finish(c.id, "solved")
+                            return
+                    except CaptchaError as exc:
+                        if exc.code == "browser_gone":
+                            await self.finish(c.id, "gone")
+                            return
+                    except Exception:
+                        pass
+                    continue
                 if await c.page.solved_token():
                     await self.finish(c.id, "solved")
                     return
@@ -361,6 +542,18 @@ class Desk:
         except asyncio.CancelledError:
             pass
 
+    async def _over(self, c: Case) -> bool:
+        """Whether a handover's own end condition holds (`until`, or for a
+        whole-page login or code, the page having moved on)."""
+        if c.until and c.until[0] == "url":
+            return url_reached(c.until[1], await c.page.current_url(), c.start_url)
+        if c.until and c.until[0] == "selector":
+            return await c.page.has(c.until[1])
+        if c.selector:              # `gone` for a part of the page: it went
+            return not await c.page.has(c.selector)
+        url = await c.page.current_url()
+        return bool(url) and url.split("#")[0] != c.start_url.split("#")[0]
+
     async def finish(self, cid: str, state: str) -> dict:
         c = self.cases.get(cid)
         if c is None or c.state != "open":
@@ -370,7 +563,7 @@ class Desk:
         if c.watcher and c.watcher is not asyncio.current_task():
             c.watcher.cancel()
         await c.page.close()
-        log.info("captcha %s %s after %.0fs", c.id, state, time.time() - c.created)
+        log.info("%s %s %s after %.0fs", c.reason, c.id, state, time.time() - c.created)
         await self._tell("closed", c)
         # Kept a while so a late frame request is told why, then forgotten.
         asyncio.get_running_loop().call_later(120, self.cases.pop, cid, None)
@@ -388,14 +581,26 @@ class Desk:
         most of the time, and re-sending and re-decoding the same picture a few
         times a second is what made the phone stutter (22 Nov 2026). The answer
         is then only the state, after a short pause so an idle viewer does not
-        spin."""
+        spin.
+
+        `viewer` is one view on one phone, not the phone: the chat's card, the
+        full screen over it, the card again after a reopen or a push tap each
+        start with no picture, and a still page must still reach every one of
+        them (server.py makes it the device and the view's own key). A viewer
+        that stopped asking for a while is drawn afresh too, for an app from
+        before view keys, whose name for every view is the device's."""
         c = self.get(cid)
         width = min(int(width), FRAME_W)
         if c.state != "open":
             return {"state": c.state}
         async with c.page.lock:
             vp = await c.page.viewport()
-            if c.whole:
+            if c.whole and c.reason != "captcha":
+                if time.monotonic() - c.box_at >= BOX_FRESH_S or not c.box:
+                    c.focus = await c.page.focused()
+                    c.box_at = time.monotonic()
+                box = around(c.focus, vp)
+            elif c.whole:
                 box = {"x": 0, "y": 0, "w": vp["w"], "h": vp["h"]}
             elif c.box and time.monotonic() - c.box_at < BOX_FRESH_S:
                 box = c.box     # walking the whole DOM every frame halves the rate
@@ -417,18 +622,26 @@ class Desk:
                                    "width": box["w"], "height": box["h"], "scale": scale})
             c.box = box
             digest = hashlib.blake2b(f"{box}".encode() + r["data"].encode(), digest_size=12).hexdigest()
-            if viewer and c.sent.get(viewer) == digest:
-                same = True
-            else:
-                same = False
-                c.sent[viewer] = digest
+            now = time.monotonic()
+            had = c.sent.get(viewer) if viewer else None
+            same = bool(had) and had[0] == digest and now - had[1] < VIEWER_IDLE_S
+            if viewer:
+                c.sent[viewer] = (digest, now)
+                if len(c.sent) > 16:     # views long gone
+                    for k in [k for k, (_, t) in c.sent.items() if now - t >= VIEWER_IDLE_S]:
+                        c.sent.pop(k, None)
+            if not same:
                 c.seq += 1
                 c.shown[c.seq] = box
                 c.shown.pop(c.seq - 12, None)
         if same:
             await asyncio.sleep(SAME_PAUSE_S)
             return {"state": c.state, "same": True, "frame": c.seq}
-        return {"state": c.state, "jpeg": r["data"], "w": box["w"], "h": box["h"], "frame": c.seq}
+        out = {"state": c.state, "jpeg": r["data"], "w": box["w"], "h": box["h"], "frame": c.seq}
+        if c.reason != "captcha":
+            out["reason"] = c.reason
+            out["focus"] = _within(c.focus, box)
+        return out
 
     async def input(self, cid: str, actions: list[dict], frame: int | None = None) -> None:
         """Touches, in 0..1 across the box of the frame the person was looking
@@ -489,7 +702,7 @@ class Desk:
                 await pg("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y,
                          button="left", buttons=0, clickCount=1)
             elif kind == "text":
-                text = str(a.get("text") or "")[:200]
+                text = str(a.get("text") or "")[:TEXT_MAX]
                 if text:
                     await pg("Input.insertText", text=text)
             elif kind == "key" and a.get("key") in ("Enter", "Backspace", "Tab"):

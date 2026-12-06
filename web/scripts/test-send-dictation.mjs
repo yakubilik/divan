@@ -463,6 +463,8 @@ try {
     { key: 'hush', name: 'Hush', repos: ['/Users/x/projects/hush'], hosts: ['studio'] },
   ] };
   const choose = async (selector, label) => {
+    // New chat's settings sit in the list its one model button opens.
+    if (!doc.querySelector(selector)) await click(doc.querySelector('[data-draft-head] [data-chat-setting="model"]'));
     await click(doc.querySelector(selector));
     const option = [...doc.querySelectorAll('[role="menuitemradio"]')].find((b) => b.textContent.includes(label));
     assert.ok(option, `missing option ${label}`);

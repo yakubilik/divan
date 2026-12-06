@@ -17,8 +17,10 @@ import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Icon } from './icon';
 import { Text } from './text';
 import { Button, Card, Counter, Monogram, StatusDot, Tap } from './divan';
+import { AgentOrb } from './orb';
 import { em, RADIUS, SIZE, STATE_MARK, stateColour, toneColours, useTokens, type State, type Tone } from '../theme';
 import { systemTone, type CounterSpec, type SystemLine as Line } from '../dashboard';
+import { orbOfCount } from '../orb';
 
 // ── 1 · the system line ─────────────────────────────────────────────────────
 
@@ -346,7 +348,8 @@ export function Greeting({ hello, said }: {
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 6 }}>
         {said.map((s) => (
           <View key={s.key} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            {s.key === 'working' && s.n > 0 && <StatusDot state="running" size={7} />}
+            {/* One agent at work is `working`; several at once, `weaving`. */}
+            {s.key === 'working' && s.n > 0 && <AgentOrb state={orbOfCount(s.n)} label={s.text} />}
             {s.key === 'stuck' && s.n > 0 && <StatusDot state="stuck" size={7} />}
             <Text style={{ fontSize: 14, lineHeight: 22, color: t.ink2 }}>{s.text}</Text>
           </View>

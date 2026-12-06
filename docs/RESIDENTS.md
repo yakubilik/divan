@@ -148,7 +148,11 @@ flowchart LR
    each agent may carry its own voice. The live session's fast layer learns the
    state of the agent's runs from the same presence record.
 5. **Many agents together.** A primary agent that coordinates the others,
-   per-agent memory, a sleep-time job that tidies memory while idle.
+   per-agent memory, a sleep-time job that tidies memory while idle. The
+   memory is there (`agent_memory.py`, docs/hermes.md): each agent's own
+   notes and the owner's shared profile, kept by Hermes Agent's memory, the
+   review after a turn for every agent's chats, and a nightly digest of the
+   owner's day into each agent's notes, run as a hidden routine.
 
 Deliberately out of phase 1: event triggers, a separate task model beside the
 CLI's own background agents, group chats between agents, per-agent voices, and
