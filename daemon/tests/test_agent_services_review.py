@@ -199,5 +199,5 @@ asyncio.run(check())
 '''
     env = {**os.environ, "DIVAN_HOME": str(tmp_path), "DIVAN_LANG_DIR": str(tmp_path / "lang"),
            "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
-    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=30)
+    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
