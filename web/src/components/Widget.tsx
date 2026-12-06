@@ -1,11 +1,12 @@
-import { Component, useEffect, useMemo, useState } from 'react';
+import { Component, useEffect, useMemo, useRef, useState } from 'react';
 import { C, chartPalette, useTheme } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 import { fileUrl } from '../lib/actions';
 import { sendError, t } from '../lib/i18n';
 import {
   axisOf, chartData, clockOf, composeUrl, draftText, flashcards, imageSource, mapsUrl, optionsAnswer, safeUrl,
-  scaled, shortNumber, siteOf, skyOf, slices, SKY_GLYPH, widgetOf, type WidgetName,
+  scaled, shortNumber, siteOf, skyOf, slices, SKY_GLYPH, timerIdle, timerLeft, timerPress, timerSettle, timerStatus,
+  widgetOf, type StepTimer, type WidgetName,
 } from '../lib/widgets';
 
 /** A card that throws while it is drawn is the step it would otherwise have
@@ -178,20 +179,29 @@ function Quiz({ input }: { input: any }) {
   const questions: any[] = input.questions ?? [];
   const cards = useMemo(() => flashcards(input), [input]);
   const [mode, setMode] = useState<'quiz' | 'cards'>(questions.length ? 'quiz' : 'cards');
+  // Held here, not in the views: looking at the flashcards and back keeps the
+  // quiz where it was, and the other way round.
+  const [at, setAt] = useState(0);
+  const [chosen, setChosen] = useState<(number | null)[]>(() => questions.map(() => null));
+  const [card, setCard] = useState(0);
+  const [back, setBack] = useState(false);
   return (
     <Card name="quiz_display_v0">
       <Head title={input.title} />
       {questions.length > 0 && (
         <Seg value={mode} onChange={setMode} options={[{ key: 'quiz', label: t('wgQuiz') }, { key: 'cards', label: t('wgFlashcards') }]} />
       )}
-      {mode === 'quiz' ? <QuizRun questions={questions} /> : <Cards cards={cards} />}
+      {mode === 'quiz'
+        ? <QuizRun questions={questions} at={at} setAt={setAt} chosen={chosen} setChosen={setChosen} />
+        : <Cards cards={cards} at={card} setAt={setCard} back={back} setBack={setBack} />}
     </Card>
   );
 }
 
-function QuizRun({ questions }: { questions: any[] }) {
-  const [at, setAt] = useState(0);
-  const [chosen, setChosen] = useState<(number | null)[]>(() => questions.map(() => null));
+function QuizRun({ questions, at, setAt, chosen, setChosen }: {
+  questions: any[]; at: number; setAt: (n: number) => void;
+  chosen: (number | null)[]; setChosen: React.Dispatch<React.SetStateAction<(number | null)[]>>;
+}) {
   const score = chosen.filter((x, i) => x === questions[i]?.answer).length;
   if (at >= questions.length) {
     return (
@@ -236,9 +246,9 @@ function QuizRun({ questions }: { questions: any[] }) {
   );
 }
 
-function Cards({ cards }: { cards: { front: string; back: string }[] }) {
-  const [at, setAt] = useState(0);
-  const [back, setBack] = useState(false);
+function Cards({ cards, at, setAt, back, setBack }: {
+  cards: { front: string; back: string }[]; at: number; setAt: (n: number) => void; back: boolean; setBack: (b: boolean) => void;
+}) {
   const go = (to: number) => { setAt(to); setBack(false); };
   const c = cards[at];
   return (
@@ -276,52 +286,70 @@ function Ring({ part, size = 14 }: { part: number; size?: number }) {
   );
 }
 
+/** Every step's timer of one recipe, kept by the recipe so the list and
+ *  cooking mode show the same ones. The clock is read on every tick and again
+ *  when the tab is shown: a hidden tab is barely ticked, and its timers must
+ *  still end when they end. A timer whose end has passed is settled as done
+ *  and announced once (`said`). */
+function useStepTimers(steps: { timer_seconds?: number }[]) {
+  const [timers, setTimers] = useState<Record<number, StepTimer>>({});
+  const [now, setNow] = useState(() => Date.now());
+  const [said, setSaid] = useState('');
+  const running = Object.values(timers).some((s) => s.endsAt != null);
+  useEffect(() => {
+    if (!running) return;
+    const tick = () => setNow(Date.now());
+    const id = setInterval(tick, 250);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', tick); };
+  }, [running]);
+  useEffect(() => {
+    const ended = Object.entries(timers).filter(([, s]) => s.endsAt != null && timerLeft(s, now) === 0);
+    if (!ended.length) return;
+    setTimers((cur) => Object.fromEntries(Object.entries(cur).map(([k, s]) => [k, timerSettle(s, now)])));
+    setSaid(t('wgTimerFinished'));
+  }, [timers, now]);
+  const of = (i: number) => timers[i] ?? timerIdle(steps[i].timer_seconds ?? 0);
+  const press = (i: number) => {
+    const at = Date.now();
+    setNow(at); setSaid('');
+    setTimers((cur) => ({ ...cur, [i]: timerPress(cur[i] ?? timerIdle(steps[i].timer_seconds ?? 0), steps[i].timer_seconds ?? 0, at) }));
+  };
+  const reset = (i: number) => { setSaid(''); setTimers((cur) => ({ ...cur, [i]: timerIdle(steps[i].timer_seconds ?? 0) })); };
+  return { of, now, said, press, reset };
+}
+
 /** A step's timer, a control of the card's own type. Idle it says how long;
  *  running it counts down with a ring of what is left; paused it can go on or
  *  be reset; done it says so in the one accent and starts again on a click.
- *  Its name says what a click will do, and the end is announced once. */
-export function Timer({ seconds, big }: { seconds: number; big?: boolean }) {
-  const [left, setLeft] = useState(seconds);
-  const [running, setRunning] = useState(false);
-  const [said, setSaid] = useState('');
-  useEffect(() => {
-    if (!running) return;
-    const id = setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000);
-    return () => clearInterval(id);
-  }, [running]);
-  useEffect(() => {
-    if (left > 0 || !running) return;
-    setRunning(false);
-    setSaid(t('wgTimerFinished'));
-  }, [left, running]);
-  const state = left === 0 ? 'done' : running ? 'running' : left < seconds ? 'paused' : 'idle';
+ *  Its name says what a click will do. Its state is the recipe's
+ *  (`useStepTimers`). */
+export function Timer({ total, state, now, onPress, onReset, big }: {
+  total: number; state: StepTimer; now: number; onPress: () => void; onReset: () => void; big?: boolean;
+}) {
+  const status = timerStatus(state, total, now);
+  const left = timerLeft(state, now);
   const time = clockOf(left);
-  const name = state === 'idle' ? t('wgTimerStart', { t: clockOf(seconds) })
-    : state === 'running' ? t('wgTimerPause', { t: time })
-      : state === 'paused' ? t('wgTimerResume', { t: time }) : t('wgTimerAgain');
-  const press = () => {
-    setSaid('');
-    if (state === 'done') { setLeft(seconds); setRunning(true); } else setRunning(!running);
-  };
+  const name = status === 'idle' ? t('wgTimerStart', { t: clockOf(total) })
+    : status === 'running' ? t('wgTimerPause', { t: time })
+      : status === 'paused' ? t('wgTimerResume', { t: time }) : t('wgTimerAgain');
   const glyph = big ? 16 : 14;
   return (
     <span className="dv-wg-timer-box">
       {/* Reset to the left: the pill keeps its place at the end of the line. */}
-      {(state === 'paused' || state === 'done') && (
-        <button type="button" className="dv-wg-reset" aria-label={t('wgTimerReset')} title={t('wgTimerReset')}
-          onClick={() => { setRunning(false); setLeft(seconds); setSaid(''); }}>
+      {(status === 'paused' || status === 'done') && (
+        <button type="button" className="dv-wg-reset" aria-label={t('wgTimerReset')} title={t('wgTimerReset')} onClick={onReset}>
           <span className="dv-wg-face"><Icon path={P.undo} size={14} color="currentColor" /></span>
         </button>
       )}
-      <button type="button" className={`dv-wg-timer${big ? ' dv-wg-timer--big' : ''}`} data-state={state}
-        aria-label={name} title={name} onClick={press}>
+      <button type="button" className={`dv-wg-timer${big ? ' dv-wg-timer--big' : ''}`} data-state={status}
+        aria-label={name} title={name} onClick={onPress}>
         <span className="dv-wg-face">
-          {state === 'running' ? <Ring part={left / seconds} size={glyph} />
-            : <Icon path={state === 'done' ? P.check : P.play} size={glyph - 2} color="currentColor" />}
-          <span aria-hidden="true">{state === 'done' ? t('wgTimerDone') : time}</span>
+          {status === 'running' ? <Ring part={left / total} size={glyph} />
+            : <Icon path={status === 'done' ? P.check : P.play} size={glyph - 2} color="currentColor" />}
+          <span aria-hidden="true">{status === 'done' ? t('wgTimerDone') : time}</span>
         </span>
       </button>
-      <span className="dv-wg-sr" role="status" aria-live="polite">{said}</span>
     </span>
   );
 }
@@ -332,6 +360,22 @@ function Recipe({ input, img }: { input: any; img: (s: string) => string | null 
   const [cooking, setCooking] = useState<number | null>(null);
   const images = (input.images ?? []).map((s: any) => (typeof s === 'string' ? img(s) : null)).filter(Boolean) as string[];
   const steps: { text: string; timer_seconds?: number }[] = input.steps;
+  const timers = useStepTimers(steps);
+  const timer = (i: number, big?: boolean) => (steps[i].timer_seconds ?? 0) > 0 && (
+    <Timer total={steps[i].timer_seconds!} state={timers.of(i)} now={timers.now} big={big}
+      onPress={() => timers.press(i)} onReset={() => timers.reset(i)} />
+  );
+  // Focus follows the view: into cooking mode, onto the step's heading; back
+  // out, onto the button that went in. Not on the first draw.
+  const heading = useRef<HTMLDivElement>(null);
+  const start = useRef<HTMLButtonElement>(null);
+  const moved = useRef(false);
+  const inCooking = cooking != null;
+  useEffect(() => {
+    if (!moved.current) { moved.current = true; return; }
+    (inCooking ? heading.current : start.current)?.focus();
+  }, [inCooking]);
+  const announce = <span className="dv-wg-sr" role="status" aria-live="polite">{timers.said}</span>;
   if (cooking != null) {
     const s = steps[cooking];
     const last = cooking === steps.length - 1;
@@ -340,19 +384,22 @@ function Recipe({ input, img }: { input: any; img: (s: string) => string | null 
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <div className="dv-wg-head" style={{ flex: 1 }}>
             <div className="dv-wg-meta">{input.title}</div>
-            <div className="dv-wg-title">{t('wgStepOf', { n: cooking + 1, total: steps.length })}</div>
+            <div className="dv-wg-title" ref={heading} tabIndex={-1} style={{ outline: 'none' }}>
+              {t('wgStepOf', { n: cooking + 1, total: steps.length })}
+            </div>
           </div>
           <button type="button" className="dv-wg-reset" aria-label={t('wgExitCooking')} title={t('wgExitCooking')}
             onClick={() => setCooking(null)}><span className="dv-wg-face"><Icon path={P.x} size={15} color="currentColor" /></span></button>
         </div>
         <Progress at={cooking + 1} of={steps.length} />
         <div aria-live="polite" style={{ fontSize: 19, lineHeight: '28px', letterSpacing: '-.005em', minHeight: 84 }}>{s.text}</div>
-        {s.timer_seconds! > 0 && <div><Timer key={cooking} seconds={s.timer_seconds!} big /></div>}
+        {(s.timer_seconds ?? 0) > 0 && <div>{timer(cooking, true)}</div>}
         <div className="dv-wg-actions dv-wg-actions--split">
           <button type="button" className="dv-btn" disabled={cooking === 0} onClick={() => setCooking(cooking - 1)}>{t('wgBack')}</button>
           <button type="button" className="dv-btn dv-btn--primary"
             onClick={() => setCooking(last ? null : cooking + 1)}>{last ? t('wgDone') : t('wgNext')}</button>
         </div>
+        {announce}
       </Card>
     );
   }
@@ -395,12 +442,13 @@ function Recipe({ input, img }: { input: any; img: (s: string) => string | null 
             <li key={i} className="dv-wg-step">
               <span className="dv-wg-step-n" aria-hidden="true">{i + 1}</span>
               <span className="dv-wg-step-body">{s.text}</span>
-              <span className="dv-wg-step-side">{s.timer_seconds! > 0 && <Timer seconds={s.timer_seconds!} />}</span>
+              <span className="dv-wg-step-side">{timer(i)}</span>
             </li>
           ))}
         </ol>
       </div>
-      <button type="button" className="dv-btn dv-btn--primary dv-wg-wide" onClick={() => setCooking(0)}>{t('wgStartCooking')}</button>
+      <button type="button" ref={start} className="dv-btn dv-btn--primary dv-wg-wide" onClick={() => setCooking(0)}>{t('wgStartCooking')}</button>
+      {announce}
     </Card>
   );
 }
@@ -663,7 +711,7 @@ function Places({ input }: { input: any }) {
             <span style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
               <span style={{ fontWeight: 600 }}>{p.name}</span>
               {typeof p.rating === 'number' && (
-                <span className="dv-wg-meta" aria-label={`${p.rating} / 5`}>{'★'} {p.rating.toFixed(1)}</span>
+                <span className="dv-wg-meta" aria-label={`${p.rating} / 5`}>{'★'} {p.rating}</span>
               )}
             </span>
             {p.address && <span className="dv-wg-sub">{p.address}</span>}

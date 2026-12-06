@@ -124,37 +124,77 @@ items = call(P + 'options_card_display_v0', opts).reduce((acc, e) => apply(acc, 
 await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {}, onSend })));
 assert.ok(!document.querySelector('[data-option="0"]').disabled);
 
-// A step's timer: a button whose name says what a press does, a live count,
-// paused with a reset beside it, and its end said once to a screen reader.
-const { Timer } = await import(pathToFileURL(join(out, 'src/components/Widget.js')));
-await act(async () => root.render(h(Timer, { seconds: 1 })));
-const tb = () => document.querySelector('.dv-wg-timer');
+// A step's timer, read off the clock: the clock here is ours. Its name says
+// what a press does; a hidden tab gets no ticks and the timer still ends on
+// time; its state is the recipe's, so cooking mode and the list share it; its
+// end is said once to a screen reader.
+const realNow = Date.now;
+let NOW = 1_800_000_000_000;
+Date.now = () => NOW;
+const showTab = async () => act(async () => { document.dispatchEvent(new window.Event('visibilitychange')); });
+await act(async () => root.render(h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true, hostKey: 'h' })));
+const tb = (i = 0) => document.querySelectorAll('.dv-wg-timer')[i];
 assert.equal(tb().getAttribute('data-state'), 'idle');
-assert.equal(tb().getAttribute('aria-label'), 'Start a 0:01 timer');
+assert.equal(tb().getAttribute('aria-label'), 'Start a 5:00 timer');
 assert.ok(!document.querySelector('.dv-wg-reset'), 'nothing to reset yet');
 await act(async () => tb().click());
 assert.equal(tb().getAttribute('data-state'), 'running');
-assert.match(tb().getAttribute('aria-label'), /^Pause the timer/);
+assert.equal(tb().getAttribute('aria-label'), 'Pause the timer, 5:00 left');
 assert.ok(tb().querySelector('svg circle'), 'a ring of what is left');
-await act(async () => { await new Promise((r) => setTimeout(r, 1300)); });
-assert.equal(tb().getAttribute('data-state'), 'done');
-assert.equal(document.querySelector('[role="status"]').textContent, 'Timer finished');
-assert.equal(tb().getAttribute('aria-label'), 'Timer done. Start it again');
-await act(async () => document.querySelector('.dv-wg-reset').click());
-assert.equal(tb().getAttribute('data-state'), 'idle');
-assert.equal(document.querySelector('[role="status"]').textContent, '');
-// Not monospace: the card's own type with figures that do not jump.
-assert.ok(!/monospace|Mono/.test(tb().getAttribute('style') ?? ''));
-
-// Start cooking: one step at a time, its timer with it, and back to the card.
-await act(async () => root.render(h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true, hostKey: 'h' })));
+// Two minutes in a background tab, not one tick: shown again, it is where the clock says.
+NOW += 125_000;
+await showTab();
+assert.equal(tb().getAttribute('aria-label'), 'Pause the timer, 2:55 left');
+// Into cooking mode and around it: the same timer, still running.
 const press = async (label) => {
   const b = [...document.querySelectorAll('button')].find((x) => x.textContent === label || x.getAttribute('aria-label') === label);
   assert.ok(b, label);
   await act(async () => b.click());
 };
 await press('Start cooking');
+assert.equal(tb().getAttribute('data-state'), 'running', 'cooking mode shows the running timer');
+assert.ok(tb().classList.contains('dv-wg-timer--big'));
+await press('Next');
+assert.equal(tb().getAttribute('data-state'), 'idle', 'step 2 has its own');
+await press('Back');
+assert.equal(tb().getAttribute('aria-label'), 'Pause the timer, 2:55 left');
+await press('Leave cooking mode');
+assert.equal(tb(0).getAttribute('data-state'), 'running', 'and the list shows it running too');
+// Paused, it keeps what was left however long it waits.
+await act(async () => tb().click());
+NOW += 600_000;
+await showTab();
+assert.equal(tb().getAttribute('aria-label'), 'Resume the timer, 2:55 left');
+await act(async () => tb().click());
+NOW += 176_000;
+await showTab();
+assert.equal(tb().getAttribute('data-state'), 'done');
+assert.equal(tb().getAttribute('aria-label'), 'Timer done. Start it again');
+assert.equal([...document.querySelectorAll('[role="status"]')].map((x) => x.textContent).join(''), 'Timer finished');
+await act(async () => document.querySelector('.dv-wg-reset').click());
+assert.equal(tb().getAttribute('data-state'), 'idle');
+// Not monospace: the card's own type with figures that do not jump.
+assert.ok(!/monospace|Mono/.test(tb().getAttribute('style') ?? ''));
+Date.now = realNow;
+
+// The quiz keeps its place when the flashcards are looked at.
+await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input: F.quiz_display_v0, shown: true, hostKey: 'h' })));
+await act(async () => document.querySelector('[data-option="1"]').click());
+await press('Next');
+assert.ok(document.getElementById('root').textContent.includes('Question 2 of 2'));
+await press('Flashcards');
+await press('Next');
+assert.ok(document.getElementById('root').textContent.includes('2 / 2'));
+await press('Quiz');
+assert.ok(document.getElementById('root').textContent.includes('Question 2 of 2'), 'the quiz is where it was');
+await press('Flashcards');
+assert.ok(document.getElementById('root').textContent.includes('2 / 2'), 'and so are the cards');
+
+// Start cooking: one step at a time, its timer with it, and back to the card.
+await act(async () => root.render(h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true, hostKey: 'h' })));
+await press('Start cooking');
 assert.ok(document.getElementById('root').textContent.includes('Step 1 of 4'));
+assert.equal(document.activeElement?.textContent, 'Step 1 of 4', 'focus moves to the step');
 assert.ok(document.querySelector('.dv-wg-timer--big'), 'the step has its timer');
 for (let k = 0; k < 3; k++) await press('Next');
 assert.ok(document.getElementById('root').textContent.includes('Step 4 of 4'));
@@ -163,6 +203,7 @@ assert.ok(document.getElementById('root').textContent.includes('Ingredients'), '
 await press('Start cooking');
 await press('Leave cooking mode');
 assert.ok(document.getElementById('root').textContent.includes('Ingredients'));
+assert.equal(document.activeElement?.textContent, 'Start cooking', 'and back to where it was');
 
 // The quiz is checked here.
 await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input: F.quiz_display_v0, shown: true, hostKey: 'h' })));

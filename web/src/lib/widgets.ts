@@ -271,3 +271,37 @@ export function slices(values: number[], cx: number, cy: number, r: number, hole
     return d;
   });
 }
+
+/** A step's timer, as both cards keep it for every step of a recipe: how long
+ *  is left while it stands still, and when it ends while it runs. Time is read
+ *  from the clock, never counted in ticks: a tab in the background or a phone
+ *  in a pocket gets no ticks, and the timer must still end when it ends. */
+export interface StepTimer { left: number; endsAt: number | null }
+export type TimerStatus = 'idle' | 'running' | 'paused' | 'done';
+
+export const timerIdle = (total: number): StepTimer => ({ left: total, endsAt: null });
+
+/** Seconds left at `now` (ms). */
+export function timerLeft(s: StepTimer, now: number): number {
+  return s.endsAt == null ? s.left : Math.max(0, Math.ceil((s.endsAt - now) / 1000));
+}
+
+export function timerStatus(s: StepTimer, total: number, now: number): TimerStatus {
+  const left = timerLeft(s, now);
+  if (left === 0) return 'done';
+  if (s.endsAt != null) return 'running';
+  return left < total ? 'paused' : 'idle';
+}
+
+/** What a press does: start or resume, pause, or start again once done. */
+export function timerPress(s: StepTimer, total: number, now: number): StepTimer {
+  const status = timerStatus(s, total, now);
+  if (status === 'running') return { left: timerLeft(s, now), endsAt: null };
+  const left = status === 'done' ? total : s.left;
+  return { left, endsAt: now + left * 1000 };
+}
+
+/** A running timer whose end has passed, settled as done; anything else as it is. */
+export function timerSettle(s: StepTimer, now: number): StepTimer {
+  return s.endsAt != null && timerLeft(s, now) === 0 ? { left: 0, endsAt: null } : s;
+}

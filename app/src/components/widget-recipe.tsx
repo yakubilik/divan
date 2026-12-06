@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { AccessibilityInfo, Pressable, View } from 'react-native';
+import { AccessibilityInfo, AppState, Pressable, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '../theme';
 import { useT } from '../store';
 import { Icon, Text } from './ui';
 import { ImageGroup } from './media';
-import { clockOf, scaled } from '../widgets';
+import { clockOf, scaled, timerIdle, timerLeft, timerPress, timerSettle, timerStatus, type StepTimer as StepTimerState } from '../widgets';
 import { asImages, CardButton, Frame, Muted, Title } from './widget-kit';
 
 type Step = { text: string; timer_seconds?: number };
@@ -15,6 +15,8 @@ type Step = { text: string; timer_seconds?: number };
 const NUM = { fontVariant: ['tabular-nums' as const] };
 /** One line of step text; the timer is centred on it. */
 const LINE = 21;
+/** A step timer's pill. */
+const PILL = 28;
 
 /** A recipe: its pictures, servings that scale every amount, the ingredients,
  *  and the steps, each with its timer at the end of its first line; "Start
@@ -28,6 +30,11 @@ export function RecipeCard({ input }: { input: any }) {
   const [cooking, setCooking] = useState<number | null>(null);
   const images = asImages((input.images ?? []).filter((s: any) => typeof s === 'string').map((src: string) => ({ src })));
   const steps: Step[] = input.steps;
+  const timers = useStepTimers(steps);
+  const timer = (i: number, big?: boolean) => (
+    <StepTimer total={steps[i].timer_seconds ?? 0} state={timers.of(i)} now={timers.now} big={big}
+      onPress={() => timers.press(i)} onReset={() => timers.reset(i)} />
+  );
   const label = (text: string) => (
     <Text style={{ fontSize: 11, lineHeight: 16, fontWeight: '600', letterSpacing: 0.66, color: c.muted }}>{text.toUpperCase()}</Text>
   );
@@ -48,7 +55,7 @@ export function RecipeCard({ input }: { input: any }) {
           <View style={{ height: 3, borderRadius: 2, width: `${(100 * (cooking + 1)) / steps.length}%`, backgroundColor: c.ink }} />
         </View>
         <Text style={{ fontSize: 19, lineHeight: 28, minHeight: 84 }}>{s.text}</Text>
-        {!!s.timer_seconds && <View style={{ flexDirection: 'row' }}><StepTimer key={cooking} seconds={s.timer_seconds} big /></View>}
+        {!!s.timer_seconds && <View style={{ flexDirection: 'row' }}>{timer(cooking, true)}</View>}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
           <CardButton title={T('wgBack')} disabled={cooking === 0} onPress={() => setCooking(cooking - 1)} />
           <CardButton primary title={last ? T('wgDone') : T('wgNext')} onPress={() => setCooking(last ? null : cooking + 1)} />
@@ -92,10 +99,12 @@ export function RecipeCard({ input }: { input: any }) {
           <View key={i} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
             <Text style={{ width: 20, fontSize: 13, lineHeight: LINE, fontWeight: '600', color: c.muted, ...NUM }}>{i + 1}</Text>
             <Text style={{ flex: 1, fontSize: 14, lineHeight: LINE }}>{s.text}</Text>
-            {/* The timer's middle on the middle of the first line, however tall it is. */}
-            {!!s.timer_seconds && (
-              <View style={{ height: LINE, justifyContent: 'center', overflow: 'visible' }}>
-                <StepTimer seconds={s.timer_seconds} />
+                        {!!s.timer_seconds && (
+              // As tall as the pill, so the whole pill takes the tap (Android
+              // answers no touch outside its parent); pulled up by half the
+              // difference so it sits on the first line.
+              <View style={{ height: PILL, marginVertical: -(PILL - LINE) / 2, justifyContent: 'center' }}>
+                {timer(i)}
               </View>
             )}
           </View>
@@ -139,56 +148,78 @@ function Ring({ part, size, color, track }: { part: number; size: number; color:
   );
 }
 
-/** A step's timer, a control of the card's own type. Idle it says how long;
- *  running it counts down with a ring of what is left; paused it can go on or
- *  be reset; done it says so in the one accent, buzzes, is announced, and
- *  starts again on a tap. Its label says what a tap will do. */
-function StepTimer({ seconds, big }: { seconds: number; big?: boolean }) {
+/** Every step's timer of one recipe, kept by the recipe so the list and
+ *  cooking mode show the same ones. The clock is read on every tick and again
+ *  when the app comes back to the front: a phone in a pocket gets no ticks,
+ *  and its timers must still end when they end. A timer whose end has passed
+ *  is settled as done, with a buzz and one announcement. */
+function useStepTimers(steps: Step[]) {
   const T = useT();
-  const c = useColors();
-  const [left, setLeft] = useState(seconds);
-  const [running, setRunning] = useState(false);
+  const [timers, setTimers] = useState<Record<number, StepTimerState>>({});
+  const [now, setNow] = useState(() => Date.now());
+  const running = Object.values(timers).some((s) => s.endsAt != null);
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000);
-    return () => clearInterval(t);
+    const tick = () => setNow(Date.now());
+    const id = setInterval(tick, 250);
+    const sub = AppState?.addEventListener?.('change', (st) => { if (st === 'active') tick(); });
+    return () => { clearInterval(id); sub?.remove?.(); };
   }, [running]);
   useEffect(() => {
-    if (left > 0 || !running) return;
-    setRunning(false);
+    if (!Object.values(timers).some((s) => s.endsAt != null && timerLeft(s, now) === 0)) return;
+    setTimers((cur) => Object.fromEntries(Object.entries(cur).map(([k, s]) => [k, timerSettle(s, now)])));
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
     AccessibilityInfo?.announceForAccessibility?.(T('wgTimerFinished'));
-  }, [left, running]); // eslint-disable-line react-hooks/exhaustive-deps
-  const state = left === 0 ? 'done' : running ? 'running' : left < seconds ? 'paused' : 'idle';
+  }, [timers, now]); // eslint-disable-line react-hooks/exhaustive-deps
+  const total = (i: number) => steps[i].timer_seconds ?? 0;
+  const of = (i: number) => timers[i] ?? timerIdle(total(i));
+  const press = (i: number) => {
+    const at = Date.now();
+    setNow(at);
+    setTimers((cur) => ({ ...cur, [i]: timerPress(cur[i] ?? timerIdle(total(i)), total(i), at) }));
+  };
+  const reset = (i: number) => setTimers((cur) => ({ ...cur, [i]: timerIdle(total(i)) }));
+  return { of, now, press, reset };
+}
+
+/** A step's timer, a control of the card's own type. Idle it says how long;
+ *  running it counts down with a ring of what is left; paused it can go on or
+ *  be reset; done it says so in the one accent and starts again on a tap. Its
+ *  label says what a tap will do. Its state is the recipe's (`useStepTimers`). */
+function StepTimer({ total, state, now, onPress, onReset, big }: {
+  total: number; state: StepTimerState; now: number; onPress: () => void; onReset: () => void; big?: boolean;
+}) {
+  const T = useT();
+  const c = useColors();
+  const status = timerStatus(state, total, now);
+  const left = timerLeft(state, now);
   const time = clockOf(left);
-  const name = state === 'idle' ? T('wgTimerStart', { t: clockOf(seconds) })
-    : state === 'running' ? T('wgTimerPause', { t: time })
-      : state === 'paused' ? T('wgTimerResume', { t: time }) : T('wgTimerAgain');
-  const ink = state === 'done' ? c.warn : state === 'idle' ? c.text2 : c.ink;
+  const name = status === 'idle' ? T('wgTimerStart', { t: clockOf(total) })
+    : status === 'running' ? T('wgTimerPause', { t: time })
+      : status === 'paused' ? T('wgTimerResume', { t: time }) : T('wgTimerAgain');
+  const ink = status === 'done' ? c.warn : status === 'idle' ? c.text2 : c.ink;
   const glyph = big ? 16 : 14;
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
       {/* Reset to the left: the pill keeps its place at the end of the line. */}
-      {(state === 'paused' || state === 'done') && (
-        <Pressable accessibilityRole="button" accessibilityLabel={T('wgTimerReset')} hitSlop={8}
-          onPress={() => { setRunning(false); setLeft(seconds); }}
+      {(status === 'paused' || status === 'done') && (
+        <Pressable accessibilityRole="button" accessibilityLabel={T('wgTimerReset')} hitSlop={8} onPress={onReset}
           style={({ pressed }) => ({ width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center',
                                      backgroundColor: pressed ? c.fill : undefined })}>
           <Icon name="refresh" size={16} color={c.muted} />
         </Pressable>
       )}
-      <Pressable accessibilityRole="button" accessibilityLabel={name} testID="step-timer" hitSlop={8}
-        onPress={() => { if (state === 'done') { setLeft(seconds); setRunning(true); } else setRunning(!running); }}
+      <Pressable accessibilityRole="button" accessibilityLabel={name} testID="step-timer" hitSlop={8} onPress={onPress}
         style={({ pressed }) => ({
           flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: big ? 9 : 7,
-          minWidth: big ? 96 : 76, height: big ? 36 : 28, paddingLeft: big ? 12 : 9, paddingRight: big ? 15 : 11, borderRadius: 999,
+          minWidth: big ? 96 : 76, height: big ? 36 : PILL, paddingLeft: big ? 12 : 9, paddingRight: big ? 15 : 11, borderRadius: 999,
           // running: an ink edge, which reads on a light card where a fill alone does not
-          borderWidth: state === 'running' ? 1.5 : state === 'done' ? 0 : 1, borderColor: state === 'running' ? c.ink : c.lineStrong,
-          backgroundColor: state === 'done' ? c.warnBg : state === 'running' || pressed ? c.fill : undefined,
+          borderWidth: status === 'running' ? 1.5 : status === 'done' ? 0 : 1, borderColor: status === 'running' ? c.ink : c.lineStrong,
+          backgroundColor: status === 'done' ? c.warnBg : status === 'running' || pressed ? c.fill : undefined,
         })}>
-        {state === 'running' ? <Ring part={left / seconds} size={glyph} color={c.ink} track={c.lineStrong} />
-          : <Icon name={state === 'done' ? 'check' : 'play_arrow'} size={glyph} color={ink} />}
-        <Text style={{ fontSize: big ? 15 : 13, fontWeight: '500', color: ink, ...NUM }}>{state === 'done' ? T('wgTimerDone') : time}</Text>
+        {status === 'running' ? <Ring part={left / total} size={glyph} color={c.ink} track={c.lineStrong} />
+          : <Icon name={status === 'done' ? 'check' : 'play_arrow'} size={glyph} color={ink} />}
+        <Text style={{ fontSize: big ? 15 : 13, fontWeight: '500', color: ink, ...NUM }}>{status === 'done' ? T('wgTimerDone') : time}</Text>
       </Pressable>
     </View>
   );
