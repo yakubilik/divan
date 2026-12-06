@@ -1,6 +1,8 @@
 /** Pictures of every widget card, in both themes, from `fixtures/widgets.json`.
  *
- *     CHROME=/path/to/chrome node scripts/shot-widgets.cjs <out-dir>
+ *     CHROME=/path/to/chrome node scripts/shot-widgets.cjs <out-dir> [fixture-key]
+ *
+ *  With a fixture key (`recipe_display_v0`), that card alone, in both themes.
  *
  *  The cards are rendered as `test-widgets.cjs` renders them and photographed
  *  the way `shot-dashboard.cjs` photographs the Dashboard, with one change: the
@@ -32,7 +34,8 @@ const { View } = require('react-native');
 
 const F = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/widgets.json'), 'utf8'));
 const tool = (k) => `mcp__divan-widgets__${k.startsWith('chart_') ? 'chart_display_v0' : k}`;
-const PAGES = {
+const only = process.argv[3];
+const PAGES = only ? { [only.replace(/_display_v\d$|_v\d$/, '')]: [only] } : {
   'recipe-quiz': ['recipe_display_v0', 'quiz_display_v0'],
   'charts-compose': ['chart_line', 'chart_pie', 'message_compose_v1'],
   'weather-options-steps': ['weather_display_v0', 'options_card_display_v0', 'step_card_display_v0', 'link_preview_display_v0'],
@@ -43,9 +46,9 @@ R.words.real();
 for (const [page, keys] of Object.entries(PAGES)) {
   for (const scheme of ['light', 'dark']) {
     const markup = R.render(scheme, h(View, { style: { padding: 14, gap: 18 } },
-      keys.map((k) => h(Widget, { key: k, tool: tool(k), input: F[k], onSend: () => {} }))));
+      keys.map((k) => h(Widget, { key: k, tool: tool(k), input: F[k], shown: true, onSend: () => {} }))));
     // A line break in a card's text is a line break on the phone; HTML folds it.
-    console.log(photograph(markup.replace(/\n/g, '<br/>'), scheme, path.join(dir, `app-${page}-${scheme}.png`), 1700));
+    console.log(photograph(markup.replace(/\n/g, '<br/>'), scheme, path.join(dir, `app-${page}-${scheme}.png`), only ? 1400 : 1700));
   }
 }
 process.exit(0);

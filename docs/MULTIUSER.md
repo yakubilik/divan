@@ -132,6 +132,9 @@ Every field but `admin.user` is optional; the defaults are shown.
   the team door); `divan-person check` makes sure no person reaches them.
 - `people.first_port..last_port`, `admin.daemon_port` and `door.port` must
   lie inside `firewall.guard_ports`, the range the firewall divides.
+- `people.default_lang` (`en`, `tr`, empty by default) is written as
+  `default_lang` into a new person's `config.toml`: the language their panel and
+  app open in until they pick one. People already set up keep their own file.
 - `requests.aliases` installs `divan-request` under more names, for agents
   whose rules still name an older command.
 - `legacy` is for moving a computer that was set up by hand: `agents` are

@@ -30,7 +30,6 @@ import { boards } from './overview-fixture.js';
 import { ChatView } from '../src/components/ChatView';
 import { Modal } from '../src/components/Modal';
 import { ApprovalModal } from '../src/components/ApprovalModal';
-import { NewChat } from '../src/components/NewChat';
 import { ChatMenu } from '../src/components/ChatMenu';
 import { ChatDetails } from '../src/components/ChatDetails';
 import { Lightbox } from '../src/components/Lightbox';
@@ -149,7 +148,7 @@ const SCREENS: [string, React.ReactNode][] = [
   // the one screen here that can be shown with no machine answering as well.
   ['Shell', <Shell view="overview" onView={noop} fleet={board}>
     <Overview view={board} project={null} onProject={noop} onAsk={noop}
-      composer={<Composer view={board} onAsk={async () => {}} onOptions={noop} />} />
+      composer={<Composer view={board} onAsk={async () => {}} />} />
   </Shell>],
   // The chat place: the bar, the list and the chat, which is the composition
   // the panel is in most of the time and the one place the shell has to leave
@@ -236,7 +235,6 @@ const OVERLAYS: [string, React.ReactNode][] = [
   ['ApprovalModal', <ApprovalModal
     pending={pending() as any} chat={chat() as any} queued={2}
     onRespond={noop} onOpenChat={noop} onClose={noop} />],
-  ['NewChat', <NewChat hostKey="studio" initialAgent={null} onDone={noop} onClose={noop} />],
   ['ChatMenu', <ChatMenu
     chat={chat() as any} groups={groups() as any} onUpdate={noop} onDelete={noop} onClose={noop} />],
   ['ChatDetails', <ChatDetails
