@@ -25,3 +25,12 @@ hand on, which is the cut being tested.
 To replace it, point that script at a `stdout.log` under the queue's `runs/`
 directory and run `python scripts/audit.py` afterwards. A run log is nothing but
 absolute paths, and the audit is what notices when one of them is somebody's.
+
+## `wide-sequence.mmd`
+
+A sequence diagram about 1150 px wide, from a screenshot of a chat that showed
+only its left half. Both surfaces draw it to check that a drawing wider than the
+chat is shrunk to fit: `web/scripts/test-prose-ui.mjs` in the panel's frame,
+`app/scripts/diagram-page-live.cjs` on the phone's page. Its labels are data, so
+they stay in the language they were written in; the two `%%` lines around them
+are the audit's marker, which mermaid reads as comments.
