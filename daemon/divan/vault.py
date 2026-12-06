@@ -56,7 +56,7 @@ TIMEOUT_S = 15.0
 CLIENT = {"Bitwarden-Client-Name": "web", "Bitwarden-Client-Version": "2025.12.0", "Device-Type": "10"}
 #: Old passwords a changed item keeps, as Bitwarden's own clients do.
 HISTORY = 5
-#: Plain-text lengths; the server limits a sealed note to 10,000 characters.
+#: Plain-text sizes in UTF-8 bytes; the server limits a sealed note to 10,000 characters.
 MAX_LEN = {"name": 1000, "username": 1000, "password": 1000, "uri": 2000, "notes": 7000}
 #: The PBKDF2 rounds a server may ask for: below is not Bitwarden's, above
 #: would hold a thread for seconds on every sign-in.
@@ -182,6 +182,11 @@ def _http(method: str, url: str, body: Any, form: bool, headers: dict) -> tuple[
         return status, raw.decode(errors="replace")
 
 
+def _dicts(value: Any) -> list[dict]:
+    """The objects of a list in a server answer; anything else is skipped."""
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
 def _server_says(answer: Any) -> str:
     """The reason in an error answer, for the message the person reads."""
     if isinstance(answer, dict):
@@ -290,12 +295,13 @@ class Vault:
                                               {"email": email}, False, {})
         if status != 200 or not isinstance(pre, dict):
             raise VaultError(f"the vault did not answer the sign-in ({status})", "vault_unreachable")
+        pre = {k[:1].lower() + k[1:]: v for k, v in pre.items()}  # older servers capitalise
         if pre.get("kdf") not in (0, None):
             raise VaultError("this vault account uses Argon2; Divan signs in only with PBKDF2 accounts",
                              "vault_kdf")
         rounds = pre.get("kdfIterations")
         if not isinstance(rounds, int) or not ITERATIONS[0] <= rounds <= ITERATIONS[1]:
-            raise VaultError(f"the vault asks for {rounds} PBKDF2 rounds; Divan takes "
+            raise VaultError(f"the vault asks for {rounds if isinstance(rounds, int) else 'unknown'} PBKDF2 rounds; Divan takes "
                              f"{ITERATIONS[0]} to {ITERATIONS[1]}", "vault_kdf")
         password = await asyncio.to_thread(self._read, item)
         if not password:
@@ -327,7 +333,7 @@ class Vault:
         if not isinstance(sync, dict):
             raise VaultError("the vault answered something that is not a vault", "vault_refused")
         org_keys = {}
-        for org in (sync.get("profile") or {}).get("organizations") or []:
+        for org in _dicts((sync.get("profile") or {}).get("organizations")):
             if org.get("key") and org.get("status") == 2:  # confirmed members hold the key
                 try:
                     org_keys[org["id"]] = rsa_decrypt(self._private, org["key"])
@@ -352,8 +358,7 @@ class Vault:
             raise VaultError("an item holds text that is not UTF-8", "vault_crypto") from None
 
     def _logins(self, sync: dict) -> list[dict]:
-        return [c for c in sync.get("ciphers") or []
-                if c.get("type") == LOGIN and not c.get("deletedDate")]
+        return [c for c in _dicts(sync.get("ciphers")) if c.get("type") == LOGIN and not c.get("deletedDate")]
 
     def _find(self, sync: dict, item_id: str) -> dict | None:
         return next((c for c in self._logins(sync) if c.get("id") == item_id), None)
@@ -362,12 +367,12 @@ class Vault:
         """Every login item and the collections it may go into; no password."""
         async with self._lock:
             sync = await self._load()
-            orgs = {o["id"]: o.get("name") or "" for o in (sync.get("profile") or {}).get("organizations") or []
+            orgs = {o["id"]: str(o.get("name") or "") for o in _dicts((sync.get("profile") or {}).get("organizations"))
                     if o.get("id") in self._org_keys}
             collections = []
-            for c in sync.get("collections") or []:
+            for c in _dicts(sync.get("collections")):
                 key = self._org_keys.get(c.get("organizationId"))
-                if not key:
+                if not key or not isinstance(c.get("id"), str):
                     continue
                 try:
                     name = self._text(key, c.get("name"))
@@ -426,8 +431,8 @@ class Vault:
                 continue
             if not isinstance(v, str):
                 raise VaultError(f"{k} must be text", "vault_invalid")
-            if len(v) > most:
-                raise VaultError(f"{k} is longer than {most} characters", "vault_invalid")
+            if len(v.encode()) > most:
+                raise VaultError(f"{k} is too long", "vault_invalid")
             fields[k] = v.strip() if k in ("name", "username", "uri") else v
         for k in ("id", "collection_id"):
             if d.get(k) is not None and not isinstance(d[k], str):
@@ -449,7 +454,7 @@ class Vault:
     async def _add(self, sync: dict, fields: dict, collection_id: str) -> Any:
         org = None
         if collection_id:
-            coll = next((c for c in sync.get("collections") or [] if c.get("id") == collection_id), None)
+            coll = next((c for c in _dicts(sync.get("collections")) if c.get("id") == collection_id), None)
             if coll is None or coll.get("organizationId") not in self._org_keys:
                 raise VaultError("that collection is not one this account can use", "vault_invalid")
             if coll.get("readOnly"):

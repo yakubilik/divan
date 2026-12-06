@@ -3773,8 +3773,11 @@ class Server:
         item_id = str(d.get("id") or "")
         answer = await self.vault.reveal(item_id)
         # Masked from now on wherever else it turns up: an agent that printed
-        # `divan vault get` in a tool result, a message that quotes it.
-        secret_values.set_value(f"vault:{item_id}", answer["password"])
+        # `divan vault get` in a tool result, a message that quotes it. Kept by
+        # value, so an item's former password stays masked too.
+        for value in (answer["password"], answer["notes"]):
+            if value:
+                secret_values.set_value(f"vault:{hashlib.sha256(value.encode()).hexdigest()[:16]}", value)
         log.info("vault item %s opened on %s", item_id, dev.name)
         return answer
 

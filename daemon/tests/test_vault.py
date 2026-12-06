@@ -273,6 +273,20 @@ def test_rounds_out_of_range_are_refused_before_the_password_is_read(server):
     assert e.value.code == "vault_kdf" and read == []
 
 
+def test_an_older_server_with_capitalised_names_still_signs_in(server):
+    plain = server.__call__
+
+    def capitalised(method, url, body, form, headers):
+        status, answer = plain(method, url, body, form, headers)
+        if url.endswith("/prelogin"):
+            answer = {"Kdf": 0, "KdfIterations": ITERATIONS}
+        return status, answer
+
+    server.item("Mail", "me", "pw")
+    v = vault.Vault(lambda: CONF, read_secret=lambda item: PASSWORD, fetch=capitalised)
+    assert len(asyncio.run(v.listing())["items"]) == 1
+
+
 def test_a_hidden_password_stays_hidden(server):
     item = server.item("Board", "x", "pw-hidden", org=True, collections=["c1"])
     item["viewPassword"] = False
@@ -312,7 +326,8 @@ def test_every_address_written_carries_its_checksum(server):
 
 
 @pytest.mark.parametrize("data", [
-    {"name": ["a"]}, {"name": "x", "password": 5}, {"name": "x", "notes": "n" * 7001}, {"id": 3, "name": "x"},
+    {"name": ["a"]}, {"name": "x", "password": 5}, {"name": "x", "notes": "n" * 7001},
+    {"name": "x", "notes": "\u015f" * 3600}, {"id": 3, "name": "x"},
 ])
 def test_a_save_takes_only_text_of_sane_length(server, data):
     with pytest.raises(VaultError) as e:
@@ -324,16 +339,20 @@ def test_a_save_takes_only_text_of_sane_length(server, data):
 def test_a_revealed_password_is_masked_from_then_on():
     from divan.server import UNSCRUBBED_TYPES, Server
 
+    passwords = iter(["pw-revealed-123", "pw-changed-456"])
+
     class Stub:
         async def reveal(self, item_id):
-            return {"password": "pw-revealed-123", "notes": ""}
+            return {"password": next(passwords), "notes": "door code 4711"}
 
     srv = Server.__new__(Server)
     srv.vault = Stub()
     try:
         answer = asyncio.run(srv.h_vault_reveal(SimpleNamespace(name="phone"), {"id": "i1"}))
         assert answer["password"] == "pw-revealed-123" and "vault.reveal" in UNSCRUBBED_TYPES
-        assert "pw-revealed-123" not in secret_values.scrub("printed: pw-revealed-123")
+        asyncio.run(srv.h_vault_reveal(SimpleNamespace(name="phone"), {"id": "i1"}))
+        printed = secret_values.scrub("pw-revealed-123 pw-changed-456 door code 4711")
+        assert "pw-" not in printed and "4711" not in printed
     finally:
         secret_values.clear()
 
