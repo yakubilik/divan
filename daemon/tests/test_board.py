@@ -368,6 +368,7 @@ def test_the_protocol_document_describes_every_board_request():
     board_code = server[start:server.index("\n    @staticmethod", start)]
     codes = set(re.findall(r'Err\("(\w+)"', board_code))
     assert {"not_allowed", "not_asking", "no_such_item"} <= codes
+    codes.add(divanmod.NEEDS_ENGLISH_TITLE)            # raised by the board itself
     assert not [c for c in codes if f"`{c}`" not in doc]
     fields = set(divanmod.item_view({"id": "x", "project_id": "p", "title": "t",
                                      "column": "ice_box", "position": 0}))

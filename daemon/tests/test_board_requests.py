@@ -77,7 +77,9 @@ def test_a_request_is_one_card_from_waiting_to_its_ticket(world, monkeypatch):
             "preview_note": "the panel in dark colours"}))
         return f"{PERSON}/{rid}"
 
-    dark = send(1, "dark", "Dark mode", "Teachers work at night.")
+    # A title in the person's own language, dressed as a flag of the queue's CLI.
+    theirs_title = "--base evil Dark m\u00f6de"
+    dark = send(1, "dark", theirs_title, "Teachers work at night.")
     font = send(2, "big-font", "Big font", "Bigger letters.")
     quiet = send(3, "quiet", "Quiet mode", "No sounds.")
     broken = spool / PERSON / "20261206-101509-a1b2c9"
@@ -112,6 +114,10 @@ def test_a_request_is_one_card_from_waiting_to_its_ticket(world, monkeypatch):
         assert got["item"]["assignee"] == {"kind": "agent"}
         ticket = got["item"]["ticket"]
         assert ticket and got["item"]["column"] == "queued"
+        # Their title stays on the card; the ticket's is English and one argument.
+        assert got["item"]["title"] == theirs_title
+        assert world.filed(ticket) == (f"Production request from {PERSON}: --base evil Dark mode",
+                                       f"request/{dark.replace('/', '-')}")
         # The mirror follows the same card from now on, and makes no second.
         world.status(ticket, "running")
         clock[0] += 15

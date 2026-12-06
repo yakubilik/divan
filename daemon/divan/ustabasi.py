@@ -402,6 +402,36 @@ async def _cli(*args: str, stdin: str | None = None) -> str:
             raise ValueError(msg or "ustabasi refused")
         return msg
 
+
+#: Letters only Turkish uses among the languages a title is likely to be typed
+#: in, as the queue's own `cli.check_title` lists them. Escapes, so this file
+#: carries none of them.
+TURKISH_LETTERS = frozenset("\u00e7\u011f\u0131\u00f6\u015f\u00fc"
+                            "\u00c7\u011e\u0130\u00d6\u015e\u00dc")
+
+
+def check_title(title: str) -> str | None:
+    """Why the queue would refuse this title, or None: its `cli.check_title`,
+    asked before anything is filed.
+
+    A ticket's title becomes its branch name and its merge commit, so a queue
+    whose `artifact_language` is English (the default) takes no title with a
+    Turkish letter in it. Said again here rather than imported because the
+    queue is another program and may not be in this checkout at all;
+    `tests/test_board_language.py` holds the two to the same answers.
+    """
+    # The config the CLI itself will read: it inherits this daemon's environment.
+    cfg = _queue_config(os.environ.get("USTABASI_CONFIG"))
+    language = str(cfg.get("artifact_language") or "").strip()
+    if language.lower() != "en" and language not in ("", "English"):
+        return None
+    found = sorted(set(title) & TURKISH_LETTERS)
+    if not found:
+        return None
+    return ("a ticket's title is in English, because it becomes the branch name and the"
+            f" merge commit: this one contains {' '.join(found)}")
+
+
 # What `add` prints when it has queued something: `#41 queued: the title …`.
 QUEUED = re.compile(r"#(\d+)\s+queued\b")
 
@@ -1267,10 +1297,11 @@ def wants_chat(kind: str) -> bool:
     return bool(kind) and kind not in QUIET_KINDS
 
 
-def _queue_config() -> dict:
-    """The queue's config.json, next to its CLI; empty when there is none."""
+def _queue_config(path: str | None = None) -> dict:
+    """The queue's config.json, next to its CLI unless `path` names another;
+    empty when there is none."""
     try:
-        return json.loads((CLI.parent.parent / "config.json").read_text()) or {}
+        return json.loads(Path(path or CLI.parent.parent / "config.json").read_text()) or {}
     except (OSError, ValueError):
         return {}
 

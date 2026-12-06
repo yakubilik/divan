@@ -5146,9 +5146,9 @@ class Server:
             raise Err("bad_move", str(exc))
         # What the move starts, if anything: one rule for this request and
         # `board.item.move` (`divan.after_move`).
-        card, error = await divanmod.after_move(
+        card, error, code = await divanmod.after_move(
             self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
-        return {"card": card, "error": error}
+        return {"card": card, "error": error, "code": code}
 
     async def h_divan_card_update(self, dev: Device, d: dict) -> dict:
         """Rewrite a card's faces. Only the fields sent are touched.
@@ -5321,6 +5321,7 @@ class Server:
         return {
             "item": self._board_item(card),
             "summary": card["summary"],
+            "ticket_title": card["ticket_title"],
             "agent": ({"goal": card["agent"]["goal"],
                        "done_criteria": card["agent"]["done_criteria"]} if agent else None),
             "question": ({"text": card["agent_detail"], "since": card["agent_status_at"]}
@@ -5350,20 +5351,24 @@ class Server:
                 summary=str(d.get("summary") or ""), column=column, executor=executor,
                 machine=self.cfg.host_name, assignee=assignee,
                 priority=d.get("priority"), labels=d.get("labels"),
-                created_by=actor["key"])
+                created_by=actor["key"], ticket_title=d.get("ticket_title"))
+        except Err:                     # `needs_english_title`, not `bad_card`
+            raise
         except ValueError as exc:
             raise Err("bad_card", str(exc))
         return {"item": self._board_item(card)}
 
     async def h_board_item_update(self, dev: Device, d: dict) -> dict:
-        """Change an item's title, description, assignee, priority or labels.
-        Only what is sent is touched."""
+        """Change an item's title, description, ticket title, assignee,
+        priority or labels. Only what is sent is touched."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "edit")
-        fields = {k: d[k] for k in ("title", "summary", "assignee", "priority", "labels")
-                  if k in d}
+        fields = {k: d[k] for k in ("title", "summary", "ticket_title", "assignee",
+                                    "priority", "labels") if k in d}
         try:
             card = self.db.divan.edit_item(card["id"], actor["key"], **fields)
+        except Err:                     # `needs_english_title`, not `bad_card`
+            raise
         except ValueError as exc:
             raise Err("bad_card", str(exc))
         return {"item": self._board_item(card)}
@@ -5372,16 +5377,23 @@ class Server:
         """Move an item to a column, at a place in it. Into In Progress on the
         agent, it is filed with the queue, by the same rule as
         `divan.card.move`; that half failing leaves the move standing and says
-        why in `error`."""
+        why in `error`. The one thing asked first is a title the queue will
+        take: without one the item is refused where it is, so the client can
+        ask for the English title and send the same move again."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "move")
+        column = str(d.get("column") or "")
+        if divanmod.wants_ustabasi({**card, "column": column}):
+            divanmod.filing_title(card)             # raises `needs_english_title`
         try:
-            card = self.db.divan.move(card["id"], str(d.get("column") or ""),
-                                      d.get("position"), who=actor["key"])
+            card = self.db.divan.move(card["id"], column, d.get("position"),
+                                      who=actor["key"])
         except (ValueError, TypeError) as exc:
             raise Err("bad_move", str(exc))
-        card, error = await divanmod.after_move(
+        card, error, code = await divanmod.after_move(
             self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
+        if code:                        # the title was changed while it was being filed
+            raise Err(code, error)
         return {"item": self._board_item(card), "error": error}
 
     async def h_board_comment(self, dev: Device, d: dict) -> dict:

@@ -74,6 +74,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from . import ustabasi as ustabasimod
+from .errors import Err
 
 # ── the vocabulary ───────────────────────────────────────────────────────────
 
@@ -171,6 +172,9 @@ def column_for(ticket: dict) -> str:
 #: or three sentences; anything longer is the agent face, or it is a new card.
 MAX_TITLE = 160
 MAX_SUMMARY = 600
+
+#: The refusal of a card that would be filed with a title that is not English.
+NEEDS_ENGLISH_TITLE = "needs_english_title"
 
 #: The slug of the one row in `projects` that is not a product: where a card
 #: goes when no product owns its repository and no product answers to the name
@@ -386,7 +390,11 @@ CREATE TABLE IF NOT EXISTS cards (
   -- who wrote it down, by key; empty for a card the mirror made
   created_by TEXT DEFAULT '',
   -- `person/id` of the production request this card is, unique where set
-  request_ref TEXT
+  request_ref TEXT,
+  -- the title its ticket is filed with, in English. The human face may be in
+  -- the owner's language; a ticket's title ends up in git. Empty where the
+  -- card's own title is English already (`filing_title`).
+  ticket_title TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_cards_board ON cards(project_id, column, position);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cards_ustabasi ON cards(ustabasi_id)
@@ -456,7 +464,8 @@ ADDED_COLUMNS = {
     "cards": (("agent_detail", "TEXT DEFAULT ''"), ("agent_column", "TEXT"),
               ("seq", "INTEGER"), ("assignee", "TEXT DEFAULT ''"),
               ("priority", "TEXT DEFAULT 'none'"), ("labels", "TEXT DEFAULT '[]'"),
-              ("created_by", "TEXT DEFAULT ''"), ("request_ref", "TEXT")),
+              ("created_by", "TEXT DEFAULT ''"), ("request_ref", "TEXT"),
+              ("ticket_title", "TEXT DEFAULT ''")),
     "projects": (("summary", "TEXT DEFAULT ''"), ("kind", "TEXT DEFAULT ''"),
                  ("started_at", "REAL"), ("hidden", "INTEGER DEFAULT 0"),
                  ("stage", "TEXT DEFAULT ''"), ("key", "TEXT DEFAULT ''"),
@@ -712,6 +721,19 @@ def item_assignee(value, executor: str | None = None) -> tuple[str | None, str]:
         keep = executor if executor not in (None, "coding_agent") else "human"
         return keep, person_key(value.get("key"))
     raise ValueError("an assignee is a person or the agent")
+
+
+def card_ticket_title(value) -> str:
+    """The English title a card's ticket is filed with; empty is none.
+
+    Refused here with `needs_english_title`, and not only when the card is
+    filed: whoever is typing it is the one who can write it again.
+    """
+    text = " ".join(str(value or "").split())[:MAX_TITLE]
+    problem = ustabasimod.check_title(text)
+    if problem:
+        raise Err(NEEDS_ENGLISH_TITLE, problem)
+    return text
 
 
 def is_agent_item(card: dict) -> bool:
@@ -1465,7 +1487,8 @@ class Board:
                     ustabasi_id: int | None = None,
                     position: int | None = 0, *, assignee: str = "",
                     priority: Any = "none", labels: Any = None,
-                    created_by: str = "", request_ref: str | None = None) -> dict:
+                    created_by: str = "", request_ref: str | None = None,
+                    ticket_title: Any = "") -> dict:
         """A card, from the human face alone.
 
         Everything but the project and the title is optional, which is the
@@ -1499,7 +1522,8 @@ class Board:
         agent = agent or {}
         marks = {"assignee": person_key(assignee), "priority": card_priority(priority),
                  "labels": json.dumps(card_labels(labels)),
-                 "created_by": person_key(created_by), "request_ref": request_ref or None}
+                 "created_by": person_key(created_by), "request_ref": request_ref or None,
+                 "ticket_title": card_ticket_title(ticket_title)}
         now = time.time()
         row = {
             "id": new_id(), "project_id": project_id, "branch_id": b["id"],
@@ -1718,8 +1742,9 @@ class Board:
 
     def edit_item(self, card_id: str, who: str = "", **fields: Any) -> dict:
         """The company board's edit: the human face and the marks a board row
-        carries — `title`, `summary`, `assignee` (`{kind: person|agent, key?}`),
-        `priority`, `labels`. Only what is sent is touched.
+        carries — `title`, `summary`, `ticket_title`, `assignee` (`{kind:
+        person|agent, key?}`), `priority`, `labels`. Only what is sent is
+        touched.
 
         Each mark that changes is an event, `{from, to}`, by `who`; the face is
         not, because a title somebody fixed a typo in is not news. A card the
@@ -1738,6 +1763,8 @@ class Board:
             out["title"] = title[:MAX_TITLE]
         if "summary" in fields:
             out["summary"] = str(fields["summary"] or "").strip()[:MAX_SUMMARY]
+        if "ticket_title" in fields:
+            out["ticket_title"] = card_ticket_title(fields["ticket_title"])
         if "assignee" in fields:
             executor, key = item_assignee(fields["assignee"], card["executor"])
             if card["ustabasi_id"] and executor != "coding_agent":
@@ -2013,6 +2040,9 @@ class Board:
         somewhere. A card with no `agent_column` yet has never been placed:
         it is placed now, wherever its status says, which is how boards from
         before this rule come right on their first poll.
+
+        Never the title: the card's is a person's, in their language, and the
+        ticket's is the English one it was filed with (`filing_title`).
         """
         status, detail = self._status_of(ticket)
         target = column_for(ticket)
@@ -2096,6 +2126,7 @@ class Board:
             "labels": _json(r["labels"], []),
             "created_by": r["created_by"] or "",
             "request_ref": r["request_ref"],
+            "ticket_title": r["ticket_title"] or "",
         }
         if agent:
             # The second face, and only where it was asked for. A board of forty
@@ -2665,6 +2696,21 @@ def _constraints(written) -> list[str]:
     return out + [c for c in METHOD_CONSTRAINTS if c not in out]
 
 
+def filing_title(card: dict) -> str:
+    """The title a card's ticket is filed with, in English: its `ticket_title`,
+    else its own title where that will do.
+
+    A ticket's title becomes the branch name and the merge commit. A card whose
+    own title is in the owner's language and that nobody gave an English one is
+    refused with `needs_english_title`, and nothing is filed.
+    """
+    title = (card.get("ticket_title") or "").strip() or card["title"]
+    problem = ustabasimod.check_title(title)
+    if problem:
+        raise Err(NEEDS_ENGLISH_TITLE, f"{problem}. Give the card an English ticket title.")
+    return title
+
+
 def ticket_spec(card: dict, project: dict) -> dict:
     """The card, in the shape the queue's `add` takes.
 
@@ -2676,12 +2722,20 @@ def ticket_spec(card: dict, project: dict) -> dict:
     on falls back to the title — which is, after all, what done means on a card
     somebody wrote in a sentence.
 
+    The title is `filing_title`'s everywhere in here, and a summary that is not
+    in English stands in for nothing: what an agent is handed is English
+    whatever language the human face is in.
+
     The constraints are the card's own plus `METHOD_CONSTRAINTS`, which is the
     only place this daemon gets to say anything to the worker itself.
     """
     face = card.get("agent") or {}
-    goal = (face.get("goal") or "").strip() or (card["summary"] or "").strip() or card["title"]
-    done = list(face.get("done_criteria") or []) or [card["title"]]
+    title = filing_title(card)
+    summary = (card["summary"] or "").strip()
+    if ustabasimod.check_title(summary):
+        summary = ""
+    goal = (face.get("goal") or "").strip() or summary or title
+    done = list(face.get("done_criteria") or []) or [title]
     repo = card.get("repo") or (project.get("repos") or [None])[0]
     if not repo:
         raise ValueError("this project has no repository to work in")
@@ -2692,7 +2746,7 @@ def ticket_spec(card: dict, project: dict) -> dict:
     notes = (face.get("notes") or "").strip()
     if notes:
         card_spec["notes"] = notes
-    return {"title": card["title"], "repo": repo, "base_branch": "main",
+    return {"title": title, "repo": repo, "base_branch": "main",
             "card": card_spec}
 
 
@@ -2739,7 +2793,8 @@ async def file_with_ustabasi(board: Board, card_id: str,
 
 async def after_move(board: Board, card: dict,
                      is_allowed: Callable[[str], bool] | None = None,
-                     warn: Callable[..., None] | None = None) -> tuple[dict, str | None]:
+                     warn: Callable[..., None] | None = None,
+                     ) -> tuple[dict, str | None, str | None]:
     """What a move starts, once the card is where the finger put it: the one
     filing rule, shared by `divan.card.move` and `board.item.move`.
 
@@ -2748,9 +2803,10 @@ async def after_move(board: Board, card: dict,
     (`wants_ustabasi`). Either can fail on its own — no queue here, the CLI
     saying no — and then the move stands and the second value says why: a
     card that springs back under a thumb is worse than one carrying a line
-    saying why nothing started.
+    saying why nothing started. The third value is the refusal's code where it
+    has one: `needs_english_title`, which a client can put right by asking.
     """
-    error = None
+    error = code = None
     if wants_bumping(card):
         # The queue already holds this one, so the drag cannot start it —
         # there are only so many slots, and what runs is the queue's decision.
@@ -2774,5 +2830,6 @@ async def after_move(board: Board, card: dict,
             if warn:
                 warn("divan: filing %s with ustabasi: %s", card["id"], exc)
             error = str(exc)
+            code = exc.code if isinstance(exc, Err) else None
             card = board.get_card(card["id"]) or card
-    return card, error
+    return card, error, code
