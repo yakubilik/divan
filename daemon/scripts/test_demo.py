@@ -236,21 +236,20 @@ def main() -> None:
     (cwd / "README.md").write_text("# Sample app\n\nA small exmaple project.\n")
     (cwd / "main.py").write_text("print('hi')\n")
 
-    port = free_port()
     cfg = Config.load()
     cfg.bind = ["127.0.0.1"]
     cfg.allowed_roots = [str(projects)]
     cfg.auto_update = False
     cfg.demo = True
     _, token = cfg.add_device("test")
-
-    env = {"DIVAN_HOME": str(TMP / "rac"), "DIVAN_PORT": str(port), "PATH": str(bare),
-           "HOME": str(TMP / "home"), "PYTHONPATH": str(ROOT)}
     (TMP / "home").mkdir()
-    log = open(TMP / "daemon.log", "w")
-    proc = subprocess.Popen([sys.executable, "-m", "divan", "serve"],
-                            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
-    try:
+
+    def start(port: int):
+        env = {"DIVAN_HOME": str(TMP / "rac"), "DIVAN_PORT": str(port), "PATH": str(bare),
+               "HOME": str(TMP / "home"), "PYTHONPATH": str(ROOT)}
+        log = open(TMP / "daemon.log", "w")
+        proc = subprocess.Popen([sys.executable, "-m", "divan", "serve"],
+                                cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
         for _ in range(150):
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as r:
@@ -260,6 +259,18 @@ def main() -> None:
                 if proc.poll() is not None:
                     break
                 time.sleep(0.2)
+        return env, log, proc
+
+    # The free port is only free when picked: on a busy machine another process
+    # can take it before the daemon binds. That is the machine, not the demo, so
+    # pick another port and start again.
+    for attempt in range(3):
+        port = free_port()
+        env, log, proc = start(port)
+        if proc.poll() is None or "address already in use" not in (TMP / "daemon.log").read_text():
+            break
+        log.close()
+    try:
         check(proc.poll() is None, "the demo daemon starts with no CLI on PATH",
               (TMP / "daemon.log").read_text()[-500:])
         if proc.poll() is None:
