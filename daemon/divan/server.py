@@ -781,7 +781,9 @@ class Server:
             a.id: {k: v for k, v in
                    {"provider": a.provider, "label": a.label, "home": a.home,
                     "created_at": a.created_at, "imported": a.imported,
-                    "api_key": a.api_key, "expected_email": a.expected_email}.items() if v is not None}
+                    "api_key": a.api_key, "expected_email": a.expected_email,
+                    # the end of that key, which is nothing without it
+                    "key_expires_at": a.key_expires_at if a.api_key else None}.items() if v is not None}
             # The built-in account has no folder of its own, but its key or
             # rejected login identity must outlive a restart all the same.
             for a in self.accounts.values() if a.home or a.api_key or a.expected_email
@@ -4608,14 +4610,7 @@ class Server:
         if method == "api_key":
             if not key:
                 raise Err("key_required", "paste the key for that sign-in method")
-            async with self._credential_write(a):
-                a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
-                if ok:
-                    self.accounts[a.id] = a
-                    self._replace_account_quota(a.id, previous_identity)
-                    self._save_accounts()
-                    await self._refresh_account_chats(a.id)
-                    await self._discard_staged_signins(a)
+            a, ok, why = await self._keep_key(a, key, previous_identity)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -4633,11 +4628,29 @@ class Server:
                 await self._refresh_account_chats(a.id)
                 await self._discard_staged_signins(self.accounts[a.id])
 
+        async def keep_key(token, expires_at):
+            # Minutes later: the account as it is now, renamed or not.
+            return await self._keep_key(self.accounts.get(a.id, a), token, previous_identity, expires_at)
+
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
-                              captchas=self.captchas, install=install)
+                              captchas=self.captchas, install=install, keep_key=keep_key)
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
+
+    async def _keep_key(self, a: acct.Account, key: str, previous_identity: str | None,
+                        expires_at: float | None = None) -> tuple[acct.Account, bool, str]:
+        """Sign `a` in with a key, or with the token the token method made,
+        and keep it if the service takes it."""
+        async with self._credential_write(a):
+            a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key, expires_at)
+            if ok:
+                self.accounts[a.id] = a
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(a)
+        return a, ok, why
 
     @account_operation
     async def h_account_login_submit(self, dev: Device, d: dict) -> dict:

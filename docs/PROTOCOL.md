@@ -1161,7 +1161,7 @@ has no date says nothing about one rather than guessing.
 |---|---|---|
 | `account.list` | – | `{accounts: [{id, provider, label, logged_in, detail, plan, imported, has_key, expires_at, is_default}]}` |
 | `account.create` | `{provider, label}` | account |
-| `account.login` | `{account_id}` | `{started, provider, needs_code}` — the prompt goes **only to the asking socket** |
+| `account.login` | `{account_id, method?, email?, api_key?}` | `{started, provider, needs_code}` — the prompt goes **only to the asking socket**. `method` is one of the tool's `login_methods` ids, the first by default |
 | `account.login.submit` | `{account_id, code}` | – (Claude only) |
 | `account.login.cancel` | `{account_id}` | – |
 | `account.logout` | `{account_id}` | account |
@@ -1356,7 +1356,7 @@ cleanup says nothing about whether the provider still accepts either copy.
 macOS that sign-in is read from the keychain, and the `imported` flag is not
 kept for the built-in account.
 
-Events: `account.login.prompt {account_id, provider, url, url_host, code, needs_code, expires_at}`,
+Events: `account.login.prompt {account_id, provider, url, url_host, code, needs_code, expires_at, mail?, email?, finishing?, mail_error?, captcha_id?}`,
 `account.login.done {account_id, ok, detail, error, retryable}`, `tool.install.output {provider, line}`.
 Those three are **not durable** and go only to the device that asked.
 
@@ -1364,6 +1364,18 @@ Chat-to-account rules: an empty `chats.account_id` means the computer's own
 account. If the account was removed the turn is refused rather than quietly
 falling back to the default. Changing account resets `provider_session_id`,
 because the transcript store belongs to one account's folder.
+
+### The token method
+
+Claude's first `login_methods` entry, `token`, runs `claude setup-token`: the same
+page and code as a subscription sign-in (`needs_code`), but what the CLI prints at
+the end is a token that works for a year, where a sign-in ends after 30 days. It is
+kept as a pasted token is (`has_key`), with `expires_at` a year from when it was
+made. `email` is optional: with one, this computer's browser drives the page and
+the prompt asks only for the code Claude e-mails (`mail: true`), as for
+`subscription`; without one the link goes to the client and the code the page shows
+at the end is pasted back. The token itself never leaves the daemon: no event,
+error or log line carries it.
 
 ### Codex structured approvals
 
