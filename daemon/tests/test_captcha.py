@@ -236,3 +236,31 @@ def test_a_restart_closes_an_open_handover_as_dropped(tmp_path):
     db._c.close()
     db = DB(path)          # and once only
     assert len([e for e in db.events(chat["id"]) if e["event"] == "handover.closed"]) == 2
+
+
+def test_the_preamble_sends_sign_ins_and_codes_to_a_handover(tmp_path):
+    """Every agent is told: a captcha, a sign-in page or a 2FA code goes
+    through `divan handover`, never through a password asked for in the chat,
+    and the flags it names are the command's own."""
+    import subprocess
+    import sys
+
+    from divan import preamble
+    from divan.config import Config
+    from divan.providers.base import ProviderConfig
+
+    line = preamble.captcha_line()
+    assert f"{sys.executable} -m divan handover --reason captcha|login|code" in line
+    assert "never ask for a password or a code in the chat" in line
+    assert "`outcome: done`" in line and "never what they typed" in line
+    pc = ProviderConfig(model="opus", effort=None, perm_mode="ask", cwd=str(tmp_path), session_id=None)
+    for tool in ("claude", "codex"):
+        assert line in preamble.build(Config(), pc, tool), tool
+    helped = subprocess.run([sys.executable, "-m", "divan", "handover", "--help"], cwd=Path(__file__).parents[1],
+                            capture_output=True, text=True, timeout=60)
+    assert helped.returncode == 0, helped.stderr
+    for flag in ("--reason", "--url-match", "--port", "--selector", "--until", "--timeout"):
+        assert flag in helped.stdout, flag
+    for flag in ("--reason", "--url-match", "--port", "--until"):
+        assert flag in line, flag
+    assert "{captcha,login,code}" in helped.stdout
