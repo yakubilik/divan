@@ -45,8 +45,8 @@ let items = events.reduce((acc, e) => apply(acc, e), []);
 await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {} })));
 const cards = document.querySelectorAll('[data-widget]').length;
 const text = document.getElementById('root').textContent;
-// Links and images are drawn without a frame of their own; the rest each have one.
-assert.equal(cards, keys.length - 2, `cards drawn: ${cards}`);
+// Every card names itself, frame or not (links, pictures).
+assert.equal(cards, keys.length, `cards drawn: ${cards}`);
 for (const word of ['Shakshuka', 'Capitals of Europe', 'Monthly visitors', 'Moving Thursday', 'Lisbon', 'PostgreSQL',
                     'Pair the phone', 'Download Python', 'Which plan', 'Porto', 'Coffee nearby', 'Onde fica', 'A placeholder from a url']) {
   assert.ok(text.includes(word), word);
@@ -123,6 +123,46 @@ assert.deepEqual(marked(cardsNow[1]), [false, true, false], 'the later card show
 items = call(P + 'options_card_display_v0', opts).reduce((acc, e) => apply(acc, e), []);
 await act(async () => root.render(h(Timeline, { hostKey: 'h', items, onRespond: async () => {}, onSend })));
 assert.ok(!document.querySelector('[data-option="0"]').disabled);
+
+// A step's timer: a button whose name says what a press does, a live count,
+// paused with a reset beside it, and its end said once to a screen reader.
+const { Timer } = await import(pathToFileURL(join(out, 'src/components/Widget.js')));
+await act(async () => root.render(h(Timer, { seconds: 1 })));
+const tb = () => document.querySelector('.dv-wg-timer');
+assert.equal(tb().getAttribute('data-state'), 'idle');
+assert.equal(tb().getAttribute('aria-label'), 'Start a 0:01 timer');
+assert.ok(!document.querySelector('.dv-wg-reset'), 'nothing to reset yet');
+await act(async () => tb().click());
+assert.equal(tb().getAttribute('data-state'), 'running');
+assert.match(tb().getAttribute('aria-label'), /^Pause the timer/);
+assert.ok(tb().querySelector('svg circle'), 'a ring of what is left');
+await act(async () => { await new Promise((r) => setTimeout(r, 1300)); });
+assert.equal(tb().getAttribute('data-state'), 'done');
+assert.equal(document.querySelector('[role="status"]').textContent, 'Timer finished');
+assert.equal(tb().getAttribute('aria-label'), 'Timer done. Start it again');
+await act(async () => document.querySelector('.dv-wg-reset').click());
+assert.equal(tb().getAttribute('data-state'), 'idle');
+assert.equal(document.querySelector('[role="status"]').textContent, '');
+// Not monospace: the card's own type with figures that do not jump.
+assert.ok(!/monospace|Mono/.test(tb().getAttribute('style') ?? ''));
+
+// Start cooking: one step at a time, its timer with it, and back to the card.
+await act(async () => root.render(h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true, hostKey: 'h' })));
+const press = async (label) => {
+  const b = [...document.querySelectorAll('button')].find((x) => x.textContent === label || x.getAttribute('aria-label') === label);
+  assert.ok(b, label);
+  await act(async () => b.click());
+};
+await press('Start cooking');
+assert.ok(document.getElementById('root').textContent.includes('Step 1 of 4'));
+assert.ok(document.querySelector('.dv-wg-timer--big'), 'the step has its timer');
+for (let k = 0; k < 3; k++) await press('Next');
+assert.ok(document.getElementById('root').textContent.includes('Step 4 of 4'));
+await press('Done');
+assert.ok(document.getElementById('root').textContent.includes('Ingredients'), 'back to the card');
+await press('Start cooking');
+await press('Leave cooking mode');
+assert.ok(document.getElementById('root').textContent.includes('Ingredients'));
 
 // The quiz is checked here.
 await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input: F.quiz_display_v0, shown: true, hostKey: 'h' })));

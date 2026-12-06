@@ -1,11 +1,11 @@
 import { Component, useEffect, useMemo, useState } from 'react';
-import { C, R, chartPalette, useTheme } from '../lib/theme';
-import { Btn, Icon, P, Segment, mono } from '../ui/kit';
+import { C, chartPalette, useTheme } from '../lib/theme';
+import { Icon, P } from '../ui/kit';
 import { fileUrl } from '../lib/actions';
 import { sendError, t } from '../lib/i18n';
 import {
   axisOf, chartData, clockOf, composeUrl, draftText, flashcards, imageSource, mapsUrl, optionsAnswer, safeUrl,
-  scaled, shortNumber, siteOf, skyOf, slices, SKY_GLYPH, widgetOf,
+  scaled, shortNumber, siteOf, skyOf, slices, SKY_GLYPH, widgetOf, type WidgetName,
 } from '../lib/widgets';
 
 /** A card that throws while it is drawn is the step it would otherwise have
@@ -17,16 +17,18 @@ export class CardBoundary extends Component<{ fallback: React.ReactNode; childre
 }
 
 /** A widget tool call, drawn as its card: the phone's cards
- *  (`app/src/components/widget.tsx`), one size up and a little plainer.
- *  `lib/widgets.ts` says which calls are cards. `onSend` sends a message as
- *  the person: an options card's tap. */
+ *  (`app/src/components/widget.tsx`) at the panel's size, built from the
+ *  panel's own parts (`.dv-btn`, `.dv-seg`) and the `.dv-wg-*` rules in
+ *  `styles/divan-app.css`. `lib/widgets.ts` says which calls are cards.
+ *  `onSend` sends a message as the person: an options card's click. */
 export function Widget({ tool, input, shown, hostKey, answer, onSend }: {
   tool: string; input: any; shown: boolean; hostKey: string;
   /** An options card's answer: the person's next message, undefined while there is none. */
   answer?: string | null; onSend?: (text: string) => Promise<unknown>;
 }) {
   const img = (src: string) => imageSource(src, (p) => fileUrl(hostKey, p));
-  switch (widgetOf(tool, input, shown)) {
+  const name = widgetOf(tool, input, shown);
+  switch (name) {
     case 'chart_display_v0': return <Chart input={input} />;
     case 'quiz_display_v0': return <Quiz input={input} />;
     case 'recipe_display_v0': return <Recipe input={input} img={img} />;
@@ -44,28 +46,59 @@ export function Widget({ tool, input, shown, hostKey, answer, onSend }: {
   }
 }
 
-const frame: React.CSSProperties = {
-  background: C.surface, border: `1px solid ${C.border}`, borderRadius: R.card, padding: 16,
-  display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 640, minWidth: 0,
-};
-const title: React.CSSProperties = { fontSize: 16, fontWeight: 600, color: C.text };
-const muted: React.CSSProperties = { fontSize: 13, lineHeight: '19px', color: C.mute };
-const label: React.CSSProperties = { fontSize: 11, fontWeight: 600, letterSpacing: 0.6, textTransform: 'uppercase', color: C.mute };
-const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 10 };
-const link: React.CSSProperties = { color: 'inherit', textDecoration: 'none' };
-
-function Card({ children, gap, pad }: { children: React.ReactNode; gap?: number; pad?: number }) {
-  return <div data-widget style={{ ...frame, gap: gap ?? frame.gap, padding: pad ?? frame.padding }}>{children}</div>;
-}
-
-function CopyBtn({ text }: { text: string }) {
-  const [done, setDone] = useState(false);
+/** The card's frame. `data-widget` names it, for the tests and the pictures. */
+function Card({ name, children, tight, flush, label }: {
+  name: WidgetName; children: React.ReactNode; tight?: boolean; flush?: boolean; label?: string;
+}) {
   return (
-    <Btn onClick={() => { void navigator.clipboard?.writeText(text); setDone(true); setTimeout(() => setDone(false), 1400); }}>
-      <Icon path={done ? P.check : P.copy} size={14} color={C.text} />{done ? t('copied') : t('copy')}
-    </Btn>
+    <section data-widget={name} aria-label={label}
+      className={`dv-wg${tight ? ' dv-wg--tight' : ''}${flush ? ' dv-wg--flush' : ''}`}>
+      {children}
+    </section>
   );
 }
+
+function Head({ title, sub, meta, big }: { title?: string; sub?: string; meta?: React.ReactNode; big?: boolean }) {
+  if (!title && !sub && !meta) return null;
+  return (
+    <div className="dv-wg-head">
+      {title && <div className={`dv-wg-title${big ? ' dv-wg-title--big' : ''}`}>{title}</div>}
+      {sub && <div className="dv-wg-sub">{sub}</div>}
+      {meta && <div className="dv-wg-meta">{meta}</div>}
+    </div>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button type="button" className="dv-btn" aria-live="polite"
+      onClick={() => { void navigator.clipboard?.writeText(text); setDone(true); setTimeout(() => setDone(false), 1400); }}>
+      <Icon path={done ? P.check : P.copy} size={15} color="currentColor" />{done ? t('copied') : t('copy')}
+    </button>
+  );
+}
+
+/** Two or more views of one card: the panel's segmented control. */
+function Seg<K extends string>({ value, options, onChange }: { value: K; options: { key: K; label: string }[]; onChange: (k: K) => void }) {
+  return (
+    <div className="dv-seg" role="group">
+      {options.map((o) => (
+        <button key={o.key} type="button" aria-pressed={o.key === value} onClick={() => onChange(o.key)}>{o.label}</button>
+      ))}
+    </div>
+  );
+}
+
+function Progress({ at, of }: { at: number; of: number }) {
+  return (
+    <div className="dv-wg-progress" role="progressbar" aria-valuemin={0} aria-valuemax={of} aria-valuenow={at}>
+      <span style={{ width: `${of ? (100 * at) / of : 0}%` }} />
+    </div>
+  );
+}
+
+// ── chart ───────────────────────────────────────────────────────────────────
 
 function Chart({ input }: { input: any }) {
   const { scheme } = useTheme();
@@ -75,55 +108,62 @@ function Chart({ input }: { input: any }) {
   // Capped: a thousand points would be a thousand shapes (`chartData`).
   const { series, labels } = chartData(input, t('wgOther'));
   const unit = input.unit ?? '';
-  const W = 560, H = 220, L = 44, B = 24;
+  const W = 600, H = pie ? 220 : 240, L = 40, B = 26;
   const total = series[0].values.reduce((a, v) => a + Math.max(0, v), 0);
-  const legend = pie ? labels.map((l, i) => ({ name: `${l}  ${shortNumber(series[0].values[i])}${unit} · ${total ? Math.round(100 * series[0].values[i] / total) : 0}%`, color: color(i) }))
-    : series.length > 1 || series[0].name ? series.map((s, i) => ({ name: s.name || `#${i + 1}`, color: color(i) })) : [];
+  const legend = pie
+    ? labels.map((l, i) => ({ name: l, value: `${shortNumber(series[0].values[i])}${unit}`,
+                              share: `${total ? Math.round((100 * series[0].values[i]) / total) : 0}%`, color: color(i) }))
+    : series.length > 1 || series[0].name
+      ? series.map((s, i) => ({ name: s.name || `#${i + 1}`, value: '', share: '', color: color(i) })) : [];
   let plot: React.ReactNode;
   if (pie) {
     const r = H / 2 - 4;
-    plot = slices(series[0].values, W / 2, H / 2, r, input.type === 'donut' ? r * 0.58 : 0)
-      .map((d, i) => <path key={i} d={d} fill={color(i)} stroke={C.surface} strokeWidth={1.5} />);
+    plot = slices(series[0].values, W / 2, H / 2, r, input.type === 'donut' ? r * 0.6 : 0)
+      .map((d, i) => <path key={i} d={d} fill={color(i)} stroke={C.surface} strokeWidth={2}><title>{`${labels[i]}: ${series[0].values[i]}${unit}`}</title></path>);
   } else {
     const axis = axisOf(series.flatMap((s) => s.values));
-    const ph = H - B - 6, pw = W - L - 4;
-    const y = (v: number) => 6 + ph - ((v - axis.min) / (axis.max - axis.min)) * ph;
+    const ph = H - B - 8, pw = W - L - 8;
+    const y = (v: number) => 8 + ph - ((v - axis.min) / (axis.max - axis.min)) * ph;
     const band = pw / labels.length;
     const x = (i: number) => L + band * i + band / 2;
     const every = Math.ceil(labels.length / 8);
-    const bw = Math.max(2, (band * 0.7) / series.length);
+    const bw = Math.max(2, (band * 0.64) / series.length);
     plot = (
       <>
         {axis.ticks.map((tk) => (
           <g key={tk}>
-            <line x1={L} x2={W - 4} y1={y(tk)} y2={y(tk)} stroke={C.border} />
-            <text x={L - 6} y={y(tk) + 4} fontSize={11} fill={C.mute} textAnchor="end">{shortNumber(tk)}</text>
+            <line x1={L} x2={W - 8} y1={y(tk)} y2={y(tk)} stroke={C.hair} strokeDasharray={tk === 0 ? undefined : '2 4'} />
+            <text x={L - 8} y={y(tk) + 4} fontSize={11.5} fill={C.mute} textAnchor="end">{shortNumber(tk)}</text>
           </g>
         ))}
-        {labels.map((l, i) => (i % every ? null : <text key={i} x={x(i)} y={H - 6} fontSize={11} fill={C.mute} textAnchor="middle">{l}</text>))}
+        {labels.map((l, i) => (i % every ? null : <text key={i} x={x(i)} y={H - 6} fontSize={11.5} fill={C.mute} textAnchor="middle">{l}</text>))}
         {input.type === 'bar'
           ? series.map((s, k) => s.values.map((v, i) => {
             const top = y(Math.max(0, v)), bot = y(Math.min(0, v));
-            return <rect key={`${k}-${i}`} x={x(i) - (bw * series.length) / 2 + k * bw} y={top} width={bw - 1} height={Math.max(1, bot - top)} rx={2} fill={color(k)}><title>{`${labels[i]}: ${v}${unit}`}</title></rect>;
+            return <rect key={`${k}-${i}`} x={x(i) - (bw * series.length) / 2 + k * bw + 1} y={top} width={bw - 2} height={Math.max(1, bot - top)} rx={3} fill={color(k)}><title>{`${labels[i]}: ${v}${unit}`}</title></rect>;
           }))
           : series.map((s, k) => (
             <g key={k}>
-              <polyline points={s.values.map((v, i) => `${x(i)},${y(v)}`).join(' ')} fill="none" stroke={color(k)} strokeWidth={2} strokeLinejoin="round" />
-              {s.values.map((v, i) => <circle key={i} cx={x(i)} cy={y(v)} r={3} fill={color(k)}><title>{`${labels[i]}: ${v}${unit}`}</title></circle>)}
+              <polyline points={s.values.map((v, i) => `${x(i)},${y(v)}`).join(' ')} fill="none" stroke={color(k)} strokeWidth={2.25} strokeLinejoin="round" strokeLinecap="round" />
+              {labels.length <= 24 && s.values.map((v, i) => <circle key={i} cx={x(i)} cy={y(v)} r={3.5} fill={color(k)} stroke={C.surface} strokeWidth={1.5}><title>{`${labels[i]}: ${v}${unit}`}</title></circle>)}
             </g>
           ))}
       </>
     );
   }
   return (
-    <Card>
-      {!!input.title && <div style={title}>{input.title}</div>}
-      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto' }} role="img" aria-label={input.title || 'chart'}>{plot}</svg>
+    <Card name="chart_display_v0">
+      <Head title={input.title} />
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block', fontVariantNumeric: 'tabular-nums' }}
+        role="img" aria-label={input.title || t('wgChart')}>{plot}</svg>
       {legend.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 18px' }}>
           {legend.map((l, i) => (
-            <span key={i} style={{ ...row, gap: 6, fontSize: 12.5, color: C.text2 }}>
-              <span style={{ width: 10, height: 10, borderRadius: 3, background: l.color }} />{l.name}
+            <span key={i} className="dv-wg-num" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, color: C.text2 }}>
+              <span style={{ width: 9, height: 9, borderRadius: 3, background: l.color, flex: 'none' }} />
+              <span style={{ color: C.text }}>{l.name}</span>
+              {l.value && <span>{l.value}</span>}
+              {l.share && <span style={{ color: C.mute }}>{l.share}</span>}
             </span>
           ))}
         </div>
@@ -132,159 +172,272 @@ function Chart({ input }: { input: any }) {
   );
 }
 
+// ── quiz ────────────────────────────────────────────────────────────────────
+
 function Quiz({ input }: { input: any }) {
   const questions: any[] = input.questions ?? [];
   const cards = useMemo(() => flashcards(input), [input]);
-  const [mode, setMode] = useState(questions.length ? t('wgQuiz') : t('wgFlashcards'));
-  const [at, setAt] = useState(0);
-  const [chosen, setChosen] = useState<(number | null)[]>(() => questions.map(() => null));
-  const [card, setCard] = useState(0);
-  const [back, setBack] = useState(false);
-  const score = chosen.filter((x, i) => x === questions[i]?.answer).length;
-  let body: React.ReactNode;
-  if (mode === t('wgFlashcards')) {
-    body = (
-      <>
-        <button type="button" onClick={() => setBack(!back)} style={{
-          minHeight: 140, borderRadius: R.card, border: `1px solid ${C.borderStrong}`, cursor: 'pointer', padding: 20,
-          background: back ? C.surface2 : C.surface, color: C.text, fontSize: back ? 14 : 16, whiteSpace: 'pre-wrap',
-        }}>{back ? cards[card].back : cards[card].front}{!back && <div style={{ ...muted, marginTop: 8 }}>{t('wgTapToFlip')}</div>}</button>
-        <div style={{ ...row, justifyContent: 'space-between' }}>
-          <Btn disabled={card === 0} onClick={() => { setCard(card - 1); setBack(false); }}>{t('wgBack')}</Btn>
-          <span style={muted}>{t('wgCardOf', { n: card + 1, total: cards.length })}</span>
-          <Btn kind="primary" disabled={card === cards.length - 1} onClick={() => { setCard(card + 1); setBack(false); }}>{t('wgNext')}</Btn>
-        </div>
-      </>
-    );
-  } else if (at >= questions.length) {
-    body = (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: 12 }}>
-        <div style={{ fontSize: 34, fontWeight: 300, color: C.text }}>{`${score}/${questions.length}`}</div>
-        <div style={muted}>{t('wgScore', { n: score, total: questions.length })}</div>
-        <Btn onClick={() => { setChosen(questions.map(() => null)); setAt(0); }}>{t('wgAgain')}</Btn>
-      </div>
-    );
-  } else {
-    const q = questions[at], pick = chosen[at], answered = pick != null;
-    body = (
-      <>
-        <div style={muted}>{t('wgQuestionOf', { n: at + 1, total: questions.length })}</div>
-        <div style={{ fontSize: 15, fontWeight: 500, color: C.text }}>{q.question}</div>
-        {q.options.map((o: string, i: number) => {
-          const right = answered && i === q.answer, wrong = answered && i === pick && !right;
-          return (
-            <button key={i} type="button" disabled={answered} data-option={i}
-              onClick={() => setChosen((cur) => cur.map((x, k) => (k === at ? i : x)))}
-              style={{ textAlign: 'left', padding: '10px 12px', borderRadius: R.btn, cursor: answered ? 'default' : 'pointer', fontSize: 14,
-                       border: `1px solid ${right ? C.ok : wrong ? C.danger : C.border}`,
-                       background: right ? C.okBg : wrong ? C.dangerBg : 'transparent', color: right ? C.ok : wrong ? C.danger : C.text }}>{o}</button>
-          );
-        })}
-        {answered && q.explanation && <div style={muted}>{q.explanation}</div>}
-        <div style={{ ...row, justifyContent: 'flex-end' }}>
-          <Btn kind="primary" disabled={!answered} onClick={() => setAt(at + 1)}>{at === questions.length - 1 ? t('wgSeeScore') : t('wgNext')}</Btn>
-        </div>
-      </>
-    );
-  }
+  const [mode, setMode] = useState<'quiz' | 'cards'>(questions.length ? 'quiz' : 'cards');
   return (
-    <Card>
-      {!!input.title && <div style={title}>{input.title}</div>}
-      {questions.length > 0 && <Segment value={mode} options={[t('wgQuiz'), t('wgFlashcards')]} onChange={setMode} />}
-      {body}
+    <Card name="quiz_display_v0">
+      <Head title={input.title} />
+      {questions.length > 0 && (
+        <Seg value={mode} onChange={setMode} options={[{ key: 'quiz', label: t('wgQuiz') }, { key: 'cards', label: t('wgFlashcards') }]} />
+      )}
+      {mode === 'quiz' ? <QuizRun questions={questions} /> : <Cards cards={cards} />}
     </Card>
   );
 }
 
-function Timer({ seconds }: { seconds: number }) {
+function QuizRun({ questions }: { questions: any[] }) {
+  const [at, setAt] = useState(0);
+  const [chosen, setChosen] = useState<(number | null)[]>(() => questions.map(() => null));
+  const score = chosen.filter((x, i) => x === questions[i]?.answer).length;
+  if (at >= questions.length) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '12px 0 4px' }}>
+        <div className="dv-wg-num" style={{ fontSize: 40, lineHeight: '44px', fontWeight: 300, letterSpacing: '-.02em' }}>
+          {score}<span style={{ color: C.mute }}>/{questions.length}</span>
+        </div>
+        <div className="dv-wg-sub" role="status">{t('wgScore', { n: score, total: questions.length })}</div>
+        <button type="button" className="dv-btn" style={{ marginTop: 6 }}
+          onClick={() => { setChosen(questions.map(() => null)); setAt(0); }}>{t('wgAgain')}</button>
+      </div>
+    );
+  }
+  const q = questions[at], pick = chosen[at], answered = pick != null;
+  return (
+    <div className="dv-wg-section" style={{ gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <span className="dv-wg-meta">{t('wgQuestionOf', { n: at + 1, total: questions.length })}</span>
+        <div style={{ flex: 1 }}><Progress at={at + (answered ? 1 : 0)} of={questions.length} /></div>
+      </div>
+      <div style={{ fontSize: 15.5, lineHeight: '23px', fontWeight: 500, margin: '2px 0 4px' }}>{q.question}</div>
+      {q.options.map((o: string, i: number) => {
+        const right = answered && i === q.answer, wrong = answered && i === pick && !right;
+        return (
+          <button key={i} type="button" className="dv-wg-choice" disabled={answered} data-option={i}
+            data-right={right || undefined} data-wrong={wrong || undefined}
+            data-quiet={answered && !right && !wrong ? true : undefined}
+            onClick={() => setChosen((cur) => cur.map((x, k) => (k === at ? i : x)))}>
+            <span className="dv-wg-choice-text">{o}</span>
+            {right && <Icon path={P.check} size={16} color={C.ok} />}
+            {wrong && <Icon path={P.x} size={16} color={C.danger} />}
+          </button>
+        );
+      })}
+      {answered && q.explanation && <div className="dv-wg-sub" role="status">{q.explanation}</div>}
+      <div className="dv-wg-actions" style={{ justifyContent: 'flex-end', marginTop: 2 }}>
+        <button type="button" className="dv-btn dv-btn--primary" disabled={!answered} onClick={() => setAt(at + 1)}>
+          {at === questions.length - 1 ? t('wgSeeScore') : t('wgNext')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Cards({ cards }: { cards: { front: string; back: string }[] }) {
+  const [at, setAt] = useState(0);
+  const [back, setBack] = useState(false);
+  const go = (to: number) => { setAt(to); setBack(false); };
+  const c = cards[at];
+  return (
+    <div className="dv-wg-section" style={{ gap: 12 }}>
+      <button type="button" aria-pressed={back} onClick={() => setBack(!back)} style={{
+        appearance: 'none', font: 'inherit', color: 'inherit', minHeight: 160, padding: '24px 28px', borderRadius: 16, border: 0,
+        background: back ? C.surface2 : 'transparent', boxShadow: `inset 0 0 0 1px ${C.borderStrong}`, cursor: 'pointer',
+        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, textAlign: 'center',
+      }}>
+        <span style={{ fontSize: back ? 14.5 : 17, lineHeight: back ? '22px' : '25px', fontWeight: back ? 400 : 500, whiteSpace: 'pre-wrap' }}>
+          {back ? c.back : c.front}
+        </span>
+        {!back && <span className="dv-wg-meta">{t('wgTapToFlip')}</span>}
+      </button>
+      <div className="dv-wg-actions dv-wg-actions--split">
+        <button type="button" className="dv-btn" disabled={at === 0} onClick={() => go(at - 1)}>{t('wgBack')}</button>
+        <span className="dv-wg-meta">{t('wgCardOf', { n: at + 1, total: cards.length })}</span>
+        <button type="button" className="dv-btn dv-btn--primary" disabled={at === cards.length - 1} onClick={() => go(at + 1)}>{t('wgNext')}</button>
+      </div>
+    </div>
+  );
+}
+
+// ── recipe ──────────────────────────────────────────────────────────────────
+
+/** How full a timer's ring is: the part still to run. */
+function Ring({ part, size = 14 }: { part: number; size?: number }) {
+  const r = size / 2 - 1.5, len = 2 * Math.PI * r;
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={C.hair} strokeWidth={2} />
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"
+        strokeDasharray={`${Math.max(0, part) * len} ${len}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} />
+    </svg>
+  );
+}
+
+/** A step's timer, a control of the card's own type. Idle it says how long;
+ *  running it counts down with a ring of what is left; paused it can go on or
+ *  be reset; done it says so in the one accent and starts again on a click.
+ *  Its name says what a click will do, and the end is announced once. */
+export function Timer({ seconds, big }: { seconds: number; big?: boolean }) {
   const [left, setLeft] = useState(seconds);
   const [running, setRunning] = useState(false);
+  const [said, setSaid] = useState('');
   useEffect(() => {
     if (!running) return;
     const id = setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000);
     return () => clearInterval(id);
   }, [running]);
-  useEffect(() => { if (left === 0) setRunning(false); }, [left]);
+  useEffect(() => {
+    if (left > 0 || !running) return;
+    setRunning(false);
+    setSaid(t('wgTimerFinished'));
+  }, [left, running]);
+  const state = left === 0 ? 'done' : running ? 'running' : left < seconds ? 'paused' : 'idle';
+  const time = clockOf(left);
+  const name = state === 'idle' ? t('wgTimerStart', { t: clockOf(seconds) })
+    : state === 'running' ? t('wgTimerPause', { t: time })
+      : state === 'paused' ? t('wgTimerResume', { t: time }) : t('wgTimerAgain');
+  const press = () => {
+    setSaid('');
+    if (state === 'done') { setLeft(seconds); setRunning(true); } else setRunning(!running);
+  };
+  const glyph = big ? 16 : 14;
   return (
-    <button type="button" onClick={() => { if (left === 0) setLeft(seconds); setRunning(left === 0 || !running); }}
-      style={{ ...row, ...mono, gap: 6, alignSelf: 'flex-start', fontSize: 12, padding: '3px 10px', borderRadius: 999, border: 'none', cursor: 'pointer',
-               background: running ? C.accent : left === 0 ? C.warnBg : C.surface2, color: running ? C.onAccent : C.text }}>
-      <Icon path={running ? P.stop : P.play} size={11} color={running ? C.onAccent : C.text} />{clockOf(left)}
-    </button>
+    <span className="dv-wg-timer-box">
+      {/* Reset to the left: the pill keeps its place at the end of the line. */}
+      {(state === 'paused' || state === 'done') && (
+        <button type="button" className="dv-wg-reset" aria-label={t('wgTimerReset')} title={t('wgTimerReset')}
+          onClick={() => { setRunning(false); setLeft(seconds); setSaid(''); }}>
+          <span className="dv-wg-face"><Icon path={P.undo} size={14} color="currentColor" /></span>
+        </button>
+      )}
+      <button type="button" className={`dv-wg-timer${big ? ' dv-wg-timer--big' : ''}`} data-state={state}
+        aria-label={name} title={name} onClick={press}>
+        <span className="dv-wg-face">
+          {state === 'running' ? <Ring part={left / seconds} size={glyph} />
+            : <Icon path={state === 'done' ? P.check : P.play} size={glyph - 2} color="currentColor" />}
+          <span aria-hidden="true">{state === 'done' ? t('wgTimerDone') : time}</span>
+        </span>
+      </button>
+      <span className="dv-wg-sr" role="status" aria-live="polite">{said}</span>
+    </span>
   );
 }
 
 function Recipe({ input, img }: { input: any; img: (s: string) => string | null }) {
   const base = Number.isInteger(input.servings) && input.servings > 0 ? input.servings : undefined;
   const [servings, setServings] = useState(base ?? 1);
+  const [cooking, setCooking] = useState<number | null>(null);
   const images = (input.images ?? []).map((s: any) => (typeof s === 'string' ? img(s) : null)).filter(Boolean) as string[];
-  return (
-    <Card>
-      {images.length > 0 && (
-        <div style={{ display: 'flex', gap: 6, overflowX: 'auto' }}>
-          {images.map((s) => <img key={s} src={s} alt="" style={{ height: 160, borderRadius: R.media, objectFit: 'cover' }} />)}
-        </div>
-      )}
-      <div>
-        <div style={{ ...title, fontSize: 18 }}>{input.title}</div>
-        {input.description && <div style={muted}>{input.description}</div>}
-        {input.time && <div style={{ ...muted, fontSize: 12 }}>{input.time}</div>}
-      </div>
-      {base != null && (
-        <div style={row}>
-          <span style={{ flex: 1, fontSize: 14, color: C.text }}>{t('wgServings')}</span>
-          <Btn disabled={servings <= 1} onClick={() => setServings(servings - 1)}>−</Btn>
-          <span style={{ minWidth: 20, textAlign: 'center', fontWeight: 600, color: C.text }}>{servings}</span>
-          <Btn onClick={() => setServings(servings + 1)}>+</Btn>
-        </div>
-      )}
-      <div style={label}>{t('wgIngredients')}</div>
-      <div>
-        {input.ingredients.map((x: any, i: number) => (
-          <div key={i} style={{ ...row, padding: '6px 0', borderBottom: `1px solid ${C.border}`, fontSize: 14, color: C.text }}>
-            <span style={{ minWidth: 72, fontWeight: 600 }}>{[scaled(x.amount, base, servings), x.unit].filter(Boolean).join(' ')}</span>
-            <span>{x.name}</span>
+  const steps: { text: string; timer_seconds?: number }[] = input.steps;
+  if (cooking != null) {
+    const s = steps[cooking];
+    const last = cooking === steps.length - 1;
+    return (
+      <Card name="recipe_display_v0" label={input.title}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="dv-wg-head" style={{ flex: 1 }}>
+            <div className="dv-wg-meta">{input.title}</div>
+            <div className="dv-wg-title">{t('wgStepOf', { n: cooking + 1, total: steps.length })}</div>
           </div>
-        ))}
+          <button type="button" className="dv-wg-reset" aria-label={t('wgExitCooking')} title={t('wgExitCooking')}
+            onClick={() => setCooking(null)}><span className="dv-wg-face"><Icon path={P.x} size={15} color="currentColor" /></span></button>
+        </div>
+        <Progress at={cooking + 1} of={steps.length} />
+        <div aria-live="polite" style={{ fontSize: 19, lineHeight: '28px', letterSpacing: '-.005em', minHeight: 84 }}>{s.text}</div>
+        {s.timer_seconds! > 0 && <div><Timer key={cooking} seconds={s.timer_seconds!} big /></div>}
+        <div className="dv-wg-actions dv-wg-actions--split">
+          <button type="button" className="dv-btn" disabled={cooking === 0} onClick={() => setCooking(cooking - 1)}>{t('wgBack')}</button>
+          <button type="button" className="dv-btn dv-btn--primary"
+            onClick={() => setCooking(last ? null : cooking + 1)}>{last ? t('wgDone') : t('wgNext')}</button>
+        </div>
+      </Card>
+    );
+  }
+  return (
+    <Card name="recipe_display_v0" label={input.title}>
+      {images.length > 0 && (
+        <div style={{ display: 'flex', gap: 8, overflowX: 'auto', margin: '-2px -4px 0' }}>
+          {images.map((s) => <img key={s} src={s} alt="" style={{ height: 168, borderRadius: 12, objectFit: 'cover', flex: 'none' }} />)}
+        </div>
+      )}
+      <Head big title={input.title} sub={input.description}
+        meta={input.time ? <><Icon path={P.clock} size={13} color="currentColor" />{input.time}</> : undefined} />
+      {base != null && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 0', boxShadow: `inset 0 1px 0 ${C.hair}, inset 0 -1px 0 ${C.hair}` }}>
+          <span style={{ flex: 1, fontWeight: 500 }}>{t('wgServings')}</span>
+          <span className="dv-wg-stepper">
+            <button type="button" aria-label={t('wgFewer')} disabled={servings <= 1} onClick={() => setServings(servings - 1)}><span className="dv-wg-face">−</span></button>
+            <output aria-live="polite">{servings}</output>
+            <button type="button" aria-label={t('wgMore')} onClick={() => setServings(servings + 1)}><span className="dv-wg-face">+</span></button>
+          </span>
+        </div>
+      )}
+      <div className="dv-wg-section" style={{ gap: 2 }}>
+        <div className="dv-wg-label">{t('wgIngredients')}</div>
+        <table className="dv-wg-table">
+          <tbody>
+            {input.ingredients.map((x: any, i: number) => (
+              <tr key={i}>
+                <td className="dv-wg-amount">{[scaled(x.amount, base, servings), x.unit].filter(Boolean).join(' ')}</td>
+                <td>{x.name}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-      <div style={label}>{t('wgSteps')}</div>
-      <ol style={{ margin: 0, paddingLeft: 22, display: 'flex', flexDirection: 'column', gap: 10, color: C.text, fontSize: 14, lineHeight: '20px' }}>
-        {input.steps.map((s: any, i: number) => (
-          <li key={i}><div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>{s.text}{s.timer_seconds > 0 && <Timer seconds={s.timer_seconds} />}</div></li>
-        ))}
-      </ol>
+      <div className="dv-wg-section" style={{ gap: 12 }}>
+        <div className="dv-wg-label">{t('wgSteps')}</div>
+        <ol className="dv-wg-steps">
+          {steps.map((s, i) => (
+            <li key={i} className="dv-wg-step">
+              <span className="dv-wg-step-n" aria-hidden="true">{i + 1}</span>
+              <span className="dv-wg-step-body">{s.text}</span>
+              <span className="dv-wg-step-side">{s.timer_seconds! > 0 && <Timer seconds={s.timer_seconds!} />}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
+      <button type="button" className="dv-btn dv-btn--primary dv-wg-wide" onClick={() => setCooking(0)}>{t('wgStartCooking')}</button>
     </Card>
   );
 }
 
+// ── a draft ─────────────────────────────────────────────────────────────────
+
 function Compose({ input }: { input: any }) {
   const drafts = [{ label: t('wgDraft'), subject: input.subject, body: input.body },
                   ...(input.variants ?? []).filter((v: any) => v?.label && v?.body)];
-  const [at, setAt] = useState(drafts[0].label);
-  const pick = drafts.find((d) => d.label === at) ?? drafts[0];
+  const [at, setAt] = useState(0);
+  const pick = drafts[at] ?? drafts[0];
   const d = { ...input, subject: pick.subject ?? input.subject, body: pick.body };
   const text = input.kind === 'text';
-  const field = (k: string, v?: string) => v ? (
-    <div style={{ ...row, padding: '6px 0', borderBottom: `1px solid ${C.border}`, fontSize: 13 }}>
-      <span style={{ width: 60, color: C.mute }}>{k}</span><span style={{ color: C.text }}>{v}</span>
-    </div>
-  ) : null;
+  const fields = ([[t('wgTo'), (input.to ?? []).join(', ')], [t('wgCc'), (input.cc ?? []).join(', ')],
+                   [t('wgSubject'), text ? '' : d.subject]] as [string, string][]).filter(([, v]) => v);
   return (
-    <Card>
-      {drafts.length > 1 && <Segment value={at} options={drafts.map((x) => x.label)} onChange={setAt} />}
-      <div>
-        {field(t('wgTo'), (input.to ?? []).join(', '))}
-        {field(t('wgCc'), (input.cc ?? []).join(', '))}
-        {!text && field(t('wgSubject'), d.subject)}
-      </div>
-      <div style={{ whiteSpace: 'pre-wrap', fontSize: 14, lineHeight: '21px', color: C.text }}>{d.body}</div>
-      <div style={{ ...row, gap: 8 }}>
-        <CopyBtn text={draftText(text ? { body: d.body } : d)} />
-        <a href={composeUrl(d)} style={link}><Btn kind="primary"><Icon path={P.external} size={14} color={C.onAccent} />{text ? t('wgOpenMessages') : t('wgOpenMail')}</Btn></a>
+    <Card name="message_compose_v1">
+      {drafts.length > 1 && (
+        <Seg value={String(at)} onChange={(k) => setAt(Number(k))} options={drafts.map((x, i) => ({ key: String(i), label: x.label }))} />
+      )}
+      {fields.length > 0 && (
+        <table className="dv-wg-table" style={{ fontSize: 13.5 }}>
+          <tbody>{fields.map(([k, v]) => <tr key={k}><td className="dv-wg-key">{k}</td><td style={{ fontWeight: k === t('wgSubject') ? 500 : 400 }}>{v}</td></tr>)}</tbody>
+        </table>
+      )}
+      <div style={{ whiteSpace: 'pre-wrap', fontSize: 14.5, lineHeight: '23px' }}>{d.body}</div>
+      <div className="dv-wg-actions">
+        <CopyButton text={draftText(text ? { body: d.body } : d)} />
+        <a href={composeUrl(d)} className="dv-btn dv-btn--primary" style={{ textDecoration: 'none' }}>
+          <Icon path={P.external} size={15} color="currentColor" />{text ? t('wgOpenMessages') : t('wgOpenMail')}
+        </a>
       </div>
     </Card>
   );
 }
+
+// ── weather ─────────────────────────────────────────────────────────────────
 
 const sky = (code?: number) => { const s = skyOf(code); return s ? SKY_GLYPH[s] : ''; };
 
@@ -293,77 +446,105 @@ function Weather({ input }: { input: any }) {
   const deg = (v?: number) => (typeof v === 'number' ? `${Math.round(v)}${u}` : '');
   const now = input.current;
   return (
-    <Card>
-      <div style={muted}>{input.location}</div>
-      <div style={{ ...row, gap: 14 }}>
-        <span style={{ fontSize: 44, fontWeight: 300, color: C.text }}>{deg(now.temp)}</span>
-        <div>
-          <div style={{ fontSize: 15, color: C.text }}>{[sky(now.code), now.condition].filter(Boolean).join('  ')}</div>
-          {(now.high != null || now.low != null) && <div style={muted}>{t('wgHighLow', { h: deg(now.high), l: deg(now.low) })}</div>}
-          {now.feels_like != null && <div style={muted}>{t('wgFeels', { t: deg(now.feels_like) })}</div>}
+    <Card name="weather_display_v0">
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="dv-wg-sub">{input.location}</div>
+          <div className="dv-wg-num" style={{ fontSize: 52, lineHeight: '56px', fontWeight: 300, letterSpacing: '-.03em' }}>{deg(now.temp)}</div>
+        </div>
+        <div style={{ textAlign: 'right', paddingBottom: 4 }}>
+          <div style={{ fontSize: 15, fontWeight: 500 }}>{[sky(now.code), now.condition].filter(Boolean).join(' ')}</div>
+          {(now.high != null || now.low != null) && <div className="dv-wg-meta" style={{ display: 'flex', justifyContent: 'flex-end' }}>{t('wgHighLow', { h: deg(now.high), l: deg(now.low) })}</div>}
+          {now.feels_like != null && <div className="dv-wg-meta" style={{ display: 'flex', justifyContent: 'flex-end' }}>{t('wgFeels', { t: deg(now.feels_like) })}</div>}
         </div>
       </div>
       {!!input.hourly?.length && (
-        <div style={{ display: 'flex', gap: 18, overflowX: 'auto', padding: '8px 0', borderTop: `1px solid ${C.border}` }}>
+        <div style={{ display: 'flex', overflowX: 'auto', padding: '12px 0 4px', boxShadow: `inset 0 1px 0 ${C.hair}` }}>
           {input.hourly.map((h: any, i: number) => (
-            <div key={i} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, fontSize: 13, color: C.text }}>
-              <span style={{ fontSize: 12, color: C.mute }}>{h.time}</span><span>{sky(h.code) || ' '}</span><b>{deg(h.temp)}</b>
+            <div key={i} className="dv-wg-num" style={{ flex: '1 0 52px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+              <span className="dv-wg-meta">{h.time}</span>
+              <span style={{ fontSize: 17, lineHeight: '20px' }}>{sky(h.code) || ' '}</span>
+              <span style={{ fontWeight: 600 }}>{deg(h.temp)}</span>
             </div>
           ))}
         </div>
       )}
-      {(input.daily ?? []).map((d: any, i: number) => (
-        <div key={i} style={{ ...row, borderTop: `1px solid ${C.border}`, paddingTop: 6, fontSize: 14, color: C.text }}>
-          <span style={{ flex: 1 }}>{d.day}</span><span style={{ width: 24, textAlign: 'center' }}>{sky(d.code)}</span>
-          <span style={{ width: 40, textAlign: 'right', color: C.mute }}>{deg(d.low)}</span>
-          <span style={{ width: 40, textAlign: 'right', fontWeight: 600 }}>{deg(d.high)}</span>
+      {!!input.daily?.length && (
+        <div style={{ boxShadow: `inset 0 1px 0 ${C.hair}` }}>
+          {input.daily.map((d: any, i: number) => (
+            <div key={i} className="dv-wg-num" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 32px 52px 52px', alignItems: 'center',
+              padding: '9px 0', boxShadow: i ? `inset 0 1px 0 ${C.hair}` : undefined }}>
+              <span>{d.day}</span>
+              <span style={{ textAlign: 'center', fontSize: 16 }}>{sky(d.code)}</span>
+              <span style={{ textAlign: 'right', color: C.mute }}>{deg(d.low)}</span>
+              <span style={{ textAlign: 'right', fontWeight: 600 }}>{deg(d.high)}</span>
+            </div>
+          ))}
         </div>
-      ))}
+      )}
     </Card>
   );
 }
 
+// ── links ───────────────────────────────────────────────────────────────────
+
 function Links({ input }: { input: any }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 640 }}>
+    <Card name="link_preview_display_v0" flush>
       {input.links.map((l: any, i: number) => {
         // Only http(s) becomes a link: a `javascript:` one would run in the panel's own origin.
         const url = safeUrl(l.url), image = safeUrl(l.image);
         const body = (
           <>
-            {image && <img src={image} alt="" style={{ width: 56, height: 56, borderRadius: 8, objectFit: 'cover' }} />}
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{l.title || l.url}</div>
-              {l.description && <div style={muted}>{l.description}</div>}
-              <div style={{ fontSize: 12, color: C.faint }}>{l.site || siteOf(l.url)}</div>
-            </div>
-            {url && <Icon path={P.external} size={14} />}
+            {image && <img src={image} alt="" style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover', flex: 'none' }} />}
+            <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span style={{ fontWeight: 600 }}>{l.title || l.url}</span>
+              {l.description && <span className="dv-wg-sub" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{l.description}</span>}
+              <span className="dv-wg-meta">{l.site || siteOf(l.url)}</span>
+            </span>
+            {url && <span className="dv-wg-mark"><Icon path={P.external} size={15} color="currentColor" /></span>}
           </>
         );
-        const box = { ...frame, ...link, flexDirection: 'row' as const, padding: 12 };
         return url
-          ? <a key={i} href={url} target="_blank" rel="noopener noreferrer" style={box}>{body}</a>
-          : <div key={i} style={box}>{body}</div>;
+          ? <a key={i} className="dv-wg-row" href={url} target="_blank" rel="noopener noreferrer" style={i ? undefined : { boxShadow: 'none' }}>{body}</a>
+          : <div key={i} className="dv-wg-row" style={i ? undefined : { boxShadow: 'none' }}>{body}</div>;
       })}
-    </div>
+    </Card>
   );
 }
+
+// ── steps ───────────────────────────────────────────────────────────────────
+
+/** How many steps a step card shows before "View all". */
+const FOLDED_STEPS = 3;
 
 function Steps({ input }: { input: any }) {
   const [all, setAll] = useState(false);
   const steps: any[] = input.steps;
   return (
-    <Card>
-      {input.title && <div style={title}>{input.title}</div>}
-      <ol style={{ margin: 0, paddingLeft: 22, display: 'flex', flexDirection: 'column', gap: 8, color: C.text, fontSize: 14 }}>
-        {(all ? steps : steps.slice(0, 3)).map((s, i) => (
-          <li key={i}><div style={{ fontWeight: 500 }}>{s.title}</div>{s.detail && <div style={muted}>{s.detail}</div>}</li>
+    <Card name="step_card_display_v0">
+      <Head title={input.title} />
+      <ol className="dv-wg-steps">
+        {(all ? steps : steps.slice(0, FOLDED_STEPS)).map((s, i) => (
+          <li key={i} className="dv-wg-step">
+            <span className="dv-wg-step-n dv-wg-step-n--badge" aria-hidden="true">{i + 1}</span>
+            <span className="dv-wg-step-body">
+              <span style={{ fontWeight: 500 }}>{s.title}</span>
+              {s.detail && <span className="dv-wg-sub">{s.detail}</span>}
+            </span>
+          </li>
         ))}
       </ol>
-      {steps.length > 3 && <Btn onClick={() => setAll(!all)}>{all ? t('wgShowLess') : t('wgViewAll', { n: steps.length })}</Btn>}
+      {steps.length > FOLDED_STEPS && (
+        <button type="button" className="dv-btn dv-wg-wide" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? t('wgShowLess') : t('wgViewAll', { n: steps.length })}
+        </button>
+      )}
     </Card>
   );
 }
+
+// ── options ─────────────────────────────────────────────────────────────────
 
 /** Choices to click. What was chosen is read from the conversation (`answer`),
  *  so a card opened again later is not open again; a click is held only until
@@ -381,99 +562,133 @@ function Options({ input, answer, onSend }: { input: any; answer?: string | null
     catch (e) { setSending(null); setError(sendError(e)); }
   };
   return (
-    <Card gap={8}>
-      {input.question && <div style={{ ...title, fontSize: 15 }}>{input.question}</div>}
+    <Card name="options_card_display_v0" tight>
+      {input.question && <div className="dv-wg-title" style={{ fontSize: 15.5, marginBottom: 4 }}>{input.question}</div>}
       {input.options.map((o: any, i: number) => (
-        <button key={i} type="button" disabled={closed} data-option={i} data-picked={picked === i || undefined}
-          onClick={() => void pick(i)}
-          style={{ ...row, textAlign: 'left', padding: '10px 12px', borderRadius: R.btn, cursor: closed ? 'default' : 'pointer',
-                   border: `1px solid ${picked === i ? C.text : C.border}`, background: 'transparent',
-                   // the ones not taken go quiet in colour: the panel fades nothing
-                   color: closed && picked !== i ? C.mute : C.text }}>
-          <span style={{ flex: 1 }}><div style={{ fontSize: 14, fontWeight: 500 }}>{o.label}</div>{o.description && <div style={muted}>{o.description}</div>}</span>
-          <Icon path={picked === i ? P.check : P.chevronRight} size={14} />
+        <button key={i} type="button" className="dv-wg-choice" disabled={closed} data-option={i}
+          data-picked={picked === i || undefined}
+          // the ones not taken go quiet in colour: the panel fades nothing
+          data-quiet={closed && picked !== i ? true : undefined}
+          onClick={() => void pick(i)}>
+          <span className="dv-wg-choice-text">
+            <b>{o.label}</b>
+            {o.description && <span className="dv-wg-sub">{o.description}</span>}
+          </span>
+          <span className="dv-wg-mark" style={picked === i ? { color: C.text } : undefined}>
+            <Icon path={picked === i ? P.check : P.chevronRight} size={16} color="currentColor" />
+          </span>
         </button>
       ))}
-      {error && <div role="alert" style={{ fontSize: 12, color: C.danger }}>{error}</div>}
+      {error && <div role="alert" style={{ fontSize: 12.5, color: C.danger }}>{error}</div>}
     </Card>
   );
 }
 
+// ── comparison ──────────────────────────────────────────────────────────────
+
 function Comparison({ input }: { input: any }) {
-  const cell: React.CSSProperties = { padding: '8px 12px', borderBottom: `1px solid ${C.border}`, textAlign: 'left', fontSize: 13, color: C.text };
-  const on = (i: number): React.CSSProperties => (input.pick === i ? { background: C.accentTint } : {});
+  const on = (i: number): React.CSSProperties => (input.pick === i ? { background: C.surface2 } : {});
+  const cell: React.CSSProperties = { padding: '10px 14px' };
   return (
-    <Card>
-      {input.title && <div style={title}>{input.title}</div>}
-      <div style={{ overflowX: 'auto' }}>
-        <table style={{ borderCollapse: 'collapse', width: '100%' }}>
-          <thead><tr><th style={cell} />{input.items.map((it: any, i: number) => (
-            <th key={i} style={{ ...cell, ...on(i) }}>
-              {input.pick === i && <div style={{ fontSize: 10, color: C.danger }}>{t('wgPick').toUpperCase()}</div>}{it.name}
-            </th>
-          ))}</tr></thead>
-          <tbody>{input.criteria.map((cr: string, r: number) => (
-            <tr key={r}><td style={{ ...cell, color: C.mute }}>{cr}</td>
-              {input.items.map((it: any, i: number) => <td key={i} style={{ ...cell, ...on(i) }}>{String(it.values[r] ?? '')}</td>)}</tr>
-          ))}</tbody>
+    <Card name="comparison_card_display_v0">
+      <Head title={input.title} />
+      <div style={{ overflowX: 'auto', margin: '0 -6px' }}>
+        <table className="dv-wg-table" style={{ fontSize: 13.5 }}>
+          <thead>
+            <tr>
+              <th style={cell} />
+              {input.items.map((it: any, i: number) => (
+                <th key={i} style={{ ...cell, ...on(i), fontWeight: 600, borderRadius: '10px 10px 0 0' }}>
+                  {input.pick === i && <div className="dv-wg-label" style={{ color: C.text2, marginBottom: 2 }}>{t('wgPick')}</div>}
+                  {it.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {input.criteria.map((cr: string, r: number) => (
+              <tr key={r}>
+                <td className="dv-wg-key" style={{ ...cell, whiteSpace: 'nowrap' }}>{cr}</td>
+                {input.items.map((it: any, i: number) => <td key={i} style={{ ...cell, ...on(i) }}>{String(it.values[r] ?? '')}</td>)}
+              </tr>
+            ))}
+          </tbody>
         </table>
       </div>
     </Card>
   );
 }
 
+// ── itinerary ───────────────────────────────────────────────────────────────
+
 function Itinerary({ input }: { input: any }) {
   return (
-    <Card>
-      {input.title && <div style={title}>{input.title}</div>}
+    <Card name="itinerary_display_v0">
+      <Head title={input.title} />
       {input.days.map((d: any, i: number) => (
-        <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={label}>{d.label}</div>
-          {d.items.map((x: any, j: number) => (
-            <div key={j} style={{ display: 'flex', gap: 10 }}>
-              <span style={{ ...mono, width: 48, fontSize: 12, color: C.faint }}>{x.time ?? ''}</span>
-              <div style={{ borderLeft: `2px solid ${C.border}`, paddingLeft: 10 }}>
-                <div style={{ fontSize: 14, fontWeight: 500, color: C.text }}>{x.title}</div>
-                {x.place && <div style={muted}>{x.place}</div>}
-                {x.note && <div style={{ ...muted, fontSize: 12 }}>{x.note}</div>}
-              </div>
-            </div>
-          ))}
+        <div key={i} className="dv-wg-section" style={{ gap: 10 }}>
+          <div className="dv-wg-label">{d.label}</div>
+          <ol className="dv-wg-steps" style={{ gap: 0 }}>
+            {d.items.map((x: any, j: number) => (
+              <li key={j} style={{ display: 'grid', gridTemplateColumns: '52px 12px minmax(0,1fr)', columnGap: 10 }}>
+                <span className="dv-wg-meta" style={{ display: 'block', lineHeight: '21px', textAlign: 'right' }}>{x.time ?? ''}</span>
+                <span aria-hidden="true" style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
+                  <span style={{ position: 'absolute', top: j ? 0 : 10, bottom: j === d.items.length - 1 ? 'auto' : 0, height: j === d.items.length - 1 ? 10 : undefined, width: 1, background: C.hair }} />
+                  <span style={{ position: 'relative', marginTop: 7, width: 7, height: 7, borderRadius: '50%', background: C.text2 }} />
+                </span>
+                <span className="dv-wg-step-body" style={{ paddingBottom: j === d.items.length - 1 ? 0 : 14 }}>
+                  <span style={{ fontWeight: 500 }}>{x.title}</span>
+                  {x.place && <span className="dv-wg-sub">{x.place}</span>}
+                  {x.note && <span className="dv-wg-meta">{x.note}</span>}
+                </span>
+              </li>
+            ))}
+          </ol>
         </div>
       ))}
     </Card>
   );
 }
 
+// ── places ──────────────────────────────────────────────────────────────────
+
 function Places({ input }: { input: any }) {
   return (
-    <Card gap={0}>
-      {input.title && <div style={{ ...title, paddingBottom: 8 }}>{input.title}</div>}
+    <Card name="places_list_display_v0" flush>
+      {input.title && <div className="dv-wg-title" style={{ padding: '16px 20px 12px' }}>{input.title}</div>}
       {input.places.map((p: any, i: number) => (
-        <a key={i} href={mapsUrl(p)} target="_blank" rel="noopener noreferrer"
-          style={{ ...link, ...row, padding: '10px 0', borderTop: `1px solid ${C.border}` }}>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{p.name}
-              {typeof p.rating === 'number' && <span style={{ fontWeight: 400, color: C.mute }}>{`  ★ ${p.rating}`}</span>}</div>
-            {p.address && <div style={muted}>{p.address}</div>}
-            {p.note && <div style={{ ...muted, fontSize: 12 }}>{p.note}</div>}
-          </div>
-          <Icon path={P.chevronRight} size={14} />
+        <a key={i} className="dv-wg-row" href={mapsUrl(p)} target="_blank" rel="noopener noreferrer"
+          style={!i && !input.title ? { boxShadow: 'none' } : undefined}>
+          <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
+              <span style={{ fontWeight: 600 }}>{p.name}</span>
+              {typeof p.rating === 'number' && (
+                <span className="dv-wg-meta" aria-label={`${p.rating} / 5`}>{'★'} {p.rating.toFixed(1)}</span>
+              )}
+            </span>
+            {p.address && <span className="dv-wg-sub">{p.address}</span>}
+            {p.note && <span className="dv-wg-meta">{p.note}</span>}
+          </span>
+          <span className="dv-wg-mark"><Icon path={P.chevronRight} size={16} color="currentColor" /></span>
         </a>
       ))}
     </Card>
   );
 }
 
+// ── images ──────────────────────────────────────────────────────────────────
+
 function Images({ input, img }: { input: any; img: (s: string) => string | null }) {
   return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, maxWidth: 640 }}>
+    <div data-widget="image_display_v0" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, maxWidth: 640 }}>
       {input.images.map((x: any, i: number) => {
         const src = img(x.src);
         return src && (
-          <figure key={i} style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <a href={src} target="_blank" rel="noopener noreferrer"><img src={src} alt={x.caption ?? ''} style={{ maxWidth: 320, maxHeight: 320, borderRadius: R.media, display: 'block' }} /></a>
-            {x.caption && <figcaption style={muted}>{x.caption}</figcaption>}
+          <figure key={i} style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 320 }}>
+            <a href={src} target="_blank" rel="noopener noreferrer" style={{ display: 'block', borderRadius: 16, overflow: 'hidden', boxShadow: `inset 0 0 0 1px ${C.border}`, background: C.surface }}>
+              <img src={src} alt={x.caption ?? ''} style={{ maxWidth: 320, maxHeight: 320, display: 'block' }} />
+            </a>
+            {x.caption && <figcaption className="dv-wg-meta">{x.caption}</figcaption>}
           </figure>
         );
       })}
@@ -481,17 +696,23 @@ function Images({ input, img }: { input: any; img: (s: string) => string | null 
   );
 }
 
+// ── translation ─────────────────────────────────────────────────────────────
+
 function Translation({ input }: { input: any }) {
   return (
-    <Card>
-      {input.source_lang && <div style={label}>{input.source_lang}</div>}
-      <div style={{ fontSize: 14, color: C.text2 }}>{input.source_text}</div>
-      <div style={{ height: 1, background: C.border }} />
-      {input.target_lang && <div style={label}>{input.target_lang}</div>}
-      <div style={{ fontSize: 18, fontWeight: 500, color: C.text }}>{input.translated_text}</div>
-      {input.pronunciation && <div style={{ ...muted, fontStyle: 'italic' }}>{input.pronunciation}</div>}
-      {input.notes && <div style={muted}>{input.notes}</div>}
-      <div><CopyBtn text={input.translated_text} /></div>
+    <Card name="translation_display_v0">
+      <div className="dv-wg-section" style={{ gap: 4 }}>
+        {input.source_lang && <div className="dv-wg-label">{input.source_lang}</div>}
+        <div style={{ color: C.text2, fontSize: 14.5, lineHeight: '22px' }}>{input.source_text}</div>
+      </div>
+      <hr className="dv-wg-rule" />
+      <div className="dv-wg-section" style={{ gap: 4 }}>
+        {input.target_lang && <div className="dv-wg-label">{input.target_lang}</div>}
+        <div style={{ fontSize: 19, lineHeight: '27px', fontWeight: 500, letterSpacing: '-.005em' }}>{input.translated_text}</div>
+        {input.pronunciation && <div className="dv-wg-sub" style={{ fontStyle: 'italic' }}>{input.pronunciation}</div>}
+      </div>
+      {input.notes && <div className="dv-wg-sub" style={{ padding: '10px 12px', borderRadius: 10, background: C.surface2 }}>{input.notes}</div>}
+      <div className="dv-wg-actions"><CopyButton text={input.translated_text} /></div>
     </Card>
   );
 }
