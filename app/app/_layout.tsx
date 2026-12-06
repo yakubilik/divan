@@ -258,6 +258,8 @@ export default function RootLayout() {
         <Stack.Screen name="media-fixtures" />
         {/* Answers with ```mermaid diagrams in them, for the simulator. */}
         <Stack.Screen name="diagram-fixtures" />
+        {/* Notes from another agent as one collapsed line, for the simulator. */}
+        <Stack.Screen name="note-fixtures" />
       </Stack>
       {ready && locked && <LockScreen onUnlock={() => void unlock()} />}
       <LanConsent />
