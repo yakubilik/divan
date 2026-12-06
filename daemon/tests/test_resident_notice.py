@@ -115,7 +115,7 @@ def test_the_same_key_is_said_once(tmp_path, monkeypatch):
     ({"agent_id": "user:hermes", "title": "T", "text": "  "}, "bad_notice"),
     ({"agent_id": "user:hermes", "title": "T", "text": "x" * (residents.NOTICE_CHARS + 1)}, "bad_notice"),
     ({"agent_id": "user:hermes", "title": "T", "text": "ok\x1b[2J"}, "bad_notice"),
-    ({"agent_id": "user:hermes", "title": "T", "text": "ok ‮ reversed"}, "bad_notice"),
+    ({"agent_id": "user:hermes", "title": "T", "text": "ok \u202e reversed"}, "bad_notice"),
     ({"agent_id": "user:hermes", "title": "a\nb", "text": "x"}, "bad_notice"),
     ({"agent_id": "user:hermes", "title": "T", "text": "x", "key": 7}, "bad_notice"),
 ])

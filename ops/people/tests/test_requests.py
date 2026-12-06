@@ -281,8 +281,8 @@ check(r.returncode == 0 and got == [["resident.notice", sent]] and json.loads(r.
       "the post makes exactly one request to the daemon, resident.notice with the notice", r.stderr + str(got))
 check("chat.send" not in requests_admin.POST and "resident.home" not in requests_admin.POST,
       "  and nothing in it sends a message as the admin", requests_admin.POST)
-w = requests_admin.their_words("see [this](/Users/admin/.ssh/id_rsa) and ![x](http://e/p.png)‮\x1b[2J " + "y" * 400, 300)
-check("](" not in w and "‮" not in w and "\x1b" not in w and len(w) == 301 and w.endswith("…"),
+w = requests_admin.their_words("see [this](~/.ssh/id_rsa) and ![x](http://e/p.png)\u202e\x1b[2J " + "y" * 400, 300)
+check("](" not in w and "\u202e" not in w and "\x1b" not in w and len(w) == 301 and w.endswith("\u2026"),
       "a person's words in a notice draw no link or picture, hide nothing, and are cut", w)
 check(requests_admin.their_words("one\ntwo\u2028three\tfour", 300) == "one two three four",
       "  and their lines are one line, every word kept")
