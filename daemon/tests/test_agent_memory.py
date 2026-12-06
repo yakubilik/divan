@@ -678,8 +678,9 @@ def _server(tmp, monkeypatch):
 
 def test_a_digest_the_install_cannot_serve_fails_once_and_asks_no_model(install, monkeypatch):
     """Hermes Agent is there but cannot keep the agents' memory (here: a
-    store this was not written for). The digest's run does not start without
-    it; the run is failed and the owner told once."""
+    store this was not written for). That is found before the digest's run
+    opens a chat, so none is opened: the run is failed with the reason and
+    the owner told once, in the digest's home chat and nowhere else."""
     tmp = install
     mt = tmp / "hermes-agent" / "tools" / "memory_tool.py"
     mt.write_text(mt.read_text().replace("_path_for", "_where"))
@@ -701,12 +702,74 @@ def test_a_digest_the_install_cannot_serve_fails_once_and_asks_no_model(install,
     assert row["status"] == "failed" and "_path_for" in row["note"] and row["delivered"] == 1
     with pytest.raises(agent_memory.Unarmed, match="_path_for"):
         agent_memory.attach_digest("run", str(tmp))
-    # no turn was run: nothing the model said, nothing it used
-    said = [e for e in srv.db.tail_events(row["chat_id"], ("message.assistant", "tool.call"), 10)]
-    assert not said
+    # no chat was opened for the run, so no turn and no model: the only chats
+    # are the owner's and the home chat the notice went to
     home = srv.db.residents.resident(agent_memory.DIGEST_ID)["home_chat_id"]
+    assert row["chat_id"] is None
+    assert sorted(c["id"] for c in srv.db.list_chats(include_archived=True)) == sorted([chat["id"], home])
     out = srv.db.tail_events(home, ("message.assistant",), 10)
     assert len(out) == 1 and "_path_for" in out[0]["data"]["text"] and pushed == [("report", home)]
+
+
+def test_a_failed_digest_whose_home_cannot_open_is_told_once_when_it_can(install, monkeypatch):
+    """The digest fails, and its notice cannot get in: the home chat it goes
+    to cannot be opened (its folder refused, as on a computer whose roots
+    are not the ones the digest was armed in). The run still fails on what
+    it failed on, the notice waits, and the retry that gets through says it
+    once; nothing says it again."""
+    tmp = install
+    mt = tmp / "hermes-agent" / "tools" / "memory_tool.py"
+    mt.write_text(mt.read_text().replace("_path_for", "_where"))
+    srv, told, pushed = _server(tmp, monkeypatch)
+    routine = srv.arm_digest()
+    chat = srv.db.create_chat(account_id=None, agent_id="user:alpha", pool_pinned=0, provider="claude",
+                              model="opus", effort=None, perm_mode="bypass", cwd=str(tmp), group_id=None,
+                              title="Books", max_turns=None, max_budget_usd=None, owner=None)
+    _said(srv.db, chat["id"], time.time() - 120, "Alpha, round every total to whole euros.")
+    roots = srv.policy.roots
+    srv.policy.roots = [tmp / "elsewhere"]
+    sched = srv.residents
+
+    def notices():
+        home = (srv.db.residents.resident(agent_memory.DIGEST_ID) or {}).get("home_chat_id")
+        return home, (srv.db.tail_events(home, ("message.assistant",), 10) if home else [])
+
+    async def retry(at):
+        sched.clock = lambda: at
+        sched._retry_deliveries()
+        await asyncio.gather(*list(sched.tasks.values()))
+
+    async def run():
+        run_id = srv.db.residents.claim(routine, time.time())
+        await sched._execute(run_id, routine)
+        first = srv.db.residents.run(run_id)
+        # failed on the memory, not on a folder: no chat was asked for
+        assert first["status"] == "failed" and "_path_for" in first["note"] and first["chat_id"] is None
+        # the notice could not get in, and waits: no home chat, nothing said
+        assert first["delivered"] == 2 and first["delivery_attempts"] == 1 and "_path_for" in first["result"]
+        assert notices() == (None, []) and not pushed
+        assert [c["id"] for c in srv.db.list_chats(include_archived=True)] == [chat["id"]]
+        # still refused when it is due again: it goes on waiting, said nowhere
+        await retry(first["delivery_at"] + 1)
+        again = srv.db.residents.run(run_id)
+        assert again["delivered"] == 2 and again["delivery_attempts"] == 2 and notices() == (None, []) and not pushed
+        # the folder can be opened again: the next retry gets through, once
+        srv.policy.roots = roots
+        await retry(again["delivery_at"] + 1)
+        assert srv.db.residents.run(run_id)["delivered"] == 1
+        # and nothing says it a second time: not another retry, not the
+        # scheduler's own delivery of the same run, not a restart
+        await retry(again["delivery_at"] + 3600)
+        await sched._deliver(srv.db.residents.resident(agent_memory.DIGEST_ID), routine, run_id,
+                             first["result"], "failed")
+        await sched.recover()
+        await asyncio.gather(*list(sched.tasks.values()))
+    asyncio.run(run())
+    home, said = notices()
+    assert len(said) == 1 and "memory digest" in said[0]["data"]["text"] and "_path_for" in said[0]["data"]["text"]
+    assert pushed == [("report", home)]
+    # one home chat: the attempts that were refused left none half made
+    assert sorted(c["id"] for c in srv.db.list_chats(include_archived=True)) == sorted([chat["id"], home])
 
 
 def test_the_digest_follows_its_setting_and_the_install(tmp_path):

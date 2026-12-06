@@ -6407,7 +6407,7 @@ class ResidentHost(residentsmod.Host):
     async def digest(self, routine: dict, since: float | None, now: float) -> tuple[str | None, float]:
         srv = self.s
         if hermes.runtime() is None:
-            raise RuntimeError("Hermes Agent is not installed, so the agents have no memory to keep")
+            raise agent_memory.Unarmed("Hermes Agent is not installed, so the agents have no memory to keep")
         wanted: list[dict] = []
         seen: set[str] = set()
         # Each agent with the folder it runs in: a repository's agent has one store per folder.
@@ -6432,6 +6432,14 @@ class ResidentHost(residentsmod.Host):
         log.info("memory digest: %d chat(s) since %s for %d agent(s)%s", d.chats,
                  time.strftime("%Y-%m-%d %H:%M", time.localtime(since or now - agent_memory.FIRST_LOOKBACK_S)),
                  d.agents, "" if d.prompt else "; nothing to read")
+        if d.prompt is not None:
+            # Whether the install can give the run the agents' memory, asked
+            # before its chat is opened: one it cannot fails here, with the
+            # reason, and leaves no failed chat behind beside the notice
+            # (`agent_memory.Unarmed`). The run's start asks again, for an
+            # install that changed in between.
+            res = srv.db.residents.resident(routine["agent_id"]) or {}
+            await asyncio.to_thread(agent_memory.attach_digest, None, routine.get("cwd") or res.get("cwd"))
         return d.prompt, d.until
 
     def digest_failed(self, why: str) -> str:

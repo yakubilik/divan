@@ -859,7 +859,9 @@ class Host:
 
     async def digest(self, routine: dict, since: float | None, now: float) -> tuple[str | None, float]:
         """The message of a memory digest run (`agent_memory.digest_prompt`)
-        and the end of what it read; no message when there was nothing to read."""
+        and the end of what it read; no message when there was nothing to read.
+        Raises when the run could not keep the agents' memory
+        (`agent_memory.Unarmed`): it then fails before any chat is opened."""
         return None, now
 
     def digest_failed(self, why: str) -> str:
