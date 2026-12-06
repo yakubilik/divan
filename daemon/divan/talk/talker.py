@@ -50,6 +50,9 @@ TIMEOUT_S = 10.0
 WARM_S = 45.0
 # How long an interrupted answer is waited out before the process is stopped.
 DRAIN_S = 3.0
+# How long a process whose output has ended is given to exit by itself
+# before it is stopped. Its exit comes in milliseconds when it is coming.
+EXIT_S = 1.0
 # A process that dies is started again, but not more often than this: one
 # that dies on every start is not started all call long.
 RESTART_EVERY_S = 60.0
@@ -255,11 +258,19 @@ class Talker:
             p.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())
 
     async def _stop(self, p: asyncio.subprocess.Process | None) -> None:
-        if self._reader:
-            self._reader.cancel()
-            self._reader = None
+        reader, self._reader = self._reader, None
+        if reader:
+            reader.cancel()
         if p is self.proc:
             self.proc = None
+        if p and p.returncode is None and reader and reader.done():
+            # Its output has ended: it is exiting, and its exit is on the way.
+            # Signalled now, it can be reaped before asyncio's watcher thread
+            # sees it, which then logs it as a child process it does not know.
+            try:
+                await asyncio.wait_for(p.wait(), EXIT_S)
+            except asyncio.TimeoutError:
+                pass                         # still there: stopped below
         if p and p.returncode is None:
             p.terminate()
             try:
