@@ -1,5 +1,5 @@
 import type { ApprovalResponse } from '../lib/approval-input';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { C, R, SHADOW, T } from '../lib/theme';
 import { Chip, Dot, Icon, P, Pulse, Spinner, mono, Empty } from '../ui/kit';
 import { Timeline, type TicketLink } from './Timeline';
@@ -13,6 +13,7 @@ import type { Field } from './FieldSheet';
 import type { AgentMark, Chat, Group, LimitWindow } from '../lib/protocol';
 import { useLogs, type ChatLog } from '../lib/timeline';
 import { OlderHistory } from './OlderHistory';
+import { filesTickets, useDescribe, useFiledQueue } from '../lib/filed-queue';
 import { newDeliveryId } from '../lib/delivery';
 import { useFleet } from '../lib/fleet';
 import { AgentFigure } from './Roster';
@@ -328,6 +329,11 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
   onDelete: () => void;
   onUpload: (file: File) => Promise<any>;
 }) {
+  // The rows of tickets this chat filed say their real state: a card's from the
+  // board, and the queue's own word for the rest (lib/filed-queue.ts).
+  const filed = useMemo(() => !!tickets && filesTickets(log.items), [tickets, log.items]);
+  const queue = useFiledQueue(hostKey, filed);
+  const link = useDescribe(tickets, queue);
   const people = useFleet((f) => (hostKey ? f.hosts[hostKey]?.people?.names : undefined));
   const agent = useFleet((f) => (hostKey && chat?.agent_id ? f.hosts[hostKey]?.agentMarks?.[chat.agent_id] ?? null : null));
   const resident = useFleet((f) => (hostKey && chat ? (f.hosts[hostKey]?.residents ?? []).find((r) => r.home_chat_id === chat.id) ?? null : null));
@@ -457,7 +463,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
               </div>
             </div>
           )}
-          <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={tickets} busy={busy}
+          <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={link} busy={busy}
             onSend={(text) => onSend(text, [], newDeliveryId())} />
         </div>
       </div>
