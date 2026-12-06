@@ -266,8 +266,21 @@ EVENT_KINDS = ("created", "moved", "comment", "assignee", "priority", "labels",
 #: entries, oldest first.
 MAX_ACTIVITY = 100
 
+#: The kinds somebody who is not the admin can write without end: a comment,
+#: and a request's note, which is the sender's own file. Each card keeps the
+#: newest `MAX_COMMENTS` of either.
+CAPPED_EVENTS = ("comment", "request")
+
 #: Where a production request stands, in the words of `divan-people requests`.
 REQUEST_STATES = ("new", "approved", "rejected", "queued", "done")
+
+#: The end of a production request's branch, `<prefix><person>-<id>`. The prefix
+#: is the site's, so here it is anything that cannot be part of the name: what
+#: this decides is who may NOT read a ticket, and the mirror has to know that
+#: before anybody has asked the admin's tool what the prefix is. Whose ticket it
+#: is, is the exact branch's to say (`golive`).
+REQUEST_BASE_RE = re.compile(
+    r"(?:^|[^a-z0-9])([a-z][a-z0-9]{1,14})-([0-9]{8}-[0-9]{6}-[0-9a-f]{6})$")
 
 #: What a person may do on the company board, by name (`may`).
 BOARD_ACTIONS = ("read", "comment", "create", "move", "edit", "answer", "decide")
@@ -391,6 +404,10 @@ CREATE TABLE IF NOT EXISTS cards (
   created_by TEXT DEFAULT '',
   -- `person/id` of the production request this card is, unique where set
   request_ref TEXT,
+  -- `person/id` of the production request its ticket starts from, on a card
+  -- the mirror made for that ticket. Not unique and not the request's card: it
+  -- says who may read it (`request_person`)
+  request_of TEXT DEFAULT '',
   -- the title its ticket is filed with, in English. The human face may be in
   -- the owner's language; a ticket's title ends up in git. Empty where the
   -- card's own title is English already (`filing_title`).
@@ -465,7 +482,7 @@ ADDED_COLUMNS = {
               ("seq", "INTEGER"), ("assignee", "TEXT DEFAULT ''"),
               ("priority", "TEXT DEFAULT 'none'"), ("labels", "TEXT DEFAULT '[]'"),
               ("created_by", "TEXT DEFAULT ''"), ("request_ref", "TEXT"),
-              ("ticket_title", "TEXT DEFAULT ''")),
+              ("ticket_title", "TEXT DEFAULT ''"), ("request_of", "TEXT DEFAULT ''")),
     "projects": (("summary", "TEXT DEFAULT ''"), ("kind", "TEXT DEFAULT ''"),
                  ("started_at", "REAL"), ("hidden", "INTEGER DEFAULT 0"),
                  ("stage", "TEXT DEFAULT ''"), ("key", "TEXT DEFAULT ''"),
@@ -740,9 +757,16 @@ def is_agent_item(card: dict) -> bool:
     return (card.get("executor") or "") == "coding_agent"
 
 
+def request_of_base(base) -> str:
+    """`person/id` of the production request whose branch `base` is, or ''."""
+    m = REQUEST_BASE_RE.search(base) if isinstance(base, str) else None
+    return f"{m[1]}/{m[2]}" if m else ""
+
+
 def request_person(card: dict) -> str:
-    """Who sent the production request a card is, or '' on any other card."""
-    ref = card.get("request_ref") or ""
+    """Who sent the production request a card is, or whose ticket it was made
+    for; '' on any other card."""
+    ref = card.get("request_ref") or card.get("request_of") or ""
     return ref.split("/", 1)[0] if ref else ""
 
 
@@ -754,14 +778,17 @@ def may(actor: dict, action: str, card: dict | None) -> bool:
     or for `create` the draft of one (`{column, ...}`). Pure: no database, no
     clock, no config, so the rule reads the same on every daemon.
 
-      * Everyone reads and comments — except a production request, which only
-        the admin and the person who sent it read.
+      * Everyone reads and comments — except a production request and the
+        ticket filed for it, which only the admin and the person who sent it
+        read.
       * Everyone creates; a card a person who is not the admin creates lands
         in `ice_box` (`create` answers no for any other column, and the
         handler puts it there). It may be for a person or for the agent.
       * Moving and editing: the admin, anything. Anybody else only a person's
         card (not the agent's, not a request) that is assigned to them, or that
-        they wrote down and nobody has yet.
+        they wrote down and nobody has yet. Handing one to the agent puts it
+        back in `ice_box` (`Board.edit_item`): what starts an agent is the
+        admin moving its card, and nobody else puts one where that is done.
       * Answering the agent and deciding a request: the admin only.
 
     Anything this does not name is refused.
@@ -780,7 +807,7 @@ def may(actor: dict, action: str, card: dict | None) -> bool:
     if action in ("move", "edit"):
         if admin:
             return True
-        if is_agent_item(card) or card.get("request_ref"):
+        if is_agent_item(card) or request_person(card):
             return False
         assignee = card.get("assignee") or ""
         return bool(key) and (assignee == key
@@ -815,7 +842,9 @@ def item_view(card: dict, names: dict | None = None, request: dict | None = None
         "assignee": assignee, "created_by": card.get("created_by") or "",
         "status": status, "ticket": card.get("ustabasi_id"),
         "asking": status == ASKING,
-        "waiting_approval": state in ("new", "approved"),
+        # Not once it has its ticket: that is the approval, whatever the
+        # sender's own file still says.
+        "waiting_approval": state in ("new", "approved") and not card.get("ustabasi_id"),
         "request_state": state,
         "cancelled": status == "cancelled" or state == "rejected",
         "created_at": card.get("created_at"), "updated_at": card.get("updated_at"),
@@ -1488,7 +1517,7 @@ class Board:
                     position: int | None = 0, *, assignee: str = "",
                     priority: Any = "none", labels: Any = None,
                     created_by: str = "", request_ref: str | None = None,
-                    ticket_title: Any = "") -> dict:
+                    request_of: str = "", ticket_title: Any = "") -> dict:
         """A card, from the human face alone.
 
         Everything but the project and the title is optional, which is the
@@ -1523,7 +1552,7 @@ class Board:
         marks = {"assignee": person_key(assignee), "priority": card_priority(priority),
                  "labels": json.dumps(card_labels(labels)),
                  "created_by": person_key(created_by), "request_ref": request_ref or None,
-                 "ticket_title": card_ticket_title(ticket_title)}
+                 "request_of": request_of or "", "ticket_title": card_ticket_title(ticket_title)}
         now = time.time()
         row = {
             "id": new_id(), "project_id": project_id, "branch_id": b["id"],
@@ -1587,12 +1616,18 @@ class Board:
         cur = self._c.execute(
             "INSERT INTO card_events (card_id, at, kind, who, data)"
             " VALUES (:card_id, :at, :kind, :who, :data)", row)
+        if kind in CAPPED_EVENTS:
+            self._c.execute(
+                "DELETE FROM card_events WHERE card_id=? AND kind=? AND id NOT IN"
+                " (SELECT id FROM card_events WHERE card_id=? AND kind=?"
+                " ORDER BY id DESC LIMIT ?)", (card_id, kind, card_id, kind, MAX_COMMENTS))
         return {"id": cur.lastrowid, "at": row["at"], "kind": kind, "who": row["who"],
                 "data": data or {}}
 
     def add_event(self, card_id: str, kind: str, who: str, data: dict) -> dict:
         """One line of a card's history, on its own: a comment, an answer, a
-        request's new state. Appended, never rewritten."""
+        request's new state. Appended, never rewritten; of comments and of a
+        request's states the newest `MAX_COMMENTS` are kept."""
         with self._lock:
             ev = self._event(card_id, kind, who, data)
             self._commit()
@@ -1621,6 +1656,22 @@ class Board:
             " ORDER BY id DESC LIMIT 1", (card_id,)).fetchone()
         return _json(r["data"], {}) if r else None
 
+    def start_owed(self, card_id: str) -> bool:
+        """Whether a card in In Progress is there by a move that asked for it
+        to be started: its last change of column was into In Progress, and it
+        has not changed hands on the company board since.
+
+        True right after such a move, and still true when the filing it asked
+        for failed, which is how sending the same move again files it. Not
+        true of a card that became the agent's while it was already sitting
+        there: nobody moved an agent's card, so putting the column in order
+        starts nothing."""
+        r = self._c.execute(
+            "SELECT kind, data FROM card_events WHERE card_id=? AND kind IN"
+            " ('moved', 'assignee') ORDER BY id DESC LIMIT 1", (card_id,)).fetchone()
+        return (r is not None and r["kind"] == "moved"
+                and _json(r["data"], {}).get("to") == "in_progress")
+
     def card_by_request(self, ref: str) -> dict | None:
         r = self._c.execute(_CARD_SELECT + " WHERE c.request_ref=?", (ref,)).fetchone()
         return self._card(r) if r else None
@@ -1642,7 +1693,8 @@ class Board:
         This is the only method that writes `column` or `position`, and nothing
         the mirror does calls it. That is the rule the whole board rests on: a
         worker that starts, stalls, asks or fails at four in the morning leaves
-        every card exactly where it was left.
+        every card exactly where it was left. (The writes are `_place`'s, which
+        `edit_item` shares for the one edit that is also a move.)
 
         `position` is an index in the target column after the card has left
         wherever it was — `0` is the top, past the end is the bottom, and
@@ -1660,29 +1712,35 @@ class Board:
         same = card["column"] == column
         if same and position is None:
             return card
-        now = time.time()
+        if position is not None:
+            position = int(position)            # refused here, before anything is written
         with self._lock:
-            # Close the gap the card leaves behind, then open one where it goes.
-            self._c.execute(
-                "UPDATE cards SET position = position - 1"
-                " WHERE project_id=? AND column=? AND position > ?",
-                (card["project_id"], card["column"], card["position"]))
-            n = self._c.execute(
-                "SELECT COUNT(*) FROM cards WHERE project_id=? AND column=? AND id!=?",
-                (card["project_id"], column, card_id)).fetchone()[0]
-            at = n if position is None else max(0, min(int(position), n))
-            self._c.execute(
-                "UPDATE cards SET position = position + 1"
-                " WHERE project_id=? AND column=? AND position >= ? AND id!=?",
-                (card["project_id"], column, at, card_id))
-            self._c.execute(
-                "UPDATE cards SET column=?, position=?, updated_at=?, moved_at=? WHERE id=?",
-                (column, at, now, now, card_id))
-            if not same:
-                self._event(card_id, "moved", who, {"from": card["column"], "to": column},
-                            at=now)
+            self._place(card, column, position, who, time.time())
             self._commit()
         return self.get_card(card_id)
+
+    def _place(self, card: dict, column: str, position: int | None, who: str,
+               now: float) -> None:
+        """`move`'s own writes, under the lock and inside the caller's write."""
+        # Close the gap the card leaves behind, then open one where it goes.
+        self._c.execute(
+            "UPDATE cards SET position = position - 1"
+            " WHERE project_id=? AND column=? AND position > ?",
+            (card["project_id"], card["column"], card["position"]))
+        n = self._c.execute(
+            "SELECT COUNT(*) FROM cards WHERE project_id=? AND column=? AND id!=?",
+            (card["project_id"], column, card["id"])).fetchone()[0]
+        at = n if position is None else max(0, min(position, n))
+        self._c.execute(
+            "UPDATE cards SET position = position + 1"
+            " WHERE project_id=? AND column=? AND position >= ? AND id!=?",
+            (card["project_id"], column, at, card["id"]))
+        self._c.execute(
+            "UPDATE cards SET column=?, position=?, updated_at=?, moved_at=? WHERE id=?",
+            (column, at, now, now, card["id"]))
+        if card["column"] != column:
+            self._event(card["id"], "moved", who, {"from": card["column"], "to": column},
+                        at=now)
 
     def set_executor(self, card_id: str, executor: str | None,
                      machine: str | None = None) -> dict:
@@ -1740,7 +1798,8 @@ class Board:
             self._commit()
         return self.get_card(card_id)
 
-    def edit_item(self, card_id: str, who: str = "", **fields: Any) -> dict:
+    def edit_item(self, card_id: str, who: str = "", admin: bool = False,
+                  **fields: Any) -> dict:
         """The company board's edit: the human face and the marks a board row
         carries — `title`, `summary`, `ticket_title`, `assignee` (`{kind:
         person|agent, key?}`), `priority`, `labels`. Only what is sent is
@@ -1750,6 +1809,10 @@ class Board:
         not, because a title somebody fixed a typo in is not news. A card the
         queue already holds a ticket for stays the agent's: handing it to a
         person would leave a worker running on a card that says nobody is.
+
+        Handed to the agent by anybody but the admin, a card goes to the top of
+        `ice_box` in the same write, as one they create for the agent does: an
+        agent's card is never anywhere else by their doing, not for a moment.
         """
         card = self.get_card(card_id)
         if card is None:
@@ -1795,26 +1858,36 @@ class Board:
             self._c.execute(f"UPDATE cards SET {sets} WHERE id=:id", out)
             for kind, data in events:
                 self._event(card_id, kind, who, data, at=out["updated_at"])
+            if (not admin and out.get("executor") == "coding_agent"
+                    and card["column"] != "ice_box"):
+                self._place(card, "ice_box", 0, who, out["updated_at"])
             self._commit()
         return self.get_card(card_id)
 
     def attach_ustabasi(self, card_id: str, ticket_id: int) -> dict:
-        """Write the queue's number on the card. Said once, when it is filed.
+        """Write the queue's number on the card, which is the agent's from then
+        on. Said once, when it is filed.
 
         The mirror may have got there first. Filing is: hand the spec to the
         CLI, wait for it, then write the number back — and an `ustabasi.list`
         poll landing in that gap sees a ticket with no card and imports it,
         which is precisely what the mirror is for. Left alone that ends as two
         cards for one ticket and a unique index refusing the second, so the
-        import's card is folded into the one somebody actually dragged: it is
-        seconds old, nothing on it was written by a person, and what it does
-        carry — the status the queue had already reached — comes across.
+        import's card is folded into the one somebody actually dragged. What it
+        carries comes across: the status the queue had already reached, and
+        whatever was said under it (a production request's ticket can have
+        waited on a card of its own for longer than seconds, `golive`).
+
+        A ticket that is on another production request's card stays there:
+        `ValueError`, and nothing is written.
         """
         now = time.time()
         with self._lock:
             dup = self._c.execute(
                 "SELECT * FROM cards WHERE ustabasi_id=? AND id!=?",
                 (int(ticket_id), card_id)).fetchone()
+            if dup is not None and dup["request_ref"]:
+                raise ValueError(f"ticket #{int(ticket_id)} is another request's")
             # A card dragged into In Progress and filed is a queued ticket in a
             # column the person chose. `agent_column` is set to what the status
             # would have chosen, so the next poll sees nothing has changed and
@@ -1822,23 +1895,30 @@ class Board:
             # change — a worker picking it up — moves it, and by then that is
             # the same column.
             status, detail, placed = "queued", "", STATUS_COLUMN["queued"]
-            if dup is not None:
-                status = dup["agent_status"] or status
-                detail = dup["agent_detail"] or ""
-                placed = dup["agent_column"] or placed
-                self._c.execute("DELETE FROM cards WHERE id=?", (dup["id"],))
-                # The gap it leaves, closed here rather than by `delete_card`:
-                # this lock is not re-entrant and the whole fold has to be one
-                # transaction, or a reader sees the board with neither card on
-                # it.
+            try:
+                if dup is not None:
+                    status = dup["agent_status"] or status
+                    detail = dup["agent_detail"] or ""
+                    placed = dup["agent_column"] or placed
+                    self._c.execute("UPDATE card_events SET card_id=? WHERE card_id=?"
+                                    " AND kind IN ('comment', 'answer')", (card_id, dup["id"]))
+                    self._c.execute("DELETE FROM card_events WHERE card_id=?", (dup["id"],))
+                    self._c.execute("DELETE FROM cards WHERE id=?", (dup["id"],))
+                    # The gap it leaves, closed here rather than by `delete_card`:
+                    # this lock is not re-entrant and the whole fold has to be one
+                    # transaction, or a reader sees the board with neither card on
+                    # it.
+                    self._c.execute(
+                        "UPDATE cards SET position = position - 1"
+                        " WHERE project_id=? AND column=? AND position > ?",
+                        (dup["project_id"], dup["column"], dup["position"]))
                 self._c.execute(
-                    "UPDATE cards SET position = position - 1"
-                    " WHERE project_id=? AND column=? AND position > ?",
-                    (dup["project_id"], dup["column"], dup["position"]))
-            self._c.execute(
-                "UPDATE cards SET ustabasi_id=?, agent_status=?, agent_detail=?,"
-                " agent_status_at=?, agent_column=?, updated_at=? WHERE id=?",
-                (int(ticket_id), status, detail, now, placed, now, card_id))
+                    "UPDATE cards SET ustabasi_id=?, executor='coding_agent', agent_status=?,"
+                    " agent_detail=?, agent_status_at=?, agent_column=?, updated_at=? WHERE id=?",
+                    (int(ticket_id), status, detail, now, placed, now, card_id))
+            except sqlite3.Error:
+                self._c.rollback()              # half a fold is not a fold
+                raise
             self._commit()
         return self.get_card(card_id)
 
@@ -1902,6 +1982,12 @@ class Board:
         whole of what this writes is cards and the marks on them. What it cannot
         place goes to the holding place, and `filed` counts the cards it was
         able to move out of there afterwards, once a product claimed their path.
+
+        A ticket that starts from a production request's branch carries the
+        sender's words in its goal, so its card is that request's private one
+        (`request_of`) from the write that makes it, and a card an older daemon
+        made without the mark gets it here, before the read that asked is
+        answered. Which card ends up holding the ticket is `golive`'s.
         """
         if not snapshot.get("available"):
             return {"imported": 0, "mirrored": 0, "filed": 0}
@@ -1915,6 +2001,9 @@ class Board:
                         continue
                     imported += 1
                     continue
+                request = request_of_base(ticket.get("base"))
+                if request and not request_person(card):
+                    self._keep_private(card["id"], request)
                 if self._refile(card, ticket, project_for):
                     filed += 1
                     card = self.get_card(card["id"]) or card
@@ -1958,7 +2047,8 @@ class Board:
                 executor="coding_agent", machine=machine, repo=ticket.get("repo"),
                 agent={"goal": ticket.get("goal") or "",
                        "done_criteria": ticket.get("done_criteria") or []},
-                ustabasi_id=ticket["id"], position=None)
+                ustabasi_id=ticket["id"], position=None,
+                request_of=request_of_base(ticket.get("base")))
         except sqlite3.IntegrityError:
             # The index refused it: the ticket has a card already.
             return None
@@ -1969,6 +2059,13 @@ class Board:
                 (status, time.time(), detail, card["column"], card["id"]))
             self._commit()
         return self.get_card(card["id"])
+
+    def _keep_private(self, card_id: str, request: str) -> None:
+        """Mark a card as one production request's: the admin's and the
+        sender's to read, and nobody else's."""
+        with self._lock:
+            self._c.execute("UPDATE cards SET request_of=? WHERE id=?", (request, card_id))
+            self._commit()
 
     def _import_branch(self, project: dict) -> dict | None:
         """The branch an imported card lands on.
@@ -2126,6 +2223,7 @@ class Board:
             "labels": _json(r["labels"], []),
             "created_by": r["created_by"] or "",
             "request_ref": r["request_ref"],
+            "request_of": r["request_of"] or "",
             "ticket_title": r["ticket_title"] or "",
         }
         if agent:
@@ -2645,6 +2743,9 @@ def wants_ustabasi(card: dict) -> bool:
     In progress, on the coding executor, and not already filed. Everything else
     — a card the branch agent has, a card that is yours, a card that was filed
     on an earlier drag and dragged back — is a move and nothing more.
+
+    Necessary and not enough: the card has to have been moved there
+    (`Board.start_owed`), or putting In Progress in order would start it.
     """
     return (card["column"] == "in_progress"
             and card["executor"] == "coding_agent"
@@ -2800,11 +2901,13 @@ async def after_move(board: Board, card: dict,
 
     Into In Progress on the coding executor, a card the queue already holds asks
     for it next (`wants_bumping`), and one it does not hold is filed
-    (`wants_ustabasi`). Either can fail on its own — no queue here, the CLI
-    saying no — and then the move stands and the second value says why: a
-    card that springs back under a thumb is worse than one carrying a line
-    saying why nothing started. The third value is the refusal's code where it
-    has one: `needs_english_title`, which a client can put right by asking.
+    (`wants_ustabasi`) — when a change of column is what put it there
+    (`Board.start_owed`), not when it was only moved up or down in In Progress.
+    Either can fail on its own — no queue here, the CLI saying no — and then the
+    move stands and the second value says why: a card that springs back under a
+    thumb is worse than one carrying a line saying why nothing started. The
+    third value is the refusal's code where it has one: `needs_english_title`,
+    which a client can put right by asking.
     """
     error = code = None
     if wants_bumping(card):
@@ -2820,7 +2923,7 @@ async def after_move(board: Board, card: dict,
             if warn:
                 warn("divan: prioritising %s: %s", card["id"], exc)
             error = str(exc)
-    elif wants_ustabasi(card):
+    elif wants_ustabasi(card) and board.start_owed(card["id"]):
         try:
             card = await file_with_ustabasi(board, card["id"], is_allowed=is_allowed)
         except (ValueError, OSError, sqlite3.Error) as exc:
