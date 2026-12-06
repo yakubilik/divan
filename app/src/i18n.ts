@@ -964,6 +964,22 @@ const en = {
   // audit: end-language-data
   langNote: 'System follows the phone, unless the computer names a language. Words other than English come from the computer\'s language pack.',
   langNoPack: 'This computer has no Turkish pack yet, so the app stays in English.',
+  // passwords (Settings › more › Passwords): the vault the computer signs in to
+  pwTitle: 'Passwords', pwNote: 'the password vault this computer signs in to',
+  pwSearch: 'Search names, usernames, addresses', pwAdd: '+ Add', pwNew: 'New password', pwEdit: 'Edit',
+  pwName: 'Name', pwUsername: 'Username', pwPassword: 'Password', pwAddress: 'Address', pwNotes: 'Notes',
+  pwCopy: 'Copy', pwShow: 'Show', pwHide: 'Hide', pwGenerate: 'Generate', pwOpenAddress: 'Open address',
+  pwShared: 'Shared', pwShareWith: 'Share with', pwOnlyMe: 'Only me', pwShareFixed: 'An item stays where it was saved.',
+  pwNotesHidden: 'shown with the password', pwNotesKept: 'Could not read the notes; they stay as they are.',
+  pwKeep: 'empty keeps the current one', pwSaving: 'Saving…',
+  pwNoRandom: 'This phone gave no secure random numbers, so nothing was generated.',
+  pwTrash: 'Move to trash', pwTrashTitle: 'Move “{name}” to the trash?',
+  pwTrashBody: 'It goes to the trash on the vault server, where it can still be restored.',
+  pwEmpty: 'No passwords yet', pwEmptyBody: 'What you add here is saved in the vault this computer signs in to.',
+  pwNoMatch: 'Nothing matches “{q}”.', pwNotSetUp: 'No password vault on this computer',
+  pwNotSetUpBody: "It is set up under [vault] in the computer's config.toml.",
+  pwUnreadable: '{n} unreadable, left out', pwOfflineCopy: 'offline · the last copy, read only',
+  pwGone: 'This item is not in the vault any more.',
   // Composed lines: counts, ages and sentences built around a figure.
   scrCouldNotAsk: 'Could not ask the computer about its screen',
   scrClipboardTooLong: 'That is {n} characters; the clipboard takes {max} at most.',
