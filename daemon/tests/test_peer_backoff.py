@@ -66,5 +66,6 @@ def test_ids_are_read_the_way_a_daemon_writes_them():
 def test_requests_that_tie_something_to_the_socket():
     assert binds(json.dumps({"id": 1, "type": "term.open"}))
     assert binds(json.dumps({"id": 1, "type": "account.login"}))
+    assert binds(json.dumps({"id": 1, "type": "screen.input", "data": {"kind": "down"}}))
     assert not binds(json.dumps({"id": 1, "type": "chat.list"}))
     assert not binds("nonsense")

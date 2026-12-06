@@ -365,9 +365,11 @@ class Spares:
 
 
 #: Requests that tie something on the peer to the socket that asked: a
-#: terminal, a sign-in, an install in progress. A socket that carried one is
+#: terminal, a sign-in, an install in progress, a mouse button held on its
+#: screen (released when that socket closes). A socket that carried one is
 #: not handed to another browser.
-_BOUND = ("term.", "term_", "account.login", "account_login", "tool.install", "tool_install")
+_BOUND = ("term.", "term_", "account.login", "account_login", "tool.install", "tool_install",
+          "screen.input", "screen_input")
 #: An answer, as a daemon writes it (`Server._dispatch`): its id comes first.
 _ANSWER = re.compile(r'\{"id": (-?\d{1,18}|"[^"\\]{0,80}")[,}]')
 

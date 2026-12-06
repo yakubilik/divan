@@ -2912,6 +2912,8 @@ class Server:
             raise
         log.warning("peer %s (%s) registered at %s by device %s (%s)",
                     peer.name, peer.id, peer.addr, dev.name, dev.id)
+        # It just answered: a wait left over from before is no longer owed.
+        self.peer_backoff.answered(peer.id)
         await self.link_peers.sync()
         if replaced is not None:
             self._background(fleetmod.retire(replaced, old_pem, self.peers))
@@ -3073,6 +3075,9 @@ class Server:
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             self.peer_socks.pop(ws, None)
+            # Revoked while idle: `close_revoked` closed the browser's socket
+            # without a request of its own to notice it by.
+            revoked = revoked or not self._still_paired(dev.id)
             if not (revoked or once or bound or asked):
                 # Kept only while the peer still holds it open (Spares.put).
                 self.peer_spares.put(spare, up, first)
