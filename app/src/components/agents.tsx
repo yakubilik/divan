@@ -121,11 +121,13 @@ export function AgentStrip({ style }: { style?: StyleProp<ViewStyle> }) {
   const T = useT();
   const router = useRouter();
   const go = useNavGuard();
-  const conn = useStore((s) => s.conn);
   const residents = useStore((s) => s.residents) ?? NOBODY;
   const open = useOpenAgent();
   const ordered = useMemo(() => rosterOrder(residents), [residents]);
-  if (conn !== 'online' || !ordered.length) return null;
+  // Drawn while connecting too, from the phone's copy of the roster: the
+  // list hides the agents' home chats, so a strip waiting for the socket
+  // showed a home chat as a pinned chat first and then swapped it out.
+  if (!ordered.length) return null;
   const waiting = ordered.filter((r) => stateOf(r) === 'needs_you').length;
   return (
     <View style={style}>
