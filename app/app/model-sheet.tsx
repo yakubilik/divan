@@ -80,6 +80,9 @@ function Body() {
   const loadAccounts = useStore((s) => s.loadAccounts);
   const host = useStore((s) => s.host);
   const agentMarks = useStore((s) => s.agentMarks);
+  const accountsLoaded = useStore((s) => s.accountsLoaded);
+  // Offline the sheet is for reading: a choice made now could not be saved.
+  const conn = useStore((s) => s.conn);
   useEffect(() => { void loadAccounts().catch(() => {}); }, [loadAccounts]);
 
   const initial = editingDefaults
@@ -145,6 +148,7 @@ function Body() {
   // than sit there editing a chat that is gone.
   useEffect(() => { if (!editingDefaults && !chat) close(); }, [editingDefaults, chat]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const online = editingDefaults || conn === 'online';
   const accountValue = (editingDefaults ? defaults.byProvider?.[provider]?.account_id : chat?.account_id) ?? '';
   const mark = (on: boolean) => (on ? <Icon name="check" size={18} color={t.ink} /> : undefined);
   return (
@@ -161,10 +165,13 @@ function Body() {
           <ListRow first={!chat.agent_id || !agentMarks?.[chat.agent_id]} boxed chevron={false} title={T('computer')}
             meta={hostInfo?.name?.replace('.local', '') || host?.name || null} />
           <ListRow boxed chevron={false} title={T('folder')} note={tilde(chat.cwd)} noteMono />
-          <ListRow boxed chevron={false} title={T('accountFor')} monoMeta={false}
-            meta={planName(accounts.find((a) => a.id === (chat.account_id || `default-${chat.provider}`)), chat.provider)} />
+          {accountsLoaded && (
+            <ListRow boxed chevron={false} title={T('accountFor')} monoMeta={false}
+              meta={planName(accounts.find((a) => a.id === (chat.account_id || `default-${chat.provider}`)), chat.provider)} />
+          )}
         </Group>
       )}
+      <View pointerEvents={online ? 'auto' : 'none'} style={{ gap: 14, opacity: online ? 1 : 0.45 }}>
       <Segments value={provider} onChange={(v) => onProvider(v as Provider)}
         segments={[{ key: 'claude', label: 'Claude', mark: cliVersion(hostInfo?.versions.claude) },
                    { key: 'codex', label: 'Codex', mark: cliVersion(hostInfo?.versions.codex) }]} />
@@ -219,6 +226,7 @@ function Body() {
           </View>
         </>
       )}
+      </View>
       {!editingDefaults && (
         <ListRow first title={T('moreSettings')}
           onPress={() => close(() => router.push({ pathname: '/chat-settings', params: { id } }))} />
