@@ -215,7 +215,10 @@ python3 ops/people/divan-people requests approve NAME/ID
 
 A person's agent prototypes on a clone of a mirror, shows it with a preview
 link, and only when the person asks for it sends `divan-request send`. The
-admin hears about it in their own Hermes chat the moment it lands, and
+moment it lands, the admin's Hermes says so in its home chat, as a message of
+its own (`resident.notice`, never a message in the admin's name): who asked,
+for which repo, what they want in their words, and the `show`, `approve` and
+`reject` commands. The words are the site's, `requests` in `messages.json`.
 `approve` imports the branch as `<branch_prefix><person>-<id>` of the admin's
 clone and files an Ustabasi ticket; the person hears the answer in theirs.
 
@@ -224,6 +227,7 @@ clone and files an Ustabasi ticket; the person hears the answer in theirs.
 `sh scripts/check.sh people` runs `ops/people/tests/run.sh`: port allocation
 and firewall rules (a daemon's port and port + 1), `DIVAN_KEYCHAIN`, the
 browser wrapper, the site pack's checks, the whole request flow against a
-`file://` remote, the team door against stand-in daemons and Access keys, and
-`install` under a prefix, twice. No sudo, no launchctl, no network. It needs
+`file://` remote, a new request's notice against a real daemon of its own, the
+team door against stand-in daemons and Access keys, and `install` under a
+prefix, twice. No sudo, no launchctl, no network. It needs
 macOS, so it runs here and not on CI.

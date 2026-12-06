@@ -11,7 +11,7 @@ import { buildTimeline, fileUrl, useStore, useT, type Attachment, type TimelineI
 import type { CliAccount } from '../../src/protocol';
 import { useNavGuard } from '../../src/nav';
 import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
-import { getOpenChat, isProtectedChat, setChatOnScreen, setOpenChat } from '../../src/push';
+import { getOpenChat, isProtectedChat, onJumpInChat, setChatOnScreen, setOpenChat } from '../../src/push';
 import { PLACE_ROUTE } from '../../src/shell';
 import { LimitsRing } from '../../src/components/limits';
 import { em, useColors } from '../../src/theme';
@@ -35,6 +35,7 @@ import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
 import { anchorKey, nameOf, stateOf } from '../../src/roster';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
+import { HandoverCard } from '../../src/components/handover';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
@@ -114,23 +115,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const busy = useStore((s) => s.busy[id!]);
   const conn = useStore((s) => s.conn);
   const historyDenied = useStore((s) => s.host?.historyDenied);
-  // A captcha an agent of this chat is waiting on (daemon captcha.py): a bar
-  // under the header until it is solved, asked for on open and kept current
-  // by the daemon's `captcha` events.
-  const [captchaId, setCaptchaId] = useState<string | null>(null);
-  useEffect(() => {
-    if (conn !== 'online') return;
-    let gone = false;
-    client.call<any>('captcha.list', {})
-      .then((r) => { if (!gone) setCaptchaId((r?.captchas ?? []).find((x: any) => x.chat_id === id)?.id ?? null); })
-      .catch(() => {});
-    const off = client.on((ev) => {
-      if (ev.event !== 'captcha' || ev.chat_id !== id) return;
-      if (ev.data?.what === 'open') setCaptchaId(ev.data.id);
-      else setCaptchaId((cur) => (cur === ev.data?.id ? null : cur));
-    });
-    return () => { gone = true; off(); };
-  }, [conn, id]);
+  // A finger on a handover card's picture (components/handover.tsx): the list
+  // holds still until it lifts, or a slider dragged sideways would scroll it.
+  const [held, setHeld] = useState(false);
   const linkGen = useStore((s) => s.linkGen);
   const catalog = useStore((s) => s.catalog);
   const groups = useStore((s) => s.groups);
@@ -332,7 +319,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       if (thinking?.trim()) out.push({ key: 'thinking', kind: 'thinking', data: { text: thinking.trim().slice(-240) } } as any);
       // A turn waiting on a decision is not working; the card says what it
       // is waiting for.
-      if (!items.some((i) => i.kind === 'approval' && !i.decision)) out.push({ key: 'working', kind: 'working', data: { phase } } as any);
+      // So is one waiting on the person's hands in its browser.
+      if (!items.some((i) => (i.kind === 'approval' && !i.decision) || (i.kind === 'handover' && !i.closed))) {
+        out.push({ key: 'working', kind: 'working', data: { phase } } as any);
+      }
     }
     out.push(...waiting);
     return out.reverse();
@@ -343,16 +333,25 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // answer. When even that does not hold it (further back than the first
   // page), it is not chased: the chat stays at the bottom.
   const anchored = useRef(false);
+  // A push tapped while this chat is open (a handover's card): the place it
+  // names, anchored to the same way as one the chat was opened at.
+  const [jump, setJump] = useState<{ at: string; n: number } | null>(null);
+  useEffect(() => onJumpInChat((chat, where) => {
+    if (chat !== id) return;
+    anchored.current = false;
+    setJump((j) => ({ at: where, n: (j?.n ?? 0) + 1 }));
+  }), [id]);
+  const target = jump?.at ?? at;
   useEffect(() => {
-    if (!at || anchored.current || !loaded) return;
-    const key = anchorKey(items, at, since);
+    if (!target || anchored.current || !loaded) return;
+    const key = anchorKey(items, target, jump ? undefined : since);
     const index = key ? data.findIndex((d) => d.key === key) : -1;
     if (index < 0) { if (fetched) anchored.current = true; return; }
     anchored.current = true;
     // The list is inverted: position 1 is the top of the screen, which is
     // where the message starts being read.
-    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: false }));
-  }, [at, since, loaded, fetched, items, data]);
+    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: !!jump }));
+  }, [target, jump, since, loaded, fetched, items, data]);
   const retries = useRef(0);
   const onScrollToIndexFailed = useCallback((info: { index: number; averageItemLength: number }) => {
     // Not laid out yet: get near it by the average height, then ask again.
@@ -690,6 +689,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             alert(T('error'), errText(e?.code, e?.message));
           })} />
       );
+      case 'handover': return (
+        <HandoverCard id={item.data.handover_id} reason={item.data.reason} url={item.data.url} title={item.data.title}
+          closed={item.closed ?? null} onHold={setHeld}
+          onExpand={() => router.push({ pathname: '/captcha', params: { id: item.data.handover_id, reason: item.data.reason, rpc: 'handover' } })} />
+      );
       case 'done': return <TurnFooter cost={item.data.cost_usd} duration={item.data.duration_ms} usage={item.data.usage} stopReason={item.data.stop_reason} />;
       case 'error': return <TurnFooter error={item.data.message} />;
       case 'learned': return <LearnedNote actions={item.data.actions} />;
@@ -786,15 +790,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       </View>
 
       {conn !== 'online' && <ConnectionBanner text={T('wReconnecting')} />}
-      {!!captchaId && (
-        <Pressable onPress={() => router.push({ pathname: '/captcha', params: { id: captchaId } })}
-          style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10,
-                                     backgroundColor: c.card, borderBottomWidth: 1, borderBottomColor: c.line }, pressed && { opacity: 0.6 }]}>
-          <Text style={{ flex: 1, fontSize: 14, fontWeight: '600' }}>{T('capBanner')}</Text>
-          <Text style={{ fontSize: 14, fontWeight: '600', color: c.accent }}>{T('capOpen')}</Text>
-        </Pressable>
-      )}
-
       {(outboxRecovered || outboxError) && (
         <View accessibilityRole="alert" style={{ padding: 14, gap: 8, backgroundColor: c.card }}>
           <Text style={{ fontSize: 13, color: c.muted }}>{outboxError ? T('outStorageError', { error: outboxError }) : T('outRecovered')}</Text>
@@ -814,6 +809,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           ref={listRef}
           data={data}
           inverted
+          scrollEnabled={!held}
           keyExtractor={(it) => it.key}
           contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 12, paddingBottom: 12, gap: 12, flexGrow: 1 }}
           keyboardDismissMode="interactive"

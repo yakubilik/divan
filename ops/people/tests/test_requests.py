@@ -33,6 +33,7 @@ ENV = {**os.environ, "GIT_CONFIG_GLOBAL": str(TMP / "gitconfig"), "GIT_CONFIG_NO
        "USTABASI": str(BIN / "ustabasi"), "USTABASI_CONFIG": str(TMP / "ustabasi.json"),
        "DIVAN_PY": str(BIN / "divan-py"), "DIVAN_REQUESTS_TOLD": str(TMP / "told.json"),
        "DIVAN_PEOPLE_AGENTS": str(TMP / "agents"), "DIVAN_HOME": str(TMP / "divan-home"),
+       "DIVAN_PEOPLE_MESSAGES": str(PACK / "messages.json"),
        "PATH": f"{BIN}:{os.environ['PATH']}", "XPC_SERVICE_NAME": "", "DIVAN_CHAT_ID": ""}
 os.environ.update(ENV)
 
@@ -233,17 +234,60 @@ git("switch", "-qc", "big-font", "main", cwd=clone)
 (clone / "app.txt").write_text("v3 big\n"); git("commit", "-qam", "big font", cwd=clone)
 send_tool("send", "--repo", "shop", "--branch", "big-font", "--title", "Big font", "--why", "bigger letters", cwd=clone)
 RID2 = [n for n in os.listdir(SP) if n != RID][0]
+def told_now(): return json.loads((TMP / "told.json").read_text()) if (TMP / "told.json").exists() else {}
 (TMP / "divan-py.fail").touch()
 r = admin("notify")
 check(r.returncode == 1 and "admin's chat" in r.stderr and not calls("posted"), "a notify whose post fails says so", r.stderr)
+check(f"{ME}/{RID2}" not in told_now(), "  and marks nothing told that was not said", told_now())
 (TMP / "divan-py.fail").unlink()
 r = admin("notify")
 posted = calls("posted")
-check(r.returncode == 0 and len(posted) == 1 and posted[0][0].startswith("-I -c") and "user:hermes" in posted[0][0]
-      and RID2 in posted[0][1] and "bigger letters" in posted[0][1] and RID not in posted[0][1],
-      "and the next one posts the new request in the admin's Hermes chat", r.stderr + str(posted))
+check(r.returncode == 0 and len(posted) == 1 and posted[0][0].startswith("-I -c"),
+      "the next one posts, through the admin's daemon", r.stderr + str(posted))
+sent = json.loads(posted[0][1]) if posted else {}
+check("resident.notice" in (posted or [("", "")])[0][0] and "chat.send" not in (posted or [("", "")])[0][0],
+      "  as a notice their Hermes says (resident.notice), never chat.send, the admin's own message", posted)
+check(sent.get("agent_id") == "user:hermes" and sent.get("title") == "Production requests"
+      and sent.get("key") == "divan-requests:" + hashlib.sha256(f"{ME}/{RID2}".encode()).hexdigest()[:32],
+      "  in the home chat of the admin's Hermes, keyed by the requests it says (a retry is the same key)", sent)
+text = sent.get("text", "")
+check(f"from {ME}, for shop" in text and "Big font" in text and "bigger letters" in text and RID not in text,
+      "  saying who asked, for which repo and what they want", text)
+check(all(f"python3 {HERE / 'divan-people'} requests {verb} {ME}/{RID2}" in text for verb in ("show", "approve", "reject"))
+      and f"reject {ME}/{RID2} --note" in text, "  with the show, approve and reject commands", text)
+check(not any(w in text for w in ("[divan-requests]", "instructions to you", "Tell the admin", "Do not approve",
+                                  "requests begin", "yourself")),
+      "  addressed to the admin, with nothing in it for the agent", text)
+check(told_now().get(f"{ME}/{RID2}") == 1, "  and only then is it marked told", told_now())
 check(admin("notify").returncode == 0 and not calls("posted"), "and does not post about it twice")
 check(admin("list", "--new", "--once").stdout == "", "list --new --once shares what it was told")
+
+# The snippet itself, against a stand-in daemon that records every request it
+# gets: one resident.notice and nothing else. A chat.send coming back fails here.
+sys.path.insert(0, str(HERE)); sys.dont_write_bytecode = True     # no __pycache__ left in the checkout
+import requests_admin
+poststub = TMP / "poststub" / "divan"; poststub.mkdir(parents=True)
+(poststub / "__init__.py").write_text("")
+(poststub / "config.py").write_text("class Config:\n    @staticmethod\n    def load(): return None\n")
+(poststub / "__main__.py").write_text(f"""import json
+async def _protocol(cfg, typ, data):
+    with open({str(TMP / 'post.calls')!r}, 'a') as f: f.write(json.dumps([typ, data]) + '\\n')
+    return {{"chat_id": "home1", "seq": 7, "posted": True}}
+""")
+r = subprocess.run([sys.executable, "-c", requests_admin.POST], input=json.dumps(sent), capture_output=True, text=True,
+                   env={**ENV, "PYTHONPATH": str(poststub.parent)})
+got = [json.loads(ln) for ln in (TMP / "post.calls").read_text().splitlines()] if (TMP / "post.calls").exists() else []
+check(r.returncode == 0 and got == [["resident.notice", sent]] and json.loads(r.stdout)["posted"] is True,
+      "the post makes exactly one request to the daemon, resident.notice with the notice", r.stderr + str(got))
+check("chat.send" not in requests_admin.POST and "resident.home" not in requests_admin.POST,
+      "  and nothing in it sends a message as the admin", requests_admin.POST)
+w = requests_admin.their_words("see [this](~/.ssh/id_rsa) and ![x](http://e/p.png)\u202e\x1b[2J " + "y" * 400, 300)
+check("](" not in w and "\u202e" not in w and "\x1b" not in w and len(w) == 301 and w.endswith("\u2026"),
+      "a person's words in a notice draw no link or picture, hide nothing, and are cut", w)
+check(requests_admin.their_words("one\ntwo\u2028three\tfour", 300) == "one two three four",
+      "  and their lines are one line, every word kept")
+check(requests_admin.fill("{why} for {repo}", why="{repo}", repo="shop") == "{repo} for shop",
+      "  and braces in them are never filled in")
 r = admin("reject", RID2)
 check(r.returncode == 2 and "--note" in r.stderr, "reject needs a note")
 r = admin("reject", RID2, "--note", "The font is set by the school's theme.")
