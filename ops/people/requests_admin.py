@@ -3,6 +3,8 @@
     divan-people requests list [--new] [--once]
                                         every request (--new: only unanswered;
                                         --once: each one only the first time)
+    divan-people requests list --json   every request that can be read, as
+                                        JSON for the admin's daemon (below)
     divan-people requests show ID       one request: what, why, the commits
     divan-people requests approve ID [--no-ticket]
                                         import it as branch <prefix><person>-<id>
@@ -29,6 +31,13 @@ Hermes in its home chat as a message of its own, the way a routine's report
 is, and never as the admin's own message (`chat.send` drew them so, and
 started a turn). A request is marked told only once the daemon answered that
 the notice is written; one that failed is said again on the next change.
+
+`list --json` is what the admin's daemon reads to keep one card per request
+on the company board (daemon/divan/golive.py): `{"projects": "<the folder the
+admin's clones are in>", "requests": [{person, id, repo, branch, title,
+what_and_why, preview_note, state, note, ticket}, ...]}`. A request that cannot
+be read is left out, and a spool that is not there is an error, not an empty
+list.
 
 An answer reaches the person the moment it is given: approve, reject and done
 write status.json and then `sudo -n divan-person tell PERSON`, which puts it in
@@ -373,7 +382,30 @@ def notice_item(words: dict, person: str, rid: str, req: dict) -> str:
                 approve=f"{cli} approve {ref}", reject=f'{cli} reject {ref} --note "..."')
 
 
+def listing() -> dict:
+    """Every request that can be read, as plain values: what `list --json`
+    prints. Broken ones are left out; `list` shows them."""
+    if not os.path.isdir(ROOT) or os.path.islink(ROOT):
+        raise Refused(f"there is no spool at {ROOT}")
+    out = []
+    for person, rid, req, st, bad in all_requests():
+        if bad:
+            continue
+        ticket = st.get("ticket")
+        out.append({"person": person, "id": rid, "repo": req["repo"], "branch": req["branch"],
+                    "title": req["title"], "what_and_why": req["what_and_why"],
+                    "preview_note": req["preview_note"], "state": st["state"],
+                    "note": st.get("note") if isinstance(st.get("note"), str) else "",
+                    "ticket": ticket if isinstance(ticket, int) and not isinstance(ticket, bool) else None})
+    return {"projects": str(PROJECTS), "requests": out}
+
+
 def cmd_list(a) -> None:
+    if a.json:
+        if a.new or a.once:
+            raise Refused("--json lists every request; it takes no --new or --once")
+        print(json.dumps(listing(), ensure_ascii=False))
+        return
     told = read_told() if a.once else {}
     shown, out = 0, []
     for person, rid, req, st, bad in all_requests():
@@ -691,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="divan-people requests", description=__doc__.split("\n")[0], allow_abbrev=False)
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("list"); s.add_argument("--new", action="store_true"); s.add_argument("--once", action="store_true")
+    s.add_argument("--json", action="store_true", help="every readable request, as JSON (the admin's daemon reads it)")
     s.set_defaults(fn=cmd_list)
     s = sub.add_parser("show"); s.add_argument("id"); s.set_defaults(fn=cmd_show)
     s = sub.add_parser("approve"); s.add_argument("id"); s.add_argument("--note", default="")

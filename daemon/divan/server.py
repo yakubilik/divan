@@ -69,6 +69,7 @@ from . import term as termmod
 from . import ustabasi as ustabasimod
 from . import residents as residentsmod
 from . import divan as divanmod
+from . import golive as golivemod
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
                       approval_gone, plain,
                       with_project)
@@ -188,6 +189,10 @@ def push_words(table: dict, pack_key: str, lang: str | None):
 # for what it missed, which is a round trip, not a dead chat.
 OUTBOX_MAX = 1024
 REQUESTS_MAX = 32
+#: How often a read of the company board (`board.*`) runs the queue mirror. The
+#: board is polled every few seconds by every screen that shows it, and a
+#: ticket's status does not need reading more often than this to move its card.
+BOARD_MIRROR_EVERY_S = 5.0
 #: Every method a dev server may be asked with through /preview/<port>/.
 PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -568,6 +573,13 @@ class Server:
         # over one database connection is what left the board a poll behind
         # with a card in the wrong column.
         self._mirror_lock = asyncio.Lock()
+        # The company board (`board.*`): a board read runs the mirror at most
+        # every `BOARD_MIRROR_EVERY_S` on this clock, and reads the production
+        # requests at most every `golive.READ_EVERY_S`.
+        self._board_clock = time.monotonic
+        self._board_mirrored_at: float | None = None
+        self._board_said: str | None = None
+        self.golive = golivemod.GoLive(self.db.divan)
         self._versions: dict | None = None
         # Whether transcription is installed, worked out on a thread: see
         # transcribe.available and learn_transcription.
@@ -5132,35 +5144,10 @@ class Server:
                                       d.get("position"))
         except ValueError as exc:
             raise Err("bad_move", str(exc))
-        error = None
-        if divanmod.wants_bumping(card):
-            # The queue already holds this one, so the drag cannot start it —
-            # there are only so many slots, and what runs is the queue's
-            # decision. What it can say is *which one is next*, which is what a
-            # person dragging a card to the front of In Progress means. The
-            # card stays where the thumb put it (`agent_column`) until the
-            # ticket really moves, so the board does not spring back a second
-            # later and read as a drag that did nothing.
-            try:
-                await ustabasimod.prioritise(int(card["ustabasi_id"]))
-                self.db.divan.placed_by_hand(card_id, "in_progress")
-                card = self.db.divan.get_card(card_id) or card
-            except (ValueError, OSError, sqlite3.Error) as exc:
-                log.warning("divan: prioritising %s: %s", card_id, exc)
-                error = str(exc)
-        elif divanmod.wants_ustabasi(card):
-            try:
-                card = await divanmod.file_with_ustabasi(
-                    self.db.divan, card_id, is_allowed=self.policy.is_allowed_cwd)
-            except (ValueError, OSError, sqlite3.Error) as exc:
-                # Every way the other program can decline, including not being
-                # runnable at all, and every way the board can refuse to record
-                # what it said. The move has already happened and stays: a card
-                # that springs back under a thumb is worse than one carrying a
-                # line saying why nothing started.
-                log.warning("divan: filing %s with ustabasi: %s", card_id, exc)
-                error = str(exc)
-                card = self.db.divan.get_card(card_id) or card
+        # What the move starts, if anything: one rule for this request and
+        # `board.item.move` (`divan.after_move`).
+        card, error = await divanmod.after_move(
+            self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
         return {"card": card, "error": error}
 
     async def h_divan_card_update(self, dev: Device, d: dict) -> dict:
@@ -5218,6 +5205,239 @@ class Server:
             out["usage"] = await asyncio.to_thread(
                 ustabasimod.telemetry, card["ustabasi_id"])
         return out
+
+    # ── the company board ──────────────────────────────────────────────────
+    #
+    # The same Board as `divan.*`, under names of its own: a person's daemon
+    # has a local `divan.*` board, so the company's must be asked for by names
+    # a relay can forward whole. Every request here asks `divan.may` before it
+    # reads or writes anything, and a refusal is the daemon's, never only a
+    # button a client hid.
+
+    def _board_admin(self) -> dict:
+        """The admin: the first name in config.people (`owner` where there is
+        none), called what `owner_name` says, else by that key."""
+        names = self.cfg.person_names()
+        key = names[0] if names else "owner"
+        return {"key": key, "name": (self.cfg.owner_name or "").strip() or key}
+
+    def _board_actor(self, dev: Device | None) -> dict:
+        """Who is asking, as `divan.may` reads it: `{key, name, admin}`.
+
+        Every device paired with this daemon is its owner's, and the owner is
+        the admin. The people who reach the company board from daemons of
+        their own will come through a socket of their own, and pass a different
+        actor here; nothing below asks anything else of the caller.
+        """
+        return {**self._board_admin(), "admin": True}
+
+    def _board_people(self) -> list[dict]:
+        """Everyone the board can name, admin first: config.people, then anyone
+        a card or its history names (who has it, who wrote it down, who said
+        something under it, who sent a request)."""
+        admin = self._board_admin()
+        out, seen = [admin], {admin["key"]}
+        for key in [*self.cfg.person_names(), *sorted(self.db.divan.people_keys())]:
+            if key not in seen:
+                seen.add(key)
+                out.append({"key": key, "name": key})
+        return out
+
+    async def _board_fresh(self) -> None:
+        """What a board read runs first: the queue mirror, at most every
+        `BOARD_MIRROR_EVERY_S`, so an agent's card moves with nothing open but
+        the board; and the production requests, at most every
+        `golive.READ_EVERY_S`. Neither can fail the read."""
+        now = self._board_clock()
+        if (self._board_mirrored_at is None
+                or now - self._board_mirrored_at >= BOARD_MIRROR_EVERY_S):
+            self._board_mirrored_at = now
+            await self._mirrored_queue(git=False)
+        await self.golive.read()
+
+    def _board_card(self, d: dict, actor: dict, action: str) -> dict:
+        """The card a request names, once `action` on it is allowed."""
+        card = self.db.divan.get_card(str(d.get("item_id") or ""), agent=True)
+        if card is None:
+            raise Err("no_such_item", "no such item")
+        if not divanmod.may(actor, action, card):
+            raise Err("not_allowed", f"you may not {action} this item")
+        return card
+
+    def _board_item(self, card: dict) -> dict:
+        """One card as the company board draws it."""
+        names = {p["key"]: p["name"] for p in self._board_people()}
+        request = self.db.divan.request_state(card["id"]) if card.get("request_ref") else None
+        return divanmod.item_view(card, names, request)
+
+    async def h_board_snapshot(self, dev: Device, d: dict) -> dict:
+        """The whole company board, or `{rev, same: true}` when nothing on it
+        changed since the `since` the caller holds."""
+        actor = self._board_actor(dev)
+        await self._board_fresh()
+        board = self.db.divan
+        people = self._board_people()
+        # The people are not in the board's tables, so a change in them is a
+        # new revision said by hand.
+        said = json.dumps([people, actor, self.cfg.host_name], sort_keys=True)
+        if said != self._board_said:
+            self._board_said = said
+            board.touch()
+        rev = board.rev
+        since = d.get("since")
+        if since is not None and str(since) == str(rev):
+            return {"rev": rev, "same": True}
+        names = {p["key"]: p["name"] for p in people}
+
+        def build() -> tuple[list[dict], list[dict]]:
+            projects, cards = board.company()
+            states = board.request_states()
+            return projects, [divanmod.item_view(c, names, states.get(c["id"]))
+                              for c in cards if divanmod.may(actor, "read", c)]
+
+        projects, items = await asyncio.to_thread(build)
+        return {"rev": rev, "home": self.cfg.host_name, "you": actor,
+                "admin": self._board_admin(), "people": people,
+                "projects": projects, "items": items}
+
+    async def h_board_item_get(self, dev: Device, d: dict) -> dict:
+        """One item: its description, the agent's face, the question it is
+        asking, the request it is, and what happened to it."""
+        actor = self._board_actor(dev)
+        await self._board_fresh()
+        card = self._board_card(d, actor, "read")
+        board = self.db.divan
+        agent = divanmod.is_agent_item(card)
+        activity = await asyncio.to_thread(board.events, card["id"])
+        if agent and card["ustabasi_id"]:
+            # The ticket's steps, read off the queue now and never copied:
+            # the queue is where they are true.
+            steps = await asyncio.to_thread(ustabasimod.ticket_steps, card["ustabasi_id"])
+            activity += [{"id": None, "at": step.get("at"), "kind": "step", "who": "",
+                          "data": step} for step in steps]
+        activity.sort(key=lambda e: (e["at"] or 0))
+        recorded = board.request_state(card["id"]) if card["request_ref"] else None
+        return {
+            "item": self._board_item(card),
+            "summary": card["summary"],
+            "agent": ({"goal": card["agent"]["goal"],
+                       "done_criteria": card["agent"]["done_criteria"]} if agent else None),
+            "question": ({"text": card["agent_detail"], "since": card["agent_status_at"]}
+                         if card["agent_status"] == divanmod.ASKING else None),
+            "request": (self.golive.block(card, recorded) if card["request_ref"] else None),
+            "activity": activity[-divanmod.MAX_ACTIVITY:],
+        }
+
+    async def h_board_item_create(self, dev: Device, d: dict) -> dict:
+        """An item, for a person or for the agent. Anyone may write one down;
+        one written by somebody who is not the admin lands in the Backlog
+        whatever column was asked for."""
+        actor = self._board_actor(dev)
+        board = self.db.divan
+        project = board.get_project(str(d.get("project_id") or ""))
+        if project is None or project["hidden"] or project["archived"]:
+            raise Err("no_such_project", "no such project")
+        try:
+            executor, assignee = divanmod.item_assignee(d.get("assignee"))
+            column = str(d.get("column") or "ice_box")
+            draft = {"column": column, "executor": executor, "assignee": assignee,
+                     "created_by": actor["key"]}
+            if not divanmod.may(actor, "create", draft):
+                column = "ice_box"
+            card = board.create_card(
+                project["id"], title=" ".join(str(d.get("title") or "").split()),
+                summary=str(d.get("summary") or ""), column=column, executor=executor,
+                machine=self.cfg.host_name, assignee=assignee,
+                priority=d.get("priority"), labels=d.get("labels"),
+                created_by=actor["key"])
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        return {"item": self._board_item(card)}
+
+    async def h_board_item_update(self, dev: Device, d: dict) -> dict:
+        """Change an item's title, description, assignee, priority or labels.
+        Only what is sent is touched."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "edit")
+        fields = {k: d[k] for k in ("title", "summary", "assignee", "priority", "labels")
+                  if k in d}
+        try:
+            card = self.db.divan.edit_item(card["id"], actor["key"], **fields)
+        except ValueError as exc:
+            raise Err("bad_card", str(exc))
+        return {"item": self._board_item(card)}
+
+    async def h_board_item_move(self, dev: Device, d: dict) -> dict:
+        """Move an item to a column, at a place in it. Into In Progress on the
+        agent, it is filed with the queue, by the same rule as
+        `divan.card.move`; that half failing leaves the move standing and says
+        why in `error`."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "move")
+        try:
+            card = self.db.divan.move(card["id"], str(d.get("column") or ""),
+                                      d.get("position"), who=actor["key"])
+        except (ValueError, TypeError) as exc:
+            raise Err("bad_move", str(exc))
+        card, error = await divanmod.after_move(
+            self.db.divan, card, is_allowed=self.policy.is_allowed_cwd, warn=log.warning)
+        return {"item": self._board_item(card), "error": error}
+
+    async def h_board_comment(self, dev: Device, d: dict) -> dict:
+        """A comment under an item. Anyone who can read it may say something."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "comment")
+        text = str(d.get("text") or "").strip()[:divanmod.MAX_COMMENT]
+        if not text:
+            raise Err("bad_card", "a comment needs something in it")
+        event = self.db.divan.add_event(card["id"], "comment", actor["key"], {"text": text})
+        return {"event": event}
+
+    async def h_board_answer(self, dev: Device, d: dict) -> dict:
+        """Answer the agent on an item whose ticket is asking: the queue's
+        note, then an `answer` event. The admin's alone."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "answer")
+        text = str(d.get("text") or "").strip()
+        if not text:
+            raise Err("bad_card", "an answer needs something in it")
+        if not card["ustabasi_id"]:
+            raise Err("not_asking", "this item has no ticket asking anything")
+        # Asked of the queue as it is now, not as the last board read saw it:
+        # a ticket answered a second ago from the wall is no longer asking.
+        await self._mirrored_queue(git=False)
+        card = self.db.divan.get_card(card["id"]) or card
+        if card["agent_status"] != divanmod.ASKING:
+            raise Err("not_asking", "the agent is not asking anything now")
+        try:
+            await ustabasimod.note(int(card["ustabasi_id"]), text)
+        except ValueError as exc:
+            raise Err("ustabasi_refused", str(exc))
+        event = self.db.divan.add_event(card["id"], "answer", actor["key"], {"text": text})
+        return {"item": self._board_item(self.db.divan.get_card(card["id"]) or card),
+                "event": event}
+
+    async def h_board_request_decide(self, dev: Device, d: dict) -> dict:
+        """Approve or reject the production request an item is, through
+        `divan-people requests`; the tool's own words when it says no."""
+        actor = self._board_actor(dev)
+        card = self._board_card(d, actor, "decide")
+        if not card["request_ref"]:
+            raise Err("bad_card", "this item is not a production request")
+        decision = str(d.get("decision") or "")
+        if decision not in golivemod.DECISIONS:
+            raise Err("bad_card", "a decision is approve or reject")
+        note = " ".join(str(d.get("note") or "").split())
+        if decision == "reject" and not note:
+            raise Err("bad_card", "say why: the person reads the note")
+        try:
+            await self.golive.decide(card["request_ref"], decision, note)
+        except golivemod.Refused as exc:
+            raise Err("request_refused", str(exc))
+        # Read straight away, so the card moves now and its activity says who
+        # decided, rather than whoever's board read comes next.
+        await self.golive.read(force=True, decided_by={card["request_ref"]: actor["key"]})
+        return {"item": self._board_item(self.db.divan.get_card(card["id"]) or card)}
 
     @staticmethod
     def _quota_identity(account: acct.Account) -> str | None:

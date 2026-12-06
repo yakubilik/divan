@@ -256,6 +256,40 @@ def trim_closed(snap: dict, limit=None) -> dict:
             "closed_total": len(closed)}
 
 
+#: The events that open or close a step (`_steps`), as SQL.
+STEP_KINDS = ("'start', 'check', 'report', 'done', 'failed', 'blocked',"
+              " 'cancelled', 'requeue', 'stuck', 'crash', 'limit'")
+
+
+def ticket_steps(ticket_id: int) -> list[dict]:
+    """One ticket's steps, oldest first, exactly as `snapshot` reports them on
+    that ticket — read from the queue when asked, never copied anywhere. Empty
+    where there is no queue or no such ticket."""
+    if not available():
+        return []
+    with _connect() as conn:
+        row = conn.execute("SELECT status FROM tickets WHERE id=?",
+                           (int(ticket_id),)).fetchone()
+        if row is None:
+            return []
+        events = conn.execute(
+            "SELECT ticket_id, ts, kind, msg FROM events "
+            f"WHERE ticket_id=? AND kind IN ({STEP_KINDS}) ORDER BY id",
+            (int(ticket_id),)).fetchall()
+    return _steps(events, row["status"])
+
+
+def ticket_base(ticket_id: int) -> str | None:
+    """The branch a ticket starts from, or None where there is no such ticket.
+    A production request's ticket starts from the request's own branch, and
+    that is how its card is known to be that request's (`golive`)."""
+    if not available():
+        return None
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM tickets WHERE id=?", (int(ticket_id),)).fetchone()
+    return (_col(row, "base_branch") or "") if row is not None else None
+
+
 def snapshot(project_for: Callable[[str], str | None] | None = None,
              git: bool = True) -> dict:
     """Everything the wall draws, in one read.
@@ -288,8 +322,7 @@ def snapshot(project_for: Callable[[str], str | None] | None = None,
         # in one query for the whole wall rather than one per ticket.
         history = conn.execute(
             "SELECT ticket_id, ts, kind, msg FROM events "
-            "WHERE kind IN ('start', 'check', 'report', 'done', 'failed', 'blocked',"
-            " 'cancelled', 'requeue', 'stuck', 'crash', 'limit') ORDER BY id"
+            f"WHERE kind IN ({STEP_KINDS}) ORDER BY id"
         ).fetchall()
         # And the newest merge event of every ticket, for whether its work is
         # in the base: a finished ticket says so on the Work page.
