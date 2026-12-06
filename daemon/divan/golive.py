@@ -71,7 +71,7 @@ BRANCH_PREFIX = "request/"
 # because that module is not imported into the daemon.
 PERSON_RE = re.compile(r"^[a-z][a-z0-9]{1,14}$")
 ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")
-REPO_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+REPO_RE = divanmod.REPO_NAME
 
 DECISIONS = ("approve", "reject")
 
@@ -255,6 +255,9 @@ class GoLive:
         #: The last list read, by `person/id`: what `board.item.get` shows of a
         #: request. Memory only; the next read after a restart fills it.
         self.requests: dict[str, dict] = {}
+        #: The folder the products' repositories are checked out in, as the
+        #: tool last said (`parse`): what a repository's name is read against.
+        self.projects = str(Path.home() / "projects")
         self._read_at: float | None = None
         self._reading = asyncio.Lock()
         self._deciding = asyncio.Lock()
@@ -304,6 +307,7 @@ class GoLive:
                 listing = parse(await self._run(["requests", "list", "--json"],
                                                 LIST_TIMEOUT_S))
                 self.requests = {r["ref"]: r for r in listing["requests"]}
+                self.projects = listing["projects"]
                 done = await asyncio.to_thread(sync, self.board, listing, decided_by)
             except Exception as exc:                       # noqa: BLE001 — never a failed read
                 self._say(str(exc) or exc.__class__.__name__)

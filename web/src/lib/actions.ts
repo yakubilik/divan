@@ -5,7 +5,7 @@ import { directoryKey, hostKey, useFleet } from './fleet';
 import { httpBase } from './ws';
 import { noteRefusal, refusedFor, refusalText } from './refusal';
 import type {
-  BoardAnswer, BoardDraft, BoardItem, Chat, DaemonStatus, DivanCard, DivanColumn, DivanCardGet, DivanExecutor, DivanOpenItem, HostConfig,
+  BoardAnswer, BoardChange, BoardDraft, BoardEvent, BoardItem, BoardItemDetail, Chat, DaemonStatus, DivanCard, DivanColumn, DivanCardGet, DivanExecutor, DivanOpenItem, HostConfig,
   PoolView,
   Provider, RunPage,
 } from './protocol';
@@ -16,8 +16,8 @@ function slot(key: string) {
   return s;
 }
 
-function call<T = any>(key: string, type: string, data: Record<string, any> = {}): Promise<T> {
-  return useFleet.getState().call<T>(key, type, data);
+function call<T = any>(key: string, type: string, data: Record<string, any> = {}, timeoutMs?: number): Promise<T> {
+  return useFleet.getState().call<T>(key, type, data, timeoutMs);
 }
 
 const sending = new Map<string, Promise<{ accepted: boolean; queued: boolean; client_id?: string }>>();
@@ -168,8 +168,27 @@ export const createBoardItem = (key: string, draft: BoardDraft) =>
   call<{ item: BoardItem }>(key, 'board.item.create', { ...draft });
 
 /** Only what is sent is touched. */
-export const updateBoardItem = (key: string, itemId: string, fields: { ticket_title?: string }) =>
+export const updateBoardItem = (key: string, itemId: string, fields: BoardChange) =>
   call<{ item: BoardItem }>(key, 'board.item.update', { item_id: itemId, ...fields });
+
+/** One item, opened: its description, its agent's face, what is asked of whom
+ *  and what happened to it. */
+export const boardItem = (key: string, itemId: string) =>
+  call<BoardItemDetail>(key, 'board.item.get', { item_id: itemId });
+
+/** A comment under an item: anybody who can read it may say something. */
+export const commentBoardItem = (key: string, itemId: string, text: string) =>
+  call<{ event: BoardEvent }>(key, 'board.comment', { item_id: itemId, text });
+
+/** The admin's answer to an agent that is asking. */
+export const answerBoardItem = (key: string, itemId: string, text: string) =>
+  call<{ item: BoardItem; event: BoardEvent }>(key, 'board.answer', { item_id: itemId, text });
+
+/** The admin's decision on a production request. The computer gives the tool
+ *  that makes it two minutes, so the answer is waited for a little longer. */
+export const decideBoardRequest = (key: string, itemId: string, decision: 'approve' | 'reject', note: string) =>
+  call<{ item: BoardItem }>(key, 'board.request.decide',
+    { item_id: itemId, decision, ...(note ? { note } : {}) }, 130_000);
 
 /** Move an item on the company board. `position` as on `moveCard`. `error` is
  *  why the queue was not asked to start it: the move stands all the same. */

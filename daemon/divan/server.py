@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values
+from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -198,6 +198,13 @@ BOARD_MIRROR_EVERY_S = 5.0
 #: admin included. Nobody's hands are this fast; a loop in somebody's agent is,
 #: and what it writes is everybody's board.
 BOARD_WRITES_PER_MIN = 60
+#: How often a person's daemon on a shared Mac asks its board socket for the
+#: company's products (`sync_company`). With the revision it last had, so a
+#: board nobody changed costs a few bytes; a new clone is seen within this.
+COMPANY_EVERY_S = 30.0
+#: How long the account list believes the answer to whether this daemon may
+#: share a sign-in with the people of its Mac (`Server._mac_people`).
+SHARE_RECHECK_S = 10 * 60
 #: Every method a dev server may be asked with through /preview/<port>/.
 PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -226,6 +233,8 @@ PART_CHARS = 32 * 1024
 # Answers that say "this socket is alive" and nothing else. They go out ahead of
 # whatever is queued for the client (see Outbox).
 URGENT_TYPES = {"ping"}
+#: Answers that carry a secret on purpose, so the keychain masker leaves them alone.
+UNSCRUBBED_TYPES = {"secret.copy", "vault.reveal"}
 
 
 async def _body_chunks(request: Request, limit: int):
@@ -405,6 +414,9 @@ class Server:
         # Whether the items chats shared before this start are watched again
         # (`_keep_secret_values`).
         self._shares_seeded = False
+        # The person's passwords, on the Vaultwarden account `[vault]` names.
+        self.vault = vaultmod.Vault(lambda: self.cfg.vault)
+        self._vault_shown: dict[str, str] = {}  # item id -> the password last revealed, to mask
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
@@ -587,6 +599,10 @@ class Server:
         # person's key -> when each of their recent writes arrived, same clock.
         self._board_writes: dict[str, list[float]] = {}
         self.golive = golivemod.GoLive(self.db.divan)
+        # A person's daemon: the company board's revision and products as its
+        # socket last said them (`sync_company`), and the last refusal logged.
+        self._company: tuple[object, list[dict]] | None = None
+        self._company_said = ""
         self._versions: dict | None = None
         # Whether transcription is installed, worked out on a thread: see
         # transcribe.available and learn_transcription.
@@ -768,7 +784,10 @@ class Server:
             a.id: {k: v for k, v in
                    {"provider": a.provider, "label": a.label, "home": a.home,
                     "created_at": a.created_at, "imported": a.imported,
-                    "api_key": a.api_key, "expected_email": a.expected_email}.items() if v is not None}
+                    "api_key": a.api_key, "expected_email": a.expected_email,
+                    # the end of that key, which is nothing without it
+                    "key_expires_at": a.key_expires_at if a.api_key else None,
+                    "shared_with": a.shared_with or None}.items() if v is not None}
             # The built-in account has no folder of its own, but its key or
             # rejected login identity must outlive a restart all the same.
             for a in self.accounts.values() if a.home or a.api_key or a.expected_email
@@ -1882,7 +1901,7 @@ class Server:
 
         A known keychain value is blanked in it (secret_values.py): a chat
         list or a history stored before the value was known is sent without
-        it too. `scrub=False` is for the `secret.copy` answer alone.
+        it too. `scrub=False` is for the answers in UNSCRUBBED_TYPES alone.
         """
         if label is None:
             label = (f"event {payload.get('event')}" if payload.get("type") == "event"
@@ -3738,9 +3757,9 @@ class Server:
             log.warning("%s failed: %s", typ, exc)
             out = {"id": rid, "type": "error",
                    "data": {"message": str(exc), "code": getattr(exc, "code", None)}}
-        # `secret.copy` answers with a shared key's value: that is what it is for.
+        # `secret.copy` and `vault.reveal` answer with a value: that is what they are for.
         await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}",
-                           scrub=typ != "secret.copy")
+                           scrub=typ not in UNSCRUBBED_TYPES)
 
     # ── handlers ───────────────────────────────────────────────────────────
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
@@ -3757,6 +3776,42 @@ class Server:
             raise secret_share.ShareError("that key is no longer in the keychain", "secret_gone")
         log.info("chat %s: shared key %s copied on %s", chat_id, service, dev.name)
         return {"value": value, "expires": shared + secret_share.TTL_S}
+
+    async def h_vault_list(self, dev: Device, d: dict) -> dict:
+        """The person's login items and the collections they may share into,
+        without a single password (`vault.py`)."""
+        return await self.vault.listing()
+
+    async def h_vault_reveal(self, dev: Device, d: dict) -> dict:
+        """One item's password and notes, answered on this socket only: never
+        logged, never an event."""
+        item_id = str(d.get("id") or "")
+        answer = await self.vault.reveal(item_id)
+        # The password is masked from now on wherever else it turns up: an
+        # agent that printed `divan vault get` in a tool result, a message that
+        # quotes it. One former password per item stays masked beside it. Not
+        # the notes: a short note is an ordinary phrase, blanked everywhere.
+        before, now = self._vault_shown.get(item_id), answer["password"]
+        if before and before != now:
+            secret_values.set_value(f"vault:{item_id}:former", before)
+        if now:
+            self._vault_shown[item_id] = now
+            secret_values.set_value(f"vault:{item_id}", now)
+        log.info("vault item %s opened on %s", item_id, dev.name)
+        return answer
+
+    async def h_vault_save(self, dev: Device, d: dict) -> dict:
+        """Add an item (into a collection, to share it), or change one. A
+        socket that drops mid-save does not cut the write short."""
+        answer = await asyncio.shield(self.vault.save(d))
+        log.info("vault item %s %s on %s", answer["id"], "changed" if d.get("id") else "added", dev.name)
+        return answer
+
+    async def h_vault_delete(self, dev: Device, d: dict) -> dict:
+        item_id = str(d.get("id") or "")
+        await asyncio.shield(self.vault.delete(item_id))
+        log.info("vault item %s moved to the trash on %s", item_id, dev.name)
+        return {}
 
     #: Notes a client may write into the daemon's log in a minute, per device.
     NOTES_PER_MIN = 20
@@ -4521,7 +4576,13 @@ class Server:
         await asyncio.gather(*(asyncio.to_thread(acct.refresh, a) for a in self.accounts.values()))
         order = {"claude": 0, "codex": 1}
         items = sorted(self.accounts.values(), key=lambda a: (order.get(a.provider, 9), a.home is not None, a.created_at))
-        return {"accounts": [a.public() for a in items]}
+        out: dict = {"accounts": [a.public() for a in items]}
+        # Said only where `account.share` would be answered: the admin's own
+        # device, on the admin's daemon of a shared Mac.
+        people = await self._mac_people()
+        if people is not None and self._admin_device(dev):
+            out["sharing"] = {"people": people}
+        return out
 
     def _check_label(self, provider: str, label: str, skip: str = "") -> None:
         """Two accounts with the same name on one tool are indistinguishable in
@@ -4550,8 +4611,18 @@ class Server:
 
     async def h_account_create(self, dev: Device, d: dict) -> dict:
         label = str(d.get("label") or "").strip()[:40]
+        aid = d.get("account_id")
+        if aid is not None and (not isinstance(aid, str) or aid in self.accounts):
+            raise Err("bad_request", "that account id is taken")
+        if aid is not None:
+            # A sign-in the admin shares is nobody's choice of name here: one
+            # already taken gets a number rather than refusing the share.
+            base, n = label[:37], 2
+            while any(a.provider == d.get("provider") and a.label.strip().casefold() == label.casefold()
+                      for a in self.accounts.values()):
+                label, n = f"{base} {n}", n + 1
         self._check_label(d.get("provider", ""), label)
-        a = acct.new_account(d.get("provider", ""), label)
+        a = acct.new_account(d.get("provider", ""), label, aid)
         self.accounts[a.id] = a
         self._save_accounts()
         return a.public()
@@ -4584,14 +4655,7 @@ class Server:
         if method == "api_key":
             if not key:
                 raise Err("key_required", "paste the key for that sign-in method")
-            async with self._credential_write(a):
-                a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
-                if ok:
-                    self.accounts[a.id] = a
-                    self._replace_account_quota(a.id, previous_identity)
-                    self._save_accounts()
-                    await self._refresh_account_chats(a.id)
-                    await self._discard_staged_signins(a)
+            a, ok, why = await self._keep_key(a, key, previous_identity)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -4609,11 +4673,29 @@ class Server:
                 await self._refresh_account_chats(a.id)
                 await self._discard_staged_signins(self.accounts[a.id])
 
+        async def keep_key(token, expires_at):
+            # Minutes later: the account as it is now, renamed or not.
+            return await self._keep_key(self.accounts.get(a.id, a), token, previous_identity, expires_at)
+
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
-                              captchas=self.captchas, install=install)
+                              captchas=self.captchas, install=install, keep_key=keep_key)
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
+
+    async def _keep_key(self, a: acct.Account, key: str, previous_identity: str | None,
+                        expires_at: float | None = None) -> tuple[acct.Account, bool, str]:
+        """Sign `a` in with a key, or with the token the token method made,
+        and keep it if the service takes it."""
+        async with self._credential_write(a):
+            a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key, expires_at)
+            if ok:
+                self.accounts[a.id] = a
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(a)
+        return a, ok, why
 
     @account_operation
     async def h_account_login_submit(self, dev: Device, d: dict) -> dict:
@@ -4735,6 +4817,18 @@ class Server:
             raise Err("account_gone", "that account was removed")
         if not a.home:
             raise Err("default_account", "this computer's own account cannot be removed")
+        everyone = await self._mac_people(fresh=True) if a.shared_with else None
+        if everyone is not None:
+            # Gone from here, it could no longer be taken back from them. Who
+            # has left the Mac has nothing left to take back; where the helper
+            # cannot be run at all, nothing can be, and the delete goes on.
+            done, failed = await self._person_accounts(
+                [p for p in a.shared_with if p in everyone], "--remove", a.id)
+            a.shared_with = [p for p in a.shared_with if p in everyone and p not in done]
+            if failed:
+                self._save_accounts()
+                raise Err("still_shared", "could not take it back from "
+                          + ", ".join(f"{p} ({why})" for p, why in failed.items()))
         await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
@@ -4742,6 +4836,98 @@ class Server:
         self.accounts.pop(a.id, None)
         self._save_accounts()
         return {}
+
+    # ── a sign-in for everyone on a shared Mac ─────────────────────────────
+    def _admin_device(self, dev: Device) -> bool:
+        """Whether `dev` is the admin's: config.people's first name, and with
+        nobody listed every device is the owner's (`cfg.person_of`)."""
+        names = self.cfg.person_names()
+        return not names or self.cfg.person_of(dev.id) == names[0]
+
+    async def _mac_people(self, fresh: bool = False) -> list[str] | None:
+        """`acct.mac_people`, asked again only now and then: the account list
+        asks on every reconnect, and on a person's daemon each answer is a
+        sudo refusal written to the system's log. Being able to share comes
+        and goes with the admin installing the helper, so a no is believed
+        for longer than a yes."""
+        now = time.monotonic()
+        at, people = self.__dict__.get("_mac_people_seen", (None, None))
+        if fresh or at is None or now - at > (SHARE_RECHECK_S if people is not None else SHARE_RECHECK_S * 6):
+            people = await acct.mac_people()
+            self._mac_people_seen = (now, people)
+        return people
+
+    async def _share_request(self, dev: Device, d: dict) -> tuple[acct.Account, list[str]]:
+        """The account and the people an `account.share`/`unshare` is about,
+        once the asker is the admin and this daemon may run the helper."""
+        if not self._admin_device(dev):
+            raise Err("not_allowed", "only the admin shares a sign-in")
+        people = await self._mac_people(fresh=True)
+        if people is None:
+            raise Err("not_allowed", "only the admin's daemon on a shared Mac shares a sign-in")
+        a = self.accounts.get(d.get("account_id", ""))
+        if a is None:
+            raise Err("account_gone", "that account was removed")
+        asked = d.get("people")
+        if asked is not None:
+            if not isinstance(asked, list) or any(p not in people for p in asked):
+                raise Err("no_person", "nobody by that name has a Divan on this Mac")
+            people = list(dict.fromkeys(asked))
+        return a, people
+
+    async def _person_accounts(self, people: list[str], *args: str,
+                               stdin: str | None = None) -> tuple[list[str], dict[str, str]]:
+        """`divan-person account NAME <args>` for each person at once: who it
+        worked for, and why not for the others."""
+        results = await asyncio.gather(*(acct.person_tool("account", p, *args, stdin=stdin)
+                                         for p in people), return_exceptions=True)
+        done, failed = [], {}
+        for person, r in zip(people, results):
+            if isinstance(r, BaseException):
+                failed[person] = str(r)[:200]
+            elif r[0] != 0:
+                # The helper's own last line only says it failed; the line
+                # before it, from that person's daemon, says why.
+                said = (r[2].strip() or r[1].strip()).splitlines()
+                why = [s for s in said if not s.startswith("divan-person:")] or said
+                failed[person] = (why[-1] if why else f"divan-person exited {r[0]}")[:200]
+            else:
+                done.append(person)
+        if stdin:
+            failed = {p: why.replace(stdin.strip(), "[token]") for p, why in failed.items()}
+        return done, failed
+
+    @account_operation
+    async def h_account_share(self, dev: Device, d: dict) -> dict:
+        """Give this sign-in to the people of this Mac: each one's own daemon
+        gets an account by the same id, signed in with its token."""
+        a, people = await self._share_request(dev, d)
+        if not a.home:
+            raise Err("default_account", "share an account you added, not this computer's own")
+        if a.provider != "claude" or not a.api_key:
+            # Copies of a browser sign-in log each other out: its refresh
+            # token is good for one use (see "moving a sign-in" in accounts).
+            raise Err("needs_token", "only a token sign-in can be shared; sign this account in with a token first")
+        done, failed = await self._person_accounts(
+            people, "--add", a.id, acct.person_label(a.label, a.id), stdin=a.api_key + "\n")
+        a.shared_with = sorted({*a.shared_with, *done})
+        self._save_accounts()
+        log.warning("sign-in shared: account=%s with=%s failed=%s device=%s",
+                    a.id, done, sorted(failed), dev.name)
+        return {"account": a.public(), "failed": failed}
+
+    @account_operation
+    async def h_account_unshare(self, dev: Device, d: dict) -> dict:
+        """Take this sign-in back from the people of this Mac."""
+        a, people = await self._share_request(dev, d)
+        done, failed = await self._person_accounts(people, "--remove", a.id)
+        # Somebody who has left the Mac is not somebody it is shared with.
+        everyone = await self._mac_people() or []
+        a.shared_with = [p for p in a.shared_with if p in everyone and p not in done]
+        self._save_accounts()
+        log.warning("sign-in unshared: account=%s from=%s failed=%s device=%s",
+                    a.id, done, sorted(failed), dev.name)
+        return {"account": a.public(), "failed": failed}
 
     # ── the ustabasi wall ──────────────────────────────────────────────────
     async def h_ustabasi_list(self, dev: Device, d: dict) -> dict:
@@ -5071,6 +5257,9 @@ class Server:
         project = board.find_project(ref)
         if project is None:
             raise Err("no_such_project", "no such project")
+        if project["company"]:
+            raise Err("company_project", "this is the company's product: it is changed"
+                                         " on the admin's computer")
         fields = {k: v for k, v in d.items() if k not in ("project_id", "project")}
         if "repos" in fields:
             # Outside the `try`, as on the card handlers: `Err` is a `ValueError`
@@ -5279,6 +5468,48 @@ class Server:
         self.cfg.refresh_tunnel()
         return self.cfg.board_home
 
+    async def sync_company(self) -> None:
+        """On a person's daemon (`board_home` set): the company's products,
+        brought up to date as this board's read-only copies
+        (`Board.adopt_company`), with this person's clones of their
+        repositories as their folders; and the chats whose product was only a
+        guess filed again when that changed. A socket that does not answer
+        leaves the copies as they were last seen."""
+        home = self._board_home()
+        if not home:
+            self._company = None
+            return
+        rev = self._company[0] if self._company else None
+        try:
+            answer = await boarddoor.forward(home, "board.snapshot",
+                                             {} if rev is None else {"since": rev})
+        except Err as exc:
+            if str(exc) != self._company_said:
+                self._company_said = str(exc)
+                log.warning("the company's products: %s", exc)
+            if self._company is None:
+                return
+        else:
+            self._company_said = ""
+            if not answer.get("same"):
+                self._company = (answer.get("rev"), boarddoor.products(answer))
+        if self._company is None:
+            return
+        found = await asyncio.to_thread(boarddoor.clones, list(self.cfg.allowed_roots))
+        if await asyncio.to_thread(self.db.divan.adopt_company, self._company[1], found):
+            log.info("the company's products: %s",
+                     ", ".join(p["slug"] for p in self._company[1]) or "none")
+            await asyncio.to_thread(self.db._file_unfiled)
+
+    async def company_loop(self) -> None:
+        """`sync_company` every `COMPANY_EVERY_S`, for as long as the daemon runs."""
+        while True:
+            try:
+                await self.sync_company()
+            except Exception:
+                log.exception("the company's products could not be brought up to date")
+            await asyncio.sleep(COMPANY_EVERY_S)
+
     def _board_actor(self, dev: Device | boarddoor.Caller | None) -> dict:
         """Who is asking, as `divan.may` reads it: `{key, name, admin}`.
 
@@ -5371,7 +5602,7 @@ class Server:
         names = {p["key"]: p["name"] for p in people}
 
         def build() -> tuple[list[dict], list[dict]]:
-            projects, cards = board.company()
+            projects, cards = board.company(self.golive.projects)
             states = board.request_states()
             return projects, [divanmod.item_view(c, names, states.get(c["id"]))
                               for c in cards if divanmod.may(actor, "read", c)]

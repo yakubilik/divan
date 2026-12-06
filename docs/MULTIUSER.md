@@ -214,9 +214,18 @@ start.
 sudo divan-person list                       # name port state listening-addresses
 sudo divan-person check NAME                 # the isolation probes, as NAME
 sudo divan-person door NAME TEAM AUD MAIL    # let them in from outside (and add them to doors.json)
+sudo divan-person account NAME               # sign their own account in (token on stdin)
 python3 ops/people/divan-people requests list --new
 python3 ops/people/divan-people requests approve NAME/ID
 ```
+
+A Claude sign-in made with a token (the default way, `claude setup-token`)
+can be given to everyone from the admin's own Accounts screen: **Share** runs
+`divan-person account NAME --add ID LABEL` for each person, the token on its
+stdin, and each daemon gets an account of that id beside its own; **Stop
+sharing** runs `--remove ID`. A browser sign-in cannot be shared: its refresh
+token is good for one use, and two daemons holding copies sign each other out
+([PROTOCOL.md](PROTOCOL.md#sharing-a-sign-in)).
 
 A person's agent prototypes on a clone of a mirror, shows it with a preview
 link, and only when the person asks for it sends `divan-request send`. The
@@ -263,6 +272,16 @@ board comes to them through a socket each, and nothing else of the admin's does.
 - **Behind a socket** are six requests: read the board, read an item, create,
   edit and move one, comment. Answering the agent and deciding production
   requests are refused there, and refused once more by the board's own rights.
+- **The company's products** come through the same socket. Every 30 seconds a
+  person's daemon reads the board and keeps each product as its own read-only
+  copy, with the admin's id, slug, key and name, so their home page lists it and
+  their chats are filed under it. What crosses for each product is the names of
+  its repositories (`<projects>/<name>` on the admin's side is `name`), never a
+  path; on the person's side the product's folders are their clones whose
+  `origin` ends in such a name, a clone of `/opt/repos/<name>.git` included. A
+  product changes only on the admin's daemon: a rename there reaches everybody
+  within the half minute, and while the admin's daemon is stopped the products
+  stay as last seen.
 
 A socket is served by the same process as the admin's phones and agents, so what
 one person can take of it is fixed, whatever their processes send. Every limit is

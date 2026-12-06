@@ -250,6 +250,10 @@ export default function RootLayout() {
         <Stack.Screen name="captcha" options={{ animation: 'fade', contentStyle: { backgroundColor: '#000' } }} />
         <Stack.Screen name="accounts" />
         <Stack.Screen name="pool" />
+        {/* The computer's password vault: the list, one item, and the form. */}
+        <Stack.Screen name="passwords" />
+        <Stack.Screen name="password" />
+        <Stack.Screen name="password-edit" />
         {/* The ticket queue on the computer, and one of its tickets — twice.
             `ticket/[id]` is the chat: what the agent on it is printing, as it
             prints it, which is where a push about a red ticket lands.

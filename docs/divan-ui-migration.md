@@ -112,6 +112,7 @@ The quoted words are the check's own name.
 | Accounts: add, rename, sign out | Settings › This computer | Machine › Settings › This computer › Accounts | `tool.status`, `account.create`, `account.rename`, `account.logout` | actions: "the accounts page reads tool.status, and Add sends account.create with the name typed" |
 | Sign in, enter the code, cancel a sign-in | Same | Same | `account.login`, `account.login.submit`, `account.login.cancel` | actions: "Sign in sends account.login, the code goes as account.login.submit, and leaving the sheet sends account.login.cancel" |
 | Delete an account | Same | Same | `account.delete` | drive: "account.login and account.delete still go out" |
+| Share a token sign-in with everyone on a shared Mac, and stop sharing it | — (new, 7 Dec 2026) | Same, on the admin's own accounts only | `account.share`, `account.unshare` | share: "…then sends account.share for that account" |
 | Quota thresholds | Quota page | Machine › Settings › Quota thresholds | — | machine: "quota thresholds are still settable with nothing paired" |
 | Default account and model | — (per chat only) | Machine › Settings | — | drive: "the default account and model set in Machine › Settings are what the composer’s chips show" |
 | File a chat under a product by hand (main, #132) | Chat list: drop on a product heading | Same list in the Chats place | `chat.update` | drive: "dropping a chat on a product heading sends that product’s id, and takes it out of its group" |

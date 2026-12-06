@@ -357,6 +357,27 @@ export interface CliAccount {
    *  that never expires: `lib/machine.ts` says nothing about a sign-in with no
    *  date rather than guessing at one. */
   expires_at?: number | null;
+  /** The people of a shared Mac whose own Divan was given this sign-in
+   *  (`account.share`). Empty, or absent from an older daemon: nobody's. */
+  shared_with?: string[];
+}
+
+/** Whom a sign-in can be shared with: everyone with a Divan of their own on
+ *  that Mac. Only in the admin's own `account.list`, on the admin's daemon. */
+export interface AccountSharing {
+  people: string[];
+}
+
+export interface AccountList {
+  accounts?: CliAccount[];
+  sharing?: AccountSharing | null;
+}
+
+/** What `account.share` and `account.unshare` answer: the account as it is
+ *  now, and why it did not work for anybody it did not. */
+export interface ShareResult {
+  account?: CliAccount;
+  failed?: Record<string, string>;
 }
 
 /** One way a tool can be signed in. The computer decides what is on offer;
@@ -871,6 +892,41 @@ export interface BoardSnapshot {
 
 /** …or that nothing on it has changed since the `rev` it was asked with. */
 export type BoardAnswer = BoardSnapshot | { rev: number; same: true };
+
+/** One thing that happened to an item: its kind and its values, never a
+ *  sentence. `who` is a person's key, empty for the queue and the mirror. A
+ *  `step` of the agent's ticket is read off the queue and has no `id`. */
+export interface BoardEvent { id: number | null; at: number | null; kind: string; who: string; data: Record<string, any> }
+
+/** A person's request to put their prototype live, in their own words. */
+export interface BoardRequest {
+  ref: string; person: string; id: string; repo: string; branch: string; title: string;
+  what_and_why: string; preview_note: string;
+  state: string | null; note: string; ticket: number | null;
+}
+
+/** `board.item.get`: one item, opened. */
+export interface BoardItemDetail {
+  item: BoardItem;
+  summary: string;
+  /** The English title its ticket is filed with; empty where nobody wrote one. */
+  ticket_title: string;
+  /** The agent's face, null on a person's item. */
+  agent: { goal: string; done_criteria: string[] } | null;
+  /** What the agent is asking, while it is. */
+  question: { text: string; since: number | null } | null;
+  request: BoardRequest | null;
+  /** Oldest first, the newest hundred. */
+  activity: BoardEvent[];
+}
+
+/** What `board.item.update` is sent: only what is there is touched. */
+export interface BoardChange {
+  ticket_title?: string;
+  assignee?: { kind: 'agent' } | { kind: 'person'; key?: string };
+  priority?: BoardPriority;
+  labels?: string[];
+}
 
 /** What `board.item.create` is sent. */
 export interface BoardDraft {

@@ -2,7 +2,7 @@
  *  row, in a menu and in a chip: what state an item is in, how urgent it is and
  *  who has it. Which mark an item gets is `lib/board.ts`'s; the colours are
  *  `lib/theme.ts`'s and nothing else's. */
-import { AGENT, NOBODY, bars, iconName, initial, priorityName, type StateIcon } from '../lib/board';
+import { AGENT, NOBODY, bars, iconName, initial, needsSomebody, priorityName, type StateIcon } from '../lib/board';
 import { t } from '../lib/i18n';
 import type { BoardItem, BoardPriority } from '../lib/protocol';
 import { T, outline } from '../lib/theme';
@@ -21,6 +21,9 @@ export const LINE = {
   check: 'M3.5 8.5l3 3 6-6.5',
   cross: 'M4.5 4.5l7 7M11.5 4.5l-7 7',
   person: 'M8 8a2.6 2.6 0 1 0 0-5.2A2.6 2.6 0 0 0 8 8zM3 13.5a5 5 0 0 1 10 0',
+  link: 'M7 9a2.5 2.5 0 0 0 3.5 0l2-2a2.5 2.5 0 0 0-3.5-3.5l-.5.5M9 7a2.5 2.5 0 0 0-3.5 0l-2 2A2.5 2.5 0 0 0 7 12.5l.5-.5',
+  expand: 'M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9',
+  more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
   tag: 'M8.4 2.5H3a.5.5 0 0 0-.5.5v5.4l5.1 5.1a1 1 0 0 0 1.4 0l4.5-4.5a1 1 0 0 0 0-1.4zM5.4 5.4v.01',
 } as const;
 
@@ -91,6 +94,13 @@ export const StateDisc = ({ icon, size, why }: { icon: StateIcon; size: number; 
 export const PriorityDisc = ({ priority, size }: { priority: BoardPriority; size: number }) => (
   <Disc label={`${t('boardPriority')}: ${priorityName(priority)}`} size={size}><PriorityGlyph priority={priority} size={13} /></Disc>
 );
+
+/** The amber dot, and who it is about: the admin, who answers and approves. */
+export function Needs({ item, admin }: { item: BoardItem; admin: string }) {
+  if (!needsSomebody(item)) return null;
+  const says = t('boardNeeds', { name: admin });
+  return <i role="img" aria-label={says} title={says} className="needs" />;
+}
 
 /** A person's letter in a circle, or the agent's mark. Nobody is drawn as
  *  nothing. */
