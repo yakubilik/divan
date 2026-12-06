@@ -245,6 +245,13 @@ class Config:
     # page never shares an origin with the panel and the device tokens it
     # keeps. Empty is no previews at all. Re-read like `preview_ports`.
     preview_host: str = ""
+    # The keychain item sudo's password is kept in, by its name after
+    # `rac-secret-` (`password-eda746de` is the item `rac-secret-password-eda746de`).
+    # Set, every chat's agent gets SUDO_ASKPASS, a script that reads that item
+    # for sudo alone (askpass.py), and the item's value is blanked wherever the
+    # daemon stores or sends text (secret_values.py). Empty is off. Written by
+    # hand and re-read like `preview_host`.
+    sudo_secret: str = ""
     # Cloudflare Access in front of the tunnel's hostname: a sign-in at the
     # edge, which then puts a signed token on every request it lets through.
     # The team is the name in `<team>.cloudflareaccess.com` and the aud is the
@@ -411,6 +418,8 @@ class Config:
             cfg.default_lang = ""
         if not isinstance(cfg.preview_host, str):
             cfg.preview_host = ""
+        if not isinstance(cfg.sudo_secret, str):
+            cfg.sudo_secret = ""
         cfg._preview_host_mtime = _mtime(CONFIG_PATH)
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
@@ -468,6 +477,7 @@ class Config:
             # Only when somebody wrote one: the default is a formula, not a value.
             **({"preview_ports": self.preview_ports} if self.preview_ports else {}),
             **({"preview_host": self.preview_host} if self.preview_host else {}),
+            **({"sudo_secret": self.sudo_secret} if self.sudo_secret else {}),
             "people": self.people,
             "allowed_roots": self.allowed_roots,
             "default_cwd": self.default_cwd,
@@ -755,6 +765,8 @@ class Config:
         self.preview_ports = ports if isinstance(ports, str) else ""
         host = raw.get("preview_host", "")
         self.preview_host = host if isinstance(host, str) else ""
+        sudo = raw.get("sudo_secret", "")
+        self.sudo_secret = sudo if isinstance(sudo, str) else ""
         # Plane is written by hand as well, and the same save would undo it.
         plane = raw.get("plane", {})
         if isinstance(plane, dict):

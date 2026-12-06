@@ -29,6 +29,7 @@ from .enginelink import EngineCall, EngineLink
 from .phrases import RULES, Phrases, faithful
 from . import talker as talker_mod
 from .talker import Talker
+from .. import secret_values
 
 log = logging.getLogger("divan.talk")
 
@@ -223,6 +224,9 @@ class TalkCall:
 
     # ── to the phone ──────────────────────────────────────────────────────
     async def tell(self, t: str, **data) -> None:
+        # A call's captions are text a client is sent: a known keychain value
+        # is blanked in them as anywhere else (secret_values.py).
+        data = secret_values.scrub_obj(data)
         if t == "caption" and self.said is not None and (data.get("final") or data.get("dropped")):
             self.said.append({"s": round(time.time() - self.started, 1), **data})
         ws = self.ws
