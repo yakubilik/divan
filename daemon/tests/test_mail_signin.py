@@ -50,7 +50,12 @@ def test_a_short_link_names_its_sign_in_once_it_has_redirected():
                 "https://claude.ai/login?returnTo=https%3A%2F%2Fevil.example%2Foauth%2Fauthorize%3Fclient_id%3Dcli1",
                 "https://claude.ai/login?returnTo=%2Fnew",
                 "https://evil.example/login?returnTo=%2Foauth%2Fauthorize%3Fclient_id%3Dcli1",
-                "https://evil.example/oauth/authorize?client_id=cli1&state=s1"):
+                "https://evil.example/oauth/authorize?client_id=cli1&state=s1",
+                # each of these opens another host, or is no address at all
+                "https://evil.example\\@claude.ai/oauth/authorize?client_id=cli1&state=s1",
+                "https://u:p@claude.ai/oauth/authorize?client_id=cli1&state=s1",
+                "https://claude.ai:8443/oauth/authorize?client_id=cli1&state=s1",
+                "https://[x/oauth/authorize?client_id=cli1"):
         assert M.authorize_request(url) is None, url
 
 
@@ -69,11 +74,11 @@ class _Tab:
         return __import__("json").dumps(page)
 
 
-def _drive(monkeypatch, pages):
+def _drive(monkeypatch, pages, link=SHORT):
     real_sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda s: real_sleep(0))
     monkeypatch.setattr(M, "STUCK_S", 0.05)
-    m = M.MailSignIn(SHORT, "a@b.c", None, None, None, None, browser="x")
+    m = M.MailSignIn(link, "a@b.c", None, None, None, None, browser="x")
     m.tab = _Tab(pages)
     try:
         return asyncio.run(m._drive()), m.tab.clicks
@@ -87,12 +92,59 @@ def test_the_consent_page_a_short_link_led_to_is_approved(monkeypatch):
     assert _drive(monkeypatch, [consent, consent, done]) == ("abcdefghijkl#s1", 1)
 
 
+def test_the_first_sign_in_the_link_led_to_is_the_only_one_approved(monkeypatch):
+    login = {"href": "https://claude.ai/login?returnTo=%2Foauth%2Fauthorize%3Fclient_id%3Dcli1%26state%3Ds1"}
+    other = {"href": "https://claude.ai/oauth/authorize?client_id=evil&state=e1", "buttons": ["Authorize"]}
+    assert _drive(monkeypatch, [login, other]) == (None, 0)
+    # a CLI that prints the full request (claude.com/cai) is held to it from the start
+    full = "https://claude.com/cai/oauth/authorize?code=true&client_id=cli1&state=s1"
+    assert _drive(monkeypatch, [other], link=full) == (None, 0)
+
+
 def test_a_mailed_link_s_page_gives_the_code_to_type_where_the_sign_in_began():
     page = ("Use verification code to continue Enter this verification code where you first "
             "tried to sign in 250131 Copy code Sign in here instead")
     assert M.code_on_link_page("https://claude.ai/magic-link#t:e=", page) == "250131"
     assert M.code_on_link_page("https://claude.ai/magic-link", "Couldn't verify this link") is None
     assert M.code_on_link_page("https://evil.example/magic-link", page) is None
+    assert M.code_on_link_page("https://claude.ai/magic-link", "verification code for user123456@x.com") is None
+
+
+def test_a_pasted_link_s_code_goes_in_and_a_link_without_one_is_asked_again():
+    said, typed = [], []
+
+    async def waiting(err):
+        said.append(err)
+
+    class Tab:
+        async def eval(self, expr):
+            typed.append(expr)
+            return True
+
+    async def run(code):
+        m = M.MailSignIn(SHORT, "a@b.c", None, waiting, None, None, browser="x")
+        m.tab = Tab()
+
+        async def read(link):
+            return code
+        m._code_from_link = read
+        real_sleep = asyncio.sleep
+        M.asyncio.sleep = lambda s: real_sleep(0)
+        try:
+            return await m._use("https://claude.ai/magic-link#t:e=")
+        finally:
+            M.asyncio.sleep = real_sleep
+    assert asyncio.run(run("250131")) is True
+    assert any("250131" in e and "input#code" in e for e in typed) and not said
+    typed.clear()
+    assert asyncio.run(run(None)) is False
+    assert not typed and said and "no code" in said[0]
+
+
+def test_a_link_that_cannot_be_read_costs_only_the_link():
+    m = M.MailSignIn(SHORT, "a@b.c", None, None, None, None, browser="x")
+    m.port = 1                               # nothing answers there
+    assert asyncio.run(m._code_from_link("https://claude.ai/magic-link#t:e=")) is None
 
 
 def test_a_refused_e_mail_is_not_asked_for_again(monkeypatch):
