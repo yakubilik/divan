@@ -16,14 +16,14 @@ if [ "$(uname -s)" != Darwin ]; then
   exit 0
 fi
 failed=""
-for t in test_root_helpers.py test_requests.py test_notice.py test_door.py test_board.py; do
+for t in test_root_helpers.py test_requests.py test_notice.py test_door.py test_board.py test_memory.py; do
   echo "== $t"
   PYTHONPATH="$ROOT/daemon" "$PYTHON" "$HERE/$t" || failed="$failed $t"
 done
 # The tools run under the system Python too (launchd and sudo use it): the
 # parts that do are run once more with it.
 if [ -x /usr/bin/python3 ]; then
-  for t in test_root_helpers.py test_requests.py; do
+  for t in test_root_helpers.py test_requests.py test_memory.py; do
     echo "== $t (/usr/bin/python3)"
     /usr/bin/python3 "$HERE/$t" >/dev/null || failed="$failed $t(/usr/bin/python3)"
   done

@@ -21,6 +21,7 @@ way a brand pack is ([BRANDING.md](BRANDING.md)).
 | The shared code | `paths.code` (`/opt/divan`): the admin's checkout, mirrored on the admin's commit | the admin's; people read |
 | The shared Hermes | `paths.hermes`: the admin's Hermes, on the admin's commit; each person's home is their `~/.hermes` | the admin's; people read |
 | The shared brain | `paths.brain`: rules, skills and project memory every agent reads | the admin's; people read |
+| The memory inbox | `paths.memory_inbox/<project>/`: notes for the brain's project memory ([below](#the-shared-project-memory)) | a note is its author's, and the admin's, by an ACL; everybody may add one |
 | The company repos | `paths.repos`: bare read-only mirrors of `repos.conf` | the admin's; people read |
 | Production requests | `paths.requests/NAME`: one folder per person | theirs, and the admin's by an ACL |
 | The board door | `paths.board_door/NAME.sock`: one Unix socket per person, made by the admin's daemon ([below](#the-company-board)) | the admin's; `NAME`, and no other person, may use it, by an ACL |
@@ -238,6 +239,67 @@ out, and a missing spool is an error rather than an empty list. The admin can
 approve and reject from the board as well; it runs the same `approve` and
 `reject`.
 
+## The shared project memory
+
+What one person's agent learns about a company project, the others should not
+have to learn again. Everybody reads `<paths.brain>/memory/<project>.md`; nobody
+but the admin writes it. So an agent leaves a short note in the **memory inbox**,
+`<paths.memory_inbox>/<project>/<user>-<date>-<topic>.md`, and once a night the
+**memory keeper** (`memory-keeper.sh`, as the admin) works the notes into the
+project's file, commits it, and takes them out of the inbox.
+
+**When an agent leaves a note** is a rule in the brain, and it has to name the
+fact itself: a lasting fact, decision or pitfall about a company project is a
+note the moment it comes up, whatever memory or skill it was also saved to, or
+none. People's chats run on Hermes, where Claude Code's own per-project memory is
+turned off ([hermes.md](hermes.md)), so a rule that begins "when you save
+something in the project's memory" never fires and the inbox stays empty. The
+text to use is the Memory section of
+[examples/site/brain/CLAUDE.md](examples/site/brain/CLAUDE.md), with the site's
+own paths. `install` plants the pack's `brain/` only in an empty brain: in one
+that is already there, the admin changes that section by hand and commits it
+(the keeper leaves a brain with uncommitted changes alone).
+
+**Who may do what in the inbox** is the ACL `install` puts on it, which every
+project folder and note inherits, so it holds whatever umask the note was written
+with (`inbox_acl` in `divan-people` has the entries, and why they are in that
+order):
+
+| | The people's group | A note's author | The admin |
+|---|---|---|---|
+| the inbox | make a project folder, add to it; not list it | | everything |
+| a project folder, whoever made it | add a note; not list, move or empty it | | list it, add, remove |
+| a note | nothing | read, change, delete | read, delete |
+
+The inbox is the admin's, mode 0710. The folders above it that are missing are
+made the same, with no ACL: a way through, and nothing to list. One that was
+there keeps its owner and mode, and gets one ACL entry, `search` for the group,
+only when people could not pass it. `install` stops at one that is a link, that
+belongs to somebody else, or that others may change, since they could put an
+inbox of their own in its place.
+
+Two things an ACL cannot do. A file or folder **moved** into the inbox keeps the
+permissions it had, so the admin may not be able to read it; the keeper names it
+in its log, leaves it, and works the rest. And whoever makes a project folder owns
+it, and macOS lets an owner rewrite the ACL of what they own: notes that are in
+the folder stay closed to them, each by its own ACL, but notes added after that
+get whatever the rewritten one says. The keeper removes a folder it has emptied.
+
+**The notes are data from outside.** The model that reads them has the file tools
+and nothing else, works on copies, and may write only under `memory/`; the admin's
+own Claude settings are not read, so they cannot widen that. If something else in
+the brain changed all the same, the whole night is thrown away and the notes stay
+in the inbox.
+
+`divan-person check NAME` proves the inbox with real users. `drop a note into the
+shared memory inbox` must work, with umask 077; `read the note of OTHER in the
+inbox` and `delete the note of OTHER` must be refused, for every other person, on
+a note that person has just left in a project folder NAME made.
+
+On a computer set up before `install` made the inbox: run `sudo python3
+ops/people/divan-people install`, then `sudo divan-person check NAME`, then change
+the rule in the brain.
+
 ## The company board
 
 The company board (`board.*`, [PROTOCOL.md](PROTOCOL.md#the-company-board)) lives
@@ -303,6 +365,9 @@ and firewall rules (a daemon's port and port + 1), `DIVAN_KEYCHAIN`, the
 browser wrapper, the site pack's checks, the whole request flow against a
 `file://` remote, a new request's notice against a real daemon of its own, the
 team door against stand-in daemons and Access keys, the board door's probes
-against real sockets, and `install` under a
-prefix, twice. No sudo, no launchctl, no network. It needs
-macOS, so it runs here and not on CI.
+against real sockets, the memory inbox's ACL and probes, the memory keeper
+against a note that names paths outside `memory/` (with the real `claude` and a
+scripted model when there is one), and `install` under a prefix, twice. No sudo,
+no launchctl, no network. It needs macOS, so it runs here and not on CI. The
+tests have one user: that two real ones are kept apart is for `divan-person check`
+to show.

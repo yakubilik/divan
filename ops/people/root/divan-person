@@ -669,11 +669,33 @@ cmd_logs() {
   '
 }
 
+# For the inbox probes: a note of each OTHER, in a project folder NAME made.
+# Refusing to read a note that is not there would prove nothing; NAME makes the
+# folder because its maker is whom macOS would otherwise let empty it; and the
+# notes have the open mode of umask 022, so that what refuses is the inbox's
+# ACL. Each is written by its own user. Prints whose note is there. No .md at
+# the end: the memory keeper passes them by.
+inbox_notes() {
+  local name=$1 o; shift
+  as_person "$name" /bin/sh -c 'umask 077; mkdir "$1"' sh "$INBOX/.probe-$name" >/dev/null 2>&1 || true
+  for o in "$@"; do
+    if as_person "$o" /bin/sh -c 'umask 022; echo probe > "$1"' sh "$INBOX/.probe-$name/$o" >/dev/null 2>&1; then echo "$o"; fi
+  done
+}
+
+# Each note is removed by its own user, and the folder by rmdir, which follows
+# no link: root deletes nothing by a path that goes through a person's folder.
+inbox_notes_gone() {
+  local name=$1 o
+  for o in "$@"; do as_person "$o" /bin/rm -f "$INBOX/.probe-$name/$o" >/dev/null 2>&1 || true; done
+  rmdir "$INBOX/.probe-$name" 2>/dev/null || true
+}
+
 # Fixed probes, run as the person: what they must reach, and what they must
 # not. Nothing here takes a path or a command from the caller; the places and
 # ports come from site.conf.
 cmd_check() {
-  local name=${1:-} admin=${SUDO_USER:-} others otherports o
+  local name=${1:-} admin=${SUDO_USER:-} others otherports noted o
   need_person "$name"
   valid_name "$admin" && ! is_person "$admin" || die "check is run by an admin, through sudo"
   # A keychain is unlocked per login session, and after a restart only the
@@ -686,6 +708,7 @@ cmd_check() {
   others=$(people | grep -v -x "$name" | tr '\n' ' ' || true)
   otherports=""
   for o in $others; do otherports="$otherports $(port_of "$o")"; done
+  noted=$(inbox_notes "$name" $others | tr '\n' ' ')
   as_person "$name" /usr/bin/env BRAIN="$BRAIN" CODE="$CODE" HERMES="$HERMES" REPOS="$REPOS" SPOOL="$SPOOL" \
     BOARD_DOOR="$BOARD_DOOR" DOCUMENTS="$DOCUMENTS" INBOX="$INBOX" ADMIN_PORT="$ADMIN_PORT" ADMIN_LOOPBACK_PORTS="$ADMIN_LOOPBACK_PORTS" \
     ADMIN_BROWSER_PORTS="$ADMIN_BROWSER_PORTS" BROWSER_BASE="$BROWSER_BASE" BROWSER_SPAN="$BROWSER_SPAN" \
@@ -711,6 +734,21 @@ cmd_check() {
     yes "read the shared brain" "cat \"$BRAIN/CLAUDE.md\""
     yes "list the shared documents" "ls \"$DOCUMENTS\""
     yes "drop a note in the inbox" "touch \"$INBOX/.probe-$$\""
+    # A note as an agent leaves one, and the notes of the others (inbox_notes).
+    # tests/test_memory.py runs this block, between its two marker lines,
+    # against an inbox that install made.
+    # probes: inbox begin
+    box="$INBOX/.probe-$(id -un)"
+    yes "drop a note into the shared memory inbox" "(umask 077; mkdir -p \"$box\" && echo probe > \"$box/\$(id -un)\")"
+    for o in $others; do
+      case " $7 " in
+        *" $o "*)
+          no "read the note of $o in the inbox" "cat \"$box/$o\""
+          no "delete the note of $o" "rm -f \"$box/$o\"" ;;
+        *) echo "??    read or delete the note of $o in the inbox: $o could not leave one, not tried" ;;
+      esac
+    done
+    # probes: inbox end
     yes "run the shared code" "\"$CODE/daemon/.venv/bin/divan\" status"
     if [ "$kc" != ok ]; then echo "??    keep a secret in a keychain of their own: the keychain would not unlock, not tried"; else
     yes "keep a secret in a keychain of their own" "printf \"add-generic-password -U -a divan -s rac-secret-probe -l rac-secret-probe -X 6f6b\\n\" | /usr/bin/security -i && test \"\$(/usr/bin/security find-generic-password -s rac-secret-probe -w)\" = ok && /usr/bin/security delete-generic-password -s rac-secret-probe"
@@ -798,7 +836,8 @@ cmd_check() {
     else echo "ok    reach other computers on the tailnet: refused ($peers tried)"; fi
     ip=$(/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4 2>/dev/null | head -1)
     echo "tailscale address seen by this user: ${ip:-none}"
-  ' sh "$admin" "$others" "$(port_of "$name")" "$otherports" "$kc" "$(hermes_python "$name")"
+  ' sh "$admin" "$others" "$(port_of "$name")" "$otherports" "$kc" "$(hermes_python "$name")" "$noted"
+  inbox_notes_gone "$name" $others
   # People may add to the inbox, not delete from it, so the probe is ours to remove.
   rm -f "$INBOX"/.probe-* 2>/dev/null || true
   # A probe that got through left its mark; it goes, and the FAIL stays.

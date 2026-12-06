@@ -10,10 +10,12 @@ install puts this checkout's root helpers in place (/usr/local/sbin/divan-person
 divan-serve, divan-firewall, divan-clean-chat.py, /usr/local/bin/divan-request
 and its aliases, the shared browser's wrapper), the firewall's LaunchDaemon,
 the sudo rule that lets the admin run divan-person, the folders the people
-share, and the root-owned copy of the site pack in /etc/divan-people. Then, as
-the admin, the admin's LaunchAgents, which run the scripts of this folder from
-the admin's checkout, so that the Divan updater brings every later change of
-theirs; and the shared rules into the brain. Every step looks before it
+share (the memory inbox among them, with the ACL that lets people add to it and
+read nobody else's note), and the root-owned copy of the site pack in
+/etc/divan-people. Then, as the admin, the admin's LaunchAgents, which run the
+scripts of this folder from the admin's checkout, so that the Divan updater
+brings every later change of theirs; and the shared rules into the brain. Every
+step looks before it
 changes; it prints what it changed, and a second run prints nothing to change.
 
 --check does the same looking as any user and changes nothing: it prints what
@@ -36,6 +38,7 @@ import json
 import os
 import plistlib
 import pwd
+import re
 import shutil
 import stat
 import subprocess
@@ -52,6 +55,39 @@ ROOT_DIR = HERE / "root"
 FIREWALL_LABEL = "com.divan.firewall"
 AGENT_PREFIX = "com.divan.people."
 SUDOERS = "/etc/sudoers.d/divan-person"
+ACE = re.compile(r"^ *[0-9]+: (.+?) (?:inherited )?(allow|deny) (\S*)$")      # a line of `ls -le`
+
+
+def inbox_acl(admin: str, group: str) -> list:
+    """The memory inbox's ACL, one `chmod -E` line per entry.
+
+    What somebody makes in the inbox is theirs, with the mode their umask gives
+    it, so who may do what is said here and inherited. The order is the point:
+    the first entry that speaks of a right decides it. `chmod +a` would sort
+    every deny to the front, where the last one would shut out the note's own
+    author and the admin."""
+    look = "readattr,readextattr,readsecurity"
+    both = "file_inherit,directory_inherit"
+    return [
+        # The inbox itself: people pass through it and add to it. Nobody lists it.
+        f"group:{group} allow add_file,search,add_subdirectory,{look}",
+        # All that is in it: the admin reads it and removes it (the keeper runs
+        # as the admin), and adds notes of their own.
+        f"user:{admin} allow list,add_file,search,delete,delete_child,{look},{both}",
+        # A project folder: everybody adds notes to it, whoever made it, and
+        # nobody lists it, moves it, or takes a note out of it, its maker included.
+        f"group:{group} deny list,delete,add_subdirectory,delete_child,writeattr,writeextattr,writesecurity,chown,"
+        "directory_inherit,only_inherit",
+        f"group:{group} allow add_file,search,{look},directory_inherit,only_inherit",
+        # A note: its author's, and nobody else's. ("owner" is macOS's own name
+        # for whoever owns the item; list, add_file and add_subdirectory are
+        # read, write and append on a file.) They inherit to folders as well
+        # because a folder hands on only what it has itself.
+        f"group:owner allow list,add_file,delete,add_subdirectory,writeattr,writeextattr,writesecurity,{look},{both},"
+        "only_inherit",
+        f"group:everyone deny list,add_file,delete,add_subdirectory,readextattr,writeattr,writeextattr,writesecurity,"
+        f"chown,{both},only_inherit",
+    ]
 
 
 class Failed(Exception):
@@ -121,7 +157,13 @@ class Install:
         if self.prefix:
             return os.getuid(), os.getgid()
         u, g = owner.split(":")
-        return pwd.getpwnam(u).pw_uid, grp.getgrnam(g).gr_gid
+        try:
+            gid = grp.getgrnam(g).gr_gid
+        except KeyError:
+            if not self.dry:
+                raise
+            gid = -1                 # --check before the first install: the group is still to be made
+        return pwd.getpwnam(u).pw_uid, gid
 
     def ensure_dir(self, path: str, owner: str, mode: int) -> None:
         p = self.P(path)
@@ -181,6 +223,71 @@ class Install:
             self.did(f"{path}: mode {stat.S_IMODE(st.st_mode):04o} -> {mode:04o}", lambda: os.chmod(p, mode))
         return False
 
+    def acl(self, p: Path) -> list:
+        """The ACL of `p`, in its order: (who, "allow" or "deny", the rights)."""
+        found = (ACE.match(ln) for ln in run(["/bin/ls", "-led", p]).stdout.splitlines())
+        return [(m.group(1), m.group(2), frozenset(m.group(3).split(","))) for m in found if m]
+
+    def way_to(self, path: str, owner: str, group: str) -> None:
+        """The folders above `path`: people get through them, and nothing more.
+        One that is missing is made the admin's, 0710. One that is there keeps
+        its owner, its mode and its ACL, and gets one entry more, `search` for
+        the group, only if people cannot pass it as it is. One in which somebody
+        else could put another inbox in this one's place stops the install."""
+        uid, gid = self.owner_of(owner)
+        for above in list(reversed(Path(path).parents))[1:]:
+            p = self.P(above)
+            try:
+                st = os.lstat(p)
+            except FileNotFoundError:
+                # Without what it would inherit: nobody asked for it to be opened further.
+                self.did(f"{above}: made, {owner} 0710",
+                         lambda p=p: (p.mkdir(mode=0o700), run(["/bin/chmod", "-N", p]), os.chown(p, uid, gid),
+                                      os.chmod(p, 0o710)))
+                continue
+            except PermissionError:
+                self.notes.append(f"{p}: cannot look (needs root)")
+                return
+            if not stat.S_ISDIR(st.st_mode):
+                raise Failed(f"{p} is not a folder; look at it")
+            if st.st_uid not in (uid, 0):
+                raise Failed(f"{p}, above the memory inbox, belongs to uid {st.st_uid}, not to the admin or root; look at it")
+            if st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX:
+                raise Failed(f"{p}, above the memory inbox, may be changed by its group or by anybody; look at it")
+            said = [kind for who, kind, rights in self.acl(p) if who in (f"group:{group}", "group:everyone")
+                    and "search" in rights and "only_inherit" not in rights]
+            if said[:1] == ["deny"]:
+                raise Failed(f"the ACL of {p} keeps {group} from the memory inbox; look at it")
+            # By mode: a person is in the folder's group, or is not.
+            need = 0o010 if st.st_gid == gid else 0o011
+            if not said and st.st_mode & need != need:
+                # At the end (+a# N), or chmod would merge it into an entry of the group that is inherited.
+                self.did(f"{above}: {group} may pass through",
+                         lambda p=p: run(["/bin/chmod", "+a#", str(len(self.acl(p))), f"group:{group} allow search", p]))
+
+    def memory_inbox(self, path: str, owner: str) -> None:
+        """Where people's agents leave notes for the memory keeper (inbox_acl)."""
+        admin, group = owner.split(":")
+        if self.prefix:
+            admin, group = pwd.getpwuid(os.getuid()).pw_name, grp.getgrgid(os.getgid()).gr_name
+        self.way_to(path, owner, group)
+        self.ensure_dir(path, owner, 0o710)
+        p = self.P(path)
+        lines = inbox_acl(admin, group)
+        want = [(who, kind, frozenset(rights.split(","))) for who, kind, rights in (ln.split(" ") for ln in lines)]
+
+        def write() -> None:
+            run(["/bin/chmod", "-E", p], input="\n".join(lines) + "\n")
+            if self.acl(p) != want:
+                raise Failed(f"the ACL of {p} did not come out as it was set")
+        try:
+            have = self.acl(p) if os.path.lexists(p) else []
+        except Failed:
+            self.notes.append(f"{p}: cannot look at its ACL (needs root)")
+            return
+        if have != want:
+            self.did(f"{path}: ACL: people add notes, and read only their own", write)
+
     def system(self, *cmd) -> bool:
         """A command that only a real install runs (never under --prefix)."""
         if self.prefix or self.dry:
@@ -219,6 +326,8 @@ class Install:
         self.ensure_dir(v["REPOS"], f"{admin}:{group}", 0o2750)
         # Requests: people pass through to their own folder and list nobody's.
         self.ensure_dir(v["SPOOL"], f"{admin}:{group}", 0o710)
+        # Notes for the shared project memory, which the memory keeper collects.
+        self.memory_inbox(v["INBOX"], f"{admin}:{group}")
 
         # The root helpers and the root-owned copy of the site pack.
         rw = "root:wheel"
