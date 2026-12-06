@@ -222,13 +222,15 @@ export function reorder(list: Section[], saved: string[], key: string, to: strin
 /** The folder a heading's own + opens a chat in: a folder's own path, else
  *  the first of its chats that has one, else the project of that name. A group
  *  with nothing in it yet has no folder to offer, and still takes a chat, so
- *  `true` there with no folder; the archive offers none. */
-export function newChatIn(s: Section, projects: { name: string; path: string }[] | undefined): { offered: boolean; cwd?: string } {
+ *  `true` there with no folder; the archive offers none. A product's heading
+ *  also names the product, so the chat is filed there for good: the folder
+ *  alone left it to its first turn's work, which can file it elsewhere. */
+export function newChatIn(s: Section, projects: { name: string; path: string }[] | undefined): { offered: boolean; cwd?: string; projectId?: string } {
   if (s.kind === 'archive' || s.kind === 'agent') return { offered: false };
   const cwd = s.kind === 'folder' ? s.key.slice(4)
     : s.chats.find((c) => c.cwd)?.cwd
       ?? projects?.find((p) => p.name === s.title)?.path;
-  return { offered: !!cwd || s.kind === 'group', cwd };
+  return { offered: !!cwd || s.kind === 'group', cwd, projectId: s.kind === 'project' ? s.projectId : undefined };
 }
 
 export const EVERYONE = 'Everyone';
