@@ -872,6 +872,41 @@ export interface BoardSnapshot {
 /** …or that nothing on it has changed since the `rev` it was asked with. */
 export type BoardAnswer = BoardSnapshot | { rev: number; same: true };
 
+/** One thing that happened to an item: its kind and its values, never a
+ *  sentence. `who` is a person's key, empty for the queue and the mirror. A
+ *  `step` of the agent's ticket is read off the queue and has no `id`. */
+export interface BoardEvent { id: number | null; at: number | null; kind: string; who: string; data: Record<string, any> }
+
+/** A person's request to put their prototype live, in their own words. */
+export interface BoardRequest {
+  ref: string; person: string; id: string; repo: string; branch: string; title: string;
+  what_and_why: string; preview_note: string;
+  state: string | null; note: string; ticket: number | null;
+}
+
+/** `board.item.get`: one item, opened. */
+export interface BoardItemDetail {
+  item: BoardItem;
+  summary: string;
+  /** The English title its ticket is filed with; empty where nobody wrote one. */
+  ticket_title: string;
+  /** The agent's face, null on a person's item. */
+  agent: { goal: string; done_criteria: string[] } | null;
+  /** What the agent is asking, while it is. */
+  question: { text: string; since: number | null } | null;
+  request: BoardRequest | null;
+  /** Oldest first, the newest hundred. */
+  activity: BoardEvent[];
+}
+
+/** What `board.item.update` is sent: only what is there is touched. */
+export interface BoardChange {
+  ticket_title?: string;
+  assignee?: { kind: 'agent' } | { kind: 'person'; key?: string };
+  priority?: BoardPriority;
+  labels?: string[];
+}
+
 /** What `board.item.create` is sent. */
 export interface BoardDraft {
   project_id: string;

@@ -2,7 +2,7 @@
  *  for the panel `walk-harness.tsx` mounts. Only the rules a page can see are
  *  here — who may move what, where a new item lands, which refusals come back —
  *  and a check changes the board the way the queue or another person would,
- *  with `put`.
+ *  with `put` and `happen`.
  *
  *  Ada is the admin and Bora is not; `you` says which of them is looking. */
 
@@ -34,6 +34,36 @@ const ROWS = [
   ['done', 50, 'A second login page', ['identity'], 'low', AGENT, { status: 'cancelled', ticket: 50, cancelled: true }],
 ];
 
+/** What is under the two items somebody waits for and one the agent is working
+ *  on: the words, the two faces, and what happened, in minutes before `at`. */
+const step = (stage, outcome) => ['step', '', { stage, round: 1, outcome }];
+const OPENED = {
+  i66: {
+    summary: 'Session cookies get the __Host- prefix, every form post carries a CSRF token, and a session only counts as signed in after the MFA proof.',
+    agent: { goal: 'Make the identity layer refuse a forged form post and a half-finished sign-in.',
+             done_criteria: ['Every session cookie is sent with the __Host- prefix', 'A form post without its token is refused with 403'] },
+    question: 'This is finished and passed its check, but it could not be merged: another ticket touched the same lines. Merge it by hand, or run it again?',
+    activity: [[300, 'created', 'ada', { column: 'ice_box' }], [296, 'priority', 'ada', { from: 'none', to: 'high' }],
+      [290, 'comment', 'bora', { text: 'Do the phone and the web both get this?' }], [281, 'comment', 'ada', { text: 'Both. They share the same identity layer.' }],
+      [270, 'moved', 'ada', { from: 'ice_box', to: 'in_progress' }], [120, ...step('worker', 'ok')], [112, ...step('check', 'ok')],
+      [104, ...step('verifier', 'ok')], [86, ...step('worker', 'blocked')],
+      [73, 'comment', 'bora', { text: 'QUI-68 rewrote the session middleware this morning, so that is probably the overlap.' }],
+      [61, 'comment', 'ada', { text: 'Looking at the diff now.' }]],
+  },
+  i69: {
+    request: { ref: 'bora/dark-mode', person: 'bora', id: 'dark-mode', repo: 'quire', branch: 'dark-mode', title: 'Dark mode for the reading app',
+               what_and_why: 'Reading at night is hard on the eyes, so I made a dark page.\nIt follows the phone\u2019s own setting. <b>Nothing</b> else **changes**.',
+               preview_note: 'Both pages, dark and light: https://preview.example.com/dark?page=2. The old one is at http://old.example.com.',
+               state: 'new', note: '', ticket: null },
+    activity: [[40, 'created', 'bora', { column: 'ice_box' }], [40, 'request', 'bora', { state: 'new', note: '', ticket: null }]],
+  },
+  i68: {
+    summary: 'A sign-in started in one browser cannot be finished in another.',
+    agent: { goal: 'Bind the hand-off to the browser that asked for it.', done_criteria: ['A hand-off opened elsewhere is refused'] },
+    activity: [[200, 'created', 'ada', { column: 'ice_box' }], [190, 'moved', 'ada', { from: 'ice_box', to: 'in_progress' }]],
+  },
+};
+
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const english = (s) => !/[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]/.test(s);
 
@@ -53,6 +83,19 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
     ['ice_box', i + 1, `An older thought ${i + 1}`, ['later'], 'low', ADA]))].map(item);
   items.push({ ...item(['ice_box', 7, 'A quieter alarm', ['sound'], 'low', BORA]), id: 'h7', ref: 'HUS-7', project_id: 'b-hush', position: 0 });
   const titles = {};
+  let events = 0;
+  const event = (kind, who, data, when = at) => (kind === 'step'
+    ? { id: null, at: when, kind, who, data: { ...data, at: when - 300, ended_at: when } }
+    : { id: (events += 1), at: when, kind, who, data });
+  const opened = Object.fromEntries(items.map((i) => {
+    const o = OPENED[i.id] ?? { activity: [[300, 'created', i.created_by, { column: 'ice_box' }]] };
+    return [i.id, { summary: '', agent: i.assignee?.kind === 'agent' ? { goal: '', done_criteria: [] } : null, question: null, request: null, ...structuredClone(o),
+      activity: o.activity.map(([ago, kind, who, data]) => event(kind, who, data, at - ago * 60)) }];
+  }));
+  /** Now, for what somebody does here. */
+  const now = () => Date.now() / 1000;
+  const note = (id, kind, who, data) => { const e = event(kind, who, data, now()); opened[id].activity.push(e); return e; };
+  const change = (id, fields) => { items = items.map((x) => (x.id === id ? { ...x, ...fields } : x)); rev += 1; };
 
   const there = (i, column) => items.filter((x) => x.project_id === i.project_id && x.column === column && x.id !== i.id)
     .sort((a, b) => a.position - b.position);
@@ -79,9 +122,16 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
       items = items.map((x) => (x.id === i.id ? { ...x, ...change } : x));
       rev += 1;
     },
+    /** Something in an item's activity that nobody here did. */
+    happen(ref, kind, who, data) { note(items.find((x) => x.ref === ref).id, kind, who, data); },
     /** Every move from here on is refused, as one that came too late is. */
     refusing: false,
+    /** Nothing that is written reaches the computer. */
+    down: false,
+    /** How long a decision takes, in ms. */
+    slow: 0,
     async answer(type, data) {
+      if (this.down && !['board.snapshot', 'board.item.get'].includes(type)) throw new Error('That computer did not answer');
       switch (type) {
         case 'board.snapshot':
           if (data.since === rev) return { rev, same: true };
@@ -99,21 +149,63 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
             project_id: data.project_id, created_by: you, created_at: at, updated_at: at };
           seq += 1;
           items = [...items, made];
+          opened[made.id] = { summary: data.summary ?? '', agent: who === AGENT ? { goal: '', done_criteria: [] } : null, question: null, request: null, activity: [] };
+          note(made.id, 'created', you, { column: made.column });
           place(made, made.column, 0);
           if (data.ticket_title) titles[made.id] = data.ticket_title;
           rev += 1;
           return { item: structuredClone(find(made.id)) };
         }
-        case 'board.item.update':
-          titles[find(data.item_id).id] = data.ticket_title;
-          rev += 1;
-          return { item: structuredClone(find(data.item_id)) };
+        case 'board.item.get': {
+          const i = find(data.item_id);
+          const { question, ...rest } = opened[i.id];
+          return structuredClone({ item: i, ticket_title: titles[i.id] ?? '', ...rest,
+            question: i.asking && question ? { text: question, since: at - 5000 } : null });
+        }
+        case 'board.item.update': {
+          const { item_id, ticket_title, assignee, ...fields } = data;
+          const i = find(item_id);
+          if (!may(i)) refuse('not_allowed', 'that is not yours to change');
+          if (ticket_title != null) titles[i.id] = ticket_title;
+          if (assignee) fields.assignee = assignee.kind === 'agent' ? AGENT : [ADA, BORA].find((p) => p.key === assignee.key) ?? null;
+          for (const [kind, to] of Object.entries(fields)) note(i.id, kind, you, { from: i[kind], to });
+          change(i.id, fields);
+          if (assignee?.kind === 'agent') {
+            opened[i.id].agent = { goal: '', done_criteria: [] };
+            if (!admin) place(find(i.id), 'ice_box', 0);
+          }
+          return { item: structuredClone(find(i.id)) };
+        }
+        case 'board.comment':
+          if (!data.text.trim()) refuse('bad_card', 'there is nothing in it');
+          return { event: structuredClone(note(find(data.item_id).id, 'comment', you, { text: data.text })) };
+        case 'board.answer': {
+          const i = find(data.item_id);
+          if (!admin) refuse('not_allowed', 'only the admin answers the agent');
+          if (!i.asking) refuse('not_asking', 'it is not asking');
+          // The queue takes it up at its next turn: until then the item asks.
+          return structuredClone({ item: i, event: note(i.id, 'answer', you, { text: data.text }) });
+        }
+        case 'board.request.decide': {
+          const i = find(data.item_id);
+          if (!admin) refuse('not_allowed', 'only the admin decides a request');
+          if (data.decision === 'reject' && !data.note) refuse('bad_card', 'a rejection needs a note');
+          if (this.slow) await new Promise((r) => setTimeout(r, this.slow));
+          const yes = data.decision === 'approve';
+          const state = yes ? 'queued' : 'rejected';
+          Object.assign(opened[i.id].request, { state, note: data.note ?? '', ticket: yes ? i.seq : null });
+          place(i, yes ? 'queued' : 'done', yes ? undefined : 0);
+          change(i.id, { request_state: state, waiting_approval: false, ...(yes ? { status: 'queued', ticket: i.seq, assignee: AGENT } : { cancelled: true }) });
+          note(i.id, 'request', you, { state: yes ? 'approved' : 'rejected', note: data.note ?? '', ticket: null });
+          return { item: structuredClone(find(i.id)) };
+        }
         case 'board.item.move': {
           const i = find(data.item_id);
           if (this.refusing || !may(i)) refuse('not_allowed', 'that is not yours to move');
           const starts = data.column === 'in_progress' && i.assignee?.kind === 'agent' && !i.ticket;
           if (starts && !english(titles[i.id] ?? i.title)) refuse('needs_english_title', 'the title is not English');
           place(i, data.column, data.position);
+          if (data.column !== i.column) note(i.id, 'moved', you, { from: i.column, to: data.column });
           if (starts) items = items.map((x) => (x.id === i.id ? { ...x, status: 'queued', ticket: i.seq } : x));
           rev += 1;
           return { item: structuredClone(find(i.id)), error: null };

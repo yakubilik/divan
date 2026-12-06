@@ -11,7 +11,8 @@
  *  there is a document to do them in.
  *
  *  The company board (`src/screens/Board.tsx`) is here too, for every judgement
- *  of its that needs no document; `test-board-ui.mjs` drives the page itself.
+ *  of its that needs no document; `test-board-ui.mjs` drives the page itself,
+ *  and `test-board-peek-ui.mjs` an item opened over it.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -303,6 +304,51 @@ group('the company board: a poll redraws only what changed');
   const redrawn = next.items.filter((i) => { const was = of(i.ref); return was !== i && B.face(was) !== B.face(i); });
   ok('the item the queue moved is a new card and no other is', eq(redrawn.map((i) => i.ref), ['QUI-62']),
     redrawn.map((i) => i.ref).join(', '));
+}
+
+group('the company board: an open item');
+{
+  const offers = (snap, ref, change = {}) => { const c = B.controls(snap, { ...of(ref, snap), ...change }); return Object.keys(c).filter((k) => c[k]).map((k) => (k === 'waitingFor' ? c[k] : k)).join(' '); };
+  ok('what a caller is offered is what the computer would take from them',
+    eq(['QUI-66', 'QUI-69', 'QUI-64', 'QUI-67'].map((r) => offers(CB.member, r)), ['Ada', 'Ada', '', 'move edit assign'])
+    && eq(['QUI-66', 'QUI-69', 'QUI-67', 'QUI-50'].map((r) => offers(CB.admin, r)),
+      ['move edit answer expand', 'move edit assign decide', 'move edit assign', 'edit expand']),
+    JSON.stringify([['QUI-66', 'QUI-69', 'QUI-64', 'QUI-67'].map((r) => offers(CB.member, r)), ['QUI-66', 'QUI-69', 'QUI-67', 'QUI-50'].map((r) => offers(CB.admin, r))]));
+
+  const item = of('QUI-66');
+  const detail = await CB.company({ you: 'ada', at: NOW }).answer('board.item.get', { item_id: 'i66' });
+  ok('the question and its answers are read as every other page reads them, and only while it asks',
+    eq(B.asked(item, detail).answers, S.answers(detail.question.text)) && B.asked(item, detail).answers.length === 2
+    && B.asked({ ...item, asking: false }, detail) === null);
+  ok('one answered from elsewhere stays while a reply to it is half written',
+    B.askedNow(null, 'q', ' ') === null && B.askedNow(null, 'q', 'yes b') === 'q' && B.askedNow('new', 'q', 'yes b') === 'new');
+
+  const step = (stage, outcome, at) => ({ id: null, at, kind: 'step', who: '', data: { stage, round: 1, at, ...(outcome ? { ended_at: at + 50, outcome } : {}) } });
+  const did = (id, at, kind, who, data) => ({ id, at, kind, who, data });
+  const rows = (events, request = null) => B.activity(CB.admin, { activity: events, request });
+  const told = (events, request) => rows(events, request).map((r) => `${r.who} · ${r.kind === 'said' ? `“${r.text}”` : r.what}${r.note ? ` (${r.note})` : ''}`);
+  // A step is listed where it began and said when it ended.
+  const steps = told([step('worker', 'ok', 100), did(1, 120, 'comment', 'bora', { text: 'Nearly?' }), step('check', 'failed', 200), step('worker', 'failed', 300),
+    step('verifier', 'rejected', 400), step('verifier', 'ok', 500), step('worker', 'blocked', 600), step('worker', 'cancelled', 700), step('triage', 'ok', 800), step('worker', null, 900)]);
+  ok('a step is the Coder’s or the Verifier’s, at the time it ended; one still going and the queue’s own sorting are not said',
+    eq(steps, ['Bora · “Nearly?”', 'Coder · finished the build', 'Verifier · found failing tests', 'Coder · could not finish the build', 'Verifier · sent it back',
+      'Verifier · passed the check', 'Coder · asked a question', 'Coder · stopped']), JSON.stringify(steps));
+  const events = told([did(1, 1, 'created', 'bora', { column: 'ice_box' }), did(2, 2, 'moved', 'ada', { from: 'ice_box', to: 'in_progress' }),
+    did(3, 3, 'moved', '', { from: 'in_progress', to: 'review' }), did(4, 4, 'assignee', 'ada', { from: { kind: 'person' }, to: { kind: 'agent' } }),
+    did(5, 5, 'assignee', 'ada', { from: { kind: 'agent' }, to: { kind: 'person' } }), did(6, 6, 'priority', 'ada', { from: 'none', to: 'high' }),
+    did(7, 7, 'labels', 'ada', { from: [], to: ['a', 'b'] }), did(8, 8, 'request', '', { state: 'new' }), did(9, 9, 'request', 'ada', { state: 'rejected', note: 'Later' }),
+    did(10, 10, 'request', '', { state: 'done' }), did(11, 11, 'answer', 'ada', { text: 'Yes' }), did(12, 12, 'sung', 'ada', {})], { person: 'bora' });
+  ok('every other event is who and a phrase; being checked is no move, and a kind nobody has heard of is silent',
+    eq(events, ['Bora · created the item', 'Ada · moved it to In progress', 'Ada · assigned it to Coder', 'Ada · removed the assignee', 'Ada · set the priority to High',
+      'Ada · set the labels to a, b', 'Bora · asked to put it live', 'Ada · rejected the request (Later)', 'Ada · put it live', 'Ada · “Yes”']), JSON.stringify(events));
+
+  const said = (id, who) => rows([did(1, 1, 'created', 'ada', {}), did(id, 2, 'comment', who, { text: 'x' })]);
+  ok('the list goes to its newest when it opens and when that is what was just said here, and for nobody else’s',
+    B.toNewest(null, said(2, 'bora'), false) && B.toNewest('e1', said(2, 'ada'), true)
+    && !B.toNewest('e1', said(2, 'bora'), false) && !B.toNewest('e1', said(2, 'bora'), true) && !B.toNewest('e1', said(2, 'ada'), false));
+  ok('only an https address in somebody’s words is a link, without the full stop after it',
+    eq(B.linked('See (https://a.example/x?y=1), not http://b.example or javascript:alert(1).').filter((p) => p.href).map((p) => p.href), ['https://a.example/x?y=1'])
+    && B.linked('<a href="https://a.example">x</a>').map((p) => p.text).join('') === '<a href="https://a.example">x</a>');
 }
 
 console.log(failures ? `\n${failures} failed` : '\nall good');

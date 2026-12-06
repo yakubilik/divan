@@ -47,7 +47,7 @@ import { unseen } from './lib/light';
 import { idOfTold, tell, useTold, type Scoped, type ToldPicks } from './lib/tell';
 import type { SendFile } from './lib/delivery';
 import { draftChoices, draftKey, useDrafts } from './lib/drafts';
-import type { Chat } from './lib/protocol';
+import type { BoardItem, Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
 
@@ -127,6 +127,8 @@ export function App() {
   /** The Havuz page's category (`/havuz?g=video`), held here for the reason
    *  the Work board's layout is: it is in the address. */
   const [poolGroup, setPoolGroup] = useState<string | null>(opened.current.group);
+  /** The item open over the company board (`/board/<id>`). */
+  const [item, setItem] = useState<string | null>(opened.current.item);
   const [workLayout, setWorkLayout] = useState<WorkLayout>({
     range: opened.current.range, search: opened.current.search ?? '', project: opened.current.workProject,
   });
@@ -263,8 +265,8 @@ export function App() {
     host: opened.current.host && opened.current.chat === sel?.chatId ? opened.current.host : null,
     sub: view === 'chats' ? (fresh && !sel ? 'new' : null) : sub,
     ticket, machine, range: workLayout.range, search: workLayout.search || null,
-    workProject: workLayout.project, group: poolGroup,
-  }), [view, project, tab, card, sel?.chatId, fresh, sub, ticket, machine, workLayout, poolGroup]);
+    workProject: workLayout.project, group: poolGroup, item,
+  }), [view, project, tab, card, sel?.chatId, fresh, sub, ticket, machine, workLayout, poolGroup, item]);
   const whereRef = useRef(where);
   whereRef.current = where;
 
@@ -407,6 +409,7 @@ export function App() {
     setWorkLayout((had) => (had.range === to.range && had.search === (to.search ?? '') && had.project === to.workProject
       ? had : { range: to.range, search: to.search ?? '', project: to.workProject }));
     setPoolGroup(to.group);
+    setItem(to.item);
     setPeek(false);
     const key = keyOfName(to.machine);
     if (key) useFleet.getState().setFocus(key);
@@ -835,6 +838,15 @@ export function App() {
     setTicketFrom(where);
   }, [divan.cards, go, where]);
 
+  /** The agent's item on the company board, on the page it has: its card's,
+   *  under its product, or its ticket's on the queue's wall where the board this
+   *  browser holds has no such card (finished long ago, or on no product). */
+  const openItemPage = useCallback((host: string, it: BoardItem, slug: string) => {
+    const found = divan.cards.find((c) => c.host === host && c.id === it.id);
+    if (it.ticket != null && !found?.projectKey) { openTicket(host, it.ticket); return; }
+    go({ ...HOME, project: found?.projectKey || slug, tab: 'board', card: `${host}:${it.id}` });
+  }, [divan.cards, go, openTicket]);
+
   const chatProps = {
     chat, hostKey: sel?.hostKey ?? null, log, sending, filedUnder, tickets,
     // The Chat place asks for the sign-ins on the way in (above); the other
@@ -1006,7 +1018,10 @@ export function App() {
         {view === 'board' && (
           <div data-board-screen="" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             {whose}
-            {!fleet.pending && !!picked && <Board key={picked} hostKey={picked} />}
+            {!fleet.pending && !!picked && (
+              <Board key={picked} hostKey={picked} open={item} onOpen={setItem} covered={palette || !!field || !!blocking}
+                onExpand={(it, slug) => openItemPage(picked, it, slug)} />
+            )}
           </div>
         )}
         {/* The office: every agent on the picked computer as a pixel office,
@@ -1255,6 +1270,7 @@ const COLUMN_WORD: Record<string, string> = {
 /** A place, as the words the way back to it says: `Waiting on you`,
  *  `Quire · Board`, `Dashboard`. */
 function placeName(p: Place, view: ReturnType<typeof useDivanView>): string {
+  if (p.view === 'board') return t('wordBoard');
   if (p.view !== 'overview') return p.view === 'chats' ? t('chats') : p.view === 'panes' ? t('shellPanes') : t('shellMachine');
   if (!p.project) {
     return p.tab === 'waiting' ? t('boardWaitingOnYou') : p.tab === 'work' ? t('shellWork') : p.tab === 'havuz' ? 'Havuz' : t('shellDashboard');

@@ -27,26 +27,19 @@ const MAX = { title: 160, summary: 600, labels: 5, label: 24 };
 
 interface Choice { value: string; label: string; lead?: ReactNode }
 
-/** A chip and the list it opens. The list is laid over the window rather than
- *  in the dialog, which would cut it off at its own edge. */
-function Chip({ name, text, lead, choices, value, onPick, first }: {
-  name: string; text: string; lead?: ReactNode; choices: Choice[];
-  /** What is picked; several where a press puts one in or takes it out. */
-  value: string | string[];
-  onPick: (value: string) => void;
-  /** Over the choices. */
-  first?: ReactNode;
-}) {
+/** What a press on `slot`'s button opens, and where: laid over the window
+ *  rather than in the dialog, which would cut it off at its own edge. */
+export function useDrop(width = 220) {
   const [at, setAt] = useState<React.CSSProperties | null>(null);
   const slot = useRef<HTMLSpanElement>(null);
-  const many = Array.isArray(value);
   const open = () => {
     const r = slot.current!.getBoundingClientRect();
     const under = window.innerHeight - r.bottom - 18;
-    const left = Math.max(12, Math.min(r.left, window.innerWidth - 232));
+    const left = Math.max(12, Math.min(r.left, window.innerWidth - width - 12));
     // Upwards where there is more room there.
-    setAt(under >= 220 || under >= r.top ? { left, top: r.bottom + 6, maxHeight: Math.min(320, under) }
-      : { left, top: 'auto', bottom: window.innerHeight - r.top + 6, maxHeight: Math.min(320, r.top - 18) });
+    const down = under >= 220 || under >= r.top;
+    setAt({ position: 'fixed', zIndex: 60, left, minWidth: width, ...(down ? { top: r.bottom + 6, maxHeight: Math.min(320, under) }
+      : { top: 'auto', bottom: window.innerHeight - r.top + 6, maxHeight: Math.min(320, r.top - 18) }) });
   };
   useEffect(() => {
     if (!at) return undefined;
@@ -67,19 +60,35 @@ function Chip({ name, text, lead, choices, value, onPick, first }: {
       window.removeEventListener('keydown', esc, true);
     };
   }, [at]);
+  return { slot, at, toggle: () => (at ? setAt(null) : open()), close: () => setAt(null) };
+}
+
+/** A chip and the list it opens. */
+export function Chip({ name, text, lead, choices, value, onPick, first, children }: {
+  name: string; text: string; lead?: ReactNode; choices: Choice[];
+  /** What is picked; several where a press puts one in or takes it out. */
+  value: string | string[];
+  onPick: (value: string) => void;
+  /** Over the choices. */
+  first?: ReactNode;
+  /** Drawn in the chip in the place of its mark and its words. */
+  children?: ReactNode;
+}) {
+  const { slot, at, toggle, close } = useDrop();
+  const many = Array.isArray(value);
   return (
     <span ref={slot} className="dv-cb-chipslot" data-chip={name}>
       <button type="button" className="dv-cb-chip" data-lead={lead ? '' : undefined} aria-haspopup="menu" aria-expanded={!!at}
-        aria-label={`${name}: ${text}`} title={name} onClick={() => (at ? setAt(null) : open())}>
-        {lead}<span className="t">{text}</span>
+        aria-label={`${name}: ${text}`} title={name} onClick={toggle}>
+        {children ?? <>{lead}<span className="t">{text}</span></>}
       </button>
       {!!at && (
-        <div className="dv-menu" role="menu" aria-label={name} style={{ position: 'fixed', zIndex: 60, ...at }}>
+        <div className="dv-menu" role="menu" aria-label={name} style={at}>
           {first}
           {choices.map((c) => (
             <button key={c.value || '-'} type="button" role={many ? 'menuitemcheckbox' : 'menuitemradio'}
               aria-checked={many ? value.includes(c.value) : c.value === value}
-              onClick={() => { onPick(c.value); if (!many) setAt(null); }}>
+              onClick={() => { onPick(c.value); if (!many) close(); }}>
               <span className="dv-cb-choice">{c.lead}<span className="t">{c.label}</span></span>
             </button>
           ))}
@@ -119,13 +128,6 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
   const names = new Map(people.map((p) => [p.key, p.name]));
   const asksEnglish = agent && !isEnglish(title);
   const ready = !!title.trim() && !!product && !(asksEnglish && !isEnglish(english)) && !busy;
-
-  const addLabel = (word: string) => setLabels((had) => (
-    had.includes(word) || had.length >= MAX.labels ? had : [...had, word]));
-  const pickLabel = (l: string) => {
-    if (labels.includes(l)) setLabels(labels.filter((x) => x !== l));
-    else if (labels.length < MAX.labels) setLabels([...labels, l]);
-  };
 
   const create = async () => {
     if (!ready || !product) return;
@@ -193,13 +195,33 @@ export function BoardCreate({ board, project, column, onCreate, onClose }: {
           <Chip name={t('boardPriority')} text={priorityName(priority)} value={priority} onPick={(v) => setPriority(v as BoardPriority)}
             lead={<PriorityGlyph priority={priority} />}
             choices={PRIORITIES.map((p) => ({ value: p, label: priorityName(p), lead: <PriorityGlyph priority={p} /> }))} />
-          <Chip name={t('boardLabels')} text={labels.join(', ') || t('boardLabels')} value={labels} onPick={pickLabel}
-            choices={labelsOn(items.filter((i) => i.project_id === where), labels).map((l) => ({ value: l, label: l }))}
-            first={<NewLabel onAdd={addLabel} />} />
+          <LabelsChip labels={labels} known={labelsOn(items.filter((i) => i.project_id === where), labels)}
+            empty={t('boardLabels')} onChange={setLabels} />
         </div>
         <Foot refused={refused} disabled={!ready} go={t('chatMenuCreate')} onCancel={onClose} />
       </form>
     </Modal>
+  );
+}
+
+/** An item's labels, each put on and taken off by a press, and new ones
+ *  written over them. */
+export function LabelsChip({ labels, known, empty, onChange, children }: {
+  labels: string[];
+  /** The ones the product uses. */
+  known: string[];
+  /** What the chip says with none on. */
+  empty: string;
+  onChange: (labels: string[]) => void;
+  children?: ReactNode;
+}) {
+  const add = (word: string) => { if (!labels.includes(word) && labels.length < MAX.labels) onChange([...labels, word]); };
+  return (
+    <Chip name={t('boardLabels')} text={labels.join(', ') || empty} value={labels}
+      onPick={(l) => (labels.includes(l) ? onChange(labels.filter((x) => x !== l)) : add(l))}
+      choices={known.map((l) => ({ value: l, label: l }))} first={<NewLabel onAdd={add} />}>
+      {labels.length ? children : undefined}
+    </Chip>
   );
 }
 

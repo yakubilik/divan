@@ -4,16 +4,19 @@
  *
  *  Plain on purpose: names, ids, titles, labels and counts, and no sentence
  *  anywhere. A card says its id, its title and one row of properties; the amber
- *  edge is for the one thing that waits for somebody.
+ *  edge is for the one thing that waits for somebody. A press on it opens the
+ *  item over the board (`components/BoardPeek.tsx`), which is in the address;
+ *  the board stays as it is underneath.
  *
  *  What belongs where, in what order, behind which icon and who may move it is
  *  `lib/board.ts`; what has been heard from the computer and what is still on
  *  its way is `lib/board-live.ts`. Here is only the drawing and the drag.
  */
-import { memo, useMemo, useRef, useState, type DragEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { AskEnglish, BoardCreate } from '../components/BoardCreate';
-import { LINE, Line, PriorityDisc, PriorityGlyph, StateDisc, StateGlyph, Who } from '../components/BoardMarks';
+import { LINE, Line, Needs, PriorityDisc, PriorityGlyph, StateDisc, StateGlyph, Who } from '../components/BoardMarks';
 import { DisplayMenu, FiltersMenu, ViewToggle } from '../components/BoardMenus';
+import { BoardPeek, pathTo } from '../components/BoardPeek';
 import {
   COLUMN_ICON, LIST_STATES, face, groupsOf, labelsFor, landing, listed, mayLift, needsSomebody, priorityName, stateIcon,
   stateName,
@@ -43,8 +46,18 @@ function useAway(key: string): boolean {
   return away;
 }
 
-export function Board({ hostKey }: { hostKey: string }) {
-  const live = useBoardLive(hostKey);
+interface Opening {
+  /** The item open over the board, as the address names it. */
+  open: string | null;
+  onOpen: (id: string | null) => void;
+  /** Something of the panel's own is open over the page. */
+  covered?: boolean;
+  /** The page the agent's ticket has of its own. */
+  onExpand: (item: BoardItem, slug: string) => void;
+}
+
+export function Board({ hostKey, ...opening }: { hostKey: string } & Opening) {
+  const live = useBoardLive(hostKey, opening.open);
   const away = useAway(hostKey);
   const name = useFleet((s) => (s.hosts[hostKey] ? hostName(s.hosts[hostKey]) : '')) || t('screenThatComputer');
   if (live.none === 'old') {
@@ -56,10 +69,12 @@ export function Board({ hostKey }: { hostKey: string }) {
       : <div style={{ flex: 1 }} data-board="loading" />;
   }
   if (!live.board.projects.length) return <EmptyState title={t('overviewNoProductsYet')} />;
-  return <Drawn hostKey={hostKey} live={live} board={live.board} />;
+  return <Drawn hostKey={hostKey} live={live} board={live.board} {...opening} />;
 }
 
-function Drawn({ hostKey, live, board }: { hostKey: string; live: BoardLive; board: BoardSnapshot }) {
+function Drawn({ hostKey, live, board, open, onOpen, covered, onExpand }: {
+  hostKey: string; live: BoardLive; board: BoardSnapshot;
+} & Opening) {
   const stored = usePrefs((s) => s.boards[hostKey]);
   const prefs = useMemo(() => boardPrefs(stored), [stored]);
   const set = (patch: Partial<BoardPrefs>) => usePrefs.getState().setBoard(hostKey, patch);
@@ -73,10 +88,35 @@ function Drawn({ hostKey, live, board }: { hostKey: string; live: BoardLive; boa
   const drag = useDrag(board, groups, prefs, live);
   const asked = live.untitled && board.items.find((i) => i.id === live.untitled!.id);
 
-  const faces = { board, unfiled: live.unfiled, hidden: prefs.hidden, drag };
+  const item = open ? board.items.find((i) => i.id === open) ?? live.opened?.detail?.item : null;
+  // A link to an item of another product opens it over that product's board.
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (arrived.current || (open && !item)) return;
+    arrived.current = true;
+    if (item && item.project_id !== project.id && projects.some((p) => p.id === item.project_id)) set({ project: item.project_id });
+  }, [open, item]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Closed, the board is under the hand again where it was.
+  const was = useRef(open);
+  useEffect(() => {
+    if (was.current && !open) document.querySelector<HTMLElement>(`[data-item="${CSS.escape(was.current)}"] a`)?.focus({ preventScroll: true });
+    was.current = open;
+  }, [open]);
+  const pick = (e: MouseEvent) => {
+    // A press that asks for another tab is the link's own.
+    if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-item]');
+    if (!el) return;
+    e.preventDefault();
+    onOpen(el.dataset.item!);
+  };
+  /** Under the open item nothing is pressed, tabbed to or read out. */
+  const under = open ? { inert: '' } : {};
+
+  const faces = { board, unfiled: live.unfiled, hidden: prefs.hidden, drag, pick };
   return (
     <div className="dv-cb" data-board="" data-layout={prefs.layout}>
-      <nav className="dv-cb-projects" aria-label={t('shellProjects')}>
+      <nav className="dv-cb-projects" aria-label={t('shellProjects')} {...under}>
         <p>{t('shellProjects')}</p>
         {projects.map((p) => (
           <button key={p.id} type="button" aria-current={p.id === project.id || undefined} onClick={() => set({ project: p.id })}>
@@ -85,7 +125,7 @@ function Drawn({ hostKey, live, board }: { hostKey: string; live: BoardLive; boa
           </button>
         ))}
       </nav>
-      <main className="dv-cb-main">
+      <main className="dv-cb-main" {...under}>
         <header className="dv-cb-top">
           <span title={project.key}><Monogram name={project.name} size={32} /></span>
           <h1>{project.name}</h1>
@@ -103,6 +143,10 @@ function Drawn({ hostKey, live, board }: { hostKey: string; live: BoardLive; boa
           ? <Kanban key={project.id} groups={groups} cancelled={cancelled} onAdd={(state) => setCreating({ in: state })} {...faces} />
           : <List key={project.id} groups={groups} cancelled={cancelled} {...faces} />}
       </main>
+      {!!open && (
+        <BoardPeek key={open} hostKey={hostKey} id={open} board={board} live={live} why={item ? refusedWhy(item, live.unfiled) : undefined}
+          covered={!!covered || !!asked} onClose={() => onOpen(null)} onExpand={onExpand} />
+      )}
       {!!creating && (
         <BoardCreate board={board} project={project.id} column={creating.in} onCreate={live.create} onClose={() => setCreating(null)} />
       )}
@@ -218,6 +262,8 @@ interface Faces {
   unfiled: Record<string, string>;
   hidden: BoardProperty[];
   drag: Drag;
+  /** A press somewhere on the board: on an item, it opens that one. */
+  pick: (e: MouseEvent) => void;
 }
 
 interface FaceProps {
@@ -253,11 +299,10 @@ const rowOf = ({ item, lift, flying, aim }: FaceProps) => ({
   'data-over': item.cancelled || item.column === 'done' || undefined, draggable: lift || undefined,
 });
 
-function Needs({ item, admin }: { item: BoardItem; admin: string }) {
-  if (!needsSomebody(item)) return null;
-  const says = t('boardNeeds', { name: admin });
-  return <i role="img" aria-label={says} title={says} className="needs" />;
-}
+/** Its title is the link to it, laid over the whole of its card or its row. */
+const Title = ({ item }: { item: BoardItem }) => (
+  <h3><a href={pathTo(item.id)} draggable={false}>{item.title}</a></h3>
+);
 
 /** How many characters of labels one row has room for: a card, a list row. */
 const ROOM = { card: 18, row: 44 };
@@ -277,7 +322,7 @@ const Card = memo(function Card(p: FaceProps) {
   return (
     <article className="dv-cb-card" {...rowOf(p)}>
       <div className="ref"><span>{item.ref}</span><Needs item={item} admin={admin} /></div>
-      <h3>{item.title}</h3>
+      <Title item={item} />
       <div className="props">
         <StateDisc icon={why ? 'stuck' : stateIcon(item)} why={why} size={26} />
         {!hidden.includes('priority') && <PriorityDisc priority={item.priority} size={26} />}
@@ -297,7 +342,7 @@ const Row = memo(function Row(p: FaceProps) {
         <span role="img" aria-label={priority} title={priority} className="pri"><PriorityGlyph priority={item.priority} /></span>
       )}
       <span className="ref">{item.ref}</span>
-      <h3>{item.title}</h3>
+      <Title item={item} />
       <Needs item={item} admin={admin} />
       <span className="end">
         <StateDisc icon={why ? 'stuck' : stateIcon(item)} why={why} size={22} />
@@ -346,7 +391,7 @@ interface LayoutProps extends Faces { groups: BoardGroup[]; cancelled: BoardItem
 function Kanban({ groups, cancelled, onAdd, ...faces }: LayoutProps & { onAdd: (state: BoardState) => void }) {
   const { drag } = faces;
   return (
-    <div className="dv-cb-kanban" {...drag.root}>
+    <div className="dv-cb-kanban" {...drag.root} onClick={faces.pick}>
       <div className="cols">
         {groups.map((g) => (
           <section key={g.state} className="dv-cb-col" data-state={g.state} aria-label={stateName(g.state)} {...drag.over(g.state)}>
@@ -373,7 +418,7 @@ function Kanban({ groups, cancelled, onAdd, ...faces }: LayoutProps & { onAdd: (
 function List({ groups, cancelled, ...faces }: LayoutProps) {
   const { drag } = faces;
   return (
-    <div className="dv-cb-list" {...drag.root}>
+    <div className="dv-cb-list" {...drag.root} onClick={faces.pick}>
       <div className="groups">
         {LIST_STATES.map((state) => groups.find((g) => g.state === state)!).map((g) => (
           <section key={g.state} data-state={g.state} aria-label={stateName(g.state)} {...drag.over(g.state)}>

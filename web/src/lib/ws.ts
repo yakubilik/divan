@@ -398,9 +398,11 @@ export class RacClient {
     });
   }
 
-  async call<T = any>(type: string, data: Record<string, any> = {}): Promise<T> {
+  /** `timeoutMs` is how long the computer is given to answer, where the usual
+   *  half minute is not enough. */
+  async call<T = any>(type: string, data: Record<string, any> = {}, timeoutMs?: number): Promise<T> {
     await this.ready();
-    return this.request<T>(type, data);
+    return this.request<T>(type, data, timeoutMs);
   }
 
   /** One request on the socket as it stands — no waiting for a reconnect. The

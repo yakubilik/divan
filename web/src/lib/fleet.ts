@@ -203,7 +203,7 @@ interface FleetState {
   loadArchive: (key: string) => Promise<void>;
   refreshAccounts: (key: string) => Promise<void>;
   refreshLimits: (key: string) => Promise<void>;
-  call: <T = any>(key: string, type: string, data?: Record<string, any>) => Promise<T>;
+  call: <T = any>(key: string, type: string, data?: Record<string, any>, timeoutMs?: number) => Promise<T>;
 }
 
 function emptySlot(cfg: HostConfig): HostSlot {
@@ -395,10 +395,10 @@ export const useFleet = create<FleetState>((set, get) => ({
     set({ allHosts: on });
   },
 
-  call: async (key, type, data = {}) => {
+  call: async (key, type, data = {}, timeoutMs) => {
     const c = clients.get(key);
     if (!c) throw new Error(t('errComputerNotConnected'));
-    return c.call(type, data);
+    return c.call(type, data, timeoutMs);
   },
 
   refresh: async (key) => {
