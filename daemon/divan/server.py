@@ -3904,10 +3904,6 @@ class Server:
         cat = self.catalog()[provider]
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
-        # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
-        # 2026); the catalog no longer offers it either.
-        if provider == "claude" and model == "fable":
-            model = "opus"
         effort = model_effort(cat, model, d.get("effort"), strict=True)
         validate_limits(provider, d)
         # A chat nobody gave a mode opens in the tool's declared default, which
@@ -5302,6 +5298,9 @@ class Server:
             "auto_archive_h": self.cfg.auto_archive_h,
             # Who the empty chat greets by name (config.toml `owner_name`).
             "owner_name": self.cfg.owner_name.strip(),
+            # The language a client opens in when its person picked none
+            # (config.toml `default_lang`); null, it follows the device.
+            "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
             "lan": list(self.lan_addrs),

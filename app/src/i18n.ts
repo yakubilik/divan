@@ -923,7 +923,7 @@ const en = {
   // audit: language-data — each language is named in its own words in the language picker
   langTr: 'Türkçe',
   // audit: end-language-data
-  langNote: 'System follows the phone. Words other than English come from the computer\'s language pack.',
+  langNote: 'System follows the phone, unless the computer names a language. Words other than English come from the computer\'s language pack.',
   langNoPack: 'This computer has no Turkish pack yet, so the app stays in English.',
   // Composed lines: counts, ages and sentences built around a figure.
   scrCouldNotAsk: 'Could not ask the computer about its screen',
@@ -982,8 +982,9 @@ export type Key = keyof typeof en;
  *  pack does not carry, or carries empty, falls back to English one key at a
  *  time, so a pack that is behind the table still shows every screen.
  *
- *  `system` follows the phone's own language (`setDeviceLocale`, read once at
- *  launch by the root layout); before anything is set the app is English, which
+ *  `system` follows the computer's `default_lang` when it has one
+ *  (`setComputerLang`, from `hello`), else the phone's own language
+ *  (`setDeviceLocale`, read once at launch by the root layout); before anything is set the app is English, which
  *  is also what every test sees. */
 export type Lang = 'en' | 'tr';
 export type LangPref = 'system' | Lang;
@@ -995,6 +996,7 @@ const PACKS = ['app/i18n', 'app/i18n-talk'];
 
 let pref: LangPref = 'system';
 let device = 'en';
+let computer: Lang | null = null;
 let langVersion = 0;
 const langListeners = new Set<() => void>();
 
@@ -1028,9 +1030,18 @@ export function setDeviceLocale(tag: string | null | undefined): void {
   langChanged();
 }
 
+/** The connected computer's `default_lang` (host_info), what `system` opens in when set. */
+export function setComputerLang(v: unknown): void {
+  const next: Lang | null = v === 'en' || v === 'tr' ? v : null;
+  if (next === computer) return;
+  computer = next;
+  langChanged();
+}
+
 /** The language a setting comes to on this phone. */
-export function resolveLang(p: LangPref = pref, deviceTag: string = device): Lang {
+export function resolveLang(p: LangPref = pref, deviceTag: string = device, home: Lang | null = computer): Lang {
   if (p !== 'system') return p;
+  if (home) return home;
   return /^tr(?:[-_]|$)/i.test(deviceTag) ? 'tr' : 'en';
 }
 

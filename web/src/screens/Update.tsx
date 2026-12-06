@@ -343,8 +343,16 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
   );
 }
 
-export function Update() {
-  const { hosts, order } = useFleet();
+export function Update({ only }: {
+  /** The cards to draw, under the picker on Settings: the computer it holds
+   *  and any other with an update waiting, so the tab's dot always leads to
+   *  one. Absent: every computer's, on the page of its own. */
+  only?: string[];
+} = {}) {
+  const { hosts, order: all } = useFleet();
+  const order = only === undefined ? all : all.filter((k) => only.includes(k));
+  // Settings already says when no computer is paired.
+  if (only !== undefined && !order.length) return null;
   const working = order.some((k) => hosts[k]?.status === 'connecting');
 
   if (!order.length) {
@@ -361,7 +369,7 @@ export function Update() {
     <>
       <SectionHeader
         kind="page" title={t('shellUpdate')}
-        right={t('updateComputer', { length: order.length, v1: order.length === 1 ? '' : 's' })}
+        right={only === undefined ? t('updateComputer', { length: order.length, v1: order.length === 1 ? '' : 's' }) : undefined}
       />
       <div style={{ fontSize: 14.5, lineHeight: 1.5, color: T.ink2, maxWidth: 620 }}>
         {t('updateWhatEachComputerIs')}

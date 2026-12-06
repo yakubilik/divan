@@ -1,4 +1,4 @@
-import { t } from './i18n';
+import { setComputerLang, t } from './i18n';
 import { create } from 'zustand';
 import { setPacks } from './lang';
 import { brandVersion, setBrand } from './brand';
@@ -829,3 +829,15 @@ export function selectRunning(s: FleetState): Running[] {
     return rank(a.chat) - rank(b.chat) || b.chat.updated_at - a.chat.updated_at;
   });
 }
+
+// The language a person who picked none opens in is the serving computer's to
+// set (config.toml `default_lang`), not any other's; read again whenever that
+// computer, or what it said, changes. Before it has answered, the stored one holds.
+useFleet.subscribe((s, prev) => {
+  if (s.hosts === prev.hosts && s.order === prev.order) return;
+  // Every slot the panel makes has a cfg; a test may fill the store with less.
+  if (!s.order.every((k) => s.hosts[k]?.cfg)) return;
+  const k = directoryKey(s);
+  const info = k ? s.hosts[k]?.info : null;
+  if (info) setComputerLang(info.default_lang);
+});

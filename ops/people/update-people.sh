@@ -1,0 +1,206 @@
+#!/bin/bash
+# Keep the company repos' mirrors fresh (repos.conf of the site pack), and the
+# shared code everybody else's daemon runs (paths.code) on the commit the
+# admin's own checkout is on, and the shared Hermes Agent (paths.hermes) on the
+# commit the admin's own Hermes is on; restart their daemons when either moved.
+# Then say, once, when the root helpers installed on this computer are no
+# longer the ones in the checkout (they are installed by a sudo the admin
+# types: `divan-people install`; nothing here ever runs as root but through
+# `sudo -n divan-person`).
+#
+# The admin's checkout follows origin/main by itself (the daemon's updater).
+# This follows that checkout rather than GitHub, so people only ever run a
+# commit the admin's daemon has already pulled.
+#
+#   update-people.sh            everything
+#   update-people.sh mirrors    the mirrors only
+set -euo pipefail
+export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+load_site
+SRC=$CHECKOUT
+DST=$CODE
+LOG=${UPDATE_PEOPLE_LOG:-$STATE/update-people.log}
+say() { echo "$(stamp) $*" >> "$LOG"; }
+
+# The root helpers and site.conf, against what the checkout would install:
+# one log line when that changes, none while it stays the same.
+root_drift() {
+  local now was="" f="$STATE/update-people.drift"
+  now=$(/usr/bin/python3 -I "$PEOPLE_DIR/divan-people" install --check --brief 2>&1 | head -20 || true)
+  [ -f "$f" ] && was=$(cat "$f")
+  [ "$now" = "$was" ] && return 0
+  printf '%s' "$now" > "$f"
+  if [ -n "$now" ]; then
+    say "root helpers differ from the checkout; run: sudo python3 $PEOPLE_DIR/divan-people install"
+    printf '%s\n' "$now" | sed 's/^/    /' >> "$LOG"
+  else
+    say "root helpers match the checkout"
+  fi
+}
+
+# Company repos: a bare mirror of every repo in repos.conf at
+# <paths.repos>/<name>.git, which people's agents clone and fetch from to build
+# prototypes. The admin owns them; people (the people's group, inherited from
+# the mirrors' folder, which divan-people install made) may read, never write,
+# so nobody but the admin can push. Directories are 2750 and files 0640; where
+# the system will not keep the setgid bit, directories are 0750 (a folder's
+# group comes from its parent on macOS either way). GitHub is reached with the
+# admin's own git credentials (gh's credential helper); nothing secret is
+# written in a mirror.
+#
+# A new repo is cloned beside its place and moved in only when complete. An
+# existing one is fetched atomically: a failed fetch moves no ref, and is one
+# line in the log. Nothing here ends the run: the steps below still owe
+# their updates.
+REPOS=${DIVAN_REPOS:-$REPOS}
+REPOS_CONF=${DIVAN_REPOS_CONF:-$SITE/repos.conf}
+mirror_modes() {
+  local dirmode=0750
+  chmod 2750 "$1" 2>/dev/null && [ -g "$1" ] && dirmode=2750
+  find "$1" -type d ! -perm "$dirmode" -exec chmod "$dirmode" {} + 2>/dev/null &&
+    find "$1" -type f ! -perm 0640 -exec chmod 0640 {} + 2>/dev/null
+}
+first_line() { tr '\n' ' ' < "$1" | cut -c1-300; }
+mirrors() (
+  umask 027
+  export GIT_TERMINAL_PROMPT=0
+  [ -f "$REPOS_CONF" ] && [ -d "$REPOS" ] && [ -w "$REPOS" ] || exit 0
+  err=$(mktemp) || exit 1
+  trap 'rm -f "$err"' EXIT
+  while read -r -u 3 name url rest; do
+    case "$name" in ''|'#'*) continue ;; esac
+    if ! [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || [ -n "$rest" ] ||
+       ! [[ "$url" =~ ^(https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|file:///[A-Za-z0-9._/-]+)$ ]]; then
+      say "mirrors: '$name $url' in repos.conf is not NAME URL (a GitHub https address); skipped"
+      continue
+    fi
+    m="$REPOS/$name.git"
+    if [ -L "$m" ] || { [ -e "$m" ] && [ ! -d "$m" ]; }; then
+      say "mirrors: $m is not a folder; skipped"
+    elif [ -d "$m" ]; then
+      if git -C "$m" fetch -q --prune --atomic --no-write-fetch-head "$url" \
+           '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' 2>"$err" </dev/null; then
+        if [ "$(git -C "$m" config --get remote.origin.url 2>/dev/null)" != "$url" ]; then
+          git -C "$m" config remote.origin.url "$url" 2>/dev/null || true
+        fi
+        mirror_modes "$m" || say "mirrors: could not set the modes of $m"
+      else
+        say "mirrors: fetching $name failed; the mirror stays as it was: $(first_line "$err")"
+      fi
+    else
+      tmp="$REPOS/.$name.git.new"
+      rm -rf "$tmp"
+      if git clone -q --bare "$url" "$tmp" 2>"$err" </dev/null &&
+         git -C "$tmp" config remote.origin.fetch '+refs/heads/*:refs/heads/*' &&
+         git -C "$tmp" config --add remote.origin.fetch '+refs/tags/*:refs/tags/*' &&
+         mirror_modes "$tmp" && mv "$tmp" "$m"; then
+        say "mirrors: $name created from $url"
+      else
+        rm -rf "$tmp"
+        say "mirrors: cloning $name failed; no mirror yet: $(first_line "$err")"
+      fi
+    fi
+  done 3< "$REPOS_CONF"
+)
+mirrors || say "mirrors: the step did not finish"
+[ "${1:-}" = mirrors ] && exit 0
+
+# The panel is build output, not in git: always the one the admin's daemon built.
+rsync -a --delete "$SRC/daemon/divan/webui/" "$DST/daemon/divan/webui/"
+
+cd "$DST"
+old=$(git rev-parse HEAD)
+new=$(git -C "$SRC" rev-parse HEAD)
+divan_moved=0
+if [ "$old" != "$new" ]; then
+  if [ -n "$(git status --porcelain)" ]; then say "$DST has local changes; not updating"; root_drift; exit 1; fi
+  git fetch -q "$SRC" main
+  if ! git merge -q --ff-only "$new" 2>>"$LOG"; then say "cannot fast-forward $old -> $new"; root_drift; exit 1; fi
+  if git diff --name-only "$old" "$new" | grep -q -x 'daemon/pyproject.toml'; then
+    daemon/.venv/bin/pip install -q -e daemon >>"$LOG" 2>&1 || say "pip install failed"
+  fi
+  say "updated ${old:0:8} -> ${new:0:8}"
+  divan_moved=1
+fi
+
+# Hermes Agent: the shared install follows the admin's own install, pinned to its
+# commit, so people run the Hermes the admin runs (never one ahead of it). The
+# installer is run with HOME elsewhere: its shell-rc and ~/.local/bin steps are
+# for the home it is given, and the admin's own `hermes` must keep pointing at
+# the admin's install.
+#
+# An install is done when the installer wrote its completion marker, not when
+# the checkout moved: it checks the commit out before it builds, so a failed
+# run leaves HEAD on the new commit. The commit is installed from the branch
+# that has it (the installer refuses one that is not on the branch it is
+# given). A commit that failed is tried again after six hours, or as soon as
+# the admin's own Hermes moves on. Nothing here may end the script before the
+# restarts below: a restart may be owed for the shared code.
+HSRC=$HERMES_SOURCE
+HDST=$HERMES
+HELD="$STATE/update-people.hermes-failed"
+hermes_moved=0
+if [ -d "$HSRC/.git" ] && [ -d "$HDST" ] && [ -w "$HDST" ]; then
+  want=$(git -C "$HSRC" rev-parse HEAD 2>/dev/null || true)
+  have=$(sed -n 's/.*"pinnedCommit": *"\([0-9a-f]*\)".*/\1/p' "$HDST/hermes-agent/.hermes-bootstrap-complete" 2>/dev/null || true)
+  held_sha="" held_at=0 now=$(date +%s)
+  if [ -f "$HELD" ]; then read -r held_sha held_at < "$HELD" || true; fi
+  [[ "${held_at:-}" =~ ^[0-9]+$ ]] || held_at=0
+  if [ -n "$want" ] && [ "$want" != "$have" ] \
+     && { [ "$held_sha" != "$want" ] || [ $((now - held_at)) -ge 21600 ]; }; then
+    # Which branch has it, as GitHub has them now: fetched into the shared
+    # checkout (never the admin's), which the installer fetches into anyway.
+    branch=main
+    if [ -d "$HDST/hermes-agent/.git" ]; then
+      git -C "$HDST/hermes-agent" fetch -q origin '+refs/heads/main:refs/remotes/origin/main' \
+        '+refs/heads/release/*:refs/remotes/origin/release/*' >>"$LOG" 2>&1 || true
+      if ! git -C "$HDST/hermes-agent" merge-base --is-ancestor "$want" origin/main 2>/dev/null; then
+        b=$(git -C "$HDST/hermes-agent" branch -r --contains "$want" 2>/dev/null | sed -n 's#^ *origin/\(release/[^ ]*\)$#\1#p' | head -1 || true)
+        if [ -n "$b" ]; then branch=$b; fi
+      fi
+    fi
+    was=${have:0:8}
+    say "hermes: ${was:-nothing} -> ${want:0:8} ($branch)"
+    fake=$(mktemp -d 2>/dev/null || true)
+    if [ -n "$fake" ] && HOME="$fake" UV_CACHE_DIR="$ADMIN_HOME/.cache/uv" HERMES_HOME="$HDST" \
+         bash "$HSRC/scripts/install.sh" --dir "$HDST/hermes-agent" --hermes-home "$HDST" --branch "$branch" \
+           --commit "$want" --non-interactive --skip-browser --skip-computer-use >>"$LOG" 2>&1; then
+      py=$("$DST/daemon/.venv/bin/python" -c 'import pathlib, sys; from divan import hermes; print(hermes.shared_python(pathlib.Path(sys.argv[1])) or "")' "$HDST" 2>/dev/null || true)
+      if [ -n "$py" ]; then
+        "$py" -m compileall -q "$HDST/hermes-agent" "$(dirname "$(dirname "$(dirname "$py")")")" >>"$LOG" 2>&1 || true
+      fi
+      rm -f "$HELD" || true
+      hermes_moved=1
+      say "hermes: installed ${want:0:8}"
+    else
+      echo "$want $now" > "$HELD" 2>/dev/null || true
+      say "hermes: install of ${want:0:8} failed; people keep ${was:-the skill pack}; next try in six hours, or when the admin's Hermes moves"
+    fi
+    if [ -n "$fake" ]; then rm -rf "$fake" || true; fi
+  fi
+fi
+
+# People may read the install, never write it. Hermes closes its home (700)
+# and writes its records (facts.json, install-stamp.json) for the owner only,
+# and any Hermes process on that home may close it again after an install
+# (until the next run, people's chats stay on the skill pack), so this
+# reopens it on every run; only entries that are wrong are touched. The
+# home's own folders (memories, sessions, logs, .env) are left as Hermes
+# keeps them: closed.
+if [ -d "$HDST/hermes-agent" ] && [ -w "$HDST" ]; then
+  chmod 755 "$HDST" 2>/dev/null || true
+  find "$HDST/hermes-agent" "$HDST/tools" "$HDST/installs" ! -type l \
+    \( -perm -o+w -o -perm -g+w -o ! -perm -o+r -o \( -type d ! -perm -o+x \) \) \
+    -exec chmod go-w,go+rX {} + 2>/dev/null || true
+fi
+
+root_drift
+[ "$divan_moved" = 1 ] || [ "$hermes_moved" = 1 ] || exit 0
+for name in $(sudo -n "$HELPER" list | awk '{print $1}'); do
+  if [ "$hermes_moved" = 1 ]; then
+    sudo -n "$HELPER" hermes "$name" >>"$LOG" 2>&1 || say "hermes home of $name not refreshed"
+  fi
+  sudo -n "$HELPER" restart "$name" >>"$LOG" 2>&1 || say "could not restart $name"
+done

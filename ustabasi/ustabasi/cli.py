@@ -175,6 +175,21 @@ def prefer_repo_default(cmd: str | None, repo: str) -> str | None:
     return default
 
 
+def default_base(repo: str) -> str:
+    """Where a ticket lands when the filer names no base: the remote branch the
+    checkout's main follows (origin/main), else the local main. A checkout that
+    follows a remote is updated from it; a merge into its local main would sit
+    there unpushed and hold every later update of that checkout."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", repo, "rev-parse", "--abbrev-ref", "main@{upstream}"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return "main"
+    up = r.stdout.strip()
+    return up if r.returncode == 0 and up else "main"
+
+
 def cmd_add(a) -> None:
     if a.json:
         spec = json.loads(Path(a.json).read_text() if a.json != "-" else sys.stdin.read())
@@ -253,7 +268,7 @@ def cmd_add(a) -> None:
         if depends_on and not db.get(conn, depends_on):
             sys.exit(f"--depends {depends_on}: no such ticket")
         tid = db.add_ticket(conn, title=spec["title"], repo=spec["repo"], card=card,
-                            base_branch=spec.get("base_branch", "main"), priority=spec.get("priority", 5),
+                            base_branch=spec.get("base_branch") or default_base(spec["repo"]), priority=spec.get("priority", 5),
                             deadline_hours=spec.get("deadline_hours"), lane=lane, depends_on=depends_on,
                             idempotency_key=spec.get("idempotency_key"))
     cfg = config.load()
@@ -962,7 +977,7 @@ def main(argv=None) -> None:
     p.add_argument("--constraint", action="append"); p.add_argument("--allow", action="append")
     p.add_argument("--model", help="worker model: opus | sonnet | haiku | full id (default from config)")
     p.add_argument("--verifier-model", help="verifier model (default from config)")
-    p.add_argument("--base", default="main"); p.add_argument("--priority", type=int, default=5)
+    p.add_argument("--base", default=None, help="branch to land on (default: what main follows, e.g. origin/main, else main)"); p.add_argument("--priority", type=int, default=5)
     p.add_argument("--lane", help="run at most one ticket of this lane at a time")
     p.add_argument("--depends", type=int, metavar="N", help="do not start before ticket N is done")
     p.add_argument("--deadline", type=float, help="hours")
