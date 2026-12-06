@@ -30,7 +30,7 @@ execFileSync(join(web, 'node_modules', '.bin', 'vite'), [
   'build', '--outDir', out, '--emptyOutDir', '--logLevel', 'warn',
 ], { cwd: web, stdio: 'inherit' });
 
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.ttf': 'font/ttf' };
 const server = createServer((req, res) => {
   const path = join(out, decodeURIComponent(new URL(req.url, 'http://x').pathname));
   const file = existsSync(path) && extname(path) ? path : join(out, 'index.html');
@@ -146,7 +146,8 @@ try {
     return {
       body: getComputedStyle(document.body).fontFamily,
       loaded: [...new Set(loaded)],
-      requested: performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /fonts\\.(googleapis|gstatic)\\.com/.test(n)).length,
+      // The panel's own files (index.html), not a font server's.
+      requested: performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /\\/fonts\\/Geist(Mono)?-\\w+\\.ttf$/.test(n)).length,
       mono,
     };
   `);

@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { createServer } from 'node:http';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { panelFonts } from './panel-fonts.mjs';
 import { exampleAnswer } from './brand-fixture.mjs';
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -44,7 +45,7 @@ writeFileSync(join(build, 'brand.js'), `window.__BRAND = ${JSON.stringify(exampl
 for (const [name, extra] of [['divan', ''], ['brand', '<script src="./brand.js"></script>']]) {
   writeFileSync(join(build, `${name}.html`),
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-    + '<link rel="icon" type="image/png" href="/favicon-32.png"><title>Divan</title><link rel="stylesheet" href="./harness.css">'
+    + '<link rel="icon" type="image/png" href="/favicon-32.png"><title>Divan</title><link rel="stylesheet" href="./harness.css">' + panelFonts()
     + '<style>html,body,#root{height:100%;margin:0}body{overflow:hidden}button,input,textarea{font:inherit;color:inherit}</style>'
     + `</head><body><div id="root"></div>${extra}<script src="./harness.js"></script></body></html>`);
 }

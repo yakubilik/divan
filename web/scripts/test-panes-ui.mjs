@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { panelFonts } from './panel-fonts.mjs';
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build', 'panes-ui');
@@ -38,7 +39,7 @@ execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
   `--outfile=${join(out, 'harness.js')}`, '--define:process.env.NODE_ENV="production"',
   '--define:import.meta.env.DEV=false', '--loader:.png=dataurl', '--log-level=warning',
 ], { cwd: web, stdio: 'inherit' });
-const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/harness.css">'
+const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/harness.css">' + panelFonts()
   + '<style>html,body,#root{height:100%;margin:0}body{overflow:hidden}button,input,textarea{font:inherit;color:inherit}</style>'
   + '</head><body><div id="root"></div><script src="/harness.js"></script></body></html>';
 const server = createServer((req, res) => {

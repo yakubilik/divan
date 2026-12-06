@@ -17,6 +17,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { panelFonts } from './panel-fonts.mjs';
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(web, '.test-build', 'task-rows-ui');
@@ -50,7 +51,7 @@ execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
 
 writeFileSync(join(out, 'harness.html'),
   '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-  + '<title>Task rows harness</title><link rel="stylesheet" href="./harness.css"><style>'
+  + '<title>Task rows harness</title><link rel="stylesheet" href="./harness.css">' + panelFonts() + '<style>'
   + 'html,body,#root{height:100%;margin:0;'
   + 'font-family:-apple-system,system-ui,sans-serif}</style></head>'
   + '<body><div id="root"></div><script src="./harness.js"></script></body></html>');

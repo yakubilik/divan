@@ -54,8 +54,9 @@ elsewhere is a question for Anthropic.
 
 - **Geist** and **Geist Mono** (`app/assets/fonts/*.ttf`) are licensed under
   the SIL Open Font License 1.1; their licence texts sit next to them
-  (`OFL-Geist.txt`, `OFL-GeistMono.txt`). The web panel loads the same two
-  families from Google Fonts.
+  (`OFL-Geist.txt`, `OFL-GeistMono.txt`). The web panel ships the same two
+  families, in the weights it uses, in `web/public/fonts/` with the same
+  licence texts.
 - **Material Symbols Rounded** by Google is licensed under the Apache License
   2.0. The app does not ship the font: `app/scripts/gen-icons.py` cuts the
   glyphs it uses out of it and `app/src/icons.gen.ts` holds them as SVG paths.

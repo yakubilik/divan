@@ -11,6 +11,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { panelFonts } from './panel-fonts.mjs';
+
+/** Read once: the page is answered afresh for every request. */
+const fonts = panelFonts();
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const build = join(web, '.test-build', 'orb-ui');
@@ -35,7 +39,7 @@ const server = createServer((req, res) => {
     res.end(existsSync(join(build, path)) ? readFileSync(join(build, path)) : '');
   } else {
     res.writeHead(200, { 'content-type': 'text/html' });
-    res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="/harness.css">'
+    res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="/harness.css">' + fonts
       + '<style>html,body{margin:0}</style></head><body><div id="root"></div><script src="/harness.js"></script></body></html>');
   }
 });
