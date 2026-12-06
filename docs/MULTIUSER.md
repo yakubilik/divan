@@ -231,11 +231,12 @@ Every request is also a card on the company board (`board.*`,
 [PROTOCOL.md](PROTOCOL.md#the-company-board)): the admin's daemon runs
 `divan-people requests list --json` from its own checkout on board reads, at
 most every 15 seconds, and keeps one card per request on the product that owns
-`<requests.projects>/<repo>`. `list --json` prints `{"projects", "requests":
-[{person, id, repo, branch, title, what_and_why, preview_note, state, note,
-ticket}]}`; a request that cannot be read is left out, and a missing spool is an
-error rather than an empty list. The admin can approve and reject from the board
-as well; it runs the same `approve` and `reject`.
+`<requests.projects>/<repo>`. `list --json` prints `{"projects",
+"branch_prefix", "requests": [{person, id, repo, branch, title, what_and_why,
+preview_note, state, note, ticket}]}`; a request that cannot be read is left
+out, and a missing spool is an error rather than an empty list. The admin can
+approve and reject from the board as well; it runs the same `approve` and
+`reject`.
 
 ## The company board
 
