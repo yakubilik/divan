@@ -59,7 +59,7 @@ const noop = async () => {};
 function reset() {
   R.params.reset();
   store.setState({ ...initial, catalog, accounts, defaults, activeHostId: 'fixture', defaultsByHost: {},
-    ready: true, conn: 'offline', loadAccounts: noop, loadTools: noop, loadPool: noop,
+    ready: true, conn: 'online', loadAccounts: noop, loadTools: noop, loadPool: noop,
     cancelLogin: noop, startLogin: noop, host: null, hostInfo: null });
   R.store.set(store.getState());
 }

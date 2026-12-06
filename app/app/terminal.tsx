@@ -9,6 +9,8 @@ import { useStore, useT } from '../src/store';
 import { useNavGuard } from '../src/nav';
 import { client } from '../src/ws';
 import { Button, EmptyState, ListRow, Segments, StatusDot } from '../src/components/divan';
+import { AgentOrb } from '../src/components/orb';
+import { orbOfCount } from '../src/orb';
 import { MachineTabs, PageHead } from '../src/components/machine';
 import { Text } from '../src/components/text';
 import { useTokens } from '../src/theme';
@@ -184,20 +186,23 @@ function ChatWall() {
   useEffect(() => { if (conn === 'online') void refresh?.().catch(() => {}); }, [conn, refresh]);
 
   const list = Object.values(chats).filter((c) => !c.archived).sort((a, b) => b.updated_at - a.updated_at);
+  const working = list.filter((c) => c.status === 'running').length;
   const word = (status: string): Key => (status === 'running' ? 'tmWorking'
     : status === 'awaiting_approval' ? 'tmAsking' : 'tmIdle');
 
   return (
     <ScrollView style={{ flex: 1 }}
       contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 16, paddingBottom: 24, gap: 10 }}>
-      <PageHead title={T('mTerminal')} count={list.length || null} style={{ marginTop: 6 }} />
+      <PageHead title={T('mTerminal')} count={list.length || null} style={{ marginTop: 6 }}
+        // One chat at work is `working`; several at once, `weaving`.
+        right={working ? <AgentOrb state={orbOfCount(working)} label={T('tmWorking')} /> : undefined} />
       <Text style={{ fontSize: 13.5, color: t.ink2, paddingHorizontal: 4 }}>{T('tmNote')}</Text>
       {list.length === 0 ? <EmptyState title={T('tmNone')} /> : (
         <View>
           {list.map((c, i) => (
             <ListRow key={c.id} first={i === 0}
-              lead={<StatusDot state={c.status === 'running' ? 'running' : c.status === 'awaiting_approval' ? 'asking' : 'quiet'}
-                hollow={c.status === 'idle'} />}
+              lead={c.status === 'running' ? <AgentOrb state="working" label={T('tmWorking')} />
+                : <StatusDot state={c.status === 'awaiting_approval' ? 'asking' : 'quiet'} hollow={c.status === 'idle'} />}
               title={c.title || T('chats')} note={c.last_preview || undefined}
               meta={T(word(c.status))} monoMeta={false}
               tone={c.status === 'awaiting_approval' ? 'amber' : c.status === 'running' ? 'run' : 'ink3'}

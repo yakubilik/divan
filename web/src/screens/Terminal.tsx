@@ -4,6 +4,8 @@ import {
   MONO, RADIUS, SHADOW, T, toneFace, type State, type ToneFace,
 } from '../lib/theme';
 import { Icon, P, mono } from '../ui/kit';
+import { AgentOrb } from '../ui/orb';
+import { orbOfCount } from '../lib/orb';
 import { ago, cost, duration, shortPath, tildeAll, tokens, toolSummary } from '../lib/format';
 import { useFleet } from '../lib/fleet';
 import { emptyLog, logKey, useLogs, type ChatLog, type Item } from '../lib/timeline';
@@ -328,10 +330,9 @@ function Tile({ chat, hostKey, hostName, log, tail: t, now, onPeek, onDelete, on
             <span key={i} style={{ width: 9, height: 9, borderRadius: 5, background: T.s2 }} />
           ))}
         </span>
-        <StatusDot
-          state={MARK[t.phase]} hollow={t.phase === 'approval'}
-          style={{ animation: t.phase === 'working' ? 'rac-breathe 1.4s ease-in-out infinite' : undefined }}
-        />
+        {t.phase === 'working'
+          ? <AgentOrb state="working" label={PHASE.working.label} />
+          : <StatusDot state={MARK[t.phase]} hollow={t.phase === 'approval'} />}
         {draft === null ? (
           <span
             // Double-click is the shortcut everyone already tries on a title;
@@ -707,9 +708,12 @@ export function Terminal({ onPeek, onNewChat, ticket = null, view, source: held,
           {FILTERS.map((f) => (
             <Pill
               key={f.key} face={filter === f.key ? 'ink' : 'surface'}
-              dot={f.key === 'all' ? null : MARK[f.key]}
+              dot={f.key === 'all' || (f.key === 'working' && counts.working) ? null : MARK[f.key]}
               onClick={() => setFilter(f.key)}
-              label={<>{f.label}<span style={{ ...mono, marginLeft: 6 }}>{counts[f.key] ?? 0}</span></>}
+              label={<>{f.key === 'working' && !!counts.working && (
+                // One chat at work is `working`; several at once, `weaving`.
+                <AgentOrb state={orbOfCount(counts.working)} onInk={filter === f.key} style={{ marginLeft: -4 }} />
+              )}{f.label}<span style={{ ...mono, marginLeft: 6 }}>{counts[f.key] ?? 0}</span></>}
             />
           ))}
 

@@ -195,27 +195,6 @@ export function Spinner({ size = 14, color = C.accent }: { size?: number; color?
   );
 }
 
-/** Work going on: a 3×3 grid of cells with a front sweeping across it, after
- *  the Loading State on beautifului.dev. A spinner says "wait"; this says
- *  something is being worked through, and it is the one mark a running turn
- *  has everywhere in the conversation. */
-const LOADER_DELAYS = Array.from({ length: 9 }, (_, i) => (i % 3 + Math.abs(Math.floor(i / 3) - 1)) * 90);
-
-export function Loader({ color = C.text }: { color?: string }) {
-  return (
-    <span aria-hidden className="dv-loader" style={{
-      display: 'grid', gridTemplateColumns: 'repeat(3, 4px)', gap: 1.5, flexShrink: 0,
-    }}>
-      {LOADER_DELAYS.map((delay, i) => (
-        <i key={i} style={{
-          width: 4, height: 4, borderRadius: 1, background: color, opacity: 0.15,
-          animation: `rac-pixel-on 650ms ease-in-out ${delay}ms infinite`,
-        }} />
-      ))}
-    </span>
-  );
-}
-
 /** Words with a light passing over them: what is being done right now. */
 export function Shimmer({ children }: { children: React.ReactNode }) {
   return (
@@ -274,11 +253,10 @@ export const KEYFRAMES = `
 @keyframes rac-pulse { 0%,100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }
 @keyframes rac-caret { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
 @keyframes rac-breathe { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
-@keyframes rac-pixel-on { 0%,100% { opacity: 0.15; } 18%,42% { opacity: 1; } 62% { opacity: 0.15; } }
 @keyframes rac-shimmer { from { background-position: 150% center; } to { background-position: -50% center; } }
 @keyframes rac-fade-up { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .dv-loader i, .dv-step-detail { animation: none !important; }
+  .dv-step-detail { animation: none !important; }
   .dv-shimmer { animation: none !important; background-position: 50% center !important; }
 }
 /* The one thing in the panel that has to answer to the width of the window: in
@@ -363,6 +341,8 @@ export const P = {
   agent: 'M12 4a4 4 0 0 1 4 4v1h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h1V8a4 4 0 0 1 4-4zM9 14v.1M15 14v.1',
   clock: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM12 8v4l3 2',
   image: 'M4 5h16v14H4zM4 16l4-4 4 4 3-3 5 5M15 9v.1',
+  // Lucide's `paperclip`: Attach file in a chat box's + menu.
+  clip: 'm21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48',
   download: 'M12 4v11M8 11l4 4 4-4M5 19h14',
   mic: 'M9 4h6v8H9zM5 11a7 7 0 0 0 14 0M12 18v3',
   expand: 'M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3',

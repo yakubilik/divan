@@ -8,50 +8,36 @@ import * as Haptics from 'expo-haptics';
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import { useShallow } from 'zustand/react/shallow';
 import { buildTimeline, fileUrl, useStore, useT, type Attachment, type TimelineItem } from '../../src/store';
-import type { CliAccount } from '../../src/protocol';
 import { useNavGuard } from '../../src/nav';
 import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
-import { getOpenChat, isProtectedChat, setChatOnScreen, setOpenChat } from '../../src/push';
+import { getOpenChat, isProtectedChat, onJumpInChat, setChatOnScreen, setOpenChat } from '../../src/push';
 import { PLACE_ROUTE } from '../../src/shell';
-import { LimitsRing } from '../../src/components/limits';
+import { LimitsRing, planName } from '../../src/components/limits';
 import { em, useColors } from '../../src/theme';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
 import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
 import { Sheet, useSheet } from '../../src/components/sheet';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
-import { tailCwd, tilde } from '../../src/components/pickers';
 import { CardBoundary, Widget } from '../../src/components/widget';
 import { widgetOf } from '../../src/widgets';
 import { chatOptionAnswers } from '../../src/option-answers';
-import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
+import { orbOfTool, orbOfTurn } from '../../src/orb';
+import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
 import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
 import { filedBy, filedLabel, filedUnder, ticketRoute } from '../../src/filed';
+import { cardWords, filedStatus } from '../../src/task-row';
 import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
 import { anchorKey, nameOf, stateOf } from '../../src/roster';
+import { useDictation } from '../../src/use-dictation';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
+import { HandoverCard } from '../../src/components/handover';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
-
-/** What the tools call a tier, written the way the billing page writes it.
- *  Anything unrecognised is title-cased rather than dropped: a plan we have
- *  never heard of is still the plan the message is being charged to. */
-const PLAN_NAMES: Record<string, string> = {
-  max: 'Max', pro: 'Pro', plus: 'Plus', team: 'Team', enterprise: 'Enterprise',
-  free: 'Free', api: 'API', business: 'Business',
-};
-function planName(account: CliAccount | undefined, provider: string | undefined): string {
-  const p = (account?.plan ?? '').trim();
-  if (p) return PLAN_NAMES[p] ?? p.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
-  // No tier from the tool — the account's own name still answers "which
-  // sign-in is this", which is more than the vendor's name ever does.
-  if (account && !account.is_default && account.label.trim()) return account.label.trim();
-  return provider === 'codex' ? 'Codex' : 'Claude';
-}
 
 const WINDOW_WORDS: Record<string, Key> = { five_hour: 'win5h', seven_day: 'winWeekly', seven_day_opus: 'winWeeklyOpus', seven_day_sonnet: 'winWeeklySonnet' };
 
@@ -103,7 +89,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const T = useT();
   const c = useColors();
   const chat = useStore((s) => s.chats[id!]);
-  const agentMarks = useStore((s) => s.agentMarks);
   // A resident agent's home: the header is the agent, as the roster draws it.
   const resident = useStore((s) => (s.residents ?? []).find((r) => r.home_chat_id === id));
   const events = useStore((s) => s.events[id!]);
@@ -113,23 +98,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const busy = useStore((s) => s.busy[id!]);
   const conn = useStore((s) => s.conn);
   const historyDenied = useStore((s) => s.host?.historyDenied);
-  // A captcha an agent of this chat is waiting on (daemon captcha.py): a bar
-  // under the header until it is solved, asked for on open and kept current
-  // by the daemon's `captcha` events.
-  const [captchaId, setCaptchaId] = useState<string | null>(null);
-  useEffect(() => {
-    if (conn !== 'online') return;
-    let gone = false;
-    client.call<any>('captcha.list', {})
-      .then((r) => { if (!gone) setCaptchaId((r?.captchas ?? []).find((x: any) => x.chat_id === id)?.id ?? null); })
-      .catch(() => {});
-    const off = client.on((ev) => {
-      if (ev.event !== 'captcha' || ev.chat_id !== id) return;
-      if (ev.data?.what === 'open') setCaptchaId(ev.data.id);
-      else setCaptchaId((cur) => (cur === ev.data?.id ? null : cur));
-    });
-    return () => { gone = true; off(); };
-  }, [conn, id]);
+  // A finger on a handover card's picture (components/handover.tsx): the list
+  // holds still until it lifts, or a slider dragged sideways would scroll it.
+  const [held, setHeld] = useState(false);
   const linkGen = useStore((s) => s.linkGen);
   const catalog = useStore((s) => s.catalog);
   const groups = useStore((s) => s.groups);
@@ -191,6 +162,33 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     const v = Math.max(0, Math.min(1, (m + 50) / 50));
     levels.current = [...levels.current.slice(-27), v];
   }, [rec.durationMillis, recording]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The mic dictates into the box where the computer can (use-dictation.ts):
+  // a tap starts it with a sound, words appear as they are said, a second
+  // tap stops it. Holding the mic still records a voice note.
+  // Development: `?dictateFile=/path/to.wav` dictates a recording, as the
+  // call screen's `file` does (daemon/scripts/dictate_phone.py is the same
+  // thing without a phone). `&dictateTap=MS&dictateStopAfter=MS` also taps
+  // the mic MS after the screen can dictate and taps it off MS after it
+  // listens, which is how a simulator with nobody at it times the two taps.
+  const { dictateFile, dictateTap, dictateStopAfter } = useLocalSearchParams<{ dictateFile?: string; dictateTap?: string; dictateStopAfter?: string }>();
+  const dictation = useDictation({
+    chatId: id, text, setText, audioFile: __DEV__ && typeof dictateFile === 'string' ? dictateFile : null,
+    onProblem: (why) => alert(T('error'), why === 'microphone' ? T('talkNoMic') : why === 'lost' ? T('dictateLost') : T('dictateFailed', { why })),
+  });
+  const devTapped = useRef(false);
+  useEffect(() => {
+    if (!__DEV__ || !dictateTap || !dictation.available || conn !== 'online' || devTapped.current) return;
+    devTapped.current = true;
+    const t = setTimeout(() => void dictation.start(), Number(dictateTap) || 0);
+    return () => clearTimeout(t);
+  }, [dictateTap, dictation.available, conn]); // eslint-disable-line react-hooks/exhaustive-deps
+  const devStopping = useRef(false);
+  useEffect(() => {
+    if (!__DEV__ || !dictateStopAfter || dictation.phase !== 'listening' || devStopping.current) return;
+    devStopping.current = true;
+    setTimeout(() => dictation.stop(), Number(dictateStopAfter) || 0);
+  }, [dictateStopAfter, dictation.phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A transcript that fails to arrive used to leave the screen on its loading
   // skeleton for good: nothing retried, nothing said so, and `chat` stayed
@@ -326,12 +324,18 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     if (live) out.push({ key: 'live', kind: 'assistant', data: { text: typed, live: !live.final || typed.length < live.text.length } });
     else if (busy) {
       // No text yet: say what the turn is doing instead of showing nothing.
-      const lastTool = [...items].reverse().find((i) => i.kind === 'tool' && !i.result);
+      const lastTool = items.flatMap((i) => (i.kind === 'tools' ? i.data as TimelineItem[] : [i]))
+        .reverse().find((i) => i.kind === 'tool' && !i.result);
       const phase = lastTool || progress?.open_tools ? T('wsWorking') : thinking ? T('wsThinking') : T('wsStarting');
+      // The orb says the same: the tool that is running, or else thinking.
+      const orb = lastTool ? orbOfTool(lastTool.data.tool) : progress?.open_tools ? 'working' : orbOfTurn(null);
       if (thinking?.trim()) out.push({ key: 'thinking', kind: 'thinking', data: { text: thinking.trim().slice(-240) } } as any);
       // A turn waiting on a decision is not working; the card says what it
       // is waiting for.
-      if (!items.some((i) => i.kind === 'approval' && !i.decision)) out.push({ key: 'working', kind: 'working', data: { phase } } as any);
+      // So is one waiting on the person's hands in its browser.
+      if (!items.some((i) => (i.kind === 'approval' && !i.decision) || (i.kind === 'handover' && !i.closed))) {
+        out.push({ key: 'working', kind: 'working', data: { phase, orb } } as any);
+      }
     }
     out.push(...waiting);
     return out.reverse();
@@ -342,16 +346,25 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // answer. When even that does not hold it (further back than the first
   // page), it is not chased: the chat stays at the bottom.
   const anchored = useRef(false);
+  // A push tapped while this chat is open (a handover's card): the place it
+  // names, anchored to the same way as one the chat was opened at.
+  const [jump, setJump] = useState<{ at: string; n: number } | null>(null);
+  useEffect(() => onJumpInChat((chat, where) => {
+    if (chat !== id) return;
+    anchored.current = false;
+    setJump((j) => ({ at: where, n: (j?.n ?? 0) + 1 }));
+  }), [id]);
+  const target = jump?.at ?? at;
   useEffect(() => {
-    if (!at || anchored.current || !loaded) return;
-    const key = anchorKey(items, at, since);
+    if (!target || anchored.current || !loaded) return;
+    const key = anchorKey(items, target, jump ? undefined : since);
     const index = key ? data.findIndex((d) => d.key === key) : -1;
     if (index < 0) { if (fetched) anchored.current = true; return; }
     anchored.current = true;
     // The list is inverted: position 1 is the top of the screen, which is
     // where the message starts being read.
-    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: false }));
-  }, [at, since, loaded, fetched, items, data]);
+    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: !!jump }));
+  }, [target, jump, since, loaded, fetched, items, data]);
   const retries = useRef(0);
   const onScrollToIndexFailed = useCallback((info: { index: number; averageItemLength: number }) => {
     // Not laid out yet: get near it by the average height, then ask again.
@@ -580,12 +593,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     () => (chat ? accounts.find((a) => a.id === (chat.account_id || `default-${chat.provider}`)) : undefined),
     [accounts, chat?.account_id, chat?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
   const planLabel = planName(account, chat?.provider);
-  // Two sign-ins on one tool means the tier alone no longer says which one is
-  // being spent; the account's name does.
-  const planSub = useMemo(() => {
-    const same = accounts.filter((a) => a.provider === chat?.provider && a.logged_in);
-    return same.length > 1 && account?.plan && account.label !== planLabel ? (account.is_default ? T('ownShort') : account.label) : undefined;
-  }, [accounts, account, chat?.provider, planLabel, T]);
   // Which computer is running this. The folder alone stopped answering that
   // the moment a second one was paired, and it is nowhere in the transcript.
   // The live name when connected; the paired one is all that is left offline.
@@ -618,22 +625,30 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   queueNow.current = queue;
   // The rows are drawn by a memoised renderItem; this changes only when some
   // ticket's status does, which is when a chip has a new word to show.
-  const queueWords = useMemo(() => (queue?.tickets ?? []).map((t) => `${t.id}:${t.status}`).join(','), [queue]);
-  const links = (results: any[]) => results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
-    .filter((f): f is NonNullable<typeof f> => !!f)
-    .map((f) => {
-      const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
-      return (
-        <CardLink key={f.id} ticket={f.id} column={filedLabel(f.id, cardsNow.current, queueNow.current, T)}
-          title={card?.title ?? f.title} detail={card?.agent_detail || card?.summary || undefined}
-          onPress={() => openTicket(f.id)} />
-      );
-    });
+  const queueWords = useMemo(() => (queue?.tickets ?? []).map((t) => `${t.id}:${t.status}:${t.round}`).join(','), [queue]);
+  // …and the same for a board card a ticket has: its column and its agent's
+  // status (the ring and pill), its title and its latest detail (the dropdown).
+  const boardWords = useMemo(() => cardWords(view.cards), [view.cards]);
+  const links = (results: any[]) => {
+    const rows = results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
+      // A folded run can file the same ticket twice: one card for it.
+      .filter((f, i, all): f is NonNullable<typeof f> => !!f && all.findIndex((x) => x?.id === f.id) === i)
+      .map((f, i) => {
+        const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
+        return (
+          <CardLink key={f.id} index={i} ticket={f.id} column={filedLabel(f.id, cardsNow.current, queueNow.current, T)}
+            status={filedStatus(f.id, cardsNow.current, queueNow.current)}
+            title={card?.title ?? f.title} detail={card?.agent_detail || card?.summary || undefined}
+            onPress={() => openTicket(f.id)} />
+        );
+      });
+    return rows.length ? <TaskStack>{rows}</TaskStack> : null;
+  };
 
   const renderItem = useCallback(({ item }: { item: TimelineItem }) => {
     switch (item.kind as string) {
       case 'working':
-        return <WorkingRow phase={item.data.phase} since={turnStart ?? Date.now()}
+        return <WorkingRow phase={item.data.phase} orb={item.data.orb} since={turnStart ?? Date.now()}
                  tokens={progress?.output_tokens} tools={progress?.open_tools} />;
       case 'thinking': return <ThinkingRow text={item.data.text} />;
       // No long-press wrapper on either bubble: long-press is the gesture that
@@ -682,6 +697,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             alert(T('error'), errText(e?.code, e?.message));
           })} />
       );
+      case 'handover': return (
+        <HandoverCard id={item.data.handover_id} reason={item.data.reason} url={item.data.url} title={item.data.title}
+          closed={item.closed ?? null} onHold={setHeld}
+          onExpand={() => router.push({ pathname: '/captcha', params: { id: item.data.handover_id, reason: item.data.reason, rpc: 'handover' } })} />
+      );
       case 'done': return <TurnFooter cost={item.data.cost_usd} duration={item.data.duration_ms} usage={item.data.usage} stopReason={item.data.stop_reason} />;
       case 'error': return <TurnFooter error={item.data.message} />;
       case 'learned': return <LearnedNote actions={item.data.actions} />;
@@ -689,11 +709,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
-  const meta = !online ? (conn === 'connecting' ? T('connecting') : T('offline')) : chat?.perm_mode;
-  const metaColor = !online ? c.warn : chat?.perm_mode === 'bypass' ? c.accentText : c.muted;
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 
   if (historyDenied) return (
@@ -707,8 +724,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: c.bg }}>
       <GalleryProvider items={images}>
-      {/* Header: back · plan chip (what this is being billed to) · more.
-          The model moved down into the composer, where it is chosen. */}
+      {/* Header: back · the chat's title · call · more. Everything else about
+          the chat (agent, mode, computer, folder, plan) is in the model sheet
+          the composer's pill opens, and the usage ring sits beside that pill. */}
       <View style={{ paddingTop: insets.top + 2, paddingHorizontal: 10, paddingBottom: 10, flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between',
                      borderBottomWidth: 1, borderBottomColor: dim === 2 ? 'transparent' : c.line }}>
         <Pressable accessibilityLabel={T('back')} onPress={() => go(() => { if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat); })} hitSlop={6} style={({ pressed }) => [sq40, pressed && { opacity: 0.5 }]}>
@@ -728,43 +746,14 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                 <Icon name="chevron_right" size={16} color={c.muted} />
               </View>
               <AgentLine r={resident} />
-              {chat && (
-                <Text mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 11, color: metaColor }}>
-                  {online ? hostName : meta} · {tailCwd(chat.cwd)}
-                </Text>
-              )}
             </View>
           </Pressable>
         ) : (
-        /* The meta line may run a little under the two buttons: their glyphs
-           sit in the middle of 40 pt squares, and the path is worth the room. */
-        <View style={{ flex: 1, alignItems: 'center', gap: 5, minWidth: 0, marginHorizontal: -8 }}>
-          <LimitsRing chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} sub={planSub} dot={dot}
-            onOpenChange={(o) => setDim(o ? 2 : 0)} />
-          {chat && (
-            // State and computer first, because both are short and neither has
-            // anywhere else to be read. The path gives way when the line runs
-            // out, and gives way at the head: a path is identified by its tail.
-            // The agent leads and never gives way: which one is answering —
-            // Hermes or the coach — is the first thing asked of a chat (23 Nov 2026).
-            <View style={{ flexDirection: 'row', alignItems: 'center', maxWidth: '100%', gap: 4 }}>
-              {!!agentMark && (
-                <Text numberOfLines={1} style={{ fontSize: 11, fontWeight: '600', color: c.text2, flexShrink: 0 }}>
-                  {agentMark.glyph} {agentMark.label} ·
-                </Text>
-              )}
-              <Text mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 11, color: metaColor, flexShrink: 1 }}>
-                {meta} · {hostName} · {tailCwd(chat.cwd)}
-              </Text>
-            </View>
-          )}
+        <View style={{ flex: 1, minWidth: 0, height: 40, alignItems: 'center', justifyContent: 'center' }}>
+          <Text numberOfLines={1} style={{ fontSize: 16, fontWeight: '600' }}>{chat?.title || T('newChat')}</Text>
         </View>
         )}
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          {resident && (
-            <LimitsRing compact chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} sub={planSub} dot={dot}
-              onOpenChange={(o) => setDim(o ? 2 : 0)} />
-          )}
           {/* A call from here talks to this chat; the chat list's button is the general call. */}
           {hostInfo?.talk === true && (
             <Pressable accessibilityLabel={T('mCall')} onPress={() => go(() => router.push({ pathname: '/talk', params: { chat: id } }))} hitSlop={6} style={({ pressed }) => [sq40, { marginRight: -6 }, pressed && { opacity: 0.5 }]}>
@@ -778,15 +767,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       </View>
 
       {conn !== 'online' && <ConnectionBanner text={T('wReconnecting')} />}
-      {!!captchaId && (
-        <Pressable onPress={() => router.push({ pathname: '/captcha', params: { id: captchaId } })}
-          style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10,
-                                     backgroundColor: c.card, borderBottomWidth: 1, borderBottomColor: c.line }, pressed && { opacity: 0.6 }]}>
-          <Text style={{ flex: 1, fontSize: 14, fontWeight: '600' }}>{T('capBanner')}</Text>
-          <Text style={{ fontSize: 14, fontWeight: '600', color: c.accent }}>{T('capOpen')}</Text>
-        </Pressable>
-      )}
-
       {(outboxRecovered || outboxError) && (
         <View accessibilityRole="alert" style={{ padding: 14, gap: 8, backgroundColor: c.card }}>
           <Text style={{ fontSize: 13, color: c.muted }}>{outboxError ? T('outStorageError', { error: outboxError }) : T('outRecovered')}</Text>
@@ -806,6 +786,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           ref={listRef}
           data={data}
           inverted
+          scrollEnabled={!held}
           keyExtractor={(it) => it.key}
           contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 12, paddingBottom: 12, gap: 12, flexGrow: 1 }}
           keyboardDismissMode="interactive"
@@ -845,11 +826,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                 <Text style={{ fontSize: 22, fontWeight: '600', letterSpacing: em(22, -0.01), textAlign: 'center' }}>
                   {T(helloKey, { name: ownerName ? `, ${ownerName}` : '' })}
                 </Text>
-                {chat && (
-                  <Text style={{ fontSize: 13, color: c.muted, textAlign: 'center' }}>
-                    {T('worksInLabel')}<Text mono style={{ color: c.text2 }}>{tilde(chat.cwd)}</Text>
-                  </Text>
-                )}
               </View>
             )
           }
@@ -924,6 +900,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             <TextInput
               ref={inputRef}
               value={text} onChangeText={setText} placeholder={online ? T('message') : T('noConnection')}
+              // The box is the dictation's while it runs (use-dictation.ts):
+              // a word typed now would be written over by the next one heard.
+              editable={!dictation.active}
               multiline numberOfLines={Platform.OS === 'web' ? 1 : undefined}
               style={{ fontSize: 15, paddingVertical: 4, paddingHorizontal: 8, minHeight: 26, maxHeight: 160 }}
             />
@@ -934,11 +913,14 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
               </Pressable>
               {/* The model sits where it is picked, one tap from the message
                   being written with it. */}
-              <Pressable onPress={openModelSheet} disabled={!online}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: c.line, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 10, opacity: online ? 1 : 0.45 }}>
+              {/* Open offline too: it is where the chat's computer, folder and plan are read. */}
+              <Pressable onPress={openModelSheet}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: c.line, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 10 }}>
                 <Text mono numberOfLines={1} style={{ fontSize: 11.5, color: c.text2 }}>{[modelLabel || '…', effortLabel].filter(Boolean).join(' · ')}</Text>
                 <Icon name="expand_more" size={14} color={c.text2} />
               </Pressable>
+              <LimitsRing compact chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} dot={dot}
+                onOpenChange={(o) => setDim(o ? 2 : 0)} />
               <View style={{ flex: 1 }} />
               {/* A running turn is not a locked door. Stop is always there, and
                   anything typed next goes in the queue for the agent to pick up
@@ -948,7 +930,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: c.ink }} />
                 </Pressable>
               )}
-              {canSend ? (
+              {dictation.active ? (
+                // Dictating: the mic is the stop button, whatever the box holds.
+                <Pressable key="dictating" accessibilityLabel={T('dictateStop')} onPress={dictation.stop} hitSlop={10}
+                  disabled={dictation.phase === 'finishing'}
+                  style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center', opacity: dictation.phase === 'finishing' ? 0.6 : 1 }}>
+                  {dictation.phase === 'opening' || dictation.phase === 'finishing'
+                    ? <Spinner size={16} track="rgba(255,255,255,0.35)" color="#FFFFFF" />
+                    : <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: '#FFFFFF', transform: [{ scale: dictation.phase === 'hearing' ? 1.25 : 1 }] }} />}
+                </Pressable>
+              ) : canSend ? (
                 // Its own key: the mic below is a different button, not this
                 // one with other handlers. The View is what hears the touches
                 // whatever becomes of the press (press.ts), and both reach a
@@ -966,7 +957,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   </Pressable>
                 </View>
               ) : (
-                <Pressable key="mic" accessibilityLabel={T('record')} onPress={() => void startRecording()} disabled={!online || uploading > 0} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
+                <Pressable key="mic" accessibilityLabel={dictation.available ? T('dictate') : T('record')}
+                  accessibilityHint={dictation.available ? T('dictateHold') : undefined}
+                  onPress={() => void (dictation.available ? dictation.start() : startRecording())}
+                  onLongPress={dictation.available ? () => void startRecording() : undefined}
+                  disabled={!online || uploading > 0} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
                   <Icon name="mic" size={22} color={c.muted} />
                 </Pressable>
               )}

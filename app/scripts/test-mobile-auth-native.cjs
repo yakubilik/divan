@@ -101,7 +101,7 @@ final class AVAudioSession {
   func requestRecordPermission(_ f: @escaping (Bool) -> Void) { permission = f }
 }
 final class TalkLine {
-  struct Options { let url: String; let kind: String; let chatId: String?; let lang: String; let audioFile: String? }
+  struct Options { let url: String; let kind: String; let chatId: String?; let lang: String; let audioFile: String?; var mode: String = "call" }
   static var starts = 0, replacements = 0
   let id: Int
   init(id: Int, options: Options, events: @escaping (Int) -> Void) { self.id = id }
@@ -130,6 +130,11 @@ module.background()
 assert(TalkLine.replacements == 0 && TalkLine.starts == 1)
 let behind = Promise(); module.start(options, behind)
 assert(behind.code == "cancelled" && TalkLine.starts == 1)
+// Dictation is a tap on the chat screen: the call screen's gate, shut here
+// since the app went to the background, is not its gate.
+let dictating = Promise(); module.start(["url": "ws://dummy.invalid/talk", "mode": "dictate"], dictating)
+AVAudioSession.shared.permission?(true)
+assert(dictating.value == 2 && TalkLine.starts == 2 && TalkLine.replacements == 1)
 
 final class UIPasteboard {
   static let general = UIPasteboard()

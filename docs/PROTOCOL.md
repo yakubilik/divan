@@ -105,16 +105,24 @@ socket, not as the device connecting and disconnecting.
 | `ustabasi.run` | `{id, cursor?}` | `{available, reason, run, events, cursor, reset, live, caught_up, size}` — what the agent on that ticket has printed, a page at a time. Every run writes the model's stream-json to a file that is hundreds of kilobytes long by the time a worker is done, so a first open (no cursor, or one naming another run) answers with the **end** of it and `reset: true`; every later call with the cursor it gave back answers with what has been appended since, and a poll that finds nothing is a couple of hundred bytes and an empty `events`. A page is capped in records **and** in bytes, and a reader that has fallen further behind than one page is moved up to the end with `reset: true` rather than made to read its way there. `cursor` is `<run directory name>:<byte offset>` and carries no path. `live` is a run that is still being written — the ticket is running and the queue has not written its exit code. `reason` is the silence, where there is one: `no_queue`, `no_ticket`, `never_run` (nobody has been handed this ticket yet), `no_log`; each answers the same shape, with no events, no cursor and `caught_up: true`. Read-only |
 | `update.apply` | `{force?}` | `{ok, error, pulled, web, restarting, revision}` — fast-forward onto `origin/main` **and** rebuild the panel; either half can be the only work there is. Never anything but a fast-forward, and never on a checkout with uncommitted or unpushed work — `force` waives only *waiting* (being behind, being idle), never somebody's work. A pull ends by asking the supervisor to restart the daemon, so the answer arrives before the socket drops and there is nothing to re-read afterwards; a panel-only rebuild restarts nothing |
 | `divan.snapshot` | – | `{machine, os, os_version, daemon_version, at, projects, cards, unfiled, unfiled_project_id, agents, quota, queue}` — **everything this computer has to say about Divan, in one answer.** The phone is paired with several computers and the project is the context rather than the machine, so every Divan screen is every machine at once and has to ask all of them; asked project by project that is a dozen round trips per computer and a dozen waits on one that is asleep. `projects` is `divan.projects`' list, `cards` is the **open** board — every card outside `done`, since that column grows for ever and the counts already say how many are in it — and `agents` is one row per agent actually running (`{card_id, project_id, project, branch, title, executor, machine, status, detail, since, ustabasi_id}`); a card that stopped to ask is waiting on a person, not working, and is read as a card. `machine` is this computer's name, `at` is when the answer was true, and `quota` is `{enabled, accounts, blocked, spent, left, resets_at, unknown}` from the account pool: `left` is the share of a window the roomiest sign-in still has — not a number of turns, and `null` while nothing has ever been measured — and `resets_at` is when that goes back up, or when a spent machine starts work again. `unfiled` is the work no product has claimed — the cards the mirror could put on no board, whole, `done` ones included, because nobody has ever looked at them and the point of the list is that nothing the queue did goes unseen; `unfiled_project_id` is where to ask for that board. Neither is in `projects` and neither is in any count, because a strange folder is not a product. `queue` is `{available, last_tick, paused_until}`. The mirror runs first, as on `ustabasi.list`: a dashboard that read the board without it would draw a worker that finished at four in the morning as still running. Nothing here is merged or ranked — which machines a project lives on, and what a silent one's numbers are worth, is the client's to work out, because it is the only party that knows how long ago each machine answered |
-| `divan.projects` | – | `{projects, unfiled, kinds, machine}` — every product, each with its branches and one line saying where it stands, and beside them the holding place, which is not one of them. A project carries `{id, name, slug, summary, kind, started_at, stage, repos, archived, hidden, branches, counts, running, waiting, summary_line, milestones}`; `name` is what a screen says and `slug` is what two machines match the same product by, so they are not always the same word — this product is called Divan and is matched as `divan`. `summary` is what it is *for*, in a sentence or two; `kind` is what sort of thing it is (`app`, `web`, `library`, `client-work`, `research`… an open set, as the branch kinds are); `started_at` is the day the product began, which has nothing to do with `created_at`, the moment the row was written; `stage` is where it is in its life — `idea`, `build`, `beta`, `live`, `growth` — which is the one fact about a product no counter on the machine can work out, because a repository with three commits a day can be a dead experiment. All four are empty on a product nobody has said them about. `milestones` is its own history, oldest first: `{id, at, title, note, kind}` with `kind` one of `start`, `live`, `target` or nothing, and a date in the future is a promise rather than an error. `kinds` is the vocabulary a client offers for `kind` — a list of suggestions and not a fence, sent from here so that one computer's suggestions are every client's. `repos` is a list because a product is a product and not a folder — isghocam owns its site and its API — and `counts` is its cards per column. `summary_line` is counted, never guessed: `2 running · 1 waiting on you · 5 queued`, with everything that is zero left out, and `nothing running` when all of it is. `waiting` is the dashboard's real number — an agent that stopped to ask, one that was turned down, and every card whose executor is a person. A branch carries `{id, kind, name, summary, summary_at, cards, open}`; `summary` is empty until that branch has a source connected, and a branch with nothing to say says nothing rather than a placeholder number |
+| `divan.projects` | – | `{projects, unfiled, kinds, machine}` — every product, each with its branches and one line saying where it stands, and beside them the holding place, which is not one of them. A project carries `{id, name, slug, key, summary, kind, started_at, stage, repos, archived, hidden, branches, counts, running, waiting, summary_line, milestones}`; `name` is what a screen says and `slug` is what two machines match the same product by, so they are not always the same word — this product is called Divan and is matched as `divan`. `summary` is what it is *for*, in a sentence or two; `kind` is what sort of thing it is (`app`, `web`, `library`, `client-work`, `research`… an open set, as the branch kinds are); `started_at` is the day the product began, which has nothing to do with `created_at`, the moment the row was written; `stage` is where it is in its life — `idea`, `build`, `beta`, `live`, `growth` — which is the one fact about a product no counter on the machine can work out, because a repository with three commits a day can be a dead experiment. All four are empty on a product nobody has said them about. `milestones` is its own history, oldest first: `{id, at, title, note, kind}` with `kind` one of `start`, `live`, `target` or nothing, and a date in the future is a promise rather than an error. `kinds` is the vocabulary a client offers for `kind` — a list of suggestions and not a fence, sent from here so that one computer's suggestions are every client's. `repos` is a list because a product is a product and not a folder — isghocam owns its site and its API — and `counts` is its cards per column. `summary_line` is counted, never guessed: `2 running · 1 waiting on you · 5 queued`, with everything that is zero left out, and `nothing running` when all of it is. `waiting` is the dashboard's real number — an agent that stopped to ask, one that was turned down, and every card whose executor is a person. A branch carries `{id, kind, name, summary, summary_at, cards, open}`; `summary` is empty until that branch has a source connected, and a branch with nothing to say says nothing rather than a placeholder number |
 | `divan.project.create` | `{name, repos?, branches?, kind?, purpose?, summary?, started_at?, slug?}` | the project, as `divan.projects` lists one. **The only request that writes a row into `projects`** — nothing derives a product from a folder, which is what the mirror used to do. `branches` names kinds beyond the default five, so a product with a support desk gets a support branch without a migration. `kind`, `purpose` (`summary` says the same thing) and `started_at` are what the product is, what it is for and when it began; `started_at` is a date a person writes — `2026-03-01`, `2026-03`, `2026`, an ISO moment or a timestamp — and one nobody can read is refused rather than dropped. `slug` is the cross-machine key and defaults to the name, slugged; give it where the visible name has moved away from the checkout every machine knows the product by. Every path in `repos` goes through the same fence a chat's `cwd` does — inside an allowed root, outside every denied path, and a folder that exists — because a repository is where an autonomous coding agent gets started with a shell: `cwd_outside` or `no_such_folder`. `bad_project` on an empty name, a name this computer already has, the reserved name `unfiled`, or a date nobody can read |
-| `divan.project.update` | `{project_id \| project, name?, kind?, purpose? \| summary?, started_at?, stage?, repos?, sort?, archived?}` | the project, as `divan.projects` lists one. The other half of the entrance: there is no project form in either client and none is planned, so a product is created and changed by saying so to the agent in a chat, which reaches these two requests from a shell (`divan project create \| update`). Hence `project`, which takes an id, a slug or the name on the screen, and hence a field this does not know coming back as `bad_project` **naming the fields it does** rather than being ignored — a conversational entrance cannot afford a silent no-op. Only what is sent is written: `purpose: ""` clears a purpose and no `purpose` leaves it alone. `repos` **replaces** the list and every path in it goes through the fence. `slug` is not writable: it is what two computers fold one product under, so a rename moves the name and leaves the key. `archived` takes a product off the board without deleting it. The holding place is not a project and refuses all of it. `no_such_project`, `bad_project`, `cwd_outside`, `no_such_folder` |
+| `divan.project.update` | `{project_id \| project, name?, kind?, purpose? \| summary?, started_at?, stage?, repos?, sort?, archived?, key?}` | the project, as `divan.projects` lists one. The other half of the entrance: there is no project form in either client and none is planned, so a product is created and changed by saying so to the agent in a chat, which reaches these two requests from a shell (`divan project create \| update`). Hence `project`, which takes an id, a slug or the name on the screen, and hence a field this does not know coming back as `bad_project` **naming the fields it does** rather than being ignored — a conversational entrance cannot afford a silent no-op. Only what is sent is written: `purpose: ""` clears a purpose and no `purpose` leaves it alone. `repos` **replaces** the list and every path in it goes through the fence. `slug` is not writable: it is what two computers fold one product under, so a rename moves the name and leaves the key. `archived` takes a product off the board without deleting it. `key` is the product's short key its cards are numbered with on the company board (`DIV` in `DIV-12`): 2 to 6 capitals or digits (lower case is raised), unique — a key another product has is `bad_project`. Changing it renames every card's `ref` at once and keeps their numbers. The holding place is not a project and refuses all of it. `no_such_project`, `bad_project`, `cwd_outside`, `no_such_folder` |
 | `divan.project.milestones` | `{project_id \| project, set?}` | `{project_id, milestones}` — **what has happened to a product, dated, and what is promised next.** A read without `set`; with it, the whole history at once, replacing whatever was there. Whole rather than one at a time because of how a history is actually made: it is read off the repositories a product owns — the first commit, the first tag, the deploy that put it in front of somebody — and read again whenever anything changes, so appending would mean a duplicate line for every re-reading. `set: []` empties it. Each row is `{at, title, note?, kind?}`: `at` is a date a person writes, as `started_at` is; `kind` is `start`, `live`, `target` or nothing, and a date in the future is the point of `target` — what is promised sits on the same line as what happened, because a page that split them would have to decide which list "next" was in. `no_such_project`, `bad_milestone` |
-| `divan.board` | `{project_id}` | `{project, branches, columns}` — one project's board. `columns` is keyed by `ice_box`, `queued`, `in_progress`, `done`, each an array **in the order somebody put it in**: `position` is 0..n-1 with no gaps, and the order of `queued` is the only planning this product has. The cards here carry the human face and the marks (`executor`, `machine`, `agent_status`, `ustabasi_id`) and **not** the agent face — `divan.card.get` is where that lives. `no_such_project` |
+| `divan.board` | `{project_id}` | `{project, branches, columns}` — one project's board. `columns` is keyed by `ice_box`, `queued`, `in_progress`, `done`, each an array **in the order somebody put it in**: `position` is 0..n-1 with no gaps, and the order of `queued` is the only planning this product has. The cards here carry the human face and the marks (`executor`, `machine`, `agent_status`, `ustabasi_id`) and **not** the agent face — `divan.card.get` is where that lives. Every card in every `divan.*` answer also carries the company board's marks (see *The company board*): `seq`, `ref`, `assignee`, `priority`, `labels`, `created_by`, `request_ref`, `ticket_title`. `no_such_project` |
 | `divan.card.create` | `{project_id, title, summary?, branch?, column?, executor?, machine?, repo?, agent?}` | the card. Everything but `project_id` and `title` is optional, which is the point: a card written down mid-conversation is a line, and it lands in `ice_box`, which starts nothing. `branch` defaults to `engineering`, `machine` to this computer, `repo` to the product's first. A `repo` sent here goes through the path fence, as `divan.project.create`'s do: `cwd_outside` or `no_such_folder`. `agent` is `{goal?, done_criteria?, verify_cmd?, constraints?, paths?, notes?}` and may be left out entirely. `bad_card` on a missing title, a column or branch that does not exist, or an executor that is not one of the four |
-| `divan.card.move` | `{card_id, column, position?}` | `{card, error}` — **the only request that writes a column.** `position` is the index in the target column *after* the card has left where it was: `0` is the top, past the end is the bottom, and omitting it means the bottom of a column the card is arriving in and no move at all within the one it is already in. Moving into `in_progress` on the `coding_agent` executor is what starts work — the card is filed as an ustabasi ticket and its number comes back as `ustabasi_id`. The repository the ticket would be filed against is checked against the allowed roots once more here, on the way out: the handlers fence a path on the way in, and what leaves through this door starts a shell in that directory. That half can fail on its own (no queue on this computer, no repository on the product, one outside the roots, the CLI saying no) and then `error` carries the reason **and the move still stands**: a card that springs back under your thumb is worse than a card with a red line on it. A card that already has a `ustabasi_id` is never filed twice, and filings are serialised, so two devices dragging one card at the same moment start one worker rather than two. A mirror poll that lands between the queue writing the ticket and the number being written back imports that ticket as a card of its own; that card is folded into the one that was dragged rather than left beside it, so there is never more than one card per ticket. `bad_move` |
+| `divan.card.move` | `{card_id, column, position?}` | `{card, error, code}` — **the only request that writes a column.** `position` is the index in the target column *after* the card has left where it was: `0` is the top, past the end is the bottom, and omitting it means the bottom of a column the card is arriving in and no move at all within the one it is already in. Moving into `in_progress` on the `coding_agent` executor is what starts work — the card is filed as an ustabasi ticket and its number comes back as `ustabasi_id`. The repository the ticket would be filed against is checked against the allowed roots once more here, on the way out: the handlers fence a path on the way in, and what leaves through this door starts a shell in that directory. That half can fail on its own (no queue on this computer, no repository on the product, one outside the roots, the CLI saying no) and then `error` carries the reason **and the move still stands**: a card that springs back under your thumb is worse than a card with a red line on it. `code` is `null` but for the one refusal a client can put right by asking: `needs_english_title`, a card that would be filed under a title that is not English (see *Language* under *The company board*; `board.item.update` writes its `ticket_title`). A card that already has a `ustabasi_id` is never filed twice, and filings are serialised, so two devices dragging one card at the same moment start one worker rather than two. A mirror poll that lands between the queue writing the ticket and the number being written back imports that ticket as a card of its own; that card is folded into the one that was dragged rather than left beside it, so there is never more than one card per ticket. `bad_move` |
 | `divan.card.update` | `{card_id, title?, summary?, repo?, machine?, agent?}` | the card. Only what is sent is touched, and `agent` takes the same six fields `divan.card.create` does. This is where a card that was written down as one line grows an agent face — a goal, done criteria, a test — some time after the line. It cannot write a `column`, an `executor` or anything the mirror owns: each of those has a request of its own, and a field writable from two places is how a status update ends up dragging a card. A `repo` goes through the path fence here too. `no_such_card`, `bad_card`, `cwd_outside`, `no_such_folder` |
 | `divan.card.executor` | `{card_id, executor, machine?}` | the card. One of `coding_agent`, `branch_agent`, `assistant`, `human`, or `null` to clear it — clearing is a value and not an omission, because a card whose agent was the wrong guess goes back to having none rather than to having a person. `machine` is only written when sent, so setting an executor twice does not forget which computer it was set on. `bad_executor` |
 | `divan.card.get` | `{card_id, cursor?}` | `{card, project, ticket, run, usage}` — one card with **both faces**: `card.agent` is `{goal, done_criteria, verify_cmd, constraints, paths, notes}` beside the human face's `title` and `summary`. `ticket` and `run` are the live half and are `null` on a card no coding ticket was filed for; where there is one, `ticket` is that ticket as `ustabasi.list` reports it and `run` is a page of what the worker has printed, paged by `cursor` exactly as `ustabasi.run` describes. `usage` is what the ticket's runs took and used, read off each run's own directory: `{runs, active_seconds, tokens, cost_usd, cost_basis, unreported}`, where `runs` is one `{run, stage, round, started_at, ended_at, live, model, tokens, cost_usd}` per run, oldest first, timed from the run's start to its exit code and never from the ticket's age; `tokens` is `{input, output, cache_read, cache_write}`. A session resumed by a later round reports totals, so each run is worth only what it added. `null` means nobody reported it and is not zero: a run still going has `ended_at: null` and no figures until its closing line. `cost_basis` is `estimate` where no API key was behind the session — the list price of the tokens on a subscription, which nobody was charged — `api` where one was, `mixed`, or `null`. `usage` itself is `null` on a ticket with no run on disk. `no_such_card` |
+| `board.snapshot` | `{since?}` | `{rev, home, you, admin, people, projects, items}`, or `{rev, same: true}` when `since` is the `rev` the board is at — **the company board, in one answer**, read by everyone who shares this computer's board (see *The company board*). `rev` is a number that changes on every write to the board, the queue mirror's and the production requests' included, and when the people change; a client keeps the last one and sends it back as `since`, so a board polled every few seconds costs a few bytes until something moves. `home` is the name of the computer the board lives on; `you` is the caller as `{key, name, admin}`; `admin` is `{key, name}`, the person who answers the agent and decides requests; `people` is everyone the board names, `{key, name}`, admin first. `projects` is every product as `{id, key, name, slug, hidden}`, and last the holding place with `hidden: true`, where a request whose repository no product owns waits. `items` is every card on them the caller may read — a production request only for the admin and the person who sent it — with `done` reaching back 30 days, as on `divan.snapshot`. An item is `{id, ref, seq, project_id, title, column, position, priority, labels, assignee, created_by, status, ticket, asking, waiting_approval, request_state, cancelled, created_at, updated_at, moved_at}`: `ref` is `KEY-seq`; `assignee` is `{kind: "agent"}`, `{kind: "person", key, name}` or `null` for nobody; `status` is the agent's (`agent_status`, `null` on a person's card) and `ticket` its queue number; `asking` is `status == "asking"`; `waiting_approval` is a request that is `new` or `approved`; `request_state` is a request's state (`null` on any other card); `cancelled` is a cancelled ticket or a rejected request, drawn folded away with the cancelled ones. Runs the queue mirror at most every 5 seconds and reads the production requests at most every 15 seconds before it answers, so an agent's card moves with nothing open but the board; neither can fail the read |
+| `board.item.get` | `{item_id}` | `{item, summary, ticket_title, agent, question, request, activity}` — one item, opened. `item` as `board.snapshot` lists it; `summary` is the description, two or three sentences. `ticket_title` is the English title its ticket is filed with, `""` where nobody wrote one (see *Language* below). `agent` is `{goal, done_criteria}` on the agent's items and `null` on a person's. `question` is `{text, since}` while the agent is asking and `null` otherwise. `request` is the production request the item is, `{ref, person, id, repo, branch, title, what_and_why, preview_note, state, note, ticket}` — the person's own words, as plain text — and `null` on any other item. `activity` is what happened to it, **oldest first, the newest 100**: entries `{id, at, kind, who, data}`, `who` a person's key (`""` for the queue and the mirror) and `data` values, never a sentence: `created` `{column}`, `moved` `{from, to}`, `assignee` `{from, to}` (each `{kind, key?}`), `priority` `{from, to}`, `labels` `{from, to}`, `comment` `{text}`, `answer` `{text}`, `request` `{state, note, ticket}`, and on the agent's items `step` — one step of its ticket as `ustabasi.list` reports `steps` (`{stage, round, at, ended_at?, outcome?, note?, model?, account?}`), read off the queue when asked and never copied. `no_such_item`, `not_allowed` |
+| `board.item.create` | `{project_id, title, summary?, ticket_title?, assignee?: {kind: person \| agent, key?}, priority?, labels?, column?}` | `{item}` — an item, for a person (`key` of who has it, or none for nobody yet) or for the agent (the coding queue: `executor` `coding_agent`); no `assignee` is a person's item nobody has. Anyone may create one; an item created by anybody but the admin **lands in `ice_box`** whatever `column` says. `priority` is `urgent`, `high`, `medium`, `low` or `none` (the default); `labels` at most 5 short words of at most 24 characters. `title` and `summary` may be in any language; `ticket_title` is the English title its ticket will be filed with, at most 160 characters, and one that is not English is refused with `needs_english_title`. It takes the product's next number. Creating never files a ticket: moving the agent's item into `in_progress` does. `no_such_project` (also the holding place, or an archived product), `bad_card`, `needs_english_title` |
+| `board.item.update` | `{item_id, title?, summary?, ticket_title?, assignee?, priority?, labels?}` | `{item}` — only what is sent is touched (`ticket_title: ""` clears it, and writing one does not rename a ticket already filed); a change of assignee, priority or labels is an event in its activity. An item with a ticket in the queue stays the agent's (`bad_card`). `no_such_item`, `not_allowed`, `bad_card`, `needs_english_title` for a `ticket_title` that is not English |
+| `board.item.move` | `{item_id, column, position?}` | `{item, error}` — `divan.card.move` on the company board: the same `Board.move`, positions as there, and the same filing rule — the agent's item into `in_progress` is filed with the queue (or, already filed, asked for next), and that half failing leaves the move standing and says why in `error`. One refusal comes before the move: an item that would be filed under a title that is not English is `needs_english_title`, stays where it was and files nothing — ask for the English title, write it with `board.item.update` and send the same move again. A move to another column is a `moved` event. `no_such_item`, `not_allowed`, `bad_move`, `needs_english_title` |
+| `board.comment` | `{item_id, text}` | `{event}` — a comment under an item, by the caller: anyone who may read the item may comment, the agent's included. At most 600 characters; more is cut. `no_such_item`, `not_allowed`, `bad_card` on an empty one |
+| `board.answer` | `{item_id, text}` | `{item, event}` — the admin answers the agent on an item whose ticket is asking: the queue's own note (`ustabasi.note`), then an `answer` event. Whether it is asking is read off the queue at that moment, not off the last board read. `not_asking` when it is not (or the item has no ticket), `ustabasi_refused` with the queue's words, `no_such_item`, `not_allowed`, `bad_card` on an empty one |
+| `board.request.decide` | `{item_id, decision: approve \| reject, note?}` | `{item}` — the admin approves or rejects the production request an item is, by running `divan-people requests approve ID [--note NOTE]` or `reject ID --note NOTE` from this daemon's checkout (120 s at most), then reading the requests at once so the card moves now and its `request` event names who decided. An approval files the ticket from the request's branch and that ticket becomes this item's; a rejection needs a `note` and moves the item to `done`. `request_refused` carries the tool's own words when it says no; `bad_card` on an item that is not a request, another decision, or a rejection with no note; `no_such_item`, `not_allowed` |
 
 A record in `ustabasi.run`'s `events` is one block of the stream, by `k`:
 
@@ -492,6 +500,90 @@ address pointing to its board listener; a missing public address leaves `base`
 empty and clients retain the external Plane link. No private Plane address
 needs to be reachable from the browser when the board gateway is configured.
 
+### The company board
+
+The `board.*` requests are the same board as `divan.*` — the same tables, the
+same `Board`, the same mirror — drawn as one company board that everybody who
+shares the computer reads: every product, every item, the agent's included. They
+have names of their own because a person's own daemon has a local `divan.*`
+board of its own; the company's must be asked for by names a relay can forward
+whole.
+
+**Numbers.** Every product has a short `key` — 2 to 6 capitals or digits,
+unique, read off its slug when it is made (`divan` is `DIV`, `grikoc` `GRI`; a
+second product beginning with the same letters gets a digit, `DIV2`) — and every
+card a number within its product, `seq`, said together as `ref`: `DIV-12`. The
+migration numbered the cards that were already there oldest first; a new card
+takes its product's next number, and a number is never given again, not even
+after its card is deleted. A card moved out of the holding place onto a product
+takes that product's next number.
+
+**Marks.** `assignee` is a person's key, empty for nobody; the agent is not a
+person, and its items say so with `executor` `coding_agent`. `priority` is
+`urgent`, `high`, `medium`, `low` or `none`; cards the queue mirror imports are
+`none`. `labels` is at most five short words. `created_by` is who wrote the card
+down, empty for one the mirror made. `request_ref` is `person/id` of the
+production request a card is, unique where set.
+
+**Language.** A card's human face, `title` and `summary`, is in whatever language
+its people write. The agent's face and everything that reaches git is English: a
+ticket's title becomes its branch name and its merge commit. So a card also has
+a `ticket_title`, and every path that files one with the queue (`board.item.move`
+and `divan.card.move` into `in_progress`) files it under that title, or under
+the card's own where `ticket_title` is empty and the queue would take it. What
+the queue takes is its own rule (`ustabasi add`): while its `artifact_language`
+is English, the default, no title with a Turkish letter in it. A card with neither
+is refused with `needs_english_title` and nothing is filed. A card with no goal
+or done criteria of its own is filed with its summary and that same title in
+their place, the summary only when it passes the same check. The queue mirror
+never writes a ticket's title over its card's.
+
+**People.** A person is a stable key and a display name. On this daemon the
+admin is the first name in `people` of config.toml (`owner` when there is none),
+called what `owner_name` says, and every device paired with this daemon acts as
+the admin.
+
+**Rights.** One rule, asked by every `board.*` request before it reads or
+writes anything, and refused by the daemon with `not_allowed` — never only a
+button a client hides:
+
+| who | may |
+|---|---|
+| everyone | read every item and comment under it, except a production request, which only the admin and the person who sent it read |
+| everyone | create items, for a person or for the agent; an item created by anybody but the admin lands in `ice_box` |
+| a person who is not the admin | move and edit a person's item (not the agent's, not a request) that is assigned to them, or that they created and nobody has yet |
+| the admin | move and edit anything, answer the agent (`board.answer`), decide requests (`board.request.decide`) |
+
+**History.** Comments and the board's own events are kept in an append-only
+table, one row per event, never a list read and written back: `created`,
+`moved`, `assignee`, `priority`, `labels`, `comment`, `answer`, `request`. Each
+stores its kind and its values; the clients put them into words, in their own
+language. `board.item.get` adds the agent's steps, read off the queue.
+
+**Production requests.** A person's request to put their prototype in
+production (`divan-request send`, [MULTIUSER.md](MULTIUSER.md)) is one card. The
+daemon reads the requests only through `ops/people/divan-people requests list
+--json` from its own checkout, on board reads and at most every 15 seconds, and
+keeps exactly one card per request, `request_ref` `person/id`: on the product
+that owns `<requests.projects>/<repo>` (the site pack's folder of the admin's
+clones), else in the holding place until one does. `new` and `approved` sit in
+`ice_box` with `waiting_approval`; `rejected` goes to `done` with `cancelled`;
+`queued` puts the approval's ticket on that very card — the mirror follows the
+card from then on and never makes a second one, and a card the mirror had made
+for the ticket first is folded into it. A ticket number is only taken from a
+request when that ticket starts from the request's own branch. The card moves
+when the state changes and is left where a person put it in between, as a
+ticket's card is. No site pack, no spool or a tool that fails means no request
+cards and one line in the log, and never a failed board read.
+
+| code | when |
+|---|---|
+| `not_allowed` | the rights rule above says no |
+| `not_asking` | `board.answer` on an item whose ticket is not asking |
+| `no_such_item` | no item has that `item_id` |
+| `needs_english_title` | the item would be filed under a title that is not English and has no `ticket_title`, or the `ticket_title` sent is not English |
+| `request_refused` | `divan-people requests` said no to a decision; the message is its own words |
+
 ## Resident agents
 
 An agent with a home chat, routines that wake it on their own, and a presence
@@ -510,6 +602,7 @@ refused with `background_chat` when that, or `chat_id`, is a routine's own run.
 | `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, a character `agent.looks` does not list), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
 | `agent.looks` | – | `{version, looks: [{id, label, posed, head, poses}]}` — every look an agent can be drawn as: the daemon's defaults with this computer's own pack over them ([AGENT-ART.md](AGENT-ART.md)), in the order a new agent is given one. `poses` maps a pose to a file name: `face` always, and for a `posed` look `front` (thinking), `back` (a routine running) and `walk-front` (news) where it has them; a client draws `face` for a pose a look lacks. `head` is the file for a face in a list. `version` changes whenever the pack does: a client keeps the pictures by it, and asks for the list again with the roster |
 | `resident.home` | `{agent_id \| chat_id, account_id?, provider?}` | `{resident, chat_id}` — the agent's home chat, opened (and the agent made a resident) the first time |
+| `resident.notice` | `{agent_id, title, text, key?}` | `{chat_id, seq, posted}` — words this computer has for the owner (a new production request, from `divan-people requests notify`), said by the agent in its home chat as a message of its own, without a turn: delivered the way a routine's report is (below), with `origin` `{kind: "notice", title, key?}` and a `segment` of 2000000 or more. Answered once it is written; a turn running in the home chat is waited for up to a minute first. The same `key` again in that chat posts nothing and answers `posted: false` with the first one's `seq`, so a caller that lost the answer asks again safely. `text` is 1-20000 characters, `title` one line of at most 120; no control characters but line breaks and tabs, and no format characters (`bad_notice`). Refused from a routine's own run chat (`background_chat`) |
 | `resident.set` | `{agent_id \| chat_id, proactivity?, quiet_hours?, paused?}` | `{resident}` — `proactivity` is `off`, `low`, `normal` or `high`: `off` stops checks and leaves tasks, the others set how high the bar for reporting is. `quiet_hours: "off"` or null clears them. `paused` stops every routine. `bad_proactivity`, `bad_quiet_hours` |
 | `agent.remove_resident` | `{agent_id}` | `{removed}` — an agent off the roster with its routines; a panel-made agent's definition is deleted too. Its home chat stays as an ordinary chat, unpinned |
 | `agent.get` | `{agent_id}` | `{agent_id, label, description, character, color, persona, editable}` — what an agent's sheet edits. `persona` is the personality as the person wrote it; `editable` is false for an agent not made on this panel (installed, shared, or a person's own file), which is shown and not changed |
@@ -545,7 +638,8 @@ the run id, so it never joins a bubble a turn is writing, and whose `origin` is
 for a turn running there to end first) and a push goes out with
 `kind: "done"` and the chat's id, no words of the report in it. The next
 message to the home chat is sent to the agent with what was delivered since
-its last turn in front of it.
+its last turn in front of it; a notice (`resident.notice`) is in that list
+too, marked as this computer's words rather than the agent's.
 
 Events:
 
@@ -593,6 +687,8 @@ says what it is *about*, and the phone routes on that:
 | key | what a tap opens |
 |---|---|
 | `chat_id` (with `kind` `approval` or `done`) | that chat |
+| `kind` `handover`, with `chat_id`, `handover_id` and `reason` | that chat, scrolled to the handover's card (see *Handovers*) |
+| `kind` `captcha`, with `captcha_id` and `reason` (no `chat_id`) | the full-screen handover view, titled and masked for its `reason`: a check the computer's own sign-in hit |
 | `ticket_id`, or `ticket` | that ustabasi ticket |
 | `device_id` | which pairing it was sent to — a phone paired to two computers switches to the one that actually has the chat rather than opening it against whichever one it happens to be connected to |
 | `kind` `tunnel_new_address` or `tunnel_locked` | nothing — it is about the tunnel's door, not a chat, and the body says which device or which address (`docs/TUNNEL.md`) |
@@ -632,6 +728,8 @@ than on the list.
 | `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
 | `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
+| `handover.open` | ✓ | `{handover_id, reason, url, title, deadline}` — an agent of this chat ran `divan handover` and waits on a person (see *Handovers*). `reason` is `captcha`, `login` or `code`; `url` is the tab's address without its query or fragment |
+| `handover.closed` | ✓ | `{handover_id, reason, state}` — it is over. `state` is `done`, `cancelled`, `timeout`, or `dropped` when the daemon stopped while it was open (written by the next start, once) |
 | `hermes.review` | ✓ | `{scopes, actions}` — Hermes Agent's review after a turn ran (`docs/hermes.md`). `scopes` is what it reviewed (`memory`, `skills`); `actions` is what it changed, in Hermes's own words, empty when it changed nothing or could not run |
 | `pool.updated` | – | `{settings, accounts}` — someone changed the pool from another device |
 | `update.available` | – | the whole of `update.status` — the daemon holds the fetch loop and says so when it finds this computer behind, or its panel stale |
@@ -675,6 +773,55 @@ CLI's task type (`local_agent`, `local_bash`, `local_workflow`, …). `bg` is em
 the CLI closes and when the daemon starts. A row is lit, worst news first: awaiting
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
+
+## Handovers
+
+An agent whose browser needs a person runs `divan handover` and blocks:
+
+    divan handover --reason captcha|login|code [--url-match S] [--port N]
+                   [--selector CSS] [--until url:SUBSTR|selector:CSS|gone] [--timeout S]
+
+`captcha` is the captcha box alone; `login` is a site's sign-in page, where the
+person types their own password; `code` is a page asking for a one-time code
+(an authenticator app's, an e-mail's). A login or a code is the visible page,
+closing in on the input field that has the focus once one has it. It is over
+when `--until` holds (the address contains `SUBSTR`, an element matches `CSS`,
+or for `gone` the box goes); without it a captcha ends when its box goes or the
+page holds its token, and a login or a code when the page leaves the address it
+was opened at. A `url:` match the opening address already has
+(`/login?next=/home` for `url:/home`) does not count: then only another page
+with `SUBSTR` in its own path, not its query, ends it. The command prints `outcome: done`, `cancelled` or `timeout` and
+exits 0 only for `done`. What the person typed goes to the page and nowhere
+else: not into an answer, an event, the daemon's log or the command's output.
+`divan captcha` is the older name of `--reason captcha` and keeps its `--url`
+and `--whole`.
+
+Everything goes through the browser's DevTools port (`captcha.py`):
+screenshots with a clip, `Input.dispatchMouseEvent`, `Input.insertText` and
+`Input.dispatchKeyEvent`. `Runtime.enable` is never sent, and a touch lands
+only inside the region the phone was shown.
+
+| request | data | answer |
+|---|---|---|
+| `handover.open` | `{reason?, port?, url_match?, selector?, until?, whole?, timeout_s?, wait?}` | the handover, below; with `wait`, answered only when it ended. The command's own call; `chat_id` is taken from its `DIVAN_CHAT_ID` |
+| `handover.list` | `{}` | `{handovers: [handover]}` — the open ones |
+| `handover.frame` | `{id, width?, viewer?}` | `{state, jpeg, w, h, frame, reason?, focus?}`, or `{state, same: true, frame}` when this view already has that picture, or `{state}` once closed. `viewer` is the asking view's own key (a card, a full screen, the card again after a reopen; a new one each time a view starts asking), so a new view of a still page is sent its picture; without it the view is the device, as for app builds from before it, and a device that has not asked for 3 s is sent the picture again. `w`/`h` are the region shown, in CSS pixels. For a login or a code, `focus` is the focused field in 0..1 across the region and whether it is a password field (`{x, y, w, h, secret}`), or null; never its value |
+| `handover.input` | `{id, actions, frame?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab"}` |
+| `handover.finish` | `{id, cancel?}` | the handover — the person says it is done (or gives up) before the page does |
+
+A handover is `{id, chat_id, reason, url, title, state, outcome, created,
+deadline}`; `state` is the desk's own (`open`, `solved`, `gone`, `cancelled`,
+`timeout`) and `outcome` what the agent is told (`done`, `cancelled`,
+`timeout`, null while open).
+
+The `captcha.open`, `captcha.list` (`{captchas: [...]}`), `captcha.frame`,
+`captcha.input` and `captcha.finish` requests are the same five under their
+older names, and every handover is still announced with the `captcha` event
+(`{what: "open"|"closed", ...handover}`, not durable) for app builds from
+before the card. A handover in a chat is in that chat's event log as
+`handover.open` / `handover.closed`, which is what the app draws its card from;
+one with no chat (a check claude.ai put up during the computer's own sign-in)
+has only the `captcha` event and a `captcha` push.
 
 ## Widgets
 
@@ -772,6 +919,44 @@ Rules for a client:
   reported; the daemon ignores `played` for one it knows was cut.
 * **Come back.** A socket that closes without `bye` is a network that blinked:
   dial again with `resume`, and keep the microphone open meanwhile.
+
+### Dictation
+
+The same socket and the same audio carry dictation into a text box
+(`daemon/divan/talk/dictation.py`; docs/TALK.md, "Dictation"). A `hello` with
+`mode: "dictate"` opens one instead of a call: nothing is said back, no
+answering model is started, and the computer only sends words.
+
+    {t: "hello", v: 1, mode: "dictate", lang, codecs, chat_id?}
+
+`chat_id` is the chat the words are for; its title and the computer's projects
+are given to the recogniser as names to spell. A phone dictates into one box
+at a time: a second dictation from the same device ends the first
+(`replaced`). A dictation is not taken up again after a lost socket; there is
+no `resume`. It needs `talk: true` in `host.status`, like a call.
+
+Phone to daemon: audio frames as in a call (up, 16 kHz), and
+
+| `t` | fields | meaning |
+|---|---|---|
+| `end` | | the microphone was tapped off. What is being said is finished at once; every final phrase follows, then `done` |
+| `ping` | `{n}` | answered with `pong {n}` |
+| `bye` | | stop now, without the last words |
+
+Daemon to phone:
+
+| `t` | fields | meaning |
+|---|---|---|
+| `ready` | `{call, codec, up_rate, frame_ms, lang, mode: "dictate", v, open_ms}` | audio may flow; `open_ms` is how long the daemon took to open it |
+| `state` | `{s}` | `hearing` while a phrase is being spoken, `listening` between phrases |
+| `words` | `{n, text, final, eos_t?, dropped?}` | words of phrase `n` (1, 2, ... in the order spoken). `final: false` is a preview of a phrase still being spoken, replaced by the next one for the same `n`. `final: true` is the phrase's text, sent once and in order; `eos_t` is the capture-clock time its speech ended, and an empty `text` with `dropped` is a phrase that held no words (`noise_phrase`, `no_speech`, `too_short`, ...) |
+| `done` | `{phrases}` | after `end`: every final has been sent; the socket closes |
+| `error` | `{message}` | the dictation cannot go on (the talk engine is missing or of an older version); the socket closes |
+
+Rules for a client: a final is never replaced, so text built from finals
+stays as it is and only the previews after it change. Frames heard before
+`ready` are worth keeping and sending once it comes, with their own `t_ms`:
+people start talking at the start sound, not when the socket is up.
 
 ## HTTP: the LAN door
 

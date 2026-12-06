@@ -304,9 +304,9 @@ ok('⌘N in the Chat place does the same as the button', isEmptyHere(s), JSON.st
 
 group('a send from the empty composer');
 asked.length = 0;
-ok('the empty composer is the chat’s own box: attach, microphone slot, multi-line field, send, keyboard hints',
-  !!firstBox()?.querySelector('.dv-composer button[aria-label="Attach a file"]')
-    && firstWord()?.tagName === 'TEXTAREA' && !!sendButton() && /⇧⏎ newline/.test(firstBox()?.textContent ?? '')
+ok('the empty composer is the chat’s own box: attach, microphone slot, multi-line field, send, the model button under it',
+  !!firstBox()?.querySelector('.dv-composer button[aria-label="Attach file"]')
+    && firstWord()?.tagName === 'TEXTAREA' && !!sendButton() && !!firstBox()?.querySelector('[data-chat-controls] [data-chat-setting="model"]')
     && /(What's up|What are we building today|Where were we|What's on your mind|Ready when you are|Where do we start)/.test(firstBox()?.textContent ?? '') && !doc.getElementById('first-word')
     && !doc.querySelector('[data-first-word] input:not([type="file"])'),
   firstBox()?.innerHTML.slice(0, 300));

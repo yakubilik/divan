@@ -3,7 +3,7 @@
  *
  *   · the strip draws every agent with its state, in the order the panel's
  *     roster stands them (worst news first, then by name): a '?' and an amber
- *     edge when it waits on the person, a green light for news, a spinner while
+ *     edge when it waits on the person, a green light for news, a Thinking orb while
  *     it works, its picture from the computer's looks; and the agents' home
  *     chats are left out of the list under it, as the panel's sidebar does;
  *   · a card tap opens the agent's home chat, at the question it waits on (or
@@ -142,7 +142,7 @@ function stand(o = {}) {
   scrolls.reset();
   calls = [];
   R.store.set({
-    hosts: [{ id: 'h1', name: 'navi-mac', host: '100.64.0.1', port: 8765 }],
+    hosts: [{ id: 'h1', name: 'navi-mac', host: '100.64.0.1', port: 8765 }, { id: 'h2', name: 'air', host: '100.64.0.2', port: 8765 }],
     ready: true, locked: false, authAvailable: true, activeHostId: 'h1', host: { id: 'h1', name: 'navi-mac', token: 't' }, conn: 'online',
     divan: {}, loadDivan() {}, ustabasi: null, ustabasiOld: false, loadUstabasi() {},
     chats: CHATS, events: { 'hermes-home': HERMES, 'coach-home': COACH, 'ops-home': OPS, c1: [] },
@@ -221,10 +221,11 @@ const ready = (async () => {
       edge('Hermes').borderColor === dark.amberRing && edge('Coach').borderColor === dark.line
       && strings(card('Hermes').findAll((n) => n.type?.name === 'AgentMark')[0]).includes('?')]);
     const dot = card('Coach').findAll((n) => n.type?.name === 'AgentMark')[0];
-    checks.push(['strip: news is a green light on the head; working is a spinner before its line; idle has neither',
+    const orb = (n) => n.type?.name === 'AgentOrb';
+    checks.push(['strip: news is a green light on the head; working is a Thinking orb before its line; idle has neither',
       mark('Coach') === 'news' && JSON.stringify(dot.children[0]?.props?.style ?? '').includes(dark.run)
-      && has('Ops', (n) => n.type?.name === 'Spinner') && !has('Sage', (n) => n.type?.name === 'Spinner')
-      && !has('Hermes', (n) => n.type?.name === 'Spinner') && strings(card('Sage').findAll((n) => n.type?.name === 'AgentMark')[0] ?? null).length === 0]);
+      && has('Ops', (n) => orb(n) && n.props.state === 'working') && !has('Sage', orb)
+      && !has('Hermes', orb) && strings(card('Sage').findAll((n) => n.type?.name === 'AgentMark')[0] ?? null).length === 0]);
     const art = pictures(tree).filter((s) => s.uri.includes('/agent-art'));
     const heads = art.map((s) => s.uri);
     checks.push([`strip: each head is the computer's picture for its look, by name and the looks' version, with the token in a header (${heads.length})`,
@@ -240,8 +241,8 @@ const ready = (async () => {
     const off = R.render('dark', h(ChatPlace));
     stand({ residents: [] });
     const none = R.render('dark', h(ChatPlace));
-    checks.push(['strip: none while the computer is offline, and none on a computer with no agents',
-      !off.includes('Hermes') && !none.includes('>Agents<')]);
+    checks.push(['strip: drawn from the known roster while the computer is offline, none on a computer with no agents',
+      off.includes('Hermes') && !none.includes('>Agents<')]);
   }
 
   // ── 2 · a card opens the home chat at the message ────────────────────────

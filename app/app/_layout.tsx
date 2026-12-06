@@ -12,13 +12,14 @@ import { saveHistoryNow, useStore, useT } from '../src/store';
 import { em, FONTS, useColors } from '../src/theme';
 import { Button, Icon, Text } from '../src/components/ui';
 import { DialogHost, MenuHost } from '../src/components/overlay';
-import { getOpenChat, protectChat, registerForPush } from '../src/push';
-import { follow, Taps } from '../src/tap';
+import { getOpenChat, jumpInChat, protectChat, registerForPush } from '../src/push';
+import { follow, inOpenChat, Taps } from '../src/tap';
 import { CONNECT_GRACE_MS, deliver, shares } from '../src/share';
 import { alert } from '../src/components/overlay';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { skipLaunch } from '../src/launch';
 import { LanConsent } from '../src/components/lan-consent';
+import { parsePairCode } from '../src/pair';
 
 /** Presented over the page by the app's own sheet (see components/sheet). */
 const SHEET = { presentation: 'transparentModal', animation: 'none', contentStyle: { backgroundColor: 'transparent' } } as const;
@@ -59,8 +60,13 @@ export default function RootLayout() {
         && st.hosts.some((h) => h.id === tap.device)) {
       try { await st.switchHost(tap.device); } catch {}
     }
-    // The tap only brought the app forward — we are already reading this chat.
-    if (tap.chat && getOpenChat() === tap.chat) return;
+    // We are already reading this chat: the tap only brought the app forward,
+    // or, for a handover, moves the chat to its card.
+    const here = inOpenChat(tap, getOpenChat());
+    if (here) {
+      if (here.at) jumpInChat(tap.chat!, here.at);
+      return;
+    }
     // The pop unmounts the chat screens above the list, and an unused one
     // deletes itself on the way out — including, once, the very chat being
     // opened. Name it first so it is spared.
@@ -162,13 +168,18 @@ export default function RootLayout() {
    * argument (`xcrun simctl launch <udid> <bundle> -DivanRoute /diagram-fixtures`).
    * iOS puts `-Key value` arguments in the user defaults, which Settings reads.
    * It lets a simulator screenshot reach a fixture screen without `simctl
-   * openurl`, whose "Open in Divan?" prompt nothing headless can answer. */
+   * openurl`, whose "Open in Divan?" prompt nothing headless can answer.
+   * `-DivanPair 'divan://pair?host=…&port=…&token=…'` pairs with a computer
+   * first, without the "Connect?" question, for the same reason. */
   const devRoute = useRef(false);
   useEffect(() => {
     if (!__DEV__ || Platform.OS !== 'ios' || !ready || devRoute.current) return;
     devRoute.current = true;
     const route = Settings.get('DivanRoute');
-    if (typeof route === 'string' && route.startsWith('/')) setTimeout(() => router.push(route as never), 300);
+    const go = () => { if (typeof route === 'string' && route.startsWith('/')) setTimeout(() => router.push(route as never), 300); };
+    const pairing = Settings.get('DivanPair');
+    const cfg = typeof pairing === 'string' ? parsePairCode(pairing) : null;
+    if (cfg) useStore.getState().addHost(cfg).then(go, (e) => console.warn('DivanPair', e)); else go();
   }, [ready, router]);
 
   // Without the fonts the system face stands in; a blank app would not.
@@ -254,6 +265,8 @@ export default function RootLayout() {
         {/* The Divan design system, part by part. Nothing links here outside a
             development build, and the screen itself turns away in one. */}
         <Stack.Screen name="divan-gallery" />
+        <Stack.Screen name="orb-gallery" />
+        <Stack.Screen name="orb-chat" />
         {/* Photo and video bubbles over fixture media, for the simulator. */}
         <Stack.Screen name="media-fixtures" />
         {/* Answers with ```mermaid diagrams in them, for the simulator. */}

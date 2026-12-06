@@ -171,7 +171,7 @@ const rows = buildTimeline([
   ev(5, 'tool.use', { id: 'c', tool: 'Bash', input: { command: 'pwd' } }), ev(6, 'tool.result', { id: 'c', output: '', is_error: false }),
 ]);
 check('a card is never folded with the tool calls around it',
-  rows.map((r) => r.kind).join(',') === 'tool,tool,tool' && rows[1].data.tool === P + 'recipe_display_v0',
+  rows.map((r) => r.kind).join(',') === 'tools,tool,tools' && rows[1].data.tool === P + 'recipe_display_v0',
   rows.map((r) => r.kind).join(','));
 
 // ── the sums ────────────────────────────────────────────────────────────────

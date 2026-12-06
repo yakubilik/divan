@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { structuredInput, type ApprovalResponse } from '../approval-input';
 import { ApprovalForm } from './approval-form';
-import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { AstRenderer, MarkdownIt, renderRules, stringToTokens, tokensToAST } from 'react-native-markdown-display';
 // @ts-ignore - exported at runtime, absent from the package's typings
 import { removeTextStyleProps, styles as mdDefaults } from 'react-native-markdown-display';
@@ -20,6 +20,8 @@ import { brandChanges } from '../brand';
 import { useStore, useT } from '../store';
 import { locale as appLocale, t as tl } from '../i18n';
 import { Icon, SelectableText, Spinner, Text } from './ui';
+import { AgentOrb } from './orb';
+import { ORB_CONNECTING, ORB_QUEUED, ORB_WRITING, type OrbState } from '../orb';
 import { FileChip, ImageGroup, VideoBubble, VoiceBubble } from './media';
 import { CodeBlock } from './code';
 import { SecretChip } from './secret-chip';
@@ -29,6 +31,8 @@ import { fenceLang, fenceView, markClosedFences } from '../mermaid';
 import { isPhoto } from '../media-size';
 import type { Attachment } from '../store';
 import { ticketNotice, type TicketNotice } from '../notice';
+import { NOTICE_ROW, STACK_GAP, type RowStatus } from '../task-row';
+import { DetailLine, TaskRow } from './task-row';
 import type { OutState } from '../outbox';
 
 export function UserBubble({ text, attachments, queued, onTicket, out, onOut }: {
@@ -73,7 +77,12 @@ export function UserBubble({ text, attachments, queued, onTicket, out, onOut }: 
           <SelectableText style={{ color: c.ink, fontSize: 17, lineHeight: 24 }}>{withSecrets(text, c)}</SelectableText>
         </View>
       )}
-      {queued && !out && <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>}
+      {queued && !out && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <AgentOrb state={ORB_QUEUED} label={T('tnQueued')} />
+          <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>
+        </View>
+      )}
       {out === 'sending' && (
         <View testID="out-sending" style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 }}>
           <Spinner size={10} color={c.faint} />
@@ -99,41 +108,27 @@ const NOTICE_TONE = {
 
 /** A ticket that ended, told to the chat that filed it (`src/notice.ts`).
  *
- *  One line — state, number, title — and a tap opens the report under it, the
- *  same as the web's. The paragraph that tells the agent what to do is part of
- *  the stored message and of what the agent read; it is not drawn at all. */
-export function TicketNoticeRow({ notice, queued, onTicket }: { notice: TicketNotice; queued?: boolean; onTicket?: (n: number) => void }) {
+ *  One capsule row — its badge, title, number and pill — and a tap drops the
+ *  report out under it, the same as the web's. The paragraph that tells the
+ *  agent what to do is part of the stored message and of what the agent read;
+ *  it is not drawn at all. */
+export function TicketNoticeRow({ notice, queued, onTicket, index = 0 }: {
+  notice: TicketNotice; queued?: boolean; onTicket?: (n: number) => void; index?: number;
+}) {
   const c = useColors();
   const T = useT();
-  const [open, setOpen] = useState(false);
-  const tone = NOTICE_TONE[notice.state];
-  const color = c[tone.color];
-  const word = T(tone.word);
+  const word = T(NOTICE_TONE[notice.state].word);
   return (
-    <View style={{ alignSelf: 'stretch', backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 12, overflow: 'hidden' }}>
-      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${word} #${notice.ticket}: ${notice.title}`}
-        style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 12, opacity: pressed ? 0.6 : 1 })}>
-        <Icon name={tone.icon} size={16} color={color} />
-        <Text style={{ fontSize: 13, fontWeight: '600', color }}>{word}</Text>
-        <Text mono style={{ fontSize: 12, color: c.muted }}>#{notice.ticket}</Text>
-        <Text numberOfLines={1} style={{ flex: 1, fontSize: 13.5, color: c.ink }}>{notice.title}</Text>
-        {queued && <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>}
-        <Icon name={open ? 'expand_less' : 'expand_more'} size={16} color={c.faint} />
-      </Pressable>
-      {open && (
-        <View accessibilityLabel={T('tnReport', { n: notice.ticket })}
-          style={{ borderTopWidth: 1, borderTopColor: c.line, paddingTop: 10, paddingBottom: 12, paddingHorizontal: 12, gap: 8 }}>
-          {notice.report
-            ? <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{withSecrets(notice.report, c)}</SelectableText>
-            : <Text style={{ fontSize: 15, color: c.muted }}>{T('tnNoReport')}</Text>}
-          {notice.facts.length > 0 && (
-            <SelectableText mono style={{ fontSize: 12, lineHeight: 18, color: c.muted }}>{notice.facts.join('\n')}</SelectableText>
-          )}
-          {onTicket && <GoDetails ticket={notice.ticket} onPress={() => onTicket(notice.ticket)} />}
-        </View>
-      )}
-    </View>
+    <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word} index={index}
+      label={`${word} #${notice.ticket}: ${notice.title}`} regionLabel={T('tnReport', { n: notice.ticket })}
+      after={queued ? <Text mono style={{ fontSize: 11, color: c.faint, flexShrink: 0 }}>{T('tnQueued')}</Text> : undefined}
+      details={[
+        notice.report
+          ? <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{withSecrets(notice.report, c)}</SelectableText>
+          : <Text style={{ fontSize: 15, color: c.muted }}>{T('tnNoReport')}</Text>,
+        ...notice.facts.map((f) => <SelectableText mono style={{ fontSize: 12, lineHeight: 18, color: c.muted }}>{f}</SelectableText>),
+        onTicket ? <GoDetails ticket={notice.ticket} onPress={() => onTicket(notice.ticket)} /> : null,
+      ]} />
   );
 }
 
@@ -390,6 +385,8 @@ export const AssistantText = React.memo(function AssistantText({ text, streaming
     <View style={{ maxWidth: '94%', marginBottom: -9 }}>
       {!!body && renderMarkdown(body + (streaming ? ' ▍' : ''), c, chatId, sentAt)}
       {atts.length > 0 && <AssistantAttachments items={atts} />}
+      {/* The answer is still being written. */}
+      {streaming && <AgentOrb state={ORB_WRITING} style={{ marginTop: 6, marginBottom: 9 }} />}
     </View>
   );
 });
@@ -433,20 +430,22 @@ function toolSummary(tool: string, input: any): string {
 
 const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'WebSearch', 'WebFetch', 'LS', 'Read']);
 
-/** A finished run of tool calls, folded into one line until it is asked for.
+/** A run of tool calls, folded into one line until it is asked for.
  *  `Ran 5 commands` beats five cards between two sentences. */
 export function ToolGroup({ items }: { items: { key: string; data: any; result?: any }[] }) {
   const T = useT();
   const c = useColors();
   const [open, setOpen] = useState(false);
   const failed = items.filter((i) => i.result?.is_error).length;
+  const running = items.some((i) => !i.result);
   const allBash = items.every((i) => i.data.tool === 'Bash');
   const allSearch = items.every((i) => SEARCH_TOOLS.has(i.data.tool));
-  const label = allBash ? T('ranCommands', { n: items.length }) : allSearch ? T('ranSearches', { n: items.length }) : T('ranTools', { n: items.length });
+  const one = items.length === 1;
+  const label = T(allBash ? (one ? 'ranCommand' : 'ranCommands') : allSearch ? (one ? 'ranSearch' : 'ranSearches') : one ? 'ranTool' : 'ranTools', { n: items.length });
   return (
     <View style={{ gap: 12 }}>
       <Pressable onPress={() => setOpen((o) => !o)} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 }}>
-        <Icon name={allSearch && !allBash ? 'search' : 'terminal'} size={16} color={c.muted} />
+        {running ? <AgentOrb state="working" /> : <Icon name={allSearch && !allBash ? 'search' : 'terminal'} size={16} color={c.muted} />}
         <Text style={{ fontSize: 13, color: c.muted }}>
           {label}{failed ? <Text style={{ color: c.danger }}> · {T(failed === 1 ? 'nError' : 'nErrors', { n: failed })}</Text> : null}
         </Text>
@@ -679,8 +678,11 @@ export function LearnedNote({ actions }: { actions: string[] }) {
 
 /** One quiet line while a turn runs: a dot with a halo, then elapsed · tokens ·
  *  open tools · what it is doing. */
-export function WorkingRow({ phase, since, tokens, tools, hint }: {
-  phase: string; since: number; tokens?: number; tools?: number; hint?: string;
+export function WorkingRow({ phase, orb = 'working', since, tokens, tools, hint }: {
+  phase: string;
+  /** What the turn is doing, as an orb (`src/orb.ts`): a tool, or thinking. */
+  orb?: OrbState;
+  since: number; tokens?: number; tools?: number; hint?: string;
 }) {
   const T = useT();
   const c = useColors();
@@ -692,15 +694,6 @@ export function WorkingRow({ phase, since, tokens, tools, hint }: {
     return () => clearInterval(t);
   }, []);
   const seconds = (now - since) / 1000;
-  const pulse = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    const a = Animated.loop(Animated.sequence([
-      Animated.timing(pulse, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
-      Animated.timing(pulse, { toValue: 0, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
-    ]));
-    a.start();
-    return () => a.stop();
-  }, [pulse]);
   const secs = Math.max(0, Math.floor(seconds));
   const time = `${Math.floor(secs / 60)}${T('unitMin')} ${String(secs % 60).padStart(2, '0')}${T('unitSec')}`;
   const parts = [time];
@@ -710,11 +703,7 @@ export function WorkingRow({ phase, since, tokens, tools, hint }: {
   return (
     <View style={{ gap: 4 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <View style={{ width: 16, height: 16, alignItems: 'center', justifyContent: 'center', marginHorizontal: -4 }}>
-          <Animated.View style={{ position: 'absolute', width: 16, height: 16, borderRadius: 8, backgroundColor: c.halo,
-            opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 0.35] }) }} />
-          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: c.ink }} />
-        </View>
+        <AgentOrb state={orb} label={phase} style={{ marginHorizontal: -4 }} />
         <Text mono numberOfLines={1} style={{ fontSize: 12, color: c.text2, flexShrink: 1 }}>{parts.join(' · ')}</Text>
       </View>
       {!!hint && (
@@ -729,7 +718,7 @@ export function ThinkingRow({ text }: { text: string }) {
   const c = useColors();
   return (
     <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
-      <View style={{ paddingTop: 4 }}><Spinner /></View>
+      <AgentOrb state="solving" label={text} />
       <Text numberOfLines={3} style={{ flex: 1, fontSize: 13, lineHeight: 13 * 1.45, color: c.muted, fontStyle: 'italic' }}>…{text}</Text>
     </View>
   );
@@ -740,9 +729,7 @@ export function ConnectionBanner({ text }: { text: string }) {
   const c = useColors();
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: c.warnBg, padding: 6 }}>
-      {/* The ring sits on the band's own amber wash, so its unfilled part is
-          the emphasised line — which is what that token is for. */}
-      <Spinner size={11} color={c.warn} track={c.lineStrong} />
+      <AgentOrb state={ORB_CONNECTING} label={text} />
       <Text style={{ fontSize: 12, fontWeight: '500', color: c.warn }}>{text}</Text>
     </View>
   );
@@ -778,37 +765,34 @@ export function FiledRule({ project }: { project: string }) {
   );
 }
 
-/** A card this conversation filed, as the small chip under the message: its
- *  column and its title. A tap opens the card inline, in the chat; only its
- *  Go details button leaves for the ticket. */
-export function CardLink({ ticket, column, title, detail, onPress }: {
-  ticket: number; column: string; title: string; detail?: string; onPress: () => void;
+/** A card this conversation filed, as a capsule row under the message: its
+ *  real status, its title and its number. A tap drops the card open in the
+ *  chat; only its Go details button leaves for the ticket. Several filed in one
+ *  turn stack 8 pt apart and arrive one after another (`index`). */
+export function CardLink({ ticket, column, status, title, detail, onPress, index = 0 }: {
+  ticket: number;
+  /** The word for where it is: its board column, or its status in the queue. */
+  column: string;
+  status: RowStatus;
+  title: string; detail?: string; onPress: () => void; index?: number;
 }) {
   const c = useColors();
   const T = useT();
-  const [open, setOpen] = useState(false);
   return (
-    <View style={{ alignSelf: open ? 'stretch' : 'flex-start', maxWidth: open ? '100%' : '88%', borderRadius: 12, borderWidth: 1,
-                   borderColor: c.line, backgroundColor: c.card, overflow: 'hidden' }}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={`${column}: ${title}`}
-        onPress={() => setOpen((o) => !o)}
-        style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10,
-                                   paddingVertical: 10, paddingHorizontal: 12, opacity: pressed ? 0.6 : 1 })}>
-        <Text mono style={{ fontSize: 11.5, color: c.muted, flexShrink: 0 }}>{column}</Text>
-        <Text numberOfLines={1} style={{ fontSize: 13.5, fontWeight: '500', color: c.ink, flexShrink: 1, flexGrow: open ? 1 : 0 }}>{title}</Text>
-        <Icon name={open ? 'expand_less' : 'expand_more'} size={16} color={c.muted} />
-      </Pressable>
-      {open && (
-        <View accessibilityLabel={T('chCardOpen', { n: ticket })}
-          style={{ borderTopWidth: 1, borderTopColor: c.line, paddingTop: 10, paddingBottom: 12, paddingHorizontal: 12, gap: 8 }}>
-          <Text mono style={{ fontSize: 12, color: c.muted }}>#{ticket} · {column}</Text>
-          <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{title}</SelectableText>
-          {!!detail && <SelectableText style={{ color: c.text2, fontSize: 14, lineHeight: 20 }}>{detail}</SelectableText>}
-          <GoDetails ticket={ticket} onPress={onPress} />
-        </View>
-      )}
-    </View>
+    <TaskRow state={status.state} round={status.round} title={title} meta={`#${ticket}`} word={column} index={index}
+      label={`${column}: ${title}`} regionLabel={T('chCardOpen', { n: ticket })}
+      details={[
+        <DetailLine label={column} meta={`#${ticket}`} />,
+        <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{title}</SelectableText>,
+        detail ? <SelectableText style={{ color: c.text2, fontSize: 14, lineHeight: 20 }}>{detail}</SelectableText> : null,
+        <GoDetails ticket={ticket} onPress={onPress} />,
+      ]} />
   );
+}
+
+/** Tickets filed in one turn, stacked. */
+export function TaskStack({ children }: { children: React.ReactNode }) {
+  return <View style={{ alignSelf: 'stretch', gap: STACK_GAP }}>{children}</View>;
 }
 
 /** The one control in an opened ticket that leaves the chat for it. */

@@ -37,7 +37,7 @@ for (const ext of ['.ts', '.tsx']) {
     mod._compile(code, filename, 'commonjs');
   };
 }
-for (const ext of ['.ttf', '.png', '.wav', '.jpg']) {
+for (const ext of ['.ttf', '.png', '.wav', '.jpg', '.mp3']) {
   require.extensions[ext] = (mod) => { mod.exports = { uri: 'asset' }; };
 }
 
@@ -94,6 +94,8 @@ function host(tag, kind) {
     const { style, children, ...rest } = props;
     const attrs = { 'data-rn': kind, 'data-style': JSON.stringify(flatten(style)) };
     if (rest.accessibilityLabel) attrs['data-label'] = rest.accessibilityLabel;
+    // Which orb, at which size (`src/components/orb.tsx` names its box so).
+    if (typeof rest.testID === 'string' && rest.testID.startsWith('orb-')) attrs['data-orb'] = rest.testID.slice(4);
     // A picture's address, so a photograph of the markup can draw it.
     if (kind === 'Image' && typeof rest.source?.uri === 'string') attrs['data-src'] = rest.source.uri;
     if (rest.numberOfLines) attrs['data-lines'] = String(rest.numberOfLines);
@@ -128,12 +130,12 @@ function host(tag, kind) {
 const Animated = {
   View: host('div', 'Animated.View'),
   Value: class { constructor(v) { this._v = v; } setValue() {} interpolate() { return this; } },
-  timing: () => ({ start: (cb) => cb && cb() }),
-  spring: () => ({ start: (cb) => cb && cb() }),
-  parallel: () => ({ start: (cb) => cb && cb() }),
-  sequence: () => ({ start: () => {} }),
+  timing: () => ({ start: (cb) => cb && cb(), stop: () => {} }),
+  spring: () => ({ start: (cb) => cb && cb(), stop: () => {} }),
+  parallel: () => ({ start: (cb) => cb && cb(), stop: () => {} }),
+  sequence: () => ({ start: () => {}, stop: () => {} }),
   loop: () => ({ start: () => {}, stop: () => {} }),
-  delay: () => ({ start: () => {} }),
+  delay: () => ({ start: () => {}, stop: () => {} }),
 };
 
 /** A list that really walks what it was handed. The other stubs can afford to
@@ -171,7 +173,9 @@ const ReactNative = {
   Image: host('div', 'Image'),
   Modal: host('div', 'Modal'),
   Animated,
-  Easing: { linear: 0, inOut: () => 0, in: () => 0, out: () => 0, quad: 0, cubic: 0 },
+  Easing: { linear: 0, inOut: () => 0, in: () => 0, out: () => 0, quad: 0, cubic: 0, bezier: () => 0 },
+  // Reduce Motion, off unless a check turns it on.
+  AccessibilityInfo: { isReduceMotionEnabled: () => Promise.resolve(false), addEventListener: () => ({ remove() {} }) },
   PanResponder: { create: () => ({ panHandlers: {} }) },
   StyleSheet: {
     create: (o) => o,
@@ -188,6 +192,8 @@ const ReactNative = {
   Keyboard: { dismiss: () => {}, addListener: () => ({ remove() {} }) },
   Platform: { OS: 'ios', select: (o) => o.ios ?? o.default },
 };
+
+const ORB_PORT = { ThinkingOrb: host('div', 'ThinkingOrb') };
 
 const STUBS = {
   'react-native': ReactNative,
@@ -349,6 +355,13 @@ let OVERLAY_LOADING = false;
 const realLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (Object.prototype.hasOwnProperty.call(STUBS, request)) return STUBS[request];
+  // A Thinking orb is the library's port, drawn with Skia on a loop of animation
+  // frames: none of that is here. Its box stands in, named by `orb.tsx`'s
+  // testID (`data-orb`); the port itself is loaded for real by test-orb.cjs.
+  if (request.startsWith('.') && parent
+      && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'vendor/thinking-orbs-native/src')) {
+    return ORB_PORT;
+  }
   if (request.startsWith('.') && parent
       && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'src/store')) return STORE;
   if (request.startsWith('.') && parent && !OVERLAY_LOADING

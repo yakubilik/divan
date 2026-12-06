@@ -25,6 +25,9 @@ VERSION = 1               # the phone's protocol (docs/PROTOCOL.md)
 # hold a call that hears and never answers.
 ENGINE = 2
 CONFIRM_TIMELINE = "confirmation-timeline-v1"
+# An engine that opens `mode: "dictate"` as a dictation (dictation.py). One
+# without it would open a call, greet nobody and never send a word back.
+DICTATION = "dictation-v1"
 UP, DOWN = 0x01, 0x02
 J, A_UP, A_DOWN = 0, 1, 2
 UP_RATE, DOWN_RATE, FRAME_MS = 16000, 24000, 20

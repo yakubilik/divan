@@ -1,0 +1,404 @@
+"""Dictation on the call's audio path (talk/dictation.py), with no model loaded.
+
+The voice activity model is replaced by loudness and Whisper by a function of
+the audio's length, so what is held here is the engine's timing and order:
+previews while speaking, a final at each pause that reuses the recognition
+started at the pause, finals in the order spoken, `end` closing the phrase
+being said at once, and nothing heard over silence. Then the daemon's side:
+`mode: "dictate"` on `/talk` opens a dictation, never a call, and passes the
+engine's words to the phone.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from divan.talk import dictation as dict_mod
+from divan.talk import enginelink, models, wire
+
+RATE = models.RATE
+FRAME = RATE // 50                     # 20 ms, what the phone sends
+
+
+class LoudVad:
+    """Speech is anything loud: what Silero would say about a tone."""
+
+    WINDOW = models.Vad.WINDOW
+
+    def reset(self) -> None:
+        pass
+
+    def prob(self, window: np.ndarray) -> float:
+        return 1.0 if float(np.abs(window).max()) > 0.1 else 0.0
+
+
+class FakeStt:
+    """Words from the length of the audio: one word per 320 ms, so a longer
+    clip of the same phrase reads as more of it, as a preview does."""
+
+    def __init__(self, text: str = "one two three four five six seven eight nine ten eleven twelve",
+                 whole: bool = False):
+        self.words, self.whole = text.split(), whole
+        self.calls: list[tuple[int, str | None]] = []
+
+    def hear(self, pcm, langs, prefer, hints):
+        self.calls.append((len(pcm), (hints or {}).get(prefer)))
+        n = len(self.words) if self.whole else max(1, len(pcm) * 1000 // RATE // 320)
+        return models.Heard(" ".join(self.words[:n]), prefer, -0.2, 0.01, 1.2, 5)
+
+
+class FakeGpu:
+    """Runs each job on the next turn of the loop, as the GPU thread would
+    hand it back, and keeps the priorities it was given."""
+
+    def __init__(self):
+        self.prios: list[int] = []
+
+    def submit(self, prio, fn, *args, alive=None):
+        self.prios.append(prio)
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+
+        def run():
+            if not fut.cancelled():
+                fut.set_result(fn(*args) if alive is None or alive() else None)
+        loop.call_soon(run)
+        return fut
+
+
+def make(monkeypatch, stt: FakeStt | None = None, noise=()):
+    monkeypatch.setattr(models, "Vad", LoudVad)
+    sent: list[dict] = []
+
+    def send(data: bytes) -> None:
+        kind, payload = data[4], data[5:]
+        assert kind == wire.J
+        sent.append(json.loads(payload))
+    engine = SimpleNamespace(gpu=FakeGpu(), stt=stt or FakeStt())
+    d = dict_mod.Dictation(engine, send, {"call": "t", "lang": "en", "langs": ["en"], "codec": "pcm16",
+                                          "hint": "Divan", "noise": list(noise)})
+    return d, sent, engine
+
+
+async def stream(d, pattern: list[tuple[float, bool]]) -> None:
+    """Feed `pattern` (seconds, loud?) as the phone would, 20 ms at a time,
+    giving the loop a turn after each frame so recognitions come back while
+    the audio goes on, as they do on the real thing."""
+    t = getattr(d, "_test_t", 0)
+    for seconds, loud in pattern:
+        for _ in range(int(seconds * 50)):
+            pcm = (np.sin(np.arange(FRAME) / 3.0) * (12000 if loud else 30)).astype(np.int16)
+            d.feed(t, pcm.tobytes())
+            t += 20
+            await asyncio.sleep(0)
+    d._test_t = t
+
+
+async def settle():
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+def names(sent):
+    return [m["ev"] for m in sent]
+
+
+def test_words_appear_while_speaking_and_a_pause_makes_them_final(monkeypatch):
+    async def go():
+        d, sent, engine = make(monkeypatch)
+        await stream(d, [(0.3, False), (2.0, True)])
+        await settle()
+        interims = [m for m in sent if m["ev"] == "interim"]
+        assert len(interims) >= 2, "a preview every half second of speech"
+        assert all(m["n"] == 1 for m in interims)
+        lens = [len(m["text"].split()) for m in interims]
+        assert lens == sorted(lens), "a newer preview never shows less than an older one"
+        assert "final" not in names(sent), "nothing is final while the person is still talking"
+        await stream(d, [(0.6, False)])
+        await settle()
+        finals = [m for m in sent if m["ev"] == "final"]
+        assert len(finals) == 1 and finals[0]["n"] == 1 and finals[0]["text"]
+        assert finals[0]["dropped"] is None
+        assert isinstance(finals[0]["eos_t"], int) and 2200 <= finals[0]["eos_t"] <= 2400, \
+            "the end of speech on the phone's own clock"
+    asyncio.run(go())
+
+
+def test_the_final_is_the_recognition_started_at_the_pause(monkeypatch):
+    """Recognition starts after 64 ms of silence. If the pause holds, that is
+    the final: the phrase is not heard a second time, which is what puts the
+    words on screen well inside a second of the last one."""
+    async def go():
+        d, sent, engine = make(monkeypatch)
+        await stream(d, [(0.2, False), (1.0, True), (0.6, False)])
+        await settle()
+        finals = [m for m in sent if m["ev"] == "final"]
+        assert len(finals) == 1
+        final_jobs = [p for p in engine.gpu.prios if p == dict_mod.FINAL]
+        assert len(final_jobs) == 1, f"one final recognition, got {engine.gpu.prios}"
+        assert all(p in (dict_mod.FINAL, dict_mod.PREVIEW) for p in engine.gpu.prios)
+    asyncio.run(go())
+
+
+def test_speech_after_a_short_pause_continues_the_same_phrase(monkeypatch):
+    async def go():
+        d, sent, engine = make(monkeypatch)
+        await stream(d, [(0.2, False), (0.8, True), (0.15, False), (0.8, True), (0.6, False)])
+        await settle()
+        finals = [m for m in sent if m["ev"] == "final"]
+        assert [f["n"] for f in finals] == [1], "a 150 ms breath does not close a phrase"
+        assert finals[0]["speech_ms"] >= 1500
+    asyncio.run(go())
+
+
+def test_finals_go_out_in_the_order_spoken_and_carry_what_was_said(monkeypatch):
+    async def go():
+        d, sent, engine = make(monkeypatch)
+        await stream(d, [(0.2, False), (0.9, True), (0.6, False), (0.9, True), (0.6, False), (0.9, True)])
+        d.op({"op": "end"})
+        await settle()
+        finals = [m for m in sent if m["ev"] == "final"]
+        assert [f["n"] for f in finals] == [1, 2, 3]
+        assert names(sent)[-1] == "done" and sent[-1]["phrases"] == 3
+        # Each phrase after the first is recognised with what came before as Whisper's prompt.
+        prompts = [p for _, p in engine.stt.calls]
+        assert prompts[0] == "Divan"
+        assert any(p and p.startswith("Divan ") and finals[0]["text"] in p for p in prompts[1:])
+    asyncio.run(go())
+
+
+def test_end_finishes_the_phrase_being_said_at_once(monkeypatch):
+    async def go():
+        d, sent, engine = make(monkeypatch)
+        await stream(d, [(0.2, False), (1.2, True)])
+        d.op({"op": "end"})
+        await settle()
+        assert [m["ev"] for m in sent if m["ev"] in ("final", "done")] == ["final", "done"]
+        final = next(m for m in sent if m["ev"] == "final")
+        assert final["text"] and final["n"] == 1
+        # Audio after the end is not heard.
+        before = len(sent)
+        await stream(d, [(1.0, True), (0.6, False)])
+        await settle()
+        assert len(sent) == before
+    asyncio.run(go())
+
+
+def test_silence_and_noise_phrases_write_nothing(monkeypatch):
+    async def go():
+        d, sent, engine = make(monkeypatch, stt=FakeStt("Thanks for watching", whole=True), noise=["thanks for watching!"])
+        await stream(d, [(1.5, False)])
+        d.op({"op": "end"})
+        await settle()
+        assert names(sent) == ["done"], "silence is never sent to Whisper"
+        d, sent, engine = make(monkeypatch, stt=FakeStt("Thanks for watching", whole=True), noise=["thanks for watching!"])
+        await stream(d, [(0.2, False), (0.5, True), (0.6, False)])
+        d.op({"op": "end"})
+        await settle()
+        finals = [m for m in sent if m["ev"] == "final"]
+        assert finals and finals[0]["text"] == "" and finals[0]["dropped"] == "noise_phrase"
+        assert not [m for m in sent if m["ev"] == "interim"], "and no preview shows it either"
+    asyncio.run(go())
+
+
+# ── the daemon's side ──────────────────────────────────────────────────────
+@pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
+def test_a_dictation_needs_an_engine_that_can_dictate():
+    """An engine from before dictation would open a call for `mode: dictate`,
+    greet nobody and never send a word back: it is refused, in words."""
+    d = tempfile.mkdtemp(prefix="tk", dir="/tmp")
+    path = os.path.join(d, "e.sock")
+    opens: list[dict] = []
+
+    async def go(caps: list[str]):
+        async def handle(r, w):
+            opens.append(json.loads((await wire.read_frame(r))[1]))
+            w.write(wire.jframe({"ev": "ready", "voices": {}, "capabilities": caps}))
+            await w.drain()
+            await asyncio.sleep(0.2)
+            w.close()
+        server = await asyncio.start_unix_server(handle, path=path)
+        try:
+            return await enginelink.EngineLink(Path(d), path).open({"call": "x", "mode": "dictate"}, wait_s=5,
+                                                                   need=wire.DICTATION)
+        finally:
+            server.close()
+    try:
+        with pytest.raises(RuntimeError, match="dictation"):
+            asyncio.run(go([wire.CONFIRM_TIMELINE]))
+        call = asyncio.run(go([wire.CONFIRM_TIMELINE, wire.DICTATION]))
+        assert call and opens[-1]["mode"] == "dictate"
+        call.close()
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+        os.rmdir(d)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
+def test_the_engine_opens_a_dictation_for_mode_dictate(monkeypatch):
+    """The real engine's socket, models replaced: `mode: dictate` gets a
+    dictation that says it can, and audio comes back as words, not speech."""
+    from divan.talk import engine as engine_mod
+
+    async def ready(self):
+        self.stt = FakeStt()
+        self.ready.set()
+    monkeypatch.setattr(engine_mod.Engine, "load", ready)
+    monkeypatch.setattr(models, "Vad", LoudVad)
+    d = tempfile.mkdtemp(prefix="tk", dir="/tmp")
+    path = os.path.join(d, "e.sock")
+
+    async def go():
+        server = asyncio.ensure_future(engine_mod.serve(path))
+        for _ in range(100):
+            if os.path.exists(path):
+                break
+            await asyncio.sleep(0.02)
+        try:
+            call = await enginelink.EngineLink(Path(d), path).open(
+                {"call": "x", "mode": "dictate", "lang": "en", "langs": ["en"], "codec": "pcm16"},
+                wait_s=5, need=wire.DICTATION)
+            t = 0
+            for seconds, loud in ((0.2, False), (1.0, True)):
+                for _ in range(int(seconds * 50)):
+                    pcm = (np.sin(np.arange(FRAME) / 3.0) * (12000 if loud else 30)).astype(np.int16)
+                    call.audio(t, pcm.tobytes())
+                    t += 20
+            call.op("end")
+            got = []
+            async for kind, ev in call.events():
+                assert kind == "event", "a dictation never sends audio back"
+                got.append(ev)
+                if ev.get("ev") == "done":
+                    break
+            call.close()
+            return got
+        finally:
+            server.cancel()
+    try:
+        got = asyncio.run(go())
+        evs = [e["ev"] for e in got]
+        assert "final" in evs and evs[-1] == "done"
+        assert next(e for e in got if e["ev"] == "final")["text"]
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+        os.rmdir(d)
+
+
+class FakeWs:
+    def __init__(self, incoming: list[dict]):
+        self.out: list[dict] = []
+        self.incoming = list(incoming)
+        self.closed = None
+
+    async def send_text(self, s: str) -> None:
+        self.out.append(json.loads(s))
+
+    async def receive(self):
+        await asyncio.sleep(0.01)
+        if self.incoming:
+            return self.incoming.pop(0)
+        return {"type": "websocket.disconnect", "code": 1000}
+
+    async def close(self, code: int = 1000) -> None:
+        self.closed = code
+
+
+class FakeEngineCall:
+    def __init__(self, events: list[dict]):
+        self.ops: list[dict] = []
+        self.audio_in: list = []
+        self._events = events
+        self.closed = False
+        self.ended = asyncio.Event()
+
+    def op(self, op: str, **data) -> None:
+        self.ops.append({"op": op, **data})
+        if op == "end":
+            self.ended.set()
+
+    def audio(self, t, packet) -> None:
+        self.audio_in.append((t, packet))
+
+    async def events(self):
+        for ev in self._events:
+            if ev.get("ev") == "done":
+                await self.ended.wait()
+            yield "event", ev
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_the_daemon_passes_words_and_opens_no_claude(tmp_path):
+    """`mode: dictate` on `/talk`: the engine is opened as a dictation, the
+    phone's audio goes to it untouched, its words come back as `words`, and
+    `end` from the phone ends with `done`. No answering model is started."""
+    from divan.talk.service import TalkService
+    engine = FakeEngineCall([
+        {"ev": "speech", "on": True},
+        {"ev": "interim", "n": 1, "text": "hello"},
+        {"ev": "final", "n": 1, "text": "Hello there.", "eos_t": 900, "wait_ms": 420, "stt_ms": 300,
+         "speech_ms": 800, "dropped": None},
+        {"ev": "done", "phrases": 1},
+    ])
+    opened: list[tuple[dict, str]] = []
+
+    class Link:
+        async def open(self, cfg, wait_s=180.0, need=wire.CONFIRM_TIMELINE):
+            opened.append((cfg, need))
+            return engine
+
+        def done(self):
+            pass
+
+    server = SimpleNamespace(
+        cfg=SimpleNamespace(talk=True, talk_engine="/tmp/x.sock", devices={"dev1": object()}, talk_resident=True),
+        policy=SimpleNamespace(list_projects=lambda: [{"name": "shop"}]),
+        db=SimpleNamespace(get_chat=lambda cid: {"title": "Checkout bug"}),
+        _auth=lambda ws: (SimpleNamespace(id="dev1"), None))
+    svc = TalkService(server, tmp_path)
+    svc._link = Link()
+    frame = wire.pack_up(1, 0, b"\x00" * 640)
+    ws = FakeWs([{"type": "websocket.receive", "bytes": frame},
+                 {"type": "websocket.receive", "text": json.dumps({"t": "end"})}])
+
+    async def go():
+        await svc._dictate(ws, SimpleNamespace(id="dev1"),
+                           {"t": "hello", "mode": "dictate", "lang": "tr", "chat_id": "c1", "codecs": ["pcm16"]})
+    asyncio.run(go())
+    cfg, need = opened[0]
+    assert need == wire.DICTATION and cfg["mode"] == "dictate" and cfg["langs"] == ["tr", "en"]
+    assert "shop" in cfg["hint"] and "Checkout bug" in cfg["hint"]
+    assert engine.audio_in == [(0, b"\x00" * 640)] and {"op": "end"} in engine.ops
+    kinds = [m["t"] for m in ws.out]
+    assert kinds[0] == "ready" and ws.out[0]["mode"] == "dictate"
+    words = [m for m in ws.out if m["t"] == "words"]
+    assert [(w["text"], w["final"]) for w in words] == [("hello", False), ("Hello there.", True)]
+    assert words[1]["eos_t"] == 900
+    assert kinds[-1] == "done" and engine.closed and not svc.dictations
+
+
+def test_warm_starts_this_daemons_engine_and_leaves_a_shared_one(tmp_path, monkeypatch):
+    async def go():
+        link = enginelink.EngineLink(tmp_path)
+        started = []
+
+        async def start():
+            started.append(link.resident)
+        monkeypatch.setattr(link, "_start", start)
+        link.resident = True
+        assert await link.warm() == "started" and started == [True]
+        shared = enginelink.EngineLink(tmp_path, "/tmp/somebody.sock")
+        assert await shared.warm() == "shared"
+    asyncio.run(go())

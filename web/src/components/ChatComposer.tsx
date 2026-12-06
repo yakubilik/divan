@@ -33,6 +33,7 @@ import { Icon, P, Spinner, mono } from '../ui/kit';
 import { fileUrl } from '../lib/actions';
 import { appendSpeech, dictateLang, langName } from '../lib/dictate';
 import { MicButton, useMic } from './Mic';
+import { PlusMenu } from './PlusMenu';
 import type { Chat } from '../lib/protocol';
 
 /** A file attached to a box whose chat does not exist yet: the file itself, kept
@@ -115,13 +116,18 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2,
 export const FRESH = 'new';
 
 export function ChatComposer({ chat, hostKey, busy, sending, compact,
-                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef, intent }: {
+                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef, intent, controls }: {
   /** Null for New chat: the box before there is a chat (see the top). */
   chat: Chat | null; hostKey: string; busy: boolean; sending: boolean;
   /** Drawn for a 350 pt window: the same parts, one size down, and the line of
    *  keyboard hints dropped — there is no room for it and nobody reads it
    *  twice. */
   compact?: boolean;
+  /** The chat's settings, drawn at the right of the line under the box. Where
+   *  they are given, the keyboard hints give that line up to them; what a
+   *  dictation says while it runs still has its place at the left. Not drawn
+   *  in the compact box. */
+  controls?: React.ReactNode;
   /** New-chat choices are part of the retry identity; existing chats use their key. */
   intent?: Record<string, any>;
   /** Resolves only after the computer acknowledges the send. */
@@ -158,6 +164,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     else if (fieldRef) (fieldRef as React.MutableRefObject<HTMLTextAreaElement | null>).current = el;
   };
   const file = useRef<HTMLInputElement>(null);
+  const photo = useRef<HTMLInputElement>(null);
 
   const mic = useMic({
     hostKey, scopeKey: key, folder: chat?.cwd.split(/[/\\]/).pop(),
@@ -210,6 +217,12 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     if (e.clipboardData.getData('text/plain').trim()) return;
     e.preventDefault();
     addFiles(files);
+  };
+
+  // Cleared after every pick, so the same file chosen twice is still a change.
+  const picked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files?.length) addFiles(e.target.files);
+    e.target.value = '';
   };
 
   const onDrop = (e: React.DragEvent) => {
@@ -322,20 +335,20 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
           ? { padding: 6, borderRadius: R.composer, background: C.surface, border: `1px solid ${dragging ? C.accent : C.border}` }
           : { padding: '10px 10px 10px 12px', ...(dragging ? { borderColor: C.accent } : null) }),
       }}>
+        {/* Two pickers, one way in: Photo only narrows what the dialog
+            offers, and whatever either hands over is added the same way. */}
         <input
           ref={file} type="file" multiple name="attachments" style={{ display: 'none' }}
-          onChange={(e) => { if (e.target.files?.length) addFiles(e.target.files); e.target.value = ''; }}
+          onChange={picked}
         />
-        <button
-          type="button" onClick={() => file.current?.click()} title={t('chatCompAttachAFile')} aria-label={t('chatCompAttachAFile')}
-          style={{
-            width: disc, height: disc, borderRadius: disc / 2, flexShrink: 0, cursor: 'pointer',
-            background: C.surface2, border: `1px solid ${C.border}`,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-          }}
-        >
-          <Icon path={P.plus} size={compact ? 15 : 18} color={C.text} />
-        </button>
+        <input
+          ref={photo} type="file" multiple accept="image/*" name="photos" style={{ display: 'none' }}
+          onChange={picked}
+        />
+        <PlusMenu
+          press={press} glyph={compact ? 15 : 18}
+          onAttach={() => file.current?.click()} onPhoto={() => photo.current?.click()}
+        />
         <textarea
           ref={setRef} name="composer" aria-label={t('message')} value={shown} rows={1} autoFocus={autoFocus}
           onChange={(e) => setText(e.target.value)}
@@ -377,25 +390,51 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         </button>
       </div>
       {!compact && (
-        <div style={{ ...mono, fontSize: 11, color: C.faint, marginTop: 6, display: 'flex', gap: 16 }}>
-          {listening ? (
-            <>
-              {/* Not a hint any more: while it is listening this line is the one
-                  place that says it still is, and for how long. */}
-              <span style={{ color: C.accent }}>
-                {t('chatCompRecording', { clock: clock(mic.seconds) })}
-                {mic.writing ? t('chatCompWriting') : mic.engine === 'whisper' ? t('chatCompOnTheComputer') : ''}
-              </span>
-              <span>{t('chatCompOrSpaceToStop')}</span>
-              <span>{t('chatCompEscDiscards')}</span>
-            </>
-          ) : (
-            <>
-              <span>⏎ {busy ? t('chatCompQueue') : t('chatCompSend')}</span>
-              <span>{t('chatCompNewline')}</span>
-              {mic.availability && mic.availability !== 'none' && <span>{t('chatCompSpaceDictate')}</span>}
-              <span>{t('chatCompKCommandPalette')}</span>
-            </>
+        // One line under the box: what a dictation says at the left, the
+        // chat's settings at the right. Too narrow for both, it wraps — the
+        // settings stay at the right of their own line — and never runs out
+        // past the box.
+        <div data-composer-foot="" style={{
+          display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 16, rowGap: 2,
+          marginTop: controls ? 4 : 6, minWidth: 0,
+        }}>
+          {(listening || !controls) && (
+            // It takes what the settings leave of the line and wraps inside
+            // that, so a dictation starting does not move them; only where
+            // that is less than a few words do the settings go under it.
+            <div data-composer-hints="" style={{
+              ...mono, fontSize: 11, color: C.faint, display: 'flex', flexWrap: 'wrap', columnGap: 16, rowGap: 2,
+              flex: '1 1 120px', minWidth: 0,
+            }}>
+              {listening ? (
+                <>
+                  {/* Not a hint any more: while it is listening this line is the one
+                      place that says it still is, and for how long. */}
+                  <span data-composer-recording="" style={{ color: C.accent }}>
+                    {t('chatCompRecording', { clock: clock(mic.seconds) })}
+                    {mic.writing ? t('chatCompWriting') : mic.engine === 'whisper' ? t('chatCompOnTheComputer') : ''}
+                  </span>
+                  <span>{t('chatCompOrSpaceToStop')}</span>
+                  <span>{t('chatCompEscDiscards')}</span>
+                </>
+              ) : (
+                // Only where there are no settings to show (a question's
+                // window drawn large): elsewhere, New chat included, the keys
+                // give their line up to them.
+                <>
+                  <span>⏎ {busy ? t('chatCompQueue') : t('chatCompSend')}</span>
+                  <span>{t('chatCompNewline')}</span>
+                  {mic.listens && <span>{t('chatCompSpaceDictate')}</span>}
+                  <span>{t('chatCompKCommandPalette')}</span>
+                </>
+              )}
+            </div>
+          )}
+          {!!controls && (
+            <div data-chat-controls="" role="group" aria-label={t('chatSettings')} style={{
+              display: 'flex', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end',
+              columnGap: 2, rowGap: 2, marginLeft: 'auto', minWidth: 0, maxWidth: '100%',
+            }}>{controls}</div>
           )}
         </div>
       )}

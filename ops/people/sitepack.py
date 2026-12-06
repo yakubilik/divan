@@ -148,6 +148,19 @@ MESSAGES_DEFAULT: dict = {
             "This is an example, not a real clean-up. Run no command. Only write: \"{question}\" "
             "and below it one line: \"~/example-file.zip, 3 GB, an old download\"."),
     },
+    # A new production request, said to the admin by their Hermes in its home
+    # chat (requests_admin.py notify): one `notice` per request, blank lines
+    # between, and `notice_more` when there were more than fit in one message.
+    "requests": {
+        "notice_title": "Production requests",
+        "notice": (
+            "New production request from {person}, for {repo}: \"{title}\"\n\n"
+            "In their words: {why}\n\n"
+            "- Look closer: `{show}`\n"
+            "- Approve: `{approve}`\n"
+            "- Reject: `{reject}`"),
+        "notice_more": "...and {count} more: `{list}` lists them all.",
+    },
 }
 
 
