@@ -100,7 +100,10 @@ def test_a_turn_gets_its_own_answer_and_a_late_one_is_not_the_next_turns(fake):
         t = Talker("rules", dict(os.environ))
         await t.start()
         seen: list[str] = []
-        line, first = await t.ask("hello", seen.append, timeout=ANSWER_S)
+        # The first turn also waits for the process to start, as the call's
+        # warm-up question does (WARM_S): on a busy computer starting Python
+        # alone can take longer than the turn's TIMEOUT_S.
+        line, first = await t.ask("hello", seen.append, timeout=talker_mod.WARM_S)
         assert line == "SAY you said hello" and first is not None and seen[-1] == line
         # a stalled answer is given up on, in a call's time, and interrupted
         t0 = time.monotonic()
