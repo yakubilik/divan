@@ -628,7 +628,12 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
           // before the next greeting. A name somebody gave is left alone.
           const now = get().hosts[key]?.cfg;
           const named = now && !now.via && now.name === now.host && r.host?.name ? String(r.host.name) : null;
-          if (named) saveHosts(loadHosts().map((h) => (hostKey(h) === key ? { ...h, name: named } : h)));
+          // Only a computer still kept is renamed: a greeting that lands after
+          // the pairings were cleared must not write an empty list back.
+          const kept = named ? loadHosts() : [];
+          if (kept.some((h) => hostKey(h) === key)) {
+            saveHosts(kept.map((h) => (hostKey(h) === key ? { ...h, name: named! } : h)));
+          }
           patch(set, key, (slot) => ({
             ...slot, cfg: named ? { ...slot.cfg, name: named } : slot.cfg,
             info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
