@@ -635,7 +635,7 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 /* Filters and Display: a pill that keeps its place, and the same pill in a layer
    over it which is what grows. */
 .dv-cb-slot{position:relative;display:flex;flex:none}
-.dv-cb-pill{box-sizing:border-box;height:34px;padding:0 14px;border:0;border-radius:var(--radius-pill);background:transparent;display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:var(--ink-2);white-space:nowrap;text-align:left}
+.dv-cb-pill{box-sizing:border-box;height:34px;padding:0 14px;border:0;border-radius:var(--radius-pill);background:transparent;display:inline-flex;align-items:center;gap:7px;font-size:13px;line-height:20px;font-weight:500;color:var(--ink-2);white-space:nowrap;text-align:left}
 .dv-cb-pill:hover,.dv-cb-pill[aria-expanded="true"]{color:var(--ink)}
 .dv-cb-ghost{visibility:hidden}
 .dv-cb-liquid{position:absolute;left:0;top:0;pointer-events:none}
