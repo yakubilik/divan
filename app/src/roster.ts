@@ -107,6 +107,11 @@ export function anchorKey(items: TimelineItem[], at: string | undefined, since?:
     }
     return null;
   }
+  // A handover push (`tap.ts`): the card of that handover, by its id.
+  if (at?.startsWith('handover:')) {
+    const id = at.slice('handover:'.length);
+    return items.find((it) => it.kind === 'handover' && it.data?.handover_id === id)?.key ?? null;
+  }
   if (at === 'news') {
     const after = Number(since);
     if (!Number.isFinite(after)) return null;

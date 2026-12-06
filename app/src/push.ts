@@ -50,9 +50,10 @@ Notifications.setNotificationHandler({
     const chatId = (n.request.content.data as any)?.chat_id;
     // Announcing a chat the user is already reading is noise; everything else
     // gets a banner, including while the app is open.
-    // A captcha is never muted: it waits on a person's hands, and the chat's
-    // own bar is easy to miss while reading.
-    const captcha = (n.request.content.data as any)?.kind === 'captcha';
+    // A captcha or any other handover is never muted: it waits on a person's
+    // hands, and a card further up the chat is easy to miss while reading.
+    const kind = (n.request.content.data as any)?.kind;
+    const captcha = kind === 'captcha' || kind === 'handover';
     const mute = !captcha && !!chatId && chatId === onScreen && AppState.currentState === 'active';
     return { shouldShowBanner: !mute, shouldShowList: true, shouldPlaySound: !mute, shouldSetBadge: false };
   },
