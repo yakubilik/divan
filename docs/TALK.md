@@ -782,7 +782,44 @@ thing.
 
 ### Measured in the web panel
 
-MEASURED-PLACEHOLDER
+7 December 2026, this computer, a throwaway daemon on loopback (its own
+`DIVAN_HOME`, `demo = true`) with the engine warm, the panel built from this
+tree and opened in headless Chrome 158 by `web/scripts/e2e-dictate-browser.mjs`.
+The phrase: 7.0 s of Turkish made with macOS `say` (the request to fix the
+payment page's bug, open a branch, run the tests and write a short summary),
+with 1 s of silence before it and 3.2 s after, 16 kHz mono. The two taps are
+mouse presses on the new-chat composer's microphone button.
+
+Chrome's own fake microphone (`--use-file-for-fake-audio-capture`) cannot be
+used here: a headless Chrome started from a background session on this Mac
+gets no audio device (`getUserMedia` waits on a permission nobody can give,
+and an `AudioContext` never starts). So the script gives the page a
+microphone before the panel's code runs, which hands the panel the
+recording's samples 128 at a time at the pace they were spoken. Everything
+after that is the panel's and the daemon's. The browser's own capture, a few
+tens of milliseconds on a real microphone, is not in these numbers.
+
+**With an image model on the GPU** (a FLUX batch held the GPU the whole hour;
+load average 10-31). 12 dictations:
+
+| | measured |
+|---|---|
+| tap to the start sound | 1-31 ms, under 10 ms in 9 of 12 |
+| tap to `ready` | 54-368 ms, the daemon's part 1-95 ms; 2-18 frames heard before `ready`, all sent once it came, in order |
+| frames | `pcm16`, 20 ms, numbered from 1 with no gap in all 12 |
+| first words in the box | 2.3-6.9 s after the first word |
+| last word to the final's arrival | 1.4-6.1 s in the 6 dictations whose final came; the engine's own count of the same was 1.3-6.0 s, so the socket and the panel added 83-108 ms |
+| last word to the final in the box | 1.8-6.1 s: the reveal adds up to 0.4 s when the final brings words no preview had shown |
+| stop tap to the stop sound | 0 ms (the same press) |
+| stop tap to `done` | 17-67 ms where the final was in; 2.2-2.9 s where it was still being written |
+| the words | right but for "branch aç" (open a branch), written as two other Turkish words. The panel's list of names is 870 characters here and its work words come last; Whisper is given the first 600, as over `POST /dictate`. The phone's script, with the computer's own shorter list, wrote "branch-aç" |
+
+In the other 6 the engine had not finished the phrase 4 s after the stop,
+and the panel gave up waiting as the phone does: the box kept the preview it
+had shown. The phone's own script (`dictate_phone.py`) against the same
+daemon in the same minutes took 2.3-6.5 s from the last word to the final,
+and 0.6 s once, so the time was the engine's, waiting for the GPU, and not
+the panel's.
 
 ## Language packs
 
