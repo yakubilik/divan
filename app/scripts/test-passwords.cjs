@@ -97,6 +97,9 @@ const LIST = {
       shared: true, collections: ['Home'], edit: false, revised: '', password: LEAK, notes: LEAK },
     { id: 'i3', name: 'Mail', username: 'yakup', uri: 'javascript:alert(1)', has_password: true, has_notes: false,
       shared: false, collections: [], edit: true, revised: '' },
+    // Its collection hides the password from this account.
+    { id: 'i4', name: 'Payroll', username: 'finance', uri: 'https://pay.example', has_password: true, has_notes: true,
+      shared: true, collections: ['Office'], edit: false, view_password: false, revised: '' },
   ],
   collections: [
     { id: 'c1', name: 'Home', org: 'Family', read_only: false },
@@ -162,7 +165,7 @@ const saved = () => asked.filter(([type]) => type === 'vault.save').map(([, data
     check('every item is a row with its name and its username',
       ['GitHub', 'yakup@example.com', 'Router', 'admin', 'Mail'].every((s) => w.includes(s)), w);
     check('a shared item carries the mark with its collection; an own one does not',
-      w.includes('pwShared · Home') && (w.match(/pwShared/g) || []).length === 1, w);
+      w.includes('pwShared · Home') && w.includes('pwShared · Office') && (w.match(/pwShared/g) || []).length === 2, w);
     check('no password and no notes are drawn, not even ones the daemon sent in the list',
       !json.includes(LEAK) && !json.includes(REVEALED) && !json.includes(NOTES) && !w.includes('pwPassword'), json.slice(0, 200));
     check('the items that did not decrypt are one quiet line', w.includes('pwUnreadable'), w);
@@ -198,10 +201,17 @@ const saved = () => asked.filter(([type]) => type === 'vault.save').map(([, data
     daemon({ 'vault.list': fail('vault_unreachable', 'the vault server does not answer (refused)') });
     r = await mount(h(Passwords));
     const retry = r.root.findAll((n) => n.props.label === 'tryAgain' && typeof n.props.onPress === 'function')[0];
-    check('any other error says its message and offers to try again',
-      words(r).includes('the vault server does not answer (refused)') && !!retry, words(r));
+    check('any other error says its message in plain words, from the app\'s error table, and offers to try again',
+      words(r).includes('The password vault cannot be reached.') && !!retry, words(r));
+    r.unmount();
+    daemon({ 'vault.list': fail('vault_from_the_future', 'something new went wrong') });
+    r = await mount(h(Passwords));
+    check('a code the app does not know shows the daemon\'s own message', words(r).includes('something new went wrong'), words(r));
+    r.unmount();
+    daemon({ 'vault.list': fail('vault_unreachable', 'the vault server does not answer (refused)') });
+    r = await mount(h(Passwords));
     daemon();
-    await press(() => retry.props.onPress());
+    await press(() => r.root.findAll((n) => n.props.label === 'tryAgain' && typeof n.props.onPress === 'function')[0].props.onPress());
     check('…and trying again draws the list', words(r).includes('GitHub'), words(r));
     r.unmount();
 
@@ -273,6 +283,14 @@ const saved = () => asked.filter(([type]) => type === 'vault.save').map(([, data
     check('an http(s) address opens; any other is text', opens.length === 1 && noOpen.length === 0
       && words(js).includes('javascript:alert(1)'));
     js.unmount();
+
+    R.params.set({ id: 'i4' });
+    asked = [];
+    const hid = await mount(h(Password));
+    check('an item whose password its collection hides offers no Show and no Copy for it, says so, and asks nothing',
+      button(hid, 'pwShow').length === 0 && button(hid, 'pwCopy').length === 1 && words(hid).includes('errVaultHidden')
+      && !words(hid).includes('••••') && !asked.some(([type]) => type === 'vault.reveal'), words(hid));
+    hid.unmount();
 
     stand({ conn: 'offline' });
     daemon();

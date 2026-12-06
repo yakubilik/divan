@@ -89,9 +89,11 @@ export default function Password() {
 
   const link = item ? safeUrl(item.uri) : null;
   // Show is offered wherever the answer has something in it: notes come with
-  // the password, and an item can have notes and no password.
-  const canShow = online && !!(item?.has_password || item?.has_notes);
-  const canCopy = online && !!item?.has_password;
+  // the password, and an item can have notes and no password. An item whose
+  // collection hides its password has no answer for this account at all.
+  const hidden = item?.view_password === false;
+  const canShow = online && !hidden && !!(item?.has_password || item?.has_notes);
+  const canCopy = online && !hidden && !!item?.has_password;
   return (
     <Shell place="machine">
       <ScrollView contentContainerStyle={{ flexGrow: 1, paddingTop: 8, paddingHorizontal: 16, paddingBottom: 32, gap: 10 }}>
@@ -113,8 +115,9 @@ export default function Password() {
               <Value first label={T('pwUsername')} value={item.username || '–'}
                 right={item.username ? <RowButton label={copied === 'username' ? T('copied') : T('pwCopy')}
                   onPress={() => void copyUsername()} /> : null} />
-              <Value label={T('pwPassword')} value={secret ? secret.password || '–' : item.has_password ? DOTS : '–'}
-                spaced={!secret} lines={secret ? 0 : 1}
+              <Value label={T('pwPassword')} quiet={hidden}
+                value={hidden ? T('errVaultHidden') : secret ? secret.password || '–' : item.has_password ? DOTS : '–'}
+                spaced={!secret && !hidden} lines={secret || hidden ? 0 : 1}
                 right={canShow ? (
                   <View style={{ flexDirection: 'row', gap: 6 }}>
                     <RowButton label={T(secret ? 'pwHide' : 'pwShow')} busy={busy === 'show'} onPress={() => void show()} />
@@ -128,7 +131,7 @@ export default function Password() {
                 <Value label={T('pwAddress')} value={item.uri} openLabel={link ? T('pwOpenAddress') : undefined}
                   onPress={link ? () => void Linking.openURL(link).catch(fail) : undefined} />
               )}
-              {item.has_notes && (
+              {item.has_notes && !hidden && (
                 <Value label={T('pwNotes')} value={secret ? secret.notes : T('pwNotesHidden')} quiet={!secret}
                   lines={secret ? 0 : 1} />
               )}

@@ -980,6 +980,18 @@ const en = {
   pwNotSetUpBody: "It is set up under [vault] in the computer's config.toml.",
   pwUnreadable: '{n} unreadable, left out', pwOfflineCopy: 'offline · the last copy, read only',
   pwGone: 'This item is not in the vault any more.',
+  // the vault's error codes (daemon/divan/vault.py), in words for a person rather than a developer
+  errVaultNotSetUp: 'There is no password vault on this computer.',
+  errVaultUnreachable: 'The password vault cannot be reached.',
+  errVaultAuth: "This computer's vault account could not be opened.",
+  errVaultNoPassword: "The vault's master password is not saved on this computer.",
+  errVaultKdf: 'This vault account is protected in a way Divan cannot open yet.',
+  errVaultMissing: 'This item is not in the vault any more.',
+  errVaultReadOnly: 'You can only view this item, not change it.',
+  errVaultHidden: "This item's password is hidden from you.",
+  errVaultInvalid: 'The vault did not accept this item as it is.',
+  errVaultRefused: 'The vault server refused this.',
+  errVaultCrypto: 'This item could not be opened with this account.',
   // Composed lines: counts, ages and sentences built around a figure.
   scrCouldNotAsk: 'Could not ask the computer about its screen',
   scrClipboardTooLong: 'That is {n} characters; the clipboard takes {max} at most.',
@@ -1171,6 +1183,10 @@ const ERR_KEYS: Record<string, Key> = {
   terminal_disabled: 'errTerminalDisabled',
   restarting: 'errRestarting', no_supervisor: 'errNoSupervisor', not_restarting: 'errNotRestarting',
   bad_ticket: 'errBadTicket',
+  vault_not_set_up: 'errVaultNotSetUp', vault_unreachable: 'errVaultUnreachable', vault_auth: 'errVaultAuth',
+  vault_no_password: 'errVaultNoPassword', vault_kdf: 'errVaultKdf', vault_missing: 'errVaultMissing',
+  vault_read_only: 'errVaultReadOnly', vault_hidden: 'errVaultHidden', vault_invalid: 'errVaultInvalid',
+  vault_refused: 'errVaultRefused', vault_crypto: 'errVaultCrypto',
   // `ustabasi_refused` is deliberately absent: the queue's CLI answers in its
   // own words ("ustabasi is not installed on this machine", "note too long"),
   // and a sentence of ours in its place would say less than it does. So is

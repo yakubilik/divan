@@ -19,7 +19,12 @@ export interface VaultItem {
   /** In an organization's collection, seen by every member given it. */
   shared: boolean; collections: string[];
   /** False: this account may only read it. */
-  edit: boolean; revised: string;
+  edit: boolean;
+  /** False: its collection hides the password from this account, and
+   *  `vault.reveal` refuses it (`vault_hidden`). Absent from a daemon that
+   *  predates it, which hid nothing. */
+  view_password?: boolean;
+  revised: string;
 }
 export interface VaultCollection { id: string; name: string; org: string; read_only: boolean }
 export interface VaultList { items: VaultItem[]; collections: VaultCollection[]; unreadable: number }
