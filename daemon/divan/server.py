@@ -5803,8 +5803,8 @@ class Server:
         if d.get("agent_id") or d.get("chat_id"):
             agent = (await self._resident_for(d))["agent_id"]
         routines = [r for r in self.db.residents.routines(agent) if r["created_by"] not in residentsmod.HIDDEN]
-        runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20)))
-        runs = [r for r in runs if r.get("created_by") != "digest"]
+        runs = self._titled(self.db.residents.runs(agent_id=agent, limit=int(d.get("limit") or 20),
+                                                   own=agent is not None))
         out = []
         for r in routines:
             row = residentsmod.routine_public(r)
@@ -6111,19 +6111,23 @@ class ResidentHost(residentsmod.Host):
             raise RuntimeError("Hermes Agent is not installed, so the agents have no memory to keep")
         wanted: list[dict] = []
         seen: set[str] = set()
-        ids = [r["agent_id"] for r in srv.db.residents.residents()]
-        ids += [c.get("agent_id") for c in srv.db.list_chats(include_archived=True)]
-        for aid in ids:
-            if not aid or _agentless(aid) or not agent_memory.has_own(aid) or aid in seen:
+        # Each agent with the folder it runs in: a repository's agent has one store per folder.
+        pairs = [(r["agent_id"], r.get("cwd")) for r in srv.db.residents.residents()]
+        pairs += [(c.get("agent_id"), c.get("cwd")) for c in srv.db.list_chats(include_archived=True)]
+        for aid, cwd in pairs:
+            if not aid or _agentless(aid):
                 continue
-            seen.add(aid)
+            where = agent_memory.store_of(aid, cwd)
+            if where is None or where in seen:
+                continue
+            seen.add(where)
             res = srv.db.residents.resident(aid) or {}
             try:
                 found = agents.find(aid, srv._account(res.get("account_id"), res.get("provider") or "claude").home,
-                                    res.get("cwd")) or {}
+                                    cwd) or {}
             except Exception:
                 found = {}
-            wanted.append({"id": aid, "label": res.get("label") or found.get("label"),
+            wanted.append({"id": aid, "cwd": cwd, "label": res.get("label") or found.get("label"),
                            "about": found.get("description") or ""})
         d = await asyncio.to_thread(agent_memory.digest_prompt, srv.db, wanted, since, now)
         log.info("memory digest: %d chat(s) since %s for %d agent(s)%s", d.chats,

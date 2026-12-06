@@ -34,12 +34,13 @@ Where this differs from a tool called inside Hermes's own loop, and why:
 
 The same server gives the app's other agents a memory of their own
 (`agent_memory.py`). With `DIVAN_AGENT_MEMORY` set to a folder, it serves
-Hermes's `memory` tool and nothing else, and the agent's notes (Hermes's
-`MEMORY.md`) are read from and written to that folder, while the user profile
-(`USER.md`) stays the one in Hermes's home that every agent shares. With
+Hermes's `memory` tool and nothing else, for the agent's notes (Hermes's
+`MEMORY.md`), read from and written to that folder; the user profile
+(`USER.md`) stays the one in Hermes's home that every agent shares, shown to
+the agent and never written by it, in a chat or in its review. With
 `DIVAN_AGENT_DIGEST` set to a file that names several such folders, `memory`
 takes one more argument, `agent`, which picks the folder a call writes to:
-that is the nightly digest's. Nothing of Hermes's store is reimplemented for
+that is the nightly digest's, the one writer of the profile besides Hermes. Nothing of Hermes's store is reimplemented for
 either: Hermes's `MemoryStore` reads the path of each file from one function
 of its own (`_path_for`, the one Hermes's own tests replace), and that
 function alone is pointed elsewhere, so the budget, the duplicate and threat
@@ -104,6 +105,28 @@ DIGEST_ENV = "DIVAN_AGENT_DIGEST"
 #: What a call of the digest's `memory` names an agent by.
 AGENT_ARG = "agent"
 
+#: Said to an agent of its `memory` tool, after Hermes's own description.
+AGENT_TOOL_NOTE = (
+    " Here this tool keeps this agent's own notes and nothing else: target 'memory'. The user "
+    "profile is shown read-only; a nightly digest of the owner's chats keeps it. This agent has "
+    "no skills, so the owner's preferences and corrections for its work go in its notes.")
+#: An agent's answer to a write into the user profile.
+PROFILE_REFUSED = (
+    "The user profile is read-only here: a nightly digest of the owner's chats keeps it, for all "
+    "the owner's agents. Save this in your own notes instead (target 'memory'). Nothing was written.")
+AGENT_INSTRUCTIONS = (
+    "Hermes Agent's persistent memory, kept for this agent alone: memory writes this agent's own "
+    "notes, which every one of its sessions starts with.")
+DIGEST_INSTRUCTIONS = (
+    "Hermes Agent's persistent memory of each of the owner's agents: memory writes the notes of "
+    "the agent it names, or the owner's profile, which every agent reads.")
+
+
+def instructions() -> str:
+    if digest_agents() is not None:
+        return DIGEST_INSTRUCTIONS
+    return AGENT_INSTRUCTIONS if agent_dir() else INSTRUCTIONS
+
 
 def review_scopes() -> set[str]:
     return {x for x in os.environ.get(REVIEW_ENV, "").split(",") if x in ("memory", "skills")}
@@ -136,7 +159,9 @@ def offered() -> tuple[str, ...]:
 
 #: The folder the agent's notes of the call being answered go to; None: Hermes's own.
 _routed: list[str | None] = [None]
+#: Held while a digest's call has `_routed` pointed at one agent; set once the store is.
 _routing = None
+_route_once = threading.Lock()
 
 
 def route_memory() -> str:
@@ -145,11 +170,16 @@ def route_memory() -> str:
     why it could not be: a store without the one function this replaces is a
     Hermes this was not written for, and the agent gets no memory rather
     than Hermes's own."""
-    global _routing
     if not agent_dir() and digest_agents() is None:
         return ""
-    if _routing is not None:
-        return ""
+    with _route_once:
+        if _routing is not None:
+            return ""
+        return _route()
+
+
+def _route() -> str:
+    global _routing
     from pathlib import Path
 
     from tools import memory_tool as mt
@@ -166,9 +196,9 @@ def route_memory() -> str:
             return Path(folder) / "MEMORY.md"
         return hermes_path(target)
 
+    _routed[0] = agent_dir()
     cls._path_for = staticmethod(_path_for)
     _routing = threading.Lock()
-    _routed[0] = agent_dir()
     return ""
 
 
@@ -196,7 +226,20 @@ def definitions() -> dict[str, dict[str, Any]]:
     agents = digest_agents()
     if agents and "memory" in out:
         out["memory"] = _with_agent(out["memory"], sorted(agents))
+    elif agents is None and agent_dir() and "memory" in out:
+        out["memory"] = _notes_only(out["memory"])
     return out
+
+
+def _notes_only(spec: dict[str, Any]) -> dict[str, Any]:
+    """Hermes's memory tool as an agent has it: its own notes, the one
+    target, as Hermes narrows the tool when only that store is on (its review
+    prompt then uses the one target the schema lists)."""
+    params = json.loads(json.dumps(spec.get("parameters") or {"type": "object", "properties": {}}))
+    target = params.setdefault("properties", {}).setdefault("target", {"type": "string"})
+    target["enum"] = ["memory"]
+    target["description"] = "This agent's own notes: the one store this tool writes here."
+    return {**spec, "parameters": params, "description": (spec.get("description") or "") + AGENT_TOOL_NOTE}
 
 
 def _with_agent(spec: dict[str, Any], names: list[str]) -> dict[str, Any]:
@@ -265,6 +308,10 @@ def call(name: str, args: dict[str, Any]) -> str:
         agents = digest_agents()
         if agents is not None:
             return _digest_memory(args, agents)
+        if agent_dir() and args.get("target") == "user":
+            # An agent's notes are its own; what holds for the owner everywhere
+            # is the digest's to keep, so that one agent's lesson is not every agent's.
+            return json.dumps({"success": False, "error": PROFILE_REFUSED})
         # Every parameter is handed over, present or not, as Hermes's own
         # executor does: a call with no `target` is then refused by Hermes
         # instead of quietly landing in the default store.
@@ -349,9 +396,12 @@ def prompt_section() -> dict[str, Any]:
         return digest_section()
     names = set(definitions())
     memory_on, profile_on = get_builtin_memory_store_flags() if "memory" in names else (False, False)
+    # An agent's chat is shown the profile and writes only its notes: Hermes's
+    # guidance for a notes-only memory, and a review of the notes alone.
+    writes_profile = profile_on and not agent_dir()
     guidance = []
-    if memory_on or profile_on:
-        guidance.append(pb.build_memory_guidance(memory_on, profile_on,
+    if memory_on or writes_profile:
+        guidance.append(pb.build_memory_guidance(memory_on, writes_profile,
                                                  skill_manage_available="skill_manage" in names))
     if "session_search" in names:
         guidance.append(pb.SESSION_SEARCH_GUIDANCE)
@@ -365,7 +415,7 @@ def prompt_section() -> dict[str, Any]:
     return {"tools": sorted(names), "guidance": " ".join(g for g in guidance if g),
             "memory": [b for b in blocks if b], "skills": skills_index(names),
             "cannot_serve": cannot_serve(),
-            "review": review_settings(names, memory_on or profile_on)}
+            "review": review_settings(names, memory_on or writes_profile)}
 
 
 def digest_section() -> dict[str, Any]:
@@ -523,7 +573,7 @@ async def serve() -> None:
         return types.CallToolResult(content=[types.TextContent(type="text", text=result)],
                                     is_error=failed(result))
 
-    server = Server(SERVER_NAME, instructions=INSTRUCTIONS,
+    server = Server(SERVER_NAME, instructions=instructions(),
                     on_list_tools=list_tools, on_call_tool=call_tool)
     if review_scopes():
         # As Hermes's review fork does before it runs: every call is then a

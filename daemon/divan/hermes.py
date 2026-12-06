@@ -164,7 +164,8 @@ class Brain:
     #: the chat's only memory: the tool's own is turned off (`providers`).
     memory: bool = False
     #: Not Hermes but another agent's memory, kept through Hermes's
-    #: (`agent_memory.py`): the agent's name there. Such a chat has no skills.
+    #: (`agent_memory.py`): the agent's store there (`agent_memory.store_of`),
+    #: or the digest's id. Such a chat has no skills.
     agent: str | None = None
 
 

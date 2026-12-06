@@ -762,13 +762,18 @@ class Store:
         self._write(f"UPDATE routine_runs SET {cols} WHERE id=?", (*fields.values(), run_id))
 
     def runs(self, routine_id: str | None = None, agent_id: str | None = None,
-             limit: int = 20) -> list[dict]:
+             limit: int = 20, own: bool = True) -> list[dict]:
+        """The newest runs of a routine, of an agent, or of all. `own` False
+        leaves out the daemon's own jobs (`OWN_PREFIX`) before the limit."""
         if routine_id:
             return self._all("SELECT * FROM routine_runs WHERE routine_id=? ORDER BY id DESC LIMIT ?",
                              (routine_id, limit))
         if agent_id:
             return self._all("SELECT * FROM routine_runs WHERE agent_id=? ORDER BY id DESC LIMIT ?",
                              (agent_id, limit))
+        if not own:
+            return self._all("SELECT * FROM routine_runs WHERE agent_id NOT LIKE ? ORDER BY id DESC LIMIT ?",
+                             (OWN_PREFIX + "%", limit))
         return self._all("SELECT * FROM routine_runs ORDER BY id DESC LIMIT ?", (limit,))
 
     def running(self) -> list[dict]:

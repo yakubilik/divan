@@ -135,20 +135,29 @@ folder, and the one function Hermes's `MemoryStore` reads a file's path from
 (`_path_for`) is pointed there for the agent's notes. Everything else is
 Hermes's: the budget, the checks, the locks, the blocks in the prompt.
 
-- **Whose.** One store per agent, named after its definition file, in this
-  app's home (`agent-memory/<name>/MEMORY.md`), so a chat moved to another
-  sign-in keeps it. Hermes keeps Hermes's own; the agent creator has none.
+- **Whose.** One store per agent, in this app's home
+  (`agent-memory/<store>/MEMORY.md`). An agent of the owner's own
+  (`user:x`) keeps one, the same on every sign-in, so a chat moved to
+  another sign-in keeps it. An agent a repository carries (`project:x`, or
+  any `x` in a folder whose `.claude/agents/x.md` is the one that runs
+  there) keeps one per folder: never the owner's same-named agent's, never
+  another repository's. A name in other letters gets a store of its own too.
+  Hermes keeps Hermes's own; the agent creator has none.
 - **The profile.** The owner's profile is Hermes's `USER.md`, one for the
-  person: Hermes and every agent read and write the same one.
+  person. Every agent's chat is shown it, and no agent writes it: what holds
+  for the owner everywhere is the nightly digest's to keep (below), so a
+  preference told to one agent does not land in every agent's prompt.
 - **What the chat gets.** After its own definition, a line saying where its
-  memory is, Hermes's guidance for the memory tool, and its notes and the
-  profile as Hermes renders them. One tool, `memory`, which writes its own
-  notes or the profile and nothing else. Claude Code's own memory is off for
-  the chat, as for Hermes; a write is asked about, as Hermes's is.
+  memory is, Hermes's guidance for a notes-only memory (and that, having no
+  skills, its notes are where the owner's preferences for its job go), its
+  notes and the profile as Hermes renders them. One tool, `memory`, offered
+  with the one target `memory`, as Hermes offers it when only that store is
+  on; a write to `user` is refused and says why. Claude Code's own memory is
+  off for the chat, as for Hermes; a write is asked about, as Hermes's is.
 - **The review.** The same review after a turn as a Hermes chat's, on
-  Hermes's memory counter and with Hermes's memory review prompt; it writes
-  to the same two places. These chats have no skills, so there is no skill
-  review.
+  Hermes's memory counter and with Hermes's memory review prompt, told that
+  the tool writes the agent's notes only; it writes there and nowhere else.
+  These chats have no skills, so there is no skill review.
 - **The budget.** Hermes's `memory.memory_char_limit` and
   `memory.user_char_limit`: a write that would pass one is refused with the
   entries to fold it into, as in Hermes.
@@ -157,20 +166,27 @@ Hermes's: the budget, the checks, the locks, the blocks in the prompt.
 
 A review sees one chat. Once a day, at `memory_digest` in the daemon's
 config (`"23:00"` by default, `"off"` for never), a background run reads what
-the owner said in every chat since the last digest that worked, from this
-app's own record of the chats, and keeps in each agent's notes the
+was said in every chat the owner spoke in since the last digest that worked,
+from this app's own record of the chats, and keeps in each agent's notes the
 corrections, preferences and facts that matter to that agent's job, and in
 the profile what holds for the owner everywhere. It is shown each store with
 how full it is, and asked to fold and replace rather than add. Its `memory`
 tool takes one more argument, `agent`, and writes nowhere else.
 
+It reads the oldest first, up to a fixed size. A day with more than that
+(one long chat is enough) is not cut short: the run records how far it read,
+and the next one reads on from there, so nothing is skipped and nothing read
+twice.
+
 It is a routine of the scheduler (`residents.py`): it fires once per day, a
 night the computer was off past the grace window is skipped with one row
 and never replayed, and it is kept out of the owner's lists. A run that
 worked says nothing. A run that failed says so once, in a chat of its own
-called "Memory digest", with a push. A night with nothing said starts
-nothing. Each person's daemon digests only its own chats into its own
-agents' memory.
+called "Memory digest", with a push; that includes a run the install could
+not give its memory to (no answer from Hermes Agent, a version this was not
+written for), which fails before any model is asked. A night with nothing
+said starts nothing. Each person's daemon digests only its own chats into
+its own agents' memory.
 
 Without Hermes Agent installed, agents run on Claude Code's memory as they
 always did, and no digest is armed.

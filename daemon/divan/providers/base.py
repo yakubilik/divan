@@ -153,8 +153,10 @@ class Provider(ABC):
         self.cfg.mcp_servers = {**self.cfg.mcp_servers, widgets.SERVER: widgets.server()}
         drawn = [(widgets.SERVER, tool) for tool in widgets.TOOLS]
         if self.cfg.agent_name == agent_memory.DIGEST_ID:
+            # Raises when the install cannot give the digest its memory: the
+            # run then fails with the reason, before the model is asked.
             return drawn + await self._attach_memory(agent_memory.attach_digest, digest=True)
-        if agent_memory.has_own(self.cfg.agent_name):
+        if agent_memory.has_own(self.cfg.agent_name, self.cfg.cwd):
             return drawn + await self._attach_memory(
                 lambda chat_id, cwd: agent_memory.attach(self.cfg.agent_name, chat_id, cwd))
         if not (self.cfg.agent_installed and self._pack_prompt
@@ -182,7 +184,8 @@ class Provider(ABC):
         and Hermes's server with only the memory tool. Asked again at each
         start, as Hermes is; without an install the chat is what it was.
         The digest's run is the daemon's own job, out of sight: its memory
-        writes are not asked about."""
+        writes are not asked about, and one the install cannot give its
+        memory does not run at all (`agent_memory.Unarmed` is raised)."""
         from .. import hermes
         async with self._agent_lock:
             brain = await asyncio.to_thread(attach, self.cfg.chat_id, self.cfg.cwd)
