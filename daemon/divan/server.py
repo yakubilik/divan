@@ -4097,6 +4097,11 @@ class Server:
         if agent_id and agent_id not in (agents.CREATOR_ID, agent_memory.DIGEST_ID) \
                 and not agents.find(agent_id, self._account(account_id, provider).home, cwd):
             raise Err("no_agent", "that agent is not on this computer")
+        # A product heading's + : the chat is that product's, filed as a person
+        # files one, so what its first turn touches cannot move it elsewhere.
+        project_id = d.get("project_id") or None
+        if project_id and not self.db.divan.get_project(project_id):
+            raise Err("no_project", "no such project")
         chat = self.db.create_chat(
             account_id=account_id, agent_id=agent_id, pool_pinned=1 if d.get("pool_pinned") else 0,
             provider=provider, model=model, effort=effort, perm_mode=perm,
@@ -4109,6 +4114,8 @@ class Server:
             # the person's own archive (26 Nov 2026).
             background=1 if d.get("background") else 0,
         )
+        if project_id:
+            chat = self.db.set_project(chat["id"], project_id)
         await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
                               "data": chat, "ts": time.time()})
         return chat

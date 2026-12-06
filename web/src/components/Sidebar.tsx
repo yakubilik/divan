@@ -481,9 +481,10 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
   onSelect: (hostKey: string, chatId: string) => void;
   onNewChat: () => void;
   /** A chat that opens already in this folder, from a heading's own + . Under
-   *  a group's heading it is also filed in that group: that is what the + there
-   *  says, whatever folder the chat ends up working in. */
-  onNewChatIn?: (hostKey: string, cwd: string | undefined, groupId?: string) => void;
+   *  a group's heading it is also filed in that group, under a product's in
+   *  that product: that is what the + there says, whatever folder the chat
+   *  ends up working in. */
+  onNewChatIn?: (hostKey: string, cwd: string | undefined, groupId?: string, projectId?: string) => void;
   searchRef?: React.RefObject<HTMLInputElement>;
   collapsed?: boolean;
   onCollapse?: (next: boolean) => void;
@@ -831,11 +832,11 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
                 </button>
               )}
               {onNewChatIn && !project && s.kind !== 'archive' && (() => {
-                const { offered, cwd } = newChatIn(s, hosts[s.hostKey]?.projects);
+                const { offered, cwd, projectId } = newChatIn(s, hosts[s.hostKey]?.projects);
                 return offered ? (
                   <button
                     type="button" title={t('sidebarNewChatIn', { title: s.title })} aria-label={t('sidebarNewChatIn', { title: s.title })}
-                    onClick={() => onNewChatIn(s.hostKey, cwd, s.kind === 'group' ? s.key : undefined)}
+                    onClick={() => onNewChatIn(s.hostKey, cwd, s.kind === 'group' ? s.key : undefined, projectId)}
                     style={{
                       width: 24, height: 24, flexShrink: 0, borderRadius: R.btn, cursor: 'pointer',
                       background: 'transparent', border: 'none',
