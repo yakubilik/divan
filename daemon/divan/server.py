@@ -1637,7 +1637,9 @@ class Server:
                 raise RuntimeError("Could not confirm that the previous provider stopped; retry this send.")
             return cid if (state or {}).get("in_turn") or self.db.deliveries(cid, ("running", "pending")) else None
 
-        live = [c for c in held.live_keys() if chat_id is None or c == chat_id]
+        # Off the loop: a holder keeping a dead CLI is stopped there, by signal,
+        # and its chat is resumed below like one whose CLI died in the restart.
+        live = [c for c in await asyncio.to_thread(held.live_keys) if chat_id is None or c == chat_id]
         lost = [c for c in await asyncio.gather(*(one(c) for c in live)) if c]
         # Running when the last daemon stopped, held when this one opened the
         # database, and gone by now: its CLI died in the restart, and only a

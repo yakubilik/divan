@@ -132,6 +132,8 @@ class DB:
         try:
             from . import held
             if held.enabled():
+                # Not one keeping a CLI that died unseen: that holder is stopped
+                # and its chat resumed as interrupted (6 Dec 2026).
                 live = set(held.live_keys())
                 # …unless the holder is gone by the time the server looks:
                 # `attach_held` plans a resume for each of these it could not reach.
