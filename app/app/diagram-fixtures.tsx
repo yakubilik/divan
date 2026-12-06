@@ -8,7 +8,8 @@ import { Text } from '../src/components/text';
 import { AssistantText, UserBubble } from '../src/components/chat';
 
 /** Answers carrying ```mermaid blocks (#645) — a flowchart, a pie, an
- *  xychart-beta bar chart, a sequence and one that is not a diagram — drawn
+ *  xychart-beta bar chart, a sequence, one too wide for the phone (shrunk to
+ *  the bubble, opened full screen by a tap) and one that is not a diagram — drawn
  *  by the chat's own bubbles in a list laid out like the transcript, without a
  *  computer to send them.
  *
@@ -32,6 +33,11 @@ const FIXTURES: { id: string; ask: string; answer: string }[] = [
   { id: 'seq', ask: 'And the handshake?', answer: [
     '```mermaid', 'sequenceDiagram', '  Phone->>Daemon: chat.send', '  Daemon->>Agent: prompt',
     '  Agent-->>Daemon: answer', '  Daemon-->>Phone: event', '```'].join('\n') },
+  { id: 'wide', ask: 'And the live chat?', answer: [
+    '```mermaid', 'sequenceDiagram', '  participant B as Browser', '  participant C as Centrifugo', '  participant A as Our API',
+    '  participant D as Postgres', '  B->>C: connect over WebSocket', '  C->>A: who is this? (session cookie)', '  B->>C: send a message',
+    '  C->>A: let it through? (rights, mutes, slow mode, swearing)', '  A->>D: save the message', '  A-->>C: fine',
+    '  C-->>B: hand it to everyone in the channel', '```'].join('\n') },
   { id: 'bad', ask: 'Draw the retry loop?', answer: [
     'Here:', '', '```mermaid', 'flowchart TD', '  A -->> -- B[[', '```'].join('\n') },
 ];

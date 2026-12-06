@@ -83,3 +83,11 @@ export function readDiagramMessage(raw: string): FromDiagram | null {
   } catch {}
   return null;
 }
+
+/** How a drawing of `size` is laid out in a box `room` wide: shrunk to the
+ *  box's width, the height with it, when it is wider; otherwise as tall as it
+ *  is in a WebView as wide as the box. */
+export function fitDiagram(size: { w: number; h: number }, room: number): { w: number; h: number; scaled: boolean } {
+  const scaled = room > 0 && size.w > room;
+  return { w: room, h: scaled ? Math.ceil((size.h * room) / size.w) : size.h, scaled };
+}
