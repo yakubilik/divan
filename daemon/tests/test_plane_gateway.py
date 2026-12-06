@@ -275,6 +275,47 @@ def test_a_plane_page_is_never_kept_by_the_browser():
     assert b"data-divan-lock" in sent[1]["body"]
 
 
+def test_a_built_file_is_kept_for_a_year_and_nothing_else_is():
+    import httpx
+    gate = g()
+
+    async def plane(req):
+        if req.url.path.endswith(".html"):
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html></html>")
+        if req.url.path.endswith("cookie.js"):
+            return httpx.Response(200, headers={"content-type": "text/javascript",
+                                                "set-cookie": "x=1; Path=/"}, stream=httpx.ByteStream(b"1"))
+        if req.url.path.endswith("gone.js"):
+            return httpx.Response(404, headers={"content-type": "text/plain"}, stream=httpx.ByteStream(b"no"))
+        return httpx.Response(200, headers={"content-type": "text/javascript", "cache-control": "no-store"},
+                              stream=httpx.ByteStream(b"1"))
+
+    gate.client = httpx.AsyncClient(transport=httpx.MockTransport(plane))
+
+    def kept(path, method="GET"):
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(m):
+            sent.append(m)
+
+        scope = {"type": "http", "method": method, "path": path, "query_string": b"",
+                 "headers": [(b"cookie", f"{gw.PASS_COOKIE}={gw.mint(KEY, 'Yakup')}".encode())]}
+        asyncio.run(gate(scope, receive, send))
+        return dict(sent[0]["headers"]).get(b"cache-control")
+
+    for path in ("/dv-6caafb1d16/root-CzK3JmXp.js", "/assets/root-CzK3JmXp.js",
+                 "/god-mode/assets/root-CzK3JmXp.js", "/spaces/assets/root-CzK3JmXp.js"):
+        assert kept(path) == gw.KEEP_ASSET, path
+    # Uploads, pages, the API, a cookie and a miss are never kept.
+    for path, method in (("/api/assets/v2/workspaces/x/a.png", "GET"), ("/assets/index.html", "GET"),
+                         ("/api/users/me/", "GET"), ("/assets/cookie.js", "GET"),
+                         ("/assets/gone.js", "GET"), ("/dv-nothex/root.js", "GET"), ("/sw.js", "GET")):
+        assert kept(path, method) != gw.KEEP_ASSET, path
+
+
 def test_plane_is_dialled_where_via_says_and_asked_by_its_own_name():
     import httpx
     asked = []
