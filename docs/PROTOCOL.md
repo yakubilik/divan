@@ -595,6 +595,8 @@ says what it is *about*, and the phone routes on that:
 | key | what a tap opens |
 |---|---|
 | `chat_id` (with `kind` `approval` or `done`) | that chat |
+| `kind` `handover`, with `chat_id`, `handover_id` and `reason` | that chat, scrolled to the handover's card (see *Handovers*) |
+| `kind` `captcha`, with `captcha_id` and `reason` (no `chat_id`) | the full-screen handover view, titled and masked for its `reason`: a check the computer's own sign-in hit |
 | `ticket_id`, or `ticket` | that ustabasi ticket |
 | `device_id` | which pairing it was sent to — a phone paired to two computers switches to the one that actually has the chat rather than opening it against whichever one it happens to be connected to |
 | `kind` `tunnel_new_address` or `tunnel_locked` | nothing — it is about the tunnel's door, not a chat, and the body says which device or which address (`docs/TUNNEL.md`) |
@@ -634,6 +636,8 @@ than on the list.
 | `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
 | `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
+| `handover.open` | ✓ | `{handover_id, reason, url, title, deadline}` — an agent of this chat ran `divan handover` and waits on a person (see *Handovers*). `reason` is `captcha`, `login` or `code`; `url` is the tab's address without its query or fragment |
+| `handover.closed` | ✓ | `{handover_id, reason, state}` — it is over. `state` is `done`, `cancelled`, `timeout`, or `dropped` when the daemon stopped while it was open (written by the next start, once) |
 | `hermes.review` | ✓ | `{scopes, actions}` — Hermes Agent's review after a turn ran (`docs/hermes.md`). `scopes` is what it reviewed (`memory`, `skills`); `actions` is what it changed, in Hermes's own words, empty when it changed nothing or could not run |
 | `pool.updated` | – | `{settings, accounts}` — someone changed the pool from another device |
 | `update.available` | – | the whole of `update.status` — the daemon holds the fetch loop and says so when it finds this computer behind, or its panel stale |
@@ -677,6 +681,55 @@ CLI's task type (`local_agent`, `local_bash`, `local_workflow`, …). `bg` is em
 the CLI closes and when the daemon starts. A row is lit, worst news first: awaiting
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
+
+## Handovers
+
+An agent whose browser needs a person runs `divan handover` and blocks:
+
+    divan handover --reason captcha|login|code [--url-match S] [--port N]
+                   [--selector CSS] [--until url:SUBSTR|selector:CSS|gone] [--timeout S]
+
+`captcha` is the captcha box alone; `login` is a site's sign-in page, where the
+person types their own password; `code` is a page asking for a one-time code
+(an authenticator app's, an e-mail's). A login or a code is the visible page,
+closing in on the input field that has the focus once one has it. It is over
+when `--until` holds (the address contains `SUBSTR`, an element matches `CSS`,
+or for `gone` the box goes); without it a captcha ends when its box goes or the
+page holds its token, and a login or a code when the page leaves the address it
+was opened at. A `url:` match the opening address already has
+(`/login?next=/home` for `url:/home`) does not count: then only another page
+with `SUBSTR` in its own path, not its query, ends it. The command prints `outcome: done`, `cancelled` or `timeout` and
+exits 0 only for `done`. What the person typed goes to the page and nowhere
+else: not into an answer, an event, the daemon's log or the command's output.
+`divan captcha` is the older name of `--reason captcha` and keeps its `--url`
+and `--whole`.
+
+Everything goes through the browser's DevTools port (`captcha.py`):
+screenshots with a clip, `Input.dispatchMouseEvent`, `Input.insertText` and
+`Input.dispatchKeyEvent`. `Runtime.enable` is never sent, and a touch lands
+only inside the region the phone was shown.
+
+| request | data | answer |
+|---|---|---|
+| `handover.open` | `{reason?, port?, url_match?, selector?, until?, whole?, timeout_s?, wait?}` | the handover, below; with `wait`, answered only when it ended. The command's own call; `chat_id` is taken from its `DIVAN_CHAT_ID` |
+| `handover.list` | `{}` | `{handovers: [handover]}` — the open ones |
+| `handover.frame` | `{id, width?, viewer?}` | `{state, jpeg, w, h, frame, reason?, focus?}`, or `{state, same: true, frame}` when this view already has that picture, or `{state}` once closed. `viewer` is the asking view's own key (a card, a full screen, the card again after a reopen; a new one each time a view starts asking), so a new view of a still page is sent its picture; without it the view is the device, as for app builds from before it, and a device that has not asked for 3 s is sent the picture again. `w`/`h` are the region shown, in CSS pixels. For a login or a code, `focus` is the focused field in 0..1 across the region and whether it is a password field (`{x, y, w, h, secret}`), or null; never its value |
+| `handover.input` | `{id, actions, frame?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab"}` |
+| `handover.finish` | `{id, cancel?}` | the handover — the person says it is done (or gives up) before the page does |
+
+A handover is `{id, chat_id, reason, url, title, state, outcome, created,
+deadline}`; `state` is the desk's own (`open`, `solved`, `gone`, `cancelled`,
+`timeout`) and `outcome` what the agent is told (`done`, `cancelled`,
+`timeout`, null while open).
+
+The `captcha.open`, `captcha.list` (`{captchas: [...]}`), `captcha.frame`,
+`captcha.input` and `captcha.finish` requests are the same five under their
+older names, and every handover is still announced with the `captcha` event
+(`{what: "open"|"closed", ...handover}`, not durable) for app builds from
+before the card. A handover in a chat is in that chat's event log as
+`handover.open` / `handover.closed`, which is what the app draws its card from;
+one with no chat (a check claude.ai put up during the computer's own sign-in)
+has only the `captcha` event and a `captcha` push.
 
 ## Widgets
 

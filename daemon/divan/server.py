@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
-from . import hermes, secret_share
+from . import askpass, hermes, secret_share, secret_values
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -112,6 +112,12 @@ PUSH_TEXT = {
 CAPTCHA_PUSH_TEXT = {
     "en": "A captcha is waiting for you: {where}",
 }
+# The other two handovers (`divan handover`): a site's sign-in page, and a page
+# asking for a one-time code. Pack key `handover_push`, by reason.
+HANDOVER_PUSH_TEXT = {
+    "en": {"login": "A sign-in is waiting for you: {where}",
+           "code": "A code is waiting for you: {where}"},
+}
 
 # A phone paired through the link door (link.py). Sent to every phone that was
 # already paired: a pairing nobody here made is the one thing about that door
@@ -132,6 +138,8 @@ if isinstance(_TR.get("push_text"), dict):
     PUSH_TEXT["tr"] = {**PUSH_TEXT["en"], **_TR["push_text"]}
 if isinstance(_TR.get("captcha_push"), str):
     CAPTCHA_PUSH_TEXT["tr"] = _TR["captcha_push"]
+if isinstance(_TR.get("handover_push"), dict):
+    HANDOVER_PUSH_TEXT["tr"] = {**HANDOVER_PUSH_TEXT["en"], **_TR["handover_push"]}
 if isinstance(_TR.get("tunnel_push"), dict):
     TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
 if isinstance(_TR.get("link_push"), str):
@@ -140,6 +148,12 @@ if isinstance(_TR.get("link_push"), str):
 # The languages a device may ask its notifications to be worded in (`hello`,
 # `device.prefs`). English is the tables above; any other is its pack.
 DEVICE_LANGS = ("en", "tr")
+
+
+def _bare_url(url: str) -> str:
+    """An address without its query and fragment: a sign-in page's address can
+    carry a one-time token, and the chat's log and a push have no use for it."""
+    return re.split(r"[?#]", url or "", maxsplit=1)[0]
 
 
 def push_words(table: dict, pack_key: str, lang: str | None):
@@ -378,6 +392,9 @@ class Server:
         # when Hermes's upkeep was last asked for, and the asking (`hermes_upkeep`)
         self._hermes_upkeep_at = self._hermes_curator_at = float("-inf")
         self._hermes_upkeep: asyncio.Task | None = None
+        # Whether the items chats shared before this start are watched again
+        # (`_keep_secret_values`).
+        self._shares_seeded = False
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
@@ -1793,8 +1810,10 @@ class Server:
                 # The phone keys its ring by slot too; retired readings must
                 # enforce the old turn without redrawing the new account.
                 return
+        # Nothing a client is sent holds the value of a keychain item the daemon knows.
         msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
-                          "seq": event.get("seq"), "data": event.get("data"), "ts": event.get("ts")},
+                          "seq": event.get("seq"), "data": secret_values.scrub_obj(event.get("data")),
+                          "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
         label = f"event {event['event']}"
         for ws in list(self.outbox):
@@ -1832,17 +1851,23 @@ class Server:
         q.put_nowait(msg, urgent=urgent, label=label)
 
     async def send_to(self, ws: WebSocket, payload: dict, urgent: bool = False,
-                      label: str | None = None) -> None:
+                      label: str | None = None, *, scrub: bool = True) -> None:
         """One message to one client, through that client's queue.
 
         Replies go the same way as events so the two keep their order: a
         `chat.get` answer that overtook the events it was meant to precede
         would be folded in twice by the client. `urgent` is for the one answer
         that has no order to keep — a heartbeat's (see Outbox).
+
+        A known keychain value is blanked in it (secret_values.py): a chat
+        list or a history stored before the value was known is sent without
+        it too. `scrub=False` is for the `secret.copy` answer alone.
         """
         if label is None:
             label = (f"event {payload.get('event')}" if payload.get("type") == "event"
                      else str(payload.get("type")))
+        if scrub:
+            payload = secret_values.scrub_obj(payload)
         self._enqueue(ws, json.dumps(payload, ensure_ascii=False, default=str), urgent, label)
 
     def _mark_dropped(self, ws: WebSocket, why: str) -> None:
@@ -2583,37 +2608,67 @@ class Server:
             raise Err("screen_failed", str(exc))
         return {"ok": True}
 
-    # ── captchas (captcha.py) ─────────────────────────────────────────────
+    # ── handovers: captchas, sign-ins and codes (captcha.py) ──────────────
     async def _captcha_told(self, what: str, c: "captchamod.Case") -> None:
-        """Every phone hears that a captcha opened or closed; on opening, the
+        """Every phone hears that a handover opened or closed; on opening, the
         ones with push on are sent one, since nobody solves a captcha they do
-        not know about."""
+        not know about.
+
+        One that belongs to a chat is also written into that chat's event log
+        (`handover.open`, `handover.closed`), so the card sits in the thread
+        where the agent asked, outlives a reconnect, and is closed as
+        `dropped` by the next start if this process dies with it open
+        (db.py). The `captcha` event stays for app builds from before it."""
         await self.broadcast({"event": "captcha", "chat_id": c.chat_id,
                               "data": {"what": what, **c.public()}, "ts": time.time()})
+        if c.chat_id and self.db.get_chat(c.chat_id) is not None:
+            if what == "open":
+                chat = self.db.unarchive(c.chat_id)
+                if chat is not None:
+                    await self.broadcast({"seq": None, "chat_id": c.chat_id, "event": "chat.updated",
+                                          "data": chat, "ts": time.time()})
+                payload = {"handover_id": c.id, "reason": c.reason, "url": _bare_url(c.url),
+                           "title": (c.title or "")[:200], "deadline": c.deadline}
+                await self.broadcast(self.db.append_event(c.chat_id, "handover.open", payload))
+            else:
+                await self.broadcast(self.db.append_event(c.chat_id, "handover.closed", {
+                    "handover_id": c.id, "reason": c.reason, "state": c.outcome or "cancelled"}))
         if what != "open":
             return
-        where = (c.title or c.url or "browser")[:80]
+        where = (c.title or _bare_url(c.url) or "browser")[:80]
         for d in self._phones():
-            text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
+            if c.reason == "captcha":
+                text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
+            else:
+                text = push_words(HANDOVER_PUSH_TEXT, "handover_push", d.lang)[c.reason]
+            # A handover in a chat opens that chat at its card; one with no
+            # chat (a sign-in of the computer's own) opens the full screen.
+            # Either way it says what kind it is, so the full screen is titled
+            # and masks a password as the card would.
+            data = ({"kind": "handover", "handover_id": c.id, "reason": c.reason}
+                    if c.chat_id else {"kind": "captcha", "captcha_id": c.id, "reason": c.reason})
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
-                "kind": "captcha", "captcha_id": c.id, "chat_id": c.chat_id,
-                "device_id": d.id, "host_name": self.cfg.host_name,
+                **data, "chat_id": c.chat_id, "device_id": d.id, "host_name": self.cfg.host_name,
             })
 
     def _captcha_err(self, exc: "captchamod.CaptchaError") -> Err:
         return Err(exc.code, str(exc))
 
     async def h_captcha_open(self, dev: Device, d: dict) -> dict:
-        """An agent's `divan captcha`: find the box and hold it for the phone.
-        With `wait`, answered only once it is solved, given up or timed out."""
+        """An agent's `divan captcha` (and `divan handover`): find the box, or
+        the page, and hold it for the phone. With `wait`, answered only once it
+        is done, given up or timed out — with how it ended, never with what
+        was typed."""
         try:
             c = await self.captchas.open(
                 port=int(d["port"]) if d.get("port") else None,
                 chat_id=str(d.get("chat_id") or "") or None,
                 selector=str(d.get("selector") or "") or None,
-                url_match=str(d.get("url") or "") or None,
+                url_match=str(d.get("url_match") or d.get("url") or "") or None,
                 whole=bool(d.get("whole")),
-                timeout_s=float(d.get("timeout_s") or captchamod.DEFAULT_TIMEOUT_S))
+                timeout_s=float(d.get("timeout_s") or captchamod.DEFAULT_TIMEOUT_S),
+                reason=str(d.get("reason") or "captcha"),
+                until=str(d.get("until") or "") or None)
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
         if d.get("wait"):
@@ -2624,9 +2679,15 @@ class Server:
         return {"captchas": self.captchas.open_cases()}
 
     async def h_captcha_frame(self, dev: Device, d: dict) -> dict:
+        # One view of it (the card, the full screen, the card after a reopen)
+        # is what holds a picture, not the phone: an app that names its view
+        # gets a picture in every new one. An older app names none, and its
+        # one full screen is the device's.
+        view = str(d.get("viewer") or "")[:64]
         try:
             return await self.captchas.frame(str(d.get("id") or ""),
-                                             int(d.get("width") or captchamod.FRAME_W), viewer=dev.id)
+                                             int(d.get("width") or captchamod.FRAME_W),
+                                             viewer=f"{dev.id}/{view}" if view else dev.id)
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
 
@@ -2642,6 +2703,22 @@ class Server:
         """The person says it is done (or gives up) before the page does."""
         state = "cancelled" if d.get("cancel") else "solved"
         return await self.captchas.finish(str(d.get("id") or ""), state)
+
+    # The handover names for the same five (docs/PROTOCOL.md, Handovers).
+    async def h_handover_open(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_open(dev, d)
+
+    async def h_handover_list(self, dev: Device, d: dict) -> dict:
+        return {"handovers": self.captchas.open_cases()}
+
+    async def h_handover_frame(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_frame(dev, d)
+
+    async def h_handover_input(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_input(dev, d)
+
+    async def h_handover_finish(self, dev: Device, d: dict) -> dict:
+        return await self.h_captcha_finish(dev, d)
 
     def _control_gate(self) -> None:
         """The one switch in front of everything that touches this computer:
@@ -3636,7 +3713,9 @@ class Server:
             log.warning("%s failed: %s", typ, exc)
             out = {"id": rid, "type": "error",
                    "data": {"message": str(exc), "code": getattr(exc, "code", None)}}
-        await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}")
+        # `secret.copy` answers with a shared key's value: that is what it is for.
+        await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}",
+                           scrub=typ != "secret.copy")
 
     # ── handlers ───────────────────────────────────────────────────────────
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
@@ -5391,9 +5470,11 @@ class Server:
         # Started here because it starts with the daemon: Starlette 1.x has no
         # on_startup, and the office has to be listening before anybody looks.
         await self._start_office()
+        await self._keep_secret_values()
         while True:
             await asyncio.sleep(60)
             await self._start_office()
+            await self._keep_secret_values()
             try:
                 await self.sessions.reap_idle()
             except Exception as exc:
@@ -5410,6 +5491,25 @@ class Server:
             # other chores do not wait for it.
             if self._hermes_upkeep is None or self._hermes_upkeep.done():
                 self._hermes_upkeep = asyncio.create_task(self.hermes_upkeep())
+
+    async def _keep_secret_values(self) -> None:
+        """Follow `sudo_secret` (askpass.py) and read the watched keychain items
+        again when it is time (secret_values.py), off the loop. The first time,
+        the items chats shared before this start are watched again: the
+        watched set lives in memory only, and a share outlives a restart."""
+        try:
+            self.cfg.refresh_tunnel()
+            await asyncio.to_thread(askpass.configure, self.cfg)
+            if not self._shares_seeded:
+                shared = await asyncio.to_thread(self.db.shared_services, secret_values.MAX_WATCHED)
+                secret_values.seed(shared)
+                self._shares_seeded = True
+                if shared:
+                    log.info("secret values: %d shared keychain item(s) watched again", len(shared))
+            if secret_values.due():
+                await asyncio.to_thread(secret_values.refresh)
+        except Exception as exc:
+            log.warning("secret values: %s", type(exc).__name__)
 
     async def hermes_upkeep(self) -> None:
         """Hermes Agent's own upkeep, once an hour: the chats taken into its

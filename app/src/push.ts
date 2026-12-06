@@ -16,6 +16,19 @@ let openChat: string | null = null;
 export function setOpenChat(id: string | null) { openChat = id; }
 export function getOpenChat(): string | null { return openChat; }
 
+/** A tap that is about a place in the chat already open (a handover's card,
+ *  `tap.ts` `inOpenChat`): the chat screen moves there rather than being
+ *  opened a second time. */
+type Jump = (chat: string, at: string) => void;
+const jumps = new Set<Jump>();
+export function onJumpInChat(fn: Jump): () => void {
+  jumps.add(fn);
+  return () => { jumps.delete(fn); };
+}
+export function jumpInChat(chat: string, at: string): void {
+  for (const fn of [...jumps]) { try { fn(chat, at); } catch {} }
+}
+
 /** The chat a notification tap is on its way into. The tap pops the stack back
  *  to the list before pushing, and every chat screen it unmounts runs its own
  *  "this one was never used, drop it" cleanup — which happily deleted the very
@@ -50,9 +63,10 @@ Notifications.setNotificationHandler({
     const chatId = (n.request.content.data as any)?.chat_id;
     // Announcing a chat the user is already reading is noise; everything else
     // gets a banner, including while the app is open.
-    // A captcha is never muted: it waits on a person's hands, and the chat's
-    // own bar is easy to miss while reading.
-    const captcha = (n.request.content.data as any)?.kind === 'captcha';
+    // A captcha or any other handover is never muted: it waits on a person's
+    // hands, and a card further up the chat is easy to miss while reading.
+    const kind = (n.request.content.data as any)?.kind;
+    const captcha = kind === 'captcha' || kind === 'handover';
     const mute = !captcha && !!chatId && chatId === onScreen && AppState.currentState === 'active';
     return { shouldShowBanner: !mute, shouldShowList: true, shouldPlaySound: !mute, shouldSetBadge: false };
   },

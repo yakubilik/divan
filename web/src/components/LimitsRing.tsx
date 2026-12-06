@@ -1,4 +1,5 @@
-/** How much of a plan this chat's sign-in has spent, on the chat's own head.
+/** How much of a plan this chat's sign-in has spent, at the end of the chat's
+ *  settings under the message box (it was on the chat's head until Dec 2026).
  *
  *  The phone has had this since it had accounts (`app/src/components/
  *  limits.tsx`) and the panel did not, so the one screen you sit in front of
@@ -18,7 +19,7 @@
  *  them, with when each refills and how old the reading is. The judgements are
  *  `planUse` in `lib/machine.ts`; what is here is the arrangement.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { C, R, SHADOW } from '../lib/theme';
 import { limitTone, planUse, type ContextUse, type LimitTone } from '../lib/machine';
 import type { LimitWindow } from '../lib/protocol';
@@ -69,7 +70,11 @@ export function Ring({ share, size = 30, stroke = 3.5, colour, children }: {
   );
 }
 
-export function LimitsRing({ windows, now, accountLabel, context }: {
+/** The card's width, and how far it keeps from the window's edges. */
+const CARD = 288;
+const EDGE = 8;
+
+export function LimitsRing({ windows, now, accountLabel, context, above }: {
   windows: LimitWindow[] | undefined;
   now: number;
   /** Whose plan this is, for the head of the card the press opens. */
@@ -77,9 +82,28 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
   /** How full this conversation's own window is. Null where nothing has
    *  measured it yet. */
   context?: ContextUse | null;
+  /** Drawn on the line under the message box: the card opens upwards, since
+   *  that line is the foot of the window, and the ring sits on it bare, like
+   *  the words beside it, rather than in a chip's frame. */
+  above?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  /** Where the open card fits: under or over the ring, its right edge on the
+   *  ring's, moved in only as far as the window's edge asks, and no taller
+   *  than the room it opens into (it scrolls inside beyond that). */
+  const [fit, setFit] = useState<{ right: number; width: number; maxHeight: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open || !ref.current) { setFit(null); return; }
+    const r = ref.current.getBoundingClientRect();
+    const width = Math.min(CARD, window.innerWidth - 2 * EDGE);
+    const room = above ? r.top - EDGE : window.innerHeight - r.bottom - EDGE;
+    setFit({
+      right: Math.min(0, r.right - width - EDGE),
+      width,
+      maxHeight: Math.max(160, room - EDGE),
+    });
+  }, [open, above]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -103,15 +127,17 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
     <div ref={ref} style={{ position: 'relative', flexShrink: 0 }}>
       <button
         type="button" onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
+        aria-expanded={open} data-limits-ring=""
+        className={above && !open ? 'dv-chatsetting' : undefined}
         title={use.unknown
           ? t('limitsRiUsageNothingMeasuredYet')
           : t('limitsRiUsageOf', { round: Math.round((share ?? 0) * 100), label: use.top?.label })}
         style={{
           display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-          height: 28, width: 28, padding: 0, borderRadius: R.chip,
-          background: open ? C.surface3 : C.surface,
-          border: `1px solid ${open ? C.borderStrong : C.border}`,
+          height: above ? 26 : 28, width: above ? 26 : 28, padding: 0, borderRadius: above ? R.btn : R.chip,
+          ...(above
+            ? { border: 'none', ...(open ? { background: C.surface3 } : null) }
+            : { background: open ? C.surface3 : C.surface, border: `1px solid ${open ? C.borderStrong : C.border}` }),
           cursor: 'pointer',
         }}
       >
@@ -123,8 +149,10 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
       </button>
 
       {open && (
-        <div style={{
-          position: 'absolute', top: 36, right: 0, width: 288, zIndex: 40,
+        <div data-limits-card="" style={{
+          position: 'absolute', ...(above ? { bottom: 'calc(100% + 8px)' } : { top: 'calc(100% + 8px)' }),
+          right: fit?.right ?? 0, width: fit?.width ?? CARD, zIndex: 40,
+          maxHeight: fit?.maxHeight, overflowY: 'auto', boxSizing: 'border-box',
           background: C.surface, border: `1px solid ${C.borderStrong}`, borderRadius: R.card,
           boxShadow: SHADOW.pop, padding: 14,
           display: 'flex', flexDirection: 'column', gap: 12,

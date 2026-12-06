@@ -877,6 +877,9 @@ const en = {
   // lib/notice.ts
   noticeNeedsAnAnswer: 'Needs an answer',
   noticeFailed: 'Failed',
+  // lib/task-row.ts: the pill on a finished ticket's row in a chat; the row's
+  // other words are the notice's and the timeline's own keys.
+  trCompleted: 'Completed',
   // lib/overview.ts
   overviewHasBeenQuietFor: '{machine} has been quiet for {ago}.',
   overviewWhatItLastSaid: ' What it last said is still below.',

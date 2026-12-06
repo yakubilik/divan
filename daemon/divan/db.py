@@ -20,7 +20,16 @@ from . import divan as divanmod
 from . import residents as residentsmod
 from . import lang
 from .providers.base import DROPPED_NOTE, EXPIRED
-from . import attachments, filing
+from . import attachments, filing, secret_values
+
+# The chat row's own text, shown in every list: a known keychain value is
+# blanked in it before it is written (`secret_values`), as in an event.
+ROW_TEXT = ("title", "last_preview")
+
+
+def _scrubbed(fields: dict, keys) -> dict:
+    return {k: secret_values.scrub(fields[k]) for k in keys if isinstance(fields.get(k), str)}
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS groups (
@@ -148,6 +157,7 @@ class DB:
         self.residents = residentsmod.Store(self._c, self._lock)
         self._file_unfiled()
         self._expire_orphan_approvals()
+        self._drop_orphan_handovers()
         self._migrate_deliveries(interrupted_at_start)
         # What the last process was doing when it stopped, and whether this one
         # can carry on with it. Decided here, before anything else runs: the
@@ -405,6 +415,23 @@ class DB:
                 self.append_event(r["chat_id"], "approval.resolved", {
                     "request_id": rid, "decision": EXPIRED, "why": "restart", "note": DROPPED_NOTE})
 
+    def _drop_orphan_handovers(self) -> None:
+        """A handover (captcha.py: a captcha, a sign-in, a code) lives in the
+        process that holds the browser for it. One still open when that
+        process ended is over — the agent's command lost its answer with it —
+        so the card is closed as `dropped` rather than left asking for hands
+        nothing is waiting on."""
+        closed = {json.loads(r["payload"]).get("handover_id") for r in self._c.execute(
+            "SELECT payload FROM events WHERE type='handover.closed'").fetchall()}
+        for r in self._c.execute(
+                "SELECT chat_id, payload FROM events WHERE type='handover.open' ORDER BY seq").fetchall():
+            data = json.loads(r["payload"])
+            hid = data.get("handover_id")
+            if hid and hid not in closed:
+                closed.add(hid)
+                self.append_event(r["chat_id"], "handover.closed", {
+                    "handover_id": hid, "reason": data.get("reason") or "captcha", "state": "dropped"})
+
     def approval_outcome(self, chat_id: str, request_id: str) -> dict | None:
         """How an approval request ended, or None if it never did (or never was)."""
         for r in self._c.execute(
@@ -603,6 +630,7 @@ class DB:
             "archived": 0, "background": 0, "created_at": now, "updated_at": now, "session_ids": "{}",
         }
         chat.update({k: v for k, v in kw.items() if k in chat})
+        chat.update(_scrubbed(chat, ROW_TEXT))
         cols = ",".join(chat.keys())
         vals = ",".join(":" + k for k in chat.keys())
         with self._lock:
@@ -619,6 +647,7 @@ class DB:
                    "account_id", "agent_id", "pool_pinned", "owner", "title_by", "named_at",
                    "background"}
         fields = {k: v for k, v in fields.items() if k in allowed}
+        fields.update(_scrubbed(fields, ROW_TEXT))
         if "archived" in fields and not fields["archived"]:
             # Back in the list — a job handing it over, or a person taking it
             # back — is no longer out of sight once it goes quiet again.
@@ -657,6 +686,8 @@ class DB:
         Without touching `updated_at`, for the reason `file_chat` gives: being
         summed up is not moving.
         """
+        task = secret_values.scrub(task)
+        done = [secret_values.scrub(d) for d in done]
         with self._lock:
             self._c.execute("UPDATE chats SET task=?, done=? WHERE id=?",
                             (task, "\n".join(done), cid))
@@ -760,6 +791,8 @@ class DB:
     def append_event(self, chat_id: str, type_: str, payload: dict,
                      turn_id: str | None = None) -> dict:
         ts = time.time()
+        # Nothing stored holds the value of a keychain item the daemon knows.
+        payload = secret_values.scrub_obj(payload)
         with self._lock, self._c:
             origin = payload.get("origin") or {}
             if type_ == "message.assistant" and origin.get("kind") == "routine" and origin.get("run_id"):
@@ -1050,6 +1083,24 @@ class DB:
             + " OR ".join(["payload LIKE ? ESCAPE '\\'"] * len(needles)) + ") ORDER BY seq DESC LIMIT 1",
             (chat_id, *[like(n) for n in needles])).fetchone()
         return float(r["ts"]) if r else None
+
+    def shared_services(self, limit: int = 256) -> list[str]:
+        """The keychain items this daemon's chats have shared, newest first: the
+        `[secret-share …]` tokens in assistant messages, and in tool results
+        (what `divan secret put` prints). At start-up, so a restart keeps
+        blanking their values (`secret_values`). Names only; once, off the loop."""
+        from . import secret_share
+        found: list[str] = []
+        rows = self._c.execute(
+            "SELECT payload FROM events WHERE type IN ('message.assistant', 'tool.result') "
+            "AND payload LIKE '%[secret-share rac-secret-%' ORDER BY seq DESC").fetchall()
+        for r in rows:
+            for m in secret_share.TOKEN.finditer(r["payload"]):
+                if m.group(1) not in found:
+                    found.append(m.group(1))
+                    if len(found) >= limit:
+                        return found
+        return found
 
     def meta_get(self, key: str, default: Any = None) -> Any:
         r = self._c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
