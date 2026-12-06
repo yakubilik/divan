@@ -1617,6 +1617,11 @@ def set_api_key(acc: Account, key: str) -> Account:
     return refresh(acc)
 
 
+#: What the CLI says when the account is signed in but out of usage: "You've
+#: hit your 5-hour limit · resets 2:10am", "… monthly spend limit …".
+USAGE_LIMIT_RE = re.compile(r"hit your [\w -]*limit|usage limit|spend limit", re.I)
+
+
 def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
     """Ask the CLI to actually talk to the service. `auth status` only reads a
     local file, so it reports a revoked or rotated token as a healthy login;
@@ -1631,6 +1636,10 @@ def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
         if r.returncode == 0:
             return True, ""
         out = ((r.stderr or "") + (r.stdout or "")).strip()
+        # A usage limit is the service answering a signed-in account: refusing
+        # it would throw away a token `setup-token` printed once.
+        if USAGE_LIMIT_RE.search(out):
+            return True, ""
         return False, out.splitlines()[-1][:160] if out else "the tool refused the sign-in"
     except subprocess.TimeoutExpired:
         return False, "the tool did not answer in time"
