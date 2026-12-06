@@ -1,6 +1,12 @@
 /** An agent at work, drawn as a Thinking orb (`thinking-orbs`, MIT, Jakub
  *  Antalik — https://libraries.dev/orbs). The library's own component, as it
- *  ships: this wrapper only picks the panel's theme and the label.
+ *  ships: this wrapper only places it and names it.
+ *
+ *  The theme is the library's `auto`, which reads the nearest `data-theme`
+ *  and watches it: that is the attribute the panel's theme switch sets on the
+ *  document (`lib/theme.ts`), so an orb follows the switch without a render,
+ *  and the two themes stay the same markup. The one exception is an orb on an
+ *  ink fill (a selected pill), whose ground is the other theme's.
  *
  *  `Spinner` in `kit.tsx` stays for everything that is not an agent: a button
  *  waiting on its request, an upload, a list being read.
@@ -20,13 +26,13 @@ export function AgentOrb({ state, size = 20, label, onInk = false, style }: {
   style?: React.CSSProperties;
 }) {
   const { scheme } = useTheme();
-  // The library's `dark` is light ink for a dark ground.
-  const ground = onInk ? (scheme === 'dark' ? 'light' : 'dark') : scheme;
-  return (
+  const orb = (
     <ThinkingOrb
-      state={state} size={size} theme={ground}
-      aria-label={label} data-orb={state} data-orb-size={size} data-orb-theme={ground}
+      state={state} size={size} theme="auto"
+      aria-label={label} data-orb={state} data-orb-size={size}
       style={{ flexShrink: 0, display: 'block', ...style }}
     />
   );
+  if (!onInk) return orb;
+  return <span data-theme={scheme === 'dark' ? 'light' : 'dark'} style={{ display: 'contents' }}>{orb}</span>;
 }

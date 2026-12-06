@@ -277,7 +277,7 @@ function UserBubble({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; 
     <Bubble>
       {item.queued && (
         <div style={{ ...mono, fontSize: 11, color: C.mute, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <AgentOrb state={ORB_QUEUED} label="queued" />queued
+          <AgentOrb state={ORB_QUEUED} label="queued" /><span>queued</span>
         </div>
       )}
       <Attachments list={item.attachments} hostKey={hostKey} />
