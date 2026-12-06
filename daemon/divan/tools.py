@@ -109,6 +109,13 @@ def find_cli(provider: str) -> str | None:
     return None
 
 
+async def find_cli_async(provider: str) -> str | None:
+    """`find_cli` for async code. A miss runs `<cli> --version` for every
+    candidate (and `npm prefix -g`), seconds on a busy machine, so it runs in a
+    thread: the event loop answers the phone's pings meanwhile."""
+    return await asyncio.to_thread(find_cli, provider)
+
+
 def _bundled_claude() -> str | None:
     """The Claude Code CLI shipped inside claude_agent_sdk. ClaudeProvider runs
     exactly this binary, so login state and version reported here match what
@@ -134,6 +141,11 @@ def version(provider: str) -> str | None:
     if not find_cli(provider):
         return None
     return _versions.get(provider)
+
+
+async def version_async(provider: str) -> str | None:
+    """`version` for async code, off the event loop like `find_cli_async`."""
+    return await asyncio.to_thread(version, provider)
 
 
 def npm_available() -> bool:
@@ -167,8 +179,8 @@ async def install(provider: str, on_output: Callable[[str], Awaitable[None]]) ->
         if proc.returncode != 0:
             raise Err("install_failed", f"npm exited with code {proc.returncode}")
     forget(provider)
-    ver = version(provider)
+    ver = await version_async(provider)
     if not ver:
         raise Err("install_no_cli", "the installation finished but the command was not found — check PATH")
     await on_output(f"\n{provider} {ver}\n")
-    return {"provider": provider, "version": ver, "path": find_cli(provider)}
+    return {"provider": provider, "version": ver, "path": await find_cli_async(provider)}

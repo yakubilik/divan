@@ -124,6 +124,18 @@ const ready = (async () => {
       got === 'agent:Health Coach🩺[h1] | loose:Daily[h2,h3]']);
   }
 
+  // ── a heading stays put when one of its chats moves ──────────────────────
+  {
+    const order = (zetaAt) => web.sections([
+      chat('p1', 'Plan', { project_id: 'pa', project: 'Alpha', updated_at: NOW - 600 }),
+      chat('p2', 'Ship', { project_id: 'pz', project: 'Zeta', updated_at: zetaAt }),
+    ], [], 'h', false, NOW).filter((x) => x.kind === 'project').map((x) => x.title).join(' | ');
+    const before = order(NOW - 900);
+    const after = order(NOW - 5);
+    checks.push([`product headings stand by name, not by their newest chat: one answering does not move it — ${before} / ${after}`,
+      before === 'Alpha | Zeta' && after === before]);
+  }
+
   // ── what the web has always drawn for this fixture ──────────────────────
   const studio = readWeb(webList(STUDIO, 'h1', {}));
   const pinned = show(studio) === [

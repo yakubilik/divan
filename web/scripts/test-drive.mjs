@@ -1222,7 +1222,7 @@ group('chats are filed into groups from the panel');
   const host = fakeHost();
   await act(async () => {
     seed(useFleet, { hosts: { studio: { ...host, chats: [...host.chats,
-      fakeChat({ id: 'c4', title: 'Hush pricing', project_id: 'p-hush', project: 'Hush', updated_at: at - 90 }),
+      fakeChat({ id: 'c4', title: 'Hush pricing', project_id: 'p-hush', project: 'Hush', cwd: '/Users/x/projects/hush', updated_at: at - 90 }),
       fakeChat({ id: 'c5', title: 'Quire audit', project_id: 'p-quire', project: 'Quire', updated_at: at - 90 }),
       fakeChat({ id: 'c6', title: 'Old thread', project_id: 'p-hush', project: 'Hush', updated_at: at - 2 * 86400 }),
     ] } } });
@@ -1324,16 +1324,20 @@ group('chats are filed into groups from the panel');
       && [...doc.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Invoice PDF')),
     JSON.stringify(asked.map((a) => [a.type, a.data])));
 
-  // A heading's own + starts a chat in that folder, and the dialog opens on
-  // the agent — Hermes, until somebody has chosen otherwise.
+  // A heading's own + is the empty composer in that folder, no dialog; what
+  // is said there opens the chat on the agent — Hermes, until somebody has
+  // chosen otherwise.
   asked.length = 0;
   await click(doc.querySelector('button[aria-label="New chat in Hush"]'));
   await settle();
-  await click(find('Start chat'));
+  const firstWord = doc.querySelector('[data-first-word] textarea[name="composer"]');
+  ok('a heading’s + opens no dialog', !find('Start chat') && !!firstWord && asked.every((a) => a.type !== 'chat.create'));
+  await type(firstWord, 'look at the build');
+  await click(doc.querySelector('[data-first-word] button[aria-label="Send"]'));
   await settle();
   const started = asked.find((a) => a.type === 'chat.create')?.data;
   ok('a heading’s + opens a chat in that folder, already on Hermes',
-    started?.agent_id === 'hermes' && !!started?.cwd, JSON.stringify(started));
+    started?.agent_id === 'hermes' && started?.cwd === '/Users/x/projects/hush', JSON.stringify(started));
 
   // A chat's row has its own bin, and the bin asks before it deletes.
   asked.length = 0;
@@ -2757,6 +2761,17 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   const entry = (id) => doc.querySelector(`.dv-cardlink[data-ticket="${id}"]`);
   const cardOf = (id) => doc.querySelector(`[data-ticket-card="${id}"]`);
   const linkText = entry(41)?.textContent ?? '';
+  // Each row says its real state: #41 from its board card, #177 (no card) from
+  // the queue, which the chat asks because it filed something.
+  for (let i = 0; i < 20 && doc.querySelector('[data-filed="177"]')?.getAttribute('data-state') !== 'queued'; i++) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 25)); });
+  }
+  const rowStates = { 41: doc.querySelector('[data-filed="41"]')?.getAttribute('data-state'),
+                      177: doc.querySelector('[data-filed="177"]')?.getAttribute('data-state'),
+                      word177: entry(177)?.textContent ?? '' };
+  ok('a filed ticket\'s row says its real state: #41 its board card\'s, #177 (no card) the queue\'s, never a Queued nobody read',
+    rowStates[41] === 'running' && rowStates[177] === 'queued' && rowStates.word177.startsWith('queued#177'),
+    JSON.stringify(rowStates));
   // #177, the shape the person pressed: queued, no card on any board.
   await click(entry(177));
   await settle();

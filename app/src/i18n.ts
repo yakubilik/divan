@@ -390,6 +390,9 @@ const en = {
   wgStepOf: 'Step {n} of {total}', wgDone: 'Done',
   wgViewAll: 'View all {n} steps', wgShowLess: 'Show less',
   wgHighLow: 'H {h} · L {l}', wgFeels: 'Feels like {t}', wgPick: 'Pick', wgOther: 'Other',
+  wgTimerStart: 'Start a {t} timer', wgTimerPause: 'Pause the timer, {t} left', wgTimerResume: 'Resume the timer, {t} left',
+  wgTimerAgain: 'Timer done. Start it again', wgTimerDone: 'Done', wgTimerReset: 'Reset the timer', wgTimerFinishedStep: 'Step {n}: timer finished',
+  wgFewer: 'Fewer servings', wgMore: 'More servings', wgExitCooking: 'Leave cooking mode',
   outFailedTitle: 'Message not sent', outRetry: 'Try again', outDiscard: 'Delete message',
   online: 'online',
   openDevicePage: 'Open device page',
@@ -726,6 +729,9 @@ const en = {
   // A ticket filed from this chat ended (docs/ticket-notices.md); the words match the web.
   tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnQueued: 'queued',
   tnNoReport: 'No report came with it.', tnReport: 'Ticket #{n} report',
+  // The pill on a finished ticket's row in a chat (src/task-row.ts); the others are the
+  // notice's two words above and the board's bdCancelled.
+  trCompleted: 'Completed',
   dayToday: 'today', dayYesterday: 'yesterday',
   // Machine › Machines (Mobile11 S15): one card per computer, and the quota
   // that belongs to the account rather than to any of them over the top.

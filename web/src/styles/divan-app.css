@@ -333,13 +333,53 @@
 /* §4.8 Chat: the rule a conversation is filed under, and the card it filed. */
 .dv-filed{display:flex;align-items:center;gap:10px}
 .dv-filed::before,.dv-filed::after{content:"";flex:1;height:1px;background:var(--hairline)}
-.dv-filedcard{align-self:flex-start;display:flex;flex-direction:column;gap:6px;max-width:100%;min-width:0}
-.dv-cardlink{align-self:flex-start;text-decoration:none;color:var(--ink);font:inherit;text-align:left;border:none;cursor:pointer;border-radius:12px;padding:10px 12px;min-height:44px;box-sizing:border-box;display:inline-flex;align-items:center;gap:10px;max-width:100%}
-.dv-cardlink .t{font-size:13.5px;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dv-cardlink svg{width:16px;height:16px;stroke:var(--ink-3);fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.dv-ticketcard{border-radius:12px;padding:12px;box-sizing:border-box;width:320px;max-width:100%;display:flex;flex-direction:column;align-items:flex-start;gap:8px}
-.dv-ticketcard .t{font-size:14px;line-height:20px;font-weight:500;color:var(--ink);overflow-wrap:anywhere}
-.dv-cardlink:focus-visible,.dv-ticketcard .dv-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+/* A ticket in a chat, as a capsule task row (components/TaskRow.tsx): 44px
+   closed with round ends, 14px corners open, the details dropping out under a
+   thin rail. Every movement here stops under prefers-reduced-motion. */
+.dv-task-stack{display:flex;flex-direction:column;gap:8px;align-self:stretch;min-width:0}
+.dv-task{align-self:stretch;min-width:0;max-width:100%;box-sizing:border-box;border-radius:22px;overflow:hidden;
+  transition:border-radius 300ms cubic-bezier(.23,1,.32,1);animation:dv-task-up 450ms cubic-bezier(.23,1,.32,1) calc(var(--i,0) * 80ms) both}
+.dv-task[data-open="true"]{border-radius:14px}
+.dv-task-head{display:flex;align-items:center;gap:10px;width:100%;height:44px;padding:0 10px;box-sizing:border-box;margin:0;
+  background:transparent;border:none;cursor:pointer;text-align:left;font:inherit;font-size:13.5px;color:var(--ink);min-width:0}
+.dv-task-head:hover{background:var(--hairline)}
+.dv-task-head:focus-visible{outline:2px solid var(--focus);outline-offset:-2px;border-radius:inherit}
+.dv-task-slot{order:0;flex:none;width:24px;height:24px;display:flex;align-items:center;justify-content:center}
+.dv-task-title{order:1;font-weight:500;color:var(--ink)}
+.dv-task-after{order:2;flex:none;font-family:var(--font-mono);font-size:11px;color:var(--ink-3)}
+.dv-task-meta{order:3;flex:none;font-family:var(--font-mono);font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.dv-task-pill{order:4;flex:none;display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:11px;
+  font-size:11.5px;font-weight:500;white-space:nowrap;animation:dv-task-fade 200ms ease-out both}
+.dv-task-chev{order:5;flex:none;width:28px;height:28px;margin-left:-6px;display:flex;align-items:center;justify-content:center}
+.dv-task-chev svg{transition:transform 300ms cubic-bezier(.23,1,.32,1)}
+.dv-task[data-open="true"] .dv-task-chev svg{transform:rotate(180deg)}
+.dv-task-ringbox{position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center}
+.dv-task-ring{position:absolute;inset:0}
+.dv-task-ring.is-running{animation:dv-task-spin 1.1s linear infinite}
+.dv-task-round{position:relative;font-size:10.5px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.dv-task-badge{width:22px;height:22px;border-radius:11px;display:flex;align-items:center;justify-content:center;
+  animation:dv-task-pop 300ms cubic-bezier(.23,1,.32,1) both}
+.dv-task-drop{display:grid;grid-template-rows:1fr;opacity:1;animation:dv-task-open 300ms cubic-bezier(.23,1,.32,1) both}
+.dv-task-drop.is-closing{animation:dv-task-close 300ms cubic-bezier(.23,1,.32,1) both}
+.dv-task-body{min-height:0;overflow:hidden;display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;padding:0 10px}
+.dv-task-rail{justify-self:center;width:1px;background:var(--glass-edge);margin-bottom:12px}
+.dv-task-lines{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding-bottom:12px;min-width:0}
+.dv-task-line{align-self:stretch;min-width:0;animation:dv-task-up 300ms cubic-bezier(.23,1,.32,1) calc(120ms + var(--j,0) * 100ms) both}
+.dv-task-line .dv-btn{align-self:flex-start}
+.dv-task-text{font-size:14px;line-height:21px;white-space:pre-wrap;color:var(--ink);overflow-wrap:anywhere}
+.dv-task-text.is-quiet{color:var(--ink-2)}
+.dv-task-fact{font-family:var(--font-mono);font-size:12px;line-height:18px;color:var(--ink-3);white-space:pre-wrap;overflow-wrap:anywhere}
+.dv-task-kv{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:20px}
+.dv-task-kv .k{font-size:12.5px;color:var(--ink-2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-task-kv .v{font-family:var(--font-mono);font-size:12px;color:var(--ink-3);flex:none;font-variant-numeric:tabular-nums}
+@keyframes dv-task-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes dv-task-fade{from{opacity:0}to{opacity:1}}
+@keyframes dv-task-spin{to{transform:rotate(360deg)}}
+@keyframes dv-task-pop{from{opacity:0;transform:scale(.5)}to{opacity:1;transform:none}}
+@keyframes dv-task-open{from{grid-template-rows:0fr;opacity:0}to{grid-template-rows:1fr;opacity:1}}
+@keyframes dv-task-close{from{grid-template-rows:1fr;opacity:1}to{grid-template-rows:0fr;opacity:0}}
+@media (prefers-reduced-motion:reduce){.dv-task,.dv-task *{animation:none!important;transition:none!important}}
+.dv-task .dv-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
 /* A setting (Web15 W18): what it is, and its answer at the end of the row. Where
    the row is too narrow for both, the answer drops under its name rather than
@@ -458,3 +498,85 @@
 .dv-step-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:10px;border-top:1px solid var(--dv-line)}
 .dv-step-file{display:inline-flex;align-items:center;gap:8px;max-width:100%;height:28px;padding:0 9px;border:0;border-radius:6px;background:var(--dv-s1);box-shadow:inset 0 0 0 1px var(--dv-line);font-family:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;font-size:12px;color:var(--dv-ink);cursor:pointer;font-variant-numeric:tabular-nums;transition:background .1s}
 .dv-step-file:hover{background:var(--dv-s2)}
+
+/* ---------- Widget cards (components/Widget.tsx) ----------
+   The cards an agent draws in a chat. One frame, one type scale, and states
+   in colour and edge, never in opacity: the panel fades nothing. */
+.dv-wg{display:flex;flex-direction:column;gap:16px;max-width:640px;min-width:0;padding:18px 20px;border-radius:16px;background:var(--dv-s1);box-shadow:inset 0 0 0 1px var(--dv-line);color:var(--dv-ink);font-size:14px;line-height:21px}
+.dv-wg--tight{gap:10px}
+.dv-wg--flush{padding:0;gap:0;overflow:hidden}
+.dv-wg-head{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dv-wg-title{font-size:16px;line-height:22px;font-weight:600;letter-spacing:-.01em}
+.dv-wg-title--big{font-size:19px;line-height:25px}
+.dv-wg-sub{font-size:13.5px;line-height:20px;color:var(--dv-ink2)}
+.dv-wg-meta{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;line-height:18px;color:var(--dv-ink3);font-variant-numeric:tabular-nums}
+.dv-wg-label{font-size:11px;line-height:16px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dv-ink3)}
+.dv-wg-section{display:flex;flex-direction:column;gap:8px;min-width:0}
+.dv-wg-num{font-variant-numeric:tabular-nums}
+.dv-wg-rule{height:1px;background:var(--dv-line2);border:0;margin:0}
+.dv-wg-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.dv-wg-actions--split{justify-content:space-between}
+.dv-wg-wide{width:100%;height:38px;justify-content:center;font-size:13.5px;font-weight:600}
+.dv-wg :focus-visible{outline:2px solid var(--dv-ink);outline-offset:2px}
+.dv-wg button:disabled{cursor:default}
+.dv-wg .dv-btn:disabled{background:var(--dv-s2);color:var(--dv-ink3);border-color:transparent}
+.dv-wg .dv-seg{align-self:flex-start}
+.dv-wg-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* a choice: quiz answers, options, the rows a card opens */
+.dv-wg-choice{appearance:none;font:inherit;color:inherit;display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:10px 14px;border-radius:10px;border:0;background:transparent;box-shadow:inset 0 0 0 1px var(--dv-line2);text-align:left;cursor:pointer;transition:background .1s}
+.dv-wg-choice:hover:not(:disabled){background:var(--dv-s2)}
+.dv-wg-choice[data-picked]{box-shadow:inset 0 0 0 1.5px var(--dv-ink)}
+.dv-wg-choice[data-quiet]{color:var(--dv-ink3)}
+.dv-wg-choice[data-right]{box-shadow:inset 0 0 0 1.5px var(--dv-run)}
+.dv-wg-choice[data-wrong]{box-shadow:inset 0 0 0 1.5px var(--dv-red)}
+.dv-wg-choice-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dv-wg-choice-text b{font-weight:500}
+.dv-wg-mark{flex:none;width:16px;height:16px;color:var(--dv-ink3)}
+.dv-wg-row{display:flex;align-items:center;gap:12px;padding:12px 20px;color:inherit;text-decoration:none;box-shadow:inset 0 1px 0 var(--dv-line2);transition:background .1s}
+a.dv-wg-row:hover{background:var(--dv-s2)}
+
+/* numbered steps: the number in its own column, wrapped lines hang under the text */
+.dv-wg-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:14px}
+.dv-wg-step{display:grid;grid-template-columns:24px minmax(0,1fr) auto;column-gap:12px;align-items:start}
+.dv-wg-step-n{font-size:13px;line-height:21px;font-weight:600;color:var(--dv-ink3);font-variant-numeric:tabular-nums}
+.dv-wg-step-n--badge{width:22px;height:22px;margin-top:-1px;border-radius:50%;background:var(--dv-s2);color:var(--dv-ink2);display:grid;place-items:center;font-size:12px;line-height:1}
+.dv-wg-step-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dv-wg-step-side{display:flex;align-items:center;height:21px}
+
+/* a step's timer: idle, running, paused, done. The button is the press (44px
+   on the phone layout, like every press there); the pill it draws is its face,
+   so the pill keeps its size whatever the press grows to. */
+.dv-wg-timer-box{display:inline-flex;align-items:center;gap:2px}
+.dv-wg-timer,.dv-wg-reset,.dv-wg-stepper button{appearance:none;border:0;margin:0;padding:0;background:none;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.dv-wg-timer:focus-visible,.dv-wg-reset:focus-visible,.dv-wg-stepper button:focus-visible{outline:none}
+.dv-wg-face{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;transition:background .1s,color .1s}
+.dv-wg-timer:focus-visible .dv-wg-face,.dv-wg-reset:focus-visible .dv-wg-face,.dv-wg-stepper button:focus-visible .dv-wg-face{outline:2px solid var(--dv-ink);outline-offset:2px}
+.dv-wg-timer .dv-wg-face{gap:7px;min-width:76px;height:28px;padding:0 11px 0 9px;border-radius:999px;box-shadow:inset 0 0 0 1px var(--dv-line2);color:var(--dv-ink2);font-size:13px;line-height:1;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dv-wg-timer:hover .dv-wg-face{background:var(--dv-s2);color:var(--dv-ink)}
+.dv-wg-timer[data-state="running"] .dv-wg-face{background:var(--dv-s2);box-shadow:inset 0 0 0 1.5px var(--dv-ink);color:var(--dv-ink)}
+.dv-wg-timer[data-state="paused"] .dv-wg-face{color:var(--dv-ink)}
+.dv-wg-timer[data-state="done"] .dv-wg-face{background:var(--dv-amberBg);box-shadow:none;color:var(--dv-amber)}
+.dv-wg-timer svg{flex:none}
+.dv-wg-timer--big .dv-wg-face{min-width:96px;height:36px;padding:0 15px 0 12px;font-size:15px;gap:9px}
+.dv-wg-reset .dv-wg-face{width:28px;height:28px;border-radius:50%;color:var(--dv-ink3)}
+.dv-wg-reset:hover .dv-wg-face{background:var(--dv-s2);color:var(--dv-ink)}
+
+/* servings */
+.dv-wg-stepper{display:inline-flex;align-items:center;gap:2px}
+.dv-wg-stepper .dv-wg-face{width:30px;height:30px;border-radius:50%;box-shadow:inset 0 0 0 1px var(--dv-line2);font-size:17px;line-height:1}
+.dv-wg-stepper button:hover:not(:disabled) .dv-wg-face{background:var(--dv-s2)}
+.dv-wg-stepper button:disabled .dv-wg-face{color:var(--dv-ink3)}
+.dv-wg-stepper output{min-width:28px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
+
+/* tables: ingredients, a comparison, a draft's fields */
+.dv-wg-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.dv-wg-table td,.dv-wg-table th{padding:9px 0;text-align:left;vertical-align:top;font-weight:400;box-shadow:inset 0 -1px 0 var(--dv-line2)}
+.dv-wg-table tr:last-child td{box-shadow:none}
+.dv-wg-table td:first-child,.dv-wg-table th:first-child{padding-right:16px;white-space:nowrap}
+.dv-wg-table .dv-wg-amount{width:1%;min-width:64px;padding-right:24px;font-weight:600}
+.dv-wg-table .dv-wg-key{color:var(--dv-ink3);width:1%}
+
+/* a progress line: cooking mode, the quiz */
+.dv-wg-progress{height:3px;border-radius:999px;background:var(--dv-line2);overflow:hidden}
+.dv-wg-progress > span{display:block;height:100%;background:var(--dv-ink);border-radius:999px;transition:width .2s}

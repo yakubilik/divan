@@ -193,6 +193,8 @@ export interface ToldPicks {
   effort?: string;
   perm_mode?: string;
   cwd?: string;
+  /** A group heading's + files the chat in that group. */
+  group_id?: string;
 }
 
 const sending = new Map<string, Promise<Told>>();
@@ -247,6 +249,7 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
     perm_mode: picks.perm_mode ?? open.perm_mode ?? undefined,
     account_id: account || undefined,
     cwd: cwd ?? undefined,
+    group_id: picks.group_id,
     title,
     ...(agent ? { agent_id: agent } : {}),
   });

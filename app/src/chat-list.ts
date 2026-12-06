@@ -169,14 +169,19 @@ export function sections(chats: Chat[], groups: Group[], hostKey: string, search
     const arr = byGroup.get(g.id) ?? [];
     if (arr.length || !searching) out.push({ key: g.id, title: g.name, hostKey, chats: arr, kind: 'group' });
   }
-  for (const [name, arr] of byProject) {
+  // Headings nobody has dragged stand by name, never by which chat moved last:
+  // a heading that jumps whenever one of its chats answers is a list nobody can
+  // find anything in. Only a drag moves one (`arrange`).
+  const byName = <T,>(m: Map<string, T>, name: (k: string) => string = (k) => k) =>
+    [...m].sort(([a], [b]) => name(a).localeCompare(name(b), 'tr'));
+  for (const [name, arr] of byName(byProject)) {
     out.push({ key: `project:${name}`, title: name, hostKey, chats: arr, kind: 'project',
                projectId: arr[0].project_id ?? undefined });
   }
-  for (const [id, arr] of byAgent) {
+  for (const [id, arr] of byName(byAgent, (k) => agents[k]!.label!)) {
     out.push({ key: `agent:${id}`, title: agents[id]!.label!, hostKey, chats: arr, kind: 'agent', glyph: agents[id]!.glyph });
   }
-  for (const [path, arr] of byCwd) {
+  for (const [path, arr] of byName(byCwd)) {
     if (byCwd.size > 1 && path) out.push({ key: `cwd:${path}`, title: home(path), hostKey, chats: arr, kind: 'folder' });
     else daily.push(...arr);
   }
@@ -194,8 +199,8 @@ export function sections(chats: Chat[], groups: Group[], hostKey: string, search
 }
 
 /** The sections as they were arranged. One nobody has placed keeps the place
- *  it would have had, after the ones somebody did; the archive is last
- *  whatever anybody dragged. */
+ *  it would have had (groups by their order, the rest by name), after the ones
+ *  somebody did; the archive is last whatever anybody dragged. */
 export function arrange(list: Section[], saved: string[]): Section[] {
   const at = (s: Section) => {
     if (s.kind === 'archive') return saved.length + 1;
