@@ -1,5 +1,5 @@
 """The session preamble tells agents that a ```mermaid block is drawn as a
-diagram in the phone app (#645), next to how to show a file.
+diagram in the phone app (#645) and to keep it narrow, next to how to show a file.
 
     .venv/bin/python -m pytest -q tests/test_preamble_diagram.py
 """
@@ -19,6 +19,10 @@ SENTENCE = (
     "A ```mermaid block (flowchart, sequence, pie, xychart-beta) is drawn as a "
     "diagram in the app; for a simple chart or diagram prefer it over rendering a PNG."
 )
+NARROW = (
+    " Keep it narrow enough for a phone screen: top-down flowcharts, at most four "
+    "sequence participants, short labels."
+)
 
 
 def _built(tool: str) -> str:
@@ -30,7 +34,9 @@ def test_the_built_preamble_says_mermaid_blocks_are_drawn():
     for tool in ("claude", "codex"):
         text = _built(tool)
         assert SENTENCE in text, tool
-        # One sentence, said once, right after how to show a file.
+        # Asked to keep it narrow in the same breath.
+        assert SENTENCE + NARROW + "\n" in text, tool
+        # Said once, right after how to show a file.
         assert text.count("```mermaid") == 1
         assert text.index("To show the person a file") < text.index(SENTENCE) < text.index("If you are asked how")
 
