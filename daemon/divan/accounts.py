@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import tempfile
 from contextlib import contextmanager
 
@@ -246,6 +247,9 @@ class Account:
     # `claude setup-token` run here made it (the token method). A pasted key
     # says nothing about its own age, so None there.
     key_expires_at: float | None = None
+    # The people of a shared Mac whose own daemons were given this sign-in
+    # (`account.share`), so the admin's list can say who has it.
+    shared_with: list[str] = field(default_factory=list)
     # A rejected browser login must stay rejected across refreshes and restarts.
     expected_email: str | None = None
     # filled in by refresh()
@@ -298,7 +302,7 @@ class Account:
         return {"id": self.id, "provider": self.provider, "label": self.label,
                 "logged_in": self.logged_in, "detail": self.detail, "plan": self.plan,
                 "imported": self.imported, "has_key": bool(self.api_key),
-                "expires_at": self.expires_at,
+                "expires_at": self.expires_at, "shared_with": list(self.shared_with),
                 "is_default": self.home is None}
 
 
@@ -1010,10 +1014,15 @@ def share_memory(home: str | None, cwd: str) -> None:
         log.warning("could not share memory for %s in %s: %s", cwd, home, e)
 
 
-def new_account(provider: str, label: str) -> Account:
+def new_account(provider: str, label: str, aid: str | None = None) -> Account:
+    """A new account. `aid` is the id it has on the admin's daemon when it is a
+    sign-in shared from there (`divan-person account NAME --add`), so taking
+    it back finds it; it is a path below, so only that one shape is taken."""
     if provider not in ("claude", "codex"):
         raise Err("unknown_provider", "unknown tool")
-    aid = f"{provider}-{secrets.token_hex(3)}"
+    if aid is not None and not re.fullmatch(rf"{provider}-[0-9a-f]{{6,16}}", aid):
+        raise Err("bad_request", "not an account id")
+    aid = aid or f"{provider}-{secrets.token_hex(3)}"
     home = (ACCOUNTS_DIR / aid).resolve()          # absolute, no "~": the keychain
     home.mkdir(parents=True, exist_ok=True)        # item name hashes this string
     _link_shared(provider, home)
@@ -1622,3 +1631,62 @@ def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
     except Exception as exc:
         return False, str(exc)[:160]
 
+
+# ── a token for the people of a shared Mac ────────────────────────────────
+#
+# On a Mac where everybody has a daemon of their own (ops/people), the admin's
+# daemon hands a token sign-in to theirs through the root helper the admin may
+# run without a password. Only a token or key Divan keeps can go: a browser
+# sign-in's refresh token is single-use, and two daemons holding copies of one
+# sign each other out (see "moving a sign-in" above).
+
+#: The helper, through a sudo that may not ask for a password: a person's
+#: daemon has no such rule, so there it fails, and that is the whole test of
+#: being the admin's daemon. A tuple, so a test can put a stand-in in its place.
+PERSON_TOOL: tuple[str, ...] = ("/usr/bin/sudo", "-n", "/usr/local/sbin/divan-person")
+PERSON_NAME_RE = re.compile(r"[a-z][a-z0-9]{1,14}")     # divan-person's valid_name
+
+
+async def person_tool(*args: str, stdin: str | None = None,
+                      timeout: float = 180) -> tuple[int, str, str]:
+    """Run the helper without holding up the loop: (status, stdout, stderr).
+    A secret goes on stdin, never on its command line, which every user of
+    the Mac can read."""
+    proc = await asyncio.create_subprocess_exec(
+        *PERSON_TOOL, *args,
+        stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(
+            proc.communicate(None if stdin is None else stdin.encode()), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return 124, "", "divan-person did not answer in time"
+    return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
+
+
+async def mac_people() -> list[str] | None:
+    """Everyone with a daemon of their own on this Mac, by `divan-person
+    list`; None where this daemon may not run it — a person's, or a Mac that
+    is not shared at all, where nothing is run."""
+    if not Path(PERSON_TOOL[-1]).exists():
+        return None
+    try:
+        status, out, _ = await person_tool("list", timeout=30)
+    except OSError:
+        return None
+    if status != 0:
+        return None
+    names = [line.split()[0] for line in out.splitlines() if line.split()]
+    return [n for n in names if PERSON_NAME_RE.fullmatch(n)]
+
+
+def person_label(label: str, fallback: str) -> str:
+    """An account's name as divan-person takes it (a letter or digit, then
+    letters, digits, space, `.`, `_` and `-`): a letter loses its accent,
+    anything else is a space."""
+    folded = unicodedata.normalize("NFKD", label.translate({0x131: "i"}))
+    folded = folded.encode("ascii", "ignore").decode()
+    words = " ".join(re.sub(r"[^A-Za-z0-9 ._-]", " ", folded).split())
+    return re.sub(r"^[^A-Za-z0-9]+", "", words)[:40].strip() or fallback

@@ -1,10 +1,12 @@
-"""The token method (docs/PROTOCOL.md, "The token method").
+"""The token method and sharing a token on a shared Mac (docs/PROTOCOL.md,
+"The token method" and "Sharing a sign-in").
 
 The token method is driven end to end through a real pty against a stand-in
 `claude` that prints what `claude setup-token` (2.1.334) prints: an Ink screen
 whose words are placed with cursor moves, the link inside an OSC 8 hyperlink
 with an `id=` parameter, and at the end the token wrapped over several lines.
-Nothing here reaches a real CLI, keychain or the service."""
+Sharing runs a stand-in `divan-person` that writes down its arguments and its
+stdin. Nothing here reaches a real CLI, sudo, keychain or the service."""
 import asyncio
 import json
 import logging
@@ -140,3 +142,81 @@ def test_the_token_method_keeps_the_token_for_a_year_and_says_it_nowhere(
     for piece in (TOKEN, TOKEN[24:48], TOKEN[-12:]):
         assert piece not in said
 
+
+def share_host(tmp_path, monkeypatch, people=None, refuse=False):
+    """A server on the admin's daemon of a shared Mac, with a stand-in
+    divan-person that writes each call's arguments and stdin to a file."""
+    calls = tmp_path / "calls"
+    calls.mkdir()
+    tool = tmp_path / "divan-person"
+    tool.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" > "{calls}/$$.args"
+cat > "{calls}/$$.stdin"
+{"exit 1" if refuse else ""}
+[ "$1" = list ] && printf 'ali 8801 running 127.0.0.1:8801\\nveli 8803 stopped\\n'
+exit 0
+""")
+    tool.chmod(0o755)
+    monkeypatch.setattr(acct, "PERSON_TOOL", (str(tool),))
+    token = acct.Account("claude-aa11bb", "claude", "Team token", home=str(tmp_path / "t"),
+                         api_key=TOKEN, logged_in=True)
+    browser = acct.Account("claude-cc22dd", "claude", "Browser", home=str(tmp_path / "b"), logged_in=True)
+    s = host(tmp_path, people=people, accounts=[token, browser])
+
+    def made():
+        out = []
+        for f in sorted(calls.glob("*.args")):
+            out.append((f.read_text().splitlines(), f.with_suffix(".stdin").read_text()))
+            f.unlink()
+            f.with_suffix(".stdin").unlink()
+        return sorted(out)
+    return s, token, browser, made
+
+
+ADMIN = SimpleNamespace(id="dev-ada", name="Ada's phone", tunnel=False)
+
+
+def test_a_token_goes_to_everyone_on_stdin_never_in_argv(tmp_path, monkeypatch):
+    s, token, _, made = share_host(tmp_path, monkeypatch)
+    listed = asyncio.run(s.h_account_list(ADMIN, {}))
+    assert listed["sharing"] == {"people": ["ali", "veli"]}
+    made()
+    got = asyncio.run(s.h_account_share(ADMIN, {"account_id": token.id}))
+    calls = made()
+    adds = [c for c in calls if c[0][0] == "account"]
+    assert [c[0] for c in adds] == [["account", p, "--add", token.id, "Team token"] for p in ("ali", "veli")]
+    assert all(stdin == TOKEN + "\n" for _, stdin in adds)
+    assert not any(TOKEN in arg for argv, _ in calls for arg in argv)
+    assert got["failed"] == {} and got["account"]["shared_with"] == ["ali", "veli"]
+    assert s.cfg.accounts[token.id]["shared_with"] == ["ali", "veli"]
+
+
+def test_unshare_takes_it_back_with_remove(tmp_path, monkeypatch):
+    s, token, _, made = share_host(tmp_path, monkeypatch)
+    token.shared_with = ["ali", "veli"]
+    got = asyncio.run(s.h_account_unshare(ADMIN, {"account_id": token.id, "people": ["veli"]}))
+    assert [c[0] for c in made() if c[0][0] == "account"] == [["account", "veli", "--remove", token.id]]
+    assert got["account"]["shared_with"] == ["ali"]
+
+
+def test_a_browser_signin_is_not_shared(tmp_path, monkeypatch):
+    s, _, browser, made = share_host(tmp_path, monkeypatch)
+    with pytest.raises(Err) as e:
+        asyncio.run(s.h_account_share(ADMIN, {"account_id": browser.id}))
+    assert e.value.code == "needs_token"
+    assert not [c for c in made() if c[0][0] == "account"] and browser.shared_with == []
+
+
+@pytest.mark.parametrize("who", ["another person's device", "a daemon that may not sudo"])
+def test_only_the_admin_shares(tmp_path, monkeypatch, who):
+    people = {"ada": ["dev-ada"], "ben": ["dev-ben"]}
+    dev = ADMIN
+    if who == "another person's device":
+        dev = SimpleNamespace(id="dev-ben", name="Ben's phone", tunnel=False)
+    s, token, _, made = share_host(tmp_path, monkeypatch, people=people,
+                                   refuse=who == "a daemon that may not sudo")
+    assert "sharing" not in asyncio.run(s.h_account_list(dev, {}))
+    with pytest.raises(Err) as e:
+        asyncio.run(s.h_account_share(dev, {"account_id": token.id}))
+    assert e.value.code == "not_allowed"
+    assert not [c for c in made() if c[0][0] == "account"] and token.shared_with == []

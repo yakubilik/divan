@@ -1159,8 +1159,8 @@ has no date says nothing about one rather than guessing.
 
 | type | data | returns |
 |---|---|---|
-| `account.list` | – | `{accounts: [{id, provider, label, logged_in, detail, plan, imported, has_key, expires_at, is_default}]}` |
-| `account.create` | `{provider, label}` | account |
+| `account.list` | – | `{accounts: [{id, provider, label, logged_in, detail, plan, imported, has_key, expires_at, shared_with, is_default}], sharing?: {people}}` — `sharing` only where `account.share` would be answered (see *Sharing a sign-in*) |
+| `account.create` | `{provider, label, account_id?}` | account. `account_id` (`claude-` and hex) is a shared sign-in's id on the admin's daemon; `bad_request` when taken |
 | `account.login` | `{account_id, method?, email?, api_key?}` | `{started, provider, needs_code}` — the prompt goes **only to the asking socket**. `method` is one of the tool's `login_methods` ids, the first by default |
 | `account.login.submit` | `{account_id, code}` | – (Claude only) |
 | `account.login.cancel` | `{account_id}` | – |
@@ -1170,6 +1170,8 @@ has no date says nothing about one rather than guessing.
 | `account.import` | `{account_id, credentials}` | account + `{verified, verify_error}` — who may ask, as `account.export` |
 | `account.transfer_cleanup` | `{account_id, cleanup_token}` | `{cleaned: true}` — guarded local removal, same tailnet-only restriction as export |
 | `account.forget` | legacy | Always `cleanup_failed` with an update/manual-review instruction; never deletes credentials |
+| `account.share` | `{account_id, people?}` | `{account, failed: {name: why}}` — gives a token sign-in to the people of a shared Mac; see *Sharing a sign-in* |
+| `account.unshare` | `{account_id, people?}` | `{account, failed: {name: why}}` — takes it back from them |
 | `tool.status` | – | `{tools: [{provider, version, path}], npm}` |
 | `tool.install` | `{provider, force?}` | `{provider, version, path}` — output streams |
 
@@ -1376,6 +1378,25 @@ the prompt asks only for the code Claude e-mails (`mail: true`), as for
 `subscription`; without one the link goes to the client and the code the page shows
 at the end is pasted back. The token itself never leaves the daemon: no event,
 error or log line carries it.
+
+### Sharing a sign-in
+
+On a Mac where every person has a daemon of their own (docs/MULTIUSER.md), the
+admin gives a token sign-in to the others with `account.share`: each person's
+daemon gets an account with the same id and label, signed in with the token
+(`divan-person account NAME --add ID LABEL`, the token on its stdin).
+`account.unshare` deletes that account from theirs (`--remove ID`). `people`
+defaults to everyone `divan-person list` names; a name not among them is
+`no_person`. Each person's daemon is asked separately: the ones it did not work
+for are in `failed` with why, and `shared_with` on the account names the ones that
+have it.
+
+Only the admin may ask: the asking device is config.people's first name's (any
+device where nobody is listed), and this daemon can run
+`sudo -n /usr/local/sbin/divan-person list` — a person's daemon cannot. Otherwise
+`not_allowed`. Only a token or key the daemon keeps can be shared; a browser
+sign-in is `needs_token` (its refresh token is single-use, so two daemons with
+copies sign each other out), and the computer's own account is `default_account`.
 
 ### Codex structured approvals
 
