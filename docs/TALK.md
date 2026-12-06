@@ -812,7 +812,7 @@ load average 10-31). 12 dictations:
 | last word to the final in the box | 1.8-6.1 s: the reveal adds up to 0.4 s when the final brings words no preview had shown |
 | stop tap to the stop sound | 0 ms (the same press) |
 | stop tap to `done` | 17-67 ms where the final was in; 2.2-2.9 s where it was still being written |
-| the words | right but for "branch aç" (open a branch), written as two other Turkish words. The panel's list of names is 870 characters here and its work words come last; Whisper is given the first 600, as over `POST /dictate`. The phone's script, with the computer's own shorter list, wrote "branch-aç" |
+| the words | right but for "open a branch", where "branch" and the Turkish verb after it came out as two other Turkish words. The panel's list of names is 870 characters here and its work words come last; Whisper is given the first 600, as over `POST /dictate`. The phone's script, with the computer's own shorter list, wrote "branch" right |
 
 In the other 6 the engine had not finished the phrase 4 s after the stop,
 and the panel gave up waiting as the phone does: the box kept the preview it
