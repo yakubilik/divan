@@ -299,9 +299,14 @@ class Holder:
               "turn_id": self.turn_id, "attaches": self.attaches,
               "delivery_ids": self.delivery_ids, "completed_delivery_ids": self.completed_delivery_ids,
               "exit": self.exit_code, "at": time.time()}
-        tmp = state_path(self.key).with_suffix(".tmp")
-        tmp.write_text(json.dumps(st))
-        tmp.replace(state_path(self.key))
+        # A state file not written is logged, never raised: on 4 Dec 2026 a
+        # full disk killed the CLI's reader here and its holder hung for a day.
+        try:
+            tmp = state_path(self.key).with_suffix(".tmp")
+            tmp.write_text(json.dumps(st))
+            tmp.replace(state_path(self.key))
+        except Exception as e:
+            note(self.key, f"state not saved: {e!r}")
 
     # what the CLI says
     def _complete_delivery(self) -> None:
@@ -400,24 +405,35 @@ class Holder:
 
     async def read_cli(self) -> None:
         assert self.proc and self.proc.stdout
-        while True:
-            raw = await self.proc.stdout.readline()
-            if not raw:
-                break
-            line = raw.decode(errors="replace").rstrip("\n")
-            off = self._end()
-            o = _obj(line)
-            keep = self._classify_out(off, o) if o is not None else True
-            self.lines.append(line if keep else None)
-            await self._pump_out()
-        self.exit_code = await self.proc.wait()
-        note(self.key, f"cli exited {self.exit_code}" + (" (stopped)" if self._stopping else ""))
-        self._save()
-        # A client still attaching is told by `serve_client`, after its replay.
-        if self.writer is not None and not self.gated:
-            await self._pump_out()
-            await self._send({"x": self.exit_code})
-        self.done.set()
+        try:
+            while True:
+                raw = await self.proc.stdout.readline()
+                if not raw:
+                    break
+                line = raw.decode(errors="replace").rstrip("\n")
+                off = self._end()
+                o = _obj(line)
+                try:
+                    keep = self._classify_out(off, o) if o is not None else True
+                except Exception as e:
+                    note(self.key, f"bookkeeping failed: {e!r}")
+                    keep = True
+                self.lines.append(line if keep else None)
+                await self._pump_out()
+        except Exception as e:
+            note(self.key, f"reading the cli failed: {e!r}")
+        # Whatever went wrong above, the exit is recorded and `done` is set:
+        # stop() and run() wait on it.
+        try:
+            self.exit_code = await self.proc.wait()
+            note(self.key, f"cli exited {self.exit_code}" + (" (stopped)" if self._stopping else ""))
+            self._save()
+            # A client still attaching is told by `serve_client`, after its replay.
+            if self.writer is not None and not self.gated:
+                await self._pump_out()
+                await self._send({"x": self.exit_code})
+        finally:
+            self.done.set()
 
     async def read_err(self) -> None:
         assert self.proc and self.proc.stderr
