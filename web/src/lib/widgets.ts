@@ -167,9 +167,14 @@ export function scaled(amount: number | undefined, base: number | undefined, ser
  *  a forecast's hours are the place's own. */
 export function whenText(s: string | undefined, locale: string | undefined, as: 'time' | 'day' | 'date'): string {
   if (!s) return '';
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(s.trim());
+  // The whole string, or it is not a date: "2026-12-05 · Arrive in Rome" is
+  // somebody's label and stays one.
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?$/.exec(s.trim());
   if (!m) return s;
-  const d = new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 12, m[5] ? +m[5] : 0);
+  const [y, mo, day, h, mi] = [+m[1], +m[2], +m[3], m[4] ? +m[4] : 12, m[5] ? +m[5] : 0];
+  const d = new Date(y, mo - 1, day, h, mi);
+  // A date the calendar has not (February 30, hour 25) is not rolled over into one it has.
+  if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== day || h > 23 || mi > 59) return s;
   try {
     if (as === 'time' && m[4]) return d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
     if (as === 'date') return d.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' });
@@ -269,14 +274,17 @@ export function axisOf(values: number[], lines = 4): { min: number; max: number;
   return { min: lo, max: hi, ticks };
 }
 
-/** 12000 → "12k", 0.5 → "0.5": a tick label that fits under a bar, its
- *  figures in the person's language. */
+/** 12000 → "12K", 0.5 → "0.5": a tick label that fits under a bar, short
+ *  the way the person's language shortens (what "K" is differs: Turkish
+ *  writes "B" for a thousand). */
 export function shortNumber(v: number, locale?: string): string {
-  const a = Math.abs(v);
-  if (a >= 1e9) return `${numberText(v / 1e9, locale, 1)}B`;
-  if (a >= 1e6) return `${numberText(v / 1e6, locale, 1)}M`;
-  if (a >= 1e4) return `${numberText(v / 1e3, locale, 1)}k`;
-  return numberText(v, locale, 2);
+  if (Math.abs(v) < 1e4) return numberText(v, locale, 2);
+  try {
+    return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(v);
+  } catch {
+    const a = Math.abs(v);
+    return a >= 1e9 ? `${+(v / 1e9).toFixed(1)}B` : a >= 1e6 ? `${+(v / 1e6).toFixed(1)}M` : `${+(v / 1e3).toFixed(1)}k`;
+  }
 }
 
 /** A pie's slices as SVG paths around (cx, cy); `hole` > 0 is a donut. */
@@ -297,36 +305,42 @@ export function slices(values: number[], cx: number, cy: number, r: number, hole
   });
 }
 
-/** A step's timer, as both cards keep it for every step of a recipe: how long
- *  is left while it stands still, and when it ends while it runs. Time is read
- *  from the clock, never counted in ticks: a tab in the background or a phone
- *  in a pocket gets no ticks, and the timer must still end when it ends. */
-export interface StepTimer { left: number; endsAt: number | null }
+/** A step's timer, as both cards keep it for every step of a recipe: how
+ *  long is left while it stands still, and when it ends while it runs, both
+ *  in milliseconds. Time is read from the clock, never counted in ticks: a tab
+ *  in the background or a phone in a pocket gets no ticks, and the timer must
+ *  still end when it ends. Only what is shown is rounded, so pausing and
+ *  resuming loses nothing and gains nothing. */
+export interface StepTimer { leftMs: number; endsAt: number | null }
 export type TimerStatus = 'idle' | 'running' | 'paused' | 'done';
 
-export const timerIdle = (total: number): StepTimer => ({ left: total, endsAt: null });
+export const timerIdle = (total: number): StepTimer => ({ leftMs: total * 1000, endsAt: null });
 
-/** Seconds left at `now` (ms). */
+/** Milliseconds left at `now` (ms). */
+function remaining(s: StepTimer, now: number): number {
+  return s.endsAt == null ? s.leftMs : Math.max(0, s.endsAt - now);
+}
+
+/** Seconds left at `now` (ms), as shown: a part of a second still counts. */
 export function timerLeft(s: StepTimer, now: number): number {
-  return s.endsAt == null ? s.left : Math.max(0, Math.ceil((s.endsAt - now) / 1000));
+  return Math.ceil(remaining(s, now) / 1000);
 }
 
 export function timerStatus(s: StepTimer, total: number, now: number): TimerStatus {
-  const left = timerLeft(s, now);
-  if (left === 0) return 'done';
+  if (remaining(s, now) === 0) return 'done';
   if (s.endsAt != null) return 'running';
-  return left < total ? 'paused' : 'idle';
+  return s.leftMs < total * 1000 ? 'paused' : 'idle';
 }
 
 /** What a press does: start or resume, pause, or start again once done. */
 export function timerPress(s: StepTimer, total: number, now: number): StepTimer {
   const status = timerStatus(s, total, now);
-  if (status === 'running') return { left: timerLeft(s, now), endsAt: null };
-  const left = status === 'done' ? total : s.left;
-  return { left, endsAt: now + left * 1000 };
+  if (status === 'running') return { leftMs: remaining(s, now), endsAt: null };
+  const leftMs = status === 'done' ? total * 1000 : s.leftMs;
+  return { leftMs, endsAt: now + leftMs };
 }
 
 /** A running timer whose end has passed, settled as done; anything else as it is. */
 export function timerSettle(s: StepTimer, now: number): StepTimer {
-  return s.endsAt != null && timerLeft(s, now) === 0 ? { left: 0, endsAt: null } : s;
+  return s.endsAt != null && remaining(s, now) === 0 ? { leftMs: 0, endsAt: null } : s;
 }

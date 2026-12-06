@@ -170,7 +170,10 @@ NOW += 176_000;
 await showTab();
 assert.equal(tb().getAttribute('data-state'), 'done');
 assert.equal(tb().getAttribute('aria-label'), 'Timer done. Start it again');
-assert.equal([...document.querySelectorAll('[role="status"]')].map((x) => x.textContent).join(''), 'Timer finished');
+// Said a moment later, after the region was emptied: heard even when it is
+// the same words as last time.
+await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+assert.equal([...document.querySelectorAll('[role="status"]')].map((x) => x.textContent).join(''), 'Step 1: timer finished');
 await act(async () => document.querySelector('.dv-wg-reset').click());
 assert.equal(tb().getAttribute('data-state'), 'idle');
 // Not monospace: the card's own type with figures that do not jump.

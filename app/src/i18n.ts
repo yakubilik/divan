@@ -391,7 +391,7 @@ const en = {
   wgViewAll: 'View all {n} steps', wgShowLess: 'Show less',
   wgHighLow: 'H {h} · L {l}', wgFeels: 'Feels like {t}', wgPick: 'Pick', wgOther: 'Other',
   wgTimerStart: 'Start a {t} timer', wgTimerPause: 'Pause the timer, {t} left', wgTimerResume: 'Resume the timer, {t} left',
-  wgTimerAgain: 'Timer done. Start it again', wgTimerDone: 'Done', wgTimerReset: 'Reset the timer', wgTimerFinished: 'Timer finished',
+  wgTimerAgain: 'Timer done. Start it again', wgTimerDone: 'Done', wgTimerReset: 'Reset the timer', wgTimerFinishedStep: 'Step {n}: timer finished',
   wgFewer: 'Fewer servings', wgMore: 'More servings', wgExitCooking: 'Leave cooking mode',
   outFailedTitle: 'Message not sent', outRetry: 'Try again', outDiscard: 'Delete message',
   online: 'online',

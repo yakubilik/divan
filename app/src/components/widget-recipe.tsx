@@ -97,14 +97,15 @@ export function RecipeCard({ input }: { input: any }) {
       <View style={{ gap: 12 }}>
         {label(T('wgSteps'))}
         {steps.map((s, i) => (
-          <View key={i} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
-            <Text style={{ width: 20, fontSize: 13, lineHeight: LINE, fontWeight: '600', color: c.muted, ...NUM }}>{i + 1}</Text>
-            <Text style={{ flex: 1, fontSize: 14, lineHeight: LINE }}>{s.text}</Text>
-                        {!!s.timer_seconds && (
-              // As tall as the pill, so the whole pill takes the tap (Android
-              // answers no touch outside its parent); pulled up by half the
-              // difference so it sits on the first line.
-              <View style={{ height: PILL, marginVertical: -(PILL - LINE) / 2, justifyContent: 'center' }}>
+          // A step with a timer is at least as tall as its pill, and its words are
+          // set down by half the difference so the first line meets the pill's middle.
+          <View key={i} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, minHeight: s.timer_seconds ? PILL : undefined }}>
+            <Text style={{ width: 20, fontSize: 13, lineHeight: LINE, fontWeight: '600', color: c.muted, paddingTop: s.timer_seconds ? (PILL - LINE) / 2 : 0, ...NUM }}>{i + 1}</Text>
+            <Text style={{ flex: 1, fontSize: 14, lineHeight: LINE, paddingTop: s.timer_seconds ? (PILL - LINE) / 2 : 0 }}>{s.text}</Text>
+            {!!s.timer_seconds && (
+              // As tall as the pill, and the row with it, so the whole pill
+              // takes the tap: Android answers no touch outside a parent.
+              <View style={{ height: PILL, justifyContent: 'center' }}>
                 {timer(i)}
               </View>
             )}
@@ -167,10 +168,11 @@ function useStepTimers(steps: Step[]) {
     return () => { clearInterval(id); sub?.remove?.(); };
   }, [running]);
   useEffect(() => {
-    if (!Object.values(timers).some((s) => s.endsAt != null && timerLeft(s, now) === 0)) return;
+    const ended = Object.entries(timers).filter(([, s]) => s.endsAt != null && timerLeft(s, now) === 0);
+    if (!ended.length) return;
     setTimers((cur) => Object.fromEntries(Object.entries(cur).map(([k, s]) => [k, timerSettle(s, now)])));
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    AccessibilityInfo?.announceForAccessibility?.(T('wgTimerFinished'));
+    AccessibilityInfo?.announceForAccessibility?.(T('wgTimerFinishedStep', { n: ended.map(([k]) => Number(k) + 1).join(', ') }));
   }, [timers, now]); // eslint-disable-line react-hooks/exhaustive-deps
   const total = (i: number) => steps[i].timer_seconds ?? 0;
   const of = (i: number) => timers[i] ?? timerIdle(total(i));

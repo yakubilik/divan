@@ -207,9 +207,33 @@ check('a pie keeps its biggest slices and sums the rest', pie.labels.length === 
   s = W.timerPress(s, 300, t0 + 200_000);
   check('…and resumes from there', W.timerLeft(s, t0 + 200_000) === 175 && W.timerLeft(s, t0 + 300_000) === 75);
   check('it is done when its end has passed', W.timerStatus(s, 300, t0 + 375_000) === 'done'
-    && JSON.stringify(W.timerSettle(s, t0 + 400_000)) === JSON.stringify({ left: 0, endsAt: null }));
+    && JSON.stringify(W.timerSettle(s, t0 + 400_000)) === JSON.stringify({ leftMs: 0, endsAt: null }));
   const again = W.timerPress(W.timerSettle(s, t0 + 400_000), 300, t0 + 400_000);
   check('a press on a done one starts it again', W.timerStatus(again, 300, t0 + 400_000) === 'running' && W.timerLeft(again, t0 + 401_000) === 299);
+}
+
+{
+  // Paused and resumed every 400 ms for a minute: no second is gained or lost.
+  let s = W.timerPress(W.timerIdle(300), 300, 0);
+  let at = 0;
+  for (let k = 0; k < 150; k++) { at += 400; s = W.timerPress(s, 300, at); at += 1; s = W.timerPress(s, 300, at); }
+  // 60 s run, 150 ms stood still: 240 s left, not 240 minus up to 150 rounding seconds
+  check('pausing and resuming neither gains nor loses time', W.timerLeft(s, at) === 240 && W.timerLeft(s, at + 239_500) === 1
+    && W.timerStatus(s, 300, at + 240_000) === 'done', String(W.timerLeft(s, at)));
+}
+
+// ── figures and days in the person's language, and only real dates ──────────
+{
+  const compact = (v, loc) => new Intl.NumberFormat(loc, { notation: 'compact', maximumFractionDigits: 1 }).format(v);
+  check('a big figure is short the way the language shortens it',
+    W.shortNumber(12000, 'tr-TR') === compact(12000, 'tr-TR') && W.shortNumber(12000, 'en-GB') === compact(12000, 'en-GB')
+    && W.shortNumber(2500000, 'en-GB') === compact(2500000, 'en-GB') && W.shortNumber(950, 'en-GB') === '950',
+    `${W.shortNumber(12000, 'tr-TR')} ${W.shortNumber(12000, 'en-GB')}`);
+  check('a date with words after it is a label, kept whole', W.whenText('2026-12-05 · Arrive in Rome', 'en-GB', 'date') === '2026-12-05 · Arrive in Rome');
+  check('a date the calendar has not is not rolled over', W.whenText('2026-02-30', 'en-GB', 'day') === '2026-02-30'
+    && W.whenText('2026-12-05T25:00', 'en-GB', 'time') === '2026-12-05T25:00' && W.whenText('2026-13-01', 'en-GB', 'day') === '2026-13-01');
+  check('a real one is written out', W.whenText('2026-12-07', 'en-GB', 'day') === new Date(2026, 11, 7, 12).toLocaleDateString('en-GB', { weekday: 'short' })
+    && W.whenText('2026-12-07T14:00:00', 'en-GB', 'time') === new Date(2026, 11, 7, 14).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
 }
 
 // ── the recipe keeps its timers: the list and cooking mode share them ────────

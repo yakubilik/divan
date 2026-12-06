@@ -311,7 +311,11 @@ function useStepTimers(steps: { timer_seconds?: number }[]) {
     const ended = Object.entries(timers).filter(([, s]) => s.endsAt != null && timerLeft(s, now) === 0);
     if (!ended.length) return;
     setTimers((cur) => Object.fromEntries(Object.entries(cur).map(([k, s]) => [k, timerSettle(s, now)])));
-    setSaid(t('wgTimerFinished'));
+    // Which step's timer, and said afresh: a live region announces a change,
+    // so the same words twice would be heard once.
+    const text = t('wgTimerFinishedStep', { n: ended.map(([k]) => Number(k) + 1).join(', ') });
+    setSaid('');
+    setTimeout(() => setSaid(text), 50);
   }, [timers, now]);
   const of = (i: number) => timers[i] ?? timerIdle(steps[i].timer_seconds ?? 0);
   const press = (i: number) => {
