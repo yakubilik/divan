@@ -253,12 +253,15 @@ const ready = (async () => {
     const quire = webSections(CHATS(), GROUPS).find((s) => s.key === 'g1');
     const webSec = web.hostSections({ chats: CHATS().filter((c) => !c.archived), groups: GROUPS, hostKey: 'h1', query: '', who: 'Yakup', names: PEOPLE.names, saved: [], now: NOW });
     const g1 = webSec.find((s) => s.key === 'g1');
-    // What Sidebar.tsx hands onNewChatIn for that heading, and what NewChat.tsx makes of it.
+    // What Sidebar.tsx hands onNewChatIn for that heading, what App.tsx's
+    // composeIn makes of it (the empty composer's picks), and what tell.ts sends.
     const webIn = { cwd: web.newChatIn(g1, PROJECTS).cwd, groupId: g1.kind === 'group' ? g1.key : undefined };
     const sidebar = fs.readFileSync(path.join(WEB, 'src/components/Sidebar.tsx'), 'utf8');
-    const newChatWeb = fs.readFileSync(path.join(WEB, 'src/components/NewChat.tsx'), 'utf8');
+    const appWeb = fs.readFileSync(path.join(WEB, 'src/App.tsx'), 'utf8');
+    const tellWeb = fs.readFileSync(path.join(WEB, 'src/lib/tell.ts'), 'utf8');
     const webWiring = /onNewChatIn\(s\.hostKey, cwd, s\.kind === 'group' \? s\.key : undefined\)/.test(sidebar)
-      && /cwd: cwd \?\? undefined,\s*group_id: groupId,/.test(newChatWeb);
+      && /onNewChatIn=\{composeIn\}/.test(appWeb) && /\{ group_id: groupId \}/.test(appWeb)
+      && /cwd: cwd \?\? undefined,\s*group_id: picks\.group_id,/.test(tellWeb);
     stand();
     R.params.set(toGroup?.params ?? {});
     PHONE_RPC.length = 0;

@@ -442,13 +442,10 @@ await way('an Inbox item', '/chats/c1', '/p/quire/c/k2', async () => {
 await way('a chat row', '/chats/c1', '/chats/c3', () => click(row('Invoice PDF')));
 await way('New chat (the sidebar)', '/chats/c1', '/chats/new', () => click(newChatBtn()));
 await way('New chat (⌘N, in the Chat place)', '/chats/c1', '/chats/new', () => press('n'));
-await way('a section\'s + and the dialog\'s Start', '/chats/c1', '/chats/told1', async () => {
+await way('a section\'s +', '/chats/c1', '/chats/new', async () => {
   await click([...pane().querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? '').startsWith('New chat in')));
-  await click([...modal().querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Start chat'));
   await settle();
 });
-// The chat that made is not the newest any more for what follows.
-await act(async () => { useFleet.setState({ hosts: { studio: fakeHost() } }); });
 
 // The Machine place: four tabs. There is no row of sub-page links under them
 // since 6 Dec 2026; the Computers page opens its other pages from its own

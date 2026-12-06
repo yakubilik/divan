@@ -806,9 +806,6 @@ group('the panels the screens open over themselves');
     ApprovalModal: ['src/components/ApprovalModal.js', 'ApprovalModal', {
       pending, chat, queued: 2, onRespond() {}, onOpenChat() {}, onClose() {},
     }],
-    NewChat: ['src/components/NewChat.js', 'NewChat', {
-      hostKey: 'studio', initialCwd: undefined, initialAgent: null, onDone() {}, onClose() {},
-    }],
     ChatMenu: ['src/components/ChatMenu.js', 'ChatMenu', {
       chat, groups: groups(), onUpdate() {}, onDelete() {}, onClose() {},
     }],

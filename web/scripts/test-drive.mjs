@@ -1324,12 +1324,16 @@ group('chats are filed into groups from the panel');
       && [...doc.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Invoice PDF')),
     JSON.stringify(asked.map((a) => [a.type, a.data])));
 
-  // A heading's own + starts a chat in that folder, and the dialog opens on
-  // the agent — Hermes, until somebody has chosen otherwise.
+  // A heading's own + is the empty composer in that folder, no dialog; what
+  // is said there opens the chat on the agent — Hermes, until somebody has
+  // chosen otherwise.
   asked.length = 0;
   await click(doc.querySelector('button[aria-label="New chat in Hush"]'));
   await settle();
-  await click(find('Start chat'));
+  const firstWord = doc.querySelector('[data-first-word] textarea[name="composer"]');
+  ok('a heading’s + opens no dialog', !find('Start chat') && !!firstWord && asked.every((a) => a.type !== 'chat.create'));
+  await type(firstWord, 'look at the build');
+  await click(doc.querySelector('[data-first-word] button[aria-label="Send"]'));
   await settle();
   const started = asked.find((a) => a.type === 'chat.create')?.data;
   ok('a heading’s + opens a chat in that folder, already on Hermes',

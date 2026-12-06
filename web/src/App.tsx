@@ -12,7 +12,6 @@ import { Shell } from './components/Shell';
 import { ChatView } from './components/ChatView';
 import { ChatComposer } from './components/ChatComposer';
 import { Asking, useAskingRoom } from './components/Asking';
-import { NewChat } from './components/NewChat';
 import { DraftHead } from './components/DraftHead';
 import { Palette, type Command } from './components/Palette';
 import { FieldSheet, accountName, type Field } from './components/FieldSheet';
@@ -44,10 +43,10 @@ import { Modal, ModalHead } from './components/Modal';
 import { POLL_MS, announce, useInbox, type Notice } from './lib/inbox';
 import { createGroup, deleteChat, interrupt, markSeen, respond, send, updateChat, upload } from './lib/actions';
 import { unseen } from './lib/light';
-import { idOfTold, tell, useTold, whereFor, type Scoped, type ToldPicks } from './lib/tell';
+import { idOfTold, tell, useTold, type Scoped, type ToldPicks } from './lib/tell';
 import type { SendFile } from './lib/delivery';
 import { draftChoices, draftKey, useDrafts } from './lib/drafts';
-import type { Agent, Chat } from './lib/protocol';
+import type { Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
 
@@ -102,12 +101,6 @@ export function App() {
   /** Which part of a Machine page is open: the Terminal's wall, a section of
    *  one computer's settings. In the address with the page (`Place.sub`). */
   const [sub, setSub] = useState<string | null>(opened.current.view === 'chats' ? null : opened.current.sub);
-  const [newChat, setNewChat] = useState<{
-    cwd?: string; groupId?: string; agent?: { agent: Agent; accountId: string | null };
-    /** Started from a product's own page: on the computer that product is on,
-     *  and read where it was started rather than in the Chat place. */
-    host?: string | null; stay?: boolean;
-  } | null>(null);
   const [palette, setPalette] = useState(false);
   const [field, setField] = useState<Field | null>(null);
   const [sending, setSending] = useState(false);
@@ -486,6 +479,10 @@ export function App() {
    *  In the Chat place it is written right there instead — the list stays on
    *  the left, nothing is selected, and the middle is the empty composer. */
   const compose = useCallback(() => {
+    // A group a heading's + chose is not drawn in the empty chat's head, so it
+    // is not carried into a New chat pressed anywhere else.
+    const key = draftKey(useFleet.getState().focus ?? '', 'new');
+    useDrafts.getState().setChoices(key, ({ group_id: _, ...rest }) => rest);
     if (placeRef.current === 'chat') {
       setView('chats');
       setSel(null);
@@ -497,6 +494,23 @@ export function App() {
     go(HOME);
     setTimeout(() => composerRef.current?.focus(), 0);
   }, [go]);
+
+  /** A heading's +, or a folder's own New chat: the Chat place's empty
+   *  composer, on that computer and in that folder (a group's + files it in
+   *  the group), with every other default the computer has. No dialog: what
+   *  else a chat opens with is changed in the empty chat's head. */
+  const composeIn = useCallback((host: string | null, cwd?: string, groupId?: string) => {
+    if (host) {
+      useFleet.getState().setFocus(host);
+      useDrafts.getState().setChoices(draftKey(host, 'new'), {
+        ...(cwd ? { cwd } : {}), ...(groupId ? { group_id: groupId } : {}) });
+    }
+    setView('chats');
+    setSel(null);
+    setFresh(true);
+    setPeek(false);
+    setTimeout(() => firstWordRef.current?.focus(), 0);
+  }, []);
 
   /** Ask: a chat with these words in it, read on its product's page — the
    *  product's other chats beside it. The product is the one the Project chip
@@ -833,7 +847,6 @@ export function App() {
   const commands: Command[] = useMemo(() => {
     const list: Command[] = [
       { id: 'new', label: t('newChat'), shortcut: '⌘N', hint: t('appInTheComposer'), run: compose },
-      { id: 'new-options', label: t('appNewChatWithEvery'), hint: slot?.info?.name, run: () => setNewChat({}) },
       // The three places first, then every page of the third one: the palette is
       // the one list of everywhere you can go, so it says the same thing the
       // shell does and in the same order.
@@ -968,8 +981,7 @@ export function App() {
           <Overview
             view={divan} project={projectIn(divan, project)} onProject={chooseProject}
             composer={(
-              <Composer view={divan} onAsk={ask} inputRef={composerRef}
-                onOptions={() => setNewChat({})} />
+              <Composer view={divan} onAsk={ask} inputRef={composerRef} />
             )}
             onOpenCard={(c) => { setProject(c.projectKey); setTab('board'); setCard(idOf(c)); }}
             onOpenChat={open}
@@ -985,10 +997,6 @@ export function App() {
                   const told = await tell(text, scope, picks, files, clientId);
                   useTold.getState().close(idOfTold(told));
                   openHere(told.host, told.chatId);
-                }}
-                onOptions={() => {
-                  const at = whereFor(scope, fleet.hosts, fleet.focus);
-                  setNewChat({ cwd: at.cwd ?? undefined, host: at.host, stay: true });
                 }} />
             ) : null}
             tab={tab} onTab={setTab}
@@ -1027,7 +1035,7 @@ export function App() {
               onSelect={(hostKey, chatId) => usePanes.getState().open(hostKey, chatId)}
               dragOut
               onNewChat={compose}
-              onNewChatIn={(host, cwd, groupId) => setNewChat({ host, cwd, groupId })}
+              onNewChatIn={composeIn}
               searchRef={searchRef}
               collapsed={rail} onCollapse={setRailTo}
             />
@@ -1038,7 +1046,7 @@ export function App() {
             <Sidebar
               selected={sel?.chatId ?? null} selectedHost={sel?.hostKey ?? null} onSelect={open}
               onNewChat={compose}
-              onNewChatIn={(host, cwd, groupId) => setNewChat({ host, cwd, groupId })}
+              onNewChatIn={composeIn}
               searchRef={searchRef}
               collapsed={rail} onCollapse={setRailTo}
             />
@@ -1083,7 +1091,7 @@ export function App() {
             onTicket={(id) => { setTicketFrom(null); setTicket(id); }}
             onOpenChat={open}
             onNewChat={compose}
-            onNewChatIn={(cwd) => setNewChat({ cwd })}
+            onNewChatIn={(cwd) => composeIn(fleet.focus, cwd)}
             onPeek={(hostKey, chatId) => { select(hostKey, chatId); setPeek(true); }}
             ticket={ticket}
           />
@@ -1145,26 +1153,12 @@ export function App() {
         </div>
       )}
 
-      {newChat && (newChat.host ?? fleet.focus) && (
-        <NewChat
-          hostKey={(newChat.host ?? fleet.focus)!}
-          initialCwd={newChat.cwd}
-          groupId={newChat.groupId}
-          initialAgent={newChat.agent ?? null}
-          onDone={(c) => {
-            const host = (newChat.host ?? fleet.focus)!;
-            setNewChat(null);
-            if (newChat.stay) openHere(host, c.id); else open(host, c.id);
-          }}
-          onClose={() => setNewChat(null)}
-        />
-      )}
 
       {palette && (
         <Palette
           commands={commands}
           onOpenChat={open}
-          onNewChatIn={(cwd) => setNewChat({ cwd })}
+          onNewChatIn={(cwd) => composeIn(fleet.focus, cwd)}
           onClose={() => setPalette(false)}
         />
       )}
