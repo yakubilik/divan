@@ -114,6 +114,7 @@ try {
       await t.p('Page.navigate', { url: `${local}/?theme=${theme}` });
       await sleep(1500);
       ours[`${theme}:${at}`] = await t.run('window.orbs()');
+      writeFileSync(join(out, `orbs-${theme}-${at}.json`), JSON.stringify(ours[`${theme}:${at}`]));
       await t.close();
     }
   }
@@ -204,6 +205,44 @@ try {
       results.moved.push({ state, size, differ: d.differ });
     }
   }
+  // The phone against the panel. Skia and Chrome do not rasterise a circle to
+  // the same pixels, and the phone draws at 3 pixels a point where the panel
+  // draws at 2, so this is a measure rather than an equality: the phone's crop
+  // brought to the panel's pixels, the panel's canvas laid on the phone's
+  // ground, and how far apart they are — on average, and at the worst 1%.
+  if (simDir) {
+    await cmp.run(`window.near = async (sim, cx, cy, size, orb) => {
+      const load = (u) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = u; });
+      const [s, o] = await Promise.all([load(sim), load(orb)]);
+      const n = size * 2, box = size * 3;
+      const a = document.createElement('canvas'); a.width = n; a.height = n;
+      const ga = a.getContext('2d'); ga.imageSmoothingQuality = 'high';
+      ga.drawImage(s, cx - box / 2, cy - box / 2, box, box, 0, 0, n, n);
+      const ground = ga.getImageData(0, 0, 1, 1).data;
+      const b = document.createElement('canvas'); b.width = n; b.height = n;
+      const gb = b.getContext('2d'); gb.fillStyle = 'rgb(' + ground[0] + ',' + ground[1] + ',' + ground[2] + ')';
+      gb.fillRect(0, 0, n, n); gb.drawImage(o, 0, 0, n, n);
+      const p = ga.getImageData(0, 0, n, n).data, q = gb.getImageData(0, 0, n, n).data;
+      const d = [];
+      for (let k = 0; k < p.length; k += 4) d.push(Math.abs(p[k] - q[k]));
+      d.sort((x, y) => x - y);
+      return { mean: +(d.reduce((x, y) => x + y, 0) / d.length).toFixed(2), p99: d[Math.floor(d.length * 0.99)], max: d[d.length - 1] };
+    }; true`);
+    results.phone = [];
+    for (const theme of ['dark', 'light']) {
+      for (const at of INSTANTS) {
+        const file = join(simDir, `sim-${theme}-${at}.png`);
+        if (!existsSync(file)) continue;
+        const sim = `data:image/png;base64,${readFileSync(file).toString('base64')}`;
+        for (const [i, state] of STATES.entries()) {
+          for (const size of [64, 20]) {
+            const r = await cmp.run(`window.near(${JSON.stringify(sim)}, ${(size === 64 ? 168 : 240) * 3}, ${(108 + 76 * i) * 3}, ${size}, ${JSON.stringify(ours[`${theme}:${at}`][`ours:${state}-${size}`])})`);
+            results.phone.push({ theme, at, state, size, ...r });
+          }
+        }
+      }
+    }
+  }
   writeFileSync(join(out, 'parity.json'), JSON.stringify(results, null, 1));
 
   // The picture: per instant and state, the library's page, the panel, the phone.
@@ -248,6 +287,11 @@ try {
   console.log(`${results.compared.length} comparisons, ${bad.length} with any pixel different`);
   console.log(`${results.compared.filter((r) => r.reference === 'libraries.dev').length} against libraries.dev itself`);
   const still = results.moved.filter((m) => m.differ === 0);
+  if (results.phone) {
+    const worst = [...results.phone].sort((x, y) => y.mean - x.mean).slice(0, 6);
+    console.log(`phone vs panel, ${results.phone.length} orbs: worst mean ${worst[0]?.mean}/255; `
+      + worst.map((w) => `${w.theme} ${w.state}-${w.size}@${w.at} mean ${w.mean} p99 ${w.p99} max ${w.max}`).join('; '));
+  }
   console.log(`frames move between instants: ${results.moved.length - still.length} of ${results.moved.length}`
     + (still.length ? ` (still: ${still.map((m) => `${m.state}-${m.size}`).join(' ')})` : ''));
   for (const r of bad) console.log(`  ${r.theme ?? 'dark'} ${r.state}-${r.size} @${r.at}: ${JSON.stringify(r.vsReference)} vs ${r.reference}`);

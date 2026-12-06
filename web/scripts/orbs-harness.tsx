@@ -36,6 +36,9 @@ createRoot(root).render(h('div', null, ORB_STATES.map((state) => h('div', {
   h('span', { key: 'b20', style: cell, 'data-bare': `${state}-20` }, h(ThinkingOrb, { state, size: 20 })),
 ]))));
 
+/** The panel's own theme switch, for a check that flips it under a live orb. */
+(window as any).setTheme = setThemeChoice;
+
 /** Each canvas's own pixels, by which column it is in and what it shows. */
 (window as any).orbs = () => {
   const out: Record<string, string> = {};
