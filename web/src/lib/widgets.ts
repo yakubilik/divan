@@ -144,13 +144,37 @@ export function chartData(i: { type: string; labels: string[]; series: { name?: 
   return { labels: at.map((k) => i.labels[k]), series: i.series.slice(0, 8).map((s) => ({ ...s, values: at.map((k) => s.values[k]) })) };
 }
 
+/** A number as the person's language writes it (`locale`, from the app's or
+ *  the panel's i18n): "0.38" in English, with a decimal comma where that is
+ *  the custom. At most `digits` decimals, none added. */
+export function numberText(v: number, locale?: string, digits = 2): string {
+  try { return new Intl.NumberFormat(locale, { maximumFractionDigits: digits }).format(v); }
+  catch { return String(+v.toFixed(digits)); }
+}
+
 /** An amount for `servings`, from one written for `base`: 0.375 is "0.38",
  *  12.5 is "13", nothing written stays nothing. */
-export function scaled(amount: number | undefined, base: number | undefined, servings: number): string {
+export function scaled(amount: number | undefined, base: number | undefined, servings: number, locale?: string): string {
   if (!num(amount)) return '';
   const v = base && base > 0 ? amount * servings / base : amount;
-  const r = v >= 10 ? Math.round(v) : Math.round(v * 100) / 100;
-  return String(r);
+  return numberText(v, locale, v >= 10 ? 0 : 2);
+}
+
+/** A time or a day the model wrote: an ISO one (`2026-12-05T14:00`,
+ *  `2026-12-05`) is written out in the person's language — an hour, a short
+ *  weekday, or a date — and anything else is shown as it was written, in the
+ *  words the model chose for this person. Read as the computer's local time:
+ *  a forecast's hours are the place's own. */
+export function whenText(s: string | undefined, locale: string | undefined, as: 'time' | 'day' | 'date'): string {
+  if (!s) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(s.trim());
+  if (!m) return s;
+  const d = new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 12, m[5] ? +m[5] : 0);
+  try {
+    if (as === 'time' && m[4]) return d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+    if (as === 'date') return d.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' });
+    return d.toLocaleDateString(locale, { weekday: 'short' });
+  } catch { return s; }
 }
 
 /** 90 → "1:30", 3700 → "1:01:40". */
@@ -245,13 +269,14 @@ export function axisOf(values: number[], lines = 4): { min: number; max: number;
   return { min: lo, max: hi, ticks };
 }
 
-/** 12000 → "12k", 0.5 → "0.5": a tick label that fits under a bar. */
-export function shortNumber(v: number): string {
+/** 12000 → "12k", 0.5 → "0.5": a tick label that fits under a bar, its
+ *  figures in the person's language. */
+export function shortNumber(v: number, locale?: string): string {
   const a = Math.abs(v);
-  if (a >= 1e9) return `${+(v / 1e9).toFixed(1)}B`;
-  if (a >= 1e6) return `${+(v / 1e6).toFixed(1)}M`;
-  if (a >= 1e4) return `${+(v / 1e3).toFixed(1)}k`;
-  return String(+v.toFixed(2));
+  if (a >= 1e9) return `${numberText(v / 1e9, locale, 1)}B`;
+  if (a >= 1e6) return `${numberText(v / 1e6, locale, 1)}M`;
+  if (a >= 1e4) return `${numberText(v / 1e3, locale, 1)}k`;
+  return numberText(v, locale, 2);
 }
 
 /** A pie's slices as SVG paths around (cx, cy); `hole` > 0 is a donut. */

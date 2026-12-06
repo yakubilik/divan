@@ -4,6 +4,7 @@ import Svg, { Circle } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '../theme';
 import { useT } from '../store';
+import { locale } from '../i18n';
 import { Icon, Text } from './ui';
 import { ImageGroup } from './media';
 import { clockOf, scaled, timerIdle, timerLeft, timerPress, timerSettle, timerStatus, type StepTimer as StepTimerState } from '../widgets';
@@ -36,7 +37,7 @@ export function RecipeCard({ input }: { input: any }) {
       onPress={() => timers.press(i)} onReset={() => timers.reset(i)} />
   );
   const label = (text: string) => (
-    <Text style={{ fontSize: 11, lineHeight: 16, fontWeight: '600', letterSpacing: 0.66, color: c.muted }}>{text.toUpperCase()}</Text>
+    <Text style={{ fontSize: 11, lineHeight: 16, fontWeight: '600', letterSpacing: 0.66, color: c.muted }}>{text.toLocaleUpperCase(locale())}</Text>
   );
   if (cooking != null) {
     const s = steps[cooking];
@@ -83,7 +84,7 @@ export function RecipeCard({ input }: { input: any }) {
       <View style={{ gap: 2 }}>
         {label(T('wgIngredients'))}
         {input.ingredients.map((x: any, i: number) => {
-          const amount = [scaled(x.amount, base, servings), x.unit].filter(Boolean).join(' ');
+          const amount = [scaled(x.amount, base, servings, locale()), x.unit].filter(Boolean).join(' ');
           return (
             <View key={i} style={{ flexDirection: 'row', gap: 16, paddingVertical: 9,
                                    borderBottomWidth: i < input.ingredients.length - 1 ? 1 : 0, borderBottomColor: c.lineStrong }}>

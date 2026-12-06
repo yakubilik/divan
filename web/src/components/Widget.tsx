@@ -2,9 +2,10 @@ import { Component, useEffect, useMemo, useRef, useState } from 'react';
 import { C, chartPalette, useTheme } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 import { fileUrl } from '../lib/actions';
-import { sendError, t } from '../lib/i18n';
+import { activeLang, locale, sendError, t } from '../lib/i18n';
+import { useLang } from '../lib/use-lang';
 import {
-  axisOf, chartData, clockOf, composeUrl, draftText, flashcards, imageSource, mapsUrl, optionsAnswer, safeUrl,
+  axisOf, chartData, clockOf, numberText, whenText, composeUrl, draftText, flashcards, imageSource, mapsUrl, optionsAnswer, safeUrl,
   scaled, shortNumber, siteOf, skyOf, slices, SKY_GLYPH, timerIdle, timerLeft, timerPress, timerSettle, timerStatus,
   widgetOf, type StepTimer, type WidgetName,
 } from '../lib/widgets';
@@ -27,6 +28,9 @@ export function Widget({ tool, input, shown, hostKey, answer, onSend }: {
   /** An options card's answer: the person's next message, undefined while there is none. */
   answer?: string | null; onSend?: (text: string) => Promise<unknown>;
 }) {
+  // Drawn again when the person's language changes or its words arrive: the
+  // rows a card sits in are memoised.
+  useLang();
   const img = (src: string) => imageSource(src, (p) => fileUrl(hostKey, p));
   const name = widgetOf(tool, input, shown);
   switch (name) {
@@ -52,7 +56,7 @@ function Card({ name, children, tight, flush, label }: {
   name: WidgetName; children: React.ReactNode; tight?: boolean; flush?: boolean; label?: string;
 }) {
   return (
-    <section data-widget={name} aria-label={label}
+    <section data-widget={name} aria-label={label} lang={activeLang()}
       className={`dv-wg${tight ? ' dv-wg--tight' : ''}${flush ? ' dv-wg--flush' : ''}`}>
       {children}
     </section>
@@ -112,7 +116,7 @@ function Chart({ input }: { input: any }) {
   const W = 600, H = pie ? 220 : 240, L = 40, B = 26;
   const total = series[0].values.reduce((a, v) => a + Math.max(0, v), 0);
   const legend = pie
-    ? labels.map((l, i) => ({ name: l, value: `${shortNumber(series[0].values[i])}${unit}`,
+    ? labels.map((l, i) => ({ name: l, value: `${shortNumber(series[0].values[i], locale())}${unit}`,
                               share: `${total ? Math.round((100 * series[0].values[i]) / total) : 0}%`, color: color(i) }))
     : series.length > 1 || series[0].name
       ? series.map((s, i) => ({ name: s.name || `#${i + 1}`, value: '', share: '', color: color(i) })) : [];
@@ -120,7 +124,7 @@ function Chart({ input }: { input: any }) {
   if (pie) {
     const r = H / 2 - 4;
     plot = slices(series[0].values, W / 2, H / 2, r, input.type === 'donut' ? r * 0.6 : 0)
-      .map((d, i) => <path key={i} d={d} fill={color(i)} stroke={C.surface} strokeWidth={2}><title>{`${labels[i]}: ${series[0].values[i]}${unit}`}</title></path>);
+      .map((d, i) => <path key={i} d={d} fill={color(i)} stroke={C.surface} strokeWidth={2}><title>{`${labels[i]}: ${numberText(series[0].values[i], locale())}${unit}`}</title></path>);
   } else {
     const axis = axisOf(series.flatMap((s) => s.values));
     const ph = H - B - 8, pw = W - L - 8;
@@ -134,19 +138,19 @@ function Chart({ input }: { input: any }) {
         {axis.ticks.map((tk) => (
           <g key={tk}>
             <line x1={L} x2={W - 8} y1={y(tk)} y2={y(tk)} stroke={C.hair} strokeDasharray={tk === 0 ? undefined : '2 4'} />
-            <text x={L - 8} y={y(tk) + 4} fontSize={11.5} fill={C.mute} textAnchor="end">{shortNumber(tk)}</text>
+            <text x={L - 8} y={y(tk) + 4} fontSize={11.5} fill={C.mute} textAnchor="end">{shortNumber(tk, locale())}</text>
           </g>
         ))}
         {labels.map((l, i) => (i % every ? null : <text key={i} x={x(i)} y={H - 6} fontSize={11.5} fill={C.mute} textAnchor="middle">{l}</text>))}
         {input.type === 'bar'
           ? series.map((s, k) => s.values.map((v, i) => {
             const top = y(Math.max(0, v)), bot = y(Math.min(0, v));
-            return <rect key={`${k}-${i}`} x={x(i) - (bw * series.length) / 2 + k * bw + 1} y={top} width={bw - 2} height={Math.max(1, bot - top)} rx={3} fill={color(k)}><title>{`${labels[i]}: ${v}${unit}`}</title></rect>;
+            return <rect key={`${k}-${i}`} x={x(i) - (bw * series.length) / 2 + k * bw + 1} y={top} width={bw - 2} height={Math.max(1, bot - top)} rx={3} fill={color(k)}><title>{`${labels[i]}: ${numberText(v, locale())}${unit}`}</title></rect>;
           }))
           : series.map((s, k) => (
             <g key={k}>
               <polyline points={s.values.map((v, i) => `${x(i)},${y(v)}`).join(' ')} fill="none" stroke={color(k)} strokeWidth={2.25} strokeLinejoin="round" strokeLinecap="round" />
-              {labels.length <= 24 && s.values.map((v, i) => <circle key={i} cx={x(i)} cy={y(v)} r={3.5} fill={color(k)} stroke={C.surface} strokeWidth={1.5}><title>{`${labels[i]}: ${v}${unit}`}</title></circle>)}
+              {labels.length <= 24 && s.values.map((v, i) => <circle key={i} cx={x(i)} cy={y(v)} r={3.5} fill={color(k)} stroke={C.surface} strokeWidth={1.5}><title>{`${labels[i]}: ${numberText(v, locale())}${unit}`}</title></circle>)}
             </g>
           ))}
       </>
@@ -428,7 +432,7 @@ function Recipe({ input, img }: { input: any; img: (s: string) => string | null 
           <tbody>
             {input.ingredients.map((x: any, i: number) => (
               <tr key={i}>
-                <td className="dv-wg-amount">{[scaled(x.amount, base, servings), x.unit].filter(Boolean).join(' ')}</td>
+                <td className="dv-wg-amount">{[scaled(x.amount, base, servings, locale()), x.unit].filter(Boolean).join(' ')}</td>
                 <td>{x.name}</td>
               </tr>
             ))}
@@ -510,7 +514,7 @@ function Weather({ input }: { input: any }) {
         <div style={{ display: 'flex', overflowX: 'auto', padding: '12px 0 4px', boxShadow: `inset 0 1px 0 ${C.hair}` }}>
           {input.hourly.map((h: any, i: number) => (
             <div key={i} className="dv-wg-num" style={{ flex: '1 0 52px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-              <span className="dv-wg-meta">{h.time}</span>
+              <span className="dv-wg-meta">{whenText(h.time, locale(), 'time')}</span>
               <span style={{ fontSize: 17, lineHeight: '20px' }}>{sky(h.code) || ' '}</span>
               <span style={{ fontWeight: 600 }}>{deg(h.temp)}</span>
             </div>
@@ -522,7 +526,7 @@ function Weather({ input }: { input: any }) {
           {input.daily.map((d: any, i: number) => (
             <div key={i} className="dv-wg-num" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 32px 52px 52px', alignItems: 'center',
               padding: '9px 0', boxShadow: i ? `inset 0 1px 0 ${C.hair}` : undefined }}>
-              <span>{d.day}</span>
+              <span>{whenText(d.day, locale(), 'day')}</span>
               <span style={{ textAlign: 'center', fontSize: 16 }}>{sky(d.code)}</span>
               <span style={{ textAlign: 'right', color: C.mute }}>{deg(d.low)}</span>
               <span style={{ textAlign: 'right', fontWeight: 600 }}>{deg(d.high)}</span>
@@ -675,11 +679,11 @@ function Itinerary({ input }: { input: any }) {
       <Head title={input.title} />
       {input.days.map((d: any, i: number) => (
         <div key={i} className="dv-wg-section" style={{ gap: 10 }}>
-          <div className="dv-wg-label">{d.label}</div>
+          <div className="dv-wg-label">{whenText(d.label, locale(), 'date')}</div>
           <ol className="dv-wg-steps" style={{ gap: 0 }}>
             {d.items.map((x: any, j: number) => (
               <li key={j} style={{ display: 'grid', gridTemplateColumns: '52px 12px minmax(0,1fr)', columnGap: 10 }}>
-                <span className="dv-wg-meta" style={{ display: 'block', lineHeight: '21px', textAlign: 'right' }}>{x.time ?? ''}</span>
+                <span className="dv-wg-meta" style={{ display: 'block', lineHeight: '21px', textAlign: 'right' }}>{whenText(x.time, locale(), 'time')}</span>
                 <span aria-hidden="true" style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
                   <span style={{ position: 'absolute', top: j ? 0 : 10, bottom: j === d.items.length - 1 ? 'auto' : 0, height: j === d.items.length - 1 ? 10 : undefined, width: 1, background: C.hair }} />
                   <span style={{ position: 'relative', marginTop: 7, width: 7, height: 7, borderRadius: '50%', background: C.text2 }} />
@@ -711,7 +715,7 @@ function Places({ input }: { input: any }) {
             <span style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
               <span style={{ fontWeight: 600 }}>{p.name}</span>
               {typeof p.rating === 'number' && (
-                <span className="dv-wg-meta" aria-label={`${p.rating} / 5`}>{'★'} {p.rating}</span>
+                <span className="dv-wg-meta" aria-label={`${numberText(p.rating, locale())} / 5`}>{'★'} {numberText(p.rating, locale())}</span>
               )}
             </span>
             {p.address && <span className="dv-wg-sub">{p.address}</span>}
@@ -728,7 +732,7 @@ function Places({ input }: { input: any }) {
 
 function Images({ input, img }: { input: any; img: (s: string) => string | null }) {
   return (
-    <div data-widget="image_display_v0" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, maxWidth: 640 }}>
+    <div data-widget="image_display_v0" lang={activeLang()} style={{ display: 'flex', flexWrap: 'wrap', gap: 10, maxWidth: 640 }}>
       {input.images.map((x: any, i: number) => {
         const src = img(x.src);
         return src && (

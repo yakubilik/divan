@@ -210,6 +210,39 @@ await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input
 await act(async () => document.querySelector('[data-option="1"]').click());
 assert.ok(document.getElementById('root').textContent.includes('Lisbon has been the capital'), 'explanation after an answer');
 
+// In the person's language: every word through the panel's table and its
+// pack, English where the pack has none, figures and days written that way.
+// The pack is a stand-in (its words are marked, not translated): what is
+// checked is that the card asks for them.
+const I18N = await import(pathToFileURL(join(out, 'src/lib/i18n.js')));
+const LANG = await import(pathToFileURL(join(out, 'src/lib/lang.js')));
+await act(async () => LANG.resetPacks({ tr: { 'web/i18n': { strings: {
+  wgServings: 'XX-Servings', wgIngredients: 'XX-Ingredients', wgStartCooking: 'XX-Start', wgTimerStart: 'XX-start {t}',
+  wgQuiz: 'XX-Quiz', wgFlashcards: 'XX-Cards', wgQuestionOf: 'XX {n}/{total}', copy: 'XX-Copy', wgOpenMail: 'XX-Mail',
+} } } }));
+await act(async () => I18N.setLangPref('tr'));
+await act(async () => root.render(h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true, hostKey: 'h' })));
+let said = document.getElementById('root').textContent;
+assert.ok(said.includes('XX-Servings') && said.includes('XX-Ingredients') && said.includes('XX-Start'), said.slice(0, 200));
+assert.ok(said.includes('Steps'), 'a word the pack lacks is English');
+assert.equal(document.querySelector('.dv-wg-timer').getAttribute('aria-label'), 'XX-start 5:00');
+assert.equal(document.querySelector('[data-widget]').getAttribute('lang'), 'tr', 'casing follows the language');
+const half = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 2 }).format(0.5);
+assert.ok(said.includes(`${half} tsp`), `amounts in the language's figures: ${half}`);
+await act(async () => root.render(h(Widget, { tool: P + 'quiz_display_v0', input: F.quiz_display_v0, shown: true, hostKey: 'h' })));
+said = document.getElementById('root').textContent;
+assert.ok(said.includes('XX-Quiz') && said.includes('XX-Cards') && said.includes('XX 1/2'), said.slice(0, 200));
+await act(async () => root.render(h(Widget, { tool: P + 'message_compose_v1', input: F.message_compose_v1, shown: true, hostKey: 'h' })));
+said = document.getElementById('root').textContent;
+assert.ok(said.includes('XX-Copy') && said.includes('XX-Mail'));
+const weather = { location: 'Oslo', current: { temp: 3 }, hourly: [{ time: '2026-12-07T14:00', temp: 2 }], daily: [{ day: '2026-12-07', high: 4, low: 1 }] };
+await act(async () => root.render(h(Widget, { tool: P + 'weather_display_v0', input: weather, shown: true, hostKey: 'h' })));
+said = document.getElementById('root').textContent;
+const wd = new Date(2026, 11, 7, 12).toLocaleDateString('tr-TR', { weekday: 'short' });
+const hr = new Date(2026, 11, 7, 14).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+assert.ok(said.includes(wd) && said.includes(hr), `an ISO day and hour in the language: ${wd} ${hr}`);
+await act(async () => { I18N.setLangPref('en'); LANG.resetPacks({}); });
+
 await act(async () => root.unmount());
 rmSync(out, { recursive: true, force: true });
 console.log('widget cards: ok');

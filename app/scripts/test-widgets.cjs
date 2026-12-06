@@ -23,6 +23,7 @@ const { R } = require('./render-chat.cjs');
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
 const W = require(path.join(root, 'src/widgets.ts'));
+const F = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/widgets.json'), 'utf8'));
 const { Widget } = require(path.join(root, 'src/components/widget.tsx'));
 const { buildTimeline } = require(path.join(root, 'src/store.ts'));
 
@@ -245,6 +246,41 @@ check('a pie keeps its biggest slices and sums the rest', pie.labels.length === 
   console.error = q1; console.warn = q2;
   Date.now = realNow;
 }
+
+// ── in the person's language ────────────────────────────────────────────────
+// Every word through the app's table and its pack, English where the pack has
+// none; figures and days in the language. The pack is a stand-in (its words
+// are marked, not translated): what is checked is that the cards ask for them.
+{
+  const I18N = require(path.join(root, 'src/i18n.ts'));
+  const LANG = require(path.join(root, 'src/lang.ts'));
+  LANG.resetPacks({ tr: { 'app/i18n': { strings: {
+    wgServings: 'XX-Servings', wgIngredients: 'XX-Ingredients', wgStartCooking: 'XX-Start', wgTimerStart: 'XX-start {t}',
+    wgQuiz: 'XX-Quiz', wgFlashcards: 'XX-Cards', wgCopy: 'XX-Copy', wgOpenMail: 'XX-Mail',
+  } } } });
+  I18N.setLangPref('tr');
+  const recipe = R.render('light', h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true }));
+  check('a recipe card speaks the person’s language', ['XX-Servings', 'XX-Start', 'XX-start 5:00'].every((w) => recipe.includes(w)),
+    recipe.slice(0, 300));
+  // Turkish capitals keep the dot on an i: not what `toUpperCase` does.
+  check('…in capitals as that language writes them', recipe.includes('XX-Ingredients'.toLocaleUpperCase('tr-TR'))
+    && !recipe.includes('XX-INGREDIENTS'));
+  check('…English where the pack has no word', recipe.includes('STEPS'));
+  const half = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 2 }).format(0.5);
+  check('…and its figures', recipe.includes(`${half} tsp`), half);
+  const quiz = R.render('light', h(Widget, { tool: P + 'quiz_display_v0', input: MINIMAL.quiz_display_v0[0], shown: true }));
+  check('a quiz card too', quiz.includes('XX-Quiz') && quiz.includes('XX-Cards'));
+  const mail = R.render('light', h(Widget, { tool: P + 'message_compose_v1', input: { body: 'hi', to: ['a@b.c'] }, shown: true }));
+  check('a draft too', mail.includes('XX-Copy') && mail.includes('XX-Mail'));
+  const weather = R.render('light', h(Widget, { tool: P + 'weather_display_v0', shown: true,
+    input: { location: 'Oslo', current: { temp: 3 }, hourly: [{ time: '2026-12-07T14:00', temp: 2 }], daily: [{ day: '2026-12-07' }] } }));
+  const wd = new Date(2026, 11, 7, 12).toLocaleDateString('tr-TR', { weekday: 'short' });
+  const hr = new Date(2026, 11, 7, 14).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  check('an ISO day and hour are written in the language', weather.includes(wd) && weather.includes(hr), `${wd} ${hr}`);
+  I18N.setLangPref('en');
+  LANG.resetPacks({});
+}
+check('a free-written day stays as written', W.whenText('Sat', 'en-GB', 'day') === 'Sat' && W.whenText(undefined, 'en-GB', 'time') === '');
 
 check('a weather code is a sky', W.skyOf(0) === 'clear' && W.skyOf(63) === 'rain' && W.skyOf(95) === 'storm' && W.skyOf(undefined) === null);
 
