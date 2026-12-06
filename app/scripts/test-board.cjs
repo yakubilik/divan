@@ -255,6 +255,9 @@ const board = (scheme, state, params) => { stand(state, params); return R.render
          [['boBacklog', 3], ['bdQueued', 1], ['boInProgress', 3], ['bdDone', 2]])
       && eq(refs(at('in_progress').items), [66, 68, 65]) && eq(refs(at('done').items), [48, 49])
       && eq(refs(at('done').cancelled), [47]) && !at('queued').cancelled.length],
+    ['a chosen chip that is cut off is brought in whole, and a whole one moves nothing',
+      B.chipInView(0, 390, { x: 342, width: 77 }) === 45 && B.chipInView(45, 390, { x: 220, width: 114 }) === 45
+      && B.chipInView(45, 390, { x: 16, width: 96 }) === 0],
     ['a filter narrows the cards and the counts, and one on the state leaves only its columns',
       eq(refs(at('in_progress', { ...B.NO_FILTER, labels: ['identity'], assignee: [B.AGENT] }).items), [66, 68])
       && eq(at('in_progress', { ...B.NO_FILTER, state: ['queued'] }).chips.map((c) => c.key), ['queued'])

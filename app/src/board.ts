@@ -582,6 +582,14 @@ export interface BoardColumnView {
   cancelled: BoardItem[];
 }
 
+/** How far the row of chips is scrolled for the chosen one to be whole: as far
+ *  as it is now when nothing of it is cut off. */
+export function chipInView(offset: number, width: number, chip: { x: number; width: number }): number {
+  const EDGE = 16;
+  const left = Math.max(0, chip.x - EDGE);
+  return left < offset ? left : Math.max(offset, chip.x + chip.width + EDGE - width);
+}
+
 /** One product's board with one column open. */
 export function columnView(snap: BoardSnapshot, project: string, filter: BoardFilter, wanted: DivanColumn): BoardColumnView {
   const mine = snap.items.filter((i) => i.project_id === project && passes(i, filter));
@@ -873,7 +881,7 @@ export function when(at: number, now: number, loc: string): string {
 
 /** How tall the activity is at the least. It takes what the screen has left and
  *  scrolls inside itself, so the number of entries never changes its height. */
-export const ACTIVITY_MIN = 220;
+export const ACTIVITY_MIN = 160;
 
 /** Whether a change to the activity goes to the newest line: the first time it
  *  is drawn, and when the last line is something this person just said. A poll

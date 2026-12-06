@@ -15,8 +15,8 @@ import { Text, TextInput } from '../src/components/text';
 import { Button, EmptyState, ExecutorBadge, Monogram, Segments } from '../src/components/divan';
 import { Icon } from '../src/components/icon';
 import { Spinner } from '../src/components/ui';
-import { assigneeMenu, Avatar, BoardCard, BoardSheet, CancelledFold, Choice, columnMenu, FilterGlyph, HeaderButton, labelMenu,
-         PriorityGlyph, priorityMenu, PropertyChip, SheetLabel, StateGlyph } from '../src/components/board';
+import { assigneeMenu, Avatar, BoardCard, BoardSheet, CancelledFold, Choice, ColumnChips, columnMenu, FilterGlyph,
+         HeaderButton, labelMenu, PriorityGlyph, priorityMenu, PropertyChip, SheetLabel, StateGlyph } from '../src/components/board';
 import { useBoard } from '../src/queue';
 import { useNavGuard } from '../src/nav';
 import { useStore, useT } from '../src/store';
@@ -95,7 +95,7 @@ export default function BoardScreen() {
             <HeaderButton label={T('boFilters')} on={filtering(filter)} onPress={() => setSheet('filter')}>
               <FilterGlyph color={filtering(filter) ? t.ink : t.ink2} />
             </HeaderButton>
-            <HeaderButton label={T('boNewItem')} onPress={create}><Icon name="add" size={24} color={t.ink} /></HeaderButton>
+            <HeaderButton label={T('boNewItem')} onPress={create}><Icon name="add" size={30} color={t.ink} /></HeaderButton>
           </View>
         )}
       </View>
@@ -110,18 +110,10 @@ export default function BoardScreen() {
               {project.name}
             </Text>
             <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: t.s2, alignItems: 'center', justifyContent: 'center' }}>
-              <Icon name="unfold_more" size={18} color={t.ink2} />
+              <Icon name="unfold_more" size={22} color={t.ink2} />
             </View>
           </Pressable>
-          <View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 8, paddingHorizontal: 16, paddingBottom: 4 }}>
-              {view.chips.map((c) => (
-                <Choice key={c.key} role="tab" label={T(c.label)} count={c.count} on={c.key === view.on}
-                  onPress={() => { setColumn(c.key); setUnfolded(false); }} />
-              ))}
-            </ScrollView>
-          </View>
+          <ColumnChips chips={view.chips} on={view.on} onPick={(c) => { setColumn(c); setUnfolded(false); }} />
           <ScrollView key={`${project.id}|${view.on}`} style={{ flex: 1 }}
             // What is folded open under Done stays put when a card lands above it.
             maintainVisibleContentPosition={{ minIndexForVisible: 0 }}

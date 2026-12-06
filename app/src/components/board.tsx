@@ -19,7 +19,7 @@
  *  its corner. A column of five cards each washed in its own colour is a column
  *  nobody reads twice — and the one card that is drawn differently is the one
  *  nothing runs on, which is a fact about the card rather than an alarm. */
-import React, { memo, useRef } from 'react';
+import React, { memo, useEffect, useRef } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -30,8 +30,9 @@ import { measure, openMenu, prompt, type MenuItem } from './overlay';
 import { Sheet } from './sheet';
 import { useT } from '../store';
 import { RADIUS, toneColours, useTokens, type Tone } from '../theme';
-import { assigneeKey, BOARD_LABEL, initial, labelled, labelsFor, MAX_LABELS, needsSomebody, PRIORITIES, PRIORITY_BARS,
-         PRIORITY_LABEL, stateIcon, stateWord, type ActivityRow, type StateIcon, type StatusKind } from '../board';
+import { assigneeKey, BOARD_LABEL, chipInView, initial, labelled, labelsFor, MAX_LABELS, needsSomebody, PRIORITIES, PRIORITY_BARS,
+         PRIORITY_LABEL, stateIcon, stateWord, type ActivityRow, type BoardColumnView, type StateIcon,
+         type StatusKind } from '../board';
 import type { BoardAssignee, BoardItem, BoardPriority, DivanColumn } from '../protocol';
 
 // ── 1 · the line above the cards ────────────────────────────────────────────
@@ -113,8 +114,9 @@ export function StateGlyph({ icon, size = 15 }: { icon: StateIcon; size?: number
   const colour = { backlog: t.ink3, queued: t.ink2, progress: t.run, review: t.ink2, asking: t.amber,
                    stuck: t.red, done: t.ink3, cancelled: t.ink3 }[icon];
   const half = icon === 'progress' || icon === 'review' || icon === 'asking' || icon === 'stuck';
+  // A new state is a new drawing: the native ring keeps its dashes when the prop goes.
   return (
-    <Svg width={size} height={size} viewBox="0 0 16 16">
+    <Svg key={icon} width={size} height={size} viewBox="0 0 16 16">
       <Path d={RING} fill={icon === 'done' ? colour : 'none'} stroke={colour} strokeWidth={1.4}
         strokeDasharray={icon === 'backlog' ? '2 1.8' : undefined} />
       {half && <Path d={PIE} fill={colour} />}
@@ -214,6 +216,41 @@ export function Choice({ label, count, on, mark, role = 'button', onPress }: {
         <Text mono style={{ fontSize: 12, color: on ? t.onInk : t.ink2, opacity: 0.7 }}>{count}</Text>
       )}
     </Pressable>
+  );
+}
+
+/** The columns, one of them open. The open one is brought in whole once, when it
+ *  is chosen; a row the person has scrolled since then stays where they left it. */
+export function ColumnChips({ chips, on, onPick }: {
+  chips: BoardColumnView['chips']; on: DivanColumn; onPick: (c: DivanColumn) => void;
+}) {
+  const T = useT();
+  const row = useRef<ScrollView>(null);
+  const at = useRef({ offset: 0, width: 0, chips: {} as Partial<Record<DivanColumn, { x: number; width: number }>> });
+  const whole = useRef<DivanColumn | null>(null);
+  const bring = () => {
+    const { offset, width, chips: laid } = at.current;
+    const chip = laid[on];
+    if (whole.current === on || !chip || !width) return;
+    const animated = whole.current != null;
+    whole.current = on;
+    const x = chipInView(offset, width, chip);
+    if (x !== offset) row.current?.scrollTo({ x, animated });
+  };
+  useEffect(bring, [on]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <View>
+      <ScrollView ref={row} horizontal showsHorizontalScrollIndicator={false} scrollEventThrottle={32}
+        onScroll={(e) => { at.current.offset = e.nativeEvent.contentOffset.x; }}
+        onLayout={(e) => { at.current.width = e.nativeEvent.layout.width; bring(); }}
+        contentContainerStyle={{ gap: 8, paddingHorizontal: 16, paddingBottom: 4 }}>
+        {chips.map((c) => (
+          <View key={c.key} onLayout={(e) => { at.current.chips[c.key] = e.nativeEvent.layout; bring(); }}>
+            <Choice role="tab" label={T(c.label)} count={c.count} on={c.key === on} onPress={() => onPick(c.key)} />
+          </View>
+        ))}
+      </ScrollView>
+    </View>
   );
 }
 
@@ -425,7 +462,8 @@ export function DetailRow({ label, value, first, items, children }: {
   children: React.ReactNode;
 }) {
   const t = useTokens();
-  const body = <View style={{ minHeight: 52, paddingVertical: 8, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>{children}</View>;
+  const body = <View style={{ minHeight: 52, paddingVertical: 8, flexDirection: 'row', flexWrap: 'wrap',
+                             alignItems: 'center', alignContent: 'center', gap: 8 }}>{children}</View>;
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', borderTopWidth: first ? 0 : 1, borderTopColor: t.line }}>
       <Text style={{ width: 96, fontSize: 15, color: t.ink3 }}>{label}</Text>

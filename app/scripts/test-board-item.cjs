@@ -198,7 +198,7 @@ async function reading() {
   s.redraw(); size(1060);
   checks.push(
     ['with eleven entries the activity has a height of its own and scrolls inside it, opened at the newest',
-      B.ACTIVITY_MIN === 220 && style.position === 'absolute' && style.top === 0 && style.bottom === 0
+      B.ACTIVITY_MIN === 160 && style.position === 'absolute' && style.top === 0 && style.bottom === 0
       && R.styles(R.render('dark', h(Item))).some((x) => x.minHeight === B.ACTIVITY_MIN && x.flexGrow === 1)
       && opened.length > 0 && opened.every(([, to]) => to === 'end')],
     ['a comment somebody else wrote scrolls nothing, the keyboard keeps the last lines in view, and one’s own goes to the newest',
