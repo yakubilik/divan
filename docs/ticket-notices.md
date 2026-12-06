@@ -33,10 +33,13 @@ in `web/scripts/notice-fixture.js` are copied from stored events (#157, #139,
 
 ## The presentation
 
-`Notice` in `web/src/components/Timeline.tsx`:
+`Notice` in `web/src/components/Timeline.tsx` draws a recognized notice as a
+capsule task row (`web/src/components/TaskRow.tsx`, the same row as a filed
+ticket's chip, below):
 
-- **Collapsed:** a single line that spans the width of the conversation. It holds a state icon, a state word (Done / Needs an answer / Failed, in the ok / warn / danger tone), the mono `#N`, the title (one line, ellipsis), `queued` when queued, and a chevron. The whole line is one native `button` with `aria-expanded` and `aria-controls`, so Enter and Space work.
-- **Expanded:** an inline region under the same line holds the report as plain text with line breaks kept, then the fact lines in mono. Activating the line again collapses it.
+- **Collapsed:** a 44px capsule across the conversation. It holds the status badge (a green check for done, a red cross for failed, a warn-toned mark for blocked), the title (one line, ellipsis), `queued` when queued, the mono `#N`, a pill (Completed / Needs an answer / Failed, in the ok / warn / danger tone; Failed carries a retry glyph; the notice's own word for a finished ticket stays Done, which is what the row says first to a screen reader), and a chevron. In the DOM the state word comes first, then `#N`, then the title, which is the order a screen reader says them. The whole row is one native `button` with `aria-expanded` and `aria-controls`, so Enter and Space work.
+- **Expanded:** the chevron turns over, the corners tighten from 22px to 14px, and an inline region drops out under the row behind a thin rail: the report as plain text with line breaks kept, then the fact lines in mono, each line fading in after the one before. Activating the row again folds it back up.
+- **Motion:** rows fade up as they arrive (filed together, 80ms apart), a running ring turns, a badge pops in, and the dropdown opens and folds in 300ms on `cubic-bezier(0.23, 1, 0.32, 1)`. Under `prefers-reduced-motion` none of it moves and the dropdown is simply open or shut.
 - The agent instruction is never drawn in either state.
 
 The native client should read the same format and keep the same rules:
@@ -50,14 +53,24 @@ app's `npm test`) holds it to the web's answers on the fixtures above.
 `UserBubble` in `app/src/components/chat.tsx` draws a recognized notice with
 `TicketNoticeRow`:
 
-- **Collapsed:** one full-width row: state icon, state word (same words and tones as the web), mono `#N`, the title on one truncated line, `queued` when queued, and a chevron. The row is one `Pressable` with `accessibilityState.expanded`.
-- **Expanded:** under the row, the report as selectable text, then the fact lines in mono. A second tap collapses it. Each mount starts collapsed.
+- **Collapsed and expanded:** the same capsule task row as the web (`app/src/components/task-row.tsx`): badge, title, mono `#N`, pill and a turning chevron, then the report as selectable text and the fact lines in mono under a rail, and **Go details**. The row is one `Pressable` with `accessibilityState.expanded`. Each mount starts collapsed. With Reduce Motion on, nothing spins, staggers or drops.
 - The agent instruction is never drawn; the person's trailing words are their own bubble; a message with attachments stays a plain bubble.
 
 ### Tickets the chat filed
 
 The chip under a tool call that filed a ticket (`#N queued: …`, `CardLink`)
-and an opened notice behave the same way on the phone: the first tap opens the
-ticket inline in the chat (number, column, title, the card's latest detail), and
-only its **Go details** button navigates — to the card on the board when there
-is one, otherwise to the bare ticket (`ticketRoute`).
+and an opened notice behave the same way on both clients: the first tap opens
+the ticket inline in the chat (number, column, title, the card's latest detail —
+what its agent last said, else its summary), and only its **Go details** button
+navigates — to the card on the board when there is one, otherwise to the bare
+ticket (`ticketRoute` on the phone). An open row follows the card: when only its
+latest detail changes, the row says the new one.
+
+A filed ticket's row shows its real state (`app/src/task-row.ts`,
+`web/src/lib/task-row.ts`): the board card's agent status where the ticket has a
+card, else the card's column; with no card, the ticket's own status in the
+queue's `ustabasi.list`, which both clients ask while the chat has filed
+something; with neither, a still ring and only `Ticket #N`. Queued is a still
+ring, running a turning ring with the round inside, and done, failed and blocked
+the notice's badges and pills (a finished ticket's pill says Completed).
+Tickets filed in one turn stack 8 apart.

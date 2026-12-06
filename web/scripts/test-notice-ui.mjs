@@ -40,12 +40,12 @@ execFileSync(join(web, 'node_modules', '.bin', 'esbuild'), [
   '--define:process.env.NODE_ENV="development"',
   // timeline.ts reaches fleet.ts, whose dev-only branch reads import.meta.env.
   '--define:import.meta.env={"DEV":false}',
-  '--loader:.png=dataurl', '--log-level=warning',
+  '--loader:.png=dataurl', '--loader:.css=css', '--log-level=warning',
 ], { cwd: web, stdio: 'inherit' });
 
 writeFileSync(join(out, 'harness.html'),
   '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-  + '<title>Notice harness</title><style>'
+  + '<title>Notice harness</title><link rel="stylesheet" href="./harness.css"><style>'
   + 'html,body,#root{height:100%;margin:0;'
   + 'font-family:-apple-system,system-ui,sans-serif}</style></head>'
   + '<body><div id="root"></div><script src="./harness.js"></script></body></html>');
@@ -115,7 +115,8 @@ async function press(key) {
     : { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' };
   await page('Input.dispatchKeyEvent', { type: 'keyDown', ...k });
   await page('Input.dispatchKeyEvent', { type: 'keyUp', ...k, text: undefined });
-  await evaluate('await new Promise((r) => setTimeout(r, 80));');
+  // Long enough for the dropdown to fold away (300 ms) when the key closed it.
+  await evaluate('await new Promise((r) => setTimeout(r, 420));');
 }
 
 const state = (n) => evaluate(`
@@ -144,7 +145,7 @@ try {
 
   console.log('── closed, it is one line');
   let s = await state(157);
-  ok('#157 is one visual line', s.rowHeight <= 40 && s.titleHeight <= 22, `${s.rowHeight}/${s.titleHeight}`);
+  ok('#157 is one visual line, a 44px row', s.rowHeight <= 44 && s.titleHeight <= 22, `${s.rowHeight}/${s.titleHeight}`);
   ok('with its state, number and title', /Done/.test(s.row) && s.row.includes('#157')
     && s.row.includes('Match mobile chat grouping to the web'), s.row);
   ok('and nothing else of it', s.text.trim() === s.row.trim(), s.text);
