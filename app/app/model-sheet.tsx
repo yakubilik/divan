@@ -104,6 +104,7 @@ function Body() {
   const accountsFor = accounts.filter((a) => a.provider === provider && a.logged_in);
 
   function onAccount(accountId: string | null) {
+    if (!online) return;
     if (editingDefaults) {
       const d = defaults.byProvider?.[provider] ?? { model, effort, perm_mode: perm };
       void setDefaults({ byProvider: { ...(defaults.byProvider ?? {}), [provider]: { ...d, account_id: accountId } } });
@@ -125,6 +126,7 @@ function Body() {
 
   /** Switching tool restores what was last used with that tool (or a sane catalog default). */
   function onProvider(pv: Provider) {
+    if (!online) return;
     const cc = catalog?.[pv];
     if (!cc) return;
     const last = defaults.byProvider?.[pv];
@@ -135,12 +137,14 @@ function Body() {
     apply({ provider: pv, model: m, effort: e, perm_mode: pm });
   }
   const onModel = (m: string) => {
+    if (!online) return;
     const e = modelEffort(cat, m, effort);
     setModel(m); setEffort(e); apply({ model: m, effort: e });
   };
-  const onEffort = (e: string) => { setEffort(e); apply({ effort: e }); };
+  const onEffort = (e: string) => { if (online) { setEffort(e); apply({ effort: e }); } };
   const authAvailable = useStore((s) => s.authAvailable);
   async function onPerm(p: string) {
+    if (!online) return;
     if (p === 'bypass' && prefs.faceIdBypass) { const ok = await authenticate(T('bypassAuth')); if (!ok) return; }
     setPerm(p); apply({ perm_mode: p });
   }
