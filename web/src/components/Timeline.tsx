@@ -264,13 +264,15 @@ function Attachments({ list, hostKey }: { list: any[]; hostKey: string }) {
   );
 }
 
-function UserBubble({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; hostKey: string }) {
+function UserBubble({ item, hostKey, onTicket }: {
+  item: Extract<Item, { kind: 'user' }>; hostKey: string; onTicket?: ((id: number) => void) | null;
+}) {
   const notice = useMemo(
     () => (item.attachments?.length ? null : ticketNotice(item.text)), [item.text, item.attachments]);
   if (notice) {
     return (
       <>
-        <Notice notice={notice} queued={item.queued} />
+        <Notice notice={notice} queued={item.queued} onTicket={onTicket} />
         {notice.after && <Bubble>{withSecrets(notice.after)}</Bubble>}
       </>
     );
@@ -292,8 +294,11 @@ function UserBubble({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; 
  *
  *  One capsule row — its badge, number, title and pill — and the report behind
  *  it. The paragraph that tells the agent what to do is part of the stored
- *  message and of what the agent read; it is not drawn here at all. */
-function Notice({ notice, queued }: { notice: TicketNotice; queued: boolean }) {
+ *  message and of what the agent read; it is not drawn here at all. Where the
+ *  screen can open tickets, the report ends with the way to the ticket itself. */
+function Notice({ notice, queued, onTicket }: {
+  notice: TicketNotice; queued: boolean; onTicket?: ((id: number) => void) | null;
+}) {
   const word = tl(NOTICE_KEY[notice.state]);
   return (
     <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word}
@@ -310,6 +315,8 @@ function Notice({ notice, queued }: { notice: TicketNotice; queued: boolean }) {
           ? <div className="dv-task-text">{withSecrets(notice.report)}</div>
           : <div className="dv-task-text is-quiet">{tl('timelineNoReportCameWith')}</div>,
         ...notice.facts.map((f, i) => <div key={i} className="dv-task-fact">{withSecrets(f, `f${i}`)}</div>),
+        onTicket ? <button type="button" className="dv-btn dv-btn--primary dv-hit" data-go-details={notice.ticket}
+          onClick={() => onTicket(notice.ticket)}>{tl('timelineGoDetails')}</button> : null,
       ]} />
   );
 }
@@ -614,14 +621,15 @@ function CardLink({ filed, link, index }: { filed: Filed; link: TicketLink; inde
   );
 }
 
-const Row = memo(function Row({ item, prevTs, hostKey, chatId, onRespond }: {
+const Row = memo(function Row({ item, prevTs, hostKey, chatId, onRespond, onTicket }: {
   item: Exclude<Item, Step>; prevTs: number | null; hostKey: string; chatId?: string; onRespond: Respond;
+  onTicket?: ((id: number) => void) | null;
 }) {
   const gap = prevTs == null || item.ts - prevTs > 1800;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {gap && <Divider ts={item.ts} />}
-      {item.kind === 'user' && <UserBubble item={item} hostKey={hostKey} />}
+      {item.kind === 'user' && <UserBubble item={item} hostKey={hostKey} onTicket={onTicket} />}
       {item.kind === 'assistant' && <Assistant item={item} hostKey={hostKey} chatId={chatId} />}
       {item.kind === 'approval' && (
         <Approval item={item} onRespond={(d, response) => onRespond(item.requestId, d, response)} />
@@ -770,6 +778,9 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
     open: (id) => ticketsNow.current?.open(id),
     describe: (id) => ticketsNow.current?.describe(id) ?? null,
   } : null), [!!tickets, told]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A ticket notice only opens its ticket; it must not redraw when a card moves.
+  const openTicket = useMemo(() => (tickets ? (id: number) => ticketsNow.current?.open(id) : null),
+    [!!tickets]); // eslint-disable-line react-hooks/exhaustive-deps
   // The handler is rebuilt on every render of the screen above; a row must not
   // redraw because of that, so what the rows hold is a stable stand-in for it.
   const latest = useRef(onRespond);
@@ -834,7 +845,8 @@ export function Timeline({ items, hostKey, chatId, onRespond, onSend, tickets, b
             </CardBoundary>
           );
         }
-        return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before} />;
+        return <Row key={b.item.id} item={b.item} hostKey={hostKey} chatId={chatId} onRespond={respond} prevTs={before}
+                    onTicket={openTicket} />;
       })}
       {waiting && <Waiting lang={lang} since={prevTs ?? mounted} />}
       {writing && <Waiting lang={lang} since={writing.ts} writing={writing} />}
