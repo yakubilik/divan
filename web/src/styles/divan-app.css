@@ -690,6 +690,7 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 
 /* List: one scroller, a box of rows for each state. */
 .dv-cb-list{flex:1;min-height:0;overflow:auto;padding:2px 2px 32px;margin:-2px -12px 0 -2px;scrollbar-gutter:stable}
+.dv-cb-list::-webkit-scrollbar-corner{background:transparent}
 .dv-cb-list .groups{min-width:820px;display:flex;flex-direction:column;gap:16px}
 .dv-cb-list section{display:flex;flex-direction:column;gap:6px}
 .dv-cb-list .dv-cb-head{height:30px}
@@ -758,7 +759,7 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-main{padding:8px 16px 0}
   .dv-cb-top{flex-wrap:wrap}
   .dv-cb-top h1{flex-basis:calc(100% - 60px)}
-  .dv-cb-top .tools{flex-wrap:wrap}
+  .dv-cb-top .tools{flex:1 1 100%;flex-wrap:wrap}
 }
 /* What a press's 44px on the phone layout stands in (above). */
 @media (max-width:720px){

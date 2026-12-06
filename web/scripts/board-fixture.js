@@ -22,16 +22,16 @@ const ROWS = [
   ['ice_box', 65, 'Write the launch letter', [], 'none', null, { created_by: 'bora' }],
   ['ice_box', 64, 'Order the new desks', ['office', 'money', 'spring', 'furniture'], 'urgent', ADA],
   ['ice_box', 63, TURKISH, ['billing'], 'high', AGENT],
-  ['queued', 62, 'Coverage test for the tenant context', ['tests'], 'medium', AGENT, { status: 'todo', ticket: 62 }],
-  ['queued', 61, 'A merge gate in CI', ['ci'], 'high', AGENT, { status: 'todo', ticket: 61 }],
-  ['queued', 60, 'The phone credential path and the skeleton of the phone app', ['mobile'], 'medium', AGENT, { status: 'todo', ticket: 60 }],
-  ['queued', 59, 'Rate limit helper', ['api'], 'low', AGENT, { status: 'todo', ticket: 59 }],
-  ['in_progress', 66, 'Harden the identity layer: cookie prefix, CSRF check, MFA proof', ['identity'], 'high', AGENT, { status: 'waiting_approval', ticket: 66, asking: true }],
+  ['queued', 62, 'Coverage test for the tenant context', ['tests'], 'medium', AGENT, { status: 'queued', ticket: 62 }],
+  ['queued', 61, 'A merge gate in CI', ['ci'], 'high', AGENT, { status: 'queued', ticket: 61 }],
+  ['queued', 60, 'The phone credential path and the skeleton of the phone app', ['mobile'], 'medium', AGENT, { status: 'queued', ticket: 60 }],
+  ['queued', 59, 'Rate limit helper', ['api'], 'low', AGENT, { status: 'queued', ticket: 59 }],
+  ['in_progress', 66, 'Harden the identity layer: cookie prefix, CSRF check, MFA proof', ['identity'], 'high', AGENT, { status: 'asking', ticket: 66, asking: true }],
   ['in_progress', 68, 'Bind the central sign-in to the browser that receives it', ['identity'], 'high', AGENT, { status: 'running', ticket: 68 }],
   ['review', 58, 'Import the old invoices', ['billing'], 'medium', AGENT, { status: 'running', ticket: 58 }],
-  ['done', 49, 'Default tenant bootstrap and self sign-up', ['tenants'], 'medium', AGENT, { status: 'done', ticket: 49 }],
-  ['done', 48, 'Host resolution and central login with hand-off', ['identity'], 'high', AGENT, { status: 'done', ticket: 48 }],
-  ['in_progress', 50, 'A second login page', ['identity'], 'low', AGENT, { status: 'cancelled', ticket: 50, cancelled: true }],
+  ['done', 49, 'Default tenant bootstrap and self sign-up', ['tenants'], 'medium', AGENT, { status: 'verified', ticket: 49 }],
+  ['done', 48, 'Host resolution and central login with hand-off', ['identity'], 'high', AGENT, { status: 'verified', ticket: 48 }],
+  ['done', 50, 'A second login page', ['identity'], 'low', AGENT, { status: 'cancelled', ticket: 50, cancelled: true }],
 ];
 
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
@@ -114,7 +114,7 @@ export function company({ you = 'ada', at = 0, extra = 0 } = {}) {
           const starts = data.column === 'in_progress' && i.assignee?.kind === 'agent' && !i.ticket;
           if (starts && !english(titles[i.id] ?? i.title)) refuse('needs_english_title', 'the title is not English');
           place(i, data.column, data.position);
-          if (starts) items = items.map((x) => (x.id === i.id ? { ...x, status: 'todo', ticket: i.seq } : x));
+          if (starts) items = items.map((x) => (x.id === i.id ? { ...x, status: 'queued', ticket: i.seq } : x));
           rev += 1;
           return { item: structuredClone(find(i.id)), error: null };
         }
