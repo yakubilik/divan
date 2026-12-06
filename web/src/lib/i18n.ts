@@ -34,7 +34,6 @@ const en = {
   deleteGroup: 'Delete group', deleteGroupBody: 'Chats are kept; they only leave the group.', couldNotOpen: "Couldn't open",
   // new chat / settings sheet
   newChat: 'New chat', tool: 'TOOL', model: 'MODEL', effort: 'EFFORT', permMode: 'PERMISSION MODE', folder: 'Folder', group: 'Group',
-  startChat: 'Start chat', couldNotStart: "Couldn't start", noFolders: 'No folders under the allowed roots.',
   bypassAuth: 'Authenticate for bypass mode',
   chatSettings: 'Chat settings', titleLabel: 'TITLE', limits: 'LIMITS', maxTurns: 'Max turns', maxBudget: 'Max $ / turn',
   budgetClaudeOnly: 'Budget is Claude-only', sessionInfo: 'Session: {id} · Total ${cost} · The session is kept when model/mode change.',
@@ -281,7 +280,6 @@ const en = {
   // ── the panel's own copy, by the file that shows it ──────────────────────
   // App.tsx
   appInTheComposer: 'in the Composer',
-  appNewChatWithEvery: 'New chat with every option',
   appEveryProduct: 'every product',
   appTheComputers: 'the computers',
   appTheButtonOnThe: 'the button on the line',
@@ -425,7 +423,6 @@ const en = {
   composerProjectFixedToThis: 'Project: {v1}, fixed to this project',
   composerNoProjectOnAny: 'No project on any machine yet.',
   composerLowQuota: 'low quota',
-  composerMoreOptions: 'More options',
   composerSearchChatsFoldersAnd: 'Search chats, folders and commands',
   composerStartingAChat: 'starting a chat…',
   composerBackToTheDefault: '{name} back to the default',
@@ -508,26 +505,10 @@ const en = {
   micDictate: 'Dictate',
   micFetchingTheSpeechModel: 'Fetching the {langName} speech model. This happens once, and then it runs on this computer.',
   micListening: 'Listening…',
-  // components/NewChat.tsx
-  newChatCouldNotOpenThe: 'Could not open the chat',
-  newChatChatWith: 'Chat with {v1}',
-  newChatWillOpenOnIt: '{v1} will open on it',
-  newChatCodexAppServer: 'codex app-server',
+  // the New chat keys still in use (Preferences, Projects)
   newChatNotInstalled: 'not installed',
-  newChatAPlainChatWith: 'a plain chat, with this computer\'s usual instructions',
-  newChatProject: 'project',
-  newChatReadingAgents: 'Reading agents…',
-  newChatCouldNotFetchThe: 'Could not fetch the model list — the computer may be offline',
-  newChatThisModelHasNo: 'this model has no effort setting',
-  newChatBypassSkipsThePermission: 'bypass skips the permission questions. The dangerous-command list still asks, even here.',
   newChatProjectFolder: 'Project folder',
   newChatSearchFolders: 'Search folders',
-  newChatFolders: 'folders',
-  newChatRecent: 'Recent',
-  newChatTheFolderListIs: 'The folder list is empty',
-  newChatAdvanced: 'Advanced',
-  newChatCapsApplyToEach: 'caps apply to each request',
-  newChatOpening: 'Opening…',
   // components/Palette.tsx
   paletteNewChatHere: 'new chat here',
   paletteCommands: 'Commands',

@@ -382,20 +382,6 @@ group('dialogs, popovers and the palette push nothing');
     await click(header().querySelector('button[data-sys="machines"]'));
     if (!doc.querySelector('[role="dialog"][aria-label="Machines"]')) throw new Error('no machines box');
   }, () => click(header().querySelector('button[data-sys="machines"]')));
-  await still('New chat with every option (the palette)', async () => {
-    await paletteRun('New chat with every option');
-    if (!modal()) throw new Error('no dialog');
-  }, escape);
-  await still('a section\'s + (New chat in…)', async () => {
-    const plus = [...pane().querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? '').startsWith('New chat in'));
-    await click(plus);
-    if (!modal()) throw new Error('no dialog');
-  }, escape);
-  await reload('/');
-  await still('the Dashboard Composer\'s options (New chat with options)', async () => {
-    await click(btn('More options'));
-    if (!modal()) throw new Error('no dialog');
-  }, escape);
   ok('…and none of them left a dialog open', !modal() && !doc.querySelector('[role="dialog"]'));
 }
 
@@ -442,13 +428,10 @@ await way('an Inbox item', '/chats/c1', '/p/quire/c/k2', async () => {
 await way('a chat row', '/chats/c1', '/chats/c3', () => click(row('Invoice PDF')));
 await way('New chat (the sidebar)', '/chats/c1', '/chats/new', () => click(newChatBtn()));
 await way('New chat (⌘N, in the Chat place)', '/chats/c1', '/chats/new', () => press('n'));
-await way('a section\'s + and the dialog\'s Start', '/chats/c1', '/chats/told1', async () => {
+await way('a section\'s +', '/chats/c1', '/chats/new', async () => {
   await click([...pane().querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? '').startsWith('New chat in')));
-  await click([...modal().querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Start chat'));
   await settle();
 });
-// The chat that made is not the newest any more for what follows.
-await act(async () => { useFleet.setState({ hosts: { studio: fakeHost() } }); });
 
 // The Machine place: four tabs. There is no row of sub-page links under them
 // since 6 Dec 2026; the Computers page opens its other pages from its own

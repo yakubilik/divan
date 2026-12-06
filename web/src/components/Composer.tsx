@@ -44,16 +44,13 @@ export interface ComposerProps {
   view: DivanView;
   /** Open a chat with these words in it and go to it. */
   onAsk: (text: string, project: string | null, picks: ToldPicks, files: SendFile[], clientId: string) => Promise<unknown>;
-  /** Every other choice a new chat has (effort, permissions, a folder, caps):
-   *  the full dialog, for the times a default is not the answer. */
-  onOptions?: () => void;
   inputRef?: React.RefObject<HTMLTextAreaElement>;
   /** The product this Composer belongs to (the foot of a project page): every
    *  send carries it, and its Project chip cannot be changed. */
   lock?: string | null;
 }
 
-export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: ComposerProps) {
+export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) {
   const host = useFleet((s) => s.focus);
   const slot = useFleet((s) => (s.focus ? s.hosts[s.focus] : null));
   const prefs = usePrefs((s) => s.defaults);
@@ -302,9 +299,6 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
               empty={t('draftHeaThisComputerHasNot')}
               onPick={(v) => pick({ model: v })} />
           </Picker>
-          {!!onOptions && (
-            <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={onOptions}>{t('composerMoreOptions')}</button>
-          )}
         </div>
         <div className="dv-composer-acts">
           <span className="dv-meta" title={t('composerSearchChatsFoldersAnd')}>⌘K</span>
