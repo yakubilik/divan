@@ -505,3 +505,16 @@ def test_resident_saved_model_and_effort_are_normalized(server, model, effort, e
         chat = await server.open_as_agent({'provider': 'claude', 'model': model, 'effort': effort})
         assert (chat['model'], chat['effort']) == expected
     asyncio.run(go())
+
+
+def test_routines_from_a_plain_chat_make_no_agent(server):
+    async def go():
+        plain = await server.h_chat_create(None, {'provider': 'claude'})
+        await server._resident_for({'chat_id': plain['id']}, create=True)
+        assert not server.db.get_chat(plain['id'])['pinned']
+        assert (await server.h_resident_list(None, {}))['residents'] == []
+        agent = await server.h_chat_create(None, {'provider': 'claude'})
+        server.db.update_chat(agent['id'], agent_id='user:hermes')
+        await server._resident_for({'chat_id': agent['id']}, create=True)
+        assert server.db.get_chat(agent['id'])['pinned']
+    asyncio.run(go())
