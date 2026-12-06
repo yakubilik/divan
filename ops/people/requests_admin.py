@@ -385,7 +385,7 @@ def notice_item(words: dict, person: str, rid: str, req: dict) -> str:
 def listing() -> dict:
     """Every request that can be read, as plain values: what `list --json`
     prints. Broken ones are left out; `list` shows them."""
-    if not os.path.isdir(ROOT) or os.path.islink(ROOT):
+    if not os.path.isdir(ROOT):
         raise Refused(f"there is no spool at {ROOT}")
     out = []
     for person, rid, req, st, bad in all_requests():

@@ -5278,8 +5278,9 @@ class Server:
         board = self.db.divan
         people = self._board_people()
         # The people are not in the board's tables, so a change in them is a
-        # new revision said by hand.
-        said = json.dumps([people, actor, self.cfg.host_name], sort_keys=True)
+        # new revision said by hand. Not the caller: two people polling the
+        # same board must not make each other's `since` stale.
+        said = json.dumps([people, self.cfg.host_name], sort_keys=True)
         if said != self._board_said:
             self._board_said = said
             board.touch()

@@ -48,7 +48,7 @@ CLI = Path(__file__).resolve().parents[2] / "ops" / "people" / "divan-people"
 #: How often a board read may ask for the list. A request is a person waiting
 #: on an answer for hours, not seconds; the board is polled every few seconds.
 READ_EVERY_S = 15.0
-LIST_TIMEOUT_S = 30.0
+LIST_TIMEOUT_S = 15.0
 #: An approval imports a git bundle and files a ticket.
 DECIDE_TIMEOUT_S = 120.0
 #: How much of the tool's own words a refusal carries.
@@ -239,7 +239,13 @@ class GoLive:
 
     async def read(self, force: bool = False, decided_by: dict | None = None) -> bool:
         """Read the list and bring the cards up to date, at most every
-        `READ_EVERY_S` unless `force`. True when it read; never raises."""
+        `READ_EVERY_S` unless `force`. True when it read; never raises.
+
+        A read already under way is not waited for: the board read that
+        started it waits for its answer, and every other one goes on with
+        the cards as they are rather than queueing behind a slow tool."""
+        if self._reading.locked() and not force:
+            return False
         async with self._reading:
             now = self.clock()
             if (not force and self._read_at is not None
