@@ -13,11 +13,11 @@ const NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 /** Every method the computer offers has a name and a sentence here. An id the
  *  app has never heard of still shows, under its own id, rather than vanishing. */
 const TITLE: Record<string, Key> = {
-  subscription: 'mSubscription', console: 'mConsole', sso: 'mSso',
+  token: 'mToken', subscription: 'mSubscription', console: 'mConsole', sso: 'mSso',
   api_key: 'mApiKey', device: 'mDevice', browser_here: 'mBrowserHere',
 };
 const BODY: Record<string, Key> = {
-  subscription: 'mSubscriptionBody', console: 'mConsoleBody', sso: 'mSsoBody',
+  token: 'mTokenBody', subscription: 'mSubscriptionBody', console: 'mConsoleBody', sso: 'mSsoBody',
   api_key: 'mApiKeyBody', device: 'mDeviceBody', browser_here: 'mBrowserHereBody',
 };
 

@@ -293,6 +293,15 @@ export interface CliAccount {
    *  does not say; the app falls back to the provider's name. */
   plan?: string;
   is_default: boolean;
+  /** The people of a shared Mac whose own daemons were given this sign-in
+   *  (`account.share`). */
+  shared_with?: string[];
+}
+
+/** Said with `account.list` only to the admin, on the admin's daemon of a
+ *  shared Mac: who `account.share` gives a sign-in to by default. */
+export interface AccountSharing {
+  people: string[];
 }
 
 /** One way a tool can be signed in. The computer decides what is on offer;
