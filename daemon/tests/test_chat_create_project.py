@@ -47,6 +47,13 @@ def test_project_heading_chat_stays_in_its_product(server, tmp_path):
     assert db.get_chat(chat['id'])['project_id'] == navi['id'] != other['id']
 
 
+def test_demo_machine_files_it_too(server, tmp_path):
+    server.cfg.demo = True
+    demo = server.db.divan.create_project('Demo', repos=[str(tmp_path / 'demo')])
+    chat = asyncio.run(server.h_chat_create(None, {'project_id': demo['id']}))
+    assert (chat['project_id'], chat['project_set']) == (demo['id'], 1)
+
+
 def test_unknown_project_opens_no_chat(server):
     with pytest.raises(Err) as caught:
         asyncio.run(server.h_chat_create(None, {'project_id': 'nope'}))
