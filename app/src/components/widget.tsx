@@ -3,6 +3,7 @@ import { Image, Linking, Pressable, ScrollView, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useColors } from '../theme';
 import { useT } from '../store';
+import { locale } from '../i18n';
 import { Icon, Segmented, SelectableText, Text } from './ui';
 import { ImageGroup } from './media';
 import { asImages, CardButton, Frame, Muted, Title } from './widget-kit';
@@ -10,7 +11,7 @@ import { ChartCard } from './widget-chart';
 import { QuizCard } from './widget-quiz';
 import { RecipeCard } from './widget-recipe';
 import {
-  composeUrl, draftText, mapsUrl, optionsAnswer, safeUrl, siteOf, skyOf, SKY_GLYPH, widgetOf,
+  composeUrl, draftText, mapsUrl, numberText, whenText, optionsAnswer, safeUrl, siteOf, skyOf, SKY_GLYPH, widgetOf,
 } from '../widgets';
 
 /** A card that throws while it is drawn is the tool row it would otherwise
@@ -112,7 +113,7 @@ function WeatherCard({ input }: { input: any }) {
           <View style={{ flexDirection: 'row', gap: 18, paddingVertical: 8 }}>
             {input.hourly.map((h: any, i: number) => (
               <View key={i} style={{ alignItems: 'center', gap: 4 }}>
-                <Text style={{ fontSize: 12, color: c.muted }}>{h.time}</Text>
+                <Text style={{ fontSize: 12, color: c.muted }}>{whenText(h.time, locale(), 'time')}</Text>
                 <Text style={{ fontSize: 16 }}>{sky(h.code) || ' '}</Text>
                 <Text style={{ fontSize: 13, fontWeight: '600' }}>{deg(h.temp)}</Text>
               </View>
@@ -123,7 +124,7 @@ function WeatherCard({ input }: { input: any }) {
       {(input.daily ?? []).map((d: any, i: number) => (
         <View key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4,
                                borderTopWidth: 1, borderTopColor: c.line }}>
-          <Text style={{ fontSize: 14, flex: 1 }}>{d.day}</Text>
+          <Text style={{ fontSize: 14, flex: 1 }}>{whenText(d.day, locale(), 'day')}</Text>
           <Text style={{ fontSize: 16, width: 24, textAlign: 'center' }}>{sky(d.code)}</Text>
           <Text style={{ fontSize: 13, color: c.muted, width: 40, textAlign: 'right' }}>{deg(d.low)}</Text>
           <Text style={{ fontSize: 13, fontWeight: '600', width: 40, textAlign: 'right' }}>{deg(d.high)}</Text>
@@ -252,7 +253,7 @@ function ComparisonCard({ input }: { input: any }) {
             {cell('h', '')}
             {input.items.map((it: any, i: number) => cell(i, (
               <View style={{ gap: 3 }}>
-                {input.pick === i && <Text style={{ fontSize: 10, fontWeight: '700', color: c.accentText }}>{T('wgPick').toUpperCase()}</Text>}
+                {input.pick === i && <Text style={{ fontSize: 10, fontWeight: '700', color: c.accentText }}>{T('wgPick').toLocaleUpperCase(locale())}</Text>}
                 <Text style={{ fontSize: 14, fontWeight: '600' }}>{it.name}</Text>
               </View>
             ), input.pick === i))}
@@ -276,10 +277,10 @@ function ItineraryCard({ input }: { input: any }) {
       {!!input.title && <Title>{input.title}</Title>}
       {input.days.map((d: any, i: number) => (
         <View key={i} style={{ gap: 8 }}>
-          <Text style={{ fontSize: 12, fontWeight: '700', letterSpacing: 0.6, color: c.muted }}>{String(d.label).toUpperCase()}</Text>
+          <Text style={{ fontSize: 12, fontWeight: '700', letterSpacing: 0.6, color: c.muted }}>{whenText(d.label, locale(), 'date').toLocaleUpperCase(locale())}</Text>
           {d.items.map((x: any, j: number) => (
             <View key={j} style={{ flexDirection: 'row', gap: 10 }}>
-              <Text mono style={{ fontSize: 12, color: c.faint, width: 48, paddingTop: 2 }}>{x.time ?? ''}</Text>
+              <Text mono style={{ fontSize: 12, color: c.faint, width: 48, paddingTop: 2 }}>{whenText(x.time, locale(), 'time')}</Text>
               <View style={{ flex: 1, gap: 1, borderLeftWidth: 2, borderLeftColor: c.line, paddingLeft: 10 }}>
                 <Text style={{ fontSize: 15, fontWeight: '500' }}>{x.title}</Text>
                 {!!x.place && <Muted>{x.place}</Muted>}
@@ -304,7 +305,7 @@ function PlacesCard({ input }: { input: any }) {
             borderTopWidth: i || input.title ? 1 : 0, borderTopColor: c.line }, pressed && { backgroundColor: c.fill }]}>
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ fontSize: 15, fontWeight: '600' }}>{p.name}
-              {typeof p.rating === 'number' && <Text style={{ fontSize: 13, fontWeight: '400', color: c.muted }}>{`  ★ ${p.rating}`}</Text>}
+              {typeof p.rating === 'number' && <Text style={{ fontSize: 13, fontWeight: '400', color: c.muted }}>{`  ★ ${numberText(p.rating, locale())}`}</Text>}
             </Text>
             {!!p.address && <Muted lines={2}>{p.address}</Muted>}
             {!!p.note && <Muted size={12}>{p.note}</Muted>}
@@ -331,7 +332,7 @@ function TranslationCard({ input }: { input: any }) {
   const T = useT();
   const c = useColors();
   const [copied, setCopied] = useState(false);
-  const lang = (s?: string) => !!s && <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: c.faint }}>{s.toUpperCase()}</Text>;
+  const lang = (s?: string) => !!s && <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: c.faint }}>{s.toLocaleUpperCase(locale())}</Text>;
   return (
     <Frame>
       {lang(input.source_lang)}
