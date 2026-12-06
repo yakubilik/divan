@@ -655,12 +655,22 @@ def test_a_digest_never_reads_half_an_instant_and_always_reads_something(tmp_pat
 
 
 def _server(tmp, monkeypatch):
-    """The daemon, on a database of the test's own; what it says and pushes."""
+    """The daemon, on a database and a folder of the test's own; what it says
+    and pushes.
+
+    The folder is its only allowed root, so the digest is armed there and its
+    run and home chats open there. The default root is `~/projects`, which a
+    developer's computer has and a CI runner does not: there every chat the
+    digest opened was refused ("that folder cannot be opened") before the
+    install was asked, and its failure could not reach a home chat either."""
     from divan import server as servermod
     from divan.config import Config
 
     monkeypatch.setattr(servermod, "DB_PATH", tmp / "daemon.sqlite")
-    srv = servermod.Server(Config.load())
+    cfg = Config.load()
+    cfg.allowed_roots = [str(tmp)]
+    srv = servermod.Server(cfg)
+    assert srv.new_chat_cwd() == str(Path(tmp).resolve())
     told, pushed = [], []
 
     async def hear(msg):
