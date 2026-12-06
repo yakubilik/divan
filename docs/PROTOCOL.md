@@ -585,7 +585,7 @@ says what it is *about*, and the phone routes on that:
 |---|---|
 | `chat_id` (with `kind` `approval` or `done`) | that chat |
 | `kind` `handover`, with `chat_id`, `handover_id` and `reason` | that chat, scrolled to the handover's card (see *Handovers*) |
-| `kind` `captcha`, with `captcha_id` (no `chat_id`) | the full-screen captcha view: a check the computer's own sign-in hit |
+| `kind` `captcha`, with `captcha_id` and `reason` (no `chat_id`) | the full-screen handover view, titled and masked for its `reason`: a check the computer's own sign-in hit |
 | `ticket_id`, or `ticket` | that ustabasi ticket |
 | `device_id` | which pairing it was sent to — a phone paired to two computers switches to the one that actually has the chat rather than opening it against whichever one it happens to be connected to |
 | `kind` `tunnel_new_address` or `tunnel_locked` | nothing — it is about the tunnel's door, not a chat, and the body says which device or which address (`docs/TUNNEL.md`) |
@@ -685,7 +685,9 @@ closing in on the input field that has the focus once one has it. It is over
 when `--until` holds (the address contains `SUBSTR`, an element matches `CSS`,
 or for `gone` the box goes); without it a captcha ends when its box goes or the
 page holds its token, and a login or a code when the page leaves the address it
-was opened at. The command prints `outcome: done`, `cancelled` or `timeout` and
+was opened at. A `url:` match the opening address already has
+(`/login?next=/home` for `url:/home`) does not count: then only another page
+with `SUBSTR` in its own path, not its query, ends it. The command prints `outcome: done`, `cancelled` or `timeout` and
 exits 0 only for `done`. What the person typed goes to the page and nowhere
 else: not into an answer, an event, the daemon's log or the command's output.
 `divan captcha` is the older name of `--reason captcha` and keeps its `--url`
@@ -700,7 +702,7 @@ only inside the region the phone was shown.
 |---|---|---|
 | `handover.open` | `{reason?, port?, url_match?, selector?, until?, whole?, timeout_s?, wait?}` | the handover, below; with `wait`, answered only when it ended. The command's own call; `chat_id` is taken from its `DIVAN_CHAT_ID` |
 | `handover.list` | `{}` | `{handovers: [handover]}` — the open ones |
-| `handover.frame` | `{id, width?}` | `{state, jpeg, w, h, frame, reason?, focus?}`, or `{state, same: true, frame}` when this device already has that picture, or `{state}` once closed. `w`/`h` are the region shown, in CSS pixels. For a login or a code, `focus` is the focused field in 0..1 across the region and whether it is a password field (`{x, y, w, h, secret}`), or null; never its value |
+| `handover.frame` | `{id, width?, viewer?}` | `{state, jpeg, w, h, frame, reason?, focus?}`, or `{state, same: true, frame}` when this view already has that picture, or `{state}` once closed. `viewer` is the asking view's own key (a card, a full screen, the card again after a reopen; a new one each time a view starts asking), so a new view of a still page is sent its picture; without it the view is the device, as for app builds from before it, and a device that has not asked for 3 s is sent the picture again. `w`/`h` are the region shown, in CSS pixels. For a login or a code, `focus` is the focused field in 0..1 across the region and whether it is a password field (`{x, y, w, h, secret}`), or null; never its value |
 | `handover.input` | `{id, actions, frame?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab"}` |
 | `handover.finish` | `{id, cancel?}` | the handover — the person says it is done (or gives up) before the page does |
 

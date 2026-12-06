@@ -1319,7 +1319,8 @@ def main() -> None:
     s.add_argument("--port", type=int, help="the browser's DevTools port (default: every one found)")
     s.add_argument("--selector", help="a CSS selector for the part of the page to show")
     s.add_argument("--until", help="when it is over: url:SUBSTRING, selector:CSS or gone (default: the "
-                                   "captcha box goes; for login and code, the page leaves its address)")
+                                   "captcha box goes; for login and code, the page leaves its address). "
+                                   "A url: match the opening address already has does not count")
     s.add_argument("--timeout", type=float, default=600, help="seconds to wait (default 600)")
     s.set_defaults(fn=cmd_handover)
     # Parsed by talk.engine.main itself (see above); listed here for --help.

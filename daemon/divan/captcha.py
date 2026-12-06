@@ -90,6 +90,10 @@ FRAME_W = 720
 QUALITY = 62
 #: How long an answer of "nothing changed" waits before it is given.
 SAME_PAUSE_S = 0.08
+#: A viewer that has not asked for this long is taken to hold no picture: its
+#: screen went away, and whatever asks next under its name is drawn afresh. A
+#: viewer that is looking asks several times a second.
+VIEWER_IDLE_S = 3.0
 #: The most text one input action may carry. A password manager's generated
 #: passwords run to 64 characters and more, a passphrase longer still.
 TEXT_MAX = 1024
@@ -353,6 +357,27 @@ def _within(focus: dict | None, box: dict) -> dict | None:
 
 # ── one captcha ──────────────────────────────────────────────────────────────
 
+def _base(url: str) -> str:
+    """An address without its query and fragment."""
+    return url.split("#")[0].split("?")[0]
+
+
+def url_reached(sub: str, url: str, start: str) -> bool:
+    """Whether `--until url:SUB` holds at `url`, for a handover opened at
+    `start`.
+
+    A match already there when it opened is not the page moving on: a sign-in
+    page at `/login?next=/home` has `/home` in it before anyone has typed a
+    thing. Then only an address of another page with SUB in its own path (not
+    in a query or a fragment) counts."""
+    if not url or sub not in url:
+        return False
+    if sub not in start:
+        return True
+    here = _base(url)
+    return sub in here and here != _base(start)
+
+
 @dataclass
 class Case:
     id: str
@@ -366,7 +391,8 @@ class Case:
     box: dict | None = None          # what the last frame showed, viewport CSS px
     shown: dict[int, dict] = field(default_factory=dict)   # frame number -> its box
     seq: int = 0
-    sent: dict[str, str] = field(default_factory=dict)      # viewer -> digest of its last frame
+    # viewer -> (digest of the last frame it was sent, when it last asked)
+    sent: dict[str, tuple[str, float]] = field(default_factory=dict)
     box_at: float = 0.0
     state: str = "open"              # open | solved | gone | cancelled | timeout
     created: float = field(default_factory=time.time)
@@ -520,7 +546,7 @@ class Desk:
         """Whether a handover's own end condition holds (`until`, or for a
         whole-page login or code, the page having moved on)."""
         if c.until and c.until[0] == "url":
-            return c.until[1] in await c.page.current_url()
+            return url_reached(c.until[1], await c.page.current_url(), c.start_url)
         if c.until and c.until[0] == "selector":
             return await c.page.has(c.until[1])
         if c.selector:              # `gone` for a part of the page: it went
@@ -555,7 +581,14 @@ class Desk:
         most of the time, and re-sending and re-decoding the same picture a few
         times a second is what made the phone stutter (22 Nov 2026). The answer
         is then only the state, after a short pause so an idle viewer does not
-        spin."""
+        spin.
+
+        `viewer` is one view on one phone, not the phone: the chat's card, the
+        full screen over it, the card again after a reopen or a push tap each
+        start with no picture, and a still page must still reach every one of
+        them (server.py makes it the device and the view's own key). A viewer
+        that stopped asking for a while is drawn afresh too, for an app from
+        before view keys, whose name for every view is the device's."""
         c = self.get(cid)
         width = min(int(width), FRAME_W)
         if c.state != "open":
@@ -589,11 +622,15 @@ class Desk:
                                    "width": box["w"], "height": box["h"], "scale": scale})
             c.box = box
             digest = hashlib.blake2b(f"{box}".encode() + r["data"].encode(), digest_size=12).hexdigest()
-            if viewer and c.sent.get(viewer) == digest:
-                same = True
-            else:
-                same = False
-                c.sent[viewer] = digest
+            now = time.monotonic()
+            had = c.sent.get(viewer) if viewer else None
+            same = bool(had) and had[0] == digest and now - had[1] < VIEWER_IDLE_S
+            if viewer:
+                c.sent[viewer] = (digest, now)
+                if len(c.sent) > 16:     # views long gone
+                    for k in [k for k, (_, t) in c.sent.items() if now - t >= VIEWER_IDLE_S]:
+                        c.sent.pop(k, None)
+            if not same:
                 c.seq += 1
                 c.shown[c.seq] = box
                 c.shown.pop(c.seq - 12, None)

@@ -2625,8 +2625,10 @@ class Server:
                 text = push_words(HANDOVER_PUSH_TEXT, "handover_push", d.lang)[c.reason]
             # A handover in a chat opens that chat at its card; one with no
             # chat (a sign-in of the computer's own) opens the full screen.
+            # Either way it says what kind it is, so the full screen is titled
+            # and masks a password as the card would.
             data = ({"kind": "handover", "handover_id": c.id, "reason": c.reason}
-                    if c.chat_id else {"kind": "captcha", "captcha_id": c.id})
+                    if c.chat_id else {"kind": "captcha", "captcha_id": c.id, "reason": c.reason})
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
                 **data, "chat_id": c.chat_id, "device_id": d.id, "host_name": self.cfg.host_name,
             })
@@ -2659,9 +2661,15 @@ class Server:
         return {"captchas": self.captchas.open_cases()}
 
     async def h_captcha_frame(self, dev: Device, d: dict) -> dict:
+        # One view of it (the card, the full screen, the card after a reopen)
+        # is what holds a picture, not the phone: an app that names its view
+        # gets a picture in every new one. An older app names none, and its
+        # one full screen is the device's.
+        view = str(d.get("viewer") or "")[:64]
         try:
             return await self.captchas.frame(str(d.get("id") or ""),
-                                             int(d.get("width") or captchamod.FRAME_W), viewer=dev.id)
+                                             int(d.get("width") or captchamod.FRAME_W),
+                                             viewer=f"{dev.id}/{view}" if view else dev.id)
         except captchamod.CaptchaError as exc:
             raise self._captcha_err(exc)
 

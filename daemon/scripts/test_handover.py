@@ -218,10 +218,10 @@ class Phone:
             except asyncio.TimeoutError:
                 pass
 
-    async def frame(self, hid: str, rpc: str = "handover.frame") -> dict:
+    async def frame(self, hid: str, rpc: str = "handover.frame", viewer: str | None = None) -> dict:
         """The next frame with a picture in it, as the card's loop asks."""
         for _ in range(50):
-            f = await self.call(rpc, {"id": hid, "width": 720})
+            f = await self.call(rpc, {"id": hid, "width": 720, **({"viewer": viewer} if viewer else {})})
             if f.get("jpeg") or f.get("state") != "open":
                 return f
         raise TimeoutError("no frame")
@@ -289,6 +289,17 @@ async def sign_in(phone: Phone, chat_id: str, tab_port: int, env: dict, url_part
     f = await phone.frame(hid)
     check(bool(f.get("jpeg")) and f.get("reason") == "login" and f.get("focus") is None,
           "the card's first frame is the page, with no field focused yet", str({k: f.get(k) for k in ("w", "h", "focus")}))
+
+    # Every view on this one phone starts with no picture: the card, Full
+    # screen over it, the card again after the chat is reopened. The page is
+    # still, and each is sent it all the same; asking again is `same`.
+    views = {}
+    for v in ("card-1", "full-1", "card-2"):
+        views[v] = await phone.call("handover.frame", {"id": hid, "width": 720, "viewer": v})
+    again = await phone.call("handover.frame", {"id": hid, "width": 720, "viewer": "full-1"})
+    check(all(x.get("jpeg") == f["jpeg"] for x in views.values()) and again.get("same") is True,
+          "a second and a third view on the same phone are each sent the still page; one that has it is not",
+          str({k: sorted(x) for k, x in views.items()}))
     w, h = f["w"], f["h"]
     fx, fy, fw, fh = typed_into["user"]
     await phone.call("handover.input", {"id": hid, "frame": f["frame"],

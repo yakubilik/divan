@@ -90,7 +90,7 @@ def test_unknown_frame_is_rejected_before_any_page_input(frame):
     async def run():
         desk = captcha.Desk(lambda *_: asyncio.sleep(0))
         c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
-        c.sent["viewer"] = "previous-image"
+        c.sent["viewer"] = ("previous-image", 0.0)
         with pytest.raises(captcha.CaptchaError) as error:
             await desk.input(c.id, [{"type": "tap", "x": 0.5, "y": 0.5}], frame)
         assert error.value.code == "stale_frame"
@@ -178,6 +178,151 @@ def test_a_password_manager_paste_is_typed_whole():
     asyncio.run(run())
 
 
+class _ShotPage(StubPage):
+    """A page whose screenshot is whatever `picture` says: still until a test
+    changes it."""
+    picture = "still-page"
+
+    async def viewport(self):
+        return {"w": 100, "h": 100, "px": 0, "py": 0, "dpr": 1}
+
+    async def __call__(self, method, **params):
+        assert method == "Page.captureScreenshot"
+        return {"data": self.picture}
+
+
+def _frames():
+    from types import SimpleNamespace
+    from divan.server import Server
+
+    desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+    server = object.__new__(Server)
+    server.captchas = desk
+    c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+    c.page, c.whole = _ShotPage(), True
+    phone = SimpleNamespace(id="phone-1")
+
+    async def ask(viewer=None, dev=phone):
+        d = {"id": c.id, "width": 720}
+        if viewer is not None:
+            d["viewer"] = viewer
+        return await server.h_handover_frame(dev, d)
+    return c, ask
+
+
+def test_a_second_view_on_the_same_phone_is_sent_the_picture_of_a_still_page():
+    """The chat's card, then Full screen over it, then the card after the chat
+    is left and opened again (or a push tap): each is a new view on the same
+    phone and starts with no picture, so each is sent the still page's jpeg."""
+    async def run():
+        c, ask = _frames()
+        card = await ask("card-1")
+        assert card.get("jpeg") == "still-page"
+        assert (await ask("card-1")).get("same") is True        # nothing new for the card
+        full = await ask("full-1")                              # Full screen, same phone
+        assert full.get("jpeg") == "still-page" and "same" not in full
+        again = await ask("card-2")                             # the chat opened again
+        assert again.get("jpeg") == "still-page"
+        assert (await ask("full-1")).get("same") is True and (await ask("card-2")).get("same") is True
+        # Each picture sent is a frame a tap can be made on.
+        for f in (card, full, again):
+            assert f["frame"] in c.shown
+    asyncio.run(run())
+
+
+def test_back_from_full_screen_the_card_is_sent_the_page_as_it_is_now():
+    """The page changed under the full screen and then sat still: the card
+    returning is told about it, not `same` against the full screen's picture."""
+    async def run():
+        c, ask = _frames()
+        assert (await ask("card"))["jpeg"] == "still-page"
+        c.page.picture = "grid-after-a-tap"
+        assert (await ask("full"))["jpeg"] == "grid-after-a-tap"
+        assert (await ask("full")).get("same") is True          # still now
+        back = await ask("card")                                # the same card's key, even
+        assert back.get("jpeg") == "grid-after-a-tap"
+        assert (await ask("card-after-full"))["jpeg"] == "grid-after-a-tap"
+    asyncio.run(run())
+
+
+def test_an_older_app_is_one_view_per_phone_and_a_view_that_went_quiet_is_drawn_again(monkeypatch):
+    async def run():
+        c, ask = _frames()
+        assert (await ask())["jpeg"] == "still-page"            # no viewer key: the device
+        assert (await ask()).get("same") is True
+        from types import SimpleNamespace
+        other = await ask(dev=SimpleNamespace(id="phone-2"))
+        assert other["jpeg"] == "still-page"                    # another phone is another view
+        assert c.sent.keys() >= {"phone-1", "phone-2"}
+        # Its full screen closed and opened again after a pause: drawn afresh.
+        monkeypatch.setattr(captcha, "VIEWER_IDLE_S", 0.0)
+        assert (await ask())["jpeg"] == "still-page"
+    asyncio.run(run())
+
+
+def test_views_long_gone_are_forgotten():
+    async def run():
+        c, ask = _frames()
+        for i in range(40):
+            await ask(f"view-{i}")
+        assert len(c.sent) == 40          # all still recent
+        for k in list(c.sent):
+            c.sent[k] = (c.sent[k][0], 0.0)
+        await ask("one-more")
+        assert set(c.sent) == {"phone-1/one-more"}
+    asyncio.run(run())
+
+
+def test_until_url_does_not_count_a_match_the_opening_address_already_had():
+    start = "https://site.example/login?next=/home"
+    r = captcha.url_reached
+    assert not r("/home", start, start)                                   # at open: not done
+    assert not r("/home", "https://site.example/login?next=/home&error=1", start)
+    assert not r("/home", "https://site.example/two-step?next=/home", start)
+    assert not r("/home", "https://site.example/login?next=/home#again", start)
+    assert r("/home", "https://site.example/home", start)
+    assert r("/home", "https://site.example/home?welcome=1", start)
+    # No match at open: any address with it, as before.
+    plain = "https://site.example/login?next=%2Fhome"
+    assert r("/home", "https://site.example/home", plain)
+    assert not r("/home", plain, plain) and not r("/home", "", plain)
+    # Already in the opening page's own path: another page with it.
+    deep = "https://site.example/home/login"
+    assert not r("/home", deep + "?error=1", deep)
+    assert r("/home", "https://site.example/home/feed", deep)
+
+
+def test_a_handover_with_no_chat_is_pushed_with_its_reason(monkeypatch):
+    """The computer's own sign-in hit a login or code page: the push opens the
+    full screen, which needs the reason to title it and mask a password."""
+    from types import SimpleNamespace
+    from divan import server as srv
+
+    sent = []
+
+    async def push(tokens, host, text, data):
+        sent.append(data)
+    monkeypatch.setattr(srv, "send_push", push)
+
+    async def run():
+        s = object.__new__(srv.Server)
+        s.cfg = SimpleNamespace(host_name="mac", devices={})
+
+        async def broadcast(_):
+            return None
+        s.broadcast = broadcast
+        s._phones = lambda: [SimpleNamespace(id="d1", push_token="tok", lang="en")]
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        for reason in ("login", "code", "captcha"):
+            c = _case(desk, {"x": 0, "y": 0, "w": 10, "h": 10})
+            c.chat_id, c.reason = None, reason
+            await s._captcha_told("open", c)
+        assert [(d["kind"], d["reason"]) for d in sent] == [("captcha", "login"), ("captcha", "code"),
+                                                           ("captcha", "captcha")]
+        assert all(d["captcha_id"] == "c1" and d["chat_id"] is None for d in sent)
+    asyncio.run(run())
+
+
 def test_outcome_is_all_the_agent_hears():
     desk = captcha.Desk(lambda *_: asyncio.sleep(0))
     c = _case(desk, {"x": 0, "y": 0, "w": 10, "h": 10})
@@ -214,6 +359,12 @@ def test_a_login_ends_when_the_page_reaches_until():
         c.page.url = Nav.url + "#again"
         assert not await desk._over(c)
         c.page.url = "https://site.example/code"
+        assert await desk._over(c)
+        # Opened at an address that already has /home in its query.
+        c.until, c.start_url = ("url", "/home"), "https://site.example/login?next=/home"
+        c.page.url = c.start_url
+        assert not await desk._over(c)
+        c.page.url = "https://site.example/home"
         assert await desk._over(c)
         assert all(m != "Runtime.enable" for m, _ in c.page.sent)
     asyncio.run(run())
