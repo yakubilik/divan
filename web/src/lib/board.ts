@@ -27,7 +27,9 @@
  *
  *  Held without a browser by `scripts/test-board.mjs`.
  */
-import type { DivanColumn } from './protocol';
+import type {
+  BoardItem, BoardPriority, BoardProject, BoardSnapshot, BoardYou, DivanColumn,
+} from './protocol';
 import type { MergedCard, MergedProject } from './divan';
 import { stuck, waiting } from './divan';
 import { executorWord, type Ago } from './overview';
@@ -35,7 +37,7 @@ import { executorFace, idOf } from './sessions';
 import { EXECUTORS, STATE_TONE, type State, type Tone } from './theme';
 import { short } from './compose';
 import { day } from './project';
-import { t as tl } from './i18n';
+import { t as tl, type Key } from './i18n';
 
 /** Where a card has been put but the machine has not said so yet, by card id. */
 export type Moves = Record<string, DivanColumn>;
@@ -265,4 +267,260 @@ export function settled(moved: Moves, cards: MergedCard[]): Moves {
     if (card && card.column !== column) out[id] = column;
   }
   return out;
+}
+
+// ── the company board ───────────────────────────────────────────────────────
+//
+// What `screens/Board.tsx` draws from `board.snapshot`: one board everybody who
+// shares a computer reads, its people's items and the agent's. Everything that
+// is a judgement about it is here; the screen only draws.
+
+/** The column an item is drawn in. Two things fold into another: an item the
+ *  queue is checking (`review`) is In progress to a person, and a cancelled one
+ *  is put away under Done wherever it was. */
+export type BoardState = 'ice_box' | 'queued' | 'in_progress' | 'done';
+
+export const BOARD_STATES: readonly BoardState[] = ['ice_box', 'queued', 'in_progress', 'done'];
+
+/** The List's groups, what is being worked on first. */
+export const LIST_STATES: readonly BoardState[] = ['in_progress', 'queued', 'ice_box', 'done'];
+
+const STATE_NAME: Record<BoardState, Key> = {
+  ice_box: 'boardBacklog', queued: 'boardQueued', in_progress: 'boardInProgress', done: 'boardDone',
+};
+export const stateName = (state: BoardState): string => tl(STATE_NAME[state]);
+
+export const stateOf = (item: BoardItem): BoardState => (
+  item.cancelled ? 'done' : shown(item.column) as BoardState);
+
+// ── what a card wears ───────────────────────────────────────────────────────
+
+/** The small round icon: the column's own, but for what is true of one item and
+ *  not of its column. */
+export type StateIcon = 'backlog' | 'queued' | 'progress' | 'review' | 'asking' | 'stuck' | 'done' | 'cancelled';
+
+export const COLUMN_ICON: Record<BoardState, StateIcon> = {
+  ice_box: 'backlog', queued: 'queued', in_progress: 'progress', done: 'done',
+};
+
+export function stateIcon(item: BoardItem): StateIcon {
+  if (item.cancelled) return 'cancelled';
+  if (item.column === 'done') return 'done';
+  if (item.asking) return 'asking';
+  if (stateOf(item) === 'in_progress' && (item.status === 'failed' || item.status === 'blocked')) return 'stuck';
+  if (item.column === 'review') return 'review';
+  return COLUMN_ICON[stateOf(item)];
+}
+
+const ICON_NAME: Record<StateIcon, Key> = {
+  backlog: 'boardBacklog', queued: 'boardQueued', progress: 'boardInProgress', review: 'boardInReview',
+  asking: 'wordAsking', stuck: 'overviewStuck', done: 'boardDone', cancelled: 'boardCancelled',
+};
+export const iconName = (icon: StateIcon): string => tl(ICON_NAME[icon]);
+
+/** Somebody has to look: the agent is asking, or a request waits for the admin.
+ *  The amber edge and the amber dot, and nothing else. */
+export const needsSomebody = (item: BoardItem): boolean => item.asking || item.waiting_approval;
+
+export const PRIORITIES: readonly BoardPriority[] = ['urgent', 'high', 'medium', 'low', 'none'];
+const PRIORITY_NAME: Record<BoardPriority, Key> = {
+  urgent: 'boardUrgent', high: 'boardHigh', medium: 'boardMedium', low: 'boardLow', none: 'none',
+};
+export const priorityName = (p: BoardPriority): string => tl(PRIORITY_NAME[p]);
+
+/** How many of the three bars are lit. */
+export const bars = (p: BoardPriority): number => ({ urgent: 3, high: 3, medium: 2, low: 1, none: 0 })[p];
+
+/** A person's letter. */
+export const initial = (name: string): string => ([...name.trim()][0] ?? '').toUpperCase();
+
+/** The labels a property row has room for, in characters, and how many it left
+ *  out: the row is one line, so a fifth label is a number rather than a second
+ *  one. The first is always shown; the drawing shortens it. */
+export function labelsFor(labels: readonly string[], room: number): { shown: string[]; more: number } {
+  const out: string[] = [];
+  let used = 0;
+  for (const label of labels) {
+    used += label.length + 4;
+    if (out.length && used > room) break;
+    out.push(label);
+  }
+  return { shown: out, more: labels.length - out.length };
+}
+
+/** What a card draws of an item. Two items that say the same here are the same
+ *  card: a poll that only renumbers a column redraws nothing in it. */
+export const face = (item: BoardItem): string => JSON.stringify([
+  item.ref, item.title, stateIcon(item), item.priority, item.labels, item.assignee, needsSomebody(item)]);
+
+// ── who may ─────────────────────────────────────────────────────────────────
+
+/** Whether this caller may move an item: the daemon's own rule (`may` in
+ *  divan.py), said again here only so that a card nobody will let go is not
+ *  picked up. The daemon decides; a refusal of its is final. */
+export function mayMove(you: BoardYou, item: BoardItem): boolean {
+  if (you.admin) return true;
+  if (item.assignee?.kind === 'agent' || item.request_state != null) return false;
+  return !!you.key && (item.assignee ? item.assignee.key === you.key : item.created_by === you.key);
+}
+
+/** …and whether a card can be picked up: a cancelled one is put away under
+ *  Done whatever column it is in, so there is nowhere to drop it. */
+export const mayLift = (you: BoardYou, item: BoardItem): boolean => !item.cancelled && mayMove(you, item);
+
+/** Where an item this caller writes down lands: the daemon puts anybody's but
+ *  the admin's in the Backlog. */
+export const landsIn = (you: BoardYou, wanted: BoardState): BoardState => (you.admin ? wanted : 'ice_box');
+
+/** Whether the queue would take this as a ticket's title (`check_title` in the
+ *  daemon's ustabasi.py): none of the letters only Turkish uses. Escapes, so
+ *  this file carries none of them. */
+export const isEnglish = (title: string): boolean => (
+  !/[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]/.test(title));
+
+// ── filters, order, groups ──────────────────────────────────────────────────
+
+/** The agent, and nobody, among the assignees a filter names. A person's key
+ *  starts with a letter or a digit, so neither can be one. */
+export const AGENT = '@agent';
+export const NOBODY = '';
+
+export interface BoardFilter {
+  state: BoardState[];
+  assignee: string[];
+  priority: BoardPriority[];
+  labels: string[];
+}
+export type FilterField = keyof BoardFilter;
+export const FILTER_FIELDS: readonly FilterField[] = ['state', 'assignee', 'priority', 'labels'];
+
+export type BoardOrder = 'manual' | 'priority' | 'updated';
+export const ORDERS: readonly BoardOrder[] = ['manual', 'priority', 'updated'];
+
+export type BoardProperty = 'priority' | 'labels' | 'assignee';
+export const PROPERTIES: readonly BoardProperty[] = ['priority', 'labels', 'assignee'];
+
+export const assigneeOf = (item: BoardItem): string => (
+  item.assignee ? (item.assignee.kind === 'agent' ? AGENT : item.assignee.key) : NOBODY);
+
+/** An empty field asks for nothing. */
+export function passes(item: BoardItem, f: BoardFilter): boolean {
+  const among = (wanted: readonly string[], value: string) => !wanted.length || wanted.includes(value);
+  return among(f.state, stateOf(item)) && among(f.assignee, assigneeOf(item))
+    && among(f.priority, item.priority)
+    && (!f.labels.length || item.labels.some((l) => f.labels.includes(l)));
+}
+
+/** A filter with one value put in, or taken out again. */
+export function toggled(f: BoardFilter, field: FilterField, value: string): BoardFilter {
+  const had = f[field] as string[];
+  return { ...f, [field]: had.includes(value) ? had.filter((v) => v !== value) : [...had, value] };
+}
+
+/** The labels a board uses, with the ones already picked: a filter on a label
+ *  nothing wears any more can still be taken off. */
+export function labelsOn(items: readonly BoardItem[], picked: readonly string[] = []): string[] {
+  return [...new Set([...items.flatMap((i) => i.labels), ...picked])].sort((a, b) => a.localeCompare(b));
+}
+
+/** The order somebody put them in. In In progress, what the queue is checking
+ *  comes first: an item it starts arrives at the end and pushes nothing down, and
+ *  the one that has been worked on longest is checked where it stands. */
+const byHand = (a: BoardItem, b: BoardItem): number => (
+  (a.column === 'review' ? 0 : 1) - (b.column === 'review' ? 0 : 1) || a.position - b.position || b.seq - a.seq);
+
+const BY: Record<BoardOrder, (a: BoardItem, b: BoardItem) => number> = {
+  manual: byHand,
+  priority: (a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority) || byHand(a, b),
+  updated: (a, b) => b.updated_at - a.updated_at || byHand(a, b),
+};
+
+export interface BoardGroup { state: BoardState; items: BoardItem[] }
+
+/** One product's items as both faces draw them: by column, filtered and in
+ *  order, the cancelled ones apart. The counts are the lengths. */
+export function groupsOf(
+  items: readonly BoardItem[], projectId: string, filter: BoardFilter, order: BoardOrder,
+): { groups: BoardGroup[]; cancelled: BoardItem[] } {
+  const mine = items.filter((i) => i.project_id === projectId && passes(i, filter)).sort(BY[order]);
+  return {
+    groups: BOARD_STATES.map((state) => ({ state, items: mine.filter((i) => !i.cancelled && stateOf(i) === state) })),
+    cancelled: mine.filter((i) => i.cancelled),
+  };
+}
+
+/** The products the sidebar lists: the holding place only while something waits
+ *  in it. */
+export const listed = (projects: readonly BoardProject[], items: readonly BoardItem[]): BoardProject[] => (
+  projects.filter((p) => !p.hidden || items.some((i) => i.project_id === p.id)));
+
+// ── moving one ──────────────────────────────────────────────────────────────
+
+/** A move as `board.item.move` takes it: `position` is a place in the real
+ *  column once the item has left it, and none is the bottom. */
+export interface BoardMove { id: string; column: DivanColumn; position?: number }
+
+/** What a drop is: `item` let go in `state`, in front of `before` (null is the
+ *  end of the column), where `drawn` is what that column shows. Null is a drop
+ *  that moves nothing.
+ *
+ *  A place is worked out from the neighbour's own position and never from its
+ *  row: a column holds items this board does not show — filtered out, finished
+ *  more than a month ago, cancelled — and the daemon counts every one. */
+export function landing(
+  item: BoardItem, state: BoardState, drawn: readonly BoardItem[], before: string | null, order: BoardOrder,
+): BoardMove | null {
+  // Being checked is In progress to a person, so a drop there on an item the
+  // queue is checking only puts it in order among the others being checked.
+  const column: DivanColumn = state === 'in_progress' && item.column === 'review' ? 'review' : state;
+  const same = column === item.column;
+  // An order nobody made by hand has no places to drop into, only columns.
+  if (order !== 'manual') return same ? null : { id: item.id, column };
+  const list = drawn.filter((i) => i.id !== item.id);
+  const found = before == null ? -1 : list.findIndex((i) => i.id === before);
+  const at = found < 0 ? list.length : found;
+  const next = list.slice(at).find((i) => i.column === column);
+  const prev = list.slice(0, at).reverse().find((i) => i.column === column);
+  const slot = next ? next.position : prev ? prev.position + 1 : 0;
+  // Counted once the item has left: one above the place closes up by one.
+  const position = same && item.position < slot ? slot - 1 : slot;
+  return same && (position === item.position || (!next && !prev)) ? null : { id: item.id, column, position };
+}
+
+/** The items as the daemon will have them once it has made `move`: the gap the
+ *  item leaves closed, and one opened where it goes. */
+export function afterMove(items: readonly BoardItem[], move: BoardMove): BoardItem[] {
+  const item = items.find((i) => i.id === move.id);
+  if (!item) return [...items];
+  const others = items.filter((i) => i.id !== item.id && i.project_id === item.project_id && i.column === move.column);
+  const closed = (i: BoardItem) => (i.column === item.column && i.position > item.position ? i.position - 1 : i.position);
+  const at = move.position ?? Math.max(-1, ...others.map(closed)) + 1;
+  return items.map((i) => {
+    if (i.id === item.id) return { ...i, column: move.column, position: at };
+    if (i.project_id !== item.project_id) return i;
+    let position = closed(i);
+    if (i.column === move.column && position >= at) position += 1;
+    return position === i.position ? i : { ...i, position };
+  });
+}
+
+/** …and with one just written down, at the place the daemon gave it. */
+export function withItem(items: readonly BoardItem[], item: BoardItem): BoardItem[] {
+  const rest = items.filter((i) => i.id !== item.id);
+  return [...rest.map((i) => (i.project_id === item.project_id && i.column === item.column
+    && i.position >= item.position ? { ...i, position: i.position + 1 } : i)), item];
+}
+
+/** A poll's answer over the one before it: whatever did not change is the same
+ *  object it was, so what is drawn from it is not drawn again. */
+export function fold(was: BoardSnapshot | null, now: BoardSnapshot): BoardSnapshot {
+  if (!was) return now;
+  const keep = <V,>(a: V, b: V): V => (JSON.stringify(a) === JSON.stringify(b) ? a : b);
+  const before = new Map(was.items.map((i) => [i.id, i]));
+  return {
+    ...now,
+    you: keep(was.you, now.you), admin: keep(was.admin, now.admin),
+    people: keep(was.people, now.people), projects: keep(was.projects, now.projects),
+    items: now.items.map((i) => keep(before.get(i.id) ?? i, i)),
+  };
 }

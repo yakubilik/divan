@@ -22,7 +22,7 @@ import {
   type Line,
 } from '../src/project';
 import {
-  COLUMN_LABEL, counts, faces, inProgress, status,
+  boardAddress, boardHostFor, COLUMN_LABEL, counts, faces, inProgress, status,
   type Face,
 } from '../src/board';
 import {
@@ -42,7 +42,6 @@ import {
 import { Composer } from '../src/components/compose';
 import { BoardSummary, ProjectHead, QuietNote, StateLines } from '../src/components/project';
 import { statusDot } from '../src/components/board';
-import { PlaneBoard } from '../src/components/plane';
 import { Text } from '../src/components/text';
 import { useInboxPolling, unread, useInbox } from '../src/inbox';
 import { em, useTokens, type State } from '../src/theme';
@@ -98,6 +97,12 @@ export function Dashboard() {
   const picked = selected ? projectIn(view, selected) : null;
   const face: Face = one(params.tab) === 'board' ? 'board' : one(params.tab) === 'chats' ? 'chats' : 'overview';
   const enter = (key: string | null) => router.setParams({ project: key ?? '' });
+  const hosts = useStore((s) => s.hosts);
+  const doors = useStore((s) => s.boardDoors);
+  /** The company board on this product, by its slug: its id is another on every
+   *  computer, and the board may be a third one's. */
+  const boardOf = (p: MergedProject, column: string | null = null) => (
+    boardAddress({ host: boardHostFor(hosts, doors, p.ids), project: p.slug || p.key, column }));
   const open = (what: { ustabasi_id: number | null; host: string; projectKey: string }) => {
     const where = target(what, host?.id);
     if ('ticket' in where) go(() => router.push(`/ticket/${where.ticket}?from=dashboard`));
@@ -107,21 +112,24 @@ export function Dashboard() {
   const old = staleness(view);
 
   if (picked) {
+    // An address from before the board was a screen of its own.
+    if (face === 'board') return <Redirect href={boardOf(picked, one(params.col))} />;
     const product = (
       <Project project={picked} index={view.projects.findIndex((p) => p.key === picked.key)}
         view={view} now={now} ago={ago} face={face}
-        onFace={(to) => router.setParams({ tab: to === 'overview' ? '' : to })}
-        onOpen={(c) => go(() => router.push(`/card/${c.id}?host=${c.host}&from=${face === 'board' ? 'board' : 'project'}`))} />
+        onFace={(to) => {
+          if (to === 'board') go(() => router.push(boardOf(picked)));
+          else router.setParams({ tab: to === 'overview' ? '' : to });
+        }}
+        onOpen={(c) => go(() => router.push(`/card/${c.id}?host=${c.host}&from=project`))} />
     );
     return (
       <Shell place="dashboard" back={{ label: T(PLACE_LABEL[HOME_PLACE]),
         onPress: () => go(() => (router.canGoBack() ? router.back() : router.replace(HOME))) }}>
-        {face === 'board' ? product : (
-          <ScrollView keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ flexGrow: 1, paddingTop: 8, paddingHorizontal: 16, paddingBottom: 24, gap: 24 }}>
-            {product}
-          </ScrollView>
-        )}
+        <ScrollView keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ flexGrow: 1, paddingTop: 8, paddingHorizontal: 16, paddingBottom: 24, gap: 24 }}>
+          {product}
+        </ScrollView>
       </Shell>
     );
   }
@@ -500,11 +508,11 @@ function DashComposer({ view, lock = null }: {
 }
 
 /** One product (HANDOVER §4.2, ProjectPhone): the head, the Overview / Board /
- *  Chats segment, and whichever of the three is open — each at its own
- *  address, so a redraw and Back land where somebody was.
+ *  Chats segment, and whichever of them is open — each at its own address, so a
+ *  redraw and Back land where somebody was.
  *
- *  The board face is Plane, in a web view that owns its own scrolling; the
- *  other two scroll inside the Dashboard's own. */
+ *  Overview and Chats are drawn here. Board is the company board on this
+ *  product, which is a screen of its own (`app/board.tsx`). */
 function Project({ project: p, index, view, now, ago, face, onFace, onOpen }: {
   project: MergedProject; index: number; view: DivanView; now: number; ago: Ago;
   face: Face;
@@ -523,19 +531,6 @@ function Project({ project: p, index, view, now, ago, face, onFace, onOpen }: {
     <Segments value={face} onChange={(key) => onFace(key as Face)}
       segments={faces(p).map((f) => ({ key: f.key, label: T(f.label) }))} />
   );
-  if (face === 'board') {
-    return (
-      <View style={{ flex: 1 }}>
-        <View style={{ paddingTop: 8, paddingHorizontal: 16, paddingBottom: 12, gap: 12 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <Text numberOfLines={1} style={{ flex: 1, fontSize: 17, fontWeight: '600', letterSpacing: em(17, -0.015) }}>{p.name}</Text>
-          </View>
-          {segment}
-        </View>
-        <PlaneBoard url={p.plane} />
-      </View>
-    );
-  }
   return (
     <View style={{ flexGrow: 1, gap: 20 }}>
       <ProjectHead name={p.name} index={index} meta={metaLine} description={subtitle(p) || undefined} />

@@ -5,7 +5,7 @@ import { directoryKey, hostKey, useFleet } from './fleet';
 import { httpBase } from './ws';
 import { noteRefusal, refusedFor, refusalText } from './refusal';
 import type {
-  Chat, DaemonStatus, DivanCard, DivanCardGet, DivanExecutor, DivanOpenItem, HostConfig,
+  BoardAnswer, BoardDraft, BoardItem, Chat, DaemonStatus, DivanCard, DivanColumn, DivanCardGet, DivanExecutor, DivanOpenItem, HostConfig,
   PoolView,
   Provider, RunPage,
 } from './protocol';
@@ -157,6 +157,26 @@ export const setExecutor = (
 ) => call<DivanCard>(key, 'divan.card.executor',
   { card_id: cardId, executor, ...(machine ? { machine } : {}) });
 
+/** The company board, or `{same: true}` when nothing on it has changed since
+ *  `since`, the `rev` of the last answer. */
+export const boardSnapshot = (key: string, since: number | null) =>
+  call<BoardAnswer>(key, 'board.snapshot', since == null ? {} : { since });
+
+/** An item for a person or for the agent. The daemon puts anybody's but the
+ *  admin's in the Backlog, whatever column is asked for. */
+export const createBoardItem = (key: string, draft: BoardDraft) =>
+  call<{ item: BoardItem }>(key, 'board.item.create', { ...draft });
+
+/** Only what is sent is touched. */
+export const updateBoardItem = (key: string, itemId: string, fields: { ticket_title?: string }) =>
+  call<{ item: BoardItem }>(key, 'board.item.update', { item_id: itemId, ...fields });
+
+/** Move an item on the company board. `position` as on `moveCard`. `error` is
+ *  why the queue was not asked to start it: the move stands all the same. */
+export const moveBoardItem = (key: string, itemId: string, column: DivanColumn, position?: number) =>
+  call<{ item: BoardItem; error: string | null }>(key, 'board.item.move',
+    { item_id: itemId, column, ...(position != null ? { position } : {}) });
+
 /** What a product is still waiting on. Every one of these answers with the
  *  whole list in the board's own order, so nothing here has to work out what a
  *  change did to it — the caller replaces what it holds. */
@@ -197,7 +217,7 @@ export const respond = (
 
 export const createChat = (key: string, data: {
   provider: Provider; model?: string; effort?: string | null; perm_mode?: string;
-  cwd?: string; group_id?: string | null; title?: string;
+  cwd?: string; group_id?: string | null; project_id?: string; title?: string;
   max_turns?: number | null; max_budget_usd?: number | null;
   account_id?: string | null; agent_id?: string | null;
 }) => call<Chat>(key, 'chat.create', data);
