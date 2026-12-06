@@ -1,15 +1,18 @@
 import { useEffect } from 'react';
 import type { ReactNode } from 'react';
-import { C, R } from '../lib/theme';
+import { C, R, RADIUS, SHADOW } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
 import { t } from '../lib/i18n';
 
-export function Modal({ children, onClose, width = 680, align = 'center', pinned }: {
+export function Modal({ children, onClose, width = 680, align = 'center', pinned, raised }: {
   children: ReactNode; onClose: () => void; width?: number; align?: 'center' | 'top';
   /** Holding something a stray click must not throw away — a sign-in that is
    *  half way through. Escape and a press beside the dialog do nothing; its own
    *  buttons are the way out. */
   pinned?: boolean;
+  /** Something being written, rather than a question or a setting: the
+   *  composer's surface and the larger corner. */
+  raised?: boolean;
 }) {
   useEffect(() => {
     if (pinned) return undefined;
@@ -24,7 +27,7 @@ export function Modal({ children, onClose, width = 680, align = 'center', pinned
       style={{
         position: 'fixed', inset: 0, background: C.scrim, zIndex: 50,
         display: 'flex', alignItems: align === 'top' ? 'flex-start' : 'center',
-        justifyContent: 'center', paddingTop: align === 'top' ? 110 : 0,
+        justifyContent: 'center', paddingTop: align === 'top' ? (raised ? 140 : 110) : 0,
       }}
     >
       {/* A dialog stands on a raised surface, where ink-3 is under 4.5:1. */}
@@ -32,6 +35,9 @@ export function Modal({ children, onClose, width = 680, align = 'center', pinned
         width, maxWidth: 'calc(100vw - 48px)', maxHeight: 'calc(100vh - 120px)',
         background: C.surface, border: `1px solid ${C.borderStrong}`, borderRadius: R.media,
         display: 'flex', flexDirection: 'column', overflow: 'hidden',
+        ...(raised ? {
+          maxHeight: 'calc(100vh - 164px)', background: C.surface3, borderRadius: RADIUS.lg, boxShadow: SHADOW.float,
+        } : {}),
       }}>
         {children}
       </div>

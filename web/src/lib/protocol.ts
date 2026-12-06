@@ -807,3 +807,76 @@ export interface RoutineRun {
   delivered: number;
   title: string | null;
 }
+
+// ── the company board (`board.*`, docs/PROTOCOL.md) ──────────────────────────
+
+export interface BoardPerson { key: string; name: string }
+
+/** Who is asking, as the daemon knows them: what a person may do on the board
+ *  hangs on this and nothing else. */
+export interface BoardYou extends BoardPerson { admin: boolean }
+
+export interface BoardProject {
+  id: string;
+  /** The short name in front of every number: `DIV`. */
+  key: string;
+  name: string; slug: string;
+  /** The holding place: work no product has claimed. */
+  hidden: boolean;
+}
+
+export type BoardPriority = 'urgent' | 'high' | 'medium' | 'low' | 'none';
+
+/** The agent is the coding queue; null is a person's item nobody has yet. */
+export type BoardAssignee = { kind: 'agent' } | { kind: 'person'; key: string; name: string } | null;
+
+/** One item as `board.snapshot` lists it. */
+export interface BoardItem {
+  id: string;
+  /** `DIV-12`, and the number in it. */
+  ref: string; seq: number;
+  project_id: string;
+  title: string;
+  column: DivanColumn; position: number;
+  priority: BoardPriority;
+  labels: string[];
+  assignee: BoardAssignee;
+  created_by: string;
+  /** The agent's, null on a person's item. */
+  status: AgentStatus | null;
+  ticket: number | null;
+  asking: boolean;
+  waiting_approval: boolean;
+  /** A production request's state; null on any other item. */
+  request_state: string | null;
+  cancelled: boolean;
+  created_at: number; updated_at: number; moved_at: number | null;
+}
+
+/** `board.snapshot`: the whole board. */
+export interface BoardSnapshot {
+  rev: number;
+  /** The name of the computer the board lives on. */
+  home: string;
+  you: BoardYou;
+  admin: BoardPerson;
+  people: BoardPerson[];
+  projects: BoardProject[];
+  items: BoardItem[];
+}
+
+/** …or that nothing on it has changed since the `rev` it was asked with. */
+export type BoardAnswer = BoardSnapshot | { rev: number; same: true };
+
+/** What `board.item.create` is sent. */
+export interface BoardDraft {
+  project_id: string;
+  title: string;
+  summary?: string;
+  /** The English title its ticket is filed with, where its own is not. */
+  ticket_title?: string;
+  assignee?: { kind: 'agent' } | { kind: 'person'; key?: string };
+  priority?: BoardPriority;
+  labels?: string[];
+  column?: DivanColumn;
+}
