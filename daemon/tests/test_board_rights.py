@@ -236,7 +236,7 @@ def test_a_reorder_in_in_progress_files_nothing(world, shop, typ, key):
         assert got["item"]["column"] == "in_progress"           # the admin's stays
         # One whose title the queue would not take: in order is in order, and
         # nobody is asked for an English title for it.
-        left = world.board.create_card(shop["id"], "Möve it", column="in_progress",
+        left = world.board.create_card(shop["id"], "M\u00f6ve it", column="in_progress",
                                        executor="coding_agent")
         for card in (handed, left):
             for where in ({"position": 1}, {"position": 0}, {}):
