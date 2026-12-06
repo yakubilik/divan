@@ -102,3 +102,10 @@ if not os.environ.get("DIVAN_TEST_REAL_HERMES"):
         return None
     _no_hermes.unpatched = _hermes.launcher   # for a test of how the launcher is found
     _hermes.launcher = _no_hermes
+
+# The root helper of a shared Mac (ops/people) is never run by a test: on the
+# admin's account of one, `sudo -n` would let it. A test that wants it puts a
+# stand-in of its own in `PERSON_TOOL`.
+from divan import accounts as _accounts  # noqa: E402
+
+_accounts.PERSON_TOOL = (str(Path(os.environ["DIVAN_HOME"]) / "no-divan-person"),)

@@ -1292,8 +1292,9 @@ group('every carried screen asks its computer for exactly what it did');
     // from the panel to the daemon, where a computer's own pack overrides them.
     'src/lib/fleet.ts': ['host.default_cwd', 'limits.changed', 'agent.looks'],
     // An account added here whose sign-in was left is deleted only if the
-    // computer, asked again, still has it signed out.
-    'src/screens/Preferences.tsx': ['account.list'],
+    // computer, asked again, still has it signed out. The admin of a shared
+    // Mac gives a token sign-in to everyone on it, and takes it back.
+    'src/screens/Preferences.tsx': ['account.list', 'account.share', 'account.unshare'],
   };
   /** …and the requests dropped on purpose: the Agents page, the store and
    *  its install and remove left the panel on 2 Dec 2026. */

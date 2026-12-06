@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useStore, useT } from '../src/store';
+import { errText } from '../src/i18n';
 import { useTokens } from '../src/theme';
 import { Group, ListRow, RowButton } from '../src/components/divan';
 import { MachineTabs, PageHead, QuotaRing, UnderTab } from '../src/components/machine';
@@ -44,6 +45,9 @@ export default function Accounts() {
   const deleteAccount = useStore((s) => s.deleteAccount);
   const logoutAccount = useStore((s) => s.logoutAccount);
   const renameAccount = useStore((s) => s.renameAccount);
+  const sharing = useStore((s) => s.accountSharing);
+  const shareAccount = useStore((s) => s.shareAccount);
+  const unshareAccount = useStore((s) => s.unshareAccount);
   const installTool = useStore((s) => s.installTool);
   const setDefaults = useStore((s) => s.setDefaults);
   const [installing, setInstalling] = useState<Provider | null>(null);
@@ -119,6 +123,8 @@ export default function Accounts() {
   }
 
   const err = (e: any) => alert(T('error'), e?.message ?? '');
+  // The computer refuses a share in words the app has its own for (`needs_token`).
+  const shareErr = (e: any) => alert(T('error'), errText(e?.code, e?.message));
 
   /** Everything you can do to one account. The computer's own account is not
    *  ours to rename or delete — it is the login the machine already had. */
@@ -127,6 +133,14 @@ export default function Accounts() {
       { label: T('makeDefault'), icon: 'radio_button_checked', onPress: () => void setDefaults({ byProvider: { ...(defaults.byProvider ?? {}), [a.provider]: { ...(defaults.byProvider?.[a.provider] ?? { model: '', effort: null, perm_mode: '' }), account_id: a.is_default ? null : a.id } } } as any).catch(err) },
     ];
     if (!a.is_default) acts.push({ label: T('renameAccount'), icon: 'edit', onPress: () => rename(a) });
+    // Only the admin of a shared Mac is told it can share (`sharing`); the
+    // computer says itself when a sign-in cannot go (`needs_token`).
+    if (sharing && a.provider === 'claude' && !a.is_default && a.logged_in) {
+      acts.push({ label: T('acShare'), icon: 'group', onPress: () => confirmShare(a) });
+    }
+    if (sharing && a.shared_with?.length) {
+      acts.push({ label: T('acUnshare'), icon: 'block', onPress: () => void unshareAccount(a.id).then(reportShare, shareErr) });
+    }
     if (a.logged_in) acts.push({ label: T('signOut'), icon: 'logout', onPress: () => confirmSignOut(a) });
     if (!a.is_default) acts.push({ kind: 'divider' }, { label: T('deleteAccount'), icon: 'delete', danger: true, onPress: () => confirmDelete(a) });
     return acts;
@@ -142,6 +156,19 @@ export default function Accounts() {
         catch (e: any) { if (e?.code === 'duplicate_label') return T('nameTakenOn', { name: v, host: hostName }); throw e; }
       },
     });
+  }
+
+  function confirmShare(a: CliAccount) {
+    alert(T('acShareTitle', { name: a.label }), T('acShareBody'), [
+      { text: T('cancel'), style: 'cancel' },
+      { text: T('acShare'), onPress: () => void shareAccount(a.id).then(reportShare, shareErr) },
+    ]);
+  }
+
+  /** The people whose own computer could not be reached or would not take it. */
+  function reportShare(failed: Record<string, string>) {
+    const lines = Object.entries(failed).map(([who, why]) => `${who}: ${why}`);
+    if (lines.length) alert(T('acShareSome'), lines.join('\n'));
   }
 
   function confirmSignOut(a: CliAccount) {
@@ -211,7 +238,7 @@ export default function Accounts() {
               ) : (
                 <>
                   {list.map((a, i) => (
-                    <AccountRow key={a.id} a={a} first={i === 0}
+                    <AccountRow key={a.id} a={a} first={i === 0} shared={sharedText(a, sharing?.people, T)}
                       isDefault={chosen === a.id || (!chosen && a.is_default)}
                       onPress={a.logged_in ? () => void setDefaults({ byProvider: { ...(defaults.byProvider ?? {}),
                         [p]: { ...(defaults.byProvider?.[p] ?? { model: '', effort: null, perm_mode: '' }), account_id: a.is_default ? null : a.id } } }) : () => signIn(a, p)}
@@ -239,10 +266,19 @@ export default function Accounts() {
   );
 }
 
+/** Who else has this sign-in, in a few words; null when nobody does. */
+function sharedText(a: CliAccount, people: string[] | undefined,
+                    T: ReturnType<typeof useT>): string | null {
+  const names = a.shared_with ?? [];
+  if (!names.length) return null;
+  const everyone = !!people?.length && people.every((p) => names.includes(p));
+  return everyone ? T('acSharedEveryone') : T('acSharedWith', { names: names.join(', ') });
+}
+
 /** One sign-in, as W16 draws a connected service: the tool's badge, the name,
  *  what the sign-in is, whether it is live, and what can be done about it. */
-function AccountRow({ a, first, isDefault, onPress, onSignIn, onMenu }: {
-  a: CliAccount; first: boolean; isDefault: boolean; onPress: () => void; onSignIn: () => void;
+function AccountRow({ a, first, isDefault, shared, onPress, onSignIn, onMenu }: {
+  a: CliAccount; first: boolean; isDefault: boolean; shared: string | null; onPress: () => void; onSignIn: () => void;
   onMenu: (anchor: any) => void;
 }) {
   const T = useT();
@@ -253,7 +289,8 @@ function AccountRow({ a, first, isDefault, onPress, onSignIn, onMenu }: {
       onLongPress={() => void measure(more).then(onMenu)}
       lead={<ProviderBadge provider={a.provider} size={34} variant={a.logged_in ? 'filled' : 'dashed'} />}
       title={a.is_default ? T('useDefaultAccount') : a.label}
-      note={a.logged_in ? a.detail : null}
+      note={[a.logged_in ? a.detail : null, shared].filter(Boolean).join('\n') || null}
+      noteLines={shared ? 2 : 1}
       meta={a.logged_in ? T('acSignedInOne') : T('notSignedIn')} tone={a.logged_in ? 'run' : 'ink3'}
       right={
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
