@@ -93,15 +93,15 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   const heard = hostKey ? own.startsWith('1') : anyHeard;
   if (!page && !heard && away) {
     return (
-      <EmptyState title={`No answer from ${name || 'that computer'}`}
-        body="Its board shows here once this panel can reach it." />
+      <EmptyState title={t('planeNoAnswerFrom', { v1: name || t('screenThatComputer') })}
+        body={t('planeItsBoardShowsHere')} />
     );
   }
   if (!page && !heard) return <div style={{ flex: 1 }} data-plane="loading" />;
   if (!page) {
     return (
-      <EmptyState title={name ? `No board on ${name}` : 'No board yet'}
-        body="This computer has no Plane. Add a [plane] url and workspace to its config.toml." />
+      <EmptyState title={name ? t('planeNoBoardOn', { name }) : t('planeNoBoardYet')}
+        body={t('planeThisComputerHasNo')} />
     );
   }
   if (key && !gate) return <div style={{ flex: 1 }} data-plane="loading" />;
@@ -113,9 +113,9 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
       return <EmptyState title={t('planeUnavailable')} body={t('planePeerLocalOnly')} />;
     }
     return (
-      <EmptyState title="The board is in Plane"
-        body={gate && 'error' in gate ? gate.error : 'It cannot be shown from this address. It opens in a tab of its own.'}
-        actions={<Button label="Open in Plane" icon={P.external}
+      <EmptyState title={t('planeTheBoardIsIn')}
+        body={gate && 'error' in gate ? gate.error : t('planeItCannotBeShown')}
+        actions={<Button label={t('planeOpenInPlane')} icon={P.external}
           onClick={() => { window.open(page, '_blank', 'noopener'); }} />}
         foot={page} />
     );
@@ -130,7 +130,7 @@ export function PlaneFrame({ url, hostKey, fill }: { url?: string; hostKey?: str
   const src = `${served}${served.includes('?') ? '&' : '?'}divan=${opened}${ticket}`;
   return (
     <iframe
-      data-plane="" title="Board" src={src}
+      data-plane="" title={t('shellBoard')} src={src}
       allow="clipboard-read; clipboard-write; fullscreen"
       style={{
         border: 0, width: '100%', display: 'block', background: 'var(--surface, transparent)',

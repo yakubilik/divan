@@ -1674,6 +1674,8 @@ def _claude_argv(cfg: dict, role: str, schema: dict, card: dict, account: dict) 
             "--model", resolve_model(cfg, card, role),
             "--json-schema", json.dumps(schema),
             *cfg["claude_common_flags"]]
+    if cfg.get("effort"):
+        argv += ["--effort", cfg["effort"]]
     if role == "triage":
         # by name, out of the account's own agents/<name>.md: its rules live there, not here
         argv += ["--agent", cfg["triage_agent"]]
@@ -2776,11 +2778,33 @@ def _operation_in_progress(repo: str) -> str | None:
 BASE_CHECK_HEAD = "merge held"
 
 
+def remote_base(repo: str, base: str) -> tuple[str, str] | None:
+    """(remote, branch) when `base` names a remote-tracking branch such as `origin/main`,
+    else None. `cli.default_base` files tickets on one (#100): the checkout's own main follows
+    it and is moved by its updater, so such a ticket lands by a push to the remote and never
+    through the main checkout. A local branch that happens to carry that name is what git
+    itself resolves the name to, so it stays a local base."""
+    if "/" not in base:
+        return None
+    if subprocess.run(["git", "-C", repo, "show-ref", "--verify", "--quiet", f"refs/heads/{base}"],
+                      capture_output=True).returncode == 0:
+        return None
+    # the longest remote name first: `a/b` is remote `a/b` before it is remote `a`
+    for remote in sorted(_git(repo, "remote", check=False).split(), key=len, reverse=True):
+        if base.startswith(remote + "/") and len(base) > len(remote) + 1:
+            return remote, base[len(remote) + 1:]
+    return None
+
+
 def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     """Merge the ticket branch into base_branch in the main checkout. Only ever called after the
     independent verifier passed. Refuses (and says why) instead of touching a diverted repo, one
-    in the middle of another operation, or a dirty file the merge would overwrite."""
+    in the middle of another operation, or a dirty file the merge would overwrite. A base that
+    is a remote branch (`origin/main`) is published by a push instead (`_land_on_remote`)."""
     repo, base, branch = t["repo"], t["base_branch"], t["branch"]
+    remote = remote_base(repo, base)
+    if remote:
+        return _land_on_remote(conn, t, cfg, *remote)
     head = _git(repo, "rev-parse", "--abbrev-ref", "HEAD", check=False).strip()
     if head != base:
         return f"merge skipped: {repo} is on '{head}', not '{base}'"
@@ -2790,25 +2814,9 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
     if _git(t["worktree"], "status", "--porcelain", "--untracked-files=no", check=False).strip():
         return "merge skipped: worktree has uncommitted changes (worker left work outside commits)"
 
-    # Bring the base into the branch FIRST, in the worktree, where a conflict costs the base
-    # nothing. A ticket that ran for hours is usually only behind, and resolving that here is
-    # what makes the merge into the base a formality. Only a real textual conflict survives,
-    # and it survives in the worktree, named — not as a blind "merge failed" against main.
-    if _git(t["worktree"], "log", "--oneline", f"HEAD..{base}", check=False).strip():
-        r = subprocess.run(["git", "-C", t["worktree"], "merge", "--no-ff", "--no-edit",
-                            "-m", f"Merge branch '{base}' into {branch}", base],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            files = _git(t["worktree"], "diff", "--name-only", "--diff-filter=U", check=False).split()
-            subprocess.run(["git", "-C", t["worktree"], "merge", "--abort"], capture_output=True)
-            return (f"merge blocked: {base} moved on and conflicts with the branch in "
-                    f"{', '.join(files) or 'files git did not name'}; {base} untouched")
-        # The verifier and the check passed the branch, not the branch plus what landed on
-        # the base since: two changes that merge cleanly can still break each other, and on
-        # 8 Oct 2026 (night watch A8) that combined tree went into the base unchecked. So
-        # the ticket's own verify_cmd runs on it first, as an ordinary check stage.
-        if json.loads(t["card"]).get("verify_cmd"):
-            return f"{BASE_CHECK_HEAD}: {base} merged into the branch; re-running the check first"
+    held = _merge_base_into_branch(t)
+    if held:
+        return held
 
     # Uncommitted changes in the checkout used to be a refusal by themselves. On 8 Oct 2026
     # (night watch A17) a chat kept an unrelated file dirty in a checkout for hours and every
@@ -2836,6 +2844,140 @@ def _merge(conn, t, cfg: dict, allowed: list[str]) -> str:
         if p.returncode == 0:
             _start_ci_watch(conn, t, cfg, _git(repo, "rev-parse", "HEAD").strip())
     return msg
+
+
+def _merge_base_into_branch(t) -> str | None:
+    """Bring the base into the branch FIRST, in the worktree, where a conflict costs the base
+    nothing. A ticket that ran for hours is usually only behind, and resolving that here is
+    what makes the merge into the base a formality. Only a real textual conflict survives,
+    and it survives in the worktree, named — not as a blind "merge failed" against main.
+
+    None when the merge into the base may go on (nothing to bring in, or brought in and there
+    is no check to run); otherwise the outcome `_merge` returns: the conflict, with the
+    worktree as it was, or BASE_CHECK_HEAD."""
+    base, branch = t["base_branch"], t["branch"]
+    if not _git(t["worktree"], "log", "--oneline", f"HEAD..{base}", check=False).strip():
+        return None
+    r = subprocess.run(["git", "-C", t["worktree"], "merge", "--no-ff", "--no-edit",
+                        "-m", f"Merge branch '{base}' into {branch}", base],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        files = _git(t["worktree"], "diff", "--name-only", "--diff-filter=U", check=False).split()
+        subprocess.run(["git", "-C", t["worktree"], "merge", "--abort"], capture_output=True)
+        return (f"merge blocked: {base} moved on and conflicts with the branch in "
+                f"{', '.join(files) or 'files git did not name'}; {base} untouched")
+    # The verifier and the check passed the branch, not the branch plus what landed on
+    # the base since: two changes that merge cleanly can still break each other, and on
+    # 8 Oct 2026 (night watch A8) that combined tree went into the base unchecked. So
+    # the ticket's own verify_cmd runs on it first, as an ordinary check stage.
+    if json.loads(t["card"]).get("verify_cmd"):
+        return f"{BASE_CHECK_HEAD}: {base} merged into the branch; re-running the check first"
+    return None
+
+
+# ---------------------------------------------------------------- landing on a remote branch
+#
+# PR #100 (6 Dec 2026) files a ticket on what the checkout's main follows, `origin/main`,
+# because a merge into the local main of a checkout that follows a remote sat there unpushed
+# and held every later update of it. `_merge` then refused every such ticket ("is on 'main',
+# not 'origin/main'"), the held-checkout push told the owner the checkout was on another
+# branch, and #22 and #11 were landed by hand. A remote base is never merged into the main
+# checkout: the fresh remote branch is merged into the ticket branch in the worktree (the
+# same step and the same re-check as a local base), and the verified head is pushed to the
+# remote as a fast-forward. The checkout's updater fast-forwards the live checkout from there.
+
+#: How long one fetch or push of the base may take before the merge counts as failed. A push
+#: runs the repo's pre-push hook too (Divan's scans the pushed commit: 12 s on a quiet Mac).
+REMOTE_GIT_TIMEOUT = 300
+
+#: How many pushes one `_merge` makes when each finds the remote moved on meanwhile. With a
+#: verify_cmd the first such find already goes back to the check; this only bounds a card
+#: without one against a remote that keeps moving.
+REMOTE_PUSH_TRIES = 3
+
+
+def _remote_git(wt: str, *args: str) -> tuple[int, str]:
+    """A network git command in the worktree: (exit code, what it said, on one line). Never
+    raises; a hung remote is a failure after REMOTE_GIT_TIMEOUT. LC_ALL=C keeps it English.
+    Of a refusal by the remote, only its verdict is kept — the `! [rejected] ... (fetch first)`
+    line and what the remote said; otherwise (a local pre-push hook, a fetch) everything but
+    the `To <url>` line and git's hints."""
+    try:
+        r = subprocess.run(["git", "-C", wt, *args], capture_output=True, text=True,
+                           timeout=REMOTE_GIT_TIMEOUT, env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, repr(e)[:200]
+    lines = [l.strip() for l in (r.stderr + "\n" + r.stdout).splitlines() if l.strip()]
+    said = ([l for l in lines if l.startswith(("!", "remote:"))]
+            or [l for l in lines if not l.startswith(("hint:", "To "))])
+    return r.returncode, " ".join("; ".join(said).split())[:300]
+
+
+def _fetch_base(wt: str, remote: str, rbranch: str) -> str | None:
+    """Bring `<remote>/<rbranch>` up to date with the remote. None when it is; else why not.
+    Only the remote-tracking ref and the shared object store are written, never the main
+    checkout's HEAD, index, files or branches. Tried twice: the checkout's updater fetches
+    into the same refs, and a lock it holds for a moment is not a reason to stop."""
+    err = None
+    for attempt in range(2):
+        code, out = _remote_git(wt, "fetch", "--quiet", "--no-tags", remote,
+                                f"+refs/heads/{rbranch}:refs/remotes/{remote}/{rbranch}")
+        if code == 0:
+            return None
+        err = out or f"exit {code}"
+        if attempt == 0:
+            time.sleep(1)
+    return err
+
+
+def _land_on_remote(conn, t, cfg: dict, remote: str, rbranch: str) -> str:
+    """`_merge` for a base that is a remote branch: fetch it, merge it into the branch in the
+    worktree (re-checking a moved base like any other), and push the verified head to the
+    remote as a fast-forward. A push refused because the remote moved on in between is never
+    forced: the new remote head goes through the same merge and check before another push."""
+    wt, base = t["worktree"], t["base_branch"]
+    if _git(wt, "status", "--porcelain", "--untracked-files=no", check=False).strip():
+        return "merge skipped: worktree has uncommitted changes (worker left work outside commits)"
+    err = _fetch_base(wt, remote, rbranch)
+    if err:
+        return f"merge failed ({base} untouched): could not fetch {base}: {err}"
+    for _ in range(REMOTE_PUSH_TRIES):
+        held = _merge_base_into_branch(t)
+        if held:
+            return held
+        head = _git(wt, "rev-parse", "HEAD").strip()
+        code, refused = _remote_git(wt, "push", remote, f"{head}:refs/heads/{rbranch}")
+        if code == 0:
+            # the push moved <remote>/<rbranch> here too, so `branch_merged` and the
+            # worktree's removal see the ticket in its base without another fetch
+            _start_ci_watch(conn, t, cfg, head)
+            return (f"merged into {base} ({head[:7]}): pushed to {remote} as a fast-forward; "
+                    f"the main checkout is left to its updater")
+        err = _fetch_base(wt, remote, rbranch)
+        if err:
+            return (f"merge failed ({base} untouched): {remote} refused the push ({refused}) "
+                    f"and {base} could not be fetched again: {err}")
+        if subprocess.run(["git", "-C", wt, "merge-base", "--is-ancestor", base, "HEAD"],
+                          capture_output=True).returncode == 0:
+            # the remote has not moved past the branch: it refused for a reason of its own
+            return f"merge failed ({base} untouched): {remote} refused the push: {refused}"
+        db.event(conn, t["id"], "merge", f"push to {base} refused, {base} moved on meanwhile ({refused}); "
+                                         f"merging it in again, never forcing")
+        log(f"#{t['id']} {base} moved on during the push; merging it in again")
+    return f"merge failed ({base} untouched): {base} moved on during each of {REMOTE_PUSH_TRIES} pushes"
+
+
+def _hand_merge_cmd(t) -> str:
+    """The command an escalation offers for doing the merge by hand. For a remote base it
+    works in the ticket's worktree and pushes, like the queue does: never the main checkout."""
+    remote = remote_base(t["repo"], t["base_branch"])
+    if not remote:
+        return f"git -C {t['repo']} merge --no-ff {t['branch']}"
+    name, rbranch = remote
+    wt = t["worktree"]
+    if not wt:
+        return f"git -C {t['repo']} push {name} {t['branch']}:{rbranch}"
+    return f"git -C {wt} pull --no-rebase {name} {rbranch} && git -C {wt} push {name} HEAD:{rbranch}"
 
 
 # ---------------------------------------------------------------- CI after a pushed merge
@@ -3536,7 +3678,7 @@ def _merge_escalation(t, outcome: str, commits: int, *, auto_tried: bool = False
         f"{t['branch']} — but it never reached {t['base_branch']}: {outcome}.\n\n"
         f"{tried}"
         f"Either resolve it by hand:\n"
-        f"  git -C {t['repo']} merge --no-ff {t['branch']}\n\n"
+        f"  {_hand_merge_cmd(t)}\n\n"
         f"or answer this ticket and a worker will do the merge and nothing else."
     )
 

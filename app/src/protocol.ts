@@ -82,6 +82,9 @@ export interface HostInfo {
   /** What the person is called (config.toml `owner_name`), for the empty
    *  chat's greeting. Empty or missing, it greets without a name. */
   owner_name?: string;
+  /** The language a client opens in when its person picked none
+   *  (config.toml `default_lang`); null, it follows the device. */
+  default_lang?: 'en' | 'tr' | null;
   /** The commit this computer is actually running. `daemon_version` is a
    *  constant and cannot tell two computers apart; this can. */
   revision?: Revision | null;

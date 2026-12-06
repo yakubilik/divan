@@ -7,8 +7,9 @@
  *  chat pressed from inside the Chat place — the sidebar's button and ⌘N. What
  *  is asserted is where the panel is afterwards: still the Chat place, the list
  *  still down the left, nothing selected, and the empty composer in the middle
- *  with the caret in it. Then a send from that composer, Back, and the
- *  Dashboard's own ⌘N, which still leads to the Dashboard's Composer.
+ *  with the caret in it. Then a send from that composer, Back, the
+ *  Dashboard's own ⌘N, which still leads to the Dashboard's Composer, and a
+ *  heading's +, which is the same empty composer and never a dialog.
  *
  *  The empty composer is a chat's own box (`ChatComposer`) with no chat under
  *  it: a file attached there is held in the browser, nothing is made on the
@@ -445,46 +446,40 @@ ok('⌘N on the Dashboard focuses the Dashboard Composer, and stays there',
     && !!focused.closest('.dv-composer') && !pane(),
   `${place()} · ${w.location.pathname} · ${focused?.tagName}`);
 
-// ── the dialog with every option ────────────────────────────────────────────
+// ── a heading's + ───────────────────────────────────────────────────────────
 
-group('New chat with every option: the folder');
-const dialogStart = () => [...doc.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Start chat');
+group('a heading’s +: the empty composer, no dialog');
+const startChat = () => [...doc.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Start chat');
 const moreOptions = () => [...doc.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'More options');
 const lastCreate = () => asked.filter((a) => a.type === 'chat.create').at(-1)?.data;
-await click(moreOptions());
+ok('the Dashboard Composer has no button to a dialog', !moreOptions());
+const plusQuire = async () => {
+  await click(pane().querySelector('button[aria-label="New chat in Quire"]'));
+  await settle();
+};
+await click(nav('Chats'));
 await settle();
-const advancedButton = () => [...doc.querySelectorAll('button')].find((b) => (b.textContent ?? '').startsWith('Advanced'));
-await click(advancedButton());
+await plusQuire();
+const plus = emptyHere();
+ok('a group’s + is the empty composer in the Chat place, focused, with no dialog',
+  isEmptyHere(plus) && !startChat() && !doc.querySelector('[role="dialog"], [aria-modal="true"]'),
+  JSON.stringify(plus));
+await click(newChatButton());
 await settle();
-ok('Claude offers request limits', !!doc.querySelector('input[name="max_turns"]') && !!doc.querySelector('input[name="max_budget_usd"]'));
-await type(doc.querySelector('input[name="max_turns"]'), '3');
-await type(doc.querySelector('input[name="max_budget_usd"]'), '2');
-const codexButton = [...doc.querySelectorAll('button')].find((b) => [...b.querySelectorAll('span')].some((s) => s.textContent === 'codex'));
-await click(codexButton);
-await settle();
-ok('switching to Codex hides both caps, even with remembered values', !advancedButton()
-  && !doc.querySelector('input[name="max_turns"]') && !doc.querySelector('input[name="max_budget_usd"]'));
 asked.length = 0;
-await click(dialogStart());
+await type(firstWord(), 'a chat of its own');
+await click(sendButton());
 await settle();
-ok('Codex creation omits unsupported caps', lastCreate()?.provider === 'codex'
-  && !('max_turns' in lastCreate()) && !('max_budget_usd' in lastCreate()));
-ok('the dialog opens on the computer’s default folder and starts the chat there', lastCreate()?.cwd === HOME,
+ok('New chat pressed after a group’s + carries no group', !!lastCreate() && lastCreate().group_id == null,
   JSON.stringify(lastCreate()));
-ok('…and starting it leaves no folder of its own behind in this browser',
-  JSON.parse(w.localStorage.getItem('rac.defaults') ?? '{}')[HOST]?.cwd !== HOME);
-await click(nav('Dashboard'));
-await settle();
-await click(moreOptions());
-await settle();
-const quire = [...doc.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('quire')
-  && (b.textContent ?? '').includes('/'));
-await click(quire);
-await settle();
+await plusQuire();
 asked.length = 0;
-await click(dialogStart());
+await type(firstWord(), 'a chat for the group');
+await click(sendButton());
 await settle();
-ok('a folder picked in the dialog wins', lastCreate()?.cwd === '/Users/x/projects/quire', JSON.stringify(lastCreate()));
+ok('…and a send after the + files it in the group, on Hermes, with the computer’s defaults',
+  lastCreate()?.group_id === 'g1' && lastCreate()?.agent_id === 'hermes' && !!lastCreate()?.model
+    && !!lastCreate()?.cwd, JSON.stringify(lastCreate()));
 
 // ── leaving the place and coming back ───────────────────────────────────────
 

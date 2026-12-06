@@ -30,6 +30,7 @@ import {
 } from '../lib/compose';
 import type { Agent, Provider } from '../lib/protocol';
 import { MicButton, useMic } from './Mic';
+import { t } from '../lib/i18n';
 
 const HIDDEN: React.CSSProperties = {
   position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)',
@@ -43,16 +44,13 @@ export interface ComposerProps {
   view: DivanView;
   /** Open a chat with these words in it and go to it. */
   onAsk: (text: string, project: string | null, picks: ToldPicks, files: SendFile[], clientId: string) => Promise<unknown>;
-  /** Every other choice a new chat has (effort, permissions, a folder, caps):
-   *  the full dialog, for the times a default is not the answer. */
-  onOptions?: () => void;
   inputRef?: React.RefObject<HTMLTextAreaElement>;
   /** The product this Composer belongs to (the foot of a project page): every
    *  send carries it, and its Project chip cannot be changed. */
   lock?: string | null;
 }
 
-export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: ComposerProps) {
+export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) {
   const host = useFleet((s) => s.focus);
   const slot = useFleet((s) => (s.focus ? s.hosts[s.focus] : null));
   const prefs = usePrefs((s) => s.defaults);
@@ -139,7 +137,7 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
   const hermes = defaultAgent(agents ?? [], usual);
   const agentLabel = picks.agent === undefined
     ? defaultAgentLabel(agents, usual)
-    : picks.agent === null ? 'No agent'
+    : picks.agent === null ? t('prefsNoAgent')
       : (agents?.find((a) => a.id === picks.agent)?.label ?? picks.agent);
   const home = defaultProject(view);
   const scoped = lock ?? (picks.project === undefined ? home : picks.project);
@@ -201,7 +199,7 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
       // A changed chip was for that one send.
       if (draftChoices(useDrafts.getState(), key) === sentPicks) setPicks({});
     } catch (e: any) {
-      setSaid({ text: e?.message ?? 'That did not reach the computer', error: true });
+      setSaid({ text: e?.message ?? t('chatPaneThatDidNotReach'), error: true });
     } finally {
       if (clientId) releaseDelivery(clientId);
       submitting.current = false;
@@ -215,14 +213,14 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
   const projectOptions = view.projects.map((p) => ({ value: p.key, label: p.name }));
   const agentOptions = [
     ...(agents ?? []).map((a) => ({ value: a.id, label: a.label || a.name })),
-    { value: '', label: 'No agent' },
+    { value: '', label: t('prefsNoAgent') },
   ];
-  const modelLabel = models.find((o) => o.value === model)?.label ?? (model ? readModel(model)?.model : null) ?? 'none offered';
+  const modelLabel = models.find((o) => o.value === model)?.label ?? (model ? readModel(model)?.model : null) ?? t('composerNoneOffered');
   const accountLabel = accounts.find((o) => o.value === account)?.label
-    ?? (account ? account : "This computer's account");
+    ?? (account ? account : t('useDefaultAccount'));
 
   return (
-    <section className="dv-glass-strong dv-composer" ref={box} aria-label="Composer"
+    <section className="dv-glass-strong dv-composer" ref={box} aria-label={t('composerComposer')}
       data-dragging={dragging ? 'true' : undefined}
       onDragEnter={(e) => {
         if (!e.dataTransfer?.types.includes('Files')) return;
@@ -239,21 +237,21 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
         if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
       }}>
       {files.length > 0 && (
-        <ul className="dv-attached" aria-label="Attached files">
+        <ul className="dv-attached" aria-label={t('composerAttachedFiles')}>
           {files.map((f, i) => (
             <li key={`${f.name}-${f.lastModified}-${i}`}>
               {!('missingFile' in f) && f.type.startsWith('image/') ? <Thumb file={f} /> : <span className="name">{f.name}</span>}
-              <button type="button" className="dv-icon-btn dv-hit" aria-label={`Remove ${f.name}`}
+              <button type="button" className="dv-icon-btn dv-hit" aria-label={t('composerRemove', { name: f.name })}
                 onClick={() => setFiles((was) => was.filter((_, at) => at !== i))}>{CROSS}</button>
             </li>
           ))}
         </ul>
       )}
-      <label htmlFor="composer-in" style={HIDDEN}>Message to Divan</label>
+      <label htmlFor="composer-in" style={HIDDEN}>{t('composerMessageToDivan')}</label>
       <textarea
         id="composer-in" ref={field} rows={2}
-        placeholder={mic.state === 'listening' ? 'Listening…'
-          : lock ? `Tell Divan what to do in ${project?.name ?? lock}.` : 'Tell Divan what to do.'}
+        placeholder={mic.state === 'listening' ? t('micListening')
+          : lock ? t('composerTellDivanWhatTo', { v1: project?.name ?? lock }) : t('composerTellDivanWhatTo2')}
         value={shown}
         onChange={(e) => change(e.target.value)}
         onPaste={onPaste}
@@ -262,59 +260,56 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
         }}
       />
       <div className="dv-composer-foot">
-        <div className="dv-pickers" role="group" aria-label="What a new chat opens with">
+        <div className="dv-pickers" role="group" aria-label={t('composerWhatANewChat')}>
           {lock ? (
             <span className="dv-chip dv-picker" data-picker="Project" data-locked="true"
-              aria-label={`Project: ${project?.name ?? lock}, fixed to this project`}>
-              <span className="lbl">Project</span>
+              aria-label={t('composerProjectFixedToThis', { v1: project?.name ?? lock })}>
+              <span className="lbl">{t('workProject')}</span>
               <span className="val">{project?.name ?? lock}</span>
             </span>
           ) : (
-            <Picker name="Project" value={project ? project.name : 'auto'}
+            <Picker name="Project" label={t('pickProject')} value={project ? project.name : t('wordAuto')}
               changed={picks.project !== undefined && picks.project !== home}
               open={menu === 'project'} onOpen={() => setMenu(menu === 'project' ? null : 'project')}
               onReset={() => reset('project')}>
-              <Menu label="Projects" options={[{ value: '', label: 'auto' }, ...projectOptions]}
-                value={scoped ?? ''} empty="No project on any machine yet."
+              <Menu label={t('shellProjects')} options={[{ value: '', label: t('wordAuto') }, ...projectOptions]}
+                value={scoped ?? ''} empty={t('composerNoProjectOnAny')}
                 onPick={(v) => pick({ project: v || null })} />
             </Picker>
           )}
-          <Picker name="Agent" value={agentLabel} changed={picks.agent !== undefined}
+          <Picker name="Agent" label={t('pickAgent')} value={agentLabel} changed={picks.agent !== undefined}
             open={menu === 'agent'} onOpen={() => setMenu(menu === 'agent' ? null : 'agent')}
             onReset={() => reset('agent')}>
-            <Menu label="Agents" options={agentOptions}
+            <Menu label={t('agentsTab')} options={agentOptions}
               value={picks.agent === undefined ? (hermes?.id ?? '') : (picks.agent ?? '')}
-              empty={agents === null ? 'Reading the agents…' : 'No agent installed.'}
+              empty={agents === null ? t('draftHeaReadingTheAgents') : t('draftHeaNoAgentInstalled')}
               onPick={(v) => pick({ agent: v || null })} />
           </Picker>
-          <Picker name="Account" value={accountLabel} changed={picks.account !== undefined}
+          <Picker name="Account" label={t('pickAccount')} value={accountLabel} changed={picks.account !== undefined}
             open={menu === 'account'} onOpen={() => setMenu(menu === 'account' ? null : 'account')}
             onReset={() => reset('account')}
-            warn={low ? 'low quota' : null}>
-            <Menu label="Accounts" options={accounts} value={account}
-              empty="No sign-in reported yet." onPick={(v) => pick({ account: v })} />
+            warn={low ? t('composerLowQuota') : null}>
+            <Menu label={t('accounts')} options={accounts} value={account}
+              empty={t('draftHeaNoSignInReported')} onPick={(v) => pick({ account: v })} />
           </Picker>
-          <Picker name="Model" value={modelLabel} changed={picks.model !== undefined}
+          <Picker name="Model" label={t('pickModel')} value={modelLabel} changed={picks.model !== undefined}
             open={menu === 'model'} onOpen={() => setMenu(menu === 'model' ? null : 'model')}
             onReset={() => reset('model')}>
-            <Menu label="Models" options={models} value={model ?? ''}
-              empty="This computer has not said what it can open a chat on."
+            <Menu label={t('draftHeaModels')} options={models} value={model ?? ''}
+              empty={t('draftHeaThisComputerHasNot')}
               onPick={(v) => pick({ model: v })} />
           </Picker>
-          {!!onOptions && (
-            <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={onOptions}>More options</button>
-          )}
         </div>
         <div className="dv-composer-acts">
-          <span className="dv-meta" title="Search chats, folders and commands">⌘K</span>
+          <span className="dv-meta" title={t('composerSearchChatsFoldersAnd')}>⌘K</span>
           <input ref={picker} type="file" multiple name="attachments" style={{ display: 'none' }}
             onChange={(e) => { if (e.target.files?.length) addFiles(e.target.files); e.target.value = ''; }} />
-          <button type="button" className="dv-icon-btn dv-attach dv-hit" aria-label="Attach a file" title="Attach a file"
+          <button type="button" className="dv-icon-btn dv-attach dv-hit" aria-label={t('chatCompAttachAFile')} title={t('chatCompAttachAFile')}
             onClick={() => picker.current?.click()}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
           </button>
           <MicButton mic={mic} size={36} />
-          <button type="button" className="dv-send" aria-label="Send" disabled={busy || !!choiceError || (!text.trim() && !files.length)}
+          <button type="button" className="dv-send" aria-label={t('divanSend')} disabled={busy || !!choiceError || (!text.trim() && !files.length)}
             onClick={() => void send()}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
           </button>
@@ -322,7 +317,7 @@ export function Composer({ view, onAsk, onOptions, inputRef, lock = null }: Comp
       </div>
       {(busy || !!said || !!mic.error || !!choiceError) && (
         <p className="dv-meta" role="status" style={{ margin: '10px 4px 0', color: said?.error || mic.error || choiceError ? 'var(--red)' : undefined }}>
-          {busy ? 'starting a chat…' : choiceError ?? mic.error ?? said?.text}
+          {busy ? t('composerStartingAChat') : choiceError ?? mic.error ?? said?.text}
         </p>
       )}
     </section>
@@ -343,22 +338,23 @@ function Thumb({ file }: { file: File }) {
 
 /** One of the four: `Agent Hermes ⌄`, quiet while it is the default, in ink with
  *  an × once it is not. */
-function Picker({ name, value, changed, open, onOpen, onReset, warn, children }: {
-  name: string; value: string; changed: boolean; open: boolean;
+function Picker({ name, label = name, value, changed, open, onOpen, onReset, warn, children }: {
+  /** The chip's handle for the code (`data-picker`); `label` is what it shows. */
+  name: string; label?: string; value: string; changed: boolean; open: boolean;
   onOpen: () => void; onReset: () => void; warn?: string | null; children: React.ReactNode;
 }) {
   return (
     <span data-menu-root="" data-picker={name} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
       <button type="button" className="dv-chip dv-picker dv-hit" aria-haspopup="menu" aria-expanded={open}
         data-changed={changed ? 'true' : undefined} onClick={onOpen}
-        aria-label={`${name}: ${value}${warn ? `, ${warn}` : ''}`}>
-        <span className="lbl">{name}</span>
+        aria-label={`${label}: ${value}${warn ? `, ${warn}` : ''}`}>
+        <span className="lbl">{label}</span>
         <span className="val">{value}</span>
         {!!warn && <><i className="dv-dot dv-dot--ask" aria-hidden="true" /><span className="warn">{warn}</span></>}
         {ARROW}
       </button>
       {changed && (
-        <button type="button" className="dv-icon-btn dv-picker-x dv-hit" aria-label={`${name} back to the default`}
+        <button type="button" className="dv-icon-btn dv-picker-x dv-hit" aria-label={t('composerBackToTheDefault', { name: label })}
           onClick={onReset}>{CROSS}</button>
       )}
       {open && children}

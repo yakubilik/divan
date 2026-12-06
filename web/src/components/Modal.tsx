@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { C, R } from '../lib/theme';
 import { Icon, P } from '../ui/kit';
+import { t } from '../lib/i18n';
 
 export function Modal({ children, onClose, width = 680, align = 'center', pinned }: {
   children: ReactNode; onClose: () => void; width?: number; align?: 'center' | 'top';
@@ -51,7 +52,7 @@ export function ModalHead({ title, subtitle, onClose }: {
         {subtitle && <div style={{ fontSize: 12, color: C.mute, marginTop: 3 }}>{subtitle}</div>}
       </div>
       <button
-        type="button" onClick={onClose} aria-label="Close"
+        type="button" onClick={onClose} aria-label={t('divanClose')}
         style={{
           width: 28, height: 28, borderRadius: R.btn, cursor: 'pointer', flexShrink: 0,
           background: C.surface2, border: `1px solid ${C.border}`,

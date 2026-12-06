@@ -81,7 +81,7 @@ class Talker:
         self.sent: list = []                 # keys of the turns written to this process
 
     async def start(self) -> None:
-        cli = tools.find_cli("claude")
+        cli = await tools.find_cli_async("claude")
         if not cli:
             raise RuntimeError("calls are answered by Claude Code, which is not installed on this computer")
         # An empty folder to run in: a project's CLAUDE.md is no part of a call.

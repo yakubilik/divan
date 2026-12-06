@@ -133,6 +133,31 @@ if isinstance(_TR.get("captcha_push"), str):
     CAPTCHA_PUSH_TEXT["tr"] = _TR["captcha_push"]
 if isinstance(_TR.get("tunnel_push"), dict):
     TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
+if isinstance(_TR.get("link_push"), str):
+    LINK_PUSH_TEXT["tr"] = _TR["link_push"]
+
+# The languages a device may ask its notifications to be worded in (`hello`,
+# `device.prefs`). English is the tables above; any other is its pack.
+DEVICE_LANGS = ("en", "tr")
+
+
+def push_words(table: dict, pack_key: str, lang: str | None):
+    """A push text in a device's language: the pack's words for `lang`
+    (`<lang>/daemon/server.json`, key `pack_key`) as they are when the push
+    goes out, else the table's own row for it, else English. A dict merges
+    over English key by key, so a pack that lacks one message still sends it."""
+    en = table["en"]
+    lang = str(lang or "")
+    if lang in ("", "en"):
+        return en
+    got = langmod.load(lang, "daemon/server").get(pack_key) if langmod.valid(lang, "daemon/server") else None
+    if isinstance(en, dict):
+        row = {**en, **table.get(lang, {})}
+        if isinstance(got, dict):
+            row.update({k: v for k, v in got.items() if k in en and isinstance(v, str) and v})
+        return row
+    return got if isinstance(got, str) and got else table.get(lang, en)
+
 
 # How far a client may fall behind before it is cut loose, and how long one
 # write may take before the socket counts as gone.
@@ -438,6 +463,10 @@ class Server:
         self.peers = fleetmod.Directory(CONFIG_DIR / "peers.json")
         # A port on loopback for every peer reached through its link door.
         self.link_peers = link_peer.Forwarder(self.peers)
+        # Which peers are not answering, and sockets to them a browser left:
+        # see fleet.Backoff and fleet.Spares.
+        self.peer_backoff = fleetmod.Backoff()
+        self.peer_spares = fleetmod.Spares()
         self.tunnel_lock = TunnelLock()
         self.tunnel_access = TunnelAccess()
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
@@ -652,8 +681,8 @@ class Server:
     # ── tools (installing a CLI) ───────────────────────────────────────────────
     async def h_tool_status(self, dev: Device, d: dict) -> dict:
         tools.forget()
-        return {"tools": [{"provider": p, "version": tools.version(p),
-                           "path": tools.find_cli(p),
+        return {"tools": [{"provider": p, "version": await tools.version_async(p),
+                           "path": await tools.find_cli_async(p),
                            "login_methods": acct.methods_for(p)} for p in ("claude", "codex")],
                 "npm": tools.npm_available()}
 
@@ -663,8 +692,8 @@ class Server:
             raise Err("unknown_tool", "unknown tool")
         if self._installing:
             raise Err("install_running", "an installation is already running")
-        if tools.find_cli(provider) and not d.get("force"):
-            return {"provider": provider, "version": tools.version(provider), "already": True}
+        if await tools.find_cli_async(provider) and not d.get("force"):
+            return {"provider": provider, "version": await tools.version_async(provider), "already": True}
 
         async def out(line: str) -> None:
             await self.send_to(ws, {"type": "event", "event": "tool.install.output",
@@ -682,7 +711,7 @@ class Server:
             self._installing = None
         self._versions = None                      # host.info reports the new version
         await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                              "data": self.host_info(), "ts": time.time()})
+                              "data": await self.host_info_async(), "ts": time.time()})
         return res
 
     # ── accounts ───────────────────────────────────────────────────────────
@@ -1152,7 +1181,7 @@ class Server:
     async def _signed_in(self, a: acct.Account, fresh: bool = False) -> bool:
         now = time.time()
         if not fresh and a.logged_in and now - self._live_checked.get(a.id, 0) < self.LIVE_TRUST_S \
-                and not acct.auth_broken(a, now):
+                and not await asyncio.to_thread(acct.auth_broken, a, now):
             return True
         try:
             await asyncio.to_thread(acct.refresh, a)
@@ -1705,7 +1734,7 @@ class Server:
         which is why it is not the default; the chats it interrupts are told so
         in their own timelines on the way back up.
         """
-        sup = supervisor()
+        sup = await asyncio.to_thread(supervisor)
         if sup["supervised"] is False and not d.get("force"):
             raise Err("no_supervisor",
                       f"nothing would start this daemon again — {sup['detail']}")
@@ -1721,7 +1750,7 @@ class Server:
                 "pending": self.sessions.pending(),
                 "draining": self.draining,
                 "last_restart": self.db.meta_get("last_restart"),
-                "supervisor": supervisor()}
+                "supervisor": await asyncio.to_thread(supervisor)}
 
     async def h_daemon_restart_cancel(self, dev: Device, d: dict) -> dict:
         """Changed your mind while it was still waiting."""
@@ -1986,17 +2015,17 @@ class Server:
             return
         for d in self._phones():
             if kind == "approval" and d.push_approval:
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["approval"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["approval"]
             elif kind == "report" and d.push_done:
                 # Something an agent did on its own: a routine's result in
                 # its home chat. The banner carries no conversation content.
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["report"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["report"]
             elif kind == "done" and d.push_done:
                 # Sent to connected phones too. A phone that is looking at this
                 # very chat silences it itself — the computer cannot know what
                 # is on screen, and staying silent for every open app meant the
                 # notification never arrived at all.
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["done"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["done"]
             else:
                 continue
             # Which computer this came from, named by the pairing it was sent
@@ -2019,7 +2048,7 @@ class Server:
 
     async def _tunnel_push(self, kind: str, **words) -> None:
         for d in self._phones():
-            text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])[kind]
+            text = push_words(TUNNEL_PUSH_TEXT, "tunnel_push", d.lang)[kind]
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
             })
@@ -2030,7 +2059,7 @@ class Server:
             for d in self._phones():
                 if d.id == new.id:
                     continue
-                text = LINK_PUSH_TEXT.get(d.lang, LINK_PUSH_TEXT["en"])
+                text = push_words(LINK_PUSH_TEXT, "link_push", d.lang)
                 await send_push([d.push_token], self.cfg.host_name, text.format(name=new.name), {
                     "kind": "link_paired", "device_id": d.id, "host_name": self.cfg.host_name,
                 })
@@ -2460,7 +2489,7 @@ class Server:
             await screenmod.release_inputs()
         if changed:
             await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                  "data": self.host_info(), "ts": time.time()})
+                                  "data": await self.host_info_async(), "ts": time.time()})
         return {"enabled": self.cfg.remote_control}
 
     async def h_screen_frame(self, dev: Device, d: dict) -> dict:
@@ -2562,7 +2591,7 @@ class Server:
             return
         where = (c.title or c.url or "browser")[:80]
         for d in self._phones():
-            text = CAPTCHA_PUSH_TEXT.get(d.lang, CAPTCHA_PUSH_TEXT["en"])
+            text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
                 "kind": "captcha", "captcha_id": c.id, "chat_id": c.chat_id,
                 "device_id": d.id, "host_name": self.cfg.host_name,
@@ -3126,6 +3155,8 @@ class Server:
             raise
         log.warning("peer %s (%s) registered at %s by device %s (%s)",
                     peer.name, peer.id, peer.addr, dev.name, dev.id)
+        # It just answered: a wait left over from before is no longer owed.
+        self.peer_backoff.answered(peer.id)
         await self.link_peers.sync()
         if replaced is not None:
             self._background(fleetmod.retire(replaced, old_pem, self.peers))
@@ -3196,15 +3227,44 @@ class Server:
         if peer is None:
             await ws.close(code=1008)
             return
+        # A one-shot socket is passed on as one, and is neither taken from nor
+        # left to the spares: the peer writes it down as what it is.
+        once = ws.query_params.get("once") == "1"
+        spare = fleetmod.Spares.key(peer, dev.id)
+        held = None if once else self.peer_spares.take(spare)
+        if held is not None:
+            up, first = held
+        else:
+            if self.peer_backoff.wait(peer.id) > 0:
+                # Not answering, and not due to be dialled again yet.
+                await ws.close(code=1013)
+                return
+            try:
+                if peer.link and not self.link_peers.listening(peer):
+                    raise fleetmod.PeerError("peer_unreachable", "its local port is not open")
+                up, first = await fleetmod.dial(peer.host, peer.port, peer.token, once=once)
+            except fleetmod.PeerError as exc:
+                if self.peer_backoff.failed(peer.id, exc.code):
+                    log.info("peer %s (%s) not reached for device %s: %s; dialled again after %.0fs, "
+                             "then less often, up to every %.0fs, until it answers",
+                             peer.name, peer.id, dev.name, exc.code, self.peer_backoff.delay(peer.id),
+                             self.peer_backoff.CAP_S)
+                await ws.close(code=1013)
+                return
+            missed = self.peer_backoff.answered(peer.id)
+            if missed:
+                log.info("peer %s (%s) answers again, after %d dial(s) it did not", peer.name, peer.id, missed)
         try:
-            if peer.link and not self.link_peers.listening(peer):
-                raise fleetmod.PeerError("peer_unreachable", "its local port is not open")
-            up, first = await fleetmod.dial(peer.host, peer.port, peer.token)
-        except fleetmod.PeerError as exc:
-            log.info("peer %s (%s) not reached for device %s: %s", peer.name, peer.id, dev.name, exc.code)
-            await ws.close(code=1013)
+            await ws.accept()
+        except Exception:
+            # The browser gave up while the peer was being dialled (the panel
+            # waits five seconds for a handshake): the socket is kept for its
+            # next try rather than dropped and dialled again.
+            if once:
+                await fleetmod._close(up)
+            else:
+                self.peer_spares.put(spare, up, first)
             return
-        await ws.accept()
         self.peer_socks[ws] = dev
         dev.last_seen = time.time()
         log.info("device %s (%s) connected to peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
@@ -3214,21 +3274,38 @@ class Server:
             async with lock:
                 await ws.send_text(text)
 
+        # A browser that leaves while the peer is still there leaves the
+        # peer's socket for its next one (fleet.Spares), unless an answer is
+        # still on its way (the next browser would be handed it under an id
+        # of its own), something on the peer is tied to the socket, or the
+        # browser was revoked.
+        revoked = bound = False
+        asked: set[str] = set()
+
         async def down() -> None:
             await say(first if isinstance(first, str) else first.decode())
             async for msg in up:
-                await say(msg if isinstance(msg, str) else msg.decode())
+                text = msg if isinstance(msg, str) else msg.decode()
+                if asked:
+                    asked.discard(fleetmod.answer_id(text))
+                await say(text)
 
         async def upward() -> None:
+            nonlocal revoked, bound
             while True:
                 raw = await ws.receive_text()
                 if not self._still_paired(dev.id):
+                    revoked = True
                     await self._shut_revoked(ws, dev)
                     return
                 fwd, answer = fleetmod.filter_request(raw)
                 if answer is not None:
                     await say(json.dumps(answer))
                 if fwd is not None:
+                    rid = fleetmod.request_id(fwd)
+                    if rid is not None:
+                        asked.add(rid)
+                    bound = bound or fleetmod.binds(fwd)
                     await up.send(fwd)
 
         tasks = [asyncio.create_task(down()), asyncio.create_task(upward())]
@@ -3241,7 +3318,14 @@ class Server:
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             self.peer_socks.pop(ws, None)
-            await fleetmod._close(up)
+            # Revoked while idle: `close_revoked` closed the browser's socket
+            # without a request of its own to notice it by.
+            revoked = revoked or not self._still_paired(dev.id)
+            if not (revoked or once or bound or asked):
+                # Kept only while the peer still holds it open (Spares.put).
+                self.peer_spares.put(spare, up, first)
+            else:
+                await fleetmod._close(up)
             try:
                 # The peer went away, never this browser's token: not 4401.
                 await ws.close(code=4502, reason="peer_gone")
@@ -3455,7 +3539,7 @@ class Server:
             "%s connected: %s (%s) transport=%s peer=%s%s", "one-shot socket" if once else "device",
             dev.name, dev.id, conn.transport, conn.peer, f", signed in as {email}" if email else "")
         await self.send_to(ws, {"type": "event", "event": "host.status", "chat_id": None,
-                                "seq": None, "data": self.host_info(), "ts": time.time()})
+                                "seq": None, "data": await self.host_info_async(), "ts": time.time()})
         code, reason = None, ""
         pending: set[asyncio.Task] = set()
         sends: set[asyncio.Task] = set()
@@ -3664,18 +3748,18 @@ class Server:
             dev.voip_token = d["voip_token"] or None
         if d.get("device_name"):
             dev.name = d["device_name"]
-        if d.get("lang") in ("en", "tr"):
+        if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
         await self.learn_transcription()
-        return {"host": self.host_info(), "catalog": await self.catalog_async(),
+        return {"host": await self.host_info_async(), "catalog": await self.catalog_async(),
                 "device": {"id": dev.id, "name": dev.name, "push_approval": dev.push_approval,
                            "push_done": dev.push_done, "has_push_token": bool(dev.push_token),
                            "can_be_called": bool(dev.voip_token)}}
 
     async def h_host_info(self, dev: Device, d: dict) -> dict:
         await self.learn_transcription()
-        return self.host_info()
+        return await self.host_info_async()
 
     async def h_device_prefs(self, dev: Device, d: dict) -> dict:
         if "push_approval" in d:
@@ -3686,6 +3770,10 @@ class Server:
             dev.push_token = d["push_token"] or None
         if "voip_token" in d:
             dev.voip_token = d["voip_token"] or None
+        # The language its notifications are worded in, changed in the app's
+        # Settings without waiting for the next `hello`.
+        if d.get("lang") in DEVICE_LANGS:
+            dev.lang = d["lang"]
         self.cfg.save()
         return {"push_approval": dev.push_approval, "push_done": dev.push_done,
                 "has_push_token": bool(dev.push_token), "can_be_called": bool(dev.voip_token)}
@@ -3730,7 +3818,7 @@ class Server:
                 log.info("default folder set to %s by device %s",
                          want or "(first root)", dev.name if dev else "?")
                 await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                      "data": self.host_info(), "ts": time.time()})
+                                      "data": await self.host_info_async(), "ts": time.time()})
         return {"cwd": self.new_chat_cwd(), "chosen": bool(self.cfg.default_cwd)}
 
     async def h_host_rename(self, dev: Device, d: dict) -> dict:
@@ -3751,7 +3839,7 @@ class Server:
             log.info("computer renamed from %s to %s by device %s",
                      was, name, dev.name if dev else "?")
             await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                  "data": self.host_info(), "ts": time.time()})
+                                  "data": await self.host_info_async(), "ts": time.time()})
         return {"name": self.cfg.host_name}
 
     async def h_host_projects(self, dev: Device, d: dict) -> dict:
@@ -3875,10 +3963,6 @@ class Server:
         cat = self.catalog()[provider]
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
-        # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
-        # 2026); the catalog no longer offers it either.
-        if provider == "claude" and model == "fable":
-            model = "opus"
         effort = model_effort(cat, model, d.get("effort"), strict=True)
         validate_limits(provider, d)
         # A chat nobody gave a mode opens in the tool's declared default, which
@@ -5234,6 +5318,16 @@ class Server:
             self._models[name] = models
             self._models_at[name] = time.time()
 
+    async def host_info_async(self) -> dict:
+        """`host_info` for async code. The first call after a start or an
+        install asks each CLI its version, a subprocess apiece: that runs in a
+        thread, so the event loop answers the phone's pings meanwhile."""
+        if self._versions is None and not self.cfg.demo:
+            versions = {p: await tools.version_async(p) for p in ("claude", "codex")}
+            if self._versions is None:
+                self._versions = versions
+        return self.host_info()
+
     def host_info(self) -> dict:
         # `terminal` below is the file's answer, not one read at startup.
         self.cfg.refresh_tunnel()
@@ -5263,6 +5357,9 @@ class Server:
             "auto_archive_h": self.cfg.auto_archive_h,
             # Who the empty chat greets by name (config.toml `owner_name`).
             "owner_name": self.cfg.owner_name.strip(),
+            # The language a client opens in when its person picked none
+            # (config.toml `default_lang`); null, it follows the device.
+            "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
             "lan": list(self.lan_addrs),
@@ -5974,7 +6071,7 @@ class Server:
                 self.cfg.save()
                 log.info("auto-archive set to %gh by device %s", hours, dev.name)
                 await self.broadcast({"seq": None, "chat_id": None, "event": "host.status",
-                                      "data": self.host_info(), "ts": time.time()})
+                                      "data": await self.host_info_async(), "ts": time.time()})
             await self.archive_quiet()
         return {"hours": self.cfg.auto_archive_h}
 

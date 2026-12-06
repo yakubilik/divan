@@ -14,6 +14,7 @@
 // Reloading the page starts over for other refusals.
 
 import { pack } from './lang';
+import { activeLang } from './i18n';
 
 export type RefusalKind =
   | 'not_tunnel_device' | 'tunnel_only' | 'unknown_token' | 'revoked' | 'no_token'
@@ -111,8 +112,8 @@ export const REFUSAL_TEXT: Record<'en', Table> = {
  *  kept from an earlier visit, since a refused key cannot fetch it), English
  *  otherwise. */
 export function refusalLang(): 'en' | 'tr' {
-  const lang = typeof navigator !== 'undefined' ? String(navigator.language || '') : '';
-  return lang.toLowerCase().startsWith('tr') && refusalPack('tr') ? 'tr' : 'en';
+  // The panel's language setting (System follows the browser's language).
+  return activeLang() === 'tr' && refusalPack('tr') ? 'tr' : 'en';
 }
 
 interface RefusalPack { text?: Partial<Table>; this_address?: string }

@@ -488,7 +488,7 @@ class LoginSession:
 
     # ── lifecycle ──────────────────────────────────────────────────────────
     async def start(self) -> None:
-        cli = tools.find_cli(self.account.provider)
+        cli = await tools.find_cli_async(self.account.provider)
         if not cli:
             raise Err("cli_missing", f"the {self.account.provider} CLI is not installed")
         cmd = self._command(cli)
@@ -500,7 +500,8 @@ class LoginSession:
                 request = json.loads((home / "verified-request.json").read_text())
             except (OSError, ValueError):
                 request = None
-            if request == self._signin_request():
+            # The identity reads the keychain (a `security` run): off the loop.
+            if request == await asyncio.to_thread(self._signin_request):
                 # Only a verified attempt for this identity may skip login.
                 self._keep_candidate = True
                 await self._finish()
@@ -773,7 +774,7 @@ class LoginSession:
                 blob = await asyncio.to_thread(export_credentials, candidate)
                 await asyncio.to_thread(_write_credentials, candidate, blob)
                 marker = Path(candidate.home) / "verified-request.json"
-                marker.write_text(json.dumps(self._signin_request()))
+                marker.write_text(json.dumps(await asyncio.to_thread(self._signin_request)))
                 if self.install:
                     await complete_on_cancel(self.install(candidate, blob))
                 else:

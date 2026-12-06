@@ -6,6 +6,7 @@ import { cost, duration, shortPath, tokens } from '../lib/format';
 import type { Field } from './FieldSheet';
 import type { Chat } from '../lib/protocol';
 import type { Item } from '../lib/timeline';
+import { t as tl } from '../lib/i18n';
 
 const W = 340;
 
@@ -65,14 +66,14 @@ function IdRow({ label, value, last }: { label: string; value?: string | null; l
         {!!value && (
           <button
             type="button" onClick={() => void copy()}
-            title={state === 'no' ? 'Could not reach the clipboard — select it instead' : 'Copy'}
+            title={state === 'no' ? tl('chatDetaCouldNotReachThe') : tl('copy')}
             style={{
               fontSize: 11, lineHeight: 1, padding: '4px 7px', borderRadius: 6, cursor: 'pointer',
               border: `1px solid ${C.border}`, background: C.surface2,
               color: state === 'ok' ? C.accent : state === 'no' ? C.danger : C.mute,
             }}
           >
-            {state === 'ok' ? 'copied' : state === 'no' ? 'select it' : 'copy'}
+            {state === 'ok' ? tl('chatDetaCopied') : state === 'no' ? tl('chatDetaSelectIt') : tl('chatDetaCopy')}
           </button>
         )}
       </div>
@@ -180,9 +181,9 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
         display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px',
         borderBottom: `1px solid ${C.border}`, flexShrink: 0,
       }}>
-        <span style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>Chat details</span>
+        <span style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>{tl('chatDetaChatDetails')}</span>
         <button
-          type="button" onClick={onClose} title="Close (Esc)"
+          type="button" onClick={onClose} title={tl('chatDetaCloseEsc')}
           style={{
             width: 24, height: 24, borderRadius: R.btn, cursor: 'pointer', flexShrink: 0,
             background: C.surface2, border: `1px solid ${C.border}`,
@@ -194,18 +195,18 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
       </div>
       <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
         {!chat ? (
-          <div style={{ fontSize: 13, color: C.mute }}>No chat selected</div>
+          <div style={{ fontSize: 13, color: C.mute }}>{tl('chatDetaNoChatSelected')}</div>
         ) : (
           <>
-            <Label>This session</Label>
+            <Label>{tl('chatDetaThisSession')}</Label>
             <Card>
               {/* Fixed when the chat was opened — chat.create is the only place
                   an agent is chosen — so this row reads rather than edits. */}
               {chat.agent_id && (
-                <Row label="Agent" value={chat.agent_id.split(':').pop() || chat.agent_id} />
+                <Row label={tl('chatDetaAgent')} value={chat.agent_id.split(':').pop() || chat.agent_id} />
               )}
               <Row
-                label="Account"
+                label={tl('accountOptions')}
                 value={accountUsage != null
                   ? `${accountLabel ?? '—'} · ${Math.round(accountUsage * 100)}%`
                   : (accountLabel ?? '—')}
@@ -213,17 +214,17 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
                   : accountUsage != null && accountUsage >= 0.6 ? C.warn : undefined}
                 onClick={() => onEdit('account_id')}
               />
-              <Row label="Model" value={chat.model} onClick={() => onEdit('model')} />
-              <Row label="Effort" value={chat.effort ?? '—'} onClick={() => onEdit('effort')} />
+              <Row label={tl('modelRow')} value={chat.model} onClick={() => onEdit('model')} />
+              <Row label={tl('effortRow')} value={chat.effort ?? '—'} onClick={() => onEdit('effort')} />
               <Row
-                label="Permission" value={chat.perm_mode}
+                label={tl('chatDetaPermission')} value={chat.perm_mode}
                 dot={chat.perm_mode === 'bypass' ? C.warn : C.ok}
                 onClick={() => onEdit('perm_mode')}
               />
-              <Row label="Folder" value={shortPath(chat.cwd, 2)} onClick={() => onEdit('cwd')} />
+              <Row label={tl('folder')} value={shortPath(chat.cwd, 2)} onClick={() => onEdit('cwd')} />
             </Card>
 
-            <Label>Cost &amp; tokens</Label>
+            <Label>{tl('chatDetaCostTokens')}</Label>
             <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
               <div style={{
                 flex: 1, background: C.bg, border: `1px solid ${C.border}`,
@@ -231,7 +232,7 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
               }}>
                 <div style={{ ...mono, fontSize: 18, fontWeight: 600 }}>{cost(spent)}</div>
                 <div style={{ fontSize: 11, color: C.mute, marginTop: 2 }}>
-                  {busy ? 'climbing…' : 'this session'}
+                  {busy ? tl('chatDetaClimbing') : tl('chatDetaThisSession2')}
                 </div>
               </div>
               <div style={{
@@ -241,13 +242,13 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
                 <div style={{ ...mono, fontSize: 18, fontWeight: 600 }}>
                   {tokens(busy && liveTokens ? turnTokens + liveTokens : turnTokens)}
                 </div>
-                <div style={{ fontSize: 11, color: C.mute, marginTop: 2 }}>token</div>
+                <div style={{ fontSize: 11, color: C.mute, marginTop: 2 }}>{tl('chatDetaToken')}</div>
               </div>
             </div>
             {cap != null && requestCost != null && (
               <div style={{ marginBottom: 16 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <span style={{ fontSize: 11, color: C.mute }}>last request / budget cap</span>
+                  <span style={{ fontSize: 11, color: C.mute }}>{tl('chatDetaLastRequestBudgetCap')}</span>
                   <span style={{ ...mono, fontSize: 11, color: C.mute }}>
                     {cost(requestCost)} / {cost(cap)}
                   </span>
@@ -261,15 +262,15 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
               </div>
             )}
 
-            <Label>Identifiers</Label>
+            <Label>{tl('chatDetaIdentifiers')}</Label>
             <Card>
-              <IdRow label="Chat id" value={chat.id} />
-              <IdRow label="Session id" value={chat.provider_session_id} last />
+              <IdRow label={tl('chatDetaChatId')} value={chat.id} />
+              <IdRow label={tl('chatDetaSessionId')} value={chat.provider_session_id} last />
             </Card>
 
             {tools.length > 0 && (
               <>
-                <Label>Recent tools</Label>
+                <Label>{tl('chatDetaRecentTools')}</Label>
                 <div style={{ marginBottom: 16 }}>
                   {tools.map((t, i) => (
                     <div key={i} style={{
@@ -286,7 +287,7 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
                         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                       }}>{t.arg}</span>
                       <span style={{ ...mono, fontSize: 11, color: t.bad ? C.danger : C.faint }}>
-                        {t.bad ? 'error' : t.running ? '…' : duration(t.ms)}
+                        {t.bad ? tl('chatDetaError') : t.running ? '…' : duration(t.ms)}
                       </span>
                     </div>
                   ))}
@@ -312,7 +313,7 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
           }}
         >
           <Icon path={P.stop} size={13} color={busy ? C.danger : C.faint} />
-          Stop
+          {tl('chatCompStop')}
         </button>
         <button
           type="button" onClick={onPopOut} disabled={!chat}
@@ -328,7 +329,7 @@ export function ChatDetails({ chat, items, busy, liveTokens, accountLabel, accou
           }}
         >
           <Icon path={P.external} size={13} color={chat ? C.text : C.mute} />
-          Open in a new window
+          {tl('chatDetaOpenInANew')}
         </button>
       </div>
     </div>
