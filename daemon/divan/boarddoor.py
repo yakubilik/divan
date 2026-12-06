@@ -20,7 +20,9 @@ nothing a person sends may cost it more than a fixed amount: `Wire` holds every
 connection to the limits below, and each person's are counted on their own.
 
 `forward` is the other end: a daemon with `board_home` set sends every
-`board.*` request it gets through that person's socket.
+`board.*` request it gets through that person's socket. It also keeps the
+company's products as its own read-only copies (`products`, `clones`,
+`Board.adopt_company`), so its home page and its chats know them too.
 """
 from __future__ import annotations
 
@@ -44,6 +46,7 @@ import httpx
 import uvicorn
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
+from . import divan as divanmod
 from . import lang, secret_values
 from .errors import Err
 from .security import safe_socket
@@ -544,3 +547,62 @@ async def forward(path: str, typ: str, data: dict) -> dict:
         log.info("%s: %s: %s", typ, type(exc).__name__, exc)
         raise Err("board_unreachable", "the company board cannot be reached") from None
     raise Err(code, message)                # the board's own refusal, as it was said
+
+
+#: A product's id as the admin's board makes them (`divan.new_id`), and the
+#: holding place's.
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def products(answer: dict) -> list[dict]:
+    """The company's products out of a `board.snapshot` answer, every field
+    checked as a product of this board's own would be, and the holding place
+    left out: this daemon has its own."""
+    out = []
+    for p in answer.get("projects") or []:
+        if not isinstance(p, dict) or p.get("hidden") or not _ID.fullmatch(str(p.get("id") or "")):
+            continue
+        name = " ".join(str(p.get("name") or "").split())[:divanmod.MAX_TITLE]
+        slug = divanmod.slugify(str(p.get("slug") or ""))
+        if not name or slug == divanmod.UNFILED:
+            continue
+        try:
+            key = divanmod.project_key(p.get("key"))
+        except ValueError:
+            key = ""
+        try:
+            sort = int(p.get("sort") or 0)
+        except (TypeError, ValueError):
+            sort = 0
+        repos = p.get("repos") if isinstance(p.get("repos"), list) else []
+        out.append({"id": p["id"], "name": name, "slug": slug, "key": key,
+                    "summary": str(p.get("summary") or "")[:divanmod.MAX_SUMMARY],
+                    "kind": divanmod.project_kind(p.get("kind")), "sort": sort,
+                    "repos": [r for r in repos if isinstance(r, str) and divanmod.REPO_NAME.match(r)]})
+    return out
+
+
+def clones(roots: list[str]) -> dict[str, list[str]]:
+    """This person's clones of the company's repositories: repository name ->
+    the folders right inside `roots` whose `origin` ends in that name (a
+    mirror's `/opt/repos/<name>.git`, or the code host's). Where a person
+    starts work on a company repository (docs/MULTIUSER.md, "Prototypes on
+    company repos"); a folder that is a link is not followed."""
+    out: dict[str, list[str]] = {}
+    for root in roots:
+        try:
+            folders = sorted(Path(root).expanduser().iterdir())
+        except OSError:
+            continue
+        for folder in folders:
+            try:
+                if folder.is_symlink() or not (folder / ".git").exists():
+                    continue
+                r = subprocess.run(["git", "-C", str(folder), "config", "--get", "remote.origin.url"],
+                                   capture_output=True, text=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            name = re.sub(r"\.git$", "", re.split(r"[/:]", r.stdout.strip().rstrip("/"))[-1])
+            if divanmod.REPO_NAME.match(name):
+                out.setdefault(name, []).append(str(folder))
+    return out

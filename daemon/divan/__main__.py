@@ -201,6 +201,9 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # while config.toml names a folder for them (`board_door`).
         from .boarddoor import BoardDoor
         people_door = asyncio.create_task(BoardDoor(srv).run())
+        # …and on a person's daemon (`board_home`), the company's products as
+        # its own read-only copies, for its home page and its chats.
+        company = asyncio.create_task(srv.company_loop())
         warmer = asyncio.create_task(srv.warm_models())
         # A loop that wakes seconds late is a phone that gives up on its ping.
         watch = asyncio.create_task(LoopWatch().run())
@@ -240,6 +243,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             if planer is not None:
                 planer.cancel()
             people_door.cancel()
+            company.cancel()
             warmer.cancel()
             watch.cancel()
             learner.cancel()

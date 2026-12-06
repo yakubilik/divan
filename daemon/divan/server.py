@@ -198,6 +198,10 @@ BOARD_MIRROR_EVERY_S = 5.0
 #: admin included. Nobody's hands are this fast; a loop in somebody's agent is,
 #: and what it writes is everybody's board.
 BOARD_WRITES_PER_MIN = 60
+#: How often a person's daemon on a shared Mac asks its board socket for the
+#: company's products (`sync_company`). With the revision it last had, so a
+#: board nobody changed costs a few bytes; a new clone is seen within this.
+COMPANY_EVERY_S = 30.0
 #: Every method a dev server may be asked with through /preview/<port>/.
 PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -592,6 +596,10 @@ class Server:
         # person's key -> when each of their recent writes arrived, same clock.
         self._board_writes: dict[str, list[float]] = {}
         self.golive = golivemod.GoLive(self.db.divan)
+        # A person's daemon: the company board's revision and products as its
+        # socket last said them (`sync_company`), and the last refusal logged.
+        self._company: tuple[object, list[dict]] | None = None
+        self._company_said = ""
         self._versions: dict | None = None
         # Whether transcription is installed, worked out on a thread: see
         # transcribe.available and learn_transcription.
@@ -5087,6 +5095,9 @@ class Server:
         project = board.find_project(ref)
         if project is None:
             raise Err("no_such_project", "no such project")
+        if project["company"]:
+            raise Err("company_project", "this is the company's product: it is changed"
+                                         " on the admin's computer")
         fields = {k: v for k, v in d.items() if k not in ("project_id", "project")}
         if "repos" in fields:
             # Outside the `try`, as on the card handlers: `Err` is a `ValueError`
@@ -5295,6 +5306,48 @@ class Server:
         self.cfg.refresh_tunnel()
         return self.cfg.board_home
 
+    async def sync_company(self) -> None:
+        """On a person's daemon (`board_home` set): the company's products,
+        brought up to date as this board's read-only copies
+        (`Board.adopt_company`), with this person's clones of their
+        repositories as their folders; and the chats whose product was only a
+        guess filed again when that changed. A socket that does not answer
+        leaves the copies as they were last seen."""
+        home = self._board_home()
+        if not home:
+            self._company = None
+            return
+        rev = self._company[0] if self._company else None
+        try:
+            answer = await boarddoor.forward(home, "board.snapshot",
+                                             {} if rev is None else {"since": rev})
+        except Err as exc:
+            if str(exc) != self._company_said:
+                self._company_said = str(exc)
+                log.warning("the company's products: %s", exc)
+            if self._company is None:
+                return
+        else:
+            self._company_said = ""
+            if not answer.get("same"):
+                self._company = (answer.get("rev"), boarddoor.products(answer))
+        if self._company is None:
+            return
+        found = await asyncio.to_thread(boarddoor.clones, list(self.cfg.allowed_roots))
+        if await asyncio.to_thread(self.db.divan.adopt_company, self._company[1], found):
+            log.info("the company's products: %s",
+                     ", ".join(p["slug"] for p in self._company[1]) or "none")
+            await asyncio.to_thread(self.db._file_unfiled)
+
+    async def company_loop(self) -> None:
+        """`sync_company` every `COMPANY_EVERY_S`, for as long as the daemon runs."""
+        while True:
+            try:
+                await self.sync_company()
+            except Exception:
+                log.exception("the company's products could not be brought up to date")
+            await asyncio.sleep(COMPANY_EVERY_S)
+
     def _board_actor(self, dev: Device | boarddoor.Caller | None) -> dict:
         """Who is asking, as `divan.may` reads it: `{key, name, admin}`.
 
@@ -5387,7 +5440,7 @@ class Server:
         names = {p["key"]: p["name"] for p in people}
 
         def build() -> tuple[list[dict], list[dict]]:
-            projects, cards = board.company()
+            projects, cards = board.company(self.golive.projects)
             states = board.request_states()
             return projects, [divanmod.item_view(c, names, states.get(c["id"]))
                               for c in cards if divanmod.may(actor, "read", c)]
