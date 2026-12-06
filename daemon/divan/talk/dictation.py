@@ -90,7 +90,10 @@ class Dictation:
         self.id = str(cfg.get("call") or "?")
         self.lang = cfg.get("lang") or "en"
         self.langs = tuple(cfg.get("langs") or (self.lang,))
-        self.hint = str(cfg.get("hint") or "")[:300]
+        # 600: a panel's own list of names is as long as `POST /dictate`
+        # takes it; the daemon cuts the computer's own at 300 (`DictationCall`).
+        # Whisper keeps the end of a long prompt, nearest the audio.
+        self.hint = str(cfg.get("hint") or "")[:600]
         self.noise = {_norm(x) for x in cfg.get("noise") or []}
         self.dec = codecs.decoder(cfg.get("codec") or "opus", wire.UP_RATE)
         self.vad = models.Vad()
@@ -294,6 +297,9 @@ class DictationCall:
     kind = "dictation"
     PROMPT_NAMES = 20
     HINT_CHARS = 300
+    # A panel's list, as long as `POST /dictate` takes it (server.py): its
+    # work words come last, and a cut at 300 lost them.
+    PANEL_HINT_CHARS = 600
 
     def __init__(self, service, dev, hello: dict):
         import uuid
@@ -328,7 +334,7 @@ class DictationCall:
         `POST /dictate` takes): it sees the projects of every computer it is
         paired with, and the box may be another computer's."""
         if self.prompt:
-            return self.prompt[:self.HINT_CHARS]
+            return self.prompt[:self.PANEL_HINT_CHARS]
         names: list[str] = []
         try:
             names += [p["name"] for p in self.server.policy.list_projects()[: self.PROMPT_NAMES]]

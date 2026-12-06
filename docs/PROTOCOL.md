@@ -1026,7 +1026,7 @@ answering model is started, and the computer only sends words.
 `chat_id` is the chat the words are for; its title and the computer's projects
 are given to the recogniser as names to spell. `prompt` is a client's own list
 of those names, the one `POST /dictate` takes, and stands in for the
-computer's (its first 300 characters): the web panel sends it, because it sees
+computer's (its first 600 characters, as `POST /dictate` keeps them; the computer's own list is cut at 300): the web panel sends it, because it sees
 the projects of every computer it is paired with. A device dictates into one
 box at a time: a second dictation from the same device ends the first
 (`replaced`). A dictation is not taken up again after a lost socket; there is

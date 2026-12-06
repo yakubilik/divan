@@ -30,7 +30,8 @@ def test_the_panels_names_stand_in_for_the_computers_own():
         return DictationCall(SimpleNamespace(server=server), SimpleNamespace(id="d"),
                              {"lang": "en", "codecs": ["pcm16"], **hello})._hint()
     assert hint(prompt="Quire, studio, commit.") == "Quire, studio, commit."
-    assert len(hint(prompt="Quire, " * 900)) <= 300
+    # As long as POST /dictate takes it, so the work words at its end are kept.
+    assert len(hint(prompt="Quire, " * 900)) == 600
     assert hint().startswith("shop, ") and hint(prompt=7) == hint(prompt=" ") == hint()
 
 
