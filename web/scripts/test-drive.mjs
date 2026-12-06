@@ -2682,7 +2682,8 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
 
   // 3b · the list's lights, read from the chat (not this browser): a finished
   // turn nobody has looked at is green, one that failed is red, a helper left
-  // running breathes and says what it is, and the chat on screen is told seen.
+  // running is a Thinking orb that says what it is (one task `working`, several
+  // at once `weaving`), and the chat on screen is told seen.
   const before = useFleet.getState().hosts.studio.chats;
   const t0 = Date.now() / 1000;
   asked.length = 0;
@@ -2697,13 +2698,28 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   await settle();
   const rowOf = (id) => doc.querySelector(`[data-chat-title="${id}"]`)?.closest('button');
   const lightOf = (id) => rowOf(id)?.querySelector('[data-chat-light]')?.getAttribute('data-chat-light') ?? null;
+  const orbOf = (id) => {
+    const c = rowOf(id)?.querySelector('[data-chat-light] canvas[data-orb]');
+    return c ? `${c.dataset.orb}-${c.dataset.orbSize}` : null;
+  };
   const lights = { c1: lightOf('c1'), c2: lightOf('c2') };
   const bgSays = (rowOf('c1')?.textContent ?? '').includes('In the background · npm run build');
+  const orbs = { one: orbOf('c1'), failed: orbOf('c2') };
   const seenAsked = asked.filter((a) => a.type === 'chat.seen').map((a) => a.data.chat_id);
-  ok('a chat row lights from the chat: red for a failed turn nobody looked at, breathing with what it is for a task left in the background, and the chat on screen is told seen (chat.seen) and no other',
-    lights.c1 === 'background' && lights.c2 === 'failed' && bgSays
+  await act(async () => {
+    const slot = useFleet.getState().hosts.studio;
+    seed(useFleet, { hosts: { studio: { ...slot, chats: slot.chats.map((c) => (
+      c.id === 'c1' ? { ...c, bg: [{ id: 't1', kind: 'local_bash', label: 'npm run build', since: t0 },
+        { id: 't2', kind: 'local_agent', label: 'review', since: t0 }] } : c)) } } });
+  });
+  await settle();
+  orbs.several = orbOf('c1');
+  const manySays = (rowOf('c1')?.textContent ?? '').includes('2 tasks in the background');
+  ok('a chat row lights from the chat: red for a failed turn nobody looked at, a Thinking orb with what it is for work left in the background (one task `working`, two at once `weaving`), and the chat on screen is told seen (chat.seen) and no other',
+    lights.c1 === 'background' && lights.c2 === 'failed' && bgSays && manySays
+      && orbs.one === 'working-20' && orbs.several === 'weaving-20' && orbs.failed === null
       && seenAsked.length === 1 && seenAsked[0] === 'c3',
-    JSON.stringify({ lights, bgSays, seenAsked }));
+    JSON.stringify({ lights, bgSays, manySays, orbs, seenAsked }));
   await act(async () => {
     const slot = useFleet.getState().hosts.studio;
     seed(useFleet, { hosts: { studio: { ...slot, chats: before } } });

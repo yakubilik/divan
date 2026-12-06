@@ -11,13 +11,17 @@ import { useStore } from '../src/store';
  *  asks the computer for nothing.
  *
  *  Reached on a simulator with `-DivanRoute /orb-chat` (see `_layout.tsx`).
- *  Development only, like `divan-gallery`: the route turns away in a release
- *  build. The fixture's words are a conversation's, not anything a user reads. */
+ *  Development only, like `divan-gallery`: in a release build the route turns
+ *  away and seeds nothing. The fixture's words are a conversation's, not
+ *  anything a user reads. */
 const ID = 'orb-fixture';
 
 export default function OrbChat() {
   const [seeded, setSeeded] = useState(false);
   useEffect(() => {
+    // A release build only turns away (below): the fixture never reaches the
+    // live store, its chat list or its connection state.
+    if (!__DEV__) return;
     // The development warnings toast would sit over the rows being looked at.
     LogBox.ignoreAllLogs(true);
     const now = Date.now() / 1000;

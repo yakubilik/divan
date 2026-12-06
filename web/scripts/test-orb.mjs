@@ -141,7 +141,8 @@ console.log('── the screens');
 const src = (f) => readFileSync(join(web, f), 'utf8');
 const PLACES = [
   ['src/components/ChatView.tsx', /<AgentOrb state="working" label="running" \/>/],
-  ['src/components/Sidebar.tsx', /running \? <AgentOrb state="working"/, /<AgentOrb state=\{ORB_CONNECTING\}/],
+  ['src/components/Sidebar.tsx', /running \? <AgentOrb state="working"/, /<AgentOrb state=\{ORB_CONNECTING\}/,
+    /<AgentOrb state=\{orbOfCount\(bgWhat\(chat\)\.count\)\}/],
   ['src/components/Palette.tsx', /r\.running && <AgentOrb state="working" \/>/],
   ['src/screens/Fleet.tsx', /<AgentOrb state="working" label=\{doing\} \/>/, /<AgentOrb state=\{ORB_CONNECTING\}/],
   ['src/screens/Terminal.tsx', /t\.phase === 'working'\s*\? <AgentOrb state="working"/, /<AgentOrb state=\{orbOfCount\(counts\.working\)\}/],
@@ -155,6 +156,8 @@ for (const [file] of PLACES) {
   const s = src(file);
   ok(`${file}: no Pulse, no pixel Loader`, !/<Pulse\b|<Loader\b/.test(s));
 }
+ok('the chat list\'s background work is an orb, not a breathing dot (the row itself is rendered in test-drive.mjs)',
+  !/rac-breathe/.test(src('src/components/Sidebar.tsx')));
 ok('the pixel Loader is gone from the kit', !/export function Loader/.test(src('src/ui/kit.tsx')));
 ok('RunLog\'s live line and TicketChat\'s running step no longer turn a Spinner',
   !/<Spinner size=\{11\} \/>\s*<span[^>]*>working…/.test(src('src/components/RunLog.tsx'))

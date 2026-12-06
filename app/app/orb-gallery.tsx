@@ -29,6 +29,8 @@ export default function OrbGallery() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
+    // A release build only turns away (below), with nothing of the app patched.
+    if (!__DEV__) return;
     LogBox.ignoreAllLogs(true);
     const realReduced = AccessibilityInfo.isReduceMotionEnabled;
     const perf = globalThis.performance;

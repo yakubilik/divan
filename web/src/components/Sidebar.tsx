@@ -4,7 +4,7 @@ import { Button } from '../ui/divan';
 import { C, R, SHADOW } from '../lib/theme';
 import { Dot, Icon, P, mono } from '../ui/kit';
 import { AgentOrb } from '../ui/orb';
-import { ORB_CONNECTING } from '../lib/orb';
+import { ORB_CONNECTING, orbOfCount } from '../lib/orb';
 import { ago, titleParts, uptime } from '../lib/format';
 import { hostAddr, hostName, useFleet, type HostSlot } from '../lib/fleet';
 import { createGroup, deleteChat, deleteGroup, renameGroup, updateChat } from '../lib/actions';
@@ -306,17 +306,25 @@ function bgText(chat: Chat): string {
   return bg.agent ? 'A helper is still working' : 'A task is still running';
 }
 
-/** The dot at the end of a row: breathing while something the chat started is
- *  still at work in the background, green for a finished turn nobody has
- *  looked at, red for one that ended in an error. */
-function LightDot({ light }: { light: Exclude<Light, null> }) {
-  const color = light === 'failed' ? C.danger : light === 'unread' ? C.ok : C.accent;
-  const label = light === 'failed' ? 'Ended in an error — not seen yet'
-    : light === 'unread' ? 'Finished — not seen yet' : 'Still working in the background';
+/** The mark at the end of a row: an orb while something the chat started is
+ *  still at work in the background (one task `working`, several at once
+ *  `weaving`), a green dot for a finished turn nobody has looked at, a red one
+ *  for a turn that ended in an error. */
+function LightDot({ light, chat }: { light: Exclude<Light, null>; chat: Chat }) {
+  if (light === 'background') {
+    const label = 'Still working in the background';
+    return (
+      <span title={label} data-chat-light={light} style={{ display: 'inline-flex', flexShrink: 0 }}>
+        <AgentOrb state={orbOfCount(bgWhat(chat).count)} label={label} />
+      </span>
+    );
+  }
+  // `awaiting` and `running` have marks of their own in the row and never reach here.
+  const color = light === 'failed' ? C.danger : C.ok;
+  const label = light === 'failed' ? 'Ended in an error — not seen yet' : 'Finished — not seen yet';
   return (
     <span title={label} aria-label={label} data-chat-light={light} style={{
       width: 8, height: 8, borderRadius: 4, flexShrink: 0, background: color, display: 'inline-block',
-      animation: light === 'background' ? 'rac-breathe 1.6s ease-in-out infinite' : undefined,
     }} />
   );
 }
@@ -415,7 +423,7 @@ function ChatRow({ chat, mark, projectMark, selected, onPick, onDrag, onArchive,
             <span style={{ fontSize: 11, color: light === 'unread' || light === 'failed' ? C.text : C.faint }}>
               {ago(chat.updated_at)}
             </span>
-            {light && <LightDot light={light} />}
+            {light && <LightDot light={light} chat={chat} />}
           </span>
         )}
       </div>

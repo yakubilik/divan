@@ -97,6 +97,50 @@ for (const [orb, want] of [[undefined, 'working-20'], ['searching', 'searching-2
     `${line('thinking')} ${line('working')} ${line('idle')}`);
 }
 
+// The dashboard's greeting counts the agents at work under one orb: one is
+// `working`, several at once `weaving`, none no orb at all.
+{
+  const { Greeting } = require('../src/components/dashboard.tsx');
+  const greet = (n) => orbs(R.render('light', h(Greeting, { hello: 'Good evening.', said: [
+    { key: 'working', n, text: `${n} working` }, { key: 'stuck', n: 1, text: '1 stuck' },
+  ] }))).join();
+  ok('the dashboard greeting: one at work is `working`, several `weaving`, none no orb',
+    greet(1) === 'working-20' && greet(3) === 'weaving-20' && greet(0) === '',
+    `${greet(1)} ${greet(3)} ${greet(0)}`);
+}
+
+// The fixture chat (`app/orb-chat.tsx`) is the development build's: a release
+// build opening `divan://orb-chat` is sent home and the live store is left as
+// it was, connection state and chat list included.
+{
+  const { useStore } = require('../src/store');
+  const OrbChat = require('../app/orb-chat.tsx').default;
+  require('react-native').LogBox = { ignoreAllLogs() {} };
+  const KEYS = ['conn', 'chats', 'events', 'busy', 'thinking', 'loadedChats'];
+  const snap = () => Object.fromEntries(KEYS.map((k) => [k, useStore.getState()[k]]));
+  const before = snap();
+  const open = (dev) => {
+    R.nav.reset();
+    const was = global.__DEV__;
+    global.__DEV__ = dev;
+    let tree;
+    try { act(() => { tree = TR.create(h(OrbChat)); }); } finally { global.__DEV__ = was; }
+    act(() => tree.unmount());
+    return R.nav.replaced();
+  };
+  const release = open(false);
+  const after = snap();
+  ok('a release build: /orb-chat turns home and seeds nothing into the store',
+    release.join() === '/' && KEYS.every((k) => after[k] === before[k]),
+    `${release} · ${KEYS.filter((k) => after[k] !== before[k])}`);
+  const dev = open(true);
+  const seeded = useStore.getState();
+  ok('…while a development build seeds the fixture chat and opens it',
+    dev.includes('/chat/orb-fixture') && !!seeded.chats['orb-fixture'] && seeded.conn === 'connecting', dev.join());
+  useStore.setState(before);
+  R.nav.reset();
+}
+
 // The orb is drawn in the app's own theme, which a screen may force, and not
 // the phone's: the port's `auto` would miss that.
 {
@@ -127,6 +171,7 @@ const PLACES = [
   ['app/ticket/[id].tsx', /<AgentOrb state="working" label=\{T\('runLive'\)\}/],
   ['app/ticket-about/[id].tsx', /mark === 'now' \? <AgentOrb state="working"/],
   ['src/components/ticket.tsx', /t\.status === 'running' \? <AgentOrb state="working"/],
+  ['src/components/dashboard.tsx', /s\.key === 'working' && s\.n > 0 && <AgentOrb state=\{orbOfCount\(s\.n\)\}/],
 ];
 for (const [file, ...want] of PLACES) {
   const s = src(file);
@@ -143,6 +188,7 @@ const OLD = [
   ['app/chat/index.tsx', /<BreathingDot|<Spinner size=\{11\} \/>/],
   ['app/ticket/[id].tsx', /<Spinner size=\{11\} color=\{c\.ink\} \/>/],
   ['app/ticket-about/[id].tsx', /mark === 'now' \? <Spinner/],
+  ['src/components/dashboard.tsx', /s\.key === 'working' && s\.n > 0 && <StatusDot/],
 ];
 for (const [file, re] of OLD) ok(`${file}: no Spinner where an agent works`, !re.test(src(file)));
 
