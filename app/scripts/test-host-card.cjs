@@ -6,8 +6,8 @@
  *   · with two computers paired a press opens it onto the other one, and
  *     pressing that calls `switchHost` with its id — after which the list is
  *     that computer's;
- *   · with one computer paired the card still names it and its state, but is
- *     no button: there is nothing to open;
+ *   · the card is one short line (name, dot, word, port and caret in one row);
+ *   · with one computer paired there is nothing to pick, so no card is drawn;
  *   · search, the Grouped/Flat pill, Archive and the person card are still
  *     there, in their places under and beside it, and still answer.
  *
@@ -103,6 +103,10 @@ const ready = (async () => {
     const dots = tree.root.findByType(HostCard).findAll((n) => typeof n.type === 'function' && n.type.name === 'StatusDot');
     checks.push([`drawn: the held computer's status dot is the running one while online (${dots.map((d) => d.props.state).join()})`,
       dots.length === 1 && dots[0].props.state === 'running' && !dots[0].props.hollow && /studio/.test(markup)]);
+    const row1 = tree.root.findByType(HostCard).findAll((n) => n.props.label === 'Computer' && n.props.style)[0];
+    const flat = row1 && [].concat(row1.props.style).reduce((a, x) => ({ ...a, ...x }), {});
+    checks.push([`drawn: the card is one short row (${flat && flat.flexDirection}, padding ${flat && flat.paddingVertical})`,
+      !!flat && flat.flexDirection === 'row' && flat.paddingVertical <= 8]);
     checks.push(['drawn: shut, the other computer is not listed', !words.includes('mini') && !json.includes('100.64.0.2:8790')]);
 
     // ── 2 · opened and picked ────────────────────────────────────────────────
@@ -124,10 +128,10 @@ const ready = (async () => {
     stand({ hosts: [{ id: 'h1', name: 'studio', host: '100.64.0.1', port: 8790 }] });
     await act(async () => { tree = TR.create(view()); });
     words = strings(tree.toJSON());
-    const lone = tree.root.findAll((n) => n.props.accessibilityLabel === 'Computer');
-    checks.push([`one computer: the card still names it and its state (${words.slice(words.indexOf('studio'), words.indexOf('studio') + 2).join(' ')}) but is no button, so nothing opens`,
-      words.includes('studio') && words.includes('online') && lone.length === 0
-      && !R.render('dark', h(Chats())).includes('Computer') && R.presses().every((p) => p.label !== 'Computer')]);
+    checks.push([`one computer: no card is drawn (${words.includes('studio') ? 'studio shown' : 'no studio'}, ${tree.root.findAll((n) => n.props.name === 'monitor').length} monitor glyphs), and search still is`,
+      !words.includes('studio') && !words.includes('8790') && words.includes('[search]')
+      && tree.root.findAll((n) => n.props.name === 'monitor').length === 0
+      && tree.root.findAll((n) => n.props.accessibilityLabel === 'Computer').length === 0]);
     await act(async () => { tree.unmount(); });
 
     // ── 3b · offline ─────────────────────────────────────────────────────────
