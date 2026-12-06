@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shlex
+import stat
 import sys
 import tempfile
 import time
@@ -18,7 +19,7 @@ from typing import NamedTuple
 import httpx
 import jwt
 
-from . import askpass, keychain, legacy, secret_values
+from . import askpass, keychain, lang, legacy, secret_values
 from .secrets import FAMILIES, find as find_secrets
 
 # The daemon's data home by name, now and before the rename: the migration
@@ -991,6 +992,28 @@ UNSERVABLE_NAMES = re.compile(
     re.IGNORECASE,
 )
 UNSERVABLE_DIRS = {".git", ".ssh", ".aws", ".gnupg", ".config", ".divan", legacy.HOME_NAME, ".claude", ".codex"}
+
+
+def safe_socket(path: str) -> str | None:
+    """Why the socket at `path` is not one to talk to, or None.
+
+    Two sockets on a shared computer are somebody else's and named in this
+    daemon's config.toml: the talk engine's, which hears every call, and the
+    company board's. Each has to be one only its owner could have put there:
+    owned by this user, root or an administrator, in a folder the same is true
+    of, and neither writable by everybody."""
+    try:
+        st, parent = os.stat(path), os.stat(os.path.dirname(path) or ".")
+    except OSError:
+        return "it is not there"
+    if not stat.S_ISSOCK(st.st_mode):
+        return "it is not a socket"
+    for what, x in (("the socket", st), ("its folder", parent)):
+        if not lang._trusted(x.st_uid):
+            return f"{what} belongs to somebody this computer does not trust"
+        if x.st_mode & 0o002:
+            return f"{what} can be written by anybody"
+    return None
 
 
 class PathPolicy:

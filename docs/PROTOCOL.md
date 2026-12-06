@@ -543,7 +543,12 @@ never writes a ticket's title over its card's.
 **People.** A person is a stable key and a display name. On this daemon the
 admin is the first name in `people` of config.toml (`owner` when there is none),
 called what `owner_name` says, and every device paired with this daemon acts as
-the admin. An item can be given to a name in `people` or to the admin, exactly
+the admin. The people who share the Mac act as themselves, each through a socket
+of their own (*The door*, below): `key` is their macOS user name, `name` the same
+with a capital, and `admin` is false. The admin's key is never a person's: a user
+of that name has no socket. Which socket a request arrived on is the
+only thing that says who sent it; a name, a key or an `admin` inside a request is
+not read. An item can be given to a name in `people` or to the admin, exactly
 as the key is written; any other key is `no_person`, so nobody can make one up
 that reads like the admin's. Whoever has an item already may keep it.
 
@@ -561,7 +566,7 @@ button a client hides:
 **How fast.** One person, the admin included, may send 60 writes a minute
 (`board.item.create`, `board.item.update`, `board.item.move`, `board.comment`,
 `board.answer`, `board.request.decide` together); the next is `rate_limited` and
-nothing is written. Reads are not counted.
+nothing is written. Reads are not counted. Through the door (below) it is 30.
 
 **History.** Comments and the board's own events are kept in an append-only
 table, one row per event, never a list read and written back: `created`,
@@ -594,13 +599,43 @@ arrives and is left where a person put it in between, as a ticket's card is. No
 site pack, no spool or a tool that fails means no request cards and one line in
 the log, and never a failed board read.
 
+**The door.** On a shared Mac every person has a daemon of their own and the board
+is on the admin's, which they cannot reach over the network
+([MULTIUSER.md](MULTIUSER.md#the-company-board)). `host.status` says where a
+daemon's `board.*` is answered from, in `board`: `home`, its own board, or
+`relay`, the company's. A `relay` (`board_home` in its config.toml) forwards
+**every** `board.*` request it is sent through that person's Unix socket on the
+admin's daemon, and answers with what came back: the same data and the same error
+codes as at home. So a client asks the daemon it is paired with and needs to know
+nothing else. In `board.snapshot`, `home` is then the admin's computer and `you`
+the person.
+
+On the socket it is HTTP: `POST /rpc` with `{type, data}`, at most 64 KB, answered
+with status 200 and `{type: "ok", data}` or `{type: "error", data: {message, code}}`,
+as on the WebSocket. `board.snapshot`, `board.item.get`, `board.item.create`,
+`board.item.update`, `board.item.move` and `board.comment` are answered there. Any
+other type, `board.answer` and `board.request.decide` included, and any other
+method or path, is `not_allowed` before the board is asked, and the rights rule
+refuses the admin's two on its own as well. A person makes at most 30 changes a
+minute (`rate_limited`); reading is not counted.
+
+A relay gives up after 8 seconds with `board_unreachable`, and tries afresh on the
+next request: a client keeps polling and the board is back with the first poll
+after the admin's daemon is. A change that ended in `board_unreachable` may still
+have been made when the time ran out on it, so read the board before sending it
+again.
+
 | code | when |
 |---|---|
-| `not_allowed` | the rights rule above says no |
+| `board_unreachable` | from a relay: the person's socket is not there, refuses the connection, or did not answer within 8 seconds |
+| `board_untrusted` | from a relay: there is a socket, and it or its folder belongs to somebody who is not an administrator of this computer or can be written by anybody; nothing was sent |
+| `too_large` | through the door: the request is over 64 KB |
+| `bad_request` | through the door: the body is not `{type, data}` |
+| `not_allowed` | the rights rule above says no, or the door does not answer that type |
 | `not_asking` | `board.answer` on an item whose ticket is not asking |
 | `no_such_item` | no item has that `item_id` |
 | `no_person` | the assignee's `key` is neither a name in `people` nor the admin's |
-| `rate_limited` | the caller has sent 60 writes to the board in the last minute; nothing was written, try again shortly |
+| `rate_limited` | the caller has sent 60 writes to the board in the last minute, or 30 through the door; nothing was written, try again shortly |
 | `needs_english_title` | the item would be filed under a title that is not English and has no `ticket_title`, or the `ticket_title` sent is not English |
 | `request_refused` | `divan-people requests` said no to a decision; the message is its own words |
 
@@ -729,7 +764,7 @@ than on the list.
 
 | event | durable | data |
 |---|---|---|
-| `host.status` | – | host information (on connect). Among it `terminal`: whether this computer answers `term.*` at all (`terminal` in its config.toml, see *Terminal*); absent on a daemon from before the switch, which always did |
+| `host.status` | – | host information (on connect). Among it `terminal`: whether this computer answers `term.*` at all (`terminal` in its config.toml, see *Terminal*); absent on a daemon from before the switch, which always did. And `board`: where `board.*` is answered from, `home` (this daemon's own board) or `relay` (the company's, on the admin's daemon of a shared Mac; see *The company board*); absent on a daemon from before it, which never forwards |
 | `chat.created` / `chat.updated` / `chat.deleted` | – | chat |
 | `groups.changed` / `chats.changed` | – | `{groups}` / `{chats}` — the full list, when another device changes a group |
 | `message.user` | ✓ | `{text, attachments, delivery_state?, queued?, from_chat?, from_name?}` — `delivery_state` is the current per-message ledger state; `queued` is its compatibility projection |
