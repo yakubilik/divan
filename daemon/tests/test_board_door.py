@@ -19,11 +19,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import types
 from pathlib import Path
 
 import httpx
 import pytest
+import uvicorn
 
 if sys.platform == "win32":
     pytest.skip("unix sockets", allow_module_level=True)
@@ -39,6 +41,7 @@ from divan.errors import Err
 from divan.server import Server
 
 ME, OTHER = pwd.getpwuid(os.getuid()).pw_name, "nobody"
+UID_OF = boarddoor.uid_of
 mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="macOS ACLs")
 
 
@@ -47,6 +50,9 @@ def people(monkeypatch):
     """Who is in the group; a test changes the list to change the group."""
     names = [ME, OTHER]
     monkeypatch.setattr(boarddoor, "members", lambda group: sorted(names))
+    # One login plays both, so on both sockets it is the person's own. A test
+    # of who is turned away puts the real one back.
+    monkeypatch.setattr(boarddoor, "uid_of", lambda name: os.getuid())
     if sys.platform != "darwin":
         monkeypatch.setattr(boarddoor, "grant", lambda path, name: None)
     return names
@@ -199,6 +205,7 @@ def test_a_persons_daemon_answers_from_the_admins_board_in_their_name(
             config.CONFIG_PATH.write_text('board_home = "/a/b.sock"\n')
             assert srv._board_home() == "/a/b.sock"
             config.CONFIG_PATH.write_text('board_home = "/a/c.sock"\nboard_door = "/a"\nboard_group = "team"\n')
+            os.utime(config.CONFIG_PATH, (1, 1))        # Linux may give two writes this close the same time
             monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
             monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
             srv.cfg.save()
@@ -391,4 +398,259 @@ def test_without_the_settings_nothing_is_opened_or_forwarded(world, monkeypatch,
         monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
         Config().save()
         assert "board_" not in config.CONFIG_PATH.read_text()
+    run(main())
+
+
+# ── 8 ────────────────────────────────────────────────────────────────────────
+
+# Another process, as a person's would be: this one has 256 files at most.
+CROWD = """
+import resource, socket, sys, time
+path, many = sys.argv[1], int(sys.argv[2])
+resource.setrlimit(resource.RLIMIT_NOFILE, (many + 64, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+held = []
+while len(held) < many:
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(path)
+        held.append(s)
+    except OSError:                 # the queue is full for a moment
+        s.close()
+        time.sleep(0.001)
+print("all in", flush=True)
+sys.stdin.read()
+"""
+READ = {"type": "board.snapshot"}
+
+
+def head(length: int, extra: bytes = b"") -> bytes:
+    return b"POST /rpc HTTP/1.1\r\nhost: board\r\n%scontent-length: %d\r\n\r\n" % (extra, length)
+
+
+async def until(true, seconds: float = 20) -> None:
+    async with asyncio.timeout(seconds):
+        while not true():
+            await asyncio.sleep(0.01)
+
+
+async def hung_up(reader) -> bytes:
+    """What is still said on a connection before the door closes it."""
+    said = b""
+    with contextlib.suppress(ConnectionError):
+        async with asyncio.timeout(20):
+            while part := await reader.read(65536):
+                said += part
+    return said
+
+
+def test_a_crowd_on_one_socket_is_held_to_a_few_and_nobody_else_notices(
+        world, door, monkeypatch):                               # noqa: F811
+    assert boarddoor.MAX_OPEN <= 32
+    few, crowd = 8, 600
+    monkeypatch.setattr(boarddoor, "MAX_OPEN", few)     # this process has its own files to think of
+    monkeypatch.setattr(boarddoor, "HEAD_S", 600.0)     # the number alone holds them, not the clock
+    monkeypatch.setattr(boarddoor, "READS_PER_MIN", 10 ** 6)        # asked all the while the crowd comes
+
+    async def main():
+        async with opened(door) as folder:
+            # The admin's daemon as their phone meets it, in the same loop.
+            front = uvicorn.Server(uvicorn.Config(world.srv.app, host="127.0.0.1", port=0, lifespan="off",
+                                                  log_config=None))
+            front.capture_signals = contextlib.nullcontext
+            serving = asyncio.create_task(front.serve())
+            await until(lambda: front.started)
+            url = f"http://127.0.0.1:{front.servers[0].sockets[0].getsockname()[1]}/health"
+            mine = door.opened[ME].server.server_state.connections
+
+            def files() -> int:
+                return len(os.listdir("/dev/fd"))
+
+            async def others_are_served():
+                async with asyncio.timeout(10):
+                    async with httpx.AsyncClient() as phone:
+                        assert (await phone.get(url)).json()["ok"] is True
+                    assert "items" in await world.call("board.snapshot", {}, ADMIN)
+                    assert "items" in await boarddoor.forward(str(folder / f"{OTHER}.sock"), "board.snapshot", {})
+            await others_are_served()
+            before, most, held = files(), 0, 0
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-c", CROWD, str(folder / f"{ME}.sock"), str(crowd),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            try:
+                coming = asyncio.create_task(proc.stdout.readline())
+                while not coming.done():
+                    most, held = max(most, files() - before), max(held, len(mine))
+                    await others_are_served()
+                assert coming.result() == b"all in\n"
+                await until(lambda: files() - before < 2 * few)
+                assert held <= few and len(mine) == few, "what is held, of all that came"
+                # The few not yet looked at, and the few being closed, come on top for a moment.
+                assert most < 10 * few < crowd
+                await others_are_served()
+                # Their own daemon is not shut out by it: the longest silent one makes room.
+                assert "items" in await boarddoor.forward(str(folder / f"{ME}.sock"), "board.snapshot", {})
+                await until(lambda: len(mine) == few - 1)
+            finally:
+                proc.kill()
+                await proc.communicate()
+            await until(lambda: not mine)
+
+            # All of them in the middle of a request: the new one is closed, and
+            # they are answered.
+            body = json.dumps(READ).encode()
+            busy = [await asyncio.open_unix_connection(str(folder / f"{ME}.sock")) for _ in range(few)]
+            for _, writer in busy:
+                writer.write(head(len(body)))
+            await until(lambda: len(mine) == few and not any(c.idle for c in mine))
+            reader, writer = await asyncio.open_unix_connection(str(folder / f"{ME}.sock"))
+            assert await hung_up(reader) == b""
+            writer.close()
+            for reader, writer in busy:
+                writer.write(body)
+                assert b'"type": "ok"' in await hung_up(reader)
+                writer.close()
+            front.should_exit = True
+            await serving
+    run(main())
+
+
+# ── 9 ────────────────────────────────────────────────────────────────────────
+
+def test_a_request_that_does_not_end_is_closed_and_costs_nothing(world, door, monkeypatch):  # noqa: F811
+    assert boarddoor.HEAD_S <= 5 and boarddoor.MAX_HEAD <= 16 * 1024
+
+    async def pour(path, start: bytes, piece: bytes) -> int:
+        """Send `start`, then `piece` again and again: how much of 32 MB went in."""
+        loop, sent = asyncio.get_running_loop(), 0
+        with socket.socket(socket.AF_UNIX) as c:
+            c.setblocking(False)
+            async with asyncio.timeout(20):
+                await loop.sock_connect(c, str(path))
+                with contextlib.suppress(ConnectionError):
+                    await loop.sock_sendall(c, start)
+                    while sent < 32 << 20:
+                        await loop.sock_sendall(c, piece)
+                        sent += len(piece)
+        return sent
+
+    async def main():
+        async with opened(door) as folder:
+            path, body = folder / f"{ME}.sock", json.dumps(READ).encode()
+            mine = door.opened[ME].server.server_state.connections
+            # Too long. With the clock out of it, what is not taken is not kept.
+            with monkeypatch.context() as m:
+                m.setattr(boarddoor, "HEAD_S", 600.0)
+                for start, piece in ((b"POST /", b"a" * 8192),                                  # the address
+                                     (b"POST /rpc HTTP/1.1\r\nx: ", b"a" * 8192),               # one header
+                                     (b"POST /rpc HTTP/1.1\r\n", b"x: " + b"a" * 94 + b"\r\n"),  # many
+                                     (b"POST /rpc HTTP/1.1\r\nhost: board\r\ntransfer-encoding: chunked\r\n\r\n",
+                                      b"f" * 8192)):                                            # a chunk's size
+                    tracemalloc.start()
+                    now, _ = tracemalloc.get_traced_memory()
+                    sent = await pour(path, start, piece)
+                    grew = tracemalloc.get_traced_memory()[1] - now
+                    tracemalloc.stop()
+                    assert sent < 1 << 20 and grew < 4 << 20, (start, sent, grew)
+                    await until(lambda: not mine)
+                # One that has an end, and is here whole, is measured as well.
+                for size, answered in ((boarddoor.MAX_HEAD - 1024, True), (boarddoor.MAX_HEAD + 2048, False)):
+                    reader, writer = await asyncio.open_unix_connection(str(path))
+                    writer.write(head(len(body), b"x: " + b"a" * size + b"\r\n") + body)
+                    assert (b'"type": "ok"' in await hung_up(reader)) is answered, size
+                    writer.close()
+            # Too slow: silent, or a byte now and then.
+            monkeypatch.setattr(boarddoor, "HEAD_S", 0.5)
+            for drip in (b"", b"P" * 10000):
+                reader, writer = await asyncio.open_unix_connection(str(path))
+                began, end = time.monotonic(), asyncio.create_task(hung_up(reader))
+                for at in range(len(drip)):
+                    if end.done():
+                        break
+                    writer.write(drip[at:at + 1])
+                    await asyncio.sleep(0.02)
+                assert await end == b"" and time.monotonic() - began > 0.4
+                writer.close()
+            # A connection is for one request: a second has no clock of its own to outwait.
+            reader, writer = await asyncio.open_unix_connection(str(path))
+            writer.write((head(len(body)) + body) * 2)
+            said = await hung_up(reader)
+            assert said.count(b"HTTP/1.1 ") == 1 and b'"type": "ok"' in said
+            writer.close()
+            # An answer nobody reads is not kept for them either.
+            monkeypatch.setattr(boarddoor, "WHOLE_S", 1.0)
+
+            async def much(dev, d):
+                return {"pad": "x" * (4 << 20)}
+            monkeypatch.setattr(world.srv, "h_board_snapshot", much)
+            with socket.socket(socket.AF_UNIX) as c:
+                c.connect(str(path))
+                c.sendall(head(len(body)) + body)
+                await until(lambda: any(w.transport.get_write_buffer_size() for w in mine))
+                await until(lambda: not mine)
+    run(main())
+
+
+# ── 10 ───────────────────────────────────────────────────────────────────────
+
+def test_reading_the_board_is_limited_per_person(world, door, monkeypatch):      # noqa: F811
+    # A client with an item open asks for both, every four seconds (`BOARD_POLL_MS`).
+    assert 4 * 2 * 15 <= boarddoor.READS_PER_MIN <= 120
+
+    async def main():
+        async with opened(door) as folder:
+            product = world.board.create_project("Divan", repos=[str(world.root / "divan")])
+
+            async def ask(name, typ, **data):
+                try:
+                    return await boarddoor.forward(str(folder / f"{name}.sock"), typ, data)
+                except Err as no:
+                    return no.code
+            item = (await ask(ME, "board.item.create", project_id=product["id"], title="One"))["item"]["id"]
+            rev = (await ask(ME, "board.snapshot"))["rev"]
+            assert (await ask(ME, "board.item.get", item_id=item))["item"]["title"] == "One"
+            for n in range(2, boarddoor.READS_PER_MIN):
+                assert "rev" in await ask(ME, "board.snapshot"), n
+            with monkeypatch.context() as m:
+                m.setattr(world.srv, "_board_fresh", None)      # the board itself is not asked
+                assert await ask(ME, "board.snapshot") == "rate_limited"
+                assert await ask(ME, "board.snapshot", since=rev) == "rate_limited"
+                assert await ask(ME, "board.item.get", item_id=item) == "rate_limited"
+            assert "items" in await ask(OTHER, "board.snapshot"), "one person's count is not another's"
+            assert (await ask(ME, "board.comment", item_id=item, text="hi"))["event"]["who"] == ME, "nor a change's"
+            real = time.monotonic
+            monkeypatch.setattr(boarddoor, "time", types.SimpleNamespace(monotonic=lambda: real() + 60))
+            assert "items" in await ask(ME, "board.snapshot"), "a minute later"
+    run(main())
+
+
+# ── 11 ───────────────────────────────────────────────────────────────────────
+
+def test_a_socket_answers_only_its_persons_own_processes(door, monkeypatch, caplog):
+    """This process owns both sockets and can connect to both, as the admin's
+    and root's can. Only one of them carries its own user's name."""
+    monkeypatch.setattr(boarddoor, "uid_of", UID_OF)
+
+    async def ask(path) -> bytes:
+        reader, writer = await asyncio.open_unix_connection(str(path))
+        body = json.dumps(READ).encode()
+        writer.write(head(len(body)) + body)
+        try:
+            return await hung_up(reader)
+        finally:
+            writer.close()
+
+    async def main():
+        async with opened(door) as folder:
+            mine, theirs = folder / f"{ME}.sock", folder / f"{OTHER}.sock"
+            assert b'"type": "ok"' in await ask(mine)
+            assert "refused" not in caplog.text
+            for _ in range(2):
+                assert await ask(theirs) == b""
+            assert caplog.text.count(f"a process of user {os.getuid()} was refused") == 1, "said once"
+            for uid in (os.getuid() + 1, 0 if os.getuid() else 1, None):    # another, root, not said
+                with monkeypatch.context() as m:
+                    m.setattr(boarddoor, "peer_uid", lambda sock: uid)
+                    assert await ask(mine) == b"", uid
+            assert b'"type": "ok"' in await ask(mine)
+            assert not door.opened[OTHER].server.server_state.total_requests
     run(main())

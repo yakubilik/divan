@@ -97,9 +97,14 @@ That is the product. What the design does is bound it.
   (`docs/MULTIUSER.md`), so they can use the company board on the admin's
   daemon without reaching its port. A socket is mode 0600 with one ACL entry
   naming its person: the system decides who connects, and which socket a
-  request arrived on is who sent it. Behind it are six `board.*` requests, acting
-  as that person, never as the admin. It defends nothing against an
-  administrator of the same Mac, who can become any user on it.
+  request arrived on is who sent it. The daemon checks the user of the process
+  at the other end as well, and closes a connection that is not that person's,
+  the admin's own and root's included. Behind it are six `board.*` requests,
+  acting as that person, never as the admin. What one person can use up of the
+  admin's daemon is bounded: 32 connections, 5 seconds and 16 KB for a request's
+  headers, 64 KB for its body, 30 seconds for all of it, 120 reads and 30 changes
+  a minute. It defends nothing against an administrator of the same Mac, who can
+  become any user on it.
 - *A tunnel you put in front of it yourself.* `docs/TUNNEL.md` describes
   reaching the panel from a browser that is not on the tailnet, through a
   Cloudflare tunnel. It moves the boundary: `bind` no longer decides who can

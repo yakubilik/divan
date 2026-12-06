@@ -69,12 +69,16 @@ export interface Place {
   /** The Havuz page's category (`/havuz?g=video`), or null for every group.
    *  Only on `/havuz`. */
   group: string | null;
+  /** The item open over the company board, by its own id: `QUI-66` is what it
+   *  is called, and changes when the item moves to another product. Only on
+   *  `/board`. */
+  item: string | null;
 }
 
 export const HOME: Place = {
   view: 'overview', project: null, tab: 'overview', card: null,
   chat: null, host: null, sub: null, ticket: null, machine: null,
-  range: null, search: null, workProject: null, group: null,
+  range: null, search: null, workProject: null, group: null, item: null,
 };
 
 /** The Machine pages that are about one computer — the one in focus — and so
@@ -113,6 +117,7 @@ const dec = (s: string) => { try { return decodeURIComponent(s); } catch { retur
  *  /chats                     the Chat place · /chats/<id> one chat
  *  /chats/new                 …with the empty composer New chat leaves there
  *  /panes                     several chats at once, tiled (the layout is this browser's)
+ *  /board                     the company board · /board/<id> with one item open over it
  *  /machine/accounts          a page of the Machine place
  *  /machine/terminal/ustabasi/42   …a part of one, and a ticket open on it
  *  /machine/on/cinema/preferences/tools   …about one computer, of several
@@ -128,7 +133,7 @@ const dec = (s: string) => { try { return decodeURIComponent(s); } catch { retur
  */
 export function pathOf(place: Place): string {
   if (place.view === 'panes') return '/panes';
-  if (place.view === 'board') return '/board';
+  if (place.view === 'board') return place.item ? `/board/${enc(place.item)}` : '/board';
   if (place.view === 'office') return '/office';
   if (place.view === 'chats') {
     if (place.chat) return `/chats/${enc(place.chat)}`;
@@ -211,7 +216,7 @@ export function readPlace(pathname: string, search = ''): Place {
       card: ((q.get('card') || '').trim().split(':').pop() || null),
       chat: (q.get('chat') || '').trim() || null,
       host, sub: null, ticket: null, machine: null, range: null, search: null, workProject: null,
-      group: null,
+      group: null, item: null,
     };
   }
 
@@ -221,7 +226,7 @@ export function readPlace(pathname: string, search = ''): Place {
     return { ...place, view: 'chats', chat: parts[1] ?? null };
   }
   if (parts[0] === 'panes') return { ...place, view: 'panes' };
-  if (parts[0] === 'board') return { ...place, view: 'board' };
+  if (parts[0] === 'board') return { ...place, view: 'board', item: parts[1] ?? null };
   if (parts[0] === 'office') return { ...place, view: 'office' };
   if (parts[0] === 'waiting') return { ...place, tab: 'waiting' };
   if (parts[0] === 'havuz') return { ...place, tab: 'havuz', group: (q.get('g') || '').trim() || null };
@@ -269,7 +274,7 @@ export function samePlace(a: Place, b: Place): boolean {
 
 const PLACE_KEYS: (keyof Place)[] = [
   'view', 'project', 'tab', 'card', 'chat', 'host', 'sub', 'ticket', 'machine',
-  'range', 'search', 'workProject', 'group',
+  'range', 'search', 'workProject', 'group', 'item',
 ];
 
 /** …and two that differ only in what is typed in the Work board's search box:
@@ -299,6 +304,7 @@ export function canonical(p: Place): Place {
       ...HOME, view: p.view, sub,
       ticket: p.view === 'terminal' && sub === 'ustabasi' ? p.ticket : null,
       machine: ABOUT_ONE.includes(p.view) ? p.machine : null,
+      item: p.view === 'board' ? p.item : null,
     };
   }
   if (!p.project && p.tab === 'work') {

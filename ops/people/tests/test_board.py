@@ -101,6 +101,9 @@ async def probe():
 OWN, THEIRS = "reach the company board through their own socket", f"use the board socket of {OTHER}"
 async def main():
     boarddoor.members = lambda group: [ME, OTHER]
+    # The door turns away whoever is not the socket's person, which would hide
+    # a socket that lets them in from the probe: here both people are this user.
+    boarddoor.uid_of = lambda name: os.getuid()
     cfg = Config.load()
     cfg.refresh_tunnel()
     cfg.board_door = str(DOOR)

@@ -736,6 +736,18 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 .dv-cb-row .end{flex:none;max-width:55%;margin-left:auto;display:flex;align-items:center;gap:12px}
 .dv-cb-row .label{height:22px;padding:0 9px;font-size:12px;line-height:22px}
 
+/* Its title is the link, and the link is the whole of it: what says more under
+   the pointer stands over that. */
+.dv-cb [data-item] h3 a{color:inherit;text-decoration:none;outline:0}
+.dv-cb [data-item] h3 a::after{content:"";position:absolute;inset:0;border-radius:inherit}
+.dv-cb-card h3 a::after{border-radius:var(--radius-md)}
+.dv-cb [data-item] h3 a:focus-visible::after{outline:2px solid var(--focus);outline-offset:2px}
+.dv-cb-row h3 a:focus-visible::after{outline-offset:-2px}
+@media (min-width:721px){.dv-cb [data-item] :is(.needs,.label,.dv-cb-disc,[data-who]){position:relative;z-index:1}}
+.dv-cb-card:hover,.dv-cb-row:hover{background:var(--glass-2)}
+.dv-cb-row:first-child{border-top-left-radius:var(--radius-md);border-top-right-radius:var(--radius-md)}
+.dv-cb-row:last-child{border-bottom-left-radius:var(--radius-md);border-bottom-right-radius:var(--radius-md)}
+
 /* Either: waiting for somebody, over, one that can be picked up, one in the air. */
 .dv-cb-card[data-needs]{box-shadow:0 0 0 1px var(--amber)}
 .dv-cb [data-over] h3{color:var(--ink-2)}
@@ -753,9 +765,9 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 /* quick create (components/BoardCreate.tsx) */
 .dv-cb-new{margin:0;min-height:0;display:flex;flex-direction:column;color:var(--ink)}
 .dv-cb-new .words{flex:0 1 auto;min-height:0;overflow-y:auto;padding:18px 22px 4px;display:flex;flex-direction:column;gap:6px}
-.dv-root .dv-cb-new :is(input,textarea):focus-visible{outline:0}
-.dv-cb-new input,.dv-cb-new textarea{appearance:none;box-sizing:border-box;width:100%;margin:0;padding:0;border:0;background:transparent;font:inherit;color:var(--ink)}
-.dv-cb-new ::placeholder{color:var(--ink-3);opacity:1}
+.dv-root :is(.dv-cb-new,.dv-cb-word,.dv-cb-peek .say) :is(input,textarea):focus-visible{outline:0}
+.dv-cb-new input,.dv-cb-new textarea,.dv-cb-word input,.dv-cb-peek textarea{appearance:none;box-sizing:border-box;width:100%;margin:0;padding:0;border:0;background:transparent;font:inherit;color:var(--ink)}
+:is(.dv-cb-new,.dv-cb-peek) ::placeholder{color:var(--ink-3);opacity:1}
 .dv-cb-new [name=title]{flex:none;height:38px;font-size:19px;font-weight:600;letter-spacing:-.01em}
 .dv-cb-new textarea{flex:none;resize:none;font-size:14.5px;line-height:1.55}
 .dv-cb-new .english{flex:none;height:38px;padding:0 12px;border-radius:var(--radius-sm);box-shadow:inset 0 0 0 1px var(--hairline);font-size:14px}
@@ -769,9 +781,9 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 button.dv-cb-chip{cursor:pointer}
 button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(--hairline)}
 .dv-cb-chip .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dv-cb-new .dv-menu button span.dv-cb-choice{display:flex;align-items:center;gap:10px}
-.dv-cb-new .dv-menu .dv-cb-choice>:not(.t){flex:none}
-.dv-cb-new .dv-menu .dv-cb-choice>.t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dv-cb-chipslot .dv-menu button span.dv-cb-choice{display:flex;align-items:center;gap:10px}
+.dv-cb-chipslot .dv-menu .dv-cb-choice>:not(.t){flex:none}
+.dv-cb-chipslot .dv-menu .dv-cb-choice>.t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dv-cb-word{flex:none;height:36px;padding:0 10px;display:flex;align-items:center;gap:10px;color:var(--ink-3)}
 .dv-cb-word input{flex:1;min-width:0;font-size:13px}
 .dv-cb-new .who{display:inline-flex;box-sizing:border-box;height:30px;padding:2px;border-radius:var(--radius-pill);box-shadow:inset 0 0 0 1px var(--hairline)}
@@ -782,6 +794,98 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-new .foot .dv-btn{flex:none;height:34px;padding:0 16px;font-size:13.5px}
 .dv-cb-new .foot .dv-btn:disabled{opacity:.45;cursor:default}
 
+/* One item, open over the board (components/BoardPeek.tsx). Nothing in it grows
+   downward: the words give way to the activity, the activity has what is left,
+   and the comment box is at the foot of both. Where the window is too short for
+   that, what is over the activity scrolls as one. */
+.dv-cb-over{position:fixed;inset:0;z-index:40}
+.dv-cb-peek{position:absolute;top:8px;right:8px;bottom:8px;box-sizing:border-box;width:900px;max-width:calc(100% - 16px);border-radius:var(--radius-lg);background:var(--glass-strong);box-shadow:0 0 0 1px var(--hairline),var(--shadow-float);display:flex;flex-direction:column;overflow:hidden;font-size:14px;color:var(--ink)}
+.dv-root .dv-cb-peek:focus-visible{outline:0}
+.dv-cb-peek header{flex:none;height:52px;box-sizing:border-box;padding:0 10px 0 24px;border-bottom:1px solid var(--glass-edge);display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-3)}
+.dv-cb-peek header .in{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2)}
+.dv-cb-peek header i{font-style:normal}
+.dv-cb-peek header .ref{flex:none;font:400 12px/1 var(--font-mono);color:var(--ink)}
+.dv-cb-peek .tools{flex:none;margin-left:auto;display:flex;gap:8px}
+.dv-cb-peek .tool{flex:none;width:34px;height:34px;padding:0;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--ink-2);display:grid;place-items:center}
+.dv-cb-peek .tool:is(:hover,[aria-expanded="true"]){background:var(--hairline);color:var(--ink)}
+.dv-cb-peek .body{flex:1;min-height:0;display:flex}
+.dv-cb-peek .main{flex:1;min-width:0;box-sizing:border-box;padding:24px 28px 20px;display:flex;flex-direction:column;gap:20px}
+.dv-cb-peek .top{display:contents}
+.dv-cb-peek h1{flex:none;font-size:22px;line-height:1.3;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
+.dv-cb-peek .words{flex:0 1 auto;min-height:0;overflow-y:auto;margin:-10px -2px -2px;padding:2px;display:flex;flex-direction:column;gap:12px}
+.dv-cb-peek .words>*{flex:none}
+.dv-cb-peek .words:empty{display:none}
+.dv-cb-peek .said{font-size:14.5px;line-height:1.6;color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.dv-cb-peek .said a{display:inline;color:var(--ink);text-decoration:underline;text-underline-offset:2px}
+.dv-cb-peek .agent summary{width:fit-content;display:flex;align-items:center;gap:6px;list-style:none;font-size:13px;line-height:20px;font-weight:500;color:var(--ink-3);cursor:pointer}
+.dv-cb-peek .agent summary::-webkit-details-marker{display:none}
+.dv-cb-peek .agent summary:hover{color:var(--ink)}
+.dv-cb-peek .agent[open] summary svg{transform:rotate(90deg)}
+.dv-cb-peek .agent h2{margin:12px 0 4px;font-size:12px;line-height:16px;font-weight:500;color:var(--ink-3)}
+.dv-cb-peek .agent :is(.said,li){font-size:13.5px;line-height:1.55;color:var(--ink-2);overflow-wrap:anywhere}
+.dv-cb-peek .agent ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
+
+/* what is asked of somebody */
+.dv-cb-peek .ask{flex:none;border-radius:var(--radius-md);background:var(--glass-1);box-shadow:0 0 0 1px var(--amber);padding:16px 18px;display:flex;flex-direction:column;gap:14px}
+.dv-cb-peek .ask .q{max-height:136px;overflow-y:auto;font-size:15px;line-height:1.5;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}
+.dv-cb-peek .ask fieldset{min-width:0;margin:0;padding:0;border:0;display:flex;flex-wrap:wrap;gap:8px}
+.dv-cb-peek .ask fieldset button{min-height:34px}
+.dv-cb-peek .ask fieldset:disabled button{opacity:.45;cursor:default}
+.dv-cb-peek .waiting{display:flex;align-items:center;gap:8px;font-size:13.5px;line-height:20px;color:var(--ink-2)}
+.dv-cb-peek .refused{font-size:13px;line-height:1.4;color:var(--red);overflow-wrap:anywhere}
+
+/* what happened */
+.dv-cb-peek .activity{flex:1 1 0;min-height:clamp(120px,20vh,200px);display:flex;flex-direction:column;gap:8px}
+.dv-cb-peek .activity h2{flex:none;font-size:14px;line-height:20px;font-weight:600}
+.dv-cb-peek .log{position:relative;flex:1;min-height:0;border:solid var(--glass-edge);border-width:1px 0}
+.dv-cb-peek .lines{position:absolute;inset:0;overflow-y:auto;overflow-anchor:none}
+.dv-cb-peek .lines:focus-visible{outline-offset:-2px}
+.dv-cb-peek .lines ol{margin:0;padding:8px 4px 10px 0;list-style:none;display:flex;flex-direction:column;gap:2px}
+.dv-cb-peek time{margin-left:8px;font:400 11.5px/1 var(--font-mono);color:var(--ink-3);white-space:nowrap}
+.dv-cb-peek li b{font-weight:500;color:var(--ink)}
+.dv-cb-peek .event{padding:5px 0 5px 4px;display:flex;gap:10px;font-size:13px;line-height:20px;color:var(--ink-2)}
+.dv-cb-peek .event>i{flex:none;width:16px;text-align:center;font-style:normal;font-size:10px}
+.dv-cb-peek .event p{min-width:0;overflow-wrap:anywhere}
+.dv-cb-peek .event .note{display:block;white-space:pre-wrap;color:var(--ink)}
+.dv-cb-peek .comment{padding:8px 0;display:flex;gap:10px}
+.dv-cb-peek .comment>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.dv-cb-peek .comment .by{font-size:13.5px;line-height:18px}
+.dv-cb-peek .comment .by b{font-weight:600}
+.dv-cb-peek .comment .text{padding:11px 14px;border-radius:var(--radius-md);background:var(--glass-1);box-shadow:inset 0 0 0 1px var(--glass-edge);font-size:14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.dv-cb-peek :is(.comment[data-mine],.say)>.dv-cb-letter{background:var(--ink);color:var(--on-ink)}
+.dv-cb-peek .log>.tool{position:absolute;right:8px;bottom:8px;border-radius:50%;background:var(--glass-2);box-shadow:0 0 0 1px var(--hairline),var(--shadow-float)}
+
+/* saying something */
+.dv-cb-peek .say{flex:none;margin:0;display:flex;align-items:flex-start;gap:10px}
+.dv-cb-peek .say>div{flex:1;min-width:0;border-radius:var(--radius-md);background:var(--glass-1);box-shadow:inset 0 0 0 1px var(--hairline);display:flex;flex-direction:column}
+.dv-cb-peek .say>div:focus-within{box-shadow:inset 0 0 0 1px var(--ink-3)}
+.dv-cb-peek textarea{height:58px;padding:12px 14px 4px;resize:none;font-size:14px;line-height:21px}
+.dv-cb-peek .say .foot{padding:6px 8px 8px;display:flex;align-items:center;gap:8px}
+.dv-cb-peek .say .refused{flex:1;min-width:0;padding-left:6px}
+.dv-cb-peek .say .dv-btn{flex:none;padding:0 14px;font-size:13px}
+.dv-cb-peek .say .dv-btn:disabled{opacity:.45;cursor:default}
+
+/* the properties */
+.dv-cb-peek .side{flex:none;width:236px;box-sizing:border-box;overflow-y:auto;padding:22px 16px 20px 20px;border-left:1px solid var(--glass-edge);display:flex;flex-direction:column;gap:12px}
+.dv-cb-peek dl{margin:0;display:flex;flex-direction:column;gap:6px}
+.dv-cb-peek .property{display:flex;gap:8px}
+.dv-cb-peek dt{flex:none;width:68px;font-size:13px;line-height:32px;color:var(--ink-3)}
+.dv-cb-peek dd{flex:1;min-width:0;min-height:32px;margin:0;display:flex;align-items:center;gap:8px}
+.dv-cb-peek dd>.needs{margin-left:auto}
+.dv-cb-peek .value{min-width:0;display:flex;align-items:center;gap:8px;padding-left:8px;font-size:13px;line-height:20px}
+.dv-cb-peek .value .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-cb-peek .value[data-quiet]{color:var(--ink-3)}
+.dv-cb-peek .value[data-code]{font:400 12px/20px var(--font-mono)}
+.dv-cb-peek .side .dv-cb-chip{height:auto;min-height:32px;padding:0 8px;border-radius:var(--radius-sm);box-shadow:none;line-height:20px;text-align:left}
+.dv-cb-peek .tags{padding-left:8px}
+.dv-cb-peek .tags,.dv-cb-peek .side .dv-cb-chip:has(.label){display:flex;flex-wrap:wrap;gap:4px}
+.dv-cb-peek .side .dv-cb-chip:has(.label){padding-block:4px}
+.dv-cb-peek .label{max-width:100%;height:22px;padding:0 9px;font-size:12px;line-height:22px}
+
+@media (max-height:740px){
+  .dv-cb-peek .top{flex:0 1 auto;min-height:0;overflow-y:auto;margin:-2px;padding:2px;display:flex;flex-direction:column;gap:20px}
+  .dv-cb-peek .words{flex:none}
+}
 @media (max-width:860px){
   .dv-cb{flex-direction:column}
   .dv-cb-projects{flex:none;flex-direction:row;gap:6px;overflow-x:auto;padding:12px 16px 4px}
@@ -796,5 +900,15 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-toggle{height:52px}
   .dv-cb-pill,.dv-cb-chip,.dv-cb-col .dv-cb-head{height:44px}
   .dv-cb-new .who{height:44px;padding:0}
+  /* One thing under another, scrolled as one; the activity keeps its height. */
+  .dv-cb-peek header{padding-left:16px}
+  .dv-cb-peek .tools{gap:0}
+  .dv-cb-peek .body{flex-direction:column;overflow-y:auto}
+  .dv-cb-peek .main{flex:none;width:100%;min-height:calc(100% - 48px);padding:16px 16px 12px;gap:14px}
+  .dv-cb-peek .top{display:contents}
+  .dv-cb-peek .words{flex:none;margin-top:-6px}
+  .dv-cb-peek .activity{flex:1 0 300px}
+  .dv-cb-peek .side{width:100%;overflow:visible;padding:12px 16px;border:solid var(--glass-edge);border-width:1px 0 0}
+  .dv-cb-peek .said a{min-height:0;min-width:0}
 }
 @media (prefers-reduced-motion:reduce){.dv-cb *{transition:none!important}}

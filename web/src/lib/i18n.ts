@@ -804,6 +804,19 @@ const en = {
   boardNeeds: 'Needs {name}',
   boardTitle: 'Title', boardEnglishTitle: 'English title', boardAddDescription: 'Add description',
   boardWhoDoesIt: 'Who does it', boardPerson: 'Person', boardNewLabel: 'New label',
+  // …an item open over it (components/BoardPeek.tsx), and what happened to it
+  boardOpenFull: 'Open full page', boardCopyRef: 'Copy {ref}',
+  boardActivity: 'Activity', boardNewest: 'Newest', boardLeaveComment: 'Leave a comment',
+  boardWaitingFor: 'Waiting for {name}', boardApprove: 'Approve', boardReject: 'Reject', boardReason: 'Reason',
+  boardDidCreate: 'created the item', boardDidMove: 'moved it to {column}',
+  boardDidAssign: 'assigned it to {name}', boardDidUnassign: 'removed the assignee',
+  boardDidPriority: 'set the priority to {priority}',
+  boardDidLabel: 'set the labels to {labels}', boardDidUnlabel: 'removed the labels',
+  boardDidRequest: 'asked to put it live', boardDidApprove: 'approved the request', boardDidReject: 'rejected the request',
+  boardDidQueue: 'took it into the queue', boardDidGoLive: 'put it live',
+  boardDidBuild: 'finished the build', boardDidNotBuild: 'could not finish the build', boardDidAsk: 'asked a question',
+  boardDidPassTests: 'passed the tests', boardDidFailTests: 'found failing tests',
+  boardDidPass: 'passed the check', boardDidSendBack: 'sent it back',
   // lib/chat-list.ts
   chatlistBackground: 'Background',
   // lib/compose.ts
