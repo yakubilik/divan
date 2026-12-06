@@ -280,7 +280,7 @@ def test_a_built_file_is_kept_for_a_year_and_nothing_else_is():
     gate = g()
 
     async def plane(req):
-        if "if-none-match" in req.headers:
+        if "if-none-match" in req.headers or "if-modified-since" in req.headers:
             return httpx.Response(304, headers={"etag": '"a"'}, stream=httpx.ByteStream(b""))
         if req.url.path.endswith(".html"):
             return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html></html>")
@@ -312,7 +312,8 @@ def test_a_built_file_is_kept_for_a_year_and_nothing_else_is():
                  "/god-mode/assets/root-CzK3JmXp.js", "/spaces/assets/root-CzK3JmXp.js"):
         assert answer(path) == (200, gw.KEEP_ASSET), path
     # A copy the browser kept before is sent again whole, now kept for a year.
-    assert answer("/assets/root-CzK3JmXp.js", (b"if-none-match", b'"a"')) == (200, gw.KEEP_ASSET)
+    for asked in ((b"if-none-match", b'"a"'), (b"if-modified-since", b"Sat, 05 Dec 2026 23:51:00 GMT")):
+        assert answer("/assets/root-CzK3JmXp.js", asked) == (200, gw.KEEP_ASSET), asked
     # Uploads, pages, the API, a cookie, a miss, and a path that only looks
     # like a built file until Plane reads it are never kept.
     for path in ("/api/assets/v2/workspaces/x/a.png", "/assets/index.html", "/api/users/me/",
