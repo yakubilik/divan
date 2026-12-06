@@ -763,10 +763,14 @@ def test_a_product_of_the_persons_own_keeps_its_slug_and_key(
             srv, ask = persons_daemon(folder / f"{ME}.sock")
             srv.cfg.allowed_roots = [str(tmp_path)]
             own = srv.db.divan.create_project("My grikoc", slug="grikoc")
+            mine = srv.db.divan.create_project("Diving log")
             await srv.sync_company()
             got = await listed(ask)
-            assert set(got) == {own["id"], divan["id"]}
+            assert set(got) == {own["id"], mine["id"], divan["id"]}
             assert (got[own["id"]]["name"], got[own["id"]]["company"]) == ("My grikoc", False)
+            # Only the key taken: the company's product still comes, without one.
+            assert (got[mine["id"]]["key"], got[divan["id"]]["key"]) == ("DIV", "")
+            assert got[divan["id"]]["company"]
     run(main())
 
 

@@ -620,9 +620,10 @@ allowed roots whose `origin` ends in one of the product's `repos` names (a mirro
 `/opt/repos/<name>.git`, or the code host's). So the home page lists them and a
 chat at work in such a clone is filed under its product, a chat filed before the
 clone was there included. On the relay they are read-only: `divan.project.update`
-of one is `company_project`, and creating one with its name or slug is
+of one is `company_project`, and creating a product with one's slug is
 `bad_project`. A product the admin no longer lists is archived there, not deleted;
-one whose slug or key a product of the person's own already has is left out. While
+one whose slug a product of the person's own already has is left out, and one
+whose key it has comes without a key. While
 the socket does not answer, the products stay as they were last seen.
 
 On the socket it is HTTP: `POST /rpc` with `{type, data}`, at most 64 KB, answered

@@ -2429,8 +2429,10 @@ class Board:
         folders are this person's own clones of the product's repositories:
         `clones` is repository name -> paths here. A product the admin no
         longer has is archived rather than deleted, so a chat filed under it
-        keeps its name. One that would take the slug or key of a product of
-        this daemon's own is left out, and that product stays as it is.
+        keeps its name. One that would take the slug of a product of this
+        daemon's own is left out, and that product stays as it is; one that
+        would only take its key comes without a key here (the person's own
+        product got it first, and the company board numbers the cards).
         """
         changed, seen = False, set()
         with self._lock:
@@ -2440,6 +2442,9 @@ class Board:
                 if row is not None and not row["company"]:
                     continue
                 said = {k: p[k] for k in ("name", "slug", "key", "summary", "kind", "sort")}
+                if said["key"] and self._c.execute("SELECT 1 FROM projects WHERE key=? AND id!=?",
+                                                   (said["key"], p["id"])).fetchone():
+                    said["key"] = ""
                 try:
                     if row is None:
                         now = time.time()
