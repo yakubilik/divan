@@ -108,5 +108,80 @@ class RacPushTest(unittest.TestCase):
         self.assertNotIn(r.returncode, notify.PUSH_ABSENT)
 
 
+class LanguageTest(unittest.TestCase):
+    """A phone shown in Turkish reads what happened in its pack's words; the
+    rest of the banner (ticket number, title) and every English phone are as
+    before. The pack here is made up, in a temporary folder."""
+
+    def test_each_phone_hears_what_happened_in_its_own_language(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ustabasi-racpush-lang-"))
+        record = tmp / "sent.jsonl"
+        pkg = tmp / "divan"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("")
+        (pkg / "config.py").write_text("""
+class _Device:
+    def __init__(self, token, lang):
+        self.push_token, self.lang = token, lang
+
+class Config:
+    @staticmethod
+    def load():
+        c = Config()
+        c.devices = {"a": _Device("ExponentPushToken[tr]", "tr"), "b": _Device("ExponentPushToken[en]", "en"),
+                     "c": _Device("ExponentPushToken[old]", None)}
+        return c
+""")
+        (pkg / "push.py").write_text(f"""
+import json
+async def send_push(tokens, title, body, data=None):
+    with open({str(record)!r}, "a") as f:
+        f.write(json.dumps({{"tokens": tokens, "title": title, "body": body}}) + "\\n")
+""")
+        (pkg / "lang.py").write_text("""
+def load(lang, name):
+    return {"ustabasi_push": {"blocked": "ANSWER-x"}} if (lang, name) == ("tr", "daemon/server") else {}
+""")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env["PYTHONPATH"] = str(tmp)
+        try:
+            # `blocked` has words in the pack; `done` has none, so every phone reads English.
+            for kind, words in (("blocked", "ANSWER-x"), ("done", None)):
+                record.unlink(missing_ok=True)
+                r = subprocess.run([sys.executable, str(SCRIPT)], input=notify._rac_payload(7, "a ticket", kind),
+                                   text=True, capture_output=True, env=env, cwd=str(tmp))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                sent = {tuple(x["tokens"]): x["body"] for x in map(json.loads, record.read_text().splitlines())}
+                english = f"a ticket — {notify.PUSH_LINE[kind]}"
+                everyone = ("ExponentPushToken[tr]", "ExponentPushToken[en]", "ExponentPushToken[old]")
+                self.assertEqual(sent, {everyone[:1]: f"a ticket — {words}", everyone[1:]: english}
+                                 if words else {everyone: english})
+            # A title too long for the banner is shortened; the words for what
+            # happened stay whole, so the phone in Turkish still reads its own.
+            record.unlink(missing_ok=True)
+            payload = notify._rac_payload(7, "x" * 300, "blocked")
+            self.assertEqual(json.loads(payload)["line"], notify.PUSH_LINE["blocked"])
+            self.assertLessEqual(len(json.loads(payload)["body"]), notify.PUSH_BODY_MAX)
+            r = subprocess.run([sys.executable, str(SCRIPT)], input=payload,
+                               text=True, capture_output=True, env=env, cwd=str(tmp))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            sent = {x["tokens"][0]: x["body"] for x in map(json.loads, record.read_text().splitlines())}
+            self.assertTrue(sent["ExponentPushToken[tr]"].endswith("… — ANSWER-x"), sent)
+            self.assertTrue(sent["ExponentPushToken[en]"].endswith(f"… — {notify.PUSH_LINE['blocked']}"), sent)
+            self.assertTrue(all(len(b) <= notify.PUSH_BODY_MAX for b in sent.values()), sent)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class PushBodyTest(unittest.TestCase):
+    def test_fits_and_keeps_the_line(self):
+        self.assertEqual(notify.push_body("a ticket", "done"), "a ticket — done")
+        long = notify.push_body("y" * 500, "needs an answer")
+        self.assertEqual(len(long), notify.PUSH_BODY_MAX)
+        self.assertTrue(long.endswith("… — needs an answer"))
+        self.assertEqual(notify.push_body("", "done"), "done")
+
+
 if __name__ == "__main__":
     unittest.main()

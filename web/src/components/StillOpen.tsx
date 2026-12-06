@@ -24,12 +24,13 @@
 import { useState } from 'react';
 import { uptime } from '../lib/format';
 import { addOpenItem, commentOpenItem, setOpenItem } from '../lib/actions';
-import { NOTHING_OPEN, openLine, openRows, type OpenRow } from '../lib/project';
+import { nothingOpen, openLine, openRows, type OpenRow } from '../lib/project';
 import { RADIUS, T } from '../lib/theme';
 import { useDivanStore, type MergedProject } from '../lib/divan';
 import type { DivanOpenState } from '../lib/protocol';
 import { Button, Card } from '../ui/divan';
 import { DictatingComposer } from './Mic';
+import { t } from '../lib/i18n';
 
 /** The states a person can move an item between from here, in the order a
  *  thing travels through them. `done` is the press on the card itself. */
@@ -40,9 +41,9 @@ const STATE_KIND: Record<string, string> = { blocked: 'stuck', waiting: 'ask', t
 const SMALL: React.CSSProperties = { height: 30, padding: '0 12px' };
 
 const MOVES: { state: DivanOpenState; word: string }[] = [
-  { state: 'blocked', word: 'Blocked' },
-  { state: 'waiting', word: 'Waiting' },
-  { state: 'todo', word: 'To do' },
+  { state: 'blocked', get word() { return t('projectBlocked'); } },
+  { state: 'waiting', get word() { return t('projectWaiting'); } },
+  { state: 'todo', get word() { return t('projectToDo'); } },
 ];
 
 export function StillOpen({ project: p, now }: { project: MergedProject; now: number }) {
@@ -62,7 +63,7 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
       await go;
       if (host) void useDivanStore.getState().load(host);
     } catch (e: any) {
-      setFailed(e?.message ?? 'That did not reach the computer');
+      setFailed(e?.message ?? t('chatPaneThatDidNotReach'));
     }
   };
 
@@ -72,11 +73,11 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
       <div className="dv-sec" style={{ margin: 0 }}>
-        <h3>Still open</h3>
+        <h3>{t('stillOpeStillOpen')}</h3>
         {!!openLine(rows) && <span className="dv-meta">{openLine(rows)}</span>}
         {!!id && (
           <button type="button" className="dv-btn dv-btn--ghost dv-hit" style={{ height: 28, marginLeft: openLine(rows) ? 0 : 'auto' }}
-            onClick={() => setWriting((w) => !w)}>{writing ? 'Cancel' : '+ Add'}</button>
+            onClick={() => setWriting((w) => !w)}>{writing ? t('cancel') : t('stillOpeAdd')}</button>
         )}
       </div>
 
@@ -91,7 +92,7 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
 
       {!rows.length && !writing && (
         <p style={{ margin: 0, fontSize: 13.5, lineHeight: '20px', color: 'var(--ink-2)' }}>
-          Nothing is waiting — that anybody has said. {NOTHING_OPEN}
+          {t('stillOpeNothingIsWaitingThat', { v1: nothingOpen() })}
         </p>
       )}
 
@@ -105,7 +106,7 @@ export function StillOpen({ project: p, now }: { project: MergedProject; now: nu
           for it: a beta is partly described by the list it got through. */}
       {!!done.length && (
         <>
-          <div className="dv-meta" style={{ paddingTop: 4 }}>{done.length} settled</div>
+          <div className="dv-meta" style={{ paddingTop: 4 }}>{t('stillOpeSettled', { length: done.length })}</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {done.map((r) => (
               <Item key={r.key} row={r} onWrite={write} host={host} projectId={id} />
@@ -142,7 +143,7 @@ function Item({ row: r, onWrite, host, projectId }: {
     // is not a thing a browser will let either of them be.
     <div
       role="button" tabIndex={0} aria-expanded={open}
-      title={open ? 'Close the thread' : 'Open the thread'}
+      title={open ? t('stillOpeCloseTheThread') : t('stillOpeOpenTheThread')}
       onClick={toggle}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
@@ -191,11 +192,11 @@ function Item({ row: r, onWrite, host, projectId }: {
             ))}
             {!r.done && (
               <button type="button" className="dv-btn dv-hit" style={SMALL}
-                onClick={() => onWrite(setOpenItem(host!, projectId!, r.id, { state: 'done' }))}>Done</button>
+                onClick={() => onWrite(setOpenItem(host!, projectId!, r.id, { state: 'done' }))}>{t('loginDone')}</button>
             )}
             {r.done && (
               <button type="button" className="dv-btn dv-hit" style={SMALL}
-                onClick={() => onWrite(setOpenItem(host!, projectId!, r.id, { state: 'todo' }))}>Reopen</button>
+                onClick={() => onWrite(setOpenItem(host!, projectId!, r.id, { state: 'todo' }))}>{t('stillOpeReopen')}</button>
             )}
           </span>
         )}
@@ -211,7 +212,7 @@ function Item({ row: r, onWrite, host, projectId }: {
           }}
         >
           {!r.comments.length && (
-            <div style={{ fontSize: 12.5, color: 'var(--ink-3)' }}>Nothing said about this one yet.</div>
+            <div style={{ fontSize: 12.5, color: 'var(--ink-3)' }}>{t('stillOpeNothingSaidAboutThis')}</div>
           )}
           {r.comments.map((m, i) => (
             <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
@@ -222,7 +223,7 @@ function Item({ row: r, onWrite, host, projectId }: {
           {can && (
             <DictatingComposer
               hostKey={host}
-              placeholder="Say something about this one…"
+              placeholder={t('stillOpeSaySomethingAboutThis')}
               value={said} onChange={setSaid}
               style={{ margin: 0 }}
               onSend={() => {
@@ -253,7 +254,7 @@ function Write({ onSave }: {
   return (
     <Card raised radius={RADIUS.tile} style={{ gap: 10, padding: '12px 14px' }}>
       <input
-        autoFocus type="text" value={title} placeholder="What is it, in one line"
+        autoFocus type="text" value={title} placeholder={t('stillOpeWhatIsItIn')}
         onChange={(e) => setTitle(e.target.value)}
         style={{
           width: '100%', boxSizing: 'border-box', background: T.s2, color: T.ink,
@@ -262,7 +263,7 @@ function Write({ onSave }: {
         }}
       />
       <textarea
-        value={body} rows={3} placeholder="What actually has to happen, and by whom"
+        value={body} rows={3} placeholder={t('stillOpeWhatActuallyHasTo')}
         onChange={(e) => setBody(e.target.value)}
         style={{
           width: '100%', boxSizing: 'border-box', background: T.s2, color: T.ink,
@@ -278,7 +279,7 @@ function Write({ onSave }: {
           />
         ))}
         <input
-          type="text" value={owner} placeholder="on whom (optional)"
+          type="text" value={owner} placeholder={t('stillOpeOnWhomOptional')}
           onChange={(e) => setOwner(e.target.value)}
           style={{
             flex: 1, minWidth: 0, background: 'transparent', color: T.ink, border: 'none',
@@ -286,7 +287,7 @@ function Write({ onSave }: {
           }}
         />
         <Button
-          small face="ink" label="Add" disabled={!title.trim()}
+          small face="ink" label={t('preferenAdd')} disabled={!title.trim()}
           onClick={() => onSave({ title: title.trim(), body: body.trim(), state, owner: owner.trim() })}
         />
       </div>

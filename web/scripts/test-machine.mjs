@@ -349,7 +349,8 @@ group('Terminals and Remote screen: the frames’ chrome, today’s behaviour');
     && !/<select/.test(screen.body),
     words(screen.body).slice(0, 160));
 
-  const source = src('src/screens/Screen.tsx');
+  // The words are in the panel's string table since the panel speaks more than English.
+  const source = src('src/screens/Screen.tsx') + src('src/lib/i18n.ts');
   ok('…and the line W15 draws under the picture says what the link is doing while it is live',
     ['live screen', 'latency ', 'quality auto', 'no audio'].every((w) => source.includes(w))
     && !has(screen.body, 'live screen'),

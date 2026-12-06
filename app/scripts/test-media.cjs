@@ -190,8 +190,11 @@ checks.push(['the close button puts it away too', (() => {
 })()]);
 
 // Opened from a bubble with no chat around it: its own viewer, of the message.
+// Its label in words, as a screen reader says it.
+R.words.real();
 const lone = R.render('light', h(media.VideoBubble, { item: PHONE_VIDEO, group }));
 checks.push(['a video bubble is pressable', R.presses().some((p) => p.label === 'video phone.mov') && lone.length > 0]);
+R.words.keys();
 
 RN.PanResponder.create = panPrev;
 Module._load = loadPrev;
