@@ -20,6 +20,7 @@ import { hostKey, useFleet } from '../lib/fleet';
 import type { HostConfig } from '../lib/protocol';
 import { copyText } from '../lib/clipboard';
 import { refusalText } from '../lib/refusal';
+import { t as tl } from '../lib/i18n';
 
 type StepState = 'done' | 'active' | 'todo';
 
@@ -116,7 +117,7 @@ function CodeBox({ text }: { text: string }) {
       </Quoted>
       <Button
         small face="outline" icon={copied ? P.check : P.copy}
-        label={copied ? 'Copied' : 'Copy'} onClick={copy}
+        label={copied ? tl('copied') : tl('copy')} onClick={copy}
       />
     </div>
   );
@@ -195,7 +196,7 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
     const cfg = parsePairing(text);
     if (!cfg) {
       setFromLink(false);
-      setError('Could not read that pairing link — it should be divan://pair?… or the QR’s JSON.');
+      setError(tl('onboardiCouldNotReadThat'));
       return;
     }
     setHost(cfg.host);
@@ -211,8 +212,8 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
   };
 
   const connect = () => {
-    if (!validAddr) { setError('Address is missing.'); return; }
-    if (!token.trim()) { setError('No token — paste the pairing link, or type it in.'); return; }
+    if (!validAddr) { setError(tl('onboardiAddressIsMissing')); return; }
+    if (!token.trim()) { setError(tl('onboardiNoTokenPasteThe')); return; }
     const cfg: HostConfig = {
       host: host.trim(), port: portNum, token: token.trim(),
       name: name.trim() || host.trim(), device_id: deviceId,
@@ -249,23 +250,23 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
         display: 'flex', flexDirection: 'column', gap: 16,
       }}>
         <SectionHeader
-          kind="page" title="Let’s finish setting up"
-          note="Three steps. Once the panel reaches the daemon, that computer’s chats open here."
+          kind="page" title={tl('onboardiLetSFinishSetting')}
+          note={tl('onboardiThreeStepsOnceThe')}
         />
 
         <Card>
           <Slider
-            label="Setting up" value={done / 3} format={() => `${done} of 3`}
-            note={done === 3 ? 'All three done — the panel is opening.'
-              : 'Each step is answered by the computer, not by this browser.'}
+            label={tl('onboardiSettingUp')} value={done / 3} format={() => `${done} of 3`}
+            note={done === 3 ? tl('onboardiAllThreeDoneThe')
+              : tl('onboardiEachStepIsAnswered')}
           />
         </Card>
 
         <Step
-          n={1} state={s1} title="The daemon is running"
-          aside={probe.state === 'up' ? <Tag label="answering" tone="run" />
+          n={1} state={s1} title={tl('onboardiTheDaemonIsRunning')}
+          aside={probe.state === 'up' ? <Tag label={tl('onboardiAnswering')} tone="run" />
             : probe.state === 'checking' ? <Spinner size={13} color={T.ink3} />
-            : <Tag label="nothing there" tone="amber" />}
+            : <Tag label={tl('onboardiNothingThere')} tone="amber" />}
         >
           {probe.state === 'up' ? (
             <div style={{ ...mono, fontSize: 12.5, color: T.ink3 }}>
@@ -275,14 +276,14 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
             <>
               <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
                 {probe.state === 'checking'
-                  ? 'Probing the address…'
-                  : 'Nothing answers at this address. Install it from the repo on that computer:'}
+                  ? tl('onboardiProbingTheAddress')
+                  : tl('onboardiNothingAnswersAtThis')}
               </div>
               {probe.state === 'down' && (
                 <>
                   <CodeBox text={INSTALL} />
                   <div style={{ display: 'flex' }}>
-                    <Button face="outline" label="Check again" onClick={recheck} />
+                    <Button face="outline" label={tl('onboardiCheckAgain')} onClick={recheck} />
                   </div>
                 </>
               )}
@@ -291,23 +292,23 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
         </Step>
 
         <Step
-          n={2} state={s2} title="Pair the computer"
-          aside={pairedKey ? <Tag label="paired" tone="run" />
-            : s2 === 'active' ? <Tag label="now" tone="amber" /> : null}
+          n={2} state={s2} title={tl('onboardiPairTheComputer')}
+          aside={pairedKey ? <Tag label={tl('onboardiPaired')} tone="run" />
+            : s2 === 'active' ? <Tag label={tl('now')} tone="amber" /> : null}
         >
           <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
-            Run this on the computer, then paste the link it prints below.
+            {tl('onboardiRunThisOnThe')}
           </div>
           <CodeBox text={PAIR} />
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-            <div style={{ ...mono, fontSize: 11, color: T.ink3 }}>pairing link</div>
+            <div style={{ ...mono, fontSize: 11, color: T.ink3 }}>{tl('onboardiPairingLink')}</div>
             <Quoted key={pasteNonce} style={{
               boxShadow: fromLink ? `0 0 0 1px ${T.run}` : undefined,
             }}>
               <Write
-                value={paste} onChange={onPaste} lines={3} label="Pairing link"
-                placeholder="divan://pair?host=…&port=8790&token=…"
+                value={paste} onChange={onPaste} lines={3} label={tl('onboardiPairingLink2')}
+                placeholder={tl('preferenDivanPairHostPort')}
               />
             </Quoted>
             <div style={{
@@ -316,20 +317,20 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
             }}>
               {fromLink && <Icon path={P.check} size={13} color={T.run} />}
               {fromLink
-                ? 'Link read — the token stays masked below.'
-                : 'The QR’s JSON works too. A pasted token is never left on screen.'}
+                ? tl('onboardiLinkReadTheToken')
+                : tl('onboardiTheQrSJson')}
             </div>
           </div>
 
           <div style={{ display: 'flex', gap: 12 }}>
-            <Field label="host" value={host} onChange={(v) => { setHost(v); setFromLink(false); }} />
-            <Field label="port" value={port} width={96}
+            <Field label={tl('onboardiHost')} value={host} onChange={(v) => { setHost(v); setFromLink(false); }} />
+            <Field label={tl('onboardiPort')} value={port} width={96}
               onChange={(v) => { setPort(v.replace(/[^0-9]/g, '')); setFromLink(false); }} />
           </div>
           <div style={{ display: 'flex', gap: 12 }}>
-            <Field label="token" value={token} secret placeholder="device token"
+            <Field label={tl('chatDetaToken')} value={token} secret placeholder={tl('onboardiDeviceToken')}
               onChange={(v) => { setToken(v); setFromLink(false); }} />
-            <Field label="name" value={name} onChange={setName} placeholder="This computer" width={170} />
+            <Field label={tl('onboardiName')} value={name} onChange={setName} placeholder={tl('shellThisComputer')} width={170} />
           </div>
 
           <div style={{
@@ -341,30 +342,30 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
               color: error ? T.red : T.ink3,
               whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
             }} title={error ?? preview ?? ''}>
-              {error ?? preview ?? 'waiting for a token'}
+              {error ?? preview ?? tl('onboardiWaitingForAToken')}
             </span>
             <Button
-              label="Connect" onClick={connect}
+              label={tl('pairConnect')} onClick={connect}
               disabled={!token.trim() || !validAddr || !!pairedKey}
             />
           </div>
         </Step>
 
         <Step
-          n={3} state={s3} title="Ready"
-          aside={status === 'online' ? <Tag label="connected" tone="run" />
+          n={3} state={s3} title={tl('onboardiReady')}
+          aside={status === 'online' ? <Tag label={tl('onboardiConnected')} tone="run" />
             : s3 === 'active' ? <Spinner size={13} color={T.ink3} /> : null}
         >
           {!pairedKey ? (
             <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink3 }}>
-              Once pairing is done this computer’s chats, projects and agents open in the panel.
+              {tl('onboardiOncePairingIsDone')}
             </div>
           ) : status === 'online' ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
               <StatusDot state="running" />
               <span style={{ ...mono, fontSize: 12.5, color: T.ink3 }}>
                 {info?.name ?? name ?? host}
-                {info?.daemon_version ? ` · daemon ${info.daemon_version}` : ''}
+                {info?.daemon_version ? tl('onboardiDaemon', { v1: info.daemon_version }) : ''}
               </span>
             </div>
           ) : (
@@ -374,7 +375,7 @@ export function Onboarding({ onPaired }: { onPaired: () => void }) {
             }}>
               {status === 'unauthorized'
                 ? refusalText(pairedKey ? hosts[pairedKey]?.refusal : null).long
-                : 'Connecting…'}
+                : tl('onboardiConnecting')}
             </div>
           )}
         </Step>

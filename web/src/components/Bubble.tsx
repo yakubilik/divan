@@ -4,6 +4,7 @@ import { mono } from '../ui/kit';
 import { blocks, isDiagram, type Align, type Block } from '../lib/blocks';
 import { CodeBlock, Diagram } from './Diagram';
 import { SHARE_SOURCE, ShareChip } from './ShareChip';
+import { t } from '../lib/i18n';
 
 /** The two halves of a conversation, so that both walls speak the same one.
  *
@@ -37,16 +38,16 @@ export function Bubble({ children }: { children: ReactNode }) {
 export const SECRET = /\[secret ([a-z]+) (rac-secret-[a-z]+-[0-9a-f]{8})( — not saved)?[^\]]*\]/g;
 
 const SECRET_NAME: Record<string, string> = {
-  openai: 'OpenAI key', anthropic: 'Anthropic key', github: 'GitHub token', aws: 'AWS key',
-  google: 'Google key', stripe: 'Stripe key', resend: 'Resend key', posthog: 'PostHog key',
-  sentry: 'Sentry token', slack: 'Slack token', telegram: 'Telegram bot token', jwt: 'token',
-  pem: 'private key', secret: 'secret', password: 'password', apppassword: 'app password',
+  get openai() { return t('bubbleOpenaiKey'); }, get anthropic() { return t('bubbleAnthropicKey'); }, get github() { return t('bubbleGithubToken'); }, get aws() { return t('bubbleAwsKey'); },
+  get google() { return t('bubbleGoogleKey'); }, get stripe() { return t('bubbleStripeKey'); }, get resend() { return t('bubbleResendKey'); }, get posthog() { return t('bubblePosthogKey'); },
+  get sentry() { return t('bubbleSentryToken'); }, get slack() { return t('bubbleSlackToken'); }, get telegram() { return t('bubbleTelegramBotToken'); }, get jwt() { return t('bubbleToken'); },
+  get pem() { return t('bubblePrivateKey'); }, get secret() { return t('bubbleSecret'); }, get password() { return t('bubblePassword'); }, get apppassword() { return t('bubbleAppPassword'); },
 };
 
 export function SecretChip({ kind, service, saved }: { kind: string; service: string; saved: boolean }) {
   return (
     <span
-      title={saved ? `In the keychain as ${service}` : 'The keychain refused it, so it was not saved'}
+      title={saved ? t('bubbleInTheKeychainAs', { service }) : t('bubbleTheKeychainRefusedIt')}
       style={{
         ...mono, fontSize: 12, padding: '1px 7px', borderRadius: R.badge, whiteSpace: 'nowrap',
         background: C.surface, border: `1px solid ${C.border}`, color: saved ? C.text2 : C.danger,

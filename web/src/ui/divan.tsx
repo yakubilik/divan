@@ -26,6 +26,7 @@ import {
   type ExecutorFace, type State, type Tone,
 } from '../lib/theme';
 import { Icon, P, mono } from './kit';
+import { t as tl } from '../lib/i18n';
 import { brandLogo, brandShortName, useBrand } from '../lib/brand';
 
 /** What a part hands to the browser's own drag: a ticket is picked up, a column
@@ -1060,8 +1061,8 @@ export function PanelHead({ lead, title, badge, tone = 'amber', note, grab, extr
       </div>
       <span style={{ marginLeft: 'auto', display: 'flex', gap: 14, flex: 'none' }}>
         {extra}
-        {!!onMinimise && <HeadButton label="–" title="Put this away" onClick={onMinimise} />}
-        {!!onClose && <HeadButton label="×" title="Close" onClick={onClose} />}
+        {!!onMinimise && <HeadButton label="–" title={tl('divanPutThisAway')} onClick={onMinimise} />}
+        {!!onClose && <HeadButton label="×" title={tl('divanClose')} onClick={onClose} />}
       </span>
     </header>
   );
@@ -1259,7 +1260,7 @@ export function CommandBar({ placeholder, shortcut = '⌘K', value, onChange, on
       <span style={{ ...mono, fontSize: 11, color: T.ink3, flex: 'none' }}>{shortcut}</span>
       {after}
       <Tap
-        onClick={ready ? onSend : undefined} title={ready ? 'Send' : undefined}
+        onClick={ready ? onSend : undefined} title={ready ? tl('divanSend') : undefined}
         style={{
           flex: 'none', width: SIZE.send, height: SIZE.send, borderRadius: SIZE.send / 2,
           background: ready ? T.ink : T.line2, color: ready ? T.onInk : T.ink,

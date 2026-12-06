@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../../src/store';
 import { useNavGuard } from '../../src/nav';
 import { useDivanView, useQueue, useRun } from '../../src/queue';
-import { LOCALE, type Key } from '../../src/i18n';
+import { locale as appLocale, type Key } from '../../src/i18n';
 import { em, useColors } from '../../src/theme';
 import { BackBar, Dot, EmptyState, Icon, SelectableText, Spinner, Text, TextInput } from '../../src/components/ui';
 import { AgentOrb } from '../../src/components/orb';
@@ -251,9 +251,9 @@ function TicketScreen() {
 function when(ts: number, T: ReturnType<typeof useT>): string {
   if (!ts) return '';
   const d = new Date(ts * 1000);
-  const time = d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false });
+  const time = d.toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false });
   if (new Date().toDateString() === d.toDateString()) return T('ticketToday', { time });
-  return `${d.toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })} ${time}`;
+  return `${d.toLocaleDateString(appLocale(), { day: 'numeric', month: 'short' })} ${time}`;
 }
 
 const VOICE_TONE: Record<Voice, (c: ReturnType<typeof useColors>) => string> = {

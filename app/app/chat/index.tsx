@@ -15,7 +15,7 @@ import { useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore, useT } from '../../src/store';
 import { useNavGuard } from '../../src/nav';
-import { LOCALE } from '../../src/i18n';
+import { locale as appLocale } from '../../src/i18n';
 import { em, useColors } from '../../src/theme';
 import { Chip, Dot, EmptyState, Icon, ProviderBadge, SkeletonCard, SmallButton, Spinner, SwipeActions, SwipeScrollLock, Text, TextInput } from '../../src/components/ui';
 import { bgWhat, chatLight } from '../../src/light';
@@ -89,7 +89,7 @@ export default function ChatPlace() {
       setShowArchived: s.setShowArchived, setPrefs: s.setPrefs,
     })));
   const T = useT();
-  const locale = LOCALE;
+  const locale = appLocale();
   const [q, setQ] = useState('');
   const chats = useMemo(() => {
     const homes = homeChats(residents);
@@ -389,7 +389,7 @@ export default function ChatPlace() {
       {/* Whose chats, on a computer more than one person uses: this phone's
           own person's by default, everyone's one tap away. */}
       {withControls && shared && (
-        <Pressable ref={personCard} accessibilityRole="button" accessibilityLabel="Whose chats"
+        <Pressable ref={personCard} accessibilityRole="button" accessibilityLabel={T('clWhoseChats')}
           onPress={() => void pickPerson()}
           style={({ pressed }) => [{ marginHorizontal: 16, marginBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 8,
             paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: c.line, backgroundColor: c.card },
@@ -510,6 +510,7 @@ function GroupHeader({ section, first, onPress, onLongPress, onPlus, dimmed }: {
   onLongPress: (id: string, name: string, count: number, ref: React.RefObject<View | null>) => void;
 }) {
   const c = useColors();
+  const T = useT();
   const ref = useRef<View>(null);
   const group = section.kind === 'group';
   return (
@@ -527,14 +528,14 @@ function GroupHeader({ section, first, onPress, onLongPress, onPlus, dimmed }: {
       {/* The ... opens the menu a long press on the heading opens. The + opens
           the New chat sheet already in this section. */}
       {group && (
-        <Pressable accessibilityRole="button" accessibilityLabel={`Group menu: ${section.title}`} hitSlop={6}
+        <Pressable accessibilityRole="button" accessibilityLabel={T('clGroupMenu', { title: section.title })} hitSlop={6}
           onPress={() => onLongPress(section.id, section.title, section.count, ref)}
           style={{ width: 26, height: 22, alignItems: 'center', justifyContent: 'center', marginLeft: 4 }}>
           <Icon name="more_horiz" size={16} color={c.muted} />
         </Pressable>
       )}
       {section.plus && (
-        <Pressable accessibilityRole="button" accessibilityLabel={`New chat in ${section.title}`} hitSlop={6} onPress={() => onPlus(section)}
+        <Pressable accessibilityRole="button" accessibilityLabel={T('clNewChatIn', { title: section.title })} hitSlop={6} onPress={() => onPlus(section)}
           style={{ width: 26, height: 22, alignItems: 'center', justifyContent: 'center', marginLeft: group ? 0 : 4 }}>
           <Icon name="add" size={17} color={c.muted} />
         </Pressable>

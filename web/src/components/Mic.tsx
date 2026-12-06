@@ -79,8 +79,8 @@ export function MicButton({ mic, size = 36 }: { mic: Dictation; size?: number })
       type="button"
       onClick={listening || mic.state === 'opening' ? mic.stop : mic.start}
       disabled={waiting}
-      title={listening ? 'Stop dictating (Esc to discard)' : `Dictate in ${langName(dictateLang())}`}
-      aria-label={listening ? 'Stop dictating' : 'Dictate'}
+      title={listening ? t('micStopDictatingEscTo') : t('micDictateIn', { langName: langName(dictateLang()) })}
+      aria-label={listening ? t('micStopDictating') : t('micDictate')}
       aria-pressed={listening}
       style={{
         width: size, height: size, borderRadius: size / 2, flexShrink: 0,
@@ -115,7 +115,7 @@ export function MicNote({ mic }: { mic: Dictation }) {
   return (
     <div style={{ fontSize: 12, color: C.text2, marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
       <Spinner size={12} />
-      {`Fetching the ${langName(dictateLang())} speech model. This happens once, and then it runs on this computer.`}
+      {t('micFetchingTheSpeechModel', { langName: langName(dictateLang()) })}
     </div>
   );
 }
@@ -138,7 +138,7 @@ export function DictatingComposer({ hostKey, value, onChange, placeholder, ...re
         {...rest}
         value={mic.interim ? appendSpeech(value, mic.interim) : value}
         onChange={onChange}
-        placeholder={listening ? 'Listening…' : placeholder}
+        placeholder={listening ? t('micListening') : placeholder}
         onSend={rest.onSend && (() => { if (mic.state !== 'idle') { mic.stop(); return; } rest.onSend!(); })}
         after={<MicButton mic={mic} size={40} />}
       />

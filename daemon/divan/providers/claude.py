@@ -160,6 +160,8 @@ class ClaudeProvider(Provider):
     FALLBACK_MODELS = [
         {"id": "opus", "label": "Opus 5", "model_id": "claude-opus-5",
          "hint": "1M context · $5/$25 per 1M", "efforts": EFFORTS},
+        {"id": "fable", "label": "Fable 5.1", "model_id": "claude-fable-5-1",
+         "hint": "most capable · 1M context · $10/$50 per 1M", "efforts": EFFORTS},
         {"id": "sonnet", "label": "Sonnet 5", "model_id": "claude-sonnet-5",
          "hint": "1M context · $2/$10 per 1M", "efforts": EFFORTS},
         {"id": "haiku", "label": "Haiku 4.5", "model_id": "claude-haiku-4-5",
@@ -346,9 +348,7 @@ class ClaudeProvider(Provider):
 
     # ── lifecycle ──────────────────────────────────────────────────────────
     def _model(self) -> str:
-        # A chat saved on Fable, or moved to it by an older client, runs on
-        # Opus: no chat runs on Fable (owner, 2 Dec 2026).
-        alias = "opus" if self.cfg.model == "fable" else self.cfg.model
+        alias = self.cfg.model
         return claude_models.resolved(alias) or MODEL_ALIASES.get(alias, alias)
 
     def _env(self) -> dict[str, str]:
@@ -365,6 +365,7 @@ class ClaudeProvider(Provider):
             env.update(legacy.chat_env(c.chat_id))
             # its own scratch folder: mktemp, tempfile and the tools land there, not in /tmp
             env["TMPDIR"] = self.scratch_dir()
+        env.update(c.extra_env or {})
         if getattr(getattr(self, "brain", None), "memory", False):
             # Hermes's memory is the chat's memory, on either tool (owner,
             # 2 Dec 2026). Claude Code's own would be a second one that Codex

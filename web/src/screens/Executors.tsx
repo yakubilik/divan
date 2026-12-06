@@ -21,17 +21,18 @@ import {
   Button, Cell, EmptyState, ExecutorBadge, NameCell, SectionHeader, Table, Tag,
   type Column,
 } from '../ui/divan';
+import { t } from '../lib/i18n';
 
 /** W13's own tracks, bar the last: the frame keeps `40px` at the end for a
  *  `···` menu, and there is nothing to put in one — a row here goes nowhere and
  *  does nothing, so the table is the six columns that say something. */
 const COLUMNS: Column[] = [
   { width: '30px' },
-  { label: 'executor', width: '110px' },
-  { label: 'what it is for', width: 'minmax(0, 1.3fr)' },
-  { label: 'machine', width: '90px' },
-  { label: 'doing now', width: 'minmax(0, 1.2fr)' },
-  { label: 'state', width: '110px' },
+  { get label() { return t('colExecutor'); }, width: '110px' },
+  { get label() { return t('executorWhatItIsFor'); }, width: 'minmax(0, 1.3fr)' },
+  { get label() { return t('colMachine'); }, width: '90px' },
+  { get label() { return t('executorDoingNow'); }, width: 'minmax(0, 1.2fr)' },
+  { get label() { return t('colState'); }, width: '110px' },
 ];
 
 export function Executors({ view, onView, machine }: {
@@ -47,10 +48,9 @@ export function Executors({ view, onView, machine }: {
   if (!view.hosts.length) {
     return (
       <EmptyState
-        title="Nobody can do anything yet."
-        body="An executor is a worker on a paired computer — a coder, a branch agent, the
-              assistant — and there is no computer here to run one on. Pair one under Machines."
-        actions={<Button label="Machines" onClick={() => onView('machines')} />}
+        title={t('executorNobodyCanDoAnything')}
+        body={t('executorAnExecutorIsA')}
+        actions={<Button label={t('shellMachines')} onClick={() => onView('machines')} />}
       />
     );
   }
@@ -58,7 +58,7 @@ export function Executors({ view, onView, machine }: {
   return (
     <>
       <SectionHeader
-        kind="page" title="Executors" note={`${lines.length} · who can do work`}
+        kind="page" title={t('shellExecutors')} note={t('executorWhoCanDoWork', { length: lines.length })}
       />
 
       <Table
@@ -69,12 +69,12 @@ export function Executors({ view, onView, machine }: {
             <ExecutorBadge executor={e.face} />,
             <NameCell title={e.who} />,
             <Cell text={e.kind} style={{ fontSize: 12.5 }} />,
-            <Cell text={e.machine || 'no machine'} tone={e.machine ? undefined : 'ink3'} />,
+            <Cell text={e.machine || t('executorNoMachine')} tone={e.machine ? undefined : 'ink3'} />,
             <Cell text={e.doing} style={{ color: T.ink2 }} />,
             <Tag label={e.says} tone={e.tone} />,
           ],
         }))}
-        empty="Nothing is installed and nothing is running."
+        empty={t('executorNothingIsInstalledAnd')}
       />
     </>
   );

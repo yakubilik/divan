@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /* The remote screen's small decisions, kept apart from the view so they can be
  * read and checked on their own: which keys are a shortcut and which a
  * clipboard sync, which modifier the other computer copies with, and what to
@@ -64,9 +65,9 @@ export function shortcutKey(e: { key: string; code?: string }): string | null {
  *  when it will. Whatever the daemon said comes first, because it knows (the
  *  Accessibility switch on a Mac is the usual one). */
 export function controlBlocker(caps: ScreenCaps | null): string | null {
-  if (!caps) return 'Still asking this computer what it allows…';
-  if (!caps.view) return caps.reason || 'There is no screen to show on this computer.';
-  if (!caps.control) return caps.reason || 'This computer cannot be controlled from here, only watched.';
-  if (!caps.enabled) return 'Remote control is off on this computer. Press Take control to click, type and paste.';
+  if (!caps) return t('screenStillAskingThisComputer');
+  if (!caps.view) return caps.reason || t('screenThereIsNoScreen');
+  if (!caps.control) return caps.reason || t('screenThisComputerCannotBe');
+  if (!caps.enabled) return t('screenRemoteControlIsOff');
   return null;
 }

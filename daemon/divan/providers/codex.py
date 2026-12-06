@@ -81,7 +81,7 @@ def _default_model() -> str:
 async def live_models(timeout: float = 12) -> list[dict] | None:
     """Ask `codex app-server` for model/list. Returns None if codex is missing or slow."""
     global _live_models
-    cli = tools.find_cli("codex")
+    cli = await tools.find_cli_async("codex")
     if not cli:
         return None
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
@@ -199,6 +199,7 @@ class CodexProvider(Provider):
             env.update(legacy.chat_env(self.cfg.chat_id))
             # its own scratch folder: mktemp, tempfile and the tools land there, not in /tmp
             env["TMPDIR"] = self.scratch_dir()
+        env.update(self.cfg.extra_env or {})
         return env
 
     def _own_servers(self) -> set[str]:
@@ -225,7 +226,7 @@ class CodexProvider(Provider):
         signed-in Codex."""
         if not self._thread_id:
             return None
-        cli = tools.find_cli("codex")
+        cli = await tools.find_cli_async("codex")
         if not cli:
             return None
         # None of the person's own MCP servers: they are not the review's to
@@ -277,7 +278,7 @@ class CodexProvider(Provider):
         if self._proc is not None and self._proc.returncode is None:
             return
         # DIVAN_CODEX_CLI names another app-server (the tests' scripted one).
-        cli = os.environ.get("DIVAN_CODEX_CLI") or tools.find_cli("codex")
+        cli = os.environ.get("DIVAN_CODEX_CLI") or await tools.find_cli_async("codex")
         if not cli:
             raise Err("cli_missing", "the codex CLI is not installed")
         env = self._env()

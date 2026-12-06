@@ -33,6 +33,7 @@ import { hostAddr, onAnyEvent, selectRunning, useFleet, type HostSlot, type Runn
 import { interrupt } from '../lib/actions';
 import type { LimitWindow } from '../lib/protocol';
 import { refusalText } from '../lib/refusal';
+import { locale as uiLocale, t } from '../lib/i18n';
 
 export interface FleetProps {
   onOpenChat: (hostKey: string, chatId: string) => void;
@@ -51,7 +52,7 @@ function isLocal(host: string): boolean {
  *  shown to tell two computers apart, never enough to dial it. */
 function maskHost(host: string): string {
   if (!host) return '';
-  if (isLocal(host)) return 'local';
+  if (isLocal(host)) return t('wordLocal');
   const ip = host.match(/^(\d{1,3})\.\d{1,3}\.\d{1,3}\.(\d{1,3})$/);
   if (ip) return `${ip[1]}.•••.•••.${ip[2]}`;
   const [first, ...rest] = host.split('.');
@@ -61,7 +62,7 @@ function maskHost(host: string): string {
 
 /** Clock-style elapsed time — the column reads as a stopwatch, not as prose. */
 function elapsed(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return 'just now';
+  if (!Number.isFinite(seconds) || seconds < 0) return t('machinesJustNow');
   const s = Math.floor(seconds);
   const pad = (n: number) => String(n).padStart(2, '0');
   const h = Math.floor(s / 3600);
@@ -71,10 +72,10 @@ function elapsed(seconds: number): string {
 
 /** A connection, in the design's own six states and its own words. */
 function connOf(slot: HostSlot): { says: string; state: 'running' | 'asking' | 'stuck' | 'quiet'; tone: Tone } {
-  if (slot.status === 'online') return { says: 'online', state: 'running', tone: 'run' };
-  if (slot.status === 'connecting') return { says: 'connecting…', state: 'asking', tone: 'amber' };
+  if (slot.status === 'online') return { says: t('wordOnline'), state: 'running', tone: 'run' };
+  if (slot.status === 'connecting') return { says: `${t('connecting')}…`, state: 'asking', tone: 'amber' };
   if (slot.status === 'unauthorized') return { says: refusalText(slot.refusal).short, state: 'stuck', tone: 'red' };
-  return { says: 'offline', state: 'quiet', tone: 'ink3' };
+  return { says: t('offline'), state: 'quiet', tone: 'ink3' };
 }
 
 /** How full a plan window is, in the three tones the design gives a reading:
@@ -116,23 +117,23 @@ const EMPTY_LIVE: Live = { tool: null, detail: '', approval: null, since: null, 
 /** W12's tracks, with the columns a session has that a machine does not. */
 const COMPUTERS: Column[] = [
   { width: '34px' },
-  { label: 'machine', width: 'minmax(0, 1.3fr)' },
-  { label: 'state', width: '120px' },
-  { label: 'uptime', width: '110px' },
-  { label: 'running', width: '130px' },
-  { label: 'tools', width: 'minmax(0, 150px)' },
-  { label: 'address', width: '120px' },
+  { get label() { return t('colMachine'); }, width: 'minmax(0, 1.3fr)' },
+  { get label() { return t('colState'); }, width: '120px' },
+  { get label() { return t('colUptime'); }, width: '110px' },
+  { get label() { return t('colRunning'); }, width: '130px' },
+  { get label() { return t('colTools'); }, width: 'minmax(0, 150px)' },
+  { get label() { return t('colAddress'); }, width: '120px' },
 ];
 
 const SESSIONS: Column[] = [
   { width: '24px' },
-  { label: 'chat', width: 'minmax(0, 1.6fr)' },
-  { label: 'machine', width: '100px' },
-  { label: 'model', width: 'minmax(0, 150px)' },
-  { label: 'may do', width: '110px' },
-  { label: 'doing now', width: 'minmax(0, 1.3fr)' },
-  { label: 'time', width: '72px' },
-  { label: 'cost', width: '72px' },
+  { get label() { return t('colChat'); }, width: 'minmax(0, 1.6fr)' },
+  { get label() { return t('colMachine'); }, width: '100px' },
+  { get label() { return t('colModel'); }, width: 'minmax(0, 150px)' },
+  { get label() { return t('fleetMayDo'); }, width: '110px' },
+  { get label() { return t('executorDoingNow'); }, width: 'minmax(0, 1.3fr)' },
+  { get label() { return t('colTime'); }, width: '72px' },
+  { get label() { return t('colCost'); }, width: '72px' },
   { width: '96px' },
 ];
 
@@ -141,24 +142,24 @@ function sessionRow(r: Running, live: Live, now: number,
   const chat = r.chat;
   const awaiting = chat.status === 'awaiting_approval';
   const since = live.since ?? chat.updated_at;
-  const doing = live.tool ? `${live.tool} ${live.detail}`.trim() : 'running…';
+  const doing = live.tool ? `${live.tool} ${live.detail}`.trim() : t('wordRunningEllipsis');
   return {
     key: `${r.hostKey}/${chat.id}`,
     tone: 'amber' as Tone,
     wash: awaiting,
     onClick: onOpen,
-    title: chat.title || 'New chat',
+    title: chat.title || t('newChat'),
     cells: [
       <StatusDot state={awaiting ? 'asking' : 'running'} hollow={awaiting} />,
-      <NameCell title={chat.title || 'New chat'} note={tilde(chat.cwd)} />,
+      <NameCell title={chat.title || t('newChat')} note={tilde(chat.cwd)} />,
       <Cell text={r.hostName} style={{ color: T.ink2 }} />,
       <>
         <Tag label={chat.provider === 'claude' ? 'Claude' : 'Codex'} />
         <Cell text={chat.effort ? `${chat.model} · ${chat.effort}` : chat.model} />
       </>,
-      <Tag label={chat.perm_mode || 'asks first'} tone={permTone(chat.perm_mode)} />,
+      <Tag label={chat.perm_mode || t('fleetAsksFirst')} tone={permTone(chat.perm_mode)} />,
       awaiting
-        ? <Cell text={live.approval || 'waiting for you to allow something'} tone="amber" />
+        ? <Cell text={live.approval || t('fleetWaitingForYouTo')} tone="amber" />
         : <>
             <AgentOrb state="working" label={doing} />
             <Cell text={doing} tone={live.done ? 'ink3' : undefined} />
@@ -167,8 +168,8 @@ function sessionRow(r: Running, live: Live, now: number,
       <Cell text={cost(chat.total_cost_usd)} />,
       <span style={{ marginLeft: 'auto' }}>
         {awaiting
-          ? <Button small face="amber" label="Answer" onClick={onOpen} />
-          : <Button small face="outline" label="Stop" title="Stop this turn" onClick={onStop} />}
+          ? <Button small face="amber" label={t('fleetAnswer')} onClick={onOpen} />
+          : <Button small face="outline" label={t('chatCompStop')} title={t('fleetStopThisTurn')} onClick={onStop} />}
       </span>,
     ],
   };
@@ -262,10 +263,9 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
   if (!order.length) {
     return (
       <EmptyState
-        title="No computer is paired yet."
-        body="This page is the live half of the machines table: every session running anywhere,
-              and the plan window each sign-in is spending. Both arrive with the first computer."
-        foot="nothing is running · no plan has been read"
+        title={t('machinesNoComputerIsPaired')}
+        body={t('fleetThisPageIsThe')}
+        foot={t('fleetNothingIsRunningNo')}
       />
     );
   }
@@ -273,15 +273,15 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
   return (
     <>
       <SectionHeader
-        kind="page" title="Sessions and plan limits"
-        note={`${onlineCount} of ${order.length} answering`}
-        right={`${stamp.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} `
-          + stamp.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
+        kind="page" title={t('shellSessionsAndPlanLimits')}
+        note={t('fleetOfAnswering', { onlineCount, length: order.length })}
+        right={`${stamp.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' })} `
+          + stamp.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}
       >
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-          <Button small face="outline" label={busy ? 'Reading…' : 'Refresh'}
+          <Button small face="outline" label={busy ? t('fleetReading') : t('fleetRefresh')}
             disabled={busy} onClick={doRefresh} />
-          <Button small icon={P.plus} label="New chat" onClick={onNewChat} />
+          <Button small icon={P.plus} label={t('newChat')} onClick={onNewChat} />
         </span>
       </SectionHeader>
 
@@ -302,8 +302,8 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
                 mark title={info?.name || slot.cfg.name}
                 note={info
                   ? `${info.os}${info.os_version ? ` ${info.os_version}` : ''} · daemon ${info.daemon_version}`
-                    + (!slot.cfg.via && isLocal(slot.cfg.host) ? ' · this computer' : '')
-                  : 'no daemon information'}
+                    + (!slot.cfg.via && isLocal(slot.cfg.host) ? t('fleetThisComputer') : '')
+                  : t('fleetNoDaemonInformation')}
               />,
               <>
                 {slot.status === 'connecting'
@@ -313,19 +313,19 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
               </>,
               <Cell
                 text={info && slot.status === 'online' ? uptime(info.uptime_s)
-                  : slot.lastOnline ? `seen ${ago(slot.lastOnline / 1000)}` : 'never reached'}
+                  : slot.lastOnline ? t('fleetSeen', { ago: ago(slot.lastOnline / 1000) }) : t('fleetNeverReached')}
                 tone={slot.status === 'online' ? undefined : 'ink3'}
               />,
               <Cell
                 text={info && slot.status === 'online'
-                  ? `${info.active_sessions} sessions · ${info.connected_devices} devices`
-                  : `${known} chats, last known`}
+                  ? t('fleetSessionsDevices', { v1: info.active_sessions, v2: info.connected_devices })
+                  : t('fleetChatsLastKnown', { known })}
                 tone={slot.status === 'online' ? undefined : 'ink3'}
               />,
               <Cell
                 text={info?.versions
-                  ? `claude ${info.versions.claude ?? 'absent'} · codex ${info.versions.codex ?? 'absent'}`
-                  : 'not reported'}
+                  ? t('fleetClaudeCodex', { v1: info.versions.claude ?? 'absent', v2: info.versions.codex ?? 'absent' })
+                  : t('machineNotReported')}
                 tone={info?.versions ? undefined : 'ink3'}
               />,
               <Cell text={maskHost(hostAddr(slot.cfg).host)} tone="ink3" />,
@@ -335,15 +335,15 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
       />
 
       <SectionHeader
-        title="Running now" count={running.length}
-        note={awaiting ? `${awaiting} waiting for you` : undefined}
-        right={running.length ? `${cost(openCost)} across the open chats` : undefined}
+        title={t('fleetRunningNow')} count={running.length}
+        note={awaiting ? t('fleetWaitingForYou', { awaiting }) : undefined}
+        right={running.length ? t('fleetAcrossTheOpenChats', { cost: cost(openCost) }) : undefined}
         tone={awaiting ? 'amber' : undefined}
       >
         {!!running.length && (
           <span style={{ marginLeft: 'auto' }}>
             <Button
-              small face="outline" label="Stop every one"
+              small face="outline" label={t('fleetStopEveryOne')}
               onClick={() => { for (const r of running) interrupt(r.hostKey, r.chat.id).catch(() => {}); }}
             />
           </span>
@@ -358,12 +358,12 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
           () => interrupt(r.hostKey, r.chat.id).catch(() => {}),
         ))}
         empty={anyOnline
-          ? 'Nothing is running anywhere. The moment a chat starts working, or asks to be '
-            + 'allowed to do something, its row appears here.'
-          : 'No computer is answering. When they come back, their running sessions gather here.'}
+          ? t('fleetNothingIsRunningAnywhere')
+            + t('fleetAllowedToDoSomething')
+          : t('fleetNoComputerIsAnswering')}
       />
 
-      <SectionHeader title="Plan limits" count={blocks.length} note="as the tools report them" />
+      <SectionHeader title={t('machinesPlanLimits')} count={blocks.length} note={t('fleetAsTheToolsReport')} />
 
       {blocks.length ? blocks.map((b) => (
         <Card key={b.key}>
@@ -376,14 +376,14 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
                 label={
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                     {windowName(w.window)}
-                    {w.status === 'rejected' && <Tag label="used up" tone="red" />}
-                    {w.status === 'allowed_warning' && <Tag label="warning" tone="amber" />}
-                    {!!w.overage_status && <Tag label={`overage · ${w.overage_status}`} />}
+                    {w.status === 'rejected' && <Tag label={t('fieldsUsedUp')} tone="red" />}
+                    {w.status === 'allowed_warning' && <Tag label={t('fleetWarning')} tone="amber" />}
+                    {!!w.overage_status && <Tag label={t('fleetOverage', { v1: w.overage_status })} />}
                   </span>
                 }
                 note={
                   <span style={{ color: limitTone(u) === 'run' ? T.ink3 : undefined }}>
-                    {w.resets_at ? `resets ${until(w.resets_at)}` : 'no reset time reported'}
+                    {w.resets_at ? t('fleetResets', { until: until(w.resets_at) }) : t('fleetNoResetTimeReported')}
                   </span>
                 }
               />
@@ -393,15 +393,14 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
       )) : (
         <Card>
           <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
-            No tool has reported plan usage yet. A window lands here after the first turn a
-            sign-in takes.
+            {t('fleetNoToolHasReported')}
           </div>
         </Card>
       )}
 
       <SectionHeader
-        title="Live events" count={activity.length || undefined}
-        note={anyOnline ? 'the stream is open' : 'the stream is closed'}
+        title={t('fleetLiveEvents')} count={activity.length || undefined}
+        note={anyOnline ? t('fleetTheStreamIsOpen') : t('fleetTheStreamIsClosed')}
         tone={anyOnline ? 'run' : 'ink3'}
       />
 
@@ -417,14 +416,14 @@ export function Fleet({ onOpenChat, onNewChat }: FleetProps) {
           />
         )) : (
           <div style={{ padding: '14px 18px' }}>
-            <Quoted>no events yet — rows stream in here once a turn begins</Quoted>
+            <Quoted>{t('fleetNoEventsYetRows')}</Quoted>
           </div>
         )}
       </Card>
 
       <div style={{ ...mono, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: T.ink3 }}>
         {busy ? <Spinner size={12} color={T.ink3} /> : <Icon path={IC.refresh} size={12} color={T.ink3} />}
-        every figure here was read from the computer it belongs to
+        {t('fleetEveryFigureHereWas')}
       </div>
     </>
   );

@@ -806,9 +806,6 @@ group('the panels the screens open over themselves');
     ApprovalModal: ['src/components/ApprovalModal.js', 'ApprovalModal', {
       pending, chat, queued: 2, onRespond() {}, onOpenChat() {}, onClose() {},
     }],
-    NewChat: ['src/components/NewChat.js', 'NewChat', {
-      hostKey: 'studio', initialCwd: undefined, initialAgent: null, onDone() {}, onClose() {},
-    }],
     ChatMenu: ['src/components/ChatMenu.js', 'ChatMenu', {
       chat, groups: groups(), onUpdate() {}, onDelete() {}, onClose() {},
     }],
@@ -877,8 +874,8 @@ group('the panels the screens open over themselves');
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));
   ok('…so they are drawn in either theme like everything else',
     undeclared.length === 0, undeclared.join(', '));
-  ok('…and there are fourteen of them, the chat among them with a chat open in it',
-    Object.keys(overlays).length === 14 && (drawn['overlay:ChatOpen'] ?? '').includes('<textarea'));
+  ok('…and there are thirteen of them, the chat among them with a chat open in it',
+    Object.keys(overlays).length === 13 && (drawn['overlay:ChatOpen'] ?? '').includes('<textarea'));
   ok('the ticket wall draws its cards, which carry the queue’s own phase colours',
     (drawn['overlay:TicketWall'] ?? '').includes('needs an answer')
     || (drawn['overlay:TicketWall'] ?? '').includes('stopped'),
@@ -1117,7 +1114,8 @@ group('the keyboard and the palette still work');
   ok('…and no digit is bound: ⌘ and Ctrl with a number are the browser’s tabs', !/e\.key === '\d'/.test(app));
   ok('the palette is still mounted', /<Palette$|<Palette\b/m.test(app));
   ok('…and it offers the theme that is not on screen',
-    /theme\.scheme === 'dark' \? 'Light theme' : 'Dark theme'/.test(app));
+    /theme\.scheme === 'dark' \? t\('appLightTheme'\) : t\('appDarkTheme'\)/.test(app)
+    && /appLightTheme: 'Light theme'/.test(src('src/lib/i18n.ts')) && /appDarkTheme: 'Dark theme'/.test(src('src/lib/i18n.ts')));
 }
 
 // ── 7 · the greys still separate ───────────────────────────────────────────

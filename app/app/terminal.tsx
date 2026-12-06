@@ -19,6 +19,12 @@ import { KEY_BAR, TermBridge, type TermClient } from '../src/term';
 import { TERM_THEME, termPage, toPageScript } from '../src/term-page';
 import type { Key } from '../src/i18n';
 
+/** The key bar's keys, read aloud. */
+const KEY_NAME: Record<string, Key> = {
+  esc: 'tmKeyEscape', tab: 'tmKeyTab', ctrl: 'tmKeyControl', left: 'tmKeyLeft', up: 'tmKeyUp',
+  down: 'tmKeyDown', right: 'tmKeyRight', pipe: 'tmKeyPipe', tilde: 'tmKeyTilde',
+};
+
 /** Machine › Terminal: a real shell on the computer in front (`term.*`), drawn
  *  by xterm.js in a WebView, with the keys the iOS keyboard lacks on a bar over
  *  it. The wiring is `src/term.ts`; this is the drawing of it.
@@ -110,7 +116,7 @@ export function ShellPane({ name, visible, via = client }: {
         {bridge && <WebView
           key={bridge.serial}
           ref={web}
-          accessibilityLabel="Shell"
+          accessibilityLabel={T('tmShell')}
           originWhitelist={['*']}
           source={{ html }}
           onMessage={(e) => bridge.fromPage(e.nativeEvent.data)}
@@ -129,7 +135,7 @@ export function ShellPane({ name, visible, via = client }: {
         {st !== 'live' && st !== 'closed' && (
           <View style={{ position: 'absolute', left: 12, right: 12, bottom: 12, padding: 12, borderRadius: 12,
                          backgroundColor: t.s1, gap: 8 }}>
-            <Text accessibilityLabel="Shell state" style={{ fontSize: 13.5, color: t.ink2 }}>
+            <Text accessibilityLabel={T('tmShellState')} style={{ fontSize: 13.5, color: t.ink2 }}>
               {st === 'ended' ? T('tmEnded') : st === 'failed' ? `${T('tmFailed')} ${bridge?.error ?? ''}`.trim()
                 : T('tmOpening', { name })}
             </Text>
@@ -146,7 +152,7 @@ export function ShellPane({ name, visible, via = client }: {
           {KEY_BAR.map((k) => {
             const on = k.key === 'ctrl' && !!bridge?.ctrl;
             return (
-              <Pressable key={k.key} accessibilityRole="button" accessibilityLabel={k.name}
+              <Pressable key={k.key} accessibilityRole="button" accessibilityLabel={KEY_NAME[k.key] ? T(KEY_NAME[k.key]) : k.name}
                 accessibilityState={k.key === 'ctrl' ? { selected: on } : undefined}
                 onPress={() => { Haptics.selectionAsync().catch(() => {}); bridge?.key(k.key); }}
                 style={({ pressed }) => ({ minWidth: 40, height: 34, paddingHorizontal: 10, borderRadius: 8,

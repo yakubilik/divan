@@ -6,6 +6,7 @@ import { CHART_COLORS } from '../mermaid-page';
 import { Text } from './ui';
 import { axisOf, chartData, shortNumber, slices } from '../widgets';
 import { useT } from '../store';
+import { locale } from '../i18n';
 import { Frame, Title } from './widget-kit';
 
 const H = 180;
@@ -44,7 +45,7 @@ export function ChartCard({ input }: { input: any }) {
               <View style={{ width: 10, height: 10, borderRadius: 3, backgroundColor: l.color }} />
               <Text style={{ fontSize: 12.5, color: c.text2 }}>
                 {l.name}
-                {l.value != null && <Text style={{ color: c.muted }}>{`  ${shortNumber(l.value)}${unit}  ${total ? Math.round(100 * l.value / total) : 0}%`}</Text>}
+                {l.value != null && <Text style={{ color: c.muted }}>{`  ${shortNumber(l.value, locale())}${unit}  ${total ? Math.round(100 * l.value / total) : 0}%`}</Text>}
               </Text>
             </View>
           ))}
@@ -83,7 +84,7 @@ function Plot({ type, series, labels, w, line, text, color }: {
       {axis.ticks.map((t) => (
         <G key={t}>
           <Line x1={LEFT} x2={w - 4} y1={y(t)} y2={y(t)} stroke={line} strokeWidth={1} />
-          <SvgText x={LEFT - 6} y={y(t) + 4} fontSize={10} fill={text} textAnchor="end">{shortNumber(t)}</SvgText>
+          <SvgText x={LEFT - 6} y={y(t) + 4} fontSize={10} fill={text} textAnchor="end">{shortNumber(t, locale())}</SvgText>
         </G>
       ))}
       {labels.map((l, i) => (i % every === 0 ? (

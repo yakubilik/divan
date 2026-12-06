@@ -199,7 +199,6 @@ const row = (title) => [...((pane()?.querySelector('.dv-chatlist') ?? pane())?.q
   .find((b) => (b.textContent ?? '').includes(title) && !b.getAttribute('aria-label')) ?? null;
 const machineTab = (label) => [...doc.querySelectorAll('[aria-label="Machine"] button')]
   .find((b) => (b.firstChild?.textContent ?? '').trim() === label) ?? null;
-const subLink = (view) => doc.querySelector(`nav a[href="/machine/${view}"]`);
 const wordBtn = () => header()?.querySelector('a.dv-word');
 const go = {
   // The left end of the line: the word on the Dashboard, and "Dashboard" with
@@ -222,8 +221,7 @@ const screen = () => {
   const head = doc.querySelector('.dv-chathead:not([data-draft-head]) [title]')?.getAttribute('title') ?? null;
   return JSON.stringify({
     place: !cur || cur === 'divan' ? 'Dashboard' : cur.replace(/\s+/g, ' '),
-    page: doc.querySelector('nav[aria-label^="Under"] [aria-current="page"] span')?.textContent?.trim()
-      ?? doc.querySelector('[aria-label="Machine"] [aria-pressed="true"]')?.firstChild?.textContent?.trim() ?? null,
+    page: doc.querySelector('[aria-label="Machine"] [aria-pressed="true"]')?.firstChild?.textContent?.trim() ?? null,
     section: doc.querySelector('[data-panel] [aria-current="page"], [data-machine-page] button[aria-current="page"]')
       ?.textContent?.trim().replace(/\d+$/, '') ?? null,
     wall: doc.querySelector('[aria-label="What the page shows"] [aria-pressed="true"], [aria-label="What the page shows"] [aria-checked="true"]')
@@ -384,20 +382,6 @@ group('dialogs, popovers and the palette push nothing');
     await click(header().querySelector('button[data-sys="machines"]'));
     if (!doc.querySelector('[role="dialog"][aria-label="Machines"]')) throw new Error('no machines box');
   }, () => click(header().querySelector('button[data-sys="machines"]')));
-  await still('New chat with every option (the palette)', async () => {
-    await paletteRun('New chat with every option');
-    if (!modal()) throw new Error('no dialog');
-  }, escape);
-  await still('a section\'s + (New chat in…)', async () => {
-    const plus = [...pane().querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? '').startsWith('New chat in'));
-    await click(plus);
-    if (!modal()) throw new Error('no dialog');
-  }, escape);
-  await reload('/');
-  await still('the Dashboard Composer\'s options (New chat with options)', async () => {
-    await click(btn('More options'));
-    if (!modal()) throw new Error('no dialog');
-  }, escape);
   ok('…and none of them left a dialog open', !modal() && !doc.querySelector('[role="dialog"]'));
 }
 
@@ -444,22 +428,25 @@ await way('an Inbox item', '/chats/c1', '/p/quire/c/k2', async () => {
 await way('a chat row', '/chats/c1', '/chats/c3', () => click(row('Invoice PDF')));
 await way('New chat (the sidebar)', '/chats/c1', '/chats/new', () => click(newChatBtn()));
 await way('New chat (⌘N, in the Chat place)', '/chats/c1', '/chats/new', () => press('n'));
-await way('a section\'s + and the dialog\'s Start', '/chats/c1', '/chats/told1', async () => {
+await way('a section\'s +', '/chats/c1', '/chats/new', async () => {
   await click([...pane().querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? '').startsWith('New chat in')));
-  await click([...modal().querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Start chat'));
   await settle();
 });
-// The chat that made is not the newest any more for what follows.
-await act(async () => { useFleet.setState({ hosts: { studio: fakeHost() } }); });
 
-// The Machine place: four tabs, and every page under one.
+// The Machine place: four tabs. There is no row of sub-page links under them
+// since 6 Dec 2026; the Computers page opens its other pages from its own
+// buttons, and Settings draws its pages as sections.
 for (const t of MACHINE_TABS) {
   const from = t.key === 'machines' ? '/machine/executors' : '/machine/machines';
   await way(`Machine tab ${t.label}`, from, `/machine/${t.pages[0]}`, () => click(machineTab(t.label)));
-  for (const v of t.pages.slice(1)) {
-    await way(`Machine › ${t.label} › ${v}`, `/machine/${t.pages[0]}`, `/machine/${v}`, () => click(subLink(v)));
-  }
 }
+const onComputers = (label) => () => click([...doc.querySelectorAll('[data-machine-page] button')]
+  .find((b) => (b.textContent ?? '').trim() === label));
+// A row's Screen and Folders are pressed in test-drive.mjs, where the computer
+// answers; here it never has, so its row offers only Try again.
+await way('Computers › Plan limits', '/machine/machines', '/machine/fleet', onComputers('Plan limits'));
+await way('Computers › the quota\'s Change', '/machine/machines', '/machine/quota', onComputers('Change'));
+await way('Computers › the executors\' All', '/machine/machines', '/machine/executors', onComputers('All'));
 // The sections of one computer's settings, at the old address with its side
 // menu: Settings › General is New chats itself since 7 Nov 2026, with no row
 // leading into it, and the side menu is still how a kept link moves.
