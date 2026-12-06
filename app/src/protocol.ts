@@ -198,16 +198,6 @@ export interface Agent {
   path: string;
 }
 
-/** A resident agent (`resident.list`), as far as this app reads one: which
- *  chat it lives in and what its routine runs start on. */
-export interface Resident {
-  agent_id: string;
-  home_chat_id: string | null;
-  provider: string | null;
-  model?: string | null;
-  effort?: string | null;
-}
-
 /** One window of the plan's usage, as the tool last reported it. */
 export interface LimitWindow {
   window: string;
@@ -237,8 +227,6 @@ export interface PoolSettings {
    *  'account' leaves a sign-in with pay-as-you-go on in play past its plan;
    *  'never' treats the plan's limit as the limit whatever billing allows. */
   use_overage: 'account' | 'never';
-  /** Automatic fallback to metered API accounts; false unless explicitly enabled. */
-  allow_api_fallback?: boolean;
   /** Per sign-in, overriding the default above. One account spending past its
    *  plan while another never touches it is the ordinary case. */
   overage_by_account: Record<string, 'account' | 'never'>;
@@ -746,6 +734,9 @@ export interface Resident {
   home_chat_id: string | null;
   provider: string | null;
   account_id: string | null;
+  /** What its routine runs start on, unless a routine names its own. */
+  model?: string | null;
+  effort?: string | null;
   proactivity: 'off' | 'low' | 'normal' | 'high';
   /** `"22:00-08:00"`, or null. */
   quiet_hours: string | null;

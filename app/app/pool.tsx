@@ -80,12 +80,6 @@ export default function PoolScreen() {
             <Toggle value={on} onChange={(v) => save({ enabled: v })} disabled={!pool} />
           </View>
           <Text style={{ fontSize: 13, color: c.muted, lineHeight: 13 * 1.45 }}>{T('poolHint')}</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <Text style={{ fontSize: 15, flex: 1 }}>{T('poolApiFallback')}</Text>
-            <Toggle value={!!pool?.allow_api_fallback}
-              onChange={(v) => save({ allow_api_fallback: v })} disabled={!pool} />
-          </View>
-          <Text style={{ fontSize: 13, color: c.muted }}>{T('poolApiFallbackHint')}</Text>
         </Card>
         {PROVIDERS.filter((p) => counts[p] < 2).map((p) => (
           <Note key={p} icon="warning">{T('poolNeedsTwo', { p: NAMES[p] })}</Note>
