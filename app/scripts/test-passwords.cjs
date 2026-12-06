@@ -374,6 +374,17 @@ const saved = () => asked.filter(([type]) => type === 'vault.save').map(([, data
       !field(nonotes, 'pwNotes') && words(nonotes).includes('pwNotesKept')
       && JSON.stringify(saved()) === JSON.stringify([{ id: 'i1', password: 'new-one' }]), JSON.stringify(saved()));
     nonotes.unmount();
+
+    // Renamed on another device since the list this phone holds: the form
+    // opens on the old list and the new one comes in under it.
+    const renamed = LIST.items.map((it) => (it.id === 'i1' ? { ...it, name: 'GitHub (work)', revised: '2026-12-02T00:00:00Z' } : it));
+    daemon({ 'vault.list': { ...LIST, items: renamed } });
+    const stale = await mount(h(PasswordEdit));
+    await act(async () => { field(stale, 'pwUsername').props.onChange('yakup@work.example'); });
+    await press(() => stale.root.findAll((n) => n.props.label === 'save' && typeof n.props.onPress === 'function')[0].props.onPress());
+    check('a name changed elsewhere since the form opened is not written back',
+      JSON.stringify(saved()) === JSON.stringify([{ id: 'i1', username: 'yakup@work.example' }]), JSON.stringify(saved()));
+    stale.unmount();
   }
 
   // ── 6 · the generator's randomness ────────────────────────────────────────

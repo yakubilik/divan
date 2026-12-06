@@ -48,6 +48,10 @@ function Form({ item, collections, online }: { item: VaultItem | null; collectio
   // type them over in, and notes that could not be read are not sent at all.
   const [notes, setNotes] = useState<string | null>(item?.has_notes ? null : '');
   const notesBefore = useRef('');
+  // What the form was filled from. The list is read again as the form comes
+  // into view, and a change made elsewhere since is no change made here: a
+  // field is sent only when it differs from what this form started with.
+  const base = useRef(item).current;
   const [notesFailed, setNotesFailed] = useState(false);
   const [collection, setCollection] = useState('');
   const [busy, setBusy] = useState(false);
@@ -89,7 +93,7 @@ function Form({ item, collections, online }: { item: VaultItem | null; collectio
 
   const save = async () => {
     if (!ready) return;
-    const data = savePayload({ name, username, password, uri, notes, collection }, item, notesBefore.current);
+    const data = savePayload({ name, username, password, uri, notes, collection }, base, notesBefore.current);
     // A change that changed nothing has nothing to send.
     if (item && Object.keys(data).length === 1) { leave(); return; }
     setBusy(true);

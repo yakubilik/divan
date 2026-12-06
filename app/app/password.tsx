@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Linking, ScrollView, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useT } from '../src/store';
 import { useNavGuard } from '../src/nav';
 import { useTokens } from '../src/theme';
@@ -48,6 +48,9 @@ export default function Password() {
     const h = setTimeout(() => setSecret(null), REVEAL_MS);
     return () => clearTimeout(h);
   }, [secret]);
+  // Let go when the screen goes out of view: the item may be changed from the
+  // screen in front of it, and a copy on the way back would be of the old one.
+  useFocusEffect(useCallback(() => () => setSecret(null), []));
   useEffect(() => {
     if (!copied) return;
     const h = setTimeout(() => setCopied(null), 1800);

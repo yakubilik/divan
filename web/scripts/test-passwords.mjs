@@ -114,12 +114,15 @@ Object.defineProperty(w.navigator, 'clipboard', {
   value: { writeText: async (text) => { clipboard.push(text); } }, configurable: true,
 });
 
-// The view's timers, caught: the thirty seconds a revealed password is kept
-// are run by hand rather than waited for.
+// The view's timers, caught: the thirty seconds a revealed password is kept,
+// and the minute a copied one stays on the clipboard, are run by hand rather
+// than waited for.
 const held = [];
+const clears = [];
 const realTimeout = w.setTimeout.bind(w);
 w.setTimeout = (fn, ms, ...rest) => {
   if (ms === 30_000) { held.push(fn); return realTimeout(() => {}, 0); }
+  if (ms === 60_000) { clears.push(fn); return realTimeout(() => {}, 0); }
   return realTimeout(fn, ms, ...rest);
 };
 
@@ -275,6 +278,20 @@ await click($('[data-vault-copy="password"]'));
 ok('the password is asked for and copied', of('vault.reveal').length === 2 && clipboard.at(-1) === SECRET.password);
 ok('…and not shown', $('[data-vault-password]')?.dataset.vaultPassword === 'hidden');
 ok('the copy is said', /Copied/.test(text()));
+// A minute on, with the panel back in front, the clipboard is emptied: nothing
+// was copied over it in the panel, and the panel never lost the focus.
+const minute = async () => act(async () => {
+  for (const fn of clears.splice(0)) fn();
+  w.dispatchEvent(new w.Event('focus'));
+});
+await minute();
+await settle();
+ok('a minute later the password is taken off the clipboard', clipboard.at(-1) === '');
+await click($('[data-vault-copy="password"]'));
+doc.dispatchEvent(new w.Event('copy'));
+await minute();
+await settle();
+ok('…unless something was copied over it since', clipboard.at(-1) === SECRET.password);
 
 group('closing drops it');
 await click($('[data-vault-reveal]'));

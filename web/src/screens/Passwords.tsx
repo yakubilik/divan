@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Modal, ModalHead } from '../components/Modal';
-import { copyText } from '../lib/clipboard';
+import { copyForAMinute, copyText } from '../lib/clipboard';
 import { useFleet } from '../lib/fleet';
 import { t } from '../lib/i18n';
 import {
@@ -201,7 +201,8 @@ function ItemView({ hostKey, item, onEdit, onGone, onClose }: {
   const copy = async (what: 'username' | 'password') => {
     const text = what === 'username' ? item.username : (await reveal())?.password;
     if (text == null) return;
-    setSaid(await copyText(text) ? { text: t('copied') } : { text: t('shareChiCouldNotCopy'), bad: true });
+    const copied = await (what === 'password' ? copyForAMinute : copyText)(text);
+    setSaid(copied ? { text: t('copied') } : { text: t('shareChiCouldNotCopy'), bad: true });
   };
   // The notes are read to be shown in the form; where they cannot be, the
   // form goes without them and they stay as they are.
