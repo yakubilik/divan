@@ -112,8 +112,10 @@ TOOLS: dict[str, tuple[str, dict]] = {
         _obj({"location": S, "units": {"enum": ["C", "F"]},
               "current": _obj({"temp": N, "condition": S, "code": WMO, "high": N, "low": N,
                                "feels_like": N}, ("temp",)),
-              "hourly": _arr(_obj({"time": S, "temp": N, "code": WMO}, ("time", "temp"))),
-              "daily": _arr(_obj({"day": S, "high": N, "low": N, "code": WMO}, ("day",)))},
+              "hourly": _arr(_obj({"time": _d(S, "ISO, e.g. 2026-12-05T14:00"), "temp": N, "code": WMO},
+                                  ("time", "temp"))),
+              "daily": _arr(_obj({"day": _d(S, "ISO date, e.g. 2026-12-06"), "high": N, "low": N,
+                                  "code": WMO}, ("day",)))},
              ("location", "current"))),
     "link_preview_display_v0": (
         "Cards for the links you recommend or cite, instead of a list of bare urls.",
@@ -142,8 +144,8 @@ TOOLS: dict[str, tuple[str, dict]] = {
     "itinerary_display_v0": (
         "A day-by-day plan for a trip or an event.",
         _obj({"title": S,
-              "days": _arr(_obj({"label": _d(S, "e.g. 'Day 1 - Fri 12 Dec'"),
-                                 "items": _arr(_obj({"time": S, "title": S, "place": S, "note": S},
+              "days": _arr(_obj({"label": _d(S, "an ISO date, or a name like 'Day 1'"),
+                                 "items": _arr(_obj({"time": _d(S, "HH:MM"), "title": S, "place": S, "note": S},
                                                     ("title",)), minItems=1)},
                                 ("label", "items")), minItems=1)},
              ("days",))),
