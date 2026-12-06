@@ -458,7 +458,7 @@ def test_the_nightly_digest(install):
     assert not host.delivered
 
     # the computer was off from before the third night until after its grace
-    _said(db, plain, _at(3, 9), "Call me Navi.")
+    _said(db, plain, _at(3, 9), "Call me Robin.")
     assert tick(_at(4, 3)) == []
     rows = db.residents.runs(digest["id"])
     assert [r["status"] for r in rows][:1] == ["skipped"] and len(rows) == 3 and len(host.prompts) == 2
@@ -468,12 +468,12 @@ def test_the_nightly_digest(install):
     # a failed run says so, once
     host.script = [residents.Outcome(error="the sign-in has expired")]
     assert len(tick(_at(4, 23, 0, 5))) == 1
-    assert "Call me Navi" in host.prompts[2]
+    assert "Call me Robin" in host.prompts[2]
     assert host.delivered == [("failed", "Last night's memory digest did not run through: the sign-in has expired")]
     # and the next reads on from the last one that worked, not from the failure
-    host.script = [residents.Outcome(text="Profile: called Navi.")]
+    host.script = [residents.Outcome(text="Profile: called Robin.")]
     assert len(tick(_at(5, 23, 0, 5))) == 1
-    assert "Call me Navi" in host.prompts[3] and "deadline moved" not in host.prompts[3]
+    assert "Call me Robin" in host.prompts[3] and "deadline moved" not in host.prompts[3]
     assert len(host.delivered) == 1
 
     # a night with nothing said starts nothing and says nothing
