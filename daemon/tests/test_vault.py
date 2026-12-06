@@ -346,13 +346,13 @@ def test_a_revealed_password_is_masked_from_then_on():
             return {"password": next(passwords), "notes": "door code 4711"}
 
     srv = Server.__new__(Server)
-    srv.vault = Stub()
+    srv.vault, srv._vault_shown = Stub(), {}
     try:
         answer = asyncio.run(srv.h_vault_reveal(SimpleNamespace(name="phone"), {"id": "i1"}))
         assert answer["password"] == "pw-revealed-123" and "vault.reveal" in UNSCRUBBED_TYPES
         asyncio.run(srv.h_vault_reveal(SimpleNamespace(name="phone"), {"id": "i1"}))
         printed = secret_values.scrub("pw-revealed-123 pw-changed-456 door code 4711")
-        assert "pw-" not in printed and "4711" not in printed
+        assert "pw-" not in printed and "door code 4711" in printed
     finally:
         secret_values.clear()
 

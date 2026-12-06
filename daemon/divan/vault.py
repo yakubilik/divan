@@ -368,10 +368,11 @@ class Vault:
         async with self._lock:
             sync = await self._load()
             orgs = {o["id"]: str(o.get("name") or "") for o in _dicts((sync.get("profile") or {}).get("organizations"))
-                    if o.get("id") in self._org_keys}
+                    if isinstance(o.get("id"), str) and o["id"] in self._org_keys}
             collections = []
             for c in _dicts(sync.get("collections")):
-                key = self._org_keys.get(c.get("organizationId"))
+                org_id = c.get("organizationId")
+                key = self._org_keys.get(org_id) if isinstance(org_id, str) else None
                 if not key or not isinstance(c.get("id"), str):
                     continue
                 try:
@@ -455,7 +456,8 @@ class Vault:
         org = None
         if collection_id:
             coll = next((c for c in _dicts(sync.get("collections")) if c.get("id") == collection_id), None)
-            if coll is None or coll.get("organizationId") not in self._org_keys:
+            if coll is None or not isinstance(coll.get("organizationId"), str) \
+                    or coll["organizationId"] not in self._org_keys:
                 raise VaultError("that collection is not one this account can use", "vault_invalid")
             if coll.get("readOnly"):
                 raise VaultError("that collection is read-only for this account", "vault_read_only")

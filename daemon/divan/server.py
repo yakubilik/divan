@@ -409,6 +409,7 @@ class Server:
         self._shares_seeded = False
         # The person's passwords, on the Vaultwarden account `[vault]` names.
         self.vault = vaultmod.Vault(lambda: self.cfg.vault)
+        self._vault_shown: dict[str, str] = {}  # item id -> the password last revealed, to mask
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
@@ -3772,12 +3773,16 @@ class Server:
         logged, never an event."""
         item_id = str(d.get("id") or "")
         answer = await self.vault.reveal(item_id)
-        # Masked from now on wherever else it turns up: an agent that printed
-        # `divan vault get` in a tool result, a message that quotes it. Kept by
-        # value, so an item's former password stays masked too.
-        for value in (answer["password"], answer["notes"]):
-            if value:
-                secret_values.set_value(f"vault:{hashlib.sha256(value.encode()).hexdigest()[:16]}", value)
+        # The password is masked from now on wherever else it turns up: an
+        # agent that printed `divan vault get` in a tool result, a message that
+        # quotes it. One former password per item stays masked beside it. Not
+        # the notes: a short note is an ordinary phrase, blanked everywhere.
+        before, now = self._vault_shown.get(item_id), answer["password"]
+        if before and before != now:
+            secret_values.set_value(f"vault:{item_id}:former", before)
+        if now:
+            self._vault_shown[item_id] = now
+            secret_values.set_value(f"vault:{item_id}", now)
         log.info("vault item %s opened on %s", item_id, dev.name)
         return answer
 
