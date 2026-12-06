@@ -1222,7 +1222,7 @@ group('chats are filed into groups from the panel');
   const host = fakeHost();
   await act(async () => {
     seed(useFleet, { hosts: { studio: { ...host, chats: [...host.chats,
-      fakeChat({ id: 'c4', title: 'Hush pricing', project_id: 'p-hush', project: 'Hush', updated_at: at - 90 }),
+      fakeChat({ id: 'c4', title: 'Hush pricing', project_id: 'p-hush', project: 'Hush', cwd: '/Users/x/projects/hush', updated_at: at - 90 }),
       fakeChat({ id: 'c5', title: 'Quire audit', project_id: 'p-quire', project: 'Quire', updated_at: at - 90 }),
       fakeChat({ id: 'c6', title: 'Old thread', project_id: 'p-hush', project: 'Hush', updated_at: at - 2 * 86400 }),
     ] } } });
@@ -1324,16 +1324,20 @@ group('chats are filed into groups from the panel');
       && [...doc.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Invoice PDF')),
     JSON.stringify(asked.map((a) => [a.type, a.data])));
 
-  // A heading's own + starts a chat in that folder, and the dialog opens on
-  // the agent — Hermes, until somebody has chosen otherwise.
+  // A heading's own + is the empty composer in that folder, no dialog; what
+  // is said there opens the chat on the agent — Hermes, until somebody has
+  // chosen otherwise.
   asked.length = 0;
   await click(doc.querySelector('button[aria-label="New chat in Hush"]'));
   await settle();
-  await click(find('Start chat'));
+  const firstWord = doc.querySelector('[data-first-word] textarea[name="composer"]');
+  ok('a heading’s + opens no dialog', !find('Start chat') && !!firstWord && asked.every((a) => a.type !== 'chat.create'));
+  await type(firstWord, 'look at the build');
+  await click(doc.querySelector('[data-first-word] button[aria-label="Send"]'));
   await settle();
   const started = asked.find((a) => a.type === 'chat.create')?.data;
   ok('a heading’s + opens a chat in that folder, already on Hermes',
-    started?.agent_id === 'hermes' && !!started?.cwd, JSON.stringify(started));
+    started?.agent_id === 'hermes' && started?.cwd === '/Users/x/projects/hush', JSON.stringify(started));
 
   // A chat's row has its own bin, and the bin asks before it deletes.
   asked.length = 0;

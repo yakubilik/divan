@@ -6,6 +6,7 @@ import {
   FIELD_LABEL, accountName, fieldRows, fieldValue, type Field,
 } from '../lib/fields';
 import type { Catalog, Chat, CliAccount, LimitWindow, Project } from '../lib/protocol';
+import { t } from '../lib/i18n';
 
 export type { Field };
 export { accountName };
@@ -43,12 +44,12 @@ export function FieldSheet({ field, chat, catalog, projects, accounts, accountsL
     if (field !== 'account_id') { onPick(value); onClose(); return; }
     if (value === current) { onClose(); return; }
     if (busy) {
-      window.alert('A turn is running. Stop it first, then move the chat.');
+      window.alert(t('fieldSheATurnIsRunning'));
       return;
     }
     const ok = window.confirm(
-      'Carry on in this account?\n\nThe agent starts a fresh session there: '
-      + 'this chat stays, but what was said is handed over as a recap rather than remembered.',
+      t('fieldSheCarryOnInThis')
+      + t('fieldSheThisChatStaysBut'),
     );
     if (!ok) return;
     onPick(value || null);
@@ -59,7 +60,7 @@ export function FieldSheet({ field, chat, catalog, projects, accounts, accountsL
     <Modal onClose={onClose} width={560}>
       <ModalHead
         title={FIELD_LABEL[field]}
-        subtitle={<span>{chat.title || 'New chat'} · applies immediately</span>}
+        subtitle={<span>{chat.title || t('newChat')}{' '}{t('fieldSheAppliesImmediately')}</span>}
         onClose={onClose}
       />
       {field === 'cwd' && (
@@ -72,10 +73,10 @@ export function FieldSheet({ field, chat, catalog, projects, accounts, accountsL
             <input
               autoFocus name="folder-search"
               value={query} onChange={(e) => setQuery(e.target.value)}
-              placeholder="search folders…"
+              placeholder={t('fieldSheSearchFolders')}
               style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', fontSize: 13, color: C.text }}
             />
-            <span style={{ fontSize: 11, color: C.faint }}>{rows.length} folders</span>
+            <span style={{ fontSize: 11, color: C.faint }}>{t('fieldSheFolders', { length: rows.length })}</span>
           </div>
         </div>
       )}
@@ -88,28 +89,28 @@ export function FieldSheet({ field, chat, catalog, projects, accounts, accountsL
         ))}
         {field === 'account_id' && accountsError && !accountsLoading && (
           <div role="alert" data-accounts-error style={{ padding: '12px 16px', fontSize: 13, color: C.danger }}>
-            The accounts could not be read: {accountsError}
+            {t('fieldSheTheAccountsCouldNot', { accountsError })}
           </div>
         )}
         {!rows.length && field === 'account_id' && accountsLoading && (
           <div style={{ padding: 24, fontSize: 13, color: C.mute, textAlign: 'center' }}>
-            Reading accounts…
+            {t('moveLoadingHost')}
           </div>
         )}
         {!rows.length && !(field === 'account_id' && (accountsLoading || accountsError)) && (
           <div style={{ padding: 24, fontSize: 13, color: C.mute, textAlign: 'center' }}>
-            Nothing to choose — the computer may be offline
+            {t('fieldSheNothingToChooseThe')}
           </div>
         )}
       </div>
       {field === 'cwd' && (
         <div style={{ padding: '10px 16px', borderTop: `1px solid ${C.border}` }}>
-          <Label>only folders under the allowed roots can be opened</Label>
+          <Label>{t('fieldSheOnlyFoldersUnderThe')}</Label>
         </div>
       )}
       {field === 'account_id' && (
         <div style={{ padding: '10px 16px', borderTop: `1px solid ${C.border}` }}>
-          <Label>another sign-in is added under Settings › Accounts</Label>
+          <Label>{t('fieldSheAnotherSignInIs')}</Label>
         </div>
       )}
     </Modal>

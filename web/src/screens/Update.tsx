@@ -20,6 +20,7 @@ import type { Tone } from '../lib/theme';
 import { ago, uptime } from '../lib/format';
 import { daemonStatus } from '../lib/actions';
 import { onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
+import { locale as uiLocale, t } from '../lib/i18n';
 import type {
   DaemonStatus, LastUpdate, PanelBuild, Release, Restarting, RestartResult, UpdateResult,
   UpdateStatus,
@@ -38,17 +39,17 @@ function stamp(ts: number | null | undefined): string {
   const n = Number(ts);
   if (!Number.isFinite(n) || n <= 0) return '';
   const d = new Date(n * 1000);
-  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} `
-    + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return `${d.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' })} `
+    + d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
 }
 
 /** What this computer calls itself. Falls back to the packaged constant, which
  *  is the honest answer on an install with no git to ask — and is marked as
  *  such, because a constant is exactly what cannot tell two computers apart. */
 function versionLabel(rel: Release | null | undefined, packaged: string | undefined): string {
-  if (rel?.version) return rel.version + (rel.dirty ? ' · dirty' : '');
-  if (rel && rel.commit) return 'untagged';
-  return packaged ? `v${packaged} (packaged)` : 'no version reported';
+  if (rel?.version) return rel.version + (rel.dirty ? ` · ${t('wordDirty')}` : '');
+  if (rel && rel.commit) return t('wordUntagged');
+  return packaged ? t('updateVPackaged', { packaged }) : t('updateNoVersionReported');
 }
 
 /** Where one computer stands, as the three sentences worth reading. The tone is
@@ -57,25 +58,25 @@ function versionLabel(rel: Release | null | undefined, packaged: string | undefi
 interface Verdict { tone: Tone; text: string }
 
 function daemonVerdict(st: UpdateStatus | null, slot: HostSlot): Verdict {
-  if (slot.status !== 'online') return { tone: 'ink3', text: 'offline' };
-  if (!st) return { tone: 'ink3', text: 'not checked yet' };
-  if (!st.repo) return { tone: 'ink3', text: 'not a git checkout — nothing to update' };
+  if (slot.status !== 'online') return { tone: 'ink3', text: t('offline') };
+  if (!st) return { tone: 'ink3', text: t('updateNotCheckedYet') };
+  if (!st.repo) return { tone: 'ink3', text: t('updateNotAGitCheckout') };
   if (st.local?.dirty) {
     const n = st.local.dirty_files ?? 0;
-    return { tone: 'amber', text: `${n} uncommitted file${n === 1 ? '' : 's'} — held` };
+    return { tone: 'amber', text: t('updateUncommittedFileHeld', { n, v1: n === 1 ? '' : 's' }) };
   }
-  if (st.ahead > 0) return { tone: 'amber', text: `${st.ahead} unpushed commit${st.ahead === 1 ? '' : 's'} — held` };
-  if (st.behind > 0) return { tone: 'amber', text: `${st.behind} commit${st.behind === 1 ? '' : 's'} behind origin/main` };
-  return { tone: 'run', text: 'on origin/main' };
+  if (st.ahead > 0) return { tone: 'amber', text: t('updateUnpushedCommitHeld', { ahead: st.ahead, v1: st.ahead === 1 ? '' : 's' }) };
+  if (st.behind > 0) return { tone: 'amber', text: t('updateCommitBehindOriginMain', { behind: st.behind, v1: st.behind === 1 ? '' : 's' }) };
+  return { tone: 'run', text: t('updateOnOriginMain') };
 }
 
 function panelVerdict(web: PanelBuild | null | undefined): Verdict {
-  if (!web) return { tone: 'ink3', text: 'not reported' };
-  if (!web.built) return { tone: 'red', text: 'never built on this computer' };
-  if (!web.npm) return { tone: 'ink3', text: 'no npm here — cannot be rebuilt' };
-  if (web.stale === true) return { tone: 'amber', text: web.reason || 'behind the daemon' };
-  if (web.stale === null) return { tone: 'amber', text: web.reason || 'built by hand — cannot be placed' };
-  return { tone: 'run', text: 'built from this commit' };
+  if (!web) return { tone: 'ink3', text: t('machineNotReported') };
+  if (!web.built) return { tone: 'red', text: t('updateNeverBuiltOnThis') };
+  if (!web.npm) return { tone: 'ink3', text: t('updateNoNpmHereCannot') };
+  if (web.stale === true) return { tone: 'amber', text: web.reason || t('updateBehindTheDaemon') };
+  if (web.stale === null) return { tone: 'amber', text: web.reason || t('updateBuiltByHandCannot') };
+  return { tone: 'run', text: t('updateBuiltFromThisCommit') };
 }
 
 /** The mono line under a row's title: the facts behind the verdict, in the
@@ -221,10 +222,10 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
   const busy = applying || !!st?.busy;
   const version = versionLabel(st?.release ?? slot.info?.release, slot.info?.daemon_version);
 
-  const origin: Verdict = !online ? { tone: 'ink3', text: 'not asked while offline' }
-    : st?.error ? { tone: 'red', text: 'unreachable' }
-      : st?.remote ? { tone: 'run', text: 'reachable' }
-        : { tone: 'ink3', text: 'not checked yet' };
+  const origin: Verdict = !online ? { tone: 'ink3', text: t('updateNotAskedWhileOffline') }
+    : st?.error ? { tone: 'red', text: t('wordUnreachable') }
+      : st?.remote ? { tone: 'run', text: t('wordReachable') }
+        : { tone: 'ink3', text: t('updateNotCheckedYet') };
 
   return (
     <Card inset={false}>
@@ -232,20 +233,20 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
         first
         lead={<StatusDot state={online ? 'running' : 'quiet'} hollow={!online} />}
         title={name} mark
-        note={detail(version, !online ? 'offline'
-          : slot.info ? `up ${uptime(slot.info.uptime_s)}` : 'no uptime reported',
-          st?.checked_at && `checked ${ago(st.checked_at)}`,
-          st?.auto === false && 'auto-update off')}
+        note={detail(version, !online ? t('offline')
+          : slot.info ? t('upFor', { span: uptime(slot.info.uptime_s) }) : t('updateNoUptimeReported'),
+          st?.checked_at && t('checkedAgo', { ago: ago(st.checked_at) }),
+          st?.auto === false && t('updateAutoUpdateOff'))}
         right={
           <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Button
-              small face="outline" label={checking ? 'Checking…' : 'Check'}
+              small face="outline" label={checking ? t('updateChecking') : t('updateCheck')}
               disabled={!online || checking || busy}
               onClick={() => void check(true)}
             />
             <Button
               small face={current || held ? 'outline' : 'ink'}
-              label={busy ? 'Updating…' : current ? 'Up to date' : 'Update'}
+              label={busy ? t('updateUpdating') : current ? t('updateUpToDate') : t('shellUpdate')}
               disabled={!online || busy || checking || !st?.repo || current || held}
               title={held ? (st?.blockers ?? []).join(' · ') : undefined}
               onClick={apply}
@@ -255,53 +256,53 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
       />
 
       <Row
-        icon={P.cpu} title="Daemon" meta={dv.text} tone={dv.tone}
+        icon={P.cpu} title={t('daemon')} meta={dv.text} tone={dv.tone}
         note={detail(version, local?.commit, local?.branch, local?.subject)}
       />
 
       <Row
-        icon={P.layout} title="Web panel" meta={pv.text} tone={pv.tone}
-        note={detail(web?.sha ?? (web?.built ? 'unstamped' : null),
-          web?.built_at && `built ${ago(web.built_at)}`,
-          web && !web.npm && 'npm missing') || 'this computer has not reported a build'}
+        icon={P.layout} title={t('updateWebPanel')} meta={pv.text} tone={pv.tone}
+        note={detail(web?.sha ?? (web?.built ? t('wordUnstamped') : null),
+          web?.built_at && t('builtAgo', { ago: ago(web.built_at) }),
+          web && !web.npm && t('updateNpmMissing')) || t('updateThisComputerHasNot')}
       />
 
       <Row
-        icon={IC.cloud} title="origin/main" meta={origin.text} tone={origin.tone}
-        note={detail(st?.remote?.commit, st?.latest && `latest ${st.latest}`, st?.remote?.subject)
-          || 'nothing has been read from origin yet'}
+        icon={IC.cloud} title={t('updateOriginMain')} meta={origin.text} tone={origin.tone}
+        note={detail(st?.remote?.commit, st?.latest && t('latestVersion', { v: st.latest }), st?.remote?.subject)
+          || t('updateNothingHasBeenRead')}
       />
 
       <Row
-        icon={IC.history} title="Last update"
-        meta={!last ? 'never on this computer' : last.error ? 'finished with a problem' : ago(last.at)}
+        icon={IC.history} title={t('updateLastUpdate')}
+        meta={!last ? t('updateNeverOnThisComputer') : last.error ? t('updateFinishedWithAProblem') : ago(last.at)}
         tone={!last ? 'ink3' : last.error ? 'amber' : 'run'}
         note={last
           ? detail(stamp(last.at), last.pulled && last.from && `${last.from} → ${last.to}`,
             [last.pulled ? 'daemon' : null, last.web ? 'panel' : null].filter(Boolean).join(' + ')
-              || 'nothing moved',
+              || t('updateNothingMoved'),
             last.version, last.error)
-          : 'nothing has been pulled here yet'}
+          : t('updateNothingHasBeenPulled')}
       />
 
       <Row
-        icon={IC.power} title="Last restart"
+        icon={IC.power} title={t('updateLastRestart')}
         meta={slot.info?.started_at ? ago(slot.info.started_at)
-          : online ? 'not reported' : 'offline'}
+          : online ? t('machineNotReported') : t('offline')}
         tone={slot.info?.started_at ? 'run' : 'ink3'}
         note={detail(stamp(slot.info?.started_at),
-          slot.info ? `up ${uptime(slot.info.uptime_s)}` : 'no uptime reported',
+          slot.info ? t('upFor', { span: uptime(slot.info.uptime_s) }) : t('updateNoUptimeReported'),
           // Counted on the way back in, so it is every start this database has
           // ever seen — including the ones an update asked for.
-          slot.info?.restarts && `start #${slot.info.restarts}`,
+          slot.info?.restarts && t('startNumber', { n: slot.info.restarts }),
           // …and what pressing the button beside this would cost, before it is
           // pressed: the chats with work in them, and whether anything would
           // bring the daemon back afterwards.
           restartCost(cost))}
         right={draining
-          ? <Button small face="outline" label="Cancel" onClick={cancelRestart} />
+          ? <Button small face="outline" label={t('cancel')} onClick={cancelRestart} />
           : <Button
-              small face="outline" label={stopping ? 'Stopping…' : 'Restart'}
+              small face="outline" label={stopping ? t('ticketChStopping') : t('loginRestart')}
               disabled={!online || asking || stopping || busy}
               onClick={() => void ask(false)}
             />}
@@ -311,31 +312,31 @@ function HostCard({ hostKey, slot }: { hostKey: string; slot: HostSlot }) {
         || (!!blockers.length && !busy) || result) && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '14px 18px' }}>
           {draining && (
-            <Note tone="amber" icon={P.warn} title="Waiting for work to finish"
-              body={`${restart!.pending.length} chat${restart!.pending.length === 1 ? '' : 's'} `
-                + 'still running. New messages are refused until they are done.'} />
+            <Note tone="amber" icon={P.warn} title={t('updateWaitingForWorkTo')}
+              body={`${restart!.pending.length === 1 ? t('oneChat') : t('nChats', { n: restart!.pending.length })} `
+                + t('updateStillRunningNewMessages')} />
           )}
           {stopping && (
-            <Note tone="amber" icon={P.warn} title="Stopping"
-              body={(restart?.forced ? 'Turns in flight were interrupted. ' : '')
-                + 'The supervisor brings it back in a few seconds.'} />
+            <Note tone="amber" icon={P.warn} title={t('updateStopping')}
+              body={(restart?.forced ? t('updateTurnsInFlightWere') : '')
+                + t('updateTheSupervisorBringsIt')} />
           )}
           {restart?.state === 'cancelled' && (
-            <Note tone="amber" icon={P.warn} title="Restart abandoned"
-              body="A chat was still working. Nothing was interrupted." />
+            <Note tone="amber" icon={P.warn} title={t('updateRestartAbandoned')}
+              body={t('updateAChatWasStill')} />
           )}
-          {st?.error && <Note tone="red" icon={P.warn} title="Could not reach origin" body={st.error} />}
-          {failed && <Note tone="red" icon={P.warn} title="That did not work" body={failed} />}
+          {st?.error && <Note tone="red" icon={P.warn} title={t('updateCouldNotReachOrigin')} body={st.error} />}
+          {failed && <Note tone="red" icon={P.warn} title={t('terminalThatDidNotWork')} body={failed} />}
           {!!blockers.length && !busy && (
-            <Note tone="amber" icon={P.warn} title="Held" body={blockers.join(' · ')} />
+            <Note tone="amber" icon={P.warn} title={t('updateHeld')} body={blockers.join(' · ')} />
           )}
           {result && (result.ok
             ? <Note tone="run" icon={P.check} title={[
-                result.pulled ? `pulled to ${result.revision?.commit ?? 'origin/main'}` : null,
-                result.web?.rebuilt ? `panel rebuilt at ${result.web.commit}` : null,
-              ].filter(Boolean).join(' · ') || 'nothing to do'}
-              body={result.restarting ? 'Restarting — it will come back on its own.' : undefined} />
-            : <Note tone="red" icon={P.warn} title="The update stopped" body={result.error} />)}
+                result.pulled ? t('updatePulledTo', { v1: result.revision?.commit ?? 'origin/main' }) : null,
+                result.web?.rebuilt ? t('updatePanelRebuiltAt', { commit: result.web.commit }) : null,
+              ].filter(Boolean).join(' · ') || t('updateNothingToDo')}
+              body={result.restarting ? t('updateRestartingItWillCome') : undefined} />
+            : <Note tone="red" icon={P.warn} title={t('updateTheUpdateStopped')} body={result.error} />)}
         </div>
       )}
     </Card>
@@ -357,11 +358,9 @@ export function Update({ only }: {
   if (!order.length) {
     return (
       <EmptyState
-        title="No computer is paired yet."
-        body="An update is a pull on a computer: the daemon it runs and the panel it serves,
-              moved together. Pair one under Machines and it appears here with what it is
-              running."
-        foot="nothing updates by itself · the button on each card is the whole of it"
+        title={t('machinesNoComputerIsPaired')}
+        body={t('updateAnUpdateIsA')}
+        foot={t('updateNothingUpdatesByItself')}
       />
     );
   }
@@ -369,18 +368,16 @@ export function Update({ only }: {
   return (
     <>
       <SectionHeader
-        kind="page" title="Update"
-        right={only === undefined ? `${order.length} computer${order.length === 1 ? '' : 's'}` : undefined}
+        kind="page" title={t('shellUpdate')}
+        right={only === undefined ? t('updateComputer', { length: order.length, v1: order.length === 1 ? '' : 's' }) : undefined}
       />
       <div style={{ fontSize: 14.5, lineHeight: 1.5, color: T.ink2, maxWidth: 620 }}>
-        What each computer is running, and whether it matches origin/main. The daemon and the
-        panel are updated together — the panel is build output and would otherwise sit behind
-        the daemon serving it.
+        {t('updateWhatEachComputerIs')}
       </div>
       {order.map((k) => hosts[k] && <HostCard key={k} hostKey={k} slot={hosts[k]} />)}
       <div style={{ ...mono, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: T.ink3 }}>
         {working ? <Spinner size={12} color={T.ink3} /> : <Icon path={IC.refresh} size={12} color={T.ink3} />}
-        each card was read from its own computer, one at a time
+        {t('updateEachCardWasRead')}
       </div>
     </>
   );
@@ -398,11 +395,11 @@ export function restartCost(status: DaemonStatus | null): string | null {
   const busy = (status.pending ?? []).filter((p) => p.busy).length;
   const queued = (status.pending ?? []).reduce((n, p) => n + (p.queued || 0), 0);
   const parts: string[] = [];
-  if (busy) parts.push(`${busy} chat${busy === 1 ? '' : 's'} running`);
-  if (queued) parts.push(`${queued} message${queued === 1 ? '' : 's'} queued`);
-  if (!parts.length) parts.push('nothing in flight');
+  if (busy) parts.push(t('updateChatRunning', { busy, v1: busy === 1 ? '' : 's' }));
+  if (queued) parts.push(t('updateMessageQueued', { queued, v1: queued === 1 ? '' : 's' }));
+  if (!parts.length) parts.push(t('updateNothingInFlight'));
   if (status.supervisor?.supervised === false) {
-    parts.push(status.supervisor.detail || 'nothing would restart it');
+    parts.push(status.supervisor.detail || t('updateNothingWouldRestartIt'));
   }
   return parts.join(' · ');
 }

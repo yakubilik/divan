@@ -55,6 +55,7 @@ import { Waiting } from './Waiting';
 import { Work, type WorkLayout } from './Work';
 import { Dashboard } from './Dashboard';
 import { Havuz } from './Havuz';
+import { t } from '../lib/i18n';
 
 /** Where inside a product the page is: its own page, one of its chats open on
  *  it, or its board. Each is a path of its own (`lib/nav.ts`). */
@@ -209,9 +210,9 @@ function Nothing({ view }: { view: DivanView }) {
   if (!view.hosts.length) {
     return (
       <EmptyState
-        title="No computer paired yet"
-        body="Pair one and its products appear here — every machine at once, not one at a time."
-        foot="Machine › Settings › Computers"
+        title={t('sidebarNoComputerPairedYet')}
+        body={t('overviewPairOneAndIts')}
+        foot={t('overviewMachineSettingsComputers')}
       />
     );
   }
@@ -223,30 +224,27 @@ function Nothing({ view }: { view: DivanView }) {
     if (asking) {
       return (
         <EmptyState
-          title="Asking every computer…"
-          body="The board is read from each of them at once. This is the moment before the
-                first one answers."
+          title={t('overviewAskingEveryComputer')}
+          body={t('overviewTheBoardIsRead')}
           foot={view.hosts.map((h) => h.machine).join(' · ')}
         />
       );
     }
     return (
       <EmptyState
-        title="No machine has answered"
+        title={t('overviewNoMachineHasAnswered')}
         body={older.length
-          ? 'The daemon on the other end is older than this panel and has never heard of the board.'
-          : 'Nothing has come back from the computers this browser is paired with.'}
-        foot={view.hosts.map((h) => `${h.machine} — ${h.error || 'no answer'}`).join(' · ')}
+          ? t('overviewTheDaemonOnThe')
+          : t('overviewNothingHasComeBack')}
+        foot={view.hosts.map((h) => `${h.machine} — ${h.error || t('overviewNoAnswer')}`).join(' · ')}
       />
     );
   }
   return (
     <EmptyState
-      title="No products yet"
-      body="A product is what you ship — a site, an app, a piece of client work — and it owns
-            however many repositories it takes. Tell Divan about one in the chat and it appears
-            here, on every machine it is checked out on."
-      foot="Nothing appears here on its own."
+      title={t('overviewNoProductsYet')}
+      body={t('overviewAProductIsWhat')}
+      foot={t('overviewNothingAppearsHereOn')}
     />
   );
 }

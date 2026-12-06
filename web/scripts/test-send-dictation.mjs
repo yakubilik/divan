@@ -386,6 +386,59 @@ try {
   assert.equal(scopedRequests.length, 2);
   assert.deepEqual(scopedRequests[1], scopedRequests[0]);
 
+  console.log('files sent with nothing typed are captioned in the panel language, never a fixed English line');
+  // The agent answers in the language its message is in, so the words the panel
+  // writes for the person follow the panel's language. The pack's values here
+  // are placeholders: the repository holds English only.
+  const I18N = await load('lib/i18n');
+  const LANG = await load('lib/lang');
+  const captionSends = [];
+  transport = async (_target, method, data) => {
+    if (method === 'chat.create') return chat({ id: `caption-${captionSends.length}` });
+    assert.equal(method, 'chat.send');
+    captionSends.push(data);
+    return { accepted: true, client_id: data.client_id };
+  };
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ path: '/dummy/photo.png' }) });
+  const photo = [new File(['png'], 'photo.png')];
+  const product = { name: 'Quire', repos: [], hosts: ['studio'] };
+  const composerSends = [];
+  const composerPhoto = { name: 'photo.png', path: '/dummy/photo.png', size: 3 };
+  const composerSend = async () => {
+    await setDraft('', [composerPhoto]);
+    await render(h(ChatComposer, { ...base, onSend: async (text) => { composerSends.push(text); } }));
+    await click(sendButton());
+  };
+  try {
+    I18N.setLangPref('en');
+    await tell('', null, { agent: null }, photo, D.newDeliveryId());
+    await tell('', product, { agent: null }, photo, D.newDeliveryId());
+    await composerSend();
+    assert.equal(captionSends[0].text, 'Look at the attached file.');
+    assert.equal(captionSends[1].text, 'Look at the attached file.\n\n(This is about Quire.)');
+    assert.equal(composerSends[0], 'Look at the attached file.');
+
+    I18N.setLangPref('tr');
+    LANG.resetPacks({ tr: { 'web/i18n': { strings: { lookAtFile: 'PACK look', aboutProject: 'PACK about {project}' } } } });
+    await tell('', null, { agent: null }, photo, D.newDeliveryId());
+    await tell('', product, { agent: null }, photo, D.newDeliveryId());
+    await composerSend();
+    assert.equal(captionSends[2].text, 'PACK look');
+    assert.equal(captionSends[3].text, 'PACK look\n\nPACK about Quire');
+    assert.equal(composerSends[1], 'PACK look');
+
+    // A pack without the product line: the name alone, not an English sentence.
+    LANG.resetPacks({ tr: { 'web/i18n': { strings: { lookAtFile: 'PACK look' } } } });
+    await tell('Plan', product, { agent: null }, [], D.newDeliveryId());
+    assert.equal(captionSends[4].text, 'Plan\n\n(Quire)');
+    for (const said of [...captionSends.slice(2).map((d) => d.text), composerSends[1]]) {
+      assert.doesNotMatch(said, /Look at|Have a look|This is about/);
+    }
+  } finally {
+    LANG.resetPacks();
+    I18N.setLangPref('system');
+  }
+
   console.log('dashboard edits, files and chips survive an in-flight send');
   const dashboardWait = deferred(); let asks = 0;
   await render(h(Composer, { view: { projects: [] }, onAsk: () => { asks++; return dashboardWait.promise; } }));

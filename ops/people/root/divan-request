@@ -1,0 +1,287 @@
+#!/usr/bin/python3 -I
+"""divan-request: a person's agent asks the admin to bring a prototype to production.
+
+    divan-request send --repo R --branch B --title T --why W [--preview P] [--dir CLONE]
+    divan-request status [ID]
+    divan-request setup
+
+Installed root-owned at /usr/local/bin/divan-request by `divan-people install`
+and run by the person's own user, never by root. Everything it writes goes
+under <spool>/<user>/ (the site pack's paths.requests, read from the root-owned
+/etc/divan-people/site.conf), where <user> is the user it runs as (from the system,
+never from an argument or the environment). That folder belongs to the person
+and only the admin is let in beside them (an ACL divan-person sets), so the
+operating system, not this file, is what keeps one person out of another's
+requests.
+
+A request is a folder <id>/ holding request.json and change.bundle (a git
+bundle of the branch, against the commit of the company mirror it starts
+from). It is written under a dot-name and renamed into place, so the admin
+never sees half of one. The admin answers in <id>/status.json, and at the
+same moment in the person's own Hermes chat (`divan-people requests`,
+`divan-person tell`).
+
+`setup` is what divan-person runs as the person: it lets their git read the
+company repo mirrors (they belong to the admin; one <mirrors>/* entry, so
+mirrors made later are covered too).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pwd
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+
+
+def site(key: str, default: str) -> str:
+    """One value of /etc/divan-people/site.conf (KEY='value' lines)."""
+    try:
+        with open("/etc/divan-people/site.conf", encoding="utf-8") as f:
+            for ln in f:
+                m = re.match(r"^([A-Z][A-Z0-9_]*)='([^']*)'$", ln.rstrip("\n"))
+                if m and m.group(1) == key:
+                    return m.group(2)
+    except OSError:
+        pass
+    return default
+
+
+# Overridable only so the tests can run in a temp folder; the user it writes
+# for is never overridable.
+ROOT = Path(os.environ.get("DIVAN_REQUEST_ROOT") or site("SPOOL", "/opt/divan-requests"))
+REPOS = Path(os.environ.get("DIVAN_REPOS") or site("REPOS", "/opt/repos"))
+GIT = shutil.which("git") or "/usr/bin/git"
+
+USER_RE = re.compile(r"^[a-z][a-z0-9]{1,14}$")      # divan-person's valid_name
+ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")
+REPO_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+STATES = ("new", "approved", "rejected", "queued", "done")
+# The name it was called by: an alias the site pack keeps (requests.aliases)
+# answers in its own name.
+PROG = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "divan-request"
+if not re.match(r"^[a-z][a-z0-9-]{1,30}$", PROG):
+    PROG = "divan-request"
+
+
+class Refused(Exception):
+    pass
+
+
+def me() -> tuple[str, Path]:
+    """The user this runs as, and their home: from the system, never from $USER."""
+    pw = pwd.getpwuid(os.getuid())
+    return pw.pw_name, Path(pw.pw_dir)
+
+
+def spool() -> Path:
+    """This user's own request folder, which must already be there (divan-person
+    makes it), be a real folder and be theirs."""
+    name, _ = me()
+    if not USER_RE.match(name):
+        raise Refused(f"user name {name!r} is not one divan-person makes")
+    d = ROOT / name
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        raise Refused(f"{d} is not there; ask the admin to run: divan-person requests {name}") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise Refused(f"{d} is not a plain folder; refusing to write through it")
+    if st.st_uid != os.getuid():
+        raise Refused(f"{d} does not belong to {name}; refusing to write there")
+    return d
+
+
+def git(*args: str, cwd: Path | None = None, mirror: Path | None = None) -> str:
+    """git, reading a mirror that belongs to the admin when one is named."""
+    pre = ["-c", f"safe.directory={mirror}"] if mirror else []
+    r = subprocess.run([GIT, *pre, *args], cwd=cwd, capture_output=True, text=True,
+                       env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    if r.returncode != 0:
+        raise Refused(f"git {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[:300]}")
+    return r.stdout.strip()
+
+
+def clean_text(s: str, limit: int, what: str, one_line: bool = False) -> str:
+    s = (s or "").strip()
+    if not s:
+        raise Refused(f"{what} is empty")
+    if len(s) > limit:
+        raise Refused(f"{what} is longer than {limit} characters")
+    if one_line and any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in s):
+        raise Refused(f"{what} must be one line, with no control characters")
+    return s
+
+
+def cmd_send(a: argparse.Namespace) -> None:
+    name, _ = me()
+    if not REPO_RE.match(a.repo or ""):
+        raise Refused(f"--repo is the name of a company repo, as in {REPOS} (`ls {REPOS}`)")
+    mirror = REPOS / f"{a.repo}.git"
+    if not mirror.is_dir():
+        raise Refused(f"there is no company repo called {a.repo} in {REPOS}")
+    branch = a.branch or ""
+    if not BRANCH_RE.match(branch) or ".." in branch or "//" in branch or branch.endswith(("/", ".lock", ".")):
+        raise Refused("--branch is not a usable branch name")
+    title = clean_text(a.title, 200, "--title", one_line=True)
+    why = clean_text(a.why, 20000, "--why")
+    preview = (a.preview or "").strip()
+    if len(preview) > 2000:
+        raise Refused("--preview is longer than 2000 characters")
+    clone = Path(a.dir or os.getcwd())
+    top = Path(git("rev-parse", "--show-toplevel", cwd=clone))
+    git("check-ref-format", "--branch", branch, cwd=top)
+    try:
+        tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}", cwd=top)
+    except Refused:
+        raise Refused(f"there is no branch {branch} in {top}") from None
+    # Where the branch starts on the company's main: the mirror's newest main,
+    # fetched into FETCH_HEAD of the person's own clone.
+    git("fetch", "-q", "--no-tags", str(mirror), "HEAD", cwd=top, mirror=mirror)
+    base = git("merge-base", tip, "FETCH_HEAD", cwd=top)
+    if base == tip:
+        raise Refused(f"{branch} has nothing that {a.repo}'s main does not have already; commit the change first")
+    out = spool()
+    rid = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+    tmp = out / f".tmp-{rid}"
+    os.mkdir(tmp, 0o750)
+    try:
+        git("bundle", "create", "-q", str(tmp / "change.bundle"), f"refs/heads/{branch}", f"^{base}", cwd=top)
+        req = {"id": rid, "person": name, "repo": a.repo, "base_commit": base, "branch": branch,
+               "title": title, "what_and_why": why, "preview_note": preview}
+        fd = os.open(tmp / "request.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(req, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp / "change.bundle", 0o640)
+        os.rename(tmp, out / rid)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    print(f"request {rid} sent to the admin: {title}")
+    print(f"They decide; `{PROG} status` shows what they said.")
+
+
+def read_status(d: Path) -> dict:
+    try:
+        fd = os.open(d / "status.json", os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {"state": "new"}
+    except OSError:
+        return {"state": "unreadable"}
+    try:
+        with os.fdopen(fd, encoding="utf-8") as f:
+            s = json.loads(f.read(65536))
+    except (OSError, ValueError):
+        return {"state": "unreadable"}
+    if not isinstance(s, dict) or s.get("state") not in STATES:
+        return {"state": "unreadable"}
+    return s
+
+
+def requests() -> list[tuple[str, dict, dict]]:
+    """(id, request, status) of every request of this user, oldest first."""
+    out = spool()
+    rows = []
+    for rid in sorted(os.listdir(out)):
+        d = out / rid
+        if not ID_RE.match(rid) or not stat.S_ISDIR(os.lstat(d).st_mode):
+            continue
+        try:
+            fd = os.open(d / "request.json", os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, encoding="utf-8") as f:
+                req = json.loads(f.read(65536))
+            if not isinstance(req, dict):
+                raise ValueError
+        except (OSError, ValueError):
+            req = {}
+        rows.append((rid, req, read_status(d)))
+    return rows
+
+
+def line(rid: str, req: dict, st: dict) -> str:
+    extra = []
+    if st.get("ticket"):
+        extra.append(f"ticket #{st['ticket']}")
+    if st.get("note"):
+        extra.append(str(st["note"]).replace("\n", " ")[:300])
+    return f"{rid}  {st.get('state')}  {req.get('repo', '?')}: {req.get('title', '?')}" + (
+        f"  ({'; '.join(extra)})" if extra else "")
+
+
+def cmd_status(a: argparse.Namespace) -> None:
+    rows = requests()
+    if a.id:
+        if not ID_RE.match(a.id):
+            raise Refused("an id looks like 20261206-101500-a1b2c3")
+        hit = [r for r in rows if r[0] == a.id]
+        if not hit:
+            raise Refused(f"no request {a.id}")
+        rid, req, st = hit[0]
+        print(line(rid, req, st))
+        if st.get("updated"):
+            print("updated:", st["updated"])
+        return
+    for r in rows:
+        print(line(*r))
+    if not rows:
+        print("no requests yet")
+
+
+def cmd_setup(a: argparse.Namespace) -> None:
+    try:
+        print("request folder:", spool())
+    except Refused as exc:
+        print(f"{PROG}:", exc, file=sys.stderr)
+    # The mirrors belong to the admin: git reads them only when told it may.
+    # One "<folder>/*" entry (git 2.46 and later) covers every mirror there,
+    # also those update-people.sh makes after this ran, so setup never has to wait
+    # for them or be run again when the admin adds a repo.
+    trust = f"{REPOS}/*"
+    have = subprocess.run([GIT, "config", "--global", "--get-all", "safe.directory"],
+                          capture_output=True, text=True).stdout.splitlines()
+    if trust not in have:
+        git("config", "--global", "--add", "safe.directory", trust)
+        print("git may read the mirrors in", REPOS)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n")[0],
+                                allow_abbrev=False)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("send", help="ask the admin to bring a branch to production", allow_abbrev=False)
+    s.add_argument("--repo", required=True, help=f"the company repo, as named in {REPOS}")
+    s.add_argument("--branch", required=True, help="the branch of your clone that holds the change")
+    s.add_argument("--title", required=True, help="one line: what it is")
+    s.add_argument("--why", required=True, help="what the change does and why, in the person's plain words")
+    s.add_argument("--preview", default="", help="what the preview showed, or its link")
+    s.add_argument("--dir", help="your clone (default: the current folder)")
+    s.set_defaults(fn=cmd_send)
+    s = sub.add_parser("status", help="what the admin said about your requests", allow_abbrev=False)
+    s.add_argument("id", nargs="?")
+    s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("setup", help="run once by divan-person, as you")
+    s.set_defaults(fn=cmd_setup)
+    a = p.parse_args(argv)
+    try:
+        a.fn(a)
+    except Refused as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

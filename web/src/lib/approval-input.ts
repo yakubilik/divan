@@ -1,3 +1,4 @@
+import { t } from './i18n';
 export type ApprovalResponse = { content: Record<string, unknown> | null } | { answers: Record<string, { answers: string[] }> };
 export type Field = { id: string; label: string; description?: string; type: string; required: boolean; secret?: boolean; freeText?: boolean; choices?: { value: any; label: string }[] };
 export function structuredInput(input: any): boolean {
@@ -28,7 +29,7 @@ export function approvalFields(input: any): Field[] | null {
       if (f.items?.type !== 'string' || !Array.isArray(f.items.enum)) return null;
       choices = f.items.enum.map((v: string) => ({ value: v, label: v }));
     }
-    if (f.type === 'boolean' && !choices) choices = [{ value: true, label: 'Yes' }, { value: false, label: 'No' }];
+    if (f.type === 'boolean' && !choices) choices = [{ value: true, label: t('approvalYes') }, { value: false, label: t('approvalNo') }];
     fields.push({ id, label: f.title ?? id, description: f.description, type: f.type, required: s.required?.includes(id) ?? false,
       secret: f.format === 'password' || f.writeOnly === true, choices });
   }

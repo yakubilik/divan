@@ -35,6 +35,7 @@ import { executorFace, idOf } from './sessions';
 import { EXECUTORS, STATE_TONE, type State, type Tone } from './theme';
 import { short } from './compose';
 import { day } from './project';
+import { t as tl } from './i18n';
 
 /** Where a card has been put but the machine has not said so yet, by card id. */
 export type Moves = Record<string, DivanColumn>;
@@ -58,26 +59,26 @@ const faced = (state: State, label: string): CardMark => (
 export function cardMark(card: MergedCard, now: number, ago: Ago): CardMark | null {
   const at = card.agent_status_at;
   const since = at == null ? '' : ` ${ago(Math.max(0, now - at))}`;
-  if (card.column === 'done') return faced('done', 'Done');
+  if (card.column === 'done') return faced('done', tl('loginDone'));
   if (stuck(card)) {
-    return faced('stuck', `${card.agent_status === 'failed' ? 'Failed' : 'Stuck'}${since}`);
+    return faced('stuck', `${card.agent_status === 'failed' ? tl('noticeFailed') : tl('overviewStuck')}${since}`);
   }
-  if (card.agent_status === 'asking') return faced('asking', 'Asking you');
-  if (card.agent_status === 'running') return faced('running', `Running${since}`);
-  if (card.agent_status === 'verified') return faced('done', 'Passed review');
-  if (card.agent_status === 'cancelled') return faced('quiet', 'Cancelled');
+  if (card.agent_status === 'asking') return faced('asking', tl('boardAskingYou'));
+  if (card.agent_status === 'running') return faced('running', `${tl('overviewRunning')}${since}`);
+  if (card.agent_status === 'verified') return faced('done', tl('boardPassedReview'));
+  if (card.agent_status === 'cancelled') return faced('quiet', tl('boardCancelled'));
   // Dragged into In Progress, and the queue has been told to take it next —
   // but there are only so many slots, so it is still waiting. Without this the
   // card says nothing at all, which is what made dragging one read as a drag
   // that did nothing.
   if (card.column === 'in_progress' && card.ustabasi_id != null
       && (card.agent_status ?? 'queued') === 'queued') {
-    return faced('quiet', 'Next up');
+    return faced('quiet', tl('boardNextUp'));
   }
   // A person's own card, which is the fourth state the board's summary line
   // counts. Queued is the fifth and carries no mark: the frame's Queued column
   // is four plain cards.
-  if (waiting(card)) return faced('yours', 'Waiting on you');
+  if (waiting(card)) return faced('yours', tl('boardWaitingOnYou'));
   return null;
 }
 
@@ -120,20 +121,20 @@ export interface Status { kind: StatusKind; word: string }
  *  counts a verifier's checks. A card in Ice Box carries none. */
 export function status(card: MergedCard): Status | null {
   if (card.column === 'done') {
-    if (card.agent_status === 'cancelled') return { kind: 'idle', word: 'cancelled' };
-    return { kind: 'done', word: 'done' };
+    if (card.agent_status === 'cancelled') return { kind: 'idle', word: tl('endedCancelled') };
+    return { kind: 'done', word: tl('endedDone') };
   }
-  if (card.agent_status === 'failed') return { kind: 'stuck', word: 'failed' };
-  if (card.agent_status === 'blocked') return { kind: 'stuck', word: 'stuck' };
-  if (card.agent_status === 'asking') return { kind: 'ask', word: 'asking' };
-  if (card.column === 'review') return { kind: 'review', word: 'testing' };
-  if (card.agent_status === 'running') return { kind: 'run', word: 'running' };
-  if (card.agent_status === 'verified') return { kind: 'done', word: 'passed' };
-  if (card.agent_status === 'cancelled') return { kind: 'idle', word: 'cancelled' };
-  if (card.column === 'in_progress' && card.executor === 'human') return { kind: 'idle', word: 'yours' };
+  if (card.agent_status === 'failed') return { kind: 'stuck', word: tl('endedFailed') };
+  if (card.agent_status === 'blocked') return { kind: 'stuck', word: tl('wordStuck') };
+  if (card.agent_status === 'asking') return { kind: 'ask', word: tl('wordAsking') };
+  if (card.column === 'review') return { kind: 'review', word: tl('wordTesting') };
+  if (card.agent_status === 'running') return { kind: 'run', word: tl('wordRunning') };
+  if (card.agent_status === 'verified') return { kind: 'done', word: tl('wordPassed') };
+  if (card.agent_status === 'cancelled') return { kind: 'idle', word: tl('endedCancelled') };
+  if (card.column === 'in_progress' && card.executor === 'human') return { kind: 'idle', word: tl('chipYours') };
   // Dropped into In Progress and filed with the queue, which has not started it.
-  if (card.column === 'in_progress' && card.ustabasi_id != null) return { kind: 'idle', word: 'next up' };
-  if (card.column === 'queued') return { kind: 'idle', word: 'waiting' };
+  if (card.column === 'in_progress' && card.ustabasi_id != null) return { kind: 'idle', word: tl('boardNextUp2') };
+  if (card.column === 'queued') return { kind: 'idle', word: tl('wordWaiting') };
   return null;
 }
 
@@ -150,7 +151,7 @@ export function ticket(card: MergedCard, now: number, ago: Ago): Ticket {
     // back to the word for the kind where the card carries no branch.
     who: card.executor === 'branch_agent' && branch ? branch : executorWord(card.executor),
     kind: card.executor === 'branch_agent' && !known && branch
-      ? `branch agent · ${branch}`
+      ? tl('machineBranchAgent', { branch })
       : (known ?? EXECUTORS.unassigned).kind,
     mark: cardMark(card, now, ago),
     waiting: waiting(card),
@@ -174,10 +175,10 @@ export function ticket(card: MergedCard, now: number, ago: Ago): Ticket {
  *  checking; to a person that card is still In Progress, and its status says
  *  `testing` — the column is the intent and the status is what is true. */
 export const BOARD: { key: DivanColumn; label: string; sub: string }[] = [
-  { key: 'ice_box', label: 'Ice Box', sub: 'someday' },
-  { key: 'queued', label: 'Queued', sub: 'top = next' },
-  { key: 'in_progress', label: 'In Progress', sub: 'drop here = start' },
-  { key: 'done', label: 'Done', sub: 'this month' },
+  { key: 'ice_box', get label() { return tl('overviewIceBox'); }, get sub() { return tl('boardSubSomeday'); } },
+  { key: 'queued', get label() { return tl('overviewQueued'); }, get sub() { return tl('boardSubTopNext'); } },
+  { key: 'in_progress', get label() { return tl('overviewInProgress'); }, get sub() { return tl('boardSubDropStart'); } },
+  { key: 'done', get label() { return tl('loginDone'); }, get sub() { return tl('boardThisMonth'); } },
 ];
 
 /** The column a card is drawn in: review folds into In Progress. */
@@ -222,7 +223,7 @@ export function columns(p: MergedProject, now: number, ago: Ago, moved: Moves = 
       count: cards.length + hidden,
       sub,
       live: cards.some((c) => c.agent_status === 'running'),
-      more: hidden ? `+ ${hidden} more` : '',
+      more: hidden ? tl('plusNMore', { n: hidden }) : '',
     };
   });
 }
@@ -230,7 +231,7 @@ export function columns(p: MergedProject, now: number, ago: Ago, moved: Moves = 
 /** The four numbers of the project page's board summary, off the same columns
  *  the board draws — one reading of the board, not two. */
 export function counts(p: MergedProject, now: number, ago: Ago): { key: DivanColumn; label: string; n: number; sub: string }[] {
-  const subs: Partial<Record<DivanColumn, string>> = { queued: 'next up', in_progress: 'agents working' };
+  const subs: Partial<Record<DivanColumn, string>> = { queued: tl('boardNextUp2'), in_progress: tl('boardAgentsWorking') };
   return columns(p, now, ago).map((c) => ({ key: c.key, label: c.label, n: c.count, sub: subs[c.key] ?? c.sub }));
 }
 

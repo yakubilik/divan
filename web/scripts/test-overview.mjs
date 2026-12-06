@@ -467,6 +467,31 @@ group('what needs a person arrives as a chat session');
       L.resetPacks();
     }
   }
+  {
+    // The project's `now` line with one agent running that no agent row names,
+    // beside one on a computer that went quiet: both are said in the chosen
+    // language. Read with a pack that marks every key, so a word written into
+    // the sentence rather than read from the table shows outside the marks.
+    const I = await load('web/src/lib/i18n.js');
+    const p1 = { key: 'quire', machines: ['studio', 'mini'], hosts: ['studio'], running: 2, unknown: 1,
+                 paused: 0, staleMachines: ['mini'], lastSeen: null };
+    const v1 = { agents: [], hosts: [{ key: 'studio', machine: 'studio', stale: false, quota: null }] };
+    const english = PR.nowLine(v1, p1).text;
+    ok('one running agent and one gone quiet are said in English as before',
+      english === '1 agent was running on mini, and nothing has been heard from it since. 1 agent is running on studio.',
+      english);
+    const marks = Object.fromEntries(I.keys().map((k) => [k, `\u00ab${I.t(k)}\u00bb`]));
+    I.setLangPref('tr');
+    L.resetPacks({ tr: { 'web/i18n': { strings: marks } } });
+    const marked = PR.nowLine(v1, p1).text;
+    let bare = marked;
+    for (let was = ''; was !== bare;) { was = bare; bare = bare.replace(/\u00ab[^\u00ab\u00bb]*\u00bb/g, ''); }
+    ok('…and with another language every word of it comes from the pack',
+      !/[A-Za-z]/.test(bare) && marked.includes('\u00ab1 agent was\u00bb')
+      && marked.includes('\u00ab1 agent is running on studio.\u00bb'), marked);
+    L.resetPacks();
+    I.setLangPref('system');
+  }
   ok('a card with a ticket behind it can be answered, and one without can only be read',
     q.ticket === 42 && list[2].ticket === null);
 
@@ -653,7 +678,7 @@ group('a sentence in the bar starts a chat on the page it was typed on');
   // A chat that could not open in the product is told which product it is
   // about, because the agent cannot see the chat's own title.
   ok('a product with no repository is said out loud in the first message instead',
-    /\(This is about \$\{project\}\.\)/.test(src('src/lib/tell.ts'))
+    /projectHint\(project\)/.test(src('src/lib/tell.ts'))
     && /project: at\.project && !at\.cwd \? at\.project : null/.test(src('src/lib/tell.ts')));
 
   const NOWS = Math.floor(NOW);

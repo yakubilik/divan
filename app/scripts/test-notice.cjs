@@ -22,7 +22,9 @@ const h = R.React.createElement;
 
 /** A web module, as CommonJS. */
 function esm(file) {
-  const js = transform(fs.readFileSync(file, 'utf8'), { transforms: ['typescript', 'imports'] }).code;
+  // Written elsewhere, so a sibling it imports (./i18n) is named by its own folder.
+  const js = transform(fs.readFileSync(file, 'utf8'), { transforms: ['typescript', 'imports'] }).code
+    .replace(/require\('\.\/([^']+)'\)/g, (_, m) => `require(${JSON.stringify(path.join(path.dirname(file), m))})`);
   const out = path.join(os.tmpdir(), 'rac-web-' + path.basename(file).replace(/\W/g, '-') + '.cjs');
   fs.writeFileSync(out, js);
   delete require.cache[out];

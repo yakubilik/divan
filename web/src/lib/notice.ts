@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /** A ticket's end, as the queue tells the chat that filed it.
  *
  *  The daemon (`daemon/divan/ustabasi.py` `follow_message`) sends it
@@ -70,5 +71,5 @@ export function ticketNotice(text: string | null | undefined): TicketNotice | nu
 
 /** The word a notice's row says it is. */
 export const NOTICE_WORD: Record<NoticeState, string> = {
-  done: 'Done', blocked: 'Needs an answer', failed: 'Failed',
+  get done() { return t('loginDone'); }, get blocked() { return t('noticeNeedsAnAnswer'); }, get failed() { return t('noticeFailed'); },
 };

@@ -1,0 +1,533 @@
+#!/usr/bin/python3 -I
+"""divan-people: the admin's tool for a shared Mac with one Divan per person.
+
+    sudo python3 ops/people/divan-people install [--site DIR] [--dry-run]
+    python3 ops/people/divan-people install --check [--brief] [--site DIR]
+    python3 ops/people/divan-people site [--site DIR]
+    python3 ops/people/divan-people requests list|show|approve|reject|done|notify|watch ...
+
+install puts this checkout's root helpers in place (/usr/local/sbin/divan-person,
+divan-serve, divan-firewall, divan-clean-chat.py, /usr/local/bin/divan-request
+and its aliases, the shared browser's wrapper), the firewall's LaunchDaemon,
+the sudo rule that lets the admin run divan-person, the folders the people
+share, and the root-owned copy of the site pack in /etc/divan-people. Then, as
+the admin, the admin's LaunchAgents, which run the scripts of this folder from
+the admin's checkout, so that the Divan updater brings every later change of
+theirs; and the shared rules into the brain. Every step looks before it
+changes; it prints what it changed, and a second run prints nothing to change.
+
+--check does the same looking as any user and changes nothing: it prints what
+install would change and exits 1 when that is something. update-people.sh runs
+it on every pass and says, once, when the root helpers fall behind the checkout,
+because those it cannot install itself: nothing that runs unattended as the
+admin may write a file root runs.
+
+site prints the site pack as site.conf would say it, or what is wrong with it.
+requests is the admin's side of people's production requests (requests_admin.py).
+
+--prefix DIR (tests, never as root) does all of it under DIR, as the user who
+runs it: no launchctl, no dscl, no pfctl, no sudo.
+"""
+from __future__ import annotations
+
+import argparse
+import grp
+import json
+import os
+import plistlib
+import pwd
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import sitepack  # noqa: E402
+
+ROOT_DIR = HERE / "root"
+FIREWALL_LABEL = "com.divan.firewall"
+AGENT_PREFIX = "com.divan.people."
+SUDOERS = "/etc/sudoers.d/divan-person"
+
+
+class Failed(Exception):
+    pass
+
+
+def main_checkout() -> Path:
+    r = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True)
+    return Path(r.stdout.strip()).parent if r.returncode == 0 and r.stdout.strip() else HERE.parent.parent
+
+
+def run(cmd, check=True, **kw) -> subprocess.CompletedProcess:
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, **kw)
+    if check and r.returncode != 0:
+        raise Failed(f"{' '.join(str(c) for c in cmd[:3])}: {(r.stderr or r.stdout).strip()[:300]}")
+    return r
+
+
+class Install:
+    """One pass of looking and, unless checking, changing."""
+
+    def __init__(self, a: argparse.Namespace) -> None:
+        self.check = a.check
+        self.dry = a.dry_run or a.check
+        self.brief = getattr(a, "brief", False)
+        self.prefix = Path(a.prefix).resolve() if a.prefix else None
+        self.root = os.geteuid() == 0
+        if self.prefix and self.root:
+            raise Failed("--prefix is for the tests, never as root")
+        self.pack = Path(a.site).expanduser() if a.site else sitepack.site_dir()
+        self.site = sitepack.load(self.pack, main_checkout())
+        self.messages = sitepack.messages(self.pack)
+        self.admin = self.site["admin"]["user"]
+        self.admin_uid = self.site["admin"]["uid"]
+        if not self.prefix and self.admin_uid < 0:
+            raise Failed(f"admin.user {self.admin} is not a user of this computer")
+        owners = (os.getuid(), 0) if self.prefix else (self.admin_uid, 0)
+        why = sitepack.owner_only(self.pack, owners)
+        if why:
+            raise Failed(f"the site pack {self.pack} cannot be trusted: {why}")
+        if self.root and os.environ.get("SUDO_USER") != self.admin:
+            raise Failed(f"run it with sudo from {self.admin}, the admin the site pack names")
+        if not self.root and not self.dry and not self.prefix and not a.agents:
+            raise Failed("run it with sudo (or --check to see what it would change)")
+        self.values = sitepack.conf_values(self.site, self.pack)
+        self.changes: list = []
+        self.notes: list = []
+
+    # --- small pieces -------------------------------------------------------------------
+
+    def P(self, path) -> Path:
+        """A path of this computer, under --prefix when there is one."""
+        p = Path(path)
+        return self.prefix / p.relative_to("/") if self.prefix else p
+
+    def did(self, what: str, fn=None) -> None:
+        self.changes.append(what)
+        if self.dry:
+            return
+        if fn:
+            fn()
+        print(f"changed: {what}", flush=True)
+
+    def owner_of(self, owner: str):
+        """uid, gid of "user:group", the current user's under --prefix."""
+        if self.prefix:
+            return os.getuid(), os.getgid()
+        u, g = owner.split(":")
+        return pwd.getpwnam(u).pw_uid, grp.getgrnam(g).gr_gid
+
+    def ensure_dir(self, path: str, owner: str, mode: int) -> None:
+        p = self.P(path)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            st = None
+        except PermissionError:
+            self.notes.append(f"{p}: cannot look (needs root)")
+            return
+        if st and (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)):
+            raise Failed(f"{p} is not a folder; look at it")
+        uid, gid = self.owner_of(owner)
+        if not st:
+            self.did(f"{path}: made, {owner} {mode:04o}", lambda: (p.mkdir(parents=True), os.chown(p, uid, gid),
+                                                                     os.chmod(p, mode)))
+            return
+        if (st.st_uid, st.st_gid) != (uid, gid):
+            self.did(f"{path}: owner {owner}", lambda: os.chown(p, uid, gid))
+        if stat.S_IMODE(st.st_mode) != mode:
+            self.did(f"{path}: mode {stat.S_IMODE(st.st_mode):04o} -> {mode:04o}", lambda: os.chmod(p, mode))
+
+    def ensure_file(self, path: str, body: bytes, owner: str, mode: int, readable_by_admin=True) -> bool:
+        """True when the content changed (or is new)."""
+        p = self.P(path)
+        uid, gid = self.owner_of(owner)
+        try:
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                raise Failed(f"{p} is a link; look at it")
+            have = p.read_bytes()
+        except FileNotFoundError:
+            st, have = None, None
+        except PermissionError:
+            self.notes.append(f"{path}: cannot read (needs root)")
+            return False
+
+        def write() -> None:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix="." + p.name + ".", dir=p.parent)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(body)
+                os.chown(tmp, uid, gid)
+                os.chmod(tmp, mode)
+                os.replace(tmp, p)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+        if have != body:
+            self.did(f"{path}: {'written' if have is None else 'updated'}", write)
+            return True
+        if (st.st_uid, st.st_gid) != (uid, gid):
+            self.did(f"{path}: owner {owner}", lambda: os.chown(p, uid, gid))
+        if stat.S_IMODE(st.st_mode) != mode:
+            self.did(f"{path}: mode {stat.S_IMODE(st.st_mode):04o} -> {mode:04o}", lambda: os.chmod(p, mode))
+        return False
+
+    def system(self, *cmd) -> bool:
+        """A command that only a real install runs (never under --prefix)."""
+        if self.prefix or self.dry:
+            return True
+        return run(cmd, check=False).returncode == 0
+
+    # --- root's part ----------------------------------------------------------------------
+
+    def root_part(self) -> None:
+        v, s = self.values, self.site
+        admin, group = self.admin, v["GROUP"]
+        staff = "staff"
+
+        # The admin's home, closed to the other users of this computer.
+        home = self.P(v["ADMIN_HOME"])
+        try:
+            m = stat.S_IMODE(os.stat(home).st_mode)
+            if m & 0o077:
+                self.did(f"{v['ADMIN_HOME']}: closed to other users", lambda: os.chmod(home, m & 0o700))
+        except OSError:
+            self.notes.append(f"{v['ADMIN_HOME']}: not there")
+
+        # The group that marks the users divan-person makes.
+        if not self.prefix:
+            try:
+                grp.getgrnam(group)
+            except KeyError:
+                self.did(f"group {group}", lambda: run(["dseditgroup", "-o", "create", "-r", "Divan people", group]))
+
+        # What everybody shares; the admin writes it, people read it.
+        self.ensure_dir(v["CODE"], f"{admin}:{staff}", 0o755)
+        self.ensure_dir(v["HERMES"], f"{admin}:{staff}", 0o755)
+        self.ensure_dir(v["BROWSERS"], f"{admin}:{staff}", 0o755)
+        self.ensure_dir(v["BRAIN"], f"{admin}:{group}", 0o750)
+        # Mirrors: the group inherits from here; people read, never write.
+        self.ensure_dir(v["REPOS"], f"{admin}:{group}", 0o2750)
+        # Requests: people pass through to their own folder and list nobody's.
+        self.ensure_dir(v["SPOOL"], f"{admin}:{group}", 0o710)
+
+        # The root helpers and the root-owned copy of the site pack.
+        rw = "root:wheel"
+        self.ensure_dir("/etc/divan-people", rw, 0o755)
+        conf_new = self.ensure_file("/etc/divan-people/site.conf", sitepack.render_conf(v).encode(), rw, 0o644)
+        self.ensure_file("/etc/divan-people/messages.json",
+                         (json.dumps(self.messages, ensure_ascii=False, indent=2) + "\n").encode(), rw, 0o644)
+        self.ensure_dir("/usr/local/sbin", rw, 0o755)
+        if not self.P("/usr/local/bin").is_dir():
+            # It may be Homebrew's: made if missing, never re-owned.
+            self.did("/usr/local/bin: made", lambda: self.P("/usr/local/bin").mkdir(parents=True))
+        src = lambda n: (ROOT_DIR / n).read_bytes()  # noqa: E731
+        self.ensure_file("/usr/local/sbin/divan-person", src("divan-person"), rw, 0o755)
+        serve_old = self.P("/usr/local/sbin/divan-serve").exists()
+        serve_new = self.ensure_file("/usr/local/sbin/divan-serve", src("divan-serve"), rw, 0o755)
+        fw_new = self.ensure_file("/usr/local/sbin/divan-firewall", src("divan-firewall"), rw, 0o755)
+        self.ensure_file("/usr/local/sbin/divan-clean-chat.py", src("divan-clean-chat.py"), rw, 0o644)
+        self.ensure_file("/usr/local/bin/divan-request", src("divan-request"), rw, 0o755)
+        for alias in s["requests"]["aliases"]:
+            self.ensure_file(f"/usr/local/bin/{alias}", src("divan-request"), rw, 0o755)
+
+        # The one command the admin may run as root without a password.
+        rule = f"{admin} ALL=(root) NOPASSWD: /usr/local/sbin/divan-person\n".encode()
+        if not self.prefix and not self.dry:
+            with tempfile.NamedTemporaryFile("wb", delete=False) as t:
+                t.write(rule)
+            try:
+                run(["visudo", "-cf", t.name])
+            finally:
+                os.unlink(t.name)
+        self.ensure_file(SUDOERS, rule, rw, 0o440)
+
+        # The firewall: its job, reloaded when anything it reads changed.
+        plist = f"/Library/LaunchDaemons/{FIREWALL_LABEL}.plist"
+        fw_new |= self.ensure_file(plist, src(f"{FIREWALL_LABEL}.plist"), rw, 0o644)
+        loaded = (self.prefix or not self.root
+                  or run(["launchctl", "print", f"system/{FIREWALL_LABEL}"], check=False).returncode == 0)
+        if fw_new or conf_new or not loaded:
+            self.did("the firewall reloaded", self.firewall)
+
+        # Rules for prototypes and requests: in the brain, as the admin.
+        # People added before the request folders existed get theirs.
+        for name in self.people():
+            if not self.P(v["SPOOL"]).joinpath(name).is_dir():
+                self.did(f"request folder of {name}",
+                         lambda name=name: run(["/usr/local/sbin/divan-person", "requests", name]))
+        # A new divan-serve takes effect when a daemon starts again.
+        if serve_new and serve_old:
+            for name in self.people():
+                self.did(f"{name}: daemon restarted for the new divan-serve",
+                         lambda name=name: run(["/usr/local/sbin/divan-person", "restart", name]))
+
+    def people(self) -> list:
+        if self.prefix or not os.path.exists("/usr/local/sbin/divan-person") or not self.root:
+            return []
+        r = run(["/usr/local/sbin/divan-person", "list"], check=False)
+        return [ln.split()[0] for ln in r.stdout.splitlines() if ln.strip()]
+
+    def firewall(self) -> None:
+        """(Re)load the firewall job; then the admin's own way in over the
+        tailnet must be as it was, or the rules go again."""
+        if self.prefix:
+            return
+        label, plist = FIREWALL_LABEL, f"/Library/LaunchDaemons/{FIREWALL_LABEL}.plist"
+        run(["launchctl", "bootout", f"system/{label}"], check=False)
+        for _ in range(6):
+            if run(["launchctl", "bootstrap", "system", plist], check=False).returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise Failed(f"launchctl would not load {label}")
+        time.sleep(4)        # launchd runs it at load; a second run beside it finds pf busy
+        me = ""
+        for ln in run(["ifconfig"], check=False).stdout.splitlines():
+            parts = ln.split()
+            if len(parts) > 1 and parts[0] == "inet" and parts[1].startswith("100."):
+                me = parts[1]
+                break
+        port = self.values["ADMIN_PORT"]
+        if me and run(["sudo", "-u", self.admin, "nc", "-z", "-G", "3", me, port], check=False).returncode != 0:
+            run(["launchctl", "bootout", f"system/{label}"], check=False)
+            os.unlink(plist)
+            run(["pfctl", "-q", "-a", "com.apple/250.DivanPeople", "-F", "all"], check=False)
+            raise Failed(f"the admin's daemon stopped answering on {me}:{port}; the firewall rules were taken out again")
+
+    # --- the admin's part -------------------------------------------------------------------
+
+    def admin_part(self) -> None:
+        v, s = self.values, self.site
+        state = self.P(v["STATE"])
+        agents = self.P(os.environ.get("DIVAN_PEOPLE_AGENTS") or f"{v['ADMIN_HOME']}/Library/LaunchAgents")
+        if not state.is_dir():
+            self.did(f"{v['STATE']}: made", lambda: state.mkdir(parents=True, mode=0o700))
+
+        self.brain()
+
+        # The shared browser's wrapper: the admin's file in the admin's folder.
+        if v["CHROME_APP"]:
+            self.ensure_file(v["CHROME"], (ROOT_DIR / "chrome-bin").read_bytes(), f"{self.admin}:staff", 0o755)
+        else:
+            self.notes.append("paths.chrome_app is not set: the shared browser's wrapper is not installed")
+
+        # What the site's older setup ran, out of the way of what replaces it:
+        # stopped, and its plist kept in the state folder (a rollback puts it back).
+        for label in s["legacy"]["agents"]:
+            old = agents / f"{label}.plist"
+            if old.exists():
+                def retire(label=label, old=old) -> None:
+                    self.launchctl("bootout", f"gui/{os.getuid()}/{label}")
+                    (state / "legacy-agents").mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(old), str(state / "legacy-agents" / old.name))
+                self.did(f"legacy job {label}: stopped, plist kept in {v['STATE']}/legacy-agents", retire)
+        for item in s["legacy"]["files"]:
+            src, dst = self.P(item["from"]), self.P(item["to"])
+            if src.is_file() and not dst.exists():
+                self.did(f"{item['to']}: carried over from {item['from']}",
+                         lambda src=src, dst=dst: (dst.parent.mkdir(parents=True, exist_ok=True),
+                                                   shutil.copy2(src, dst)))
+
+        for label, body in self.agent_jobs():
+            p = agents / f"{label}.plist"
+            try:
+                same = p.read_bytes() == body
+            except OSError:
+                same = False
+            loaded = self.prefix or self.dry or self.launchctl("print", f"gui/{os.getuid()}/{label}")
+            if not same or not loaded:
+                def load(label=label, p=p, body=body) -> None:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = p.with_name(p.name + ".tmp")
+                    tmp.write_bytes(body)
+                    os.replace(tmp, p)
+                    if self.prefix:
+                        return
+                    self.launchctl("bootout", f"gui/{os.getuid()}/{label}")
+                    for _ in range(6):
+                        if self.launchctl("bootstrap", f"gui/{os.getuid()}", str(p)):
+                            return
+                        time.sleep(1)
+                    raise Failed(f"launchctl would not load {label}")
+                self.did(f"job {label}: {'written and loaded' if not same else 'loaded'}", load)
+
+    def launchctl(self, *args) -> bool:
+        if self.prefix:
+            return True
+        return run(["launchctl", *args], check=False).returncode == 0
+
+    def agent_jobs(self) -> list:
+        """(label, plist bytes) of every LaunchAgent of the admin's, as it should be."""
+        v, sch = self.values, self.site["schedule"]
+        ops, state = Path(v["CHECKOUT"]) / "ops/people", v["STATE"]
+
+        def job(name, program, **extra) -> tuple:
+            log = f"{state}/{name}.launchd.log"
+            d = {"Label": AGENT_PREFIX + name, "ProgramArguments": program,
+                 "StandardOutPath": log, "StandardErrorPath": log, **extra}
+            return AGENT_PREFIX + name, plistlib.dumps(d)
+
+        def at(clock: str) -> dict:
+            h, m = clock.split(":")
+            return {"StartCalendarInterval": {"Hour": int(h), "Minute": int(m)}}
+        jobs = [
+            job("update", [str(ops / "update-people.sh")], RunAtLoad=True, StartInterval=sch["update_seconds"]),
+            job("health", [str(ops / "health.sh")], **at(sch["health"])),
+            job("disk", [str(ops / "disk-limits.sh")], RunAtLoad=True, StartInterval=sch["disk_seconds"]),
+            job("memory", [str(ops / "memory-keeper.sh")], **at(sch["memory"])),
+        ]
+        if (self.pack / "doors.json").is_file():
+            py = Path(v["CHECKOUT"]) / "daemon/.venv/bin/python"
+            jobs.append((AGENT_PREFIX + "door", plistlib.dumps({
+                "Label": AGENT_PREFIX + "door", "ProgramArguments": [str(py), str(ops / "door.py")],
+                "EnvironmentVariables": {"PYTHONPATH": str(Path(v["CHECKOUT"]) / "daemon"),
+                                         "PYTHONDONTWRITEBYTECODE": "1"},
+                "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 15,
+                "StandardErrorPath": f"{v['ADMIN_HOME']}/Library/Logs/divan-door.log"})))
+        # The request jobs, as `requests watch` writes them: the same function.
+        import requests_admin
+        requests_admin.ROOT, requests_admin.STATE = self.P(v["SPOOL"]), Path(state)
+        for label, body in requests_admin.watch_jobs(Path(v["CHECKOUT"])):
+            if self.prefix:        # paths as they will be read on this computer
+                d = plistlib.loads(body)
+                d["WatchPaths"] = ["/" + str(Path(p).relative_to(self.prefix)) for p in d["WatchPaths"]]
+                body = plistlib.dumps(d)
+            jobs.append((label, body))
+        return jobs
+
+    def brain(self) -> None:
+        """An empty brain gets the pack's brain/; a brain without the request
+        rules gets them appended once. Committed at once: the memory keeper
+        leaves a brain with changes alone."""
+        brain = self.P(self.values["BRAIN"])
+        seed = self.pack / "brain"
+        rules_name = self.values["RULES_FILE"]
+        if not seed.is_dir() or not brain.is_dir():
+            return
+        if not os.access(brain, os.W_OK | os.X_OK):
+            self.notes.append(f"{brain}: not writable by this user; the brain is the admin's part")
+            return
+        if not any(brain.iterdir()):
+            def plant() -> None:
+                for f in seed.rglob("*"):
+                    rel = f.relative_to(seed)
+                    if f.name == "rules-requests.md" or f.is_symlink():
+                        continue
+                    if f.is_dir():
+                        (brain / rel).mkdir(parents=True, exist_ok=True)
+                    else:
+                        (brain / rel).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(f, brain / rel)
+                run(["git", "-C", brain, "init", "-q"])
+                run(["git", "-C", brain, "add", "-A"])
+                run(["git", "-C", brain, "-c", "user.name=divan-people", "-c", "user.email=divan-people@localhost",
+                     "commit", "-q", "-m", "The shared brain, from the site pack"])
+            self.did(f"{self.values['BRAIN']}: planted from the site pack's brain/", plant)
+        extra = seed / "rules-requests.md"
+        rules = brain / rules_name
+        if not extra.is_file():
+            return
+        text = extra.read_text(encoding="utf-8")
+        marker = text.splitlines()[0] if text else ""
+        have = rules.read_text(encoding="utf-8") if rules.is_file() else None
+        if have is None and self.dry:
+            return
+        if have is None:
+            self.notes.append(f"{rules} is not there; the request rules were not added")
+            return
+        if marker and marker not in have.splitlines():
+            def append() -> None:
+                with open(rules, "a", encoding="utf-8") as f:
+                    f.write("\n" + text)
+                if (brain / ".git").exists():
+                    r = run(["git", "-C", brain, "commit", "-q", "-m", "Rules for prototypes and production requests",
+                             "--", rules_name], check=False)
+                    if r.returncode != 0:
+                        self.notes.append(f"could not commit {rules}; commit it by hand")
+            self.did(f"{self.values['BRAIN']}/{rules_name}: the request rules appended", append)
+
+    # --- the whole of it ------------------------------------------------------------------
+
+    def admin_as_admin(self, a) -> None:
+        """The admin's part, run as the admin: root never writes into a home."""
+        if self.dry or self.prefix or not self.root:
+            self.admin_part()
+            return
+        home = self.values["ADMIN_HOME"]
+        cmd = ["sudo", "-u", self.admin, "-H", "/usr/bin/env", "-i", f"HOME={home}", f"USER={self.admin}",
+               f"LOGNAME={self.admin}", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "/usr/bin/python3", "-I",
+               str(HERE / "divan-people"), "install", "--agents", "--site", str(self.pack)]
+        r = subprocess.run(cmd, text=True)
+        if r.returncode != 0:
+            raise Failed("the admin's part did not finish")
+
+
+def cmd_install(a) -> int:
+    inst = Install(a)
+    if inst.check and inst.root:
+        raise Failed("--check is for any user; it needs no sudo")
+    if not a.agents:
+        if inst.root or inst.prefix or inst.dry:
+            inst.root_part()
+    if a.agents or inst.dry or inst.prefix or inst.root:
+        inst.admin_as_admin(a)
+    for n in inst.notes if not inst.brief else ():
+        print(f"note: {n}", file=sys.stderr)
+    if inst.dry:
+        for c in inst.changes:
+            print(f"would change: {c}")
+        if not inst.changes and not inst.brief:
+            print("nothing to change")
+        return 1 if inst.changes else 0
+    if not inst.changes:
+        print("nothing to change" + (" in the admin's jobs" if a.agents else " as root" if inst.root else ""))
+    return 0
+
+
+def cmd_site(a) -> int:
+    pack = Path(a.site).expanduser() if a.site else sitepack.site_dir()
+    s = sitepack.load(pack, main_checkout())
+    sitepack.messages(pack)
+    print(sitepack.render_conf(sitepack.conf_values(s, pack)), end="")
+    return 0
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["requests"]:
+        import requests_admin
+        return requests_admin.main(argv[1:])
+    p = argparse.ArgumentParser(prog="divan-people", description=__doc__.split("\n")[0], allow_abbrev=False)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("install", help="install or upgrade the root helpers and the admin's jobs")
+    s.add_argument("--site", help="the site pack (default $DIVAN_SITE_DIR, else /Users/Shared/divan/site)")
+    s.add_argument("--check", action="store_true", help="say what would change; exit 1 if anything")
+    s.add_argument("--brief", action="store_true", help="with --check: only what would change")
+    s.add_argument("--dry-run", action="store_true", help="as --check")
+    s.add_argument("--agents", action="store_true", help="only the admin's part, as the admin")
+    s.add_argument("--prefix", help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_install)
+    s = sub.add_parser("site", help="the site pack, checked, as site.conf")
+    s.add_argument("--site")
+    s.set_defaults(fn=cmd_site)
+    sub.add_parser("requests", help="people's production requests (requests list|show|approve|reject|done|notify|watch)")
+    a = p.parse_args(argv)
+    try:
+        return a.fn(a)
+    except (Failed, sitepack.SiteError) as exc:
+        print(f"divan-people: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

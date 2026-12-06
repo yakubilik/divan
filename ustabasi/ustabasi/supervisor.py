@@ -1674,6 +1674,8 @@ def _claude_argv(cfg: dict, role: str, schema: dict, card: dict, account: dict) 
             "--model", resolve_model(cfg, card, role),
             "--json-schema", json.dumps(schema),
             *cfg["claude_common_flags"]]
+    if cfg.get("effort"):
+        argv += ["--effort", cfg["effort"]]
     if role == "triage":
         # by name, out of the account's own agents/<name>.md: its rules live there, not here
         argv += ["--agent", cfg["triage_agent"]]
