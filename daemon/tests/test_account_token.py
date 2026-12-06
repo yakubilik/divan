@@ -153,7 +153,7 @@ def share_host(tmp_path, monkeypatch, people=None, refuse=False):
 printf '%s\\n' "$@" > "{calls}/$$.args"
 cat > "{calls}/$$.stdin"
 {"exit 1" if refuse else ""}
-[ "$1" = list ] && printf 'ali 8801 running 127.0.0.1:8801\\nveli 8803 stopped\\n'
+[ "$1" = list ] && printf 'ann 8801 running 127.0.0.1:8801\\nbob 8803 stopped\\n'
 exit 0
 """)
     tool.chmod(0o755)
@@ -179,24 +179,24 @@ ADMIN = SimpleNamespace(id="dev-ada", name="Ada's phone", tunnel=False)
 def test_a_token_goes_to_everyone_on_stdin_never_in_argv(tmp_path, monkeypatch):
     s, token, _, made = share_host(tmp_path, monkeypatch)
     listed = asyncio.run(s.h_account_list(ADMIN, {}))
-    assert listed["sharing"] == {"people": ["ali", "veli"]}
+    assert listed["sharing"] == {"people": ["ann", "bob"]}
     made()
     got = asyncio.run(s.h_account_share(ADMIN, {"account_id": token.id}))
     calls = made()
     adds = [c for c in calls if c[0][0] == "account"]
-    assert [c[0] for c in adds] == [["account", p, "--add", token.id, "Team token"] for p in ("ali", "veli")]
+    assert [c[0] for c in adds] == [["account", p, "--add", token.id, "Team token"] for p in ("ann", "bob")]
     assert all(stdin == TOKEN + "\n" for _, stdin in adds)
     assert not any(TOKEN in arg for argv, _ in calls for arg in argv)
-    assert got["failed"] == {} and got["account"]["shared_with"] == ["ali", "veli"]
-    assert s.cfg.accounts[token.id]["shared_with"] == ["ali", "veli"]
+    assert got["failed"] == {} and got["account"]["shared_with"] == ["ann", "bob"]
+    assert s.cfg.accounts[token.id]["shared_with"] == ["ann", "bob"]
 
 
 def test_unshare_takes_it_back_with_remove(tmp_path, monkeypatch):
     s, token, _, made = share_host(tmp_path, monkeypatch)
-    token.shared_with = ["ali", "veli"]
-    got = asyncio.run(s.h_account_unshare(ADMIN, {"account_id": token.id, "people": ["veli"]}))
-    assert [c[0] for c in made() if c[0][0] == "account"] == [["account", "veli", "--remove", token.id]]
-    assert got["account"]["shared_with"] == ["ali"]
+    token.shared_with = ["ann", "bob"]
+    got = asyncio.run(s.h_account_unshare(ADMIN, {"account_id": token.id, "people": ["bob"]}))
+    assert [c[0] for c in made() if c[0][0] == "account"] == [["account", "bob", "--remove", token.id]]
+    assert got["account"]["shared_with"] == ["ann"]
 
 
 def test_a_browser_signin_is_not_shared(tmp_path, monkeypatch):

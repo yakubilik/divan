@@ -43,12 +43,12 @@ import { useLang } from '../lib/use-lang';
 import { ago, tilde, until, uptime, windowName } from '../lib/format';
 import { copyText } from '../lib/clipboard';
 import type {
-  Agent, CliAccount, HostConfig, LoginMethod, LoginPrompt, Provider, ToolStatus,
+  Agent, CliAccount, HostConfig, LoginMethod, LoginPrompt, Provider, ShareResult, ToolStatus,
 } from '../lib/protocol';
 import { refusalText } from '../lib/refusal';
 import { signInState, signInWords } from '../lib/machine';
 import { START, inFlight, looksLikeEmailCode, sameSignIn, step } from '../lib/signin';
-import { left as leftWords } from '../lib/account-display';
+import { left as leftWords, sharedWith } from '../lib/account-display';
 
 /** The daemon labels the machine's own account in English ("This computer's
  *  account") because it has no idea who is asking. i18n already carries the
@@ -72,6 +72,7 @@ const SECTIONS: { id: SectionId; label: string; icon: string }[] = [
 /** The daemon's own words for a sign-in route. Which of these are on offer is
  *  the computer's answer (tool.status), not a guess made here. */
 const METHOD: Record<string, { label: string; body: string }> = {
+  token: { get label() { return t('mToken'); }, get body() { return t('mTokenBody'); } },
   subscription: { get label() { return t('mSubscription'); }, get body() { return t('preferenSignInOnA'); } },
   console: { get label() { return t('mConsole'); }, get body() { return t('preferenPayAsYouGo'); } },
   sso: { get label() { return t('mSso'); }, get body() { return t('mSsoBody'); } },
@@ -206,11 +207,12 @@ function Pick({ label, hint, right, on, first, onPick }: {
 
 /** Something a row can do that is not what the row is for: a word, not a
  *  button, so the one filled button beside it is the one that reads. */
-function Quiet({ label, onClick }: { label: string; onClick: () => void }) {
+function Quiet({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) {
   return (
-    <button type="button" className="dv-hit" onClick={onClick} style={{
+    <button type="button" className="dv-hit" onClick={onClick} disabled={disabled} style={{
       background: 'transparent', border: 'none', padding: '4px 0', font: 'inherit',
-      fontSize: 13, fontWeight: 500, color: T.ink2, cursor: 'pointer', whiteSpace: 'nowrap',
+      fontSize: 13, fontWeight: 500, color: disabled ? T.ink3 : T.ink2, cursor: disabled ? 'default' : 'pointer',
+      whiteSpace: 'nowrap',
     }}>{label}</button>
   );
 }
@@ -293,8 +295,11 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   const { stage, prompt } = state;
   // A Claude subscription is signed in by the computer's own browser: the
   // address is all it needs to have Claude e-mail a code, and the code is all
-  // that comes back from here (daemon mail_signin.py).
-  const mailed = account.provider === 'claude' && method.id === 'subscription';
+  // that comes back from here (daemon mail_signin.py). The token method is
+  // too when it is given an address; without one its page is opened here and
+  // the code the page shows at the end is pasted back.
+  const mailed = account.provider === 'claude'
+    && (method.id === 'subscription' || (method.id === 'token' && !!email.trim()));
   const mailCode = !!prompt?.mail;
 
   // The daemon sends login events only down the socket that asked for the
@@ -431,9 +436,11 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
               <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                 <Field value={email} onChange={setEmail} autoFocus placeholder={t('loginEmail')} onEnter={start} />
                 <div style={{ fontSize: 12.5, color: T.ink3, lineHeight: 1.45 }}>
-                  {mailed
-                    ? t('preferenClaudeEmailsACode')
-                    : t('preferenTheAccountSEmail')}
+                  {method.id === 'token'
+                    ? t('preferenOptionalWithItThat')
+                    : mailed
+                      ? t('preferenClaudeEmailsACode')
+                      : t('preferenTheAccountSEmail')}
                 </div>
               </div>
             )}
@@ -701,15 +708,19 @@ function HostsSection() {
   );
 }
 
-function AccountCard({ slot, account, now, onLogin, onLogout, onRename, onDelete }: {
+function AccountCard({ slot, account, now, busy, onLogin, onLogout, onRename, onDelete, onShare, onUnshare }: {
   slot: HostSlot;
   /** The moment the panel is drawn at, in seconds. */
   now: number;
   account: CliAccount;
+  /** A share or unshare of this account is under way. */
+  busy?: boolean;
   onLogin: () => void;
   onLogout: () => void;
   onRename: () => void;
   onDelete: () => void;
+  onShare: () => void;
+  onUnshare: () => void;
 }) {
   // Only a window the tool reported: an empty figure would be a claim the
   // daemon never made.
@@ -721,6 +732,11 @@ function AccountCard({ slot, account, now, onLogin, onLogout, onRename, onDelete
   const state = signInState(account, now);
   const ending = state === 'expiring' || state === 'expired';
   const tone: Tone = state === 'expired' ? 'red' : ending ? 'amber' : account.logged_in ? 'run' : 'ink3';
+  // Who else has it is said to anybody; giving it or taking it back is the
+  // admin's, and only the admin's list says whom to (`accountSharing`).
+  const shared = sharedWith(account.shared_with, slot.accountSharing?.people);
+  const sharing = slot.accountSharing;
+  const canShare = !!sharing && account.provider === 'claude' && !account.is_default && account.logged_in;
   return (
     <Card inset={false}>
       {/* W16's row, laid out by the stylesheet (`.dv-acct`) so that what can be
@@ -736,6 +752,7 @@ function AccountCard({ slot, account, now, onLogin, onLogout, onRename, onDelete
                 {accountName(account)}
               </span>
               {account.has_key && <Tag label={t('preferenApiKey')} />}
+              {!!shared && <Tag label={shared} />}
             </span>
             <span style={{
               display: 'block', fontSize: 12, color: T.ink3, marginTop: 2,
@@ -749,6 +766,10 @@ function AccountCard({ slot, account, now, onLogin, onLogout, onRename, onDelete
           <span style={{ ...mono, fontSize: 12.5, fontWeight: 500, color: toneColours(tone).fg, whiteSpace: 'nowrap' }}>
             {ending ? signInWords(account, now, leftWords) : account.logged_in ? t('preferenSignedIn') : t('machineSignedOut')}
           </span>
+          {canShare && <Quiet label={t('accountShare')} onClick={onShare} disabled={busy} />}
+          {!!sharing && !!account.shared_with?.length && (
+            <Quiet label={t('accountUnshare')} onClick={onUnshare} disabled={busy} />
+          )}
           {!account.is_default && <Quiet label={t('rename')} onClick={onRename} />}
           {account.logged_in && <Quiet label={t('signOut')} onClick={onLogout} />}
           {!account.is_default && <Quiet label={t('delete')} onClick={onDelete} />}
@@ -797,6 +818,11 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
   const [renameText, setRenameText] = useState('');
   const [doomed, setDoomed] = useState<CliAccount | null>(null);
   const [signingOut, setSigningOut] = useState<CliAccount | null>(null);
+  /** The account whose sharing is being confirmed, and the one whose share
+   *  or unshare is under way: each person's Divan checks the token for real,
+   *  which takes a few seconds. */
+  const [toShare, setToShare] = useState<CliAccount | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
   const [newProvider, setNewProvider] = useState<Provider>('claude');
   const [newLabel, setNewLabel] = useState('');
   const [adding, setAdding] = useState(false);
@@ -820,6 +846,20 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
     setProblem(null);
     try { await fn(); reload(); }
     catch (e) { setProblem(err(e)); }
+  };
+
+  /** Share a sign-in with everyone on that Mac, or take it back. Each person's
+   *  Divan is asked on its own, so some may have worked and some not: those
+   *  that did not are said, with why. */
+  const share = (a: CliAccount, type: 'account.share' | 'account.unshare') => {
+    setSharingId(a.id);
+    void run(async () => {
+      const r = await call<ShareResult>(hostKey, type, { account_id: a.id });
+      const failed = Object.entries(r?.failed ?? {});
+      if (failed.length) {
+        setProblem(t('accountShareFailed', { list: failed.map(([who, why]) => `${who} (${why})`).join(', ') }));
+      }
+    }).finally(() => setSharingId(null));
   };
 
   const byProvider = useMemo(() => {
@@ -918,11 +958,13 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
             <Mark>{p}</Mark>
             {byProvider[p].map((a) => (
               <AccountCard
-                key={a.id} slot={slot} account={a} now={now}
+                key={a.id} slot={slot} account={a} now={now} busy={sharingId === a.id}
                 onLogin={() => setLogin(a)}
                 onLogout={() => setSigningOut(a)}
                 onRename={() => { setRenaming(a); setRenameText(a.label); }}
                 onDelete={() => setDoomed(a)}
+                onShare={() => setToShare(a)}
+                onUnshare={() => share(a, 'account.unshare')}
               />
             ))}
           </div>
@@ -1013,6 +1055,16 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
             run(() => call(hostKey, 'account.logout', { account_id: a.id }));
           }}
           onClose={() => setSigningOut(null)}
+        />
+      )}
+
+      {toShare && (
+        <Confirm
+          title={t('accountShareTitle', { name: accountName(toShare) })}
+          body={t('accountShareBody', { names: (slot.accountSharing?.people ?? []).join(', ') })}
+          action={t('accountShare')}
+          onConfirm={() => share(toShare, 'account.share')}
+          onClose={() => setToShare(null)}
         />
       )}
 

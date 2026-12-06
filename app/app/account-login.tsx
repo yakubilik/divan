@@ -42,6 +42,11 @@ export default function AccountLogin() {
     ?.login_methods?.find((m) => m.id === (method || ''));
   const needsKey = !!spec?.needs_key;
   const needsEmail = !needsKey && (spec ? !!spec.wants_email : (provider ?? 'claude') === 'claude');
+  // The token method asks for the address but can go without it: with one the
+  // computer signs in and only the e-mailed code is wanted here, without one
+  // the sign-in page opens here as for any other.
+  const emailOptional = method === 'token';
+  const mailing = needsEmail && !(emailOptional && !email.trim());
   const hostName = hostInfo?.name?.replace('.local', '') || host?.name || T('computer');
 
   // The computer runs the sign-in; the phone only supplies the address and
@@ -199,9 +204,9 @@ export default function AccountLogin() {
           <TextInput value={email} onChangeText={setEmail} placeholder={T('loginEmail')} autoCapitalize="none" autoCorrect={false}
             keyboardType="email-address" textContentType="emailAddress" autoFocus
             style={{ backgroundColor: c.card, borderWidth: 1.5, borderColor: c.ink, borderRadius: 12, paddingVertical: 11, paddingHorizontal: 12, fontSize: 15 }} />
-          <Text style={{ fontSize: 12, color: c.faint, paddingHorizontal: 4 }}>{T('prefillsPage')}</Text>
+          <Text style={{ fontSize: 12, color: c.faint, paddingHorizontal: 4 }}>{T(emailOptional ? 'tokenEmailOptional' : 'prefillsPage')}</Text>
         </View>
-        {foot({ primary: T('loginContinue'), onPrimary: () => void begin(), disabled: !email.trim() })}
+        {foot({ primary: T('loginContinue'), onPrimary: () => void begin(), disabled: !emailOptional && !email.trim() })}
       </>
     );
   } else if (prompt?.mail && !prompt.finishing && !submitting) {
@@ -231,12 +236,12 @@ export default function AccountLogin() {
         {/* A key opens no page: it was "Finish in the browser" over a key that
             was only being checked. */}
         {title(submitting || prompt?.finishing ? T('loginFinishingTitle') : needsKey ? T('keyCheckingTitle')
-               : needsEmail ? T('loginEmailTitle') : T('loginBrowserTitle'))}
+               : mailing ? T('loginEmailTitle') : T('loginBrowserTitle'))}
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14, paddingBottom: 80 }}>
           <WaitBars large />
           <Text style={{ fontSize: 15, color: c.text2 }}>
             {submitting || prompt?.finishing ? T('loginFinishing') : needsKey ? T('keyChecking')
-             : needsEmail ? T('loginMailStarting') : T('wStarting')}
+             : mailing ? T('loginMailStarting') : T('wStarting')}
           </Text>
         </View>
         {captcha}

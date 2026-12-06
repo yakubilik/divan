@@ -357,6 +357,27 @@ export interface CliAccount {
    *  that never expires: `lib/machine.ts` says nothing about a sign-in with no
    *  date rather than guessing at one. */
   expires_at?: number | null;
+  /** The people of a shared Mac whose own Divan was given this sign-in
+   *  (`account.share`). Empty, or absent from an older daemon: nobody's. */
+  shared_with?: string[];
+}
+
+/** Whom a sign-in can be shared with: everyone with a Divan of their own on
+ *  that Mac. Only in the admin's own `account.list`, on the admin's daemon. */
+export interface AccountSharing {
+  people: string[];
+}
+
+export interface AccountList {
+  accounts?: CliAccount[];
+  sharing?: AccountSharing | null;
+}
+
+/** What `account.share` and `account.unshare` answer: the account as it is
+ *  now, and why it did not work for anybody it did not. */
+export interface ShareResult {
+  account?: CliAccount;
+  failed?: Record<string, string>;
 }
 
 /** One way a tool can be signed in. The computer decides what is on offer;
