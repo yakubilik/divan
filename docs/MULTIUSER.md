@@ -23,6 +23,7 @@ way a brand pack is ([BRANDING.md](BRANDING.md)).
 | The shared brain | `paths.brain`: rules, skills and project memory every agent reads | the admin's; people read |
 | The company repos | `paths.repos`: bare read-only mirrors of `repos.conf` | the admin's; people read |
 | Production requests | `paths.requests/NAME`: one folder per person | theirs, and the admin's by an ACL |
+| The board door | `paths.board_door/NAME.sock`: one Unix socket per person, made by the admin's daemon ([below](#the-company-board)) | the admin's; `NAME`, and no other person, may use it, by an ACL |
 | The team door | `door.py` on `door.port`: an Access-signed mail picks the daemon | the admin's |
 
 Everything a person's process could use to reach somebody else is closed by
@@ -107,6 +108,7 @@ Every field but `admin.user` is optional; the defaults are shown.
                 "repos": "/opt/repos", "requests": "/opt/divan-requests",
                 "documents": "/Users/Shared/divan/documents",
                 "memory_inbox": "/Users/Shared/divan/inbox/memory",
+                "board_door": "/Users/Shared/divan/board",
                 "state": "~/.divan/people", "hermes_source": "~/.hermes/hermes-agent" },
   "firewall": { "guard_ports": "8790:8899", "devtools_ports": "9222:9229",
                 "browser_base": 20000, "browser_span": 100, "browser_ports": "20000:29999",
@@ -135,6 +137,9 @@ Every field but `admin.user` is optional; the defaults are shown.
 - `people.default_lang` (`en`, `tr`, empty by default) is written as
   `default_lang` into a new person's `config.toml`: the language their panel and
   app open in until they pick one. People already set up keep their own file.
+- `paths.board_door` is the folder of the board door, the same path the admin's
+  daemon has in its own `config.toml`; `""` is a computer where people do not see
+  the company board: nobody is given a socket's path and nothing is probed.
 - `requests.aliases` installs `divan-request` under more names, for agents
   whose rules still name an older command.
 - `legacy` is for moving a computer that was set up by hand: `agents` are
@@ -232,12 +237,70 @@ ticket}]}`; a request that cannot be read is left out, and a missing spool is an
 error rather than an empty list. The admin can approve and reject from the board
 as well; it runs the same `approve` and `reject`.
 
+## The company board
+
+The company board (`board.*`, [PROTOCOL.md](PROTOCOL.md#the-company-board)) lives
+on the admin's daemon, and everybody who shares the Mac may read it and write on
+it as themselves. They cannot reach that daemon: the firewall refuses every
+person the admin's ports, and `divan-person check` makes sure it does. So the
+board comes to them through a socket each, and nothing else of the admin's does.
+
+- **The admin's daemon** has `board_door` in its `config.toml`, a folder. It makes
+  the folder (its own, mode 0755; one that somebody else owns or can write is
+  not used, and the log says why) and in it `NAME.sock` for every member of
+  `board_group`, the people's group: mode 0600, with one ACL entry,
+  `user:NAME allow read,write`. The group is read again every minute, so adding
+  or removing a person adds or removes their socket. The system decides who may
+  connect, and which socket a request arrived on is the only thing that says who
+  sent it.
+- **A person's daemon** has `board_home`, the path of that person's socket, and
+  forwards every `board.*` request through it. It first makes sure the socket is
+  one the admin put there, as it does for the shared voice engine's.
+- **Behind a socket** are six requests: read the board, read an item, create,
+  edit and move one, comment. Answering the agent and deciding production
+  requests are refused there, and refused once more by the board's own rights.
+  A request is at most 64 KB, and a person makes at most 30 changes a minute.
+
+| Key in `config.toml` | Whose | Meaning |
+|---|---|---|
+| `board_door` | the admin's | the folder of sockets, the same path as `paths.board_door`; absent, there is no door |
+| `board_group` | the admin's | the macOS group that gets sockets, the same as `people.group`; `divanpeople` when absent |
+| `board_home` | a person's | `<paths.board_door>/NAME.sock`, written by `divan-person board NAME` and by `divan-person add`; absent, `board.*` is that daemon's own board |
+
+All three are read again when the file changes; no daemon has to be restarted. A
+person's key on the board is their macOS user name, so that is the name to use
+for them in the admin's `people`.
+
+To turn it on, once the admin's daemon runs a version that has it (an older one
+drops the line at its next save):
+
+```bash
+# 1. in the admin's ~/.divan/config.toml, above the first [section]:
+#      board_door = "/Users/Shared/divan/board"
+#    and board_group = "..." only when people.group is not divanpeople
+ls -le /Users/Shared/divan/board                  # within a minute: a socket per person, each with its ACL
+# 2. the new divan-person and site.conf, from the admin's checkout
+sudo python3 ops/people/divan-people install
+# 3. every person already there, once the update job has put the shared code on
+#    the same version (a new person gets it from `add`)
+sudo divan-person board NAME                      # `board NAME off` takes it away
+# 4. the proof, as that person
+sudo divan-person check NAME
+```
+
+`check` has two probes for it. `reach the company board through their own socket`
+must work, and `use the board socket of OTHER`, for every other person, must be
+refused; `reach the daemon of ADMIN on this computer` must still be refused
+beside them. While the admin's daemon is stopped the first one fails, and the
+person's board says it cannot be reached until that daemon is back.
+
 ## Testing
 
 `sh scripts/check.sh people` runs `ops/people/tests/run.sh`: port allocation
 and firewall rules (a daemon's port and port + 1), `DIVAN_KEYCHAIN`, the
 browser wrapper, the site pack's checks, the whole request flow against a
 `file://` remote, a new request's notice against a real daemon of its own, the
-team door against stand-in daemons and Access keys, and `install` under a
+team door against stand-in daemons and Access keys, the board door's probes
+against real sockets, and `install` under a
 prefix, twice. No sudo, no launchctl, no network. It needs
 macOS, so it runs here and not on CI.
