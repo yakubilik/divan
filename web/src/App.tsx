@@ -20,7 +20,7 @@ import { ComputerPicker, Machine } from './screens/Machine';
 import { Panes } from './screens/Panes';
 import { usePanes } from './lib/panes';
 import { Overview, type ProjectTab } from './screens/Overview';
-import { PlaneFrame } from './screens/Plane';
+import { Board } from './screens/Board';
 import { OfficeFrame } from './screens/Office';
 import type { WorkLayout } from './screens/Work';
 import { Composer } from './components/Composer';
@@ -1001,13 +1001,12 @@ export function App() {
         lead={place === 'chat' && !rail
           ? { node: <ListToggle shown onClick={() => setRailTo(true)} />, width: SIDEBAR_W } : null}
       >
-        {/* The board: Plane, as the Dashboard's other face — the whole page
-            under the line, and the board of the computer picked in the panel,
-            served through that computer (screens/Plane.tsx). */}
+        {/* The company board of the computer picked in the panel: the whole
+            page under the line (screens/Board.tsx). */}
         {view === 'board' && (
           <div data-board-screen="" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             {whose}
-            {!fleet.pending && <PlaneFrame key={picked ?? ''} hostKey={picked} fill />}
+            {!fleet.pending && !!picked && <Board key={picked} hostKey={picked} />}
           </div>
         )}
         {/* The office: every agent on the picked computer as a pixel office,

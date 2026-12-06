@@ -1,0 +1,392 @@
+/** The company board of the computer picked in the panel: one board everybody
+ *  who shares that computer reads, its people's items and the agent's, drawn
+ *  from the daemon's `board.*` requests.
+ *
+ *  Plain on purpose: names, ids, titles, labels and counts, and no sentence
+ *  anywhere. A card says its id, its title and one row of properties; the amber
+ *  edge is for the one thing that waits for somebody.
+ *
+ *  What belongs where, in what order, behind which icon and who may move it is
+ *  `lib/board.ts`; what has been heard from the computer and what is still on
+ *  its way is `lib/board-live.ts`. Here is only the drawing and the drag.
+ */
+import { memo, useMemo, useRef, useState, type DragEvent } from 'react';
+import { AskEnglish, BoardCreate } from '../components/BoardCreate';
+import { LINE, Line, PriorityDisc, PriorityGlyph, StateDisc, StateGlyph, Who } from '../components/BoardMarks';
+import { DisplayMenu, FiltersMenu, ViewToggle } from '../components/BoardMenus';
+import {
+  COLUMN_ICON, LIST_STATES, face, groupsOf, labelsFor, landing, listed, mayLift, needsSomebody, priorityName, stateIcon,
+  stateName,
+  type BoardGroup, type BoardProperty, type BoardState,
+} from '../lib/board';
+import { useBoardLive, type BoardLive } from '../lib/board-live';
+import { hasCardDrag, setCardDrag } from '../lib/dnd';
+import { hostName, useFleet } from '../lib/fleet';
+import { t } from '../lib/i18n';
+import { boardPrefs, usePrefs, type BoardPrefs } from '../lib/prefs';
+import type { BoardItem, BoardSnapshot } from '../lib/protocol';
+import { dialable } from '../lib/ws';
+import { EmptyState, Monogram } from '../ui/divan';
+
+/** Tried and not answering, which is not the same as not asked yet, and kept
+ *  through the redials that follow, as on a product's Plane (`Plane.tsx`). */
+function useAway(key: string): boolean {
+  const status = useFleet((s) => {
+    const slot = s.hosts[key];
+    if (!slot) return '';
+    return !slot.cfg.via && !dialable(slot.cfg.host) ? 'idle' : slot.status;
+  });
+  const failed = status === 'offline' || status === 'unauthorized';
+  const [away, setAway] = useState(failed);
+  if (failed && !away) setAway(true);
+  if ((status === 'online' || status === 'idle') && away) setAway(false);
+  return away;
+}
+
+export function Board({ hostKey }: { hostKey: string }) {
+  const live = useBoardLive(hostKey);
+  const away = useAway(hostKey);
+  const name = useFleet((s) => (s.hosts[hostKey] ? hostName(s.hosts[hostKey]) : '')) || t('screenThatComputer');
+  if (live.none === 'old') {
+    return <EmptyState title={t('planeNoBoardOn', { name })} body={t('overviewTheDaemonOnThe')} />;
+  }
+  if (!live.board) {
+    return away || live.none
+      ? <EmptyState title={t('planeNoAnswerFrom', { v1: name })} body={t('planeItsBoardShowsHere')} />
+      : <div style={{ flex: 1 }} data-board="loading" />;
+  }
+  if (!live.board.projects.length) return <EmptyState title={t('overviewNoProductsYet')} />;
+  return <Drawn hostKey={hostKey} live={live} board={live.board} />;
+}
+
+function Drawn({ hostKey, live, board }: { hostKey: string; live: BoardLive; board: BoardSnapshot }) {
+  const stored = usePrefs((s) => s.boards[hostKey]);
+  const prefs = useMemo(() => boardPrefs(stored), [stored]);
+  const set = (patch: Partial<BoardPrefs>) => usePrefs.getState().setBoard(hostKey, patch);
+  const [creating, setCreating] = useState<{ in: BoardState | null } | null>(null);
+
+  const projects = listed(board.projects, board.items);
+  const project = projects.find((p) => p.id === prefs.project) ?? projects[0] ?? board.projects[0];
+  const mine = useMemo(() => board.items.filter((i) => i.project_id === project.id), [board.items, project.id]);
+  const { groups, cancelled } = useMemo(
+    () => groupsOf(mine, project.id, prefs.filter, prefs.order), [mine, project.id, prefs.filter, prefs.order]);
+  const drag = useDrag(board, groups, prefs, live);
+  const asked = live.untitled && board.items.find((i) => i.id === live.untitled!.id);
+
+  const faces = { board, unfiled: live.unfiled, hidden: prefs.hidden, drag };
+  return (
+    <div className="dv-cb" data-board="" data-layout={prefs.layout}>
+      <nav className="dv-cb-projects" aria-label={t('shellProjects')}>
+        <p>{t('shellProjects')}</p>
+        {projects.map((p) => (
+          <button key={p.id} type="button" aria-current={p.id === project.id || undefined} onClick={() => set({ project: p.id })}>
+            <Monogram name={p.name} size={22} style={{ fontSize: 11 }} />
+            <span>{p.name}</span>
+          </button>
+        ))}
+      </nav>
+      <main className="dv-cb-main">
+        <header className="dv-cb-top">
+          <span title={project.key}><Monogram name={project.name} size={32} /></span>
+          <h1>{project.name}</h1>
+          <div className="tools">
+            <ViewToggle value={prefs.layout} onPick={(layout) => set({ layout })} />
+            <FiltersMenu filter={prefs.filter} items={mine} people={board.people} onChange={(filter) => set({ filter })} />
+            <DisplayMenu order={prefs.order} hidden={prefs.hidden}
+              onOrder={(order) => set({ order })} onHidden={(hidden) => set({ hidden })} />
+            <button type="button" className="dv-btn dv-btn--primary dv-cb-add" onClick={() => setCreating({ in: null })}>
+              <Line path={LINE.plus} width={1.8} />{t('boardNewItem')}
+            </button>
+          </div>
+        </header>
+        {prefs.layout === 'kanban'
+          ? <Kanban key={project.id} groups={groups} cancelled={cancelled} onAdd={(state) => setCreating({ in: state })} {...faces} />
+          : <List key={project.id} groups={groups} cancelled={cancelled} {...faces} />}
+      </main>
+      {!!creating && (
+        <BoardCreate board={board} project={project.id} column={creating.in} onCreate={live.create} onClose={() => setCreating(null)} />
+      )}
+      {!!asked && <AskEnglish title={asked.title} onGive={live.entitle} />}
+    </div>
+  );
+}
+
+// ── the drag ────────────────────────────────────────────────────────────────
+
+/** Where a card in the air would go: in front of one, or at the end. */
+interface Aim { state: BoardState; before: string | null }
+
+interface Drag {
+  /** The card in the air. */
+  id: string | null;
+  aim: Aim | null;
+  /** The order is made by hand, so a drop has a place and not only a column. */
+  placed: boolean;
+  root: { onDragStart: (e: DragEvent) => void; onDragEnd: () => void };
+  over: (state: BoardState) => {
+    onDragOver: (e: DragEvent) => void; onDragLeave: (e: DragEvent) => void; onDrop: (e: DragEvent) => void;
+  };
+}
+
+/** The browser's own drag, caught on the board and on its columns rather than
+ *  on each card. While a card is in the air nothing is taken from the computer
+ *  (`hold`), and the line that shows where it would go takes no room: until it
+ *  is let go, nothing on the board has moved. */
+function useDrag(board: BoardSnapshot, groups: BoardGroup[], prefs: BoardPrefs, live: BoardLive): Drag {
+  const [id, setId] = useState<string | null>(null);
+  const [aim, setAim] = useState<Aim | null>(null);
+  const held = useRef<string | null>(null);
+
+  const end = () => {
+    if (!held.current) return;
+    held.current = null;
+    setId(null);
+    setAim(null);
+    live.hold(false);
+  };
+  /** The drop this would be, or null where letting go moves nothing. */
+  const read = (e: DragEvent, state: BoardState) => {
+    const item = hasCardDrag(e.dataTransfer) && board.items.find((i) => i.id === held.current);
+    if (!item) return null;
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('[data-stack] > [data-item]')]
+      .filter((el) => el.dataset.item !== item.id);
+    const under = rows.find((el) => {
+      const r = el.getBoundingClientRect();
+      return e.clientY < r.top + r.height / 2;
+    });
+    const before = under?.dataset.item ?? null;
+    const drawn = groups.find((g) => g.state === state)?.items ?? [];
+    const move = landing(item, state, drawn, before, prefs.order);
+    return move && { move, aim: { state, before } };
+  };
+
+  return {
+    id, aim, placed: prefs.order === 'manual',
+    root: {
+      onDragStart: (e) => {
+        const el = (e.target as HTMLElement).closest?.<HTMLElement>('[data-item]');
+        const item = el && board.items.find((i) => i.id === el.dataset.item);
+        if (!item || !mayLift(board.you, item)) return;
+        setCardDrag(e.dataTransfer, item.id);
+        held.current = item.id;
+        live.hold(true);
+        // After the browser has taken its picture of the card.
+        setTimeout(() => { if (held.current === item.id) setId(item.id); }, 0);
+      },
+      onDragEnd: end,
+    },
+    over: (state) => ({
+      onDragOver: (e) => {
+        if (!hasCardDrag(e.dataTransfer)) return;
+        const to = read(e, state);
+        if (to) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }
+        setAim((was) => (was?.state === to?.aim.state && was?.before === to?.aim.before ? was : to?.aim ?? null));
+      },
+      onDragLeave: (e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setAim((was) => (was?.state === state ? null : was));
+      },
+      onDrop: (e) => {
+        const to = read(e, state);
+        if (!to) return;
+        e.preventDefault();
+        void live.move(to.move);
+        // The card is drawn in its new column from here on, so the element the
+        // browser would say `dragend` to is gone.
+        end();
+      },
+    }),
+  };
+}
+
+/** The line over or under a row while a card is above it: in front of the one
+ *  it would push down, or after the last. */
+function aimOn(drag: Drag, state: BoardState, items: readonly BoardItem[], item: BoardItem): 'before' | 'after' | undefined {
+  const { aim } = drag;
+  if (!aim || !drag.placed || aim.state !== state) return undefined;
+  if (aim.before) return aim.before === item.id ? 'before' : undefined;
+  return items.filter((i) => i.id !== drag.id).at(-1)?.id === item.id ? 'after' : undefined;
+}
+
+/** …and the column itself where there is no row to say it on, or no places. */
+const aimsAt = (drag: Drag, state: BoardState, items: readonly BoardItem[]): true | undefined => (
+  (drag.aim?.state === state && (!drag.placed || !items.some((i) => i.id !== drag.id))) || undefined);
+
+// ── one item ────────────────────────────────────────────────────────────────
+
+interface Faces {
+  board: BoardSnapshot;
+  unfiled: Record<string, string>;
+  hidden: BoardProperty[];
+  drag: Drag;
+}
+
+interface FaceProps {
+  item: BoardItem;
+  hidden: BoardProperty[];
+  lift: boolean;
+  /** Who the amber is about: the admin, who answers and approves. */
+  admin: string;
+  /** Why the queue was not asked to start it, when it was not. */
+  why?: string;
+  flying?: boolean;
+  aim?: 'before' | 'after';
+}
+
+/** Drawn again only when something it draws has changed. */
+const same = (a: FaceProps, b: FaceProps): boolean => (
+  (a.item === b.item || (a.item.id === b.item.id && face(a.item) === face(b.item)))
+  && a.hidden === b.hidden && a.lift === b.lift && a.admin === b.admin && a.why === b.why
+  && a.flying === b.flying && a.aim === b.aim);
+
+/** Given to the queue and not taken: said on the icon while the item stands in
+ *  In progress with nothing running. */
+const refusedWhy = (item: BoardItem, unfiled: Record<string, string>): string | undefined => (
+  item.column === 'in_progress' && item.status !== 'running' ? unfiled[item.id] : undefined);
+
+const propsFor = ({ board, unfiled, hidden, drag }: Faces, item: BoardItem, state?: BoardState, items: readonly BoardItem[] = []): FaceProps => ({
+  item, hidden, lift: mayLift(board.you, item), admin: board.admin.name, why: refusedWhy(item, unfiled),
+  flying: drag.id === item.id || undefined, aim: state && aimOn(drag, state, items, item),
+});
+
+const rowOf = ({ item, lift, flying, aim }: FaceProps) => ({
+  'data-item': item.id, 'data-flying': flying, 'data-aim': aim, 'data-needs': needsSomebody(item) || undefined,
+  'data-over': item.cancelled || item.column === 'done' || undefined, draggable: lift || undefined,
+});
+
+function Needs({ item, admin }: { item: BoardItem; admin: string }) {
+  if (!needsSomebody(item)) return null;
+  const says = t('boardNeeds', { name: admin });
+  return <i role="img" aria-label={says} title={says} className="needs" />;
+}
+
+/** How many characters of labels one row has room for: a card, a list row. */
+const ROOM = { card: 18, row: 44 };
+
+function Labels({ labels, room }: { labels: string[]; room: number }) {
+  const { shown, more } = labelsFor(labels, room);
+  return (
+    <>
+      {shown.map((l) => <span key={l} className="label" title={l}>{l}</span>)}
+      {more > 0 && <span className="label more" title={labels.slice(-more).join(', ')}>+{more}</span>}
+    </>
+  );
+}
+
+const Card = memo(function Card(p: FaceProps) {
+  const { item, hidden, admin, why } = p;
+  return (
+    <article className="dv-cb-card" {...rowOf(p)}>
+      <div className="ref"><span>{item.ref}</span><Needs item={item} admin={admin} /></div>
+      <h3>{item.title}</h3>
+      <div className="props">
+        <StateDisc icon={why ? 'stuck' : stateIcon(item)} why={why} size={26} />
+        {!hidden.includes('priority') && <PriorityDisc priority={item.priority} size={26} />}
+        {!hidden.includes('labels') && <Labels labels={item.labels} room={ROOM.card} />}
+        {!hidden.includes('assignee') && <span className="end"><Who who={item.assignee} size={24} /></span>}
+      </div>
+    </article>
+  );
+}, same);
+
+const Row = memo(function Row(p: FaceProps) {
+  const { item, hidden, admin, why } = p;
+  const priority = `${t('boardPriority')}: ${priorityName(item.priority)}`;
+  return (
+    <article className="dv-cb-row" {...rowOf(p)}>
+      {!hidden.includes('priority') && (
+        <span role="img" aria-label={priority} title={priority} className="pri"><PriorityGlyph priority={item.priority} /></span>
+      )}
+      <span className="ref">{item.ref}</span>
+      <h3>{item.title}</h3>
+      <Needs item={item} admin={admin} />
+      <span className="end">
+        <StateDisc icon={why ? 'stuck' : stateIcon(item)} why={why} size={22} />
+        {!hidden.includes('labels') && <Labels labels={item.labels} room={ROOM.row} />}
+        {!hidden.includes('assignee') && <Who who={item.assignee} size={22} />}
+      </span>
+    </article>
+  );
+}, same);
+
+// ── the two ways of reading it ──────────────────────────────────────────────
+
+function Head({ group, onAdd }: { group: BoardGroup; onAdd?: () => void }) {
+  const name = stateName(group.state);
+  return (
+    <div className="dv-cb-head">
+      <StateGlyph icon={COLUMN_ICON[group.state]} />
+      <h2>{name}</h2>
+      <span className="n">{group.items.length}</span>
+      {!!onAdd && (
+        <button type="button" aria-label={t('boardAddTo', { name })} title={t('boardAddTo', { name })} onClick={onAdd}>
+          <Line path={LINE.plus} size={15} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** What the queue cancelled and what the admin turned down, put away under
+ *  Done until somebody asks for them. */
+function Cancelled({ items, children }: { items: BoardItem[]; children: () => React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (!items.length) return null;
+  return (
+    <>
+      <button type="button" className="dv-cb-cancelled" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {t('boardCancelled')}<Line path={LINE.down} size={12} />
+      </button>
+      {open && children()}
+    </>
+  );
+}
+
+interface LayoutProps extends Faces { groups: BoardGroup[]; cancelled: BoardItem[] }
+
+function Kanban({ groups, cancelled, onAdd, ...faces }: LayoutProps & { onAdd: (state: BoardState) => void }) {
+  const { drag } = faces;
+  return (
+    <div className="dv-cb-kanban" {...drag.root}>
+      <div className="cols">
+        {groups.map((g) => (
+          <section key={g.state} className="dv-cb-col" data-state={g.state} aria-label={stateName(g.state)} {...drag.over(g.state)}>
+            <Head group={g} onAdd={() => onAdd(g.state)} />
+            {/* Each column scrolls by itself, and the browser keeps its place
+                when a card above the ones being read comes or goes. */}
+            <div className="cards">
+              <div className="stack" data-stack="" data-aim={aimsAt(drag, g.state, g.items)}>
+                {g.items.map((i) => <Card key={i.id} {...propsFor(faces, i, g.state, g.items)} />)}
+              </div>
+              {g.state === 'done' && (
+                <Cancelled items={cancelled}>
+                  {() => <div className="stack">{cancelled.map((i) => <Card key={i.id} {...propsFor(faces, i)} />)}</div>}
+                </Cancelled>
+              )}
+            </div>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function List({ groups, cancelled, ...faces }: LayoutProps) {
+  const { drag } = faces;
+  return (
+    <div className="dv-cb-list" {...drag.root}>
+      <div className="groups">
+        {LIST_STATES.map((state) => groups.find((g) => g.state === state)!).map((g) => (
+          <section key={g.state} data-state={g.state} aria-label={stateName(g.state)} {...drag.over(g.state)}>
+            <Head group={g} />
+            <div className="stack" data-stack="" data-aim={aimsAt(drag, g.state, g.items)}>
+              {g.items.map((i) => <Row key={i.id} {...propsFor(faces, i, g.state, g.items)} />)}
+            </div>
+          </section>
+        ))}
+        <Cancelled items={cancelled}>
+          {() => <div className="stack">{cancelled.map((i) => <Row key={i.id} {...propsFor(faces, i)} />)}</div>}
+        </Cancelled>
+      </div>
+    </div>
+  );
+}
