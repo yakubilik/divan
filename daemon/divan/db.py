@@ -962,6 +962,18 @@ class DB:
             "ORDER BY seq", (chat_id,)).fetchall()
         return self._event_rows(rows)
 
+    def spoken_between(self, since: float, until: float, limit: int = 20000) -> list[dict]:
+        """What was said after `since` and up to `until`, by either side, in
+        every chat the person said something in then: what the nightly memory
+        digest reads (`agent_memory.collect`). Oldest first, at most `limit`;
+        the rest is for a read that starts where this one ended."""
+        rows = self._c.execute(
+            "SELECT * FROM events WHERE type IN ('message.user','message.assistant') AND ts>? AND ts<=? "
+            "AND chat_id IN (SELECT chat_id FROM events WHERE type='message.user' AND ts>? AND ts<=?) "
+            "ORDER BY ts, seq LIMIT ?",
+            (float(since), float(until), float(since), float(until), int(limit))).fetchall()
+        return self._event_rows(rows)
+
     def said_count(self, chat_id: str) -> int:
         return self._c.execute(
             "SELECT COUNT(*) FROM events WHERE chat_id=? AND type='message.user'", (chat_id,)

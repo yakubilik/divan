@@ -294,6 +294,9 @@ class Config:
     # (see Server.archive_quiet): never deleted, never while it is running or
     # waiting on an answer, and any new message brings it back. 0 is off.
     auto_archive_h: float = 6
+    # When the nightly memory digest runs (agent_memory.py), local time,
+    # "HH:MM"; "off" turns it off. Only with Hermes Agent installed.
+    memory_digest: str = "23:00"
     # Whether a bypass chat still puts the destructive list to the phone. Off
     # is bypass meaning bypass: nothing at all asks.
     bypass_asks: bool = True
@@ -485,6 +488,7 @@ class Config:
             "idle_disconnect_s": self.idle_disconnect_s,
             "approval_timeout_s": self.approval_timeout_s,
             "auto_archive_h": self.auto_archive_h,
+            "memory_digest": self.memory_digest,
             # Written back, not just read: every pairing calls save(), so a
             # setting left out here is one somebody turns off by hand and finds
             # back on the next time they add a device.
