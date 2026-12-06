@@ -874,7 +874,15 @@ const en = {
   capTitle: 'Captcha', capHint: 'Tap and drag on the box as you would on the page.',
   capDone: 'Done', capGiveUp: 'Give up', capType: 'Type the text…', capSend: 'Send',
   capSolved: 'Solved. The agent carries on.', capClosed: 'This captcha is no longer waiting.',
-  capWaiting: 'Waiting for the box…', capBanner: 'A captcha is waiting for you', capOpen: 'Solve',
+  capWaiting: 'Waiting for the box…',
+  // a handover in the chat: a captcha, a site sign-in or a code (src/components/handover.tsx)
+  hoCaptcha: 'A captcha for you to solve', hoLogin: 'A sign-in for you', hoCode: 'A code for you to enter',
+  hoLoginTitle: 'Sign in', hoCodeTitle: 'Code',
+  hoLoginHint: 'Tap a field and type. What you type goes to the page only; the agent never sees it.',
+  hoCodeHint: 'Tap the code field and type the code. The agent never sees it.',
+  hoPassword: 'Password', hoCodeField: 'Code', hoTab: 'Next field', hoEnter: 'Enter', hoErase: 'Delete',
+  hoExpand: 'Full screen', hoSolved: 'Captcha solved', hoSignedIn: 'Signed in', hoCodeIn: 'Code entered',
+  hoGaveUp: 'Given up', hoTimedOut: 'Nobody came in time', hoDropped: 'Ended when the computer restarted',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
   // errors whose daemon text names the specific thing: English keeps the
   // daemon's own words, another language reads these (see ERR_GENERAL)

@@ -2077,13 +2077,16 @@ function guessMime(name: string) {
 
 export interface TimelineItem {
   key: string;
-  kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch' | 'learned';
+  kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch' | 'learned' | 'handover';
   data: any;
   legacy?: 'active' | 'pending' | 'blocked' | 'done';
   result?: any;
   decision?: string | null;
   /** Why an `expired` approval expired: 'timeout', or 'restart' when the daemon dropped it. */
   why?: string | null;
+  /** How a handover ended (`handover.closed`): done, cancelled, timeout or
+   *  dropped; null while it is still waiting on the person. */
+  closed?: string | null;
   /** When the event was written, in seconds: a shared key's hour runs from it. */
   ts?: number;
 }
@@ -2093,6 +2096,7 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   const toolIdx = new Map<string, number>();
   const userIdx = new Map<number, number>();
   const apprIdx = new Map<string, number>();
+  const handIdx = new Map<string, number>();
   function legacyBoundary(event: string, data: any) {
     if (event === 'pool.exhausted' || event === 'message.user' && data?.delivery_state == null && !data?.queued) {
       for (const item of items) if (item.legacy && (event === 'pool.exhausted' || item.legacy !== 'active')) {
@@ -2156,6 +2160,17 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
         break;
       }
       case 'approval.resolved': { const i = apprIdx.get(ev.data.request_id); if (i != null) items[i] = { ...items[i], decision: ev.data.decision, why: ev.data.why ?? null }; break; }
+      // An agent waiting on the person's hands in its browser (`divan
+      // handover`): a card where it asked, collapsed to a line once it ended.
+      case 'handover.open':
+        handIdx.set(ev.data?.handover_id, items.length);
+        items.push({ key: `ho${ev.seq}`, kind: 'handover', data: ev.data, closed: null, ts: ev.ts });
+        break;
+      case 'handover.closed': {
+        const i = handIdx.get(ev.data?.handover_id);
+        if (i != null) items[i] = { ...items[i], closed: ev.data?.state || 'cancelled' };
+        break;
+      }
       case 'turn.done': items.push({ key: `d${ev.seq}`, kind: 'done', data: ev.data }); break;
       case 'turn.error': items.push({ key: `e${ev.seq}`, kind: 'error', data: ev.data }); break;
       // The pool moved this chat to another sign-in, or found it had nowhere
