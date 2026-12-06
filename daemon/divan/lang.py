@@ -56,16 +56,18 @@ _ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|d
                         r"writeattr|writeextattr|writesecurity|chown)\b")
 
 
-def _acl_writable(path: Path) -> bool:
-    """Whether an ACL entry on anything under `path` (itself included) lets
-    anybody change it. Read with `ls -le`, the one tool that shows them."""
+def _acl_writable(path: Path, deep: bool = True) -> bool:
+    """Whether an ACL entry on anything under `path` (itself included), or on
+    the folder it is in, lets anybody change it. Not `deep`, what is under it is
+    left out. Read with `ls -le`, the one tool that shows them."""
     import shutil
     import subprocess
     ls = shutil.which("ls")
     if ls is None:
         return False
     try:
-        out = subprocess.run([ls, "-leRa", str(path)], capture_output=True, text=True, timeout=5).stdout
+        out = (subprocess.run([ls, "-leRa", str(path)], capture_output=True, text=True, timeout=5).stdout
+               if deep else "")
         out += subprocess.run([ls, "-led", str(path), str(path.parent)], capture_output=True, text=True,
                               timeout=5).stdout
     except Exception:

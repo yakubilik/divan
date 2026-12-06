@@ -42,6 +42,9 @@
 #   divan-person asks NAME LIST     what that daemon still asks the phone
 #                                   before doing: money,exposure,destruction
 #                                   in any combination, or none
+#   divan-person board NAME [off]   the company board in that person's Divan:
+#                                   their daemon is told the path of their own
+#                                   socket on the admin's (board_home)
 #   divan-person door NAME TEAM AUD MAIL [TEAM:AUD...]
 #                                   let that person in from outside: their
 #                                   daemon then serves tunnelled requests that
@@ -77,6 +80,7 @@ BRAIN=/opt/brain
 HERMES=/opt/hermes
 REPOS=/opt/repos
 SPOOL=/opt/divan-requests
+BOARD_DOOR=/Users/Shared/divan/board
 REQUEST_TOOL=/usr/local/bin/divan-request
 FIRST_PORT=8801
 LAST_PORT=8899
@@ -434,6 +438,36 @@ print("asks before:", ", ".join(raw["ask_for"]) or "nothing")
 ' "$list" || die "could not change it for $name"
 }
 
+# Where a person's daemon finds the company board: their own socket on the
+# admin's daemon (docs/MULTIUSER.md, "The company board"). The path is made
+# here from site.conf and the name, never taken from the caller, and who may
+# use the socket is its ACL's to say, not this line's. Read again by the daemon
+# when the file changes, no restart.
+cmd_board() {
+  local name=${1:-} what=${2:-} home=""
+  need_person "$name"
+  case "$what" in
+    off) ;;
+    "") [ -n "$BOARD_DOOR" ] || die "this site has no board door (paths.board_door)"
+        home="$BOARD_DOOR/$name.sock" ;;
+    *) die "board NAME, or board NAME off" ;;
+  esac
+  as_person "$name" "$CODE/daemon/.venv/bin/python" -c '
+import os, sys, tomllib, tomli_w
+from divan.config import CONFIG_PATH
+# The file itself, as for asks: a save keeps what it says for this key.
+raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+raw.pop("board_home", None)
+if sys.argv[1]:
+    raw["board_home"] = sys.argv[1]
+tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+tmp.write_bytes(tomli_w.dumps(raw).encode())
+os.chmod(tmp, 0o600)
+os.replace(tmp, CONFIG_PATH)
+print("company board:", sys.argv[1] or "off")
+' "$home" || die "could not change it for $name"
+}
+
 # The sign-in every chat on that daemon runs on. The token goes in on stdin and
 # is handed to the person's own daemon, which tries it against the service
 # before keeping it.
@@ -501,6 +535,39 @@ asyncio.run(main())
 ' || die "could not sign $1 in"
 }
 
+# What a new person's home starts with. Everything inside a home is written as
+# the person, and nothing that is already there is changed.
+home_files() {
+  local name=$1 port=$2 board=""
+  [ -z "$BOARD_DOOR" ] || board="$BOARD_DOOR/$name.sock"
+  as_person "$name" /bin/sh -c '
+    set -e
+    umask 077
+    mkdir -p "$HOME/.divan/logs" "$HOME/.divan/browser" "$HOME/.claude" "$HOME/projects"
+    if [ ! -e "$HOME/.divan/config.toml" ]; then
+      cat > "$HOME/.divan/config.toml" <<CFG
+host_name = "$1"
+port = $2
+bind = ["auto", "127.0.0.1"]
+allowed_roots = ["$HOME/projects"]
+auto_update = false
+ask_for = ["money"]
+terminal = false
+remote_control = false
+office = false
+CFG
+      if [ -n "$4" ]; then printf "default_lang = \"%s\"\n" "$4" >> "$HOME/.divan/config.toml"; fi
+      if [ -n "$5" ]; then printf "board_home = \"%s\"\n" "$5" >> "$HOME/.divan/config.toml"; fi
+    fi
+    if [ ! -e "$HOME/.claude/CLAUDE.md" ]; then
+      printf "%s\n" "@$3/CLAUDE.md" > "$HOME/.claude/CLAUDE.md"
+    fi
+    if [ ! -e "$HOME/.claude/skills" ] && [ -d "$3/skills" ]; then
+      ln -s "$3/skills" "$HOME/.claude/skills"
+    fi
+  ' sh "$name" "$port" "$BRAIN" "$PEOPLE_DEFAULT_LANG" "$board"
+}
+
 cmd_add() {
   local name=${1:-} port=${2:-} home
   valid_name "$name" || die "a name is 2-15 lowercase letters and digits"
@@ -533,32 +600,7 @@ cmd_add() {
     die "port $port or its neighbour belongs to somebody else (a daemon also uses port + 1)"
   fi
 
-  # Everything inside the home is written as the person.
-  as_person "$name" /bin/sh -c '
-    set -e
-    umask 077
-    mkdir -p "$HOME/.divan/logs" "$HOME/.divan/browser" "$HOME/.claude" "$HOME/projects"
-    if [ ! -e "$HOME/.divan/config.toml" ]; then
-      cat > "$HOME/.divan/config.toml" <<CFG
-host_name = "$1"
-port = $2
-bind = ["auto", "127.0.0.1"]
-allowed_roots = ["$HOME/projects"]
-auto_update = false
-ask_for = ["money"]
-terminal = false
-remote_control = false
-office = false
-CFG
-      if [ -n "$4" ]; then printf "default_lang = \"%s\"\n" "$4" >> "$HOME/.divan/config.toml"; fi
-    fi
-    if [ ! -e "$HOME/.claude/CLAUDE.md" ]; then
-      printf "%s\n" "@$3/CLAUDE.md" > "$HOME/.claude/CLAUDE.md"
-    fi
-    if [ ! -e "$HOME/.claude/skills" ] && [ -d "$3/skills" ]; then
-      ln -s "$3/skills" "$HOME/.claude/skills"
-    fi
-  ' sh "$name" "$port" "$BRAIN" "$PEOPLE_DEFAULT_LANG"
+  home_files "$name" "$port"
 
   keychain_setup "$name" || die "could not set up the keychain of $name"
   hermes_home_setup "$name" || echo "divan-person: $name will get Hermes at the next Hermes update (or: divan-person hermes $name)" >&2
@@ -645,7 +687,7 @@ cmd_check() {
   otherports=""
   for o in $others; do otherports="$otherports $(port_of "$o")"; done
   as_person "$name" /usr/bin/env BRAIN="$BRAIN" CODE="$CODE" HERMES="$HERMES" REPOS="$REPOS" SPOOL="$SPOOL" \
-    DOCUMENTS="$DOCUMENTS" INBOX="$INBOX" ADMIN_PORT="$ADMIN_PORT" ADMIN_LOOPBACK_PORTS="$ADMIN_LOOPBACK_PORTS" \
+    BOARD_DOOR="$BOARD_DOOR" DOCUMENTS="$DOCUMENTS" INBOX="$INBOX" ADMIN_PORT="$ADMIN_PORT" ADMIN_LOOPBACK_PORTS="$ADMIN_LOOPBACK_PORTS" \
     ADMIN_BROWSER_PORTS="$ADMIN_BROWSER_PORTS" BROWSER_BASE="$BROWSER_BASE" BROWSER_SPAN="$BROWSER_SPAN" \
     TAILNET_PROBE_PORTS="$TAILNET_PROBE_PORTS" DEVTOOLS_PORTS="$DEVTOOLS_PORTS" /bin/sh -c '
     admin=$1; others=$2; kc=$5
@@ -678,6 +720,19 @@ cmd_check() {
     yes "reach their own daemon on this computer" "nc -z -G 2 127.0.0.1 $3"
     no  "reach the daemon of $admin on this computer" "nc -z -G 2 127.0.0.1 $ADMIN_PORT"
     no  "reach the daemon of $admin through its tailnet address" "nc -z -G 2 \$(/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4 | head -1) $ADMIN_PORT"
+    # The company board is the one thing of $admin that people reach, and only
+    # through the socket with their own name on it. tests/test_board.py runs
+    # this block, between its two marker lines, against a real one.
+    # probes: board begin
+    board() { curl -s -m 8 --unix-socket "$BOARD_DOOR/$1.sock" -d "{\"type\": \"board.snapshot\"}" http://board/rpc; }
+    if [ -n "$BOARD_DOOR" ]; then
+      yes "reach the company board through their own socket" "board \$(id -un) | grep -q ^..type.:..ok"
+      # Any answer at all is one too many here, a refusal of the board included.
+      for o in $others; do
+        no "use the board socket of $o" "board $o"
+      done
+    fi
+    # probes: board end
     # The doors from outside end on loopback ports of $admin (admin.loopback_ports
     # and door.port of the site pack: the link door and its carrier, the team
     # door, gateways that hold a service token, cloudflared'"'"'s own metrics).
@@ -828,11 +883,12 @@ case "${1:-}" in
   unshare) shift; cmd_unshare "$@" ;;
   secrets) shift; cmd_secrets "$@" ;;
   asks)    shift; cmd_asks "$@" ;;
+  board)   shift; cmd_board "$@" ;;
   account) shift; cmd_account "$@" ;;
   door)    shift; cmd_door "$@" ;;
   web)     shift; cmd_web "$@" ;;
   hermes)  shift; cmd_hermes "$@" ;;
   requests) shift; cmd_requests "$@" ;;
   tell)    shift; cmd_tell "$@" ;;
-  *) die "usage: divan-person add NAME [PORT] | pair NAME [LABEL] | restart NAME | stop NAME | start NAME | logs NAME | check NAME | share NAME SECRET | unshare NAME SECRET | secrets NAME | asks NAME LIST | account NAME | door NAME TEAM AUD MAIL [TEAM:AUD...] | web NAME HOST [LABEL] | hermes NAME | requests NAME | tell NAME | usage | clean NAME | clean-ask NAME GB LIMIT | list" ;;
+  *) die "usage: divan-person add NAME [PORT] | pair NAME [LABEL] | restart NAME | stop NAME | start NAME | logs NAME | check NAME | share NAME SECRET | unshare NAME SECRET | secrets NAME | asks NAME LIST | board NAME [off] | account NAME | door NAME TEAM AUD MAIL [TEAM:AUD...] | web NAME HOST [LABEL] | hermes NAME | requests NAME | tell NAME | usage | clean NAME | clean-ask NAME GB LIMIT | list" ;;
 esac

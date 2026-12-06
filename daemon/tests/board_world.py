@@ -225,6 +225,9 @@ def world(monkeypatch, tmp_path):
     # No `divan-people` here unless a test points at one.
     srv.golive.cli = tmp / "no-divan-people"
     yield World(srv=srv, root=root, queue_db=queue_db, tmp=tmp)
+    # An open database is three file descriptors until pytest ends, and launchd
+    # gives a process 256 of them for the whole suite.
+    srv.db._c.close()
 
 
 def run(coro):
