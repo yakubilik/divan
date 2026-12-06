@@ -410,9 +410,9 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
                   <span>{t('chatCompEscDiscards')}</span>
                 </>
               ) : (
-                // Only where there are no settings to show (New chat, a
-                // question's window drawn large): elsewhere the keys give
-                // their line up to them.
+                // Only where there are no settings to show (a question's
+                // window drawn large): elsewhere, New chat included, the keys
+                // give their line up to them.
                 <>
                   <span>⏎ {busy ? t('chatCompQueue') : t('chatCompSend')}</span>
                   <span>{t('chatCompNewline')}</span>

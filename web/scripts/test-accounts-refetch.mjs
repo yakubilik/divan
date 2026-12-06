@@ -159,7 +159,12 @@ const click = async (el) => {
     el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
   });
 };
-const accountChip = () => doc.querySelector('[title="Account running this chat"]');
+const accountChip = () => doc.querySelector('[data-chat-field="account_id"]');
+/** The account is a row in the list the model button under the box opens. */
+const openAccount = async () => {
+  if (!accountChip()) await click(doc.querySelector('[data-chat-controls] [data-chat-setting="model"]'));
+  await click(accountChip());
+};
 const lists = (key) => asked.filter((a) => a.type === 'account.list' && a.key === key).length;
 const go = async (path) => {
   await act(async () => {
@@ -193,8 +198,9 @@ await act(async () => {
   useFleet.setState((s) => ({ hosts: { ...s.hosts, mac: { ...s.hosts.mac, accounts: [] } } }));
 });
 const before = lists('mac');
-ok('a chip to open the Account sheet', !!accountChip());
-await click(accountChip());
+await click(doc.querySelector('[data-chat-controls] [data-chat-setting="model"]'));
+ok('a row to open the Account sheet', !!accountChip());
+await openAccount();
 await settle();
 ok('opening the sheet asks the Mac for account.list', lists('mac') > before,
   `account.list on mac: ${lists('mac')} (was ${before})`);
@@ -210,7 +216,7 @@ await act(async () => {
   useFleet.setState((s) => ({ hosts: { ...s.hosts, mac: { ...s.hosts.mac, accounts: [macAccounts()[0]] } } }));
 });
 const stale = lists('mac');
-await click(accountChip());
+await openAccount();
 await settle();
 ok('opening it again asks again', lists('mac') > stale, `${lists('mac')} vs ${stale}`);
 ok('…and what the computer says now replaces the stale list', /Second subscription/.test(text()));
@@ -222,7 +228,7 @@ await act(async () => {
   useFleet.setState((s) => ({ hosts: { ...s.hosts, mac: { ...s.hosts.mac, accounts: [] } } }));
 });
 refuse = 'The computer took too long to answer';
-await click(accountChip());
+await openAccount();
 await settle();
 ok('the sheet says why the accounts could not be read', /took too long to answer/.test(text()), text().slice(0, 400));
 ok('…and not that there is nothing to choose', !/Nothing to choose/.test(text()));

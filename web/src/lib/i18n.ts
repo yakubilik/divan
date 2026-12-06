@@ -404,7 +404,6 @@ const en = {
   chatViewRunning: 'running',
   chatViewAwaitingApproval: 'awaiting approval',
   chatViewAgentAnsweringThisChat: 'Agent answering this chat',
-  chatViewAccountRunningThisChat: 'Account running this chat',
   chatViewAccount: 'account',
   chatViewDetails: 'Details',
   chatViewChatMenu: 'Chat menu',

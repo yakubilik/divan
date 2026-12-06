@@ -1099,12 +1099,12 @@ export function App() {
                 // computer has (`tell`) — nothing is chosen first, and nothing
                 // is made on the computer until it is sent.
                 <div data-first-word style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                  {!!fleet.focus && <DraftHead hostKey={fleet.focus} picks={draftPicks} onPicks={setDraftPicks} />}
                   <Hello name={fleet.focus ? fleet.hosts[fleet.focus]?.info?.owner_name : undefined} />
                   <div style={{ width: '100%', maxWidth: 800, margin: '0 auto', flexShrink: 0 }}>
                     <ChatComposer
                       chat={null} hostKey={fleet.focus ?? ''} busy={false} sending={false}
                       intent={draftPicks}
+                      controls={fleet.focus ? <DraftHead hostKey={fleet.focus} picks={draftPicks} onPicks={setDraftPicks} /> : undefined}
                       placeholder={t('appTalkToHermes')} autoFocus={fresh} fieldRef={firstWordRef}
                       onInterrupt={() => {}}
                       onSend={async (text, held, clientId) => {
