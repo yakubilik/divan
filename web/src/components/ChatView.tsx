@@ -11,7 +11,7 @@ import { LimitsRing } from './LimitsRing';
 import { contextUse, type ContextUse } from '../lib/machine';
 import { bareTitle, shortPath } from '../lib/format';
 import type { Field } from './FieldSheet';
-import { FIELD_LABEL } from '../lib/fields';
+import { FIELD_LABEL, fieldChip } from '../lib/fields';
 import type { AgentMark, Chat, Group, LimitWindow } from '../lib/protocol';
 import { useLogs, type ChatLog } from '../lib/timeline';
 import { OlderHistory } from './OlderHistory';
@@ -257,13 +257,13 @@ function Header({ chat, hostKey, agent, resident, groupName, project, onDashboar
   );
 }
 
-/** What runs the chat and how: the sign-in, the model, the effort, the
- *  permission mode, the folder, and how much of the plan is left. Under the
- *  box, at the right of the line the keyboard hints had, as words rather than
- *  chips — they are read far more often than they are changed, and each one
- *  still opens the editor it opened from the head. */
-function ChatControls({ chat, accountLabel, accountLimits, context, now, onEdit }: {
-  chat: Chat; accountLabel: string | null;
+/** What runs the chat and how, as one button under the box: it says the
+ *  model ("Opus 5"), and a press opens the list of everything else — the
+ *  sign-in, the model, the effort, the permission mode, the folder — each row
+ *  opening the editor it always opened. The ring stays beside it, because how
+ *  much of the plan is left is read at a glance, not looked up. */
+function ChatControls({ chat, hostKey, accountLabel, accountLimits, context, now, onEdit }: {
+  chat: Chat; hostKey: string; accountLabel: string | null;
   /** Every window this chat's sign-in last reported, for the ring. */
   accountLimits: LimitWindow[] | undefined;
   /** …and how full the conversation itself is. */
@@ -271,60 +271,71 @@ function ChatControls({ chat, accountLabel, accountLimits, context, now, onEdit 
   now: number;
   onEdit: (f: Field) => void;
 }) {
-  const bypass = chat.perm_mode === 'bypass';
+  const catalog = useFleet((s) => s.hosts[hostKey]?.catalog ?? null);
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [open]);
+  const model = fieldChip('model', { chat, catalog });
+  const rows: { field: Field; label: string; value: string; warn?: boolean; title?: string }[] = [
+    { field: 'account_id', label: FIELD_LABEL.account_id, value: accountLabel ?? t('chatViewAccount') },
+    { field: 'model', label: FIELD_LABEL.model, value: model },
+    ...(chat.effort ? [{ field: 'effort' as Field, label: FIELD_LABEL.effort, value: chat.effort }] : []),
+    { field: 'perm_mode', label: FIELD_LABEL.perm_mode, value: chat.perm_mode, warn: chat.perm_mode === 'bypass' },
+    { field: 'cwd', label: FIELD_LABEL.cwd, value: shortPath(chat.cwd, 2), title: chat.cwd },
+  ];
   return (
     <>
-      {/* Which sign-in is being spent, and the way to another one: this is
-          where a person looks when a plan's limit has run out mid-chat. */}
-      <Setting field="account_id" onEdit={onEdit} title={t('chatViewAccountRunningThisChat')} shrink>
-        {accountLabel ?? t('chatViewAccount')}
-      </Setting>
-      <Setting field="model" onEdit={onEdit} title={FIELD_LABEL.model} strong>{chat.model}</Setting>
-      {chat.effort && <Setting field="effort" onEdit={onEdit} title={FIELD_LABEL.effort}>{chat.effort}</Setting>}
-      <Setting field="perm_mode" onEdit={onEdit} title={FIELD_LABEL.perm_mode} warn={bypass}>{chat.perm_mode}</Setting>
-      <Setting field="cwd" onEdit={onEdit} title={chat.cwd} shrink mono>{shortPath(chat.cwd, 2)}</Setting>
-      {/* Last, and so at the far right: how much of the plan is left to run
-          the model and the effort beside it with. Its card opens upwards —
-          this is the foot of the window. */}
+      <span ref={ref} style={{ position: 'relative', display: 'inline-flex', minWidth: 0 }}>
+        <button
+          type="button" onClick={() => setOpen((o) => !o)} title={t('chatSettings')} data-chat-setting="model"
+          aria-haspopup="menu" aria-expanded={open} className="dv-chatsetting"
+          style={{
+            display: 'inline-flex', alignItems: 'center', gap: 3, height: 26, padding: '0 7px', margin: 0,
+            borderRadius: R.btn, border: 'none', cursor: 'pointer', whiteSpace: 'nowrap',
+            fontSize: 12.5, fontWeight: 600, color: C.text,
+          }}
+        >
+          <span>{model}</span>
+          <Icon path={P.chevronDown} size={12} color={C.mute} />
+        </button>
+        {open && (
+          <div role="menu" data-chat-settings-menu="" style={{
+            position: 'absolute', bottom: 'calc(100% + 8px)', right: 0, width: 280, zIndex: 40,
+            background: C.surface, border: `1px solid ${C.borderStrong}`, borderRadius: R.card,
+            boxShadow: SHADOW.pop, padding: 6, display: 'flex', flexDirection: 'column',
+          }}>
+            {rows.map((r) => (
+              <button
+                key={r.field} type="button" role="menuitem" data-chat-field={r.field} title={r.title}
+                className="dv-chatsetting"
+                onClick={() => { setOpen(false); onEdit(r.field); }}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 12, height: 34, padding: '0 10px', margin: 0,
+                  borderRadius: R.btn, border: 'none', cursor: 'pointer', textAlign: 'left',
+                }}
+              >
+                <span style={{ fontSize: 12.5, color: C.mute, flexShrink: 0 }}>{r.label}</span>
+                <span style={{
+                  marginLeft: 'auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  fontSize: 12.5, fontWeight: 600, color: r.warn ? C.warn : C.text,
+                  ...(r.field === 'cwd' ? { ...mono, fontSize: 12 } : null),
+                }}>{r.value}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </span>
       <span data-chat-setting="limits" style={{ display: 'inline-flex', flexShrink: 0, marginLeft: 2 }}>
         <LimitsRing windows={accountLimits} now={now} accountLabel={accountLabel} context={context} above />
       </span>
     </>
-  );
-}
-
-/** One of the chat's settings under the box: its value as words, lit under
- *  the pointer (`.dv-chatsetting`). The two that can be long — the sign-in's
- *  name and the folder — give up width first and are cut with an ellipsis.
- *  Their floor of 0 is the stylesheet's, not set here, so the phone layout's
- *  44 px press still outranks it. */
-function Setting({ field, onEdit, title, strong, warn, shrink, mono: monospace, children }: {
-  field: Field; onEdit: (f: Field) => void; title?: string;
-  /** The model: what a glance at this line is for. */
-  strong?: boolean;
-  /** Bypass: written in the warning colour, wherever it is. */
-  warn?: boolean;
-  shrink?: boolean;
-  mono?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button" onClick={() => onEdit(field)} title={title} data-chat-setting={field}
-      className="dv-chatsetting"
-      style={{
-        display: 'inline-flex', alignItems: 'center', height: 26, padding: '0 7px', margin: 0,
-        borderRadius: R.btn, border: 'none', cursor: 'pointer', whiteSpace: 'nowrap',
-        fontSize: 12.5, fontWeight: strong || warn ? 600 : 500,
-        color: warn ? C.warn : strong ? C.text : C.text2,
-        flexShrink: shrink ? 1 : 0, maxWidth: shrink ? 200 : '100%',
-      }}
-    >
-      <span style={{
-        ...(monospace ? mono : null), fontSize: monospace ? 12 : undefined,
-        minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
-      }}>{children}</span>
-    </button>
   );
 }
 
@@ -515,7 +526,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
           placeholder={resident?.label ? t('chatViewMessage', { label: resident.label }) : undefined}
           controls={
             <ChatControls
-              chat={chat} accountLabel={accountLabel} accountLimits={accountLimits} now={now} onEdit={onEdit}
+              chat={chat} hostKey={hostKey ?? ''} accountLabel={accountLabel} accountLimits={accountLimits} now={now} onEdit={onEdit}
               context={contextUse(log.items.filter((i) => i.kind === 'turn') as any[], liveContext)}
             />
           }
