@@ -287,9 +287,9 @@ def test_until_url_does_not_count_a_match_the_opening_address_already_had():
     assert r("/home", "https://site.example/home", plain)
     assert not r("/home", plain, plain) and not r("/home", "", plain)
     # Already in the opening page's own path: another page with it.
-    deep = "https://site.example/home/login"
-    assert not r("/home", deep + "?error=1", deep)
-    assert r("/home", "https://site.example/home/feed", deep)
+    deep = "https://site.example/account/sign-in"
+    assert not r("/account", deep + "?error=1", deep)
+    assert r("/account", "https://site.example/account/feed", deep)
 
 
 def test_a_handover_with_no_chat_is_pushed_with_its_reason(monkeypatch):
