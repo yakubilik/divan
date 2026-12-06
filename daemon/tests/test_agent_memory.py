@@ -668,6 +668,8 @@ def _server(tmp, monkeypatch):
 
     monkeypatch.setattr(servermod, "DB_PATH", tmp / "daemon.sqlite")
     cfg = Config.load()
+    # The digest runs in the first root; the default, ~/projects, is not
+    # there on a CI runner.
     cfg.allowed_roots = [str(tmp)]
     srv = servermod.Server(cfg)
     assert srv.new_chat_cwd() == str(Path(tmp).resolve())
