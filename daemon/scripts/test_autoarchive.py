@@ -212,7 +212,9 @@ async def unarchive(srv: Server, dev, heard: list[dict]) -> None:
     heard.clear()
     task = asyncio.create_task(srv.follow_tickets())
     try:
-        for _ in range(100):
+        # Up to ten seconds: under a full scripts/check.sh run two were not
+        # always enough for the follower's first round. It stops on the note.
+        for _ in range(500):
             if any(e["event"] == "message.user" and e["chat_id"] == cid for e in heard):
                 break
             await asyncio.sleep(0.02)

@@ -610,7 +610,8 @@ def skill_line(python: str) -> str:
         "session can do the job alone: what to look at, where, and what is worth reporting; "
         "each run is told by itself how to stay silent, so the instructions need not say it. "
         f"Also `{cmd} list`, `pause ID`, `resume ID`, `rm ID`, `run ID` (now), and "
-        f"`{python} -m divan resident set --proactivity off|low|normal|high --quiet 22:00-08:00`. "
+        f"`{python} -m divan resident set --proactivity off|low|normal|high --quiet 22:00-08:00 "
+        "[--model M] [--effort E]` (the model and effort your routines run on; \"\" clears). "
         "A routine should look, not change things, unless the person asked for a change. To run one now, "
         f"use `{cmd} run ID` rather than doing its work yourself. "
         "Each routine runs as you, in this chat's folder, in a chat of its own; what it finds "
@@ -1417,6 +1418,7 @@ def public(res: dict) -> dict:
         "proactivity": res.get("proactivity") or "normal",
         "quiet_hours": quiet_text(res.get("quiet_start"), res.get("quiet_end")),
         "paused": bool(res.get("paused")),
+        "model": res.get("model"), "effort": res.get("effort"),
     }
 
 

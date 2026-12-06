@@ -353,12 +353,16 @@ def cmd_resident(args: argparse.Namespace) -> None:
             data["paused"] = True
         if args.unpause:
             data["paused"] = False
+        for k in ("model", "effort"):
+            if getattr(args, k) is not None:
+                data[k] = getattr(args, k)
         r = asyncio.run(_protocol(cfg, "resident.set", data))["resident"]
     else:
         r = asyncio.run(_protocol(cfg, "resident.home", {**data, "create": False}))["resident"]
     p = r.get("presence") or {}
     print(f"{r['agent_id']}: proactivity {r['proactivity']}, quiet hours {r.get('quiet_hours') or 'none'}, "
           f"{'paused' if r.get('paused') else 'active'}, {r.get('routines', 0)} routine(s) on, "
+          f"model {r.get('model') or 'default'}, effort {r.get('effort') or 'default'}, "
           f"now {p.get('state', '?')}, home chat {r.get('home_chat_id')}")
 
 
@@ -1286,7 +1290,7 @@ def main() -> None:
         if name == "list":
             q.add_argument("--runs", action="store_true", help="the newest runs too")
     s.set_defaults(fn=cmd_routine)
-    s = sub.add_parser("resident", help="an agent's proactivity, quiet hours and pause")
+    s = sub.add_parser("resident", help="an agent's proactivity, quiet hours, pause, model and effort")
     rs = s.add_subparsers(dest="what", required=True)
     for name in ("set", "show"):
         q = rs.add_parser(name)
@@ -1297,6 +1301,8 @@ def main() -> None:
             q.add_argument("--quiet", help="22:00-08:00, or off")
             q.add_argument("--pause", action="store_true")
             q.add_argument("--unpause", action="store_true")
+            q.add_argument("--model", help="the model its routines run on; \"\" for the default")
+            q.add_argument("--effort", help="its effort; \"\" for the default")
     s.set_defaults(fn=cmd_resident)
     s = sub.add_parser("secret", help="keep a key from stdin in the keychain, to share in a chat")
     s.add_argument("what", choices=["put"])
