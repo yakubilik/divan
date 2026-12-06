@@ -453,29 +453,33 @@ const startChat = () => [...doc.querySelectorAll('button')].find((b) => (b.textC
 const moreOptions = () => [...doc.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'More options');
 const lastCreate = () => asked.filter((a) => a.type === 'chat.create').at(-1)?.data;
 ok('the Dashboard Composer has no button to a dialog', !moreOptions());
+const plusQuire = async () => {
+  await click(pane().querySelector('button[aria-label="New chat in Quire"]'));
+  await settle();
+};
 await click(nav('Chats'));
 await settle();
-await click(pane().querySelector('button[aria-label="New chat in Quire"]'));
-await settle();
+await plusQuire();
 const plus = emptyHere();
 ok('a group’s + is the empty composer in the Chat place, focused, with no dialog',
   isEmptyHere(plus) && !startChat() && !doc.querySelector('[role="dialog"], [aria-modal="true"]'),
   JSON.stringify(plus));
-asked.length = 0;
-await type(firstWord(), 'a chat for the group');
-await click(sendButton());
-await settle();
-ok('…and the send files it in the group, on Hermes, with the computer’s defaults',
-  lastCreate()?.group_id === 'g1' && lastCreate()?.agent_id === 'hermes' && !!lastCreate()?.model
-    && !!lastCreate()?.cwd, JSON.stringify(lastCreate()));
 await click(newChatButton());
 await settle();
 asked.length = 0;
 await type(firstWord(), 'a chat of its own');
 await click(sendButton());
 await settle();
-ok('New chat afterwards carries no group the + chose', !!lastCreate() && lastCreate().group_id == null,
+ok('New chat pressed after a group’s + carries no group', !!lastCreate() && lastCreate().group_id == null,
   JSON.stringify(lastCreate()));
+await plusQuire();
+asked.length = 0;
+await type(firstWord(), 'a chat for the group');
+await click(sendButton());
+await settle();
+ok('…and a send after the + files it in the group, on Hermes, with the computer’s defaults',
+  lastCreate()?.group_id === 'g1' && lastCreate()?.agent_id === 'hermes' && !!lastCreate()?.model
+    && !!lastCreate()?.cwd, JSON.stringify(lastCreate()));
 
 // ── leaving the place and coming back ───────────────────────────────────────
 

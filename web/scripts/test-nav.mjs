@@ -382,20 +382,6 @@ group('dialogs, popovers and the palette push nothing');
     await click(header().querySelector('button[data-sys="machines"]'));
     if (!doc.querySelector('[role="dialog"][aria-label="Machines"]')) throw new Error('no machines box');
   }, () => click(header().querySelector('button[data-sys="machines"]')));
-  await still('New chat with every option (the palette)', async () => {
-    await paletteRun('New chat with every option');
-    if (!modal()) throw new Error('no dialog');
-  }, escape);
-  await still('a section\'s + (New chat in…)', async () => {
-    const plus = [...pane().querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? '').startsWith('New chat in'));
-    await click(plus);
-    if (!modal()) throw new Error('no dialog');
-  }, escape);
-  await reload('/');
-  await still('the Dashboard Composer\'s options (New chat with options)', async () => {
-    await click(btn('More options'));
-    if (!modal()) throw new Error('no dialog');
-  }, escape);
   ok('…and none of them left a dialog open', !modal() && !doc.querySelector('[role="dialog"]'));
 }
 

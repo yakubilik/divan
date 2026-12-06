@@ -1222,7 +1222,7 @@ group('chats are filed into groups from the panel');
   const host = fakeHost();
   await act(async () => {
     seed(useFleet, { hosts: { studio: { ...host, chats: [...host.chats,
-      fakeChat({ id: 'c4', title: 'Hush pricing', project_id: 'p-hush', project: 'Hush', updated_at: at - 90 }),
+      fakeChat({ id: 'c4', title: 'Hush pricing', project_id: 'p-hush', project: 'Hush', cwd: '/Users/x/projects/hush', updated_at: at - 90 }),
       fakeChat({ id: 'c5', title: 'Quire audit', project_id: 'p-quire', project: 'Quire', updated_at: at - 90 }),
       fakeChat({ id: 'c6', title: 'Old thread', project_id: 'p-hush', project: 'Hush', updated_at: at - 2 * 86400 }),
     ] } } });
@@ -1337,7 +1337,7 @@ group('chats are filed into groups from the panel');
   await settle();
   const started = asked.find((a) => a.type === 'chat.create')?.data;
   ok('a heading’s + opens a chat in that folder, already on Hermes',
-    started?.agent_id === 'hermes' && !!started?.cwd, JSON.stringify(started));
+    started?.agent_id === 'hermes' && started?.cwd === '/Users/x/projects/hush', JSON.stringify(started));
 
   // A chat's row has its own bin, and the bin asks before it deletes.
   asked.length = 0;

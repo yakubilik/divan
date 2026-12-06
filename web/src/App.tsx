@@ -140,6 +140,10 @@ export function App() {
   const newDraftKey = draftKey(fleet.focus ?? '', 'new');
   const draftPicks = useDrafts((s) => draftChoices(s, newDraftKey)) as ToldPicks;
   const setDraftPicks = (next: ToldPicks) => useDrafts.getState().setChoices(newDraftKey, next);
+  /** The group a heading's + files the next chat in. Not one of the saved
+   *  picks: the empty chat's head does not draw it, so it lasts only while that
+   *  empty composer is the one on screen. */
+  const [draftGroup, setDraftGroup] = useState<string | null>(null);
 
   // Whether the sidebar is a list or a rail. Remembered because it is a way of
   // working — terminal mode wants the width, the chat screen wants the list —
@@ -444,6 +448,7 @@ export function App() {
   // An empty composer asked for in the Chat place is for that visit: coming
   // back to the place later opens on the newest chat again.
   useEffect(() => { if (view !== 'chats') setFresh(false); }, [view]);
+  useEffect(() => { if (view !== 'chats' || sel) setDraftGroup(null); }, [view, sel]);
 
   // A ticket handed to the Terminal tab is for that one visit.
   useEffect(() => { if (view !== 'terminal') { setTicket(null); setTicketFrom(null); } }, [view]);
@@ -479,10 +484,7 @@ export function App() {
    *  In the Chat place it is written right there instead — the list stays on
    *  the left, nothing is selected, and the middle is the empty composer. */
   const compose = useCallback(() => {
-    // A group a heading's + chose is not drawn in the empty chat's head, so it
-    // is not carried into a New chat pressed anywhere else.
-    const key = draftKey(useFleet.getState().focus ?? '', 'new');
-    useDrafts.getState().setChoices(key, ({ group_id: _, ...rest }) => rest);
+    setDraftGroup(null);
     if (placeRef.current === 'chat') {
       setView('chats');
       setSel(null);
@@ -502,9 +504,9 @@ export function App() {
   const composeIn = useCallback((host: string | null, cwd?: string, groupId?: string) => {
     if (host) {
       useFleet.getState().setFocus(host);
-      useDrafts.getState().setChoices(draftKey(host, 'new'), {
-        ...(cwd ? { cwd } : {}), ...(groupId ? { group_id: groupId } : {}) });
+      useDrafts.getState().setChoices(draftKey(host, 'new'), cwd ? { cwd } : {});
     }
+    setDraftGroup(groupId ?? null);
     setView('chats');
     setSel(null);
     setFresh(true);
@@ -1066,7 +1068,8 @@ export function App() {
                       placeholder={t('appTalkToHermes')} autoFocus={fresh} fieldRef={firstWordRef}
                       onInterrupt={() => {}}
                       onSend={async (text, held, clientId) => {
-                        const told = await tell(text, null, draftPicks, held.map((a) => a.file ?? a), clientId);
+                        const told = await tell(text, null, draftGroup ? { ...draftPicks, group_id: draftGroup } : draftPicks,
+                          held.map((a) => a.file ?? a), clientId);
                         useTold.getState().close(idOfTold(told));
                         // The chat takes over the empty composer's entry: Back
                         // from it is the chat that was open before New chat.
