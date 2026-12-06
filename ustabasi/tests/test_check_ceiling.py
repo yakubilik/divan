@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -280,13 +281,40 @@ class DefaultReplacesWholeSuiteTest(LoopCase):
 
 
 class CheckCeilingTest(LoopCase):
-    """A fake slow check: prints something, then sleeps far past a zero-minute ceiling."""
+    """A fake slow check: prints something, then sleeps far past a zero-minute ceiling.
+
+    With that ceiling the first tick after the one that started the check kills it, so that
+    tick waits until the check has printed everything. It used to follow at once, some 15 ms
+    behind the check's output on an idle Mac; on a busy CI runner (6 Dec 2026) it won, the
+    check died with an empty log and was rightly retried as a timeout with no failing test.
+    """
+
+    SLEEP = "sleep 60"
+    #: left in the check's run directory between its last line of output and its sleep
+    PRINTED = "printed"
 
     def setUp(self):
         super().setUp()
         # max_crashes 1: without the uncounted retry, the second kill would fail the ticket
         self._cfg(grace_minutes=0, max_crashes=1, stale_minutes=600,
                   max_runtime_minutes={"worker": 60, "check": 0, "verifier": 60})
+
+    def ticket(self, **card) -> int:
+        says, sleep, rest = card["verify_cmd"].rpartition(self.SLEEP)
+        self.assertEqual((sleep, rest), (self.SLEEP, ""), "a check here prints, then sleeps past its ceiling")
+        return super().ticket(**{**card, "verify_cmd": f'{says}touch "$USTABASI_RUN_DIR/{self.PRINTED}"; {sleep}'})
+
+    def wait_until_printed(self, tid: int, timeout: float = 30) -> None:
+        """If the ticket's check is running, block until all its output is in its log."""
+        row = self.ticket_row(tid)
+        if (row["stage"], row["status"]) != ("check", "running"):
+            return
+        run_dir = Path(row["run_dir"])
+        deadline = time.time() + timeout
+        while not (run_dir / self.PRINTED).exists():
+            if time.time() > deadline:
+                self.fail(f"the check never got to its sleep\n{supervisor._check_output(run_dir)}")
+            time.sleep(0.02)
 
     def stuck_events(self, tid: int) -> int:
         conn = sqlite3.connect(self.state / "ustabasi.db")
@@ -298,6 +326,7 @@ class CheckCeilingTest(LoopCase):
         for _ in range(ticks):
             if self.stuck_events(tid) >= n:
                 return
+            self.wait_until_printed(tid)
             self.cli("tick")
         self.fail(f"the check was never killed {n}x\n{self.cli('show', str(tid), '--events', '60')}")
 
