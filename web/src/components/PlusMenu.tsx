@@ -27,7 +27,7 @@ import { Icon, P } from '../ui/kit';
 
 /** Where each droplet lands, in discs from the +: an arc up and to the right,
  *  the demo's with one droplet fewer. Right rather than left because the + is
- *  at the box's left edge — in the 350 pt chat window there is a few points of
+ *  at the box's left edge — in the 350 pt chat window there are a few points of
  *  room to that side, and a whole message list above. */
 const FAN = [
   { key: 'file', x: 0, y: -1.75 },
