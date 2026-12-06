@@ -821,6 +821,14 @@ daemon in the same minutes took 2.3-6.5 s from the last word to the final,
 and 0.6 s once, so the time was the engine's, waiting for the GPU, and not
 the panel's.
 
+Three more were each tapped as the batch began its next image
+(`DICTATE_BEFORE_RUN`), when the GPU is free for about six seconds while that
+image's model loads. While it was free the panel kept up as the phone does: a
+preview about every half second (8-9 while the 7 s were spoken), the first
+words in the box 1.3-1.7 s after the first word, every frame sent in order.
+The final, which comes after the speech, was then 2.9-3.7 s after the last
+word (the engine's own count 2.8-3.6 s): by then the image had the GPU again.
+
 ## Language packs
 
 Everything said and listened for in a language other than English comes from

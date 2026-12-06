@@ -38,8 +38,12 @@
  *  · previews that arrived while the person was still speaking;
  *  · the last final's words, from the last word spoken: when they arrived,
  *    and when the box held them;
- *  · the stop tap to the stop sound, and to `done`. */
-import { spawn } from 'node:child_process';
+ *  · the stop tap to the stop sound, and to `done`.
+ *
+ *  `DICTATE_BEFORE_RUN`, if set, is a shell command run before each tap, the
+ *  page ready and waiting: one that returns when the computer is quiet enough
+ *  to be measured, for instance. */
+import { execSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -49,7 +53,7 @@ if (!panel || !wavArg) {
   console.error('usage: e2e-dictate-browser.mjs <panel url> <phrase.wav> [runs] [shot-dir]');
   process.exit(2);
 }
-const runs = Number(runsArg || 3);
+const runs = Number(runsArg ?? 3);
 const shots = shotArg ? resolve(shotArg) : null;
 const chrome = [
   process.env.CHROME,
@@ -282,6 +286,7 @@ try {
   for (let run = 1; run <= runs; run++) {
     await fresh();
     await sleep(500);
+    if (process.env.DICTATE_BEFORE_RUN) execSync(process.env.DICTATE_BEFORE_RUN, { stdio: 'inherit' });
     await press();
     if (!(await until(`window.__dict.talk.some((m) => m.t === 'ready')`, 10000))) {
       throw new Error(`run ${run}: /talk never said ready (talk off on the computer, or the panel used POST /dictate)`);
@@ -303,6 +308,7 @@ try {
     mkdirSync(shots, { recursive: true });
     await fresh();
     await sleep(300);
+    if (process.env.DICTATE_BEFORE_RUN) execSync(process.env.DICTATE_BEFORE_RUN, { stdio: 'inherit' });
     await press();
     await until(`${heardFor} >= ${Math.round(speech[0] + (speech[1] - speech[0]) * 0.7)}`, recordingMs + 10000);
     const png = await page('Page.captureScreenshot', { format: 'png' });
@@ -312,18 +318,21 @@ try {
     await until(`document.querySelector('button[aria-pressed="false"]:not([disabled])')`, 10000);
   }
 
-  const col = (k) => results.map((r) => r[k]).filter((v) => v != null);
-  console.log(`\n${results.length} runs`);
-  for (const k of ['tap_to_start_sound_ms', 'tap_to_mic_ms', 'tap_to_ready_ms', 'daemon_open_ms', 'frames_before_ready',
-    'first_words_in_box_ms', 'previews_while_speaking', 'final_arrived_ms', 'final_arrived_by_eos_ms', 'final_in_box_ms',
-    'stop_to_stop_sound_ms', 'stop_to_done_ms']) {
-    console.log(`  ${k.padEnd(26)} ${range(col(k)).padEnd(12)} median ${median(col(k))}`);
+  // `0` runs: the picture only.
+  if (results.length) {
+    const col = (k) => results.map((r) => r[k]).filter((v) => v != null);
+    console.log(`\n${results.length} runs`);
+    for (const k of ['tap_to_start_sound_ms', 'tap_to_mic_ms', 'tap_to_ready_ms', 'daemon_open_ms', 'frames_before_ready',
+      'first_words_in_box_ms', 'previews_while_speaking', 'final_arrived_ms', 'final_arrived_by_eos_ms', 'final_in_box_ms',
+      'stop_to_stop_sound_ms', 'stop_to_done_ms']) {
+      console.log(`  ${k.padEnd(26)} ${range(col(k)).padEnd(12)} median ${median(col(k))}`);
+    }
+    const worst = Math.max(...col('final_in_box_ms'));
+    failed = !results.every((r) => r.hello?.mode === 'dictate' && r.codec === 'pcm16' && r.frames_in_order && r.final_in_box_ms != null)
+      || worst > 1000;
+    console.log(failed ? '\nFAILED: a run did not dictate over /talk in order, or its final took over a second'
+      : `\nevery final in the box within ${worst} ms of the last word`);
   }
-  const worst = Math.max(...col('final_in_box_ms'));
-  failed = !results.every((r) => r.hello?.mode === 'dictate' && r.codec === 'pcm16' && r.frames_in_order && r.final_in_box_ms != null)
-    || worst > 1000;
-  console.log(failed ? '\nFAILED: a run did not dictate over /talk in order, or its final took over a second'
-    : `\nevery final in the box within ${worst} ms of the last word`);
 } catch (e) {
   failed = true;
   console.error(e?.stack ?? e);
