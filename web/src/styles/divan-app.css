@@ -20,8 +20,18 @@
 .dv-topline a.dv-word{display:inline-flex;align-items:center;gap:8px}
 .dv-topline a.dv-word img{display:block;flex:none;width:34px;height:34px}
 .dv-topline .sys .dv-btn--ghost[aria-current="page"]{color:var(--ink)}
+/* The right-hand group fills the line and stands its buttons at the end, rather
+   than being pushed there by a margin: something put in at its start later (the
+   machines, the week) then goes into room the group already had, and the group
+   itself does not move. */
+.dv-topline .sys{flex:1 0 auto;justify-content:flex-end}
 .dv-topline-lead{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .dv-topline-lead .dv-back{margin-right:auto}
+/* A light or a count on a line button's icon, not after its word: the button
+   keeps its width whether there is one or not, so one arriving moves nothing. */
+.dv-badged{position:relative;display:inline-flex;flex:none}
+.dv-badged>.dv-dot{position:absolute;top:-2px;right:-3px;box-shadow:0 0 0 2px var(--canvas)}
+.dv-badged>.dv-badge{position:absolute;top:-8px;right:-4px;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border-radius:8px;background:var(--amber);color:var(--on-amber);font:600 10px/16px var(--font-mono);text-align:center;box-shadow:0 0 0 2px var(--canvas)}
 
 /* §5: the chips under the Composer, on one row with the microphone and send;
    wrapped on a narrow screen. */
@@ -311,9 +321,8 @@
   .dv-topline-lead{width:auto!important}
   .dv-topline .sys{gap:4px}
   .dv-topline .sys .sys-word{display:none}
-  /* Five things and the bell on 350px: no rules between them, tighter buttons,
-     and the bell's count without its dot. */
-  .dv-topline .sys .sep,.dv-topline .sys [data-inbox] .dv-dot{display:none}
+  /* Five things and the bell on 350px: no rules between them, tighter buttons. */
+  .dv-topline .sys .sep{display:none}
   .dv-topline .sys .dv-btn{padding:0 6px}
   .dv-seg button{white-space:nowrap;padding:0 10px}
   .dv-composer-acts>.dv-meta{display:none}

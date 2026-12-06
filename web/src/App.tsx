@@ -25,7 +25,8 @@ import { OfficeFrame } from './screens/Office';
 import type { WorkLayout } from './screens/Work';
 import { Composer } from './components/Composer';
 import { Onboarding } from './screens/Onboarding';
-import { useFleet, onAnyEvent, pickedKey, pokeAll, putChat } from './lib/fleet';
+import { useFleet, onAnyEvent, onAnyStatus, pickedKey, pokeAll, putChat } from './lib/fleet';
+import { live, useAnswered } from './lib/first-pass';
 import { project as projectIn, useDivanView } from './lib/divan';
 import { idOf } from './lib/sessions';
 import {
@@ -73,7 +74,7 @@ export function App() {
   const divan = useDivanView();
   // The questions' floating windows are drawn on the Chat place too, and what
   // they cover of it is kept clear: the composer's send button above all.
-  const askingRoom = useAskingRoom();
+  const askingRoom = useAskingRoom(divan);
   // The panel opens on the Dashboard: it is the screen that is looked at instead
   // of a question being asked. The chat is a place you go to on purpose.
   /** Where the panel opens: whatever the address says. A link to a board, a
@@ -370,6 +371,17 @@ export function App() {
   const showingChat = view === 'chats' || (view === 'overview' && tab === 'chat') || (view === 'terminal' && peek);
   const log = useLogs((s) => showingChat && sel ? s.logs[logKey(sel.hostKey, sel.chatId)] ?? emptyLog() : emptyLog());
 
+  // The open chat's conversation is read as soon as the chat is chosen, not
+  // once its page is drawn: on a refresh that is the moment the lists come
+  // in, well before the rest of the page can be drawn, and the page then
+  // opens on the conversation rather than on an empty one that fills in.
+  const readKey = showingChat && sel ? logKey(sel.hostKey, sel.chatId) : null;
+  const kept = useLogs((s) => (readKey ? s.logs[readKey] : undefined));
+  useEffect(() => {
+    if (!showingChat || !sel) return;
+    return useLogs.getState().retain(sel.hostKey, sel.chatId);
+  }, [showingChat, sel?.hostKey, sel?.chatId]);
+
   const select = useCallback((hostKey: string, chatId: string) => {
     setSel({ hostKey, chatId });
     setFresh(false);
@@ -433,6 +445,24 @@ export function App() {
   }, [go]);
 
   const scopedTo = projectIn(divan, project);
+
+  /** A chat the place is about to select by itself — the one the address
+   *  names, or the newest: until it is, the middle is that chat's page in the
+   *  making, not the empty chat's. */
+  const named = opened.current.view === 'chats' ? opened.current.chat : null;
+  const selecting = view === 'chats' && !sel && !fresh && (named
+    ? !chatHonoured.current && !!hostOfChat(named)
+    : fleet.order.some((k) => fleet.hosts[k]?.chats.some((c) => !c.archived)));
+  /** The Chat place's middle is drawn once it can be drawn at its final size,
+   *  with the chat it opens on: the boards say whether a question's window
+   *  takes room at the right (`useAskingRoom`), the lists which chat that is,
+   *  the greeting whose name the empty one says hello with, and the roster
+   *  whether it is an agent's home; and on the way in it waits for the chat
+   *  being selected and for its conversation to be read (above). Drawn
+   *  before, it was the empty chat, then the chat, then the chat narrowed for
+   *  a window that opened over it, then its conversation filling in. */
+  const read = !selecting && (!chat || !live(slot) || (!!kept && !kept.loading));
+  const middle = useAnswered(['board', 'chats', 'info', 'residents'], null, read);
 
   // The Chat place opens writable, on the newest conversation, without anybody
   // choosing one. An address that names a chat is honoured instead (above).
@@ -556,7 +586,11 @@ export function App() {
     };
     void tick();
     const t = setInterval(() => { void tick(); }, POLL_MS);
-    return () => { alive = false; clearInterval(t); };
+    // …and a computer that has just come online is asked at once, rather than
+    // at the next tick: on a refresh none is online when the first one runs,
+    // and the count came up twenty seconds after everything else.
+    const off = onAnyStatus((_, status) => { if (status === 'online') void tick(); });
+    return () => { alive = false; clearInterval(t); off(); };
   }, []);
 
   // The chat being read is seen: its light goes out here and on the phone.
@@ -803,6 +837,9 @@ export function App() {
 
   const chatProps = {
     chat, hostKey: sel?.hostKey ?? null, log, sending, filedUnder, tickets,
+    // The Chat place asks for the sign-ins on the way in (above); the other
+    // two do not, and their settings row has none to wait for.
+    waitForAccounts: view === 'chats',
     project: filedProject, onDashboard: toDashboard,
     groupName: chat?.group_id
       ? (slot?.groups.find((g) => g.id === chat.group_id)?.name ?? null)
@@ -1054,8 +1091,9 @@ export function App() {
               searchRef={searchRef}
               collapsed={rail} onCollapse={setRailTo}
             />
-            <div data-chat-column="" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', paddingRight: askingRoom }}>
-              {chat ? <ChatView {...chatProps} /> : (
+            <div data-chat-column="" aria-busy={!middle || selecting || undefined}
+              style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', paddingRight: askingRoom }}>
+              {!middle || selecting ? null : chat ? <ChatView {...chatProps} /> : (
                 // No conversation yet: a chat's own box, with no chat under it.
                 // What is said in it opens one with every default this
                 // computer has (`tell`) — nothing is chosen first, and nothing

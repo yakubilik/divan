@@ -21,6 +21,7 @@ import { refusalText } from '../lib/refusal';
 import claudeIcon from '../assets/provider-claude.png';
 import codexIcon from '../assets/provider-codex.png';
 import { Roster } from './Roster';
+import { useAnswered } from '../lib/first-pass';
 
 const W = 260;
 /** Collapsed, the sidebar is a strip with the way back to the list on it and
@@ -148,17 +149,23 @@ function HostCard({ hosts, order, focus, allHosts, onFocus, onAll }: {
             fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap',
             overflow: 'hidden', textOverflow: 'ellipsis',
           }} data-host-name>{allHosts ? t('sideAllComputers') : hostName(slot)}</div>
+          {/* One height whether it holds the 20 px orb of a computer being
+              dialled or the dot of one that answered: the card is the same
+              size before and after, and nothing under it moves. And one
+              width: the words beside them stay where they were drawn. */}
           <div style={{
-            fontSize: 11, color: C.mute, display: 'flex', alignItems: 'center', gap: 5, marginTop: 2,
+            fontSize: 11, lineHeight: '14px', height: 14, color: C.mute, display: 'flex', alignItems: 'center', gap: 5, marginTop: 2,
           }}>
-            {!allHosts && slot.status === 'connecting'
-              ? <AgentOrb state={ORB_CONNECTING} label={hostDetail(slot)} />
-              : <Dot
-                  color={allHosts
-                    ? (onlineCount ? C.ok : C.faint)
-                    : online ? C.ok : slot.status === 'unauthorized' ? C.danger : C.faint}
-                  live={allHosts ? onlineCount > 0 : online} size={5}
-                />}
+            <span data-host-mark="" style={{ width: 20, height: 14, flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+              {!allHosts && slot.status === 'connecting'
+                ? <AgentOrb state={ORB_CONNECTING} label={hostDetail(slot)} />
+                : <Dot
+                    color={allHosts
+                      ? (onlineCount ? C.ok : C.faint)
+                      : online ? C.ok : slot.status === 'unauthorized' ? C.danger : C.faint}
+                    live={allHosts ? onlineCount > 0 : online} size={5}
+                  />}
+            </span>
             <span
               title={!allHosts && slot.status === 'unauthorized' ? refusalText(slot.refusal).long : undefined}
               style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
@@ -564,6 +571,11 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
   // Groups belong to one computer, so there is one to make only while the list
   // is one computer's.
   const canGroup = !!slot && !!focus && !fleetWide && !project;
+  // The list and the roster over it are drawn once both are in: drawn as each
+  // arrived, "No chats yet" stood where the list would be and the roster
+  // pushed the list down under it when it came.
+  const listed = useAnswered(project ? ['chats'] : ['chats', 'residents'],
+    project || fleetWide ? null : [focus]);
   /** Headings that can be dragged above or below each other: a computer's
    *  groups, or on the All computers list the computers themselves. Only a
    *  heading moves there — a chat stays on the computer that holds it. */
@@ -706,23 +718,28 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
         )}
       </div>
 
-      {!project && !fleetWide && (
+      {listed && !project && !fleetWide && (
         // The agents that live on this computer, above its chats: each one is
         // a character, and its pose is what it is doing (Roster.tsx).
         <Roster hostKey={focus} selected={selectedHost === focus ? selected : null} onOpen={onSelect} />
       )}
 
-      {shared && !fleetWide && (
+      {listed && shared && !fleetWide && (
         <div style={{ padding: '0 8px 8px' }}>
           <PersonCard names={names} who={who} counts={counts} onPick={pickPerson} />
         </div>
       )}
 
-      <div onScroll={(e) => {
+      {/* The gutter is kept whether the list overflows or not: a scrollbar
+          that comes and goes narrows every row under it as it does. And the
+          box is a new one once the list is in: the empty one stood where the
+          roster then goes, and is not moved down out of its way. */}
+      <div key={listed ? 'listed' : 'waiting'} onScroll={(e) => {
         const el = e.currentTarget;
         if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) moreArchive();
-      }} style={{ flex: 1, overflowY: 'auto', padding: '0 8px 8px' }}>
-        {list.map((s) => {
+      }} data-chat-list="" aria-busy={!listed || undefined}
+        style={{ flex: 1, overflowY: 'auto', scrollbarGutter: 'stable', padding: '0 8px 8px' }}>
+        {listed && list.map((s) => {
           // The archive is everything that is not today, so it starts shut —
           // except under a search, which is looking through it.
           const shut = collapsed[s.key] ?? (s.kind === 'archive' && !query.trim());
@@ -854,8 +871,8 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
             </div>
           );
         })}
-        {!!query.trim() && archiveHosts.length > 0 && <p style={{ fontSize: 12, color: C.mute }}>{t('archiveSearchScope')}</p>}
-        {(archiveOpen || !list.length) && archiveHosts.map((key) => (
+        {listed && !!query.trim() && archiveHosts.length > 0 && <p style={{ fontSize: 12, color: C.mute }}>{t('archiveSearchScope')}</p>}
+        {listed && (archiveOpen || !list.length) && archiveHosts.map((key) => (
           <div key={key}>
             <Button small face="outline" disabled={hosts[key].archiveLoading || hosts[key].status !== 'online'}
               onClick={() => { void useFleet.getState().loadArchive(key); }}
@@ -863,7 +880,7 @@ export function Sidebar({ selected, selectedHost, onSelect, onNewChat, onNewChat
             {hosts[key].archiveError && <p role="alert">{hosts[key].archiveError}</p>}
           </div>
         ))}
-        {(slot || fleetWide || project) && !list.length && (
+        {listed && (slot || fleetWide || project) && !list.length && (
           <div style={{ padding: '24px 12px', fontSize: 13, color: C.mute, textAlign: 'center' }}>
             {query ? t('sidebarNoChatMatches') : t('noChats')}
           </div>

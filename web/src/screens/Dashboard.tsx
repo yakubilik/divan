@@ -24,6 +24,7 @@ import { Asking } from '../components/Asking';
 import { AgentsStrip } from '../components/Roster';
 import { t as tl } from '../lib/i18n';
 import { stageWord } from '../lib/project';
+import { useAnswered } from '../lib/first-pass';
 
 export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz, composer, empty }: {
   view: DivanView;
@@ -43,13 +44,22 @@ export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz,
   const said = summary(view);
   const old = staleness(view);
   const waiting = sessions(view);
+  // On a refresh the counts and the sections under the composer are drawn
+  // once every computer's board, and its roster, are in — not a section at a
+  // time, each pushing the ones under it down the page. The summary keeps its
+  // line meanwhile, so the composer under it is drawn where it stays.
+  const counted = useAnswered(['board']);
+  const listed = useAnswered(['board', 'residents']);
   return (
-    <div style={{ flex: 1, minWidth: 0, overflowY: 'auto' }}>
+    // The gutter is kept for the scrollbar from the start: the page is short
+    // until its sections are in, and a scrollbar that appeared then would
+    // move everything on it sideways.
+    <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', scrollbarGutter: 'stable' }}>
       <div className="dv-page">
         <section style={{ marginTop: 28 }}>
           <h1 className="dv-greet">{greeting(new Date().getHours())}</h1>
-          <p className="dv-summary" data-summary="">
-            {said.map((s) => (
+          <p className="dv-summary" data-summary="" aria-busy={!counted || undefined} style={{ minHeight: 22 }}>
+            {counted && said.map((s) => (
               <span key={s.key} data-said={s.key}>
                 {/* One agent at work is `working`; several at once, `weaving`. */}
                 {s.key === 'working' && s.n > 0 && (
@@ -64,14 +74,14 @@ export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz,
               </span>
             ))}
           </p>
-          {!!old && <p className="dv-meta" style={{ margin: '8px 0 0' }}>{staleWords(old, uptime)}</p>}
+          {counted && !!old && <p className="dv-meta" style={{ margin: '8px 0 0' }}>{staleWords(old, uptime)}</p>}
         </section>
 
         <div style={{ marginTop: 32 }}>{composer}</div>
 
-        <AgentsStrip onChat={onChat} />
+        {listed && <AgentsStrip onChat={onChat} />}
 
-        {waiting.length > 0 && (
+        {listed && waiting.length > 0 && (
           <section style={{ marginTop: 40 }} aria-labelledby="needs-you">
             <div className="dv-sec">
               <h3 id="needs-you">{tl('overviewNeedsYou')}</h3>
@@ -89,8 +99,8 @@ export function Dashboard({ view, onProject, onCard, onChat, onWaiting, onHavuz,
           </section>
         )}
 
-        <Projects view={view} onProject={onProject} onCard={onCard} onChat={onChat} empty={empty} />
-        {!!onHavuz && <PoolTile onOpen={onHavuz} />}
+        {listed && <Projects view={view} onProject={onProject} onCard={onCard} onChat={onChat} empty={empty} />}
+        {listed && !!onHavuz && <PoolTile onOpen={onHavuz} />}
       </div>
       <Asking view={view} />
     </div>

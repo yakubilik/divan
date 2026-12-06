@@ -23,6 +23,7 @@ import { tilde } from '../lib/format';
 import { modelEffort } from '../lib/model-settings';
 import type { Agent, Chat } from '../lib/protocol';
 import { t } from '../lib/i18n';
+import { useAnswered } from '../lib/first-pass';
 
 type Menu = Field | 'agent';
 
@@ -86,7 +87,25 @@ export function DraftHead({ hostKey, picks, onPicks }: {
     return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
   }, [menu]);
 
-  if (!slot || !draft) return null;
+  // The chips are drawn once what they name is in — the models, the sign-ins
+  // and their limits, and the agents those offer — and all at once: drawn as
+  // each arrived, the row grew and slid along under the person reading it.
+  // The head's frame is drawn from the start, so the chat under it never moves.
+  const named = useAnswered(['info', 'accounts', 'limits'], [hostKey],
+    agents !== null || slot?.status !== 'online');
+
+  if (!slot) return null;
+  const name = slot.info?.name ?? slot.cfg?.name ?? hostKey;
+  if (!draft || !named) {
+    return (
+      <div className="dv-chathead" data-draft-head="" aria-busy="true" style={{
+        display: 'flex', alignItems: 'center', gap: 12, padding: '12px 20px',
+        borderBottom: `1px solid ${C.border}`, flexShrink: 0, position: 'relative',
+      }}>
+        <Title name={name} />
+      </div>
+    );
+  }
 
   const src = {
     chat: draft, catalog: slot.catalog, projects: slot.projects ?? [], accounts: slot.accounts ?? [],
@@ -103,7 +122,6 @@ export function DraftHead({ hostKey, picks, onPicks }: {
   const set = (patch: ToldPicks) => { onPicks({ ...picks, ...patch }); setMenu(null); setQuery(''); };
   const toggle = (m: Menu) => { setMenu(menu === m ? null : m); setQuery(''); };
   const changed = Object.keys(picks).length > 0;
-  const name = slot.info?.name ?? slot.cfg?.name ?? hostKey;
 
   const rowsFor = (field: Field) => fieldRows(field, src).map((r) => ({
     value: r.value, label: r.label, note: r.right,
@@ -125,20 +143,14 @@ export function DraftHead({ hostKey, picks, onPicks }: {
       display: 'flex', alignItems: 'center', gap: 12, padding: '12px 20px',
       borderBottom: `1px solid ${C.border}`, flexShrink: 0, position: 'relative',
     }}>
-      <div className="dv-chatname" style={{ flex: '1 1 0', minWidth: 120 }}>
-        <div style={{ fontSize: 17, fontWeight: 600, lineHeight: '24px', color: C.text }}>{t('newChat')}</div>
-        <div style={{ fontSize: 12, color: C.mute, marginTop: 2, display: 'flex', gap: 8, alignItems: 'center' }}>
-          <span title={t('draftHeaTheChatOpensWith', { name })} style={{
-            minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-          }}>{name.replace(/\.local$/, '')}</span>
-          {changed && (
-            <button type="button" onClick={() => { onPicks({}); setMenu(null); }}
-              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: C.accent, fontSize: 12 }}>
-              {t('draftHeaBackToDefaults')}
-            </button>
-          )}
-        </div>
-      </div>
+      <Title name={name}>
+        {changed && (
+          <button type="button" onClick={() => { onPicks({}); setMenu(null); }}
+            style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: C.accent, fontSize: 12 }}>
+            {t('draftHeaBackToDefaults')}
+          </button>
+        )}
+      </Title>
       <div className="dv-chatchips" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
         <Drop open={menu === 'agent'} label={t('agentsTab')}
           chip={<Chip onClick={() => toggle('agent')} title={t('chatDetaAgent')}>
@@ -195,6 +207,23 @@ export function DraftHead({ hostKey, picks, onPicks }: {
           empty={query ? t('draftHeaNoFolderMatches') : t('draftHeaNoFoldersReportedYet')}
           onPick={(v) => set({ cwd: v })}
           note={draft.cwd ? tilde(draft.cwd) : undefined} />
+      </div>
+    </div>
+  );
+}
+
+/** The head's left end: New chat, and the computer it opens on. Its line
+ *  under the title is one line tall with or without the way back to the
+ *  defaults, which is what holds the head's height whatever the chips do. */
+function Title({ name, children }: { name: string; children?: React.ReactNode }) {
+  return (
+    <div className="dv-chatname" style={{ flex: '1 1 0', minWidth: 120 }}>
+      <div style={{ fontSize: 17, fontWeight: 600, lineHeight: '24px', color: C.text }}>{t('newChat')}</div>
+      <div style={{ fontSize: 12, lineHeight: '16px', color: C.mute, marginTop: 2, display: 'flex', gap: 8, alignItems: 'center' }}>
+        <span title={t('draftHeaTheChatOpensWith', { name })} style={{
+          minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        }}>{name.replace(/\.local$/, '')}</span>
+        {children}
       </div>
     </div>
   );

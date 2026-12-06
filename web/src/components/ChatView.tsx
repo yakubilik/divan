@@ -18,6 +18,7 @@ import { OlderHistory } from './OlderHistory';
 import { filesTickets, useDescribe, useFiledQueue } from '../lib/filed-queue';
 import { newDeliveryId } from '../lib/delivery';
 import { useFleet } from '../lib/fleet';
+import { useAnswered } from '../lib/first-pass';
 import { AgentFigure } from './Roster';
 import type { PresenceState, Resident } from '../lib/protocol';
 import { t } from '../lib/i18n';
@@ -331,8 +332,12 @@ function Setting({ field, onEdit, title, strong, warn, shrink, mono: monospace, 
 /** What is attached but not sent yet. A picture is shown as the picture, at the
  *  size a thumbnail wants to be — a file name is not a preview, and the whole
  *  point of attaching a screenshot is to see that it is the right one. */
-export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, accountUsage, accountLimits, now, liveTokens, liveContext, onSend, onInterrupt, onRespond, onEdit, onUpdate, onNewGroup, onDelete, onUpload, onPopOut, sending, filedUnder, project, onDashboard, tickets, onCloseView }: {
+export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, accountUsage, accountLimits, now, liveTokens, liveContext, onSend, onInterrupt, onRespond, onEdit, onUpdate, onNewGroup, onDelete, onUpload, onPopOut, sending, filedUnder, project, onDashboard, tickets, onCloseView, waitForAccounts }: {
   chat: Chat | null;
+  /** The sign-ins are being asked for (the Chat place asks on the way in):
+   *  the settings under the box wait for them, since they name the one this
+   *  chat spends. Elsewhere nobody asks, and they wait only for the limits. */
+  waitForAccounts?: boolean;
   /** The product Hermes filed this conversation under, as the thin rule over it
    *  (HANDOVER §4.8). Null where nothing claims it. */
   filedUnder?: string | null;
@@ -381,6 +386,10 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
   useEffect(() => {
     if (hostKey && chat) return useLogs.getState().retain(hostKey, chat.id);
   }, [hostKey, chat?.id]);
+  // The settings under the box are drawn once what they say is in: drawn
+  // before, `account` became the sign-in's name and the ring filled in, and
+  // the row slid along as each one did. Their line is kept meanwhile.
+  const settled = useAnswered(waitForAccounts ? ['accounts', 'limits'] : ['limits'], [hostKey]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [menu, setMenu] = useState(false);
@@ -513,12 +522,12 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
           chat={chat} hostKey={hostKey ?? ''} busy={busy} sending={sending}
           onSend={onSend} onInterrupt={onInterrupt} onUpload={onUpload}
           placeholder={resident?.label ? t('chatViewMessage', { label: resident.label }) : undefined}
-          controls={
+          controls={settled ? (
             <ChatControls
               chat={chat} accountLabel={accountLabel} accountLimits={accountLimits} now={now} onEdit={onEdit}
               context={contextUse(log.items.filter((i) => i.kind === 'turn') as any[], liveContext)}
             />
-          }
+          ) : <span aria-hidden="true" data-chat-controls-pending="" style={{ display: 'block', height: 26 }} />}
         />
       </div>
     </div>

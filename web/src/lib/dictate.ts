@@ -240,6 +240,19 @@ export async function availability(
   return whisper ? 'whisper' : 'none';
 }
 
+/** Whether `availability` will answer anything but `none`, known at once.
+ *  Which engine listens may take the browser a moment to say (whether it has
+ *  the language's on-device model), but whether one does is plain from what
+ *  the browser has — and that is all the button's place needs: drawn from the
+ *  first frame, rather than put in beside the box's other buttons a moment
+ *  later, sliding them over. */
+export function canListen(hostCanWhisper: boolean): boolean {
+  // Asked while drawing, which a check does in Node without a window at all.
+  if (typeof window === 'undefined') return false;
+  const s = support();
+  return s.secure && (s.speech || (hostCanWhisper && s.capture));
+}
+
 /** Fetch the on-device model for a language. Resolves true when the browser
  *  has it afterwards. It is hundreds of megabytes and the browser shows no
  *  progress of its own, which is why the panel says what it is doing. */
@@ -562,6 +575,9 @@ export interface Dictation {
   /** `none` means there is nothing to press, and the composer draws no
    *  microphone at all rather than one that cannot work. */
   availability: Availability | null;
+  /** Whether there is something to press, known from the first render on;
+   *  see `canListen`. */
+  listens: boolean;
   needsConsent: boolean;
   allowCloud: () => void;
   start: () => void;
@@ -911,5 +927,5 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
     start();
   };
   return { state, engine, seconds, interim: active.current.scopeKey === scopeKey ? interim : '',
-    writing, error, availability: avail, needsConsent, allowCloud, start, stop, cancel };
+    writing, error, availability: avail, listens: canListen(!!whisper), needsConsent, allowCloud, start, stop, cancel };
 }

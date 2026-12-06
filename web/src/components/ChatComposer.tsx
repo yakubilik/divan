@@ -416,7 +416,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
                 <>
                   <span>⏎ {busy ? t('chatCompQueue') : t('chatCompSend')}</span>
                   <span>{t('chatCompNewline')}</span>
-                  {mic.availability && mic.availability !== 'none' && <span>{t('chatCompSpaceDictate')}</span>}
+                  {mic.listens && <span>{t('chatCompSpaceDictate')}</span>}
                   <span>{t('chatCompKCommandPalette')}</span>
                 </>
               )}
