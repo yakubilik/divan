@@ -22,6 +22,15 @@ from . import lang
 from .providers.base import DROPPED_NOTE, EXPIRED
 from . import attachments, filing, secret_values
 
+# The chat row's own text, shown in every list: a known keychain value is
+# blanked in it before it is written (`secret_values`), as in an event.
+ROW_TEXT = ("title", "last_preview")
+
+
+def _scrubbed(fields: dict, keys) -> dict:
+    return {k: secret_values.scrub(fields[k]) for k in keys if isinstance(fields.get(k), str)}
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS groups (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, sort INTEGER DEFAULT 0, created_at REAL
@@ -603,6 +612,7 @@ class DB:
             "archived": 0, "background": 0, "created_at": now, "updated_at": now, "session_ids": "{}",
         }
         chat.update({k: v for k, v in kw.items() if k in chat})
+        chat.update(_scrubbed(chat, ROW_TEXT))
         cols = ",".join(chat.keys())
         vals = ",".join(":" + k for k in chat.keys())
         with self._lock:
@@ -619,6 +629,7 @@ class DB:
                    "account_id", "agent_id", "pool_pinned", "owner", "title_by", "named_at",
                    "background"}
         fields = {k: v for k, v in fields.items() if k in allowed}
+        fields.update(_scrubbed(fields, ROW_TEXT))
         if "archived" in fields and not fields["archived"]:
             # Back in the list — a job handing it over, or a person taking it
             # back — is no longer out of sight once it goes quiet again.
@@ -657,6 +668,8 @@ class DB:
         Without touching `updated_at`, for the reason `file_chat` gives: being
         summed up is not moving.
         """
+        task = secret_values.scrub(task)
+        done = [secret_values.scrub(d) for d in done]
         with self._lock:
             self._c.execute("UPDATE chats SET task=?, done=? WHERE id=?",
                             (task, "\n".join(done), cid))
@@ -1043,6 +1056,24 @@ class DB:
             + " OR ".join(["payload LIKE ? ESCAPE '\\'"] * len(needles)) + ") ORDER BY seq DESC LIMIT 1",
             (chat_id, *[like(n) for n in needles])).fetchone()
         return float(r["ts"]) if r else None
+
+    def shared_services(self, limit: int = 256) -> list[str]:
+        """The keychain items this daemon's chats have shared, newest first: the
+        `[secret-share …]` tokens in assistant messages, and in tool results
+        (what `divan secret put` prints). At start-up, so a restart keeps
+        blanking their values (`secret_values`). Names only; once, off the loop."""
+        from . import secret_share
+        found: list[str] = []
+        rows = self._c.execute(
+            "SELECT payload FROM events WHERE type IN ('message.assistant', 'tool.result') "
+            "AND payload LIKE '%[secret-share rac-secret-%' ORDER BY seq DESC").fetchall()
+        for r in rows:
+            for m in secret_share.TOKEN.finditer(r["payload"]):
+                if m.group(1) not in found:
+                    found.append(m.group(1))
+                    if len(found) >= limit:
+                        return found
+        return found
 
     def meta_get(self, key: str, default: Any = None) -> Any:
         r = self._c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()

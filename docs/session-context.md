@@ -121,17 +121,35 @@ refuses all of these. Unset, there is no `SUDO_ASKPASS` and nothing changes.
 
 Besides the shape-based redaction (`security.redact`, the families in
 `secrets.py`), the daemon keeps in memory the current values of the
-`rac-secret-` items it may hand out — the sudo item and every item a chat
-names, a `[secret-share …]` token included — and blanks every exact
-occurrence of six characters or more in tool results, assistant text, stored
-events, what clients are sent and push text, before anything is stored
-(`daemon/divan/secret_values.py`). It reads them the way `secret.copy` does,
-never with a dialog, and again every five minutes.
+`rac-secret-` items it may hand out: the sudo item, every item a chat has
+shared (at start-up it reads the `[secret-share …]` tokens already in the
+events table, so a restart keeps them), and every item a chat names from then
+on. It blanks every exact occurrence of six characters or more before anything
+is stored or sent: in tool results and assistant text, in stored events, on
+the chat row (title, last preview, recap), in everything the daemon broadcasts
+or answers to a client (the chat list included), in a call's captions and in
+push text (`daemon/divan/secret_values.py`). The one answer that carries a
+value on purpose is `secret.copy`'s, for the clipboard.
+
+An item is read again each time a chat event names it, before that event is
+stored, so the token `divan secret put` prints after overwriting an item, or
+after making one that was named while it did not exist yet, brings its new
+value in before the next event. It reads them the way `secret.copy` does,
+with `security`, which wrote them and reads them back without a dialog; an item
+it could not read is left alone for an hour, so one that does want a dialog
+does not keep raising it, while one that is simply not there is tried again on
+its next mention and on every five-minute refresh.
+Streamed answer and thinking text is held back where it could be the start of
+a known value, so the pieces a client joins never hold one whole.
 
 Not covered: the provider CLI's own transcript (Claude Code's
 `~/.claude/projects/*.jsonl`, Codex's session files) is written by the CLI,
-outside the daemon, and keeps whatever a tool printed. So the rule stays: never
-print a key or a password, not even to check it.
+outside the daemon, and keeps whatever a tool printed. The person's own
+Terminal screen is blanked piece by piece, without holding back, so a value
+cut across two of its pieces gets through there. A value the daemon does not
+know yet (an item no chat has named or shared since the start, other than the
+sudo item) is not blanked. So the rule stays: never print a key or a
+password, not even to check it.
 
 ## Where the session's own instructions come from
 
