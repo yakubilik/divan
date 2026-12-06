@@ -9,9 +9,12 @@
  *  dictation; the final words stay. Holding the mic still records a voice
  *  note, and a computer without calls gets the voice note on a tap, as before.
  *  The box is locked while it dictates, and nothing heard leaves it alone; a
- *  start given up while it opens (the screen left, the app backgrounded)
- *  stops the line it gets; a linked computer is asked for its port again on
- *  every return to the foreground and after a line that failed.
+ *  message taken back from the outbox while it dictates stays, and the words
+ *  go after it. A start given up while it opens (the screen left, the app
+ *  backgrounded) stops the line it gets, but the microphone question, which
+ *  only makes the app inactive, gives nothing up; a linked computer is asked
+ *  for its port again on every return from the background and after a line
+ *  that failed.
  *
  *  Run: node scripts/test-dictation-screen.cjs
  */
@@ -162,6 +165,37 @@ async function main() {
   check('…and its late events change nothing', button('Dictate').length === 1);
   await act(async () => { appGoes('active'); await wait(10); });
 
+  // ── the microphone question on a first dictation ──────────────────────────
+  // iOS asks inside the start, and asking makes the app inactive, not
+  // backgrounded; after Allow it is active again and the line comes.
+  reset();
+  open = gate();
+  NATIVE.line = 20;
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  await act(async () => { appGoes('inactive'); await wait(10); });
+  check('the microphone question (the app inactive) does not give up a line that is opening',
+    button('Stop dictating').length === 1 && NATIVE.stopped.length === 0);
+  await act(async () => { appGoes('active'); await wait(10); });
+  await act(async () => { open(); await wait(10); });
+  await act(async () => {
+    emit({ type: 'listening', ms: 1900 });
+    emit({ type: 'words', n: 1, text: 'hello there', final: false });
+    await wait(300);
+  });
+  check('…after Allow the line it gets is kept, and it listens and writes',
+    NATIVE.stopped.length === 0 && NATIVE.ended.length === 0 && field().props.value === 'hello there');
+  await act(async () => { appGoes('inactive'); await wait(10); });
+  check('a line that is up still ends the moment the app is not in front',
+    JSON.stringify(NATIVE.ended) === '[20]' && NATIVE.stopped.length === 0);
+  await act(async () => {
+    emit({ type: 'words', n: 1, text: 'Hello there.', final: true, ms: 300 });
+    emit({ type: 'ended', reason: 'done', numbers: {} });
+    await wait(20);
+  });
+  check('…with what it heard kept', field().props.value === 'Hello there.');
+  await act(async () => { appGoes('active'); await wait(10); });
+  await act(async () => { field().props.onChangeText(''); });
+
   // ── the stop tap while the line is still opening ───────────────────────────
   reset();
   open = gate();
@@ -191,6 +225,9 @@ async function main() {
   await act(async () => { root = TR.create(h(Conversation, { id: 'chat' })); await wait(10); });
   await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
   await act(async () => { emit({ type: 'ended', reason: 'done', numbers: {} }); await wait(10); });
+  const asked = NATIVE.opened;
+  await act(async () => { appGoes('inactive'); appGoes('active'); await wait(10); });
+  check('a prompt that only makes the app inactive does not ask the linked computer again', NATIVE.opened === asked);
   NATIVE.port = 50002;
   await act(async () => { appGoes('background'); appGoes('active'); await wait(10); });
   await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
@@ -204,6 +241,32 @@ async function main() {
   check('…and the next one after it dials the port the computer has now',
     NATIVE.started[2]?.url === 'ws://127.0.0.1:50003/talk?token=tok');
   await act(async () => { emit({ type: 'ended', reason: 'done', numbers: {} }); await wait(10); });
+  await act(async () => root.unmount());
+
+  // ── a message taken back from the outbox while it dictates ────────────────
+  reset();
+  NATIVE.line = 21;
+  stand(true);
+  const lostMsg = { client_id: 'c1', host: 'h1', chat_id: 'chat', text: 'Ship the fix', attachments: [], at: 1, state: 'failed', error: 'refused' };
+  R.store.set({ outbox: [lostMsg], discardSend: async () => lostMsg, retrySend: async () => {} });
+  await act(async () => { root = TR.create(h(Conversation, { id: 'chat' })); });
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  await act(async () => { emit({ type: 'listening', ms: 80 }); await wait(10); });
+  const said = alerts.length;
+  const failedOut = root.root.findAll((n) => n.props.testID === 'out-failed' && typeof n.props.onPress === 'function');
+  await act(async () => { failedOut[0].props.onPress(); });
+  const discard = (alerts[said]?.[2] || []).find((b) => b.style === 'destructive');
+  await act(async () => { discard.onPress(); await wait(10); });
+  check('a message taken back from the outbox while it dictates lands in the box', field().props.value === 'Ship the fix');
+  await act(async () => { emit({ type: 'words', n: 1, text: 'and the docs', final: false }); await wait(500); });
+  check('…and the words heard go after it, not over it', field().props.value === 'Ship the fix and the docs');
+  await act(async () => {
+    button('Stop dictating')[0].props.onPress();
+    emit({ type: 'words', n: 1, text: 'And the docs.', final: true, ms: 200 });
+    emit({ type: 'ended', reason: 'done', numbers: {} });
+    await wait(20);
+  });
+  check('…and it is still there when the dictation ends', field().props.value === 'Ship the fix And the docs.');
   await act(async () => root.unmount());
   NATIVE.line = 7;
 

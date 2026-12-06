@@ -13,7 +13,9 @@
  *  local port can change while the app is suspended (src/reach.ts).
  *
  *  The box is the dictation's while it runs: the screen locks it (`active`),
- *  so nothing typed is overwritten by the words being written in. */
+ *  so nothing typed is overwritten by the words being written in. Text the
+ *  screen itself puts there before any word is shown (a message taken back
+ *  from the outbox) is kept, and the words go after it. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Image } from 'react-native';
 import { dictationAvailable, endDictation, onTalk, setDictationCues, startTalk, stopTalk, type TalkEvent } from '../modules/talk';
@@ -69,6 +71,16 @@ export function useDictation(o: DictationOptions) {
   textRef.current = o.text;
   const opts = useRef(o);
   opts.current = o;
+  /** What the box holds by the dictation's own hand: `before` until a word
+   *  is written in, then the last thing written. */
+  const wrote = useRef('');
+  // The box holds something else: the screen wrote it. Before any word is
+  // shown (a message taken back from the outbox into the empty box) that is
+  // what the words go after, not what they go over.
+  if (phase !== 'idle' && o.text !== wrote.current && shown.current === before.current) {
+    before.current = shown.current = wrote.current = o.text;
+    target.current = dictatedText(before.current, words.current).text;
+  }
 
   useEffect(() => { if (available) loadCues(); }, [available]);
 
@@ -92,7 +104,7 @@ export function useDictation(o: DictationOptions) {
     if (phase === 'idle') return;
     const tick = setInterval(() => {
       if (shown.current === target.current) return;
-      shown.current = revealStep(shown.current, target.current, revealPace(shown.current, target.current));
+      shown.current = wrote.current = revealStep(shown.current, target.current, revealPace(shown.current, target.current));
       opts.current.setText(shown.current);
     }, REVEAL_MS);
     return () => clearInterval(tick);
@@ -128,7 +140,7 @@ export function useDictation(o: DictationOptions) {
         const final = dictatedText(before.current, words.current).text;
         shown.current = target.current = final;
         // Nothing heard leaves the box as it is: it held `before` all along.
-        if (heard.current) opts.current.setText(final);
+        if (heard.current) opts.current.setText(wrote.current = final);
         line.current = null;
         setPhase('idle');
         const failed = e.reason !== 'done' && e.reason !== 'hangup' && e.reason !== 'replaced';
@@ -143,7 +155,7 @@ export function useDictation(o: DictationOptions) {
     if (!available || phase !== 'idle' || !host) return;
     tappedAt.current = Date.now();
     before.current = textRef.current;
-    shown.current = target.current = textRef.current;
+    shown.current = target.current = wrote.current = textRef.current;
     words.current = NOTHING_DICTATED;
     heard.current = false;
     waiting.current = [];
@@ -164,6 +176,7 @@ export function useDictation(o: DictationOptions) {
       if (mine !== attempt.current) {
         // Given up while it opened (the screen left, the app went to the
         // background): the line has a microphone and nobody to stop it.
+        // A permission prompt is not that: it only makes the app inactive.
         void stopTalk(id);
         return;
       }
@@ -208,12 +221,25 @@ export function useDictation(o: DictationOptions) {
   };
 
   // Leaving the app or the screen ends it: a microphone left open in a
-  // pocket is the one thing dictation must never do. Coming back asks for
-  // the computer's address again.
+  // pocket is the one thing dictation must never do. A line that is up ends
+  // as soon as the app is not in front (`inactive` comes first on the way to
+  // the background). A start still opening is given up only on `background`:
+  // iOS makes the app `inactive` while it asks for the microphone, and that
+  // question is asked inside the start, so on a first dictation the line
+  // must survive it. Coming back from the background asks for the
+  // computer's address again.
   useEffect(() => {
+    let away = false;
     const app = AppState.addEventListener('change', (s) => {
-      if (s === 'active') resolve.current();
-      else abandon.current(false);
+      if (s === 'active') {
+        if (away) resolve.current();
+        away = false;
+      } else if (s === 'background') {
+        away = true;
+        abandon.current(false);
+      } else if (line.current !== null) {
+        abandon.current(false);
+      }
     });
     return () => {
       app.remove();

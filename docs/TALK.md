@@ -641,6 +641,16 @@ spoken, revealed a word at a time. A final word, once shown, is never
 rewritten; only the trailing preview changes. `app/scripts/test-dictation.cjs`
 holds that over 2000 generated dictations.
 
+**Leaving the app** (`app/src/use-dictation.ts`): a dictation that is up ends
+the moment the app is not in front, with what it heard kept, so no microphone
+is left open in a pocket. A start that is still opening is given up only when
+the app goes to the background: iOS asks for the microphone inside the start,
+and asking makes the app inactive, not backgrounded, so a first dictation has
+to survive the question. The box is locked while it dictates; text the screen
+puts there itself before a word is shown (a message taken back from the
+outbox) stays, and the words go after it. `app/scripts/test-dictation-screen.cjs`
+covers each case.
+
 **The sounds** are Claude Desktop's own dictation cues (start:
 `enter_voice_mode.mp3`, stop: `exit_voice_mode.mp3`, in `app/assets/sounds/`),
 played through the line's own audio graph, so the echo canceller removes them
