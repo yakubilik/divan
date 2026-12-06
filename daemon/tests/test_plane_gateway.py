@@ -280,6 +280,8 @@ def test_a_built_file_is_kept_for_a_year_and_nothing_else_is():
     gate = g()
 
     async def plane(req):
+        if "if-none-match" in req.headers:
+            return httpx.Response(304, headers={"etag": '"a"'}, stream=httpx.ByteStream(b""))
         if req.url.path.endswith(".html"):
             return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html></html>")
         if req.url.path.endswith("cookie.js"):
@@ -292,7 +294,7 @@ def test_a_built_file_is_kept_for_a_year_and_nothing_else_is():
 
     gate.client = httpx.AsyncClient(transport=httpx.MockTransport(plane))
 
-    def kept(path, method="GET"):
+    def answer(path, *extra):
         sent = []
 
         async def receive():
@@ -301,19 +303,22 @@ def test_a_built_file_is_kept_for_a_year_and_nothing_else_is():
         async def send(m):
             sent.append(m)
 
-        scope = {"type": "http", "method": method, "path": path, "query_string": b"",
-                 "headers": [(b"cookie", f"{gw.PASS_COOKIE}={gw.mint(KEY, 'Yakup')}".encode())]}
+        scope = {"type": "http", "method": "GET", "path": path, "query_string": b"",
+                 "headers": [(b"cookie", f"{gw.PASS_COOKIE}={gw.mint(KEY, 'Yakup')}".encode()), *extra]}
         asyncio.run(gate(scope, receive, send))
-        return dict(sent[0]["headers"]).get(b"cache-control")
+        return sent[0]["status"], dict(sent[0]["headers"]).get(b"cache-control")
 
     for path in ("/dv-6caafb1d16/root-CzK3JmXp.js", "/assets/root-CzK3JmXp.js",
                  "/god-mode/assets/root-CzK3JmXp.js", "/spaces/assets/root-CzK3JmXp.js"):
-        assert kept(path) == gw.KEEP_ASSET, path
-    # Uploads, pages, the API, a cookie and a miss are never kept.
-    for path, method in (("/api/assets/v2/workspaces/x/a.png", "GET"), ("/assets/index.html", "GET"),
-                         ("/api/users/me/", "GET"), ("/assets/cookie.js", "GET"),
-                         ("/assets/gone.js", "GET"), ("/dv-nothex/root.js", "GET"), ("/sw.js", "GET")):
-        assert kept(path, method) != gw.KEEP_ASSET, path
+        assert answer(path) == (200, gw.KEEP_ASSET), path
+    # A copy the browser kept before is sent again whole, now kept for a year.
+    assert answer("/assets/root-CzK3JmXp.js", (b"if-none-match", b'"a"')) == (200, gw.KEEP_ASSET)
+    # Uploads, pages, the API, a cookie, a miss, and a path that only looks
+    # like a built file until Plane reads it are never kept.
+    for path in ("/api/assets/v2/workspaces/x/a.png", "/assets/index.html", "/api/users/me/",
+                 "/assets/cookie.js", "/assets/gone.js", "/dv-nothex/root.js", "/sw.js",
+                 "/assets/../api/users/me/", "/assets/%2e%2e/api/x.js", "/assets/a/b.js"):
+        assert answer(path)[1] != gw.KEEP_ASSET, path
 
 
 def test_plane_is_dialled_where_via_says_and_asked_by_its_own_name():

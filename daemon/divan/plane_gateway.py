@@ -83,8 +83,8 @@ TICKET_TTL_S = 120
 # Cloudflare, in front of the tunnel) may keep it for a year. Plane's own
 # server says nothing, and every one of a page's forty files then went back
 # to this machine to be checked again on every open. Never `/api/assets/`:
-# those are uploads.
-ASSET = re.compile(r"^/(?:god-mode/|spaces/)?(?:assets|dv-[0-9a-f]{10})/[^/]")
+# those are uploads. A plain name only: no `%`, no folder below.
+ASSET = re.compile(r"/(?:god-mode/|spaces/)?(?:assets|dv-[0-9a-f]{10})/[\w.-]+")
 KEEP_ASSET = b"public, max-age=31536000, immutable"
 
 # Hop-by-hop headers (RFC 9110 §7.6.1) and what the proxy writes itself.
@@ -658,6 +658,14 @@ class PlaneGateway:
                 return
         req = self.client.build_request(
             method, url, headers=self._upstream_headers(h, _HOP), content=content)
+        # A built file is judged by the path Plane is asked for ("/x/../" is
+        # folded by then), and asked for whole: a 304 has no type to tell it
+        # from the page Plane answers for a missing file, and a copy kept
+        # before this header would be checked again forever.
+        asset = ASSET.fullmatch(req.url.raw_path.decode("ascii").split("?")[0]) is not None
+        if asset:
+            for k in ("if-none-match", "if-modified-since"):
+                req.headers.pop(k, None)
         try:
             r = await self.client.send(req, stream=True)
         except httpx.HTTPError as e:
@@ -691,8 +699,7 @@ class PlaneGateway:
                 await send({"type": "http.response.body", "body": page})
                 return
             # A built file is kept; one that sets a cookie is nobody's to share.
-            if (r.status_code == 200 and ASSET.match(path.decode("latin-1"))
-                    and all(k != b"set-cookie" for k, _ in headers)):
+            if asset and r.status_code == 200 and all(k != b"set-cookie" for k, _ in headers):
                 headers = [(k, v) for k, v in headers if k not in (b"cache-control", b"expires")]
                 headers.append((b"cache-control", KEEP_ASSET))
             await send({"type": "http.response.start", "status": r.status_code, "headers": headers})
