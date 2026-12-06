@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import stat
 import sys
 import time
@@ -47,6 +48,13 @@ for line in sys.stdin:
         # gone, but its exit is heard of late: its output ends now, the process only later
         sys.stdout.flush(); os.close(1)
         import time; time.sleep(20); sys.exit(3)
+    elif "goodbye" in said:
+        # its output ends now, and the process a moment later, by itself
+        sys.stdout.flush(); os.close(1)
+        import time; time.sleep(1.0); os._exit(3)
+    elif "flood" in said:
+        # a line past the talker's stream limit: not heard any more, it goes on running
+        sys.stdout.write("x" * (5 << 20) + "\\n"); sys.stdout.flush()
     elif "stuck" in said:
         pass          # never answers, and does not stop when asked
     elif "slow" in said:
@@ -173,6 +181,60 @@ def test_a_model_whose_output_has_ended_is_gone_before_its_exit_is_heard_of(fake
         # within RESTART_EVERY_S: refused at once, not written to and waited out
         assert (await t.ask("hang up", timeout=ANSWER_S))[0] is None and t.error == "exited"
         assert (await t.ask("hello"))[0] is None and t.error == "exited", "not again at once"
+        await t.close()
+        assert not running(fake)
+    asyncio.run(go())
+
+
+def test_a_model_that_is_not_heard_any_more_is_stopped_and_started_again(fake):
+    """A line past the stream's limit ends the reading while the process goes
+    on running. Nothing it says is heard any more, so as far as the call goes
+    it is gone (`alive`): the next turn stops it and starts it again, and is
+    answered, where it used to be written to nobody and waited out."""
+    async def go():
+        t = Talker("rules", dict(os.environ))
+        await t.start()
+        deaf = t.proc
+        assert (await t.ask("flood", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        assert deaf.returncode is None and not t.alive()
+        assert (await t.ask("hello", timeout=ANSWER_S))[0] == "SAY you said hello" and t.generation == 2
+        await asyncio.wait_for(deaf.wait(), ANSWER_S)
+        assert len(running(fake)) == 1, "the one not heard any more was stopped"
+        await t.close()
+        assert not running(fake)
+    asyncio.run(go())
+
+
+def test_a_model_is_given_time_to_exit_only_when_its_output_has_ended(fake, monkeypatch):
+    """A process is given EXIT_S to exit by itself only when its output has
+    ended and it is still there. Here EXIT_S is longer than the test may take
+    (each turn is bounded below): a turn that waited it out would fail, so the
+    others show that no such wait is added for them."""
+    monkeypatch.setattr(talker_mod, "EXIT_S", 3600.0)
+    bound = 4 * ANSWER_S
+
+    async def go():
+        t = Talker("rules", dict(os.environ))
+        await t.start()
+        # its output has ended and its exit is a moment away: let go, not signalled
+        leaving = t.proc
+        assert (await t.ask("goodbye", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        assert (await asyncio.wait_for(t.ask("one", timeout=ANSWER_S), bound))[0] == "SAY you said one"
+        assert leaving.returncode == 3, "it exited by itself"
+        # its output still open and no answer coming: stopped at once
+        stuck = t.proc
+        assert (await asyncio.wait_for(t.ask("stuck"), bound))[0] is None and t.error == "timeout"
+        await asyncio.wait_for(stuck.wait(), ANSWER_S)
+        assert stuck.returncode in (-signal.SIGTERM, -signal.SIGKILL), "stopped, not waited for"
+        # its exit code known already: started again with nothing to wait for
+        later(t)
+        assert (await asyncio.wait_for(t.ask("two", timeout=ANSWER_S), bound))[0] == "SAY you said two"
+        crashed = t.proc
+        assert (await t.ask("crash", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        await asyncio.wait_for(crashed.wait(), ANSWER_S)
+        later(t)
+        assert (await asyncio.wait_for(t.ask("three", timeout=ANSWER_S), bound))[0] == "SAY you said three"
+        assert t.generation == 4 and len(running(fake)) == 1
         await t.close()
         assert not running(fake)
     asyncio.run(go())
