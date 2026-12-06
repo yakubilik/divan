@@ -18,6 +18,7 @@
     "requests": "/opt/divan-requests",
     "documents": "/Users/Shared/saltmarsh/documents",
     "memory_inbox": "/Users/Shared/saltmarsh/inbox/memory",
+    "board_door": "/Users/Shared/saltmarsh/board",
     "state": "~/.divan/people",
     "hermes_source": "~/.hermes/hermes-agent"
   },

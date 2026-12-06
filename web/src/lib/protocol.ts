@@ -93,6 +93,10 @@ export interface HostInfo {
   /** What the person is called (config.toml `owner_name`), for the empty
    *  chat's greeting. Empty or missing, it greets without a name. */
   owner_name?: string;
+  /** Where this computer answers `board.*` from: its own board (`home`), or the
+   *  company's on the admin's daemon of a shared Mac (`relay`). Missing on a
+   *  daemon from before it said, where nothing forwards. */
+  board?: 'home' | 'relay';
   /** The language a client opens in when its person picked none
    *  (config.toml `default_lang`); null, it follows the device. */
   default_lang?: 'en' | 'tr' | null;

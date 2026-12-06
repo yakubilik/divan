@@ -70,6 +70,7 @@ from . import ustabasi as ustabasimod
 from . import residents as residentsmod
 from . import divan as divanmod
 from . import golive as golivemod
+from . import boarddoor
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
                       approval_gone, plain,
                       with_project)
@@ -3722,9 +3723,13 @@ class Server:
         data = req.get("data") or {}
         handler = getattr(self, "h_" + typ.replace(".", "_"), None)
         try:
-            if handler is None:
+            # The company board of a shared Mac lives on the admin's daemon.
+            board_home = self._board_home() if typ.startswith("board.") else ""
+            if board_home:
+                result = await boarddoor.forward(board_home, typ, data)
+            elif handler is None:
                 raise ValueError(f"unknown type: {typ}")
-            if "ws" in inspect.signature(handler).parameters:
+            elif "ws" in inspect.signature(handler).parameters:
                 result = await handler(dev, data, ws)
             else:
                 result = await handler(dev, data)
@@ -5227,14 +5232,22 @@ class Server:
         key = names[0] if names else "owner"
         return {"key": key, "name": (self.cfg.owner_name or "").strip() or key}
 
-    def _board_actor(self, dev: Device | None) -> dict:
+    def _board_home(self) -> str:
+        """The socket this daemon's `board.*` requests go through, as
+        config.toml says now; empty when the board is its own."""
+        self.cfg.refresh_tunnel()
+        return self.cfg.board_home
+
+    def _board_actor(self, dev: Device | boarddoor.Caller | None) -> dict:
         """Who is asking, as `divan.may` reads it: `{key, name, admin}`.
 
         Every device paired with this daemon is its owner's, and the owner is
         the admin. The people who reach the company board from daemons of
-        their own will come through a socket of their own, and pass a different
-        actor here; nothing below asks anything else of the caller.
+        their own come through a socket each, and the socket says who they are
+        (`boarddoor.Caller`); nothing below asks anything else of the caller.
         """
+        if isinstance(dev, boarddoor.Caller):
+            return dev.actor
         return {**self._board_admin(), "admin": True}
 
     def _board_people(self) -> list[dict]:
@@ -5716,6 +5729,9 @@ class Server:
             "auto_archive_h": self.cfg.auto_archive_h,
             # Who the empty chat greets by name (config.toml `owner_name`).
             "owner_name": self.cfg.owner_name.strip(),
+            # Where `board.*` is answered from: this daemon's own board, or the
+            # company's on the admin's daemon (config.toml `board_home`).
+            "board": "relay" if self.cfg.board_home else "home",
             # The language a client opens in when its person picked none
             # (config.toml `default_lang`); null, it follows the device.
             "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
