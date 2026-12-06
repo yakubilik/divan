@@ -361,6 +361,15 @@ class CheckCeilingTest(LoopCase):
         self.assertNotIn("retried once", events)
         return row
 
+    def noted_output(self, row: dict) -> str:
+        """The check's output in the worker's note, without the words before it: those quote
+        the command, and the commands here spell out every line they echo."""
+        notes = "\n".join(n["text"] for n in json.loads(row["notes"] or "[]"))
+        self.assertIn("ceiling", notes)
+        _, label, output = notes.partition("Output tail:\n")
+        self.assertTrue(label, notes)
+        return output
+
     def test_a_timeout_whose_output_shows_a_failing_test_goes_back_to_the_worker(self):
         """Night watch A23, 19 Oct 2026: #375's check, killed at the ceiling with `FAIL
         test_clean_mac.py` already printed, was re-run as stuck instead of handed back."""
@@ -369,10 +378,9 @@ class CheckCeilingTest(LoopCase):
         round_before = self.ticket_row(tid)["round"]
         self.tick_until_stuck(tid, 1)
         row = self.back_to_the_worker(tid, round_before)
-        notes = "\n".join(n["text"] for n in json.loads(row["notes"] or "[]"))
-        self.assertIn("FAIL test_x.py", notes, "the failing output is not in the worker's note")
-        self.assertIn("the-reason-it-broke", notes)
-        self.assertIn("ceiling", notes)
+        output = self.noted_output(row)
+        self.assertIn("FAIL test_x.py", output, "the failing output is not in the worker's note")
+        self.assertIn("the-reason-it-broke", output)
 
     def test_unittest_failure_on_stderr_counts_too(self):
         tid = self.ticket(verify_cmd="echo 'FAIL: test_x (test_m.T.test_x)' >&2; sleep 60")
@@ -386,9 +394,9 @@ class CheckCeilingTest(LoopCase):
         round_before = self.ticket_row(tid)["round"]
         self.tick_until_stuck(tid, 1)
         row = self.back_to_the_worker(tid, round_before)
-        notes = "\n".join(n["text"] for n in json.loads(row["notes"] or "[]"))
-        self.assertIn("FAIL test_x.py", notes)
-        self.assertIn("buried-reason", notes)
+        output = self.noted_output(row)
+        self.assertIn("FAIL test_x.py", output)
+        self.assertIn("buried-reason", output)
 
 
 class FailingExcerptTest(unittest.TestCase):
