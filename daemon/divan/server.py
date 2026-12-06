@@ -41,7 +41,7 @@ from .supervisor import supervisor
 from .updater import Updater
 from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
 from .db import DB
-from . import agent_memory, askpass, hermes, secret_share, secret_values
+from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
 from . import brand as brandmod
@@ -70,6 +70,7 @@ from . import ustabasi as ustabasimod
 from . import residents as residentsmod
 from . import divan as divanmod
 from . import golive as golivemod
+from . import boarddoor
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
                       approval_gone, plain,
                       with_project)
@@ -197,6 +198,10 @@ BOARD_MIRROR_EVERY_S = 5.0
 #: admin included. Nobody's hands are this fast; a loop in somebody's agent is,
 #: and what it writes is everybody's board.
 BOARD_WRITES_PER_MIN = 60
+#: How often a person's daemon on a shared Mac asks its board socket for the
+#: company's products (`sync_company`). With the revision it last had, so a
+#: board nobody changed costs a few bytes; a new clone is seen within this.
+COMPANY_EVERY_S = 30.0
 #: Every method a dev server may be asked with through /preview/<port>/.
 PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -225,6 +230,8 @@ PART_CHARS = 32 * 1024
 # Answers that say "this socket is alive" and nothing else. They go out ahead of
 # whatever is queued for the client (see Outbox).
 URGENT_TYPES = {"ping"}
+#: Answers that carry a secret on purpose, so the keychain masker leaves them alone.
+UNSCRUBBED_TYPES = {"secret.copy", "vault.reveal"}
 
 
 async def _body_chunks(request: Request, limit: int):
@@ -404,6 +411,9 @@ class Server:
         # Whether the items chats shared before this start are watched again
         # (`_keep_secret_values`).
         self._shares_seeded = False
+        # The person's passwords, on the Vaultwarden account `[vault]` names.
+        self.vault = vaultmod.Vault(lambda: self.cfg.vault)
+        self._vault_shown: dict[str, str] = {}  # item id -> the password last revealed, to mask
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.sessions = SessionManager(self.db, cfg, self.broadcast, self.notify,
                                        resolve_account=self._resolve_account_home,
@@ -586,6 +596,10 @@ class Server:
         # person's key -> when each of their recent writes arrived, same clock.
         self._board_writes: dict[str, list[float]] = {}
         self.golive = golivemod.GoLive(self.db.divan)
+        # A person's daemon: the company board's revision and products as its
+        # socket last said them (`sync_company`), and the last refusal logged.
+        self._company: tuple[object, list[dict]] | None = None
+        self._company_said = ""
         self._versions: dict | None = None
         # Whether transcription is installed, worked out on a thread: see
         # transcribe.available and learn_transcription.
@@ -1881,7 +1895,7 @@ class Server:
 
         A known keychain value is blanked in it (secret_values.py): a chat
         list or a history stored before the value was known is sent without
-        it too. `scrub=False` is for the `secret.copy` answer alone.
+        it too. `scrub=False` is for the answers in UNSCRUBBED_TYPES alone.
         """
         if label is None:
             label = (f"event {payload.get('event')}" if payload.get("type") == "event"
@@ -3722,9 +3736,13 @@ class Server:
         data = req.get("data") or {}
         handler = getattr(self, "h_" + typ.replace(".", "_"), None)
         try:
-            if handler is None:
+            # The company board of a shared Mac lives on the admin's daemon.
+            board_home = self._board_home() if typ.startswith("board.") else ""
+            if board_home:
+                result = await boarddoor.forward(board_home, typ, data)
+            elif handler is None:
                 raise ValueError(f"unknown type: {typ}")
-            if "ws" in inspect.signature(handler).parameters:
+            elif "ws" in inspect.signature(handler).parameters:
                 result = await handler(dev, data, ws)
             else:
                 result = await handler(dev, data)
@@ -3733,9 +3751,9 @@ class Server:
             log.warning("%s failed: %s", typ, exc)
             out = {"id": rid, "type": "error",
                    "data": {"message": str(exc), "code": getattr(exc, "code", None)}}
-        # `secret.copy` answers with a shared key's value: that is what it is for.
+        # `secret.copy` and `vault.reveal` answer with a value: that is what they are for.
         await self.send_to(ws, out, urgent=typ in URGENT_TYPES, label=f"{typ} {out['type']}",
-                           scrub=typ != "secret.copy")
+                           scrub=typ not in UNSCRUBBED_TYPES)
 
     # ── handlers ───────────────────────────────────────────────────────────
     async def h_secret_copy(self, dev: Device, d: dict) -> dict:
@@ -3752,6 +3770,42 @@ class Server:
             raise secret_share.ShareError("that key is no longer in the keychain", "secret_gone")
         log.info("chat %s: shared key %s copied on %s", chat_id, service, dev.name)
         return {"value": value, "expires": shared + secret_share.TTL_S}
+
+    async def h_vault_list(self, dev: Device, d: dict) -> dict:
+        """The person's login items and the collections they may share into,
+        without a single password (`vault.py`)."""
+        return await self.vault.listing()
+
+    async def h_vault_reveal(self, dev: Device, d: dict) -> dict:
+        """One item's password and notes, answered on this socket only: never
+        logged, never an event."""
+        item_id = str(d.get("id") or "")
+        answer = await self.vault.reveal(item_id)
+        # The password is masked from now on wherever else it turns up: an
+        # agent that printed `divan vault get` in a tool result, a message that
+        # quotes it. One former password per item stays masked beside it. Not
+        # the notes: a short note is an ordinary phrase, blanked everywhere.
+        before, now = self._vault_shown.get(item_id), answer["password"]
+        if before and before != now:
+            secret_values.set_value(f"vault:{item_id}:former", before)
+        if now:
+            self._vault_shown[item_id] = now
+            secret_values.set_value(f"vault:{item_id}", now)
+        log.info("vault item %s opened on %s", item_id, dev.name)
+        return answer
+
+    async def h_vault_save(self, dev: Device, d: dict) -> dict:
+        """Add an item (into a collection, to share it), or change one. A
+        socket that drops mid-save does not cut the write short."""
+        answer = await asyncio.shield(self.vault.save(d))
+        log.info("vault item %s %s on %s", answer["id"], "changed" if d.get("id") else "added", dev.name)
+        return answer
+
+    async def h_vault_delete(self, dev: Device, d: dict) -> dict:
+        item_id = str(d.get("id") or "")
+        await asyncio.shield(self.vault.delete(item_id))
+        log.info("vault item %s moved to the trash on %s", item_id, dev.name)
+        return {}
 
     #: Notes a client may write into the daemon's log in a minute, per device.
     NOTES_PER_MIN = 20
@@ -4092,6 +4146,7 @@ class Server:
         if agent_id and agent_id not in (agents.CREATOR_ID, agent_memory.DIGEST_ID) \
                 and not agents.find(agent_id, self._account(account_id, provider).home, cwd):
             raise Err("no_agent", "that agent is not on this computer")
+        project_id = self._heading_project(d)
         chat = self.db.create_chat(
             account_id=account_id, agent_id=agent_id, pool_pinned=1 if d.get("pool_pinned") else 0,
             provider=provider, model=model, effort=effort, perm_mode=perm,
@@ -4104,9 +4159,21 @@ class Server:
             # the person's own archive (26 Nov 2026).
             background=1 if d.get("background") else 0,
         )
+        if project_id:
+            chat = self.db.set_project(chat["id"], project_id)
         await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
                               "data": chat, "ts": time.time()})
         return chat
+
+    def _heading_project(self, d: dict) -> str | None:
+        """The product a heading's + names for a new chat, checked before the
+        chat exists so a bad id leaves nothing behind. The chat is then filed
+        there as a person files one, so what its first turn touches cannot move
+        it elsewhere."""
+        pid = d.get("project_id") or None
+        if pid and not self.db.divan.get_project(pid):
+            raise Err("no_project", "no such project")
+        return pid
 
     async def _demo_chat_create(self, d: dict) -> dict:
         """A chat on a demo machine: the demo tool, whatever the client named.
@@ -4119,6 +4186,7 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
+        project_id = self._heading_project(d)
         cat = DemoProvider.catalog()
         models = [m["id"] for m in cat["models"]]
         chat = self.db.create_chat(
@@ -4131,6 +4199,8 @@ class Server:
                                self.policy.project_for(cwd)),
             max_turns=None, max_budget_usd=None,
         )
+        if project_id:
+            chat = self.db.set_project(chat["id"], project_id)
         await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
                               "data": chat, "ts": time.time()})
         return chat
@@ -5025,6 +5095,9 @@ class Server:
         project = board.find_project(ref)
         if project is None:
             raise Err("no_such_project", "no such project")
+        if project["company"]:
+            raise Err("company_project", "this is the company's product: it is changed"
+                                         " on the admin's computer")
         fields = {k: v for k, v in d.items() if k not in ("project_id", "project")}
         if "repos" in fields:
             # Outside the `try`, as on the card handlers: `Err` is a `ValueError`
@@ -5227,14 +5300,64 @@ class Server:
         key = names[0] if names else "owner"
         return {"key": key, "name": (self.cfg.owner_name or "").strip() or key}
 
-    def _board_actor(self, dev: Device | None) -> dict:
+    def _board_home(self) -> str:
+        """The socket this daemon's `board.*` requests go through, as
+        config.toml says now; empty when the board is its own."""
+        self.cfg.refresh_tunnel()
+        return self.cfg.board_home
+
+    async def sync_company(self) -> None:
+        """On a person's daemon (`board_home` set): the company's products,
+        brought up to date as this board's read-only copies
+        (`Board.adopt_company`), with this person's clones of their
+        repositories as their folders; and the chats whose product was only a
+        guess filed again when that changed. A socket that does not answer
+        leaves the copies as they were last seen."""
+        home = self._board_home()
+        if not home:
+            self._company = None
+            return
+        rev = self._company[0] if self._company else None
+        try:
+            answer = await boarddoor.forward(home, "board.snapshot",
+                                             {} if rev is None else {"since": rev})
+        except Err as exc:
+            if str(exc) != self._company_said:
+                self._company_said = str(exc)
+                log.warning("the company's products: %s", exc)
+            if self._company is None:
+                return
+        else:
+            self._company_said = ""
+            if not answer.get("same"):
+                self._company = (answer.get("rev"), boarddoor.products(answer))
+        if self._company is None:
+            return
+        found = await asyncio.to_thread(boarddoor.clones, list(self.cfg.allowed_roots))
+        if await asyncio.to_thread(self.db.divan.adopt_company, self._company[1], found):
+            log.info("the company's products: %s",
+                     ", ".join(p["slug"] for p in self._company[1]) or "none")
+            await asyncio.to_thread(self.db._file_unfiled)
+
+    async def company_loop(self) -> None:
+        """`sync_company` every `COMPANY_EVERY_S`, for as long as the daemon runs."""
+        while True:
+            try:
+                await self.sync_company()
+            except Exception:
+                log.exception("the company's products could not be brought up to date")
+            await asyncio.sleep(COMPANY_EVERY_S)
+
+    def _board_actor(self, dev: Device | boarddoor.Caller | None) -> dict:
         """Who is asking, as `divan.may` reads it: `{key, name, admin}`.
 
         Every device paired with this daemon is its owner's, and the owner is
         the admin. The people who reach the company board from daemons of
-        their own will come through a socket of their own, and pass a different
-        actor here; nothing below asks anything else of the caller.
+        their own come through a socket each, and the socket says who they are
+        (`boarddoor.Caller`); nothing below asks anything else of the caller.
         """
+        if isinstance(dev, boarddoor.Caller):
+            return dev.actor
         return {**self._board_admin(), "admin": True}
 
     def _board_people(self) -> list[dict]:
@@ -5317,7 +5440,7 @@ class Server:
         names = {p["key"]: p["name"] for p in people}
 
         def build() -> tuple[list[dict], list[dict]]:
-            projects, cards = board.company()
+            projects, cards = board.company(self.golive.projects)
             states = board.request_states()
             return projects, [divanmod.item_view(c, names, states.get(c["id"]))
                               for c in cards if divanmod.may(actor, "read", c)]
@@ -5716,6 +5839,9 @@ class Server:
             "auto_archive_h": self.cfg.auto_archive_h,
             # Who the empty chat greets by name (config.toml `owner_name`).
             "owner_name": self.cfg.owner_name.strip(),
+            # Where `board.*` is answered from: this daemon's own board, or the
+            # company's on the admin's daemon (config.toml `board_home`).
+            "board": "relay" if self.cfg.board_home else "home",
             # The language a client opens in when its person picked none
             # (config.toml `default_lang`); null, it follows the device.
             "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,

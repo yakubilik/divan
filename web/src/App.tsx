@@ -20,7 +20,7 @@ import { ComputerPicker, Machine } from './screens/Machine';
 import { Panes } from './screens/Panes';
 import { usePanes } from './lib/panes';
 import { Overview, type ProjectTab } from './screens/Overview';
-import { PlaneFrame } from './screens/Plane';
+import { Board } from './screens/Board';
 import { OfficeFrame } from './screens/Office';
 import type { WorkLayout } from './screens/Work';
 import { Composer } from './components/Composer';
@@ -47,7 +47,7 @@ import { unseen } from './lib/light';
 import { idOfTold, tell, useTold, type Scoped, type ToldPicks } from './lib/tell';
 import type { SendFile } from './lib/delivery';
 import { draftChoices, draftKey, useDrafts } from './lib/drafts';
-import type { Chat } from './lib/protocol';
+import type { BoardItem, Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
 
@@ -127,6 +127,8 @@ export function App() {
   /** The Havuz page's category (`/havuz?g=video`), held here for the reason
    *  the Work board's layout is: it is in the address. */
   const [poolGroup, setPoolGroup] = useState<string | null>(opened.current.group);
+  /** The item open over the company board (`/board/<id>`). */
+  const [item, setItem] = useState<string | null>(opened.current.item);
   const [workLayout, setWorkLayout] = useState<WorkLayout>({
     range: opened.current.range, search: opened.current.search ?? '', project: opened.current.workProject,
   });
@@ -141,10 +143,10 @@ export function App() {
   const newDraftKey = draftKey(fleet.focus ?? '', 'new');
   const draftPicks = useDrafts((s) => draftChoices(s, newDraftKey)) as ToldPicks;
   const setDraftPicks = (next: ToldPicks) => useDrafts.getState().setChoices(newDraftKey, next);
-  /** The group a heading's + files the next chat in, on the computer that
-   *  group is on. Not one of the saved picks: the empty chat's head does not
-   *  draw it, so it lasts only while that empty composer is the one on screen. */
-  const [draftGroup, setDraftGroup] = useState<{ host: string; id: string } | null>(null);
+  /** The group or product a heading's + files the next chat in, on the
+   *  computer it is on. Not one of the saved picks: the empty chat's head does
+   *  not draw it, so it lasts only while that empty composer is the one on screen. */
+  const [draftFiling, setDraftFiling] = useState<{ host: string; group?: string; project?: string } | null>(null);
 
   // Whether the sidebar is a list or a rail. Remembered because it is a way of
   // working — terminal mode wants the width, the chat screen wants the list —
@@ -263,8 +265,8 @@ export function App() {
     host: opened.current.host && opened.current.chat === sel?.chatId ? opened.current.host : null,
     sub: view === 'chats' ? (fresh && !sel ? 'new' : null) : sub,
     ticket, machine, range: workLayout.range, search: workLayout.search || null,
-    workProject: workLayout.project, group: poolGroup,
-  }), [view, project, tab, card, sel?.chatId, fresh, sub, ticket, machine, workLayout, poolGroup]);
+    workProject: workLayout.project, group: poolGroup, item,
+  }), [view, project, tab, card, sel?.chatId, fresh, sub, ticket, machine, workLayout, poolGroup, item]);
   const whereRef = useRef(where);
   whereRef.current = where;
 
@@ -407,6 +409,7 @@ export function App() {
     setWorkLayout((had) => (had.range === to.range && had.search === (to.search ?? '') && had.project === to.workProject
       ? had : { range: to.range, search: to.search ?? '', project: to.workProject }));
     setPoolGroup(to.group);
+    setItem(to.item);
     setPeek(false);
     const key = keyOfName(to.machine);
     if (key) useFleet.getState().setFocus(key);
@@ -478,7 +481,7 @@ export function App() {
   // An empty composer asked for in the Chat place is for that visit: coming
   // back to the place later opens on the newest chat again.
   useEffect(() => { if (view !== 'chats') setFresh(false); }, [view]);
-  useEffect(() => { if (view !== 'chats' || sel) setDraftGroup(null); }, [view, sel]);
+  useEffect(() => { if (view !== 'chats' || sel) setDraftFiling(null); }, [view, sel]);
 
   // A ticket handed to the Terminal tab is for that one visit.
   useEffect(() => { if (view !== 'terminal') { setTicket(null); setTicketFrom(null); } }, [view]);
@@ -514,7 +517,7 @@ export function App() {
    *  In the Chat place it is written right there instead — the list stays on
    *  the left, nothing is selected, and the middle is the empty composer. */
   const compose = useCallback(() => {
-    setDraftGroup(null);
+    setDraftFiling(null);
     if (placeRef.current === 'chat') {
       setView('chats');
       setSel(null);
@@ -529,14 +532,14 @@ export function App() {
 
   /** A heading's +, or a folder's own New chat: the Chat place's empty
    *  composer, on that computer and in that folder (a group's + files it in
-   *  the group), with every other default the computer has. No dialog: what
+   *  the group, a product's under the product), with every other default the computer has. No dialog: what
    *  else a chat opens with is changed in the empty chat's head. */
-  const composeIn = useCallback((host: string | null, cwd?: string, groupId?: string) => {
+  const composeIn = useCallback((host: string | null, cwd?: string, groupId?: string, projectId?: string) => {
     if (host) {
       useFleet.getState().setFocus(host);
       useDrafts.getState().setChoices(draftKey(host, 'new'), cwd ? { cwd } : {});
     }
-    setDraftGroup(host && groupId ? { host, id: groupId } : null);
+    setDraftFiling(host && (groupId || projectId) ? { host, group: groupId, project: projectId } : null);
     setView('chats');
     setSel(null);
     setFresh(true);
@@ -835,6 +838,15 @@ export function App() {
     setTicketFrom(where);
   }, [divan.cards, go, where]);
 
+  /** The agent's item on the company board, on the page it has: its card's,
+   *  under its product, or its ticket's on the queue's wall where the board this
+   *  browser holds has no such card (finished long ago, or on no product). */
+  const openItemPage = useCallback((host: string, it: BoardItem, slug: string) => {
+    const found = divan.cards.find((c) => c.host === host && c.id === it.id);
+    if (it.ticket != null && !found?.projectKey) { openTicket(host, it.ticket); return; }
+    go({ ...HOME, project: found?.projectKey || slug, tab: 'board', card: `${host}:${it.id}` });
+  }, [divan.cards, go, openTicket]);
+
   const chatProps = {
     chat, hostKey: sel?.hostKey ?? null, log, sending, filedUnder, tickets,
     // The Chat place asks for the sign-ins on the way in (above); the other
@@ -1001,13 +1013,15 @@ export function App() {
         lead={place === 'chat' && !rail
           ? { node: <ListToggle shown onClick={() => setRailTo(true)} />, width: SIDEBAR_W } : null}
       >
-        {/* The board: Plane, as the Dashboard's other face — the whole page
-            under the line, and the board of the computer picked in the panel,
-            served through that computer (screens/Plane.tsx). */}
+        {/* The company board of the computer picked in the panel: the whole
+            page under the line (screens/Board.tsx). */}
         {view === 'board' && (
           <div data-board-screen="" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             {whose}
-            {!fleet.pending && <PlaneFrame key={picked ?? ''} hostKey={picked} fill />}
+            {!fleet.pending && !!picked && (
+              <Board key={picked} hostKey={picked} open={item} onOpen={setItem} covered={palette || !!field || !!blocking}
+                onExpand={(it, slug) => openItemPage(picked, it, slug)} />
+            )}
           </div>
         )}
         {/* The office: every agent on the picked computer as a pixel office,
@@ -1108,9 +1122,10 @@ export function App() {
                       placeholder={t('appTalkToHermes')} autoFocus={fresh} fieldRef={firstWordRef}
                       onInterrupt={() => {}}
                       onSend={async (text, held, clientId) => {
-                        // Another computer picked since the + has none of that one's groups.
-                        const group = draftGroup?.host === fleet.focus ? draftGroup.id : undefined;
-                        const told = await tell(text, null, group ? { ...draftPicks, group_id: group } : draftPicks,
+                        // Another computer picked since the + has none of that one's groups or products.
+                        const filing = draftFiling?.host === fleet.focus ? draftFiling : null;
+                        const told = await tell(text, null,
+                          filing ? { ...draftPicks, group_id: filing.group, project_id: filing.project } : draftPicks,
                           held.map((a) => a.file ?? a), clientId);
                         useTold.getState().close(idOfTold(told));
                         // The chat takes over the empty composer's entry: Back
@@ -1255,6 +1270,7 @@ const COLUMN_WORD: Record<string, string> = {
 /** A place, as the words the way back to it says: `Waiting on you`,
  *  `Quire · Board`, `Dashboard`. */
 function placeName(p: Place, view: ReturnType<typeof useDivanView>): string {
+  if (p.view === 'board') return t('wordBoard');
   if (p.view !== 'overview') return p.view === 'chats' ? t('chats') : p.view === 'panes' ? t('shellPanes') : t('shellMachine');
   if (!p.project) {
     return p.tab === 'waiting' ? t('boardWaitingOnYou') : p.tab === 'work' ? t('shellWork') : p.tab === 'havuz' ? 'Havuz' : t('shellDashboard');

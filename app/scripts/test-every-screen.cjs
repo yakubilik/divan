@@ -23,6 +23,7 @@ const h = R.React.createElement;
 
 /** What a dynamic route is opened with: the fixture's own ids. */
 const PARAMS = {
+  'board-item/[id].tsx': { id: 'i66' },
   'branch/[id].tsx': { id: 'engineering', project: 'quire' },
   'card/[id].tsx': { id: 'k1' },
   'chat/[id].tsx': { id: 'c1' },

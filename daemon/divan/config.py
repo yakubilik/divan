@@ -93,6 +93,8 @@ def chat_scratch(chat_id: str, root: Path | None = None) -> Path:
     return d
 
 DEFAULT_PORT = 8790
+# The people's group of a shared Mac, as ops/people names it unless told otherwise.
+BOARD_GROUP = "divanpeople"
 
 
 def _mtime(path: Path) -> float | None:
@@ -343,6 +345,16 @@ class Config:
     # per macOS user, so a second daemon under the same user (another person's
     # Divan) would otherwise show this person's agents.
     office: bool = False
+    # The company board on a shared Mac (boarddoor.py, docs/MULTIUSER.md). On
+    # the admin's daemon: `board_door` is the folder it keeps one socket in for
+    # every member of the macOS group `board_group`; empty, there is no door.
+    # On a person's daemon: `board_home` is the path of their own socket there,
+    # and every `board.*` request is forwarded through it; empty, the board is
+    # this daemon's own. Written by hand or by `divan-person board`, and
+    # re-read like the tunnel's settings.
+    board_door: str = ""
+    board_group: str = BOARD_GROUP
+    board_home: str = ""
     # What the person this daemon answers is called, for the empty chat's
     # greeting. Set by hand; empty, the greeting goes without a name.
     owner_name: str = ""
@@ -388,6 +400,10 @@ class Config:
     # unset). `via` is where this machine itself dials Plane when it cannot
     # reach `url`: a local port that leads there. Written by hand.
     plane: dict = field(default_factory=dict)
+    # The person's passwords: a Vaultwarden account this daemon signs in to
+    # (vault.py). `url`, `email`, and `password_item`, the keychain item that
+    # holds the account's master password. Written by hand.
+    vault: dict = field(default_factory=dict)
 
     # ── persistence ────────────────────────────────────────────────────────
     @classmethod
@@ -423,6 +439,7 @@ class Config:
             cfg.preview_host = ""
         if not isinstance(cfg.sudo_secret, str):
             cfg.sudo_secret = ""
+        cfg._read_board(raw)
         cfg._preview_host_mtime = _mtime(CONFIG_PATH)
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
@@ -438,6 +455,8 @@ class Config:
         cfg.pool = pool if isinstance(pool, dict) else {}
         if not isinstance(cfg.plane, dict):
             cfg.plane = {}
+        if not isinstance(cfg.vault, dict):
+            cfg.vault = {}
         cfg._devices_mtime = _mtime(CONFIG_PATH)
         cfg._disk_ids = set(devices)
         # The port of a second daemon on the same machine, beside DIVAN_HOME.
@@ -502,6 +521,10 @@ class Config:
             "talk_voice_en": self.talk_voice_en,
             "talk_transcript": self.talk_transcript,
             "office": self.office,
+            # Only where the computer is shared and somebody wrote them.
+            **({"board_door": self.board_door} if self.board_door else {}),
+            **({"board_group": self.board_group} if self.board_group != BOARD_GROUP else {}),
+            **({"board_home": self.board_home} if self.board_home else {}),
             "owner_name": self.owner_name,
             "default_lang": self.default_lang,
             # Left out once, and `bypass_asks = false` set by hand was gone
@@ -528,6 +551,7 @@ class Config:
             "demo": self.demo,
             "scrub_extra_paths": self.scrub_extra_paths,
             "plane": self.plane,
+            "vault": self.vault,
         }
         # A temporary file of this write's own, made 0600: one fixed name
         # shared by every process was a file another writer could replace or
@@ -775,6 +799,9 @@ class Config:
         plane = raw.get("plane", {})
         if isinstance(plane, dict):
             self.plane = plane
+        vault = raw.get("vault", {})
+        if isinstance(vault, dict):
+            self.vault = vault
         # What still asks the phone is only ever written by hand too, and was lost the
         # same way: on 4 Nov 2026 config.toml had all three categories back although
         # Yakup had kept only money on 28 Oct — a running daemon saves its own copy
@@ -796,7 +823,14 @@ class Config:
         # The office's switch, likewise set by hand (office.py).
         if isinstance(raw.get("office"), bool):
             self.office = raw["office"]
+        self._read_board(raw)
         return True
+
+    def _read_board(self, raw: dict) -> None:
+        """The three `board_*` settings as the file has them now."""
+        for key, default in (("board_door", ""), ("board_group", BOARD_GROUP), ("board_home", "")):
+            value = raw.get(key)
+            setattr(self, key, value.strip() if isinstance(value, str) and value.strip() else default)
 
     def person_names(self) -> list[str]:
         return [str(n) for n in self.people]

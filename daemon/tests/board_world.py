@@ -222,9 +222,14 @@ def world(monkeypatch, tmp_path):
     cfg.people = {"yakup": [], "bedirhan": [], "mira": [], "deniz": []}
     cfg.owner_name = "Yakup"
     srv = Server(cfg)
-    # No `divan-people` here unless a test points at one.
+    # No `divan-people` here unless a test points at one, and the products'
+    # repositories are checked out in `root`, as that tool would say.
     srv.golive.cli = tmp / "no-divan-people"
+    srv.golive.projects = str(root)
     yield World(srv=srv, root=root, queue_db=queue_db, tmp=tmp)
+    # An open database is three file descriptors until pytest ends, and launchd
+    # gives a process 256 of them for the whole suite.
+    srv.db._c.close()
 
 
 def run(coro):
