@@ -197,6 +197,10 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # Plane's board and the queue: a queue-labelled item moved to In Progress
         # is filed, and what the queue does with it comes back (plane_sync.py).
         planer = asyncio.create_task(srv.plane_sync.loop()) if cfg.plane.get("url") else None
+        # The company board for the people who share this Mac: a socket each,
+        # while config.toml names a folder for them (`board_door`).
+        from .boarddoor import BoardDoor
+        people_door = asyncio.create_task(BoardDoor(srv).run())
         warmer = asyncio.create_task(srv.warm_models())
         # A loop that wakes seconds late is a phone that gives up on its ping.
         watch = asyncio.create_task(LoopWatch().run())
@@ -235,6 +239,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             routines.cancel()
             if planer is not None:
                 planer.cancel()
+            people_door.cancel()
             warmer.cancel()
             watch.cancel()
             learner.cancel()
@@ -247,7 +252,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 await door.close()
             # Wait for helper owners to reap their children before the loop
             # can cancel the cleanup tasks themselves during final teardown.
-            await asyncio.gather(*(t for t in (planer, routines) if t is not None), return_exceptions=True)
+            await asyncio.gather(*(t for t in (planer, routines, people_door) if t is not None),
+                                 return_exceptions=True)
             requests = list(srv._dispatches)
             for task in requests:
                 task.cancel()

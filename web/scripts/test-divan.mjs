@@ -1274,6 +1274,9 @@ group('every carried screen asks its computer for exactly what it did');
     // (`ContextMenu`) (ustabasi #282). The queue writes go through
     // lib/actions.ts, so the requests are the same.
     'src/screens/Work.tsx': ['Change', 'ContextMenu', 'KeyDown'],
+    // A diagram shrunk to the chat's width opens at its own size on a click,
+    // and a press beside it there puts it away. It asks the computer nothing.
+    'src/components/Diagram.tsx': ['Click', 'MouseDown'],
   };
   /** …and the requests gained on purpose. The folder a new chat opens in
    *  became the computer's (ustabasi #299): Settings sets it with

@@ -93,6 +93,8 @@ def chat_scratch(chat_id: str, root: Path | None = None) -> Path:
     return d
 
 DEFAULT_PORT = 8790
+# The people's group of a shared Mac, as ops/people names it unless told otherwise.
+BOARD_GROUP = "divanpeople"
 
 
 def _mtime(path: Path) -> float | None:
@@ -343,6 +345,16 @@ class Config:
     # per macOS user, so a second daemon under the same user (another person's
     # Divan) would otherwise show this person's agents.
     office: bool = False
+    # The company board on a shared Mac (boarddoor.py, docs/MULTIUSER.md). On
+    # the admin's daemon: `board_door` is the folder it keeps one socket in for
+    # every member of the macOS group `board_group`; empty, there is no door.
+    # On a person's daemon: `board_home` is the path of their own socket there,
+    # and every `board.*` request is forwarded through it; empty, the board is
+    # this daemon's own. Written by hand or by `divan-person board`, and
+    # re-read like the tunnel's settings.
+    board_door: str = ""
+    board_group: str = BOARD_GROUP
+    board_home: str = ""
     # What the person this daemon answers is called, for the empty chat's
     # greeting. Set by hand; empty, the greeting goes without a name.
     owner_name: str = ""
@@ -423,6 +435,7 @@ class Config:
             cfg.preview_host = ""
         if not isinstance(cfg.sudo_secret, str):
             cfg.sudo_secret = ""
+        cfg._read_board(raw)
         cfg._preview_host_mtime = _mtime(CONFIG_PATH)
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
@@ -502,6 +515,10 @@ class Config:
             "talk_voice_en": self.talk_voice_en,
             "talk_transcript": self.talk_transcript,
             "office": self.office,
+            # Only where the computer is shared and somebody wrote them.
+            **({"board_door": self.board_door} if self.board_door else {}),
+            **({"board_group": self.board_group} if self.board_group != BOARD_GROUP else {}),
+            **({"board_home": self.board_home} if self.board_home else {}),
             "owner_name": self.owner_name,
             "default_lang": self.default_lang,
             # Left out once, and `bypass_asks = false` set by hand was gone
@@ -796,7 +813,14 @@ class Config:
         # The office's switch, likewise set by hand (office.py).
         if isinstance(raw.get("office"), bool):
             self.office = raw["office"]
+        self._read_board(raw)
         return True
+
+    def _read_board(self, raw: dict) -> None:
+        """The three `board_*` settings as the file has them now."""
+        for key, default in (("board_door", ""), ("board_group", BOARD_GROUP), ("board_home", "")):
+            value = raw.get(key)
+            setattr(self, key, value.strip() if isinstance(value, str) and value.strip() else default)
 
     def person_names(self) -> list[str]:
         return [str(n) for n in self.people]

@@ -1,6 +1,7 @@
 import { modelEffort } from './model-settings';
 import { create } from 'zustand';
-import type { CliAccount, Provider, ProviderCatalog } from './protocol';
+import type { BoardFilter, BoardOrder, BoardProperty } from './board';
+import type { BoardPriority, CliAccount, Provider, ProviderCatalog } from './protocol';
 import { t } from './i18n';
 
 /** What a new chat opens with, per tool. Null means "whatever that computer
@@ -49,22 +50,63 @@ export const NO_PROVIDER_DEFAULTS: ProviderDefaults = {
   model: null, effort: null, perm_mode: null, account_id: '',
 };
 
-function load(): Record<string, Defaults> {
+function load<V>(key: string): Record<string, V> {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(key);
     const d = raw ? JSON.parse(raw) : null;
     return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
   } catch { return {}; }
 }
 
+/** How somebody reads one computer's board (`screens/Board.tsx`): which product,
+ *  in columns or as a list, and what Filters and Display were set to. */
+export interface BoardPrefs {
+  project: string | null;
+  layout: 'kanban' | 'list';
+  filter: BoardFilter;
+  order: BoardOrder;
+  /** What a card leaves out. */
+  hidden: BoardProperty[];
+}
+
+const BOARD_KEY = 'rac.board';
+
+/** What is stored for a board, read back whole: a field an older panel never
+ *  wrote, or one it wrote differently, is the board as it opens. */
+export function boardPrefs(d: Partial<BoardPrefs> | undefined): BoardPrefs {
+  const words = <V extends string>(v: unknown): V[] => (
+    Array.isArray(v) ? v.filter((x): x is V => typeof x === 'string') : []);
+  const f: Partial<BoardFilter> = d?.filter ?? {};
+  return {
+    project: typeof d?.project === 'string' ? d.project : null,
+    layout: d?.layout === 'list' ? 'list' : 'kanban',
+    filter: {
+      state: words(f.state), assignee: words(f.assignee),
+      priority: words<BoardPriority>(f.priority), labels: words(f.labels),
+    },
+    order: d?.order === 'priority' || d?.order === 'updated' ? d.order : 'manual',
+    hidden: words<BoardProperty>(d?.hidden),
+  };
+}
+
 interface PrefsState {
   defaults: Record<string, Defaults>;
+  /** By computer, as it was stored: read it through `boardPrefs`. */
+  boards: Record<string, Partial<BoardPrefs>>;
+  setBoard: (key: string, patch: Partial<BoardPrefs>) => void;
   setDefaults: (key: string, patch: Partial<Defaults>) => void;
   setProviderDefaults: (key: string, provider: Provider, patch: Partial<ProviderDefaults>) => void;
 }
 
 export const usePrefs = create<PrefsState>((set, get) => ({
-  defaults: load(),
+  defaults: load(KEY),
+  boards: load(BOARD_KEY),
+
+  setBoard: (key, patch) => {
+    const boards = { ...get().boards, [key]: { ...get().boards[key], ...patch } };
+    set({ boards });
+    try { localStorage.setItem(BOARD_KEY, JSON.stringify(boards)); } catch { /* private mode */ }
+  },
 
   setDefaults: (key, patch) => {
     const defaults = {

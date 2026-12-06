@@ -176,6 +176,10 @@ def _ticket(row: sqlite3.Row, last_event: dict | None,
         # a ticket in babysee/app belongs to babysee. The wall groups by it.
         "project": project,
         "branch": row["branch"],
+        # The branch it starts from. A production request's ticket starts from
+        # the request's own, which is how the board knows it is not everybody's
+        # to read (`divan.request_of_base`).
+        "base": _col(row, "base_branch") or "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "started_at": row["started_at"],
@@ -279,15 +283,16 @@ def ticket_steps(ticket_id: int) -> list[dict]:
     return _steps(events, row["status"])
 
 
-def ticket_base(ticket_id: int) -> str | None:
-    """The branch a ticket starts from, or None where there is no such ticket.
+def tickets_by_base() -> dict[str, list[int]]:
+    """Every ticket's number, oldest first, under the branch it starts from.
     A production request's ticket starts from the request's own branch, and
-    that is how its card is known to be that request's (`golive`)."""
-    if not available():
-        return None
-    with _connect() as conn:
-        row = conn.execute("SELECT * FROM tickets WHERE id=?", (int(ticket_id),)).fetchone()
-    return (_col(row, "base_branch") or "") if row is not None else None
+    that is how it is known to be that request's (`golive`)."""
+    out: dict[str, list[int]] = {}
+    if available():
+        with _connect() as conn:
+            for row in conn.execute("SELECT id, base_branch FROM tickets ORDER BY id"):
+                out.setdefault(row["base_branch"] or "", []).append(row["id"])
+    return out
 
 
 def snapshot(project_for: Callable[[str], str | None] | None = None,

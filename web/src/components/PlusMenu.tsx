@@ -48,7 +48,7 @@ const CLOSE = { duration: 300, ease: 'cubic-bezier(0.22, 1, 0.36, 1)' };
  *  the whole chat box down with it. Every browser the panel runs in has both;
  *  a document that has not (the tests' jsdom) gets the same buttons, moved
  *  without the liquid. */
-const pours = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+export const pours = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function'
   && typeof ResizeObserver === 'function';
 
 type GroupProps = React.ComponentProps<typeof Liquid>;

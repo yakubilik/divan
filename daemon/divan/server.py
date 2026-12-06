@@ -70,6 +70,7 @@ from . import ustabasi as ustabasimod
 from . import residents as residentsmod
 from . import divan as divanmod
 from . import golive as golivemod
+from . import boarddoor
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
                       approval_gone, plain,
                       with_project)
@@ -193,6 +194,10 @@ REQUESTS_MAX = 32
 #: board is polled every few seconds by every screen that shows it, and a
 #: ticket's status does not need reading more often than this to move its card.
 BOARD_MIRROR_EVERY_S = 5.0
+#: How many writes to the company board one person may send in a minute, the
+#: admin included. Nobody's hands are this fast; a loop in somebody's agent is,
+#: and what it writes is everybody's board.
+BOARD_WRITES_PER_MIN = 60
 #: Every method a dev server may be asked with through /preview/<port>/.
 PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -579,6 +584,8 @@ class Server:
         self._board_clock = time.monotonic
         self._board_mirrored_at: float | None = None
         self._board_said: str | None = None
+        # person's key -> when each of their recent writes arrived, same clock.
+        self._board_writes: dict[str, list[float]] = {}
         self.golive = golivemod.GoLive(self.db.divan)
         self._versions: dict | None = None
         # Whether transcription is installed, worked out on a thread: see
@@ -3716,9 +3723,13 @@ class Server:
         data = req.get("data") or {}
         handler = getattr(self, "h_" + typ.replace(".", "_"), None)
         try:
-            if handler is None:
+            # The company board of a shared Mac lives on the admin's daemon.
+            board_home = self._board_home() if typ.startswith("board.") else ""
+            if board_home:
+                result = await boarddoor.forward(board_home, typ, data)
+            elif handler is None:
                 raise ValueError(f"unknown type: {typ}")
-            if "ws" in inspect.signature(handler).parameters:
+            elif "ws" in inspect.signature(handler).parameters:
                 result = await handler(dev, data, ws)
             else:
                 result = await handler(dev, data)
@@ -4086,6 +4097,7 @@ class Server:
         if agent_id and agent_id not in (agents.CREATOR_ID, agent_memory.DIGEST_ID) \
                 and not agents.find(agent_id, self._account(account_id, provider).home, cwd):
             raise Err("no_agent", "that agent is not on this computer")
+        project_id = self._heading_project(d)
         chat = self.db.create_chat(
             account_id=account_id, agent_id=agent_id, pool_pinned=1 if d.get("pool_pinned") else 0,
             provider=provider, model=model, effort=effort, perm_mode=perm,
@@ -4098,9 +4110,21 @@ class Server:
             # the person's own archive (26 Nov 2026).
             background=1 if d.get("background") else 0,
         )
+        if project_id:
+            chat = self.db.set_project(chat["id"], project_id)
         await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
                               "data": chat, "ts": time.time()})
         return chat
+
+    def _heading_project(self, d: dict) -> str | None:
+        """The product a heading's + names for a new chat, checked before the
+        chat exists so a bad id leaves nothing behind. The chat is then filed
+        there as a person files one, so what its first turn touches cannot move
+        it elsewhere."""
+        pid = d.get("project_id") or None
+        if pid and not self.db.divan.get_project(pid):
+            raise Err("no_project", "no such project")
+        return pid
 
     async def _demo_chat_create(self, d: dict) -> dict:
         """A chat on a demo machine: the demo tool, whatever the client named.
@@ -4113,6 +4137,7 @@ class Server:
         cwd = d.get("cwd") or self.new_chat_cwd()
         if err := self.policy.cwd_error(cwd):
             raise Err(err, "that folder cannot be opened")
+        project_id = self._heading_project(d)
         cat = DemoProvider.catalog()
         models = [m["id"] for m in cat["models"]]
         chat = self.db.create_chat(
@@ -4125,6 +4150,8 @@ class Server:
                                self.policy.project_for(cwd)),
             max_turns=None, max_budget_usd=None,
         )
+        if project_id:
+            chat = self.db.set_project(chat["id"], project_id)
         await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.created",
                               "data": chat, "ts": time.time()})
         return chat
@@ -5221,14 +5248,22 @@ class Server:
         key = names[0] if names else "owner"
         return {"key": key, "name": (self.cfg.owner_name or "").strip() or key}
 
-    def _board_actor(self, dev: Device | None) -> dict:
+    def _board_home(self) -> str:
+        """The socket this daemon's `board.*` requests go through, as
+        config.toml says now; empty when the board is its own."""
+        self.cfg.refresh_tunnel()
+        return self.cfg.board_home
+
+    def _board_actor(self, dev: Device | boarddoor.Caller | None) -> dict:
         """Who is asking, as `divan.may` reads it: `{key, name, admin}`.
 
         Every device paired with this daemon is its owner's, and the owner is
         the admin. The people who reach the company board from daemons of
-        their own will come through a socket of their own, and pass a different
-        actor here; nothing below asks anything else of the caller.
+        their own come through a socket each, and the socket says who they are
+        (`boarddoor.Caller`); nothing below asks anything else of the caller.
         """
+        if isinstance(dev, boarddoor.Caller):
+            return dev.actor
         return {**self._board_admin(), "admin": True}
 
     def _board_people(self) -> list[dict]:
@@ -5263,6 +5298,26 @@ class Server:
         if not divanmod.may(actor, action, card):
             raise Err("not_allowed", f"you may not {action} this item")
         return card
+
+    def _board_write(self, actor: dict) -> None:
+        """Count a write by `actor`, or refuse it with `rate_limited` once they
+        have sent `BOARD_WRITES_PER_MIN` in the last minute. Asked after the
+        rights, so what somebody may not do is `not_allowed` at any speed, and
+        a refused write does not push the next one further away."""
+        key, now = str(actor.get("key") or ""), self._board_clock()
+        recent = [t for t in self._board_writes.get(key, []) if now - t < 60]
+        if len(recent) >= BOARD_WRITES_PER_MIN:
+            self._board_writes[key] = recent
+            raise Err("rate_limited", "too many changes to the board in a minute; try again shortly")
+        self._board_writes[key] = recent + [now]
+
+    def _board_known(self, key: str) -> None:
+        """Refuse an assignee who is not one of the people: config.people and
+        the admin, exactly as written there. Not `_board_people`, which also
+        lists whoever a card already names: a key nobody has is how an item
+        comes to say it is the admin's."""
+        if key and key not in (self._board_admin()["key"], *self.cfg.person_names()):
+            raise Err("no_person", "nobody by that name is on this board")
 
     def _board_item(self, card: dict) -> dict:
         """One card as the company board draws it."""
@@ -5339,8 +5394,10 @@ class Server:
         project = board.get_project(str(d.get("project_id") or ""))
         if project is None or project["hidden"] or project["archived"]:
             raise Err("no_such_project", "no such project")
+        self._board_write(actor)
         try:
             executor, assignee = divanmod.item_assignee(d.get("assignee"))
+            self._board_known(assignee)
             column = str(d.get("column") or "ice_box")
             draft = {"column": column, "executor": executor, "assignee": assignee,
                      "created_by": actor["key"]}
@@ -5352,7 +5409,7 @@ class Server:
                 machine=self.cfg.host_name, assignee=assignee,
                 priority=d.get("priority"), labels=d.get("labels"),
                 created_by=actor["key"], ticket_title=d.get("ticket_title"))
-        except Err:                     # `needs_english_title`, not `bad_card`
+        except Err:                     # a code of its own, not `bad_card`
             raise
         except ValueError as exc:
             raise Err("bad_card", str(exc))
@@ -5360,14 +5417,22 @@ class Server:
 
     async def h_board_item_update(self, dev: Device, d: dict) -> dict:
         """Change an item's title, description, ticket title, assignee,
-        priority or labels. Only what is sent is touched."""
+        priority or labels. Only what is sent is touched. Handed to the agent
+        by anybody but the admin, it goes to the Backlog, where one they create
+        for the agent lands."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "edit")
+        self._board_write(actor)
         fields = {k: d[k] for k in ("title", "summary", "ticket_title", "assignee",
                                     "priority", "labels") if k in d}
         try:
-            card = self.db.divan.edit_item(card["id"], actor["key"], **fields)
-        except Err:                     # `needs_english_title`, not `bad_card`
+            if "assignee" in fields:
+                _, key = divanmod.item_assignee(fields["assignee"], card["executor"])
+                if key != card["assignee"]:     # who has it already may keep it
+                    self._board_known(key)
+            card = self.db.divan.edit_item(card["id"], actor["key"],
+                                           admin=bool(actor.get("admin")), **fields)
+        except Err:                     # a code of its own, not `bad_card`
             raise
         except ValueError as exc:
             raise Err("bad_card", str(exc))
@@ -5376,14 +5441,17 @@ class Server:
     async def h_board_item_move(self, dev: Device, d: dict) -> dict:
         """Move an item to a column, at a place in it. Into In Progress on the
         agent, it is filed with the queue, by the same rule as
-        `divan.card.move`; that half failing leaves the move standing and says
+        `divan.card.move`: a change of column files it, putting In Progress in
+        order does not. That half failing leaves the move standing and says
         why in `error`. The one thing asked first is a title the queue will
         take: without one the item is refused where it is, so the client can
         ask for the English title and send the same move again."""
         actor = self._board_actor(dev)
         card = self._board_card(d, actor, "move")
+        self._board_write(actor)
         column = str(d.get("column") or "")
-        if divanmod.wants_ustabasi({**card, "column": column}):
+        if (divanmod.wants_ustabasi({**card, "column": column})
+                and (card["column"] != column or self.db.divan.start_owed(card["id"]))):
             divanmod.filing_title(card)             # raises `needs_english_title`
         try:
             card = self.db.divan.move(card["id"], column, d.get("position"),
@@ -5403,6 +5471,7 @@ class Server:
         text = str(d.get("text") or "").strip()[:divanmod.MAX_COMMENT]
         if not text:
             raise Err("bad_card", "a comment needs something in it")
+        self._board_write(actor)
         event = self.db.divan.add_event(card["id"], "comment", actor["key"], {"text": text})
         return {"event": event}
 
@@ -5414,6 +5483,7 @@ class Server:
         text = str(d.get("text") or "").strip()
         if not text:
             raise Err("bad_card", "an answer needs something in it")
+        self._board_write(actor)
         if not card["ustabasi_id"]:
             raise Err("not_asking", "this item has no ticket asking anything")
         # Asked of the queue as it is now, not as the last board read saw it:
@@ -5443,6 +5513,7 @@ class Server:
         note = " ".join(str(d.get("note") or "").split())
         if decision == "reject" and not note:
             raise Err("bad_card", "say why: the person reads the note")
+        self._board_write(actor)
         try:
             await self.golive.decide(card["request_ref"], decision, note)
         except golivemod.Refused as exc:
@@ -5674,6 +5745,9 @@ class Server:
             "auto_archive_h": self.cfg.auto_archive_h,
             # Who the empty chat greets by name (config.toml `owner_name`).
             "owner_name": self.cfg.owner_name.strip(),
+            # Where `board.*` is answered from: this daemon's own board, or the
+            # company's on the admin's daemon (config.toml `board_home`).
+            "board": "relay" if self.cfg.board_home else "home",
             # The language a client opens in when its person picked none
             # (config.toml `default_lang`); null, it follows the device.
             "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
