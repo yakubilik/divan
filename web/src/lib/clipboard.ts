@@ -45,41 +45,44 @@ export async function copyText(text: string): Promise<boolean> {
 /** How long a copied password stays on the clipboard, as on the phone. */
 export const CLIPBOARD_CLEAR_MS = 60_000;
 
-/** A password, copied and taken off the clipboard again a minute later, as
- *  far as a page may. A page writes the clipboard only while it has the focus,
- *  and sees what was copied elsewhere only if the person let it read the
- *  clipboard. So once the minute is up and the panel is in front, the
- *  clipboard is emptied only where it is known to still hold the password:
- *  read back, or untouched because the panel never lost the focus and nothing
- *  was copied in it. Emptied blind, it could take what was copied after it. */
+/** A password, copied and taken off the clipboard again once a minute has
+ *  passed, as on the phone: at the first press or key in the panel after it,
+ *  since Safari and Firefox let a page write the clipboard only inside one.
+ *  It is emptied only while it most likely still holds the password: the
+ *  panel kept the focus all along and nothing was copied in it. Once the panel
+ *  loses the focus the person may copy anything elsewhere, which a page cannot
+ *  see, so the password is left rather than their copy taken with it. A copy
+ *  the panel cannot see while in front (from a phone, from a terminal) can
+ *  still go with it. */
 export async function copyForAMinute(text: string): Promise<boolean> {
   pending?.();
   if (!(await copyText(text))) return false;
-  let touched = false;
-  const touch = () => { touched = true; };
-  const clear = async () => {
+  let due = false;
+  const wipe = (e: ClipboardEvent) => { e.clipboardData?.setData('text/plain', ''); e.preventDefault(); };
+  const clear = (e: Event) => {
+    // Escape is no press a browser lets write the clipboard.
+    if (!due || (e as KeyboardEvent).key === 'Escape') return;
     stop();
-    try {
-      const read = await navigator.permissions?.query({ name: 'clipboard-read' as PermissionName })
-        .then((p) => p.state === 'granted', () => false);
-      if (read ? (await navigator.clipboard.readText()) === text : !touched) await navigator.clipboard.writeText('');
-    } catch {
-      // Not on an http page, or not in this browser: it stays.
+    // Inside the press, with nothing awaited first: all Safari counts.
+    if (window.isSecureContext && navigator.clipboard) {
+      navigator.clipboard.writeText('').catch(() => {});
+      return;
     }
+    document.addEventListener('copy', wipe);
+    try { document.execCommand('copy'); } catch { /* it stays */ } finally { document.removeEventListener('copy', wipe); }
   };
-  const due = () => (document.hasFocus() ? void clear() : window.addEventListener('focus', clear));
-  const timer = window.setTimeout(due, CLIPBOARD_CLEAR_MS);
+  // `contextmenu`: the browser's own Copy link address, which fires no `copy`.
+  const away = ['blur', 'copy', 'cut', 'contextmenu'];
+  const press = ['click', 'keydown'];
+  const timer = window.setTimeout(() => { due = true; }, CLIPBOARD_CLEAR_MS);
   const stop = () => {
     window.clearTimeout(timer);
-    window.removeEventListener('focus', clear);
-    window.removeEventListener('blur', touch);
-    document.removeEventListener('copy', touch);
-    document.removeEventListener('cut', touch);
+    for (const k of away) window.removeEventListener(k, stop);
+    for (const k of press) window.removeEventListener(k, clear, true);
     pending = null;
   };
-  window.addEventListener('blur', touch);
-  document.addEventListener('copy', touch);
-  document.addEventListener('cut', touch);
+  for (const k of away) window.addEventListener(k, stop);
+  for (const k of press) window.addEventListener(k, clear, true);
   pending = stop;
   return true;
 }

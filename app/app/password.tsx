@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, ScrollView, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useT } from '../src/store';
@@ -50,7 +50,9 @@ export default function Password() {
   }, [secret]);
   // Let go when the screen goes out of view: the item may be changed from the
   // screen in front of it, and a copy on the way back would be of the old one.
-  useFocusEffect(useCallback(() => () => setSecret(null), []));
+  // An answer still on its way then is dropped as it lands.
+  const views = useRef(0);
+  useFocusEffect(useCallback(() => () => { views.current++; setSecret(null); }, []));
   useEffect(() => {
     if (!copied) return;
     const h = setTimeout(() => setCopied(null), 1800);
@@ -65,7 +67,11 @@ export default function Password() {
   const show = async () => {
     if (secret) { setSecret(null); return; }
     setBusy('show');
-    try { setSecret(await reveal()); } catch (e) { fail(e); } finally { setBusy(null); }
+    const view = views.current;
+    try {
+      const got = await reveal();
+      if (view === views.current) setSecret(got);
+    } catch (e) { fail(e); } finally { setBusy(null); }
   };
   // Copied without being shown: what was asked for goes to the clipboard and
   // nowhere else.

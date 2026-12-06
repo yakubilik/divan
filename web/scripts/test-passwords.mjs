@@ -278,19 +278,18 @@ await click($('[data-vault-copy="password"]'));
 ok('the password is asked for and copied', of('vault.reveal').length === 2 && clipboard.at(-1) === SECRET.password);
 ok('…and not shown', $('[data-vault-password]')?.dataset.vaultPassword === 'hidden');
 ok('the copy is said', /Copied/.test(text()));
-// A minute on, with the panel back in front, the clipboard is emptied: nothing
-// was copied over it in the panel, and the panel never lost the focus.
-const minute = async () => act(async () => {
-  for (const fn of clears.splice(0)) fn();
-  w.dispatchEvent(new w.Event('focus'));
-});
+// A minute on, the panel having kept the focus and nothing copied in it, the
+// next press in the panel empties the clipboard: Safari and Firefox let a
+// page write it only then.
+const minute = () => act(async () => { for (const fn of clears.splice(0)) fn(); });
 await minute();
-await settle();
-ok('a minute later the password is taken off the clipboard', clipboard.at(-1) === '');
+ok('a minute later the password is still there until the next press', clipboard.at(-1) === SECRET.password);
+await click($('[data-vault-username]'));
+ok('…which takes it off the clipboard', clipboard.at(-1) === '');
 await click($('[data-vault-copy="password"]'));
-doc.dispatchEvent(new w.Event('copy'));
+doc.dispatchEvent(new w.Event('copy', { bubbles: true }));
 await minute();
-await settle();
+await click($('[data-vault-username]'));
 ok('…unless something was copied over it since', clipboard.at(-1) === SECRET.password);
 
 group('closing drops it');
