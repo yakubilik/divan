@@ -1246,7 +1246,7 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
         cwd=str(config.REPO_DIR),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
-        env={**os.environ, "PYTHONPATH": str(config.REPO_DIR)},
+        env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
     )
     # wake_at cleared here rather than where the hold is read: a clock that has run out
     # must not survive into the round it released, or the next `waiting` is measured
@@ -4746,7 +4746,8 @@ def _start_delivery(conn, cfg: dict, d: dict, st: dict) -> None:
     spec = {"argv": _delivery_argv(d), "cwd": d["repo"],
             "env": {"USTABASI_DELIVERY": d["name"], "USTABASI_DELIVERY_OUT": str(run_dir),
                     "USTABASI_DELIVERY_TICKETS": ",".join(str(i) for i in covered),
-                    "USTABASI_DELIVERY_FORCE": "1" if st["force"] else ""}}
+                    "USTABASI_DELIVERY_FORCE": "1" if st["force"] else "",
+                    "PYTHONPATH": str(config.REPO_DIR)}}
     if cfg.get("nudge", True):
         spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
     (run_dir / "cmd.json").write_text(json.dumps(spec, ensure_ascii=False))
@@ -4755,7 +4756,7 @@ def _start_delivery(conn, cfg: dict, d: dict, st: dict) -> None:
         cwd=str(config.REPO_DIR),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
-        env={**os.environ, "PYTHONPATH": str(config.REPO_DIR)},
+        env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
     )
     st.update(pending=[], pending_since={}, carried=[], manual=False, force=False, runs=st["runs"] + 1,
               running={"pid": proc.pid, "run_dir": str(run_dir), "tickets": covered, "started": db.now()})
@@ -4909,7 +4910,8 @@ def _start_install_retry(conn, cfg: dict, d: dict, st: dict) -> None:
             "cwd": d["repo"],
             "env": {"USTABASI_DELIVERY": d["name"], "USTABASI_DELIVERY_OUT": str(run_dir),
                     "USTABASI_DELIVERY_TICKETS": ",".join(str(i) for i in ip["tickets"]),
-                    "USTABASI_DELIVERY_FORCE": ""}}
+                    "USTABASI_DELIVERY_FORCE": "",
+                    "PYTHONPATH": str(config.REPO_DIR)}}
     if cfg.get("nudge", True):
         spec["nudge"] = [sys.executable, "-m", "ustabasi.cli", "tick"]
     (run_dir / "cmd.json").write_text(json.dumps(spec, ensure_ascii=False))
@@ -4918,7 +4920,7 @@ def _start_install_retry(conn, cfg: dict, d: dict, st: dict) -> None:
         cwd=str(config.REPO_DIR),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
-        env={**os.environ, "PYTHONPATH": str(config.REPO_DIR)},
+        env=wrap.run_env({"env": {"PYTHONPATH": str(config.REPO_DIR)}}),
     )
     ip["running"] = {"pid": proc.pid, "run_dir": str(run_dir), "started": db.now()}
     _save_delivery_state(conn, d, st)
