@@ -236,7 +236,7 @@ export const respond = (
 
 export const createChat = (key: string, data: {
   provider: Provider; model?: string; effort?: string | null; perm_mode?: string;
-  cwd?: string; group_id?: string | null; title?: string;
+  cwd?: string; group_id?: string | null; project_id?: string; title?: string;
   max_turns?: number | null; max_budget_usd?: number | null;
   account_id?: string | null; agent_id?: string | null;
 }) => call<Chat>(key, 'chat.create', data);

@@ -17,6 +17,8 @@ export type Section = {
   plus: boolean;
   /** The folder that + opens its chat in, where the web's would name one. */
   cwd?: string;
+  /** The product that + files its chat under, on a product's heading. */
+  projectId?: string;
   /** An agent's heading: its glyph, drawn before the name. */
   glyph?: string;
 };
@@ -70,7 +72,7 @@ export function chatSections({ chats, groups, people, chosen, saved, productName
     const shut = collapsed[s.key] ?? (s.kind === 'archive' && !q.trim() && !showArchived);
     const at = newChatIn(s, projects);
     return { id: s.key, title: s.title, kind: s.kind, mono: s.kind === 'folder', data: shut ? [] : s.chats,
-             count: s.chats.length, shut, plus: at.offered, cwd: at.cwd, glyph: s.glyph };
+             count: s.chats.length, shut, plus: at.offered, cwd: at.cwd, projectId: at.projectId, glyph: s.glyph };
   });
   return { sections, who, counts, shared };
 }
