@@ -10,7 +10,8 @@ import { Group, ListRow, RowButton, SectionHeader, Segments, Sheet, useSheet } f
 import { Icon } from '../src/components/icon';
 import { Text } from '../src/components/text';
 import { alert } from '../src/components/overlay';
-import { cliVersion } from '../src/components/pickers';
+import { cliVersion, tilde } from '../src/components/pickers';
+import { planName } from '../src/components/limits';
 import type { Provider, ProviderDefaults } from '../src/protocol';
 
 /** Which tool runs a turn, under which model, at what effort and with what it
@@ -77,6 +78,8 @@ function Body() {
   const authenticate = useStore((s) => s.authenticate);
   const accounts = useStore((s) => s.accounts);
   const loadAccounts = useStore((s) => s.loadAccounts);
+  const host = useStore((s) => s.host);
+  const agentMarks = useStore((s) => s.agentMarks);
   useEffect(() => { void loadAccounts().catch(() => {}); }, [loadAccounts]);
 
   const initial = editingDefaults
@@ -147,6 +150,21 @@ function Body() {
   return (
     <ScrollView bounces={false} contentContainerStyle={{ paddingTop: 14, paddingHorizontal: 16,
                                                          paddingBottom: insets.bottom + 10, gap: 14 }}>
+      {/* What the chat header used to carry: who answers, on which computer,
+          in which folder, on which plan. The header now holds only the title. */}
+      {!editingDefaults && chat && (
+        <Group>
+          {!!chat.agent_id && agentMarks?.[chat.agent_id] && (
+            <ListRow first boxed chevron={false} title={T('ncAgent')} monoMeta={false}
+              meta={`${agentMarks[chat.agent_id].glyph} ${agentMarks[chat.agent_id].label}`} />
+          )}
+          <ListRow first={!chat.agent_id || !agentMarks?.[chat.agent_id]} boxed chevron={false} title={T('computer')}
+            meta={hostInfo?.name?.replace('.local', '') || host?.name || null} />
+          <ListRow boxed chevron={false} title={T('folder')} note={tilde(chat.cwd)} noteMono />
+          <ListRow boxed chevron={false} title={T('accountFor')} monoMeta={false}
+            meta={planName(accounts.find((a) => a.id === (chat.account_id || `default-${chat.provider}`)), chat.provider)} />
+        </Group>
+      )}
       <Segments value={provider} onChange={(v) => onProvider(v as Provider)}
         segments={[{ key: 'claude', label: 'Claude', mark: cliVersion(hostInfo?.versions.claude) },
                    { key: 'codex', label: 'Codex', mark: cliVersion(hostInfo?.versions.codex) }]} />

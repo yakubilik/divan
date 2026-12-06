@@ -8,19 +8,17 @@ import * as Haptics from 'expo-haptics';
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import { useShallow } from 'zustand/react/shallow';
 import { buildTimeline, fileUrl, useStore, useT, type Attachment, type TimelineItem } from '../../src/store';
-import type { CliAccount } from '../../src/protocol';
 import { useNavGuard } from '../../src/nav';
 import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
 import { getOpenChat, isProtectedChat, onJumpInChat, setChatOnScreen, setOpenChat } from '../../src/push';
 import { PLACE_ROUTE } from '../../src/shell';
-import { LimitsRing } from '../../src/components/limits';
+import { LimitsRing, planName } from '../../src/components/limits';
 import { em, useColors } from '../../src/theme';
 import { Icon, SmallButton, Spinner, Text, TextInput } from '../../src/components/ui';
 import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
 import { Sheet, useSheet } from '../../src/components/sheet';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
-import { tailCwd, tilde } from '../../src/components/pickers';
 import { CardBoundary, Widget } from '../../src/components/widget';
 import { widgetOf } from '../../src/widgets';
 import { chatOptionAnswers } from '../../src/option-answers';
@@ -40,22 +38,6 @@ import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agent
 import { HandoverCard } from '../../src/components/handover';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
-
-/** What the tools call a tier, written the way the billing page writes it.
- *  Anything unrecognised is title-cased rather than dropped: a plan we have
- *  never heard of is still the plan the message is being charged to. */
-const PLAN_NAMES: Record<string, string> = {
-  max: 'Max', pro: 'Pro', plus: 'Plus', team: 'Team', enterprise: 'Enterprise',
-  free: 'Free', api: 'API', business: 'Business',
-};
-function planName(account: CliAccount | undefined, provider: string | undefined): string {
-  const p = (account?.plan ?? '').trim();
-  if (p) return PLAN_NAMES[p] ?? p.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
-  // No tier from the tool — the account's own name still answers "which
-  // sign-in is this", which is more than the vendor's name ever does.
-  if (account && !account.is_default && account.label.trim()) return account.label.trim();
-  return provider === 'codex' ? 'Codex' : 'Claude';
-}
 
 const WINDOW_WORDS: Record<string, Key> = { five_hour: 'win5h', seven_day: 'winWeekly', seven_day_opus: 'winWeeklyOpus', seven_day_sonnet: 'winWeeklySonnet' };
 
@@ -107,7 +89,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const T = useT();
   const c = useColors();
   const chat = useStore((s) => s.chats[id!]);
-  const agentMarks = useStore((s) => s.agentMarks);
   // A resident agent's home: the header is the agent, as the roster draws it.
   const resident = useStore((s) => (s.residents ?? []).find((r) => r.home_chat_id === id));
   const events = useStore((s) => s.events[id!]);
@@ -611,12 +592,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     () => (chat ? accounts.find((a) => a.id === (chat.account_id || `default-${chat.provider}`)) : undefined),
     [accounts, chat?.account_id, chat?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
   const planLabel = planName(account, chat?.provider);
-  // Two sign-ins on one tool means the tier alone no longer says which one is
-  // being spent; the account's name does.
-  const planSub = useMemo(() => {
-    const same = accounts.filter((a) => a.provider === chat?.provider && a.logged_in);
-    return same.length > 1 && account?.plan && account.label !== planLabel ? (account.is_default ? T('ownShort') : account.label) : undefined;
-  }, [accounts, account, chat?.provider, planLabel, T]);
   // Which computer is running this. The folder alone stopped answering that
   // the moment a second one was paired, and it is nowhere in the transcript.
   // The live name when connected; the paired one is all that is left offline.
@@ -734,9 +709,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     }
   }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
-  const meta = !online ? (conn === 'connecting' ? T('connecting') : T('offline')) : chat?.perm_mode;
-  const metaColor = !online ? c.warn : chat?.perm_mode === 'bypass' ? c.accentText : c.muted;
   const composerBottom = kbVisible ? 8 : Math.max(insets.bottom - 4, 10);
 
   if (historyDenied) return (
@@ -750,8 +722,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: c.bg }}>
       <GalleryProvider items={images}>
-      {/* Header: back · plan chip (what this is being billed to) · more.
-          The model moved down into the composer, where it is chosen. */}
+      {/* Header: back · the chat's title · call · more. Everything else about
+          the chat (agent, mode, computer, folder, plan) is in the model sheet
+          the composer's pill opens, and the usage ring sits beside that pill. */}
       <View style={{ paddingTop: insets.top + 2, paddingHorizontal: 10, paddingBottom: 10, flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between',
                      borderBottomWidth: 1, borderBottomColor: dim === 2 ? 'transparent' : c.line }}>
         <Pressable accessibilityLabel={T('back')} onPress={() => go(() => { if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat); })} hitSlop={6} style={({ pressed }) => [sq40, pressed && { opacity: 0.5 }]}>
@@ -771,43 +744,14 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                 <Icon name="chevron_right" size={16} color={c.muted} />
               </View>
               <AgentLine r={resident} />
-              {chat && (
-                <Text mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 11, color: metaColor }}>
-                  {online ? hostName : meta} · {tailCwd(chat.cwd)}
-                </Text>
-              )}
             </View>
           </Pressable>
         ) : (
-        /* The meta line may run a little under the two buttons: their glyphs
-           sit in the middle of 40 pt squares, and the path is worth the room. */
-        <View style={{ flex: 1, alignItems: 'center', gap: 5, minWidth: 0, marginHorizontal: -8 }}>
-          <LimitsRing chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} sub={planSub} dot={dot}
-            onOpenChange={(o) => setDim(o ? 2 : 0)} />
-          {chat && (
-            // State and computer first, because both are short and neither has
-            // anywhere else to be read. The path gives way when the line runs
-            // out, and gives way at the head: a path is identified by its tail.
-            // The agent leads and never gives way: which one is answering —
-            // Hermes or the coach — is the first thing asked of a chat (23 Nov 2026).
-            <View style={{ flexDirection: 'row', alignItems: 'center', maxWidth: '100%', gap: 4 }}>
-              {!!agentMark && (
-                <Text numberOfLines={1} style={{ fontSize: 11, fontWeight: '600', color: c.text2, flexShrink: 0 }}>
-                  {agentMark.glyph} {agentMark.label} ·
-                </Text>
-              )}
-              <Text mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 11, color: metaColor, flexShrink: 1 }}>
-                {meta} · {hostName} · {tailCwd(chat.cwd)}
-              </Text>
-            </View>
-          )}
+        <View style={{ flex: 1, minWidth: 0, height: 40, alignItems: 'center', justifyContent: 'center' }}>
+          <Text numberOfLines={1} style={{ fontSize: 16, fontWeight: '600' }}>{chat?.title ?? ''}</Text>
         </View>
         )}
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          {resident && (
-            <LimitsRing compact chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} sub={planSub} dot={dot}
-              onOpenChange={(o) => setDim(o ? 2 : 0)} />
-          )}
           {/* A call from here talks to this chat; the chat list's button is the general call. */}
           {hostInfo?.talk === true && (
             <Pressable accessibilityLabel={T('mCall')} onPress={() => go(() => router.push({ pathname: '/talk', params: { chat: id } }))} hitSlop={6} style={({ pressed }) => [sq40, { marginRight: -6 }, pressed && { opacity: 0.5 }]}>
@@ -880,11 +824,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                 <Text style={{ fontSize: 22, fontWeight: '600', letterSpacing: em(22, -0.01), textAlign: 'center' }}>
                   {T(helloKey, { name: ownerName ? `, ${ownerName}` : '' })}
                 </Text>
-                {chat && (
-                  <Text style={{ fontSize: 13, color: c.muted, textAlign: 'center' }}>
-                    {T('worksInLabel')}<Text mono style={{ color: c.text2 }}>{tilde(chat.cwd)}</Text>
-                  </Text>
-                )}
               </View>
             )
           }
@@ -977,6 +916,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                 <Text mono numberOfLines={1} style={{ fontSize: 11.5, color: c.text2 }}>{[modelLabel || '…', effortLabel].filter(Boolean).join(' · ')}</Text>
                 <Icon name="expand_more" size={14} color={c.text2} />
               </Pressable>
+              <LimitsRing compact chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} dot={dot}
+                onOpenChange={(o) => setDim(o ? 2 : 0)} />
               <View style={{ flex: 1 }} />
               {/* A running turn is not a locked door. Stop is always there, and
                   anything typed next goes in the queue for the agent to pick up

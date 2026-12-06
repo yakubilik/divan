@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { useStore, useT } from '../store';
 import { locale as appLocale, type Key } from '../i18n';
@@ -12,6 +12,22 @@ const NAME: Record<string, Key> = {
   five_hour: 'limFiveHour', seven_day: 'limWeekAll', seven_day_opus: 'limWeekOpus',
   seven_day_sonnet: 'limWeekSonnet', overage: 'limOverage',
 };
+
+/** What the tools call a tier, written the way the billing page writes it.
+ *  Anything unrecognised is title-cased rather than dropped: a plan we have
+ *  never heard of is still the plan the message is being charged to. */
+const PLAN_NAMES: Record<string, string> = {
+  max: 'Max', pro: 'Pro', plus: 'Plus', team: 'Team', enterprise: 'Enterprise',
+  free: 'Free', api: 'API', business: 'Business',
+};
+export function planName(account: CliAccount | undefined, provider: string | undefined): string {
+  const p = (account?.plan ?? '').trim();
+  if (p) return PLAN_NAMES[p] ?? p.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+  // No tier from the tool — the account's own name still answers "which
+  // sign-in is this", which is more than the vendor's name ever does.
+  if (account && !account.is_default && account.label.trim()) return account.label.trim();
+  return provider === 'codex' ? 'Codex' : 'Claude';
+}
 
 /** Amber from 60 %, red from 90 %; below that the plain text colour. */
 export function tone(u: number, c: Palette): string {
@@ -62,6 +78,7 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
   const busy = useStore((s) => (chatId ? !!s.busy[chatId] : false));
   const updateChat = useStore((s) => s.updateChat);
   const [open, setOpenState] = useState<Rect | null>(null);
+  const screen = useWindowDimensions();
   const setOpen = (r: Rect | null) => { if (!r) noteClosed(); setOpenState(r); onOpenChange?.(!!r); };
   const chip = useRef<View>(null);
   const key = accountId || `default-${provider ?? 'claude'}`;
@@ -136,7 +153,9 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
       <Layer onRequestClose={() => setOpen(null)}>
         <Pressable style={StyleSheet.absoluteFill} onPress={() => setOpen(null)} />
         {(
-          <View style={{ position: 'absolute', top: open.y + open.height + 32, left: 16, right: 16, backgroundColor: c.card, borderWidth: 1, borderColor: c.lineStrong,
+          // Under the ring when it is up in a header, over it when it sits
+          // beside the composer's model pill at the foot of the screen.
+          <View style={{ position: 'absolute', ...(open.y > screen.height / 2 ? { bottom: screen.height - open.y + 12 } : { top: open.y + open.height + 32 }), left: 16, right: 16, backgroundColor: c.card, borderWidth: 1, borderColor: c.lineStrong,
                          borderRadius: 16, padding: 16, gap: 14, boxShadow: c.shadow.menu }}>
             <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
               <Text style={{ fontSize: 15, fontWeight: '600' }}>{T('limTitle')}</Text>

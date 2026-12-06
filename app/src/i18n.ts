@@ -410,7 +410,6 @@ const en = {
   toolInput: 'Input',
   toolOutput: 'Output',
   uploadsLimits: 'Up to 4 photos · videos up to 120 s',
-  worksInLabel: 'Working in ',
   // An empty chat opens on one of these, picked at random; `{name}` is
   // ", <name>" or nothing.
   hello1: "What's up{name}?", hello2: 'What are we building today{name}?', hello3: 'Where were we{name}?',
