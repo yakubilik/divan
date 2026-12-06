@@ -21,6 +21,8 @@ import pytest
 
 from divan import updater as upd
 
+DAEMON = Path(upd.__file__).resolve().parents[1]
+
 GIT = shutil.which("git")
 pytestmark = pytest.mark.skipif(GIT is None or sys.platform == "win32",
                                 reason="needs git and a POSIX shell")
@@ -409,7 +411,10 @@ for line in sys.stdin:
         child = subprocess.Popen(
             [str(executable), str(worker), str(repos.work), str(executable),
              str(site), version, failure], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+            stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+            # The worker imports divan from a bare venv: point it at this checkout,
+            # whatever PYTHONPATH the run was started with.
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(DAEMON), os.environ.get("PYTHONPATH")]))})
         children.append(child)
         return child, json.loads(child.stdout.readline())
 
