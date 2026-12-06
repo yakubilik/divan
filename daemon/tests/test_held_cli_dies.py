@@ -119,10 +119,10 @@ class Started:
     def __init__(self, key: str, code: str | None, cli: list[str], hdir: Path, fp: str = "fp",
                  cwd: str | None = None):
         head = [sys.executable, "-c", code + RUN] if code else [sys.executable, "-m", "divan.held"]
-        self.p = subprocess.Popen([*head, "hold", key, "claude", fp, "--", *cli],
-                                  env=env_for(hdir), cwd=cwd or str(hdir), start_new_session=True,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=open(hdir / f"{key}.test.log", "ab"))
+        with open(hdir / f"{key}.test.log", "ab") as err:
+            self.p = subprocess.Popen([*head, "hold", key, "claude", fp, "--", *cli],
+                                      env=env_for(hdir), cwd=cwd or str(hdir), start_new_session=True,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
         self.ended = threading.Event()
         threading.Thread(target=self._reap, daemon=True).start()
 
