@@ -182,7 +182,7 @@
    wraps on a phone. */
 .dv-work-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}
 .dv-work-dates{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dv-work-dates input[type="date"],.dv-work-search{height:34px;padding:0 12px;border-radius:var(--radius-pill);border:1px solid var(--glass-edge);background:var(--hairline);color:var(--ink);font:inherit;font-size:13px;outline:0}
+.dv-work-dates input[type="date"],.dv-work-search,.dv-vault-search{height:34px;padding:0 12px;border-radius:var(--radius-pill);border:1px solid var(--glass-edge);background:var(--hairline);color:var(--ink);font:inherit;font-size:13px;outline:0}
 .dv-work-search{flex:1;min-width:200px}
 /* A Work card is washed in its status's colour over its whole surface, with an
    edge to match: a low share of the colour mixed into the card's own surface
@@ -210,7 +210,7 @@
 .dv-work-badge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px 0 8px;border-radius:var(--radius-pill);font-size:11.5px;font-weight:600;line-height:1;white-space:nowrap;color:var(--ink);background:var(--hairline);box-shadow:inset 0 0 0 1px var(--ink-3)}
 .dv-work-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;animation:dv-breathe 1.2s ease-in-out infinite}
 @media (prefers-reduced-motion:reduce){.dv-work-badge::before{animation:none}}
-.dv-work-dates input[type="date"]:focus-visible,.dv-work-search:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.dv-work-dates input[type="date"]:focus-visible,.dv-work-search:focus-visible,.dv-vault-search:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
 /* §4.5 New ticket. */
 .dv-field{display:flex;flex-direction:column;gap:6px}
@@ -290,6 +290,36 @@
 .dv-confirm p{margin:0;font-size:13.5px;line-height:20px}
 .dv-editor .dv-field input{height:40px;font-size:14px}
 .dv-editor .dv-field textarea{font-size:14px;line-height:20px}
+
+/* Passwords (screens/Passwords.tsx): the search and New on one row; an item's
+   fields as a label, its value and the value's buttons; the form in a dialog.
+   A revealed password is mono and wraps anywhere, so all of it is on screen. */
+.dv-vault-bar{display:flex;align-items:center;gap:10px}
+.dv-vault-search{flex:1;min-width:0}
+.dv-vault .dv-btn:disabled{background:var(--hairline);color:var(--ink-3);border-color:transparent;cursor:default}
+.dv-vault-shared{flex:0 1 auto;min-width:0;max-width:45%;display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:var(--radius-pill);background:var(--hairline);color:var(--ink-2);font-size:11.5px;font-weight:500}
+.dv-vault-shared>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-vault-item,.dv-vault-form{padding:8px 20px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+.dv-vault-form{padding-top:16px;gap:14px}
+.dv-vault-fields{margin:0;display:flex;flex-direction:column}
+.dv-vault-fields>div{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px;align-items:center;min-height:48px;border-top:1px solid var(--hairline)}
+.dv-vault-fields>div:first-child{border-top:0}
+.dv-vault-fields dt{font-size:12.5px;color:var(--ink-3)}
+.dv-vault-fields dd{margin:0;display:flex;align-items:center;gap:4px;min-width:0}
+.dv-vault-fields .v{flex:1;min-width:0;font-size:14px;line-height:20px;color:var(--ink);overflow-wrap:anywhere}
+.dv-vault-fields .v[data-secret]{font-family:var(--font-mono);font-size:13.5px;word-break:break-all;user-select:all}
+.dv-vault-fields .v[data-quiet]{color:var(--ink-3)}
+.dv-vault-fields .v[data-notes]{white-space:pre-wrap;padding:12px 0}
+.dv-vault-fields a.v{text-decoration:underline;text-underline-offset:3px}
+.dv-vault-said{margin:0;font-size:12.5px;line-height:18px;color:var(--ink-2)}
+.dv-vault-said[data-bad]{color:var(--red)}
+.dv-vault-acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.dv-vault-form .dv-field input{height:40px;font-size:14px}
+.dv-vault-form .dv-field textarea{font-size:14px;line-height:20px}
+.dv-vault-form .dv-field>span{font-size:12.5px;font-weight:500;color:var(--ink-2)}
+.dv-vault-pw{display:flex;align-items:center;gap:6px}
+.dv-vault-pw input{flex:1;min-width:0;font-family:var(--font-mono)}
+.dv-vault-hint{margin:0;font-size:12px;line-height:16px;color:var(--ink-3)}
 
 .dv-split{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:24px;align-items:start}
 .dv-grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
