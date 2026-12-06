@@ -19,7 +19,12 @@ export interface Tap {
   captcha?: string;
   /** A handover in a chat (`divan handover`): the chat, scrolled to its card. */
   handover?: string;
+  /** What a handover is for (captcha, login, code): the full screen is titled
+   *  for it and hides a password as it is typed. */
+  reason?: string;
 }
+
+const REASONS = ['captcha', 'login', 'code'];
 
 /** The ticket a notification is about, if it is about one. The daemon's chat
  *  pushes carry `chat_id`; a ticket push carries the ticket's number, and the
@@ -40,10 +45,12 @@ export function tapFromPush(data: any): Tap | null {
   const chat = data?.chat_id ? String(data.chat_id) : undefined;
   const captcha = data?.kind === 'captcha' && data?.captcha_id ? String(data.captcha_id) : undefined;
   const handover = data?.kind === 'handover' && data?.handover_id && chat ? String(data.handover_id) : undefined;
+  const reason = (captcha || handover) && REASONS.includes(data?.reason) ? String(data.reason) : undefined;
   if (!chat && ticket == null && !captcha) return null;
   return {
     ...(captcha ? { captcha } : {}),
     ...(handover ? { handover } : {}),
+    ...(reason ? { reason } : {}),
     ...(chat ? { chat } : {}),
     ...(ticket != null ? { ticket } : {}),
     ...(data?.device_id ? { device: String(data.device_id) } : {}),
@@ -65,12 +72,22 @@ export function routeForTap(tap: Tap | null | undefined): string[] {
   if (tap?.handover && tap.chat) return [`/chat/${tap.chat}?at=${encodeURIComponent(`handover:${tap.handover}`)}`];
   // A captcha is opened over the chat that asked for it, so Back lands there.
   if (tap?.captcha) {
-    const cap = `/captcha?id=${encodeURIComponent(tap.captcha)}`;
+    const kind = tap.reason && tap.reason !== 'captcha' ? `&reason=${encodeURIComponent(tap.reason)}` : '';
+    const cap = `/captcha?id=${encodeURIComponent(tap.captcha)}${kind}`;
     return tap.chat ? [`/chat/${tap.chat}`, cap] : [cap];
   }
   if (tap?.chat) return [`/chat/${tap.chat}`];
   if (tap?.ticket != null) return ['/ustabasi', `/ticket/${tap.ticket}`];
   return [];
+}
+
+/** A tap for the chat that is already open: what to do there instead of
+ *  opening it again — nothing (the tap only brought the app forward), or for
+ *  a handover, move to its card, since a reader who scrolled up would
+ *  otherwise not see it. Null when the tap is about somewhere else. */
+export function inOpenChat(tap: Tap, open: string | null): { at?: string } | null {
+  if (!tap.chat || tap.chat !== open || tap.captcha) return null;
+  return tap.handover ? { at: `handover:${tap.handover}` } : {};
 }
 
 /** How long two reports of the same tap are treated as the one tap. The launch

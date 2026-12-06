@@ -14,13 +14,27 @@ import { capPoints, type CapPoint } from './captcha';
  *  frame showed — a tap is a click, a drag keeps its own timing, because a
  *  slider puzzle reads how the hand moved and not only where it ended.
  *
+ *  Each time a view starts asking it names itself with a new `viewer` key.
+ *  The daemon skips a picture the asker already has, and a view that has just
+ *  appeared — Full screen over the card, the card after the chat is opened
+ *  again or a push is tapped, the card back from Full screen — has none, even
+ *  on a phone that was sent that very picture a moment ago.
+ *
  *  `rpc` is the request family: `handover` for a card (only a daemon that
  *  writes handover events has one), `captcha` for the older full screen. */
 
 const TAP_SLOP = 8;
 
+/** A name for one view's run of asking, new every time it starts. */
+export function viewerKey(): string {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export interface HandoverFrame {
   uri: string; w: number; h: number; frame: number;
+  /** What the page is for, as the daemon says (login, code; absent for a
+   *  captcha). */
+  reason?: string;
   /** For a login or a code: the field with the focus, 0..1 across the frame,
    *  and whether it is a password field. Never what is in it. */
   focus?: { x: number; y: number; w: number; h: number; secret: boolean } | null;
@@ -74,15 +88,16 @@ export function useHandover(o: {
     if (!live || !id || endedRef.current) return;
     let gone = false;
     const px = Math.min(1100, PixelRatio.getPixelSizeForLayoutSize(Math.max(200, width)));
+    const viewer = viewerKey();
     const loop = async () => {
       while (!gone && !endedRef.current) {
         try {
-          const r = await client.call<any>(`${rpc}.frame`, { id, width: px });
+          const r = await client.call<any>(`${rpc}.frame`, { id, width: px, viewer });
           if (gone) return;
           if (r?.state && r.state !== 'open') { end(r.state); return; }
           if (r?.jpeg) {
             const f: HandoverFrame = { uri: `data:image/jpeg;base64,${r.jpeg}`, w: r.w, h: r.h, frame: r.frame,
-                                       focus: r.focus ?? null };
+                                       focus: r.focus ?? null, ...(r.reason ? { reason: String(r.reason) } : {}) };
             frameRef.current = f;
             setFrame(f);
             setError(null);

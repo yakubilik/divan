@@ -453,8 +453,13 @@ async def real_chrome(chrome: str, env: dict, port: int, token: str) -> None:
         tabs = captcha.pages(cdp)
         pg = captcha.Page(next(t for t in tabs if "login" in t["url"])["webSocketDebuggerUrl"])
         await pg.connect()
-        doc = await pg("DOM.getDocument", depth=-1)
-        nid = (await pg("DOM.querySelector", nodeId=doc["root"]["nodeId"], selector="input[name=u]"))["nodeId"]
+        # The tab has its address before its form: asked until the field is there.
+        for _ in range(50):
+            doc = await pg("DOM.getDocument", depth=-1)
+            nid = (await pg("DOM.querySelector", nodeId=doc["root"]["nodeId"], selector="input[name=u]"))["nodeId"]
+            if nid:
+                break
+            await asyncio.sleep(0.2)
         q = (await pg("DOM.getBoxModel", nodeId=nid))["model"]["border"]
         await pg.close()
         fields = {"user": (min(q[0::2]), min(q[1::2]), max(q[0::2]) - min(q[0::2]), max(q[1::2]) - min(q[1::2]))}

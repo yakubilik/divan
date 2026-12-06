@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Image, Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useStore, useT } from '../store';
@@ -18,7 +18,9 @@ import { Icon, Spinner, Text, TextInput } from './ui';
  *  one line saying how it ended.
  *
  *  While a finger is on the picture the chat must not scroll, or a slider
- *  dragged sideways turns into a scroll: `onHold` tells the list. */
+ *  dragged sideways turns into a scroll: `onHold` tells the list. A card that
+ *  closes, or leaves the list, with the finger still on it lets go of the
+ *  list itself: the picture the finger was on is gone, and its lift with it. */
 
 export type HandoverReason = 'captcha' | 'login' | 'code';
 
@@ -61,6 +63,16 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
   const [text, setText] = useState('');
   const [over, setOver] = useState<string | null>(null);
   const done = closed ?? over;
+  const holding = useRef(false);
+  const onHoldRef = useRef(onHold);
+  onHoldRef.current = onHold;
+  const hold = (held: boolean) => {
+    if (holding.current === held) return;
+    holding.current = held;
+    onHoldRef.current?.(held);
+  };
+  useEffect(() => { if (done) hold(false); }, [done]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => hold(false), []); // eslint-disable-line react-hooks/exhaustive-deps
   const v = useHandover({
     id, rpc: 'handover', width,
     live: !done && conn === 'online' && focused && width > 0,
@@ -118,7 +130,7 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
         style={{ borderRadius: 8, overflow: 'hidden', backgroundColor: '#000', minHeight: 120 }}>
         {f ? (
           <View {...v.panHandlers} onLayout={v.onLayout}
-            onTouchStart={() => onHold?.(true)} onTouchEnd={() => onHold?.(false)} onTouchCancel={() => onHold?.(false)}
+            onTouchStart={() => hold(true)} onTouchEnd={() => hold(false)} onTouchCancel={() => hold(false)}
             accessibilityLabel={T(TITLE[reason])}
             style={{ width: shownW, height: shownH }}>
             <Image source={{ uri: f.uri }} fadeDuration={0} resizeMode="stretch" style={{ width: shownW, height: shownH }} />

@@ -10,7 +10,8 @@ import { useHandover } from '../src/use-handover';
 
 /** A handover full screen: the captcha box alone, or a sign-in or code page,
  *  as big as the phone allows — for a picture grid too small to tap in the
- *  chat's card, and for a check the computer's own sign-in hit (no chat).
+ *  chat's card, and for a check the computer's own sign-in hit (no chat), a
+ *  login or a code page included: titled for it, a password hidden as typed.
  *
  *  The frames and the touches are the card's own (src/use-handover.ts):
  *  the daemon (captcha.py) sends the region a few times a second, and a touch
@@ -20,7 +21,8 @@ import { useHandover } from '../src/use-handover';
  *  are for when the page does not say so on its own. */
 
 export default function CaptchaScreen() {
-  const { id, reason, rpc } = useLocalSearchParams<{ id: string; reason?: string; rpc?: string }>();
+  const params = useLocalSearchParams<{ id: string; reason?: string; rpc?: string }>();
+  const { id, rpc } = params;
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const c = useColors();
@@ -38,6 +40,9 @@ export default function CaptchaScreen() {
   });
   const frame = v.frame;
   const ended = v.ended;
+  // What it is for: as the card or the push said, else as the daemon's frame
+  // says (a push from a daemon that did not name it).
+  const reason = params.reason || frame?.reason;
   const page = reason === 'login' || reason === 'code';
   const secret = reason === 'login' && !!frame?.focus?.secret;
   const title: Key = reason === 'login' ? 'hoLoginTitle' : reason === 'code' ? 'hoCodeTitle' : 'capTitle';

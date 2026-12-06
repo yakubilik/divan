@@ -8,8 +8,14 @@
  *     `handover.frame` / `handover.input`, and hides a password as it is typed;
  *   · while a finger is on the picture the chat list does not scroll;
  *   · the old bar over the chat is gone (no `captcha.list`, no banner);
- *   · a handover push opens the chat scrolled to the card, and a captcha push
- *     with no chat still opens the full screen.
+ *   · a handover push opens the chat scrolled to the card, also when that
+ *     chat is already open, and a push for one with no chat opens the full
+ *     screen titled for its reason;
+ *   · every view on the phone is sent the picture of a still page: Full
+ *     screen over the card, the card back from it, the chat opened again —
+ *     against a stand-in daemon that skips a picture the asking view has, as
+ *     captcha.py does (by the view's `viewer` key, by device without one);
+ *   · a card that closes under a finger lets the list scroll again.
  *
  *  Run: node scripts/test-chat-handover.cjs
  */
@@ -20,8 +26,12 @@ const path = require('path');
 // The native half of a call, which only a phone has (as test-agents).
 const beneath = Module._load;
 const root = path.join(__dirname, '..');
-// The socket: every call the card makes is recorded, and a frame is answered.
-const WS = { calls: [], frames: 0 };
+// The socket: every call the card makes is recorded, and a frame is answered
+// the way the daemon answers it (captcha.py `frame`): the page's picture is
+// `WS.picture`, and a view that was already sent it is told `same`, with no
+// picture. A view is this one phone and the `viewer` key a view names itself
+// by, or the phone alone when none is named (an app from before the key).
+const WS = { calls: [], frames: 0, picture: 'AAAA', sent: new Map(), listeners: new Set() };
 const FRAME = { state: 'open', jpeg: 'AAAA', w: 480, h: 360, frame: 7, reason: 'login',
                 focus: { x: 0.3, y: 0.4, w: 0.4, h: 0.08, secret: true } };
 const client = {
@@ -29,12 +39,17 @@ const client = {
     WS.calls.push([type, data]);
     if (type === 'handover.frame' || type === 'captcha.frame') {
       WS.frames += 1;
-      return Promise.resolve(WS.frames === 1 ? FRAME : { state: 'open', same: true, frame: 7 });
+      const view = data?.viewer ? `phone/${data.viewer}` : 'phone';
+      if (WS.sent.get(view) === WS.picture) return Promise.resolve({ state: 'open', same: true, frame: 7 });
+      WS.sent.set(view, WS.picture);
+      return Promise.resolve({ ...FRAME, jpeg: WS.picture });
     }
     return Promise.resolve({ ok: true });
   },
-  on: () => () => {},
+  // The daemon's events, for a check to send one (a handover closing).
+  on: (fn) => { WS.listeners.add(fn); return () => { WS.listeners.delete(fn); }; },
 };
+const emit = (ev) => { for (const fn of [...WS.listeners]) fn(ev); };
 Module._load = function load(request, parent, isMain) {
   if (request.endsWith('/modules/talk') || request === '../modules/talk') {
     return { talkAvailable: false, onTalk: () => ({ remove() {} }), startTalk: async () => 1, stopTalk: async () => {},
@@ -99,6 +114,8 @@ function stand(events = EVENTS) {
   scrolls.reset();
   WS.calls = [];
   WS.frames = 0;
+  WS.picture = 'AAAA';
+  WS.sent.clear();
   R.store.set({
     hosts: [{ id: 'h1', name: 'navi-mac', host: '100.64.0.1', port: 8765 }],
     ready: true, locked: false, authAvailable: true, activeHostId: 'h1', host: { id: 'h1', name: 'navi-mac', token: 't' }, conn: 'online',
@@ -133,6 +150,31 @@ const strings = (node, out = []) => {
 const byLabel = (tree, label) => tree.root.findAll((n) => n.props?.accessibilityLabel === label && typeof n.props.onPress === 'function');
 const list = (tree) => tree.root.find((n) => n.type?.render?.name === 'FlatList' || n.type?.displayName === 'FlatList'
   || (n.props && 'inverted' in n.props && 'renderItem' in n.props));
+
+// Whether the chat's screens are the focused one: the card stops asking for
+// frames while Full screen is over it, as on a phone.
+const NAVN = require('@react-navigation/native');
+let FOCUSED = true;
+NAVN.useIsFocused = () => FOCUSED;
+const wait = (ms) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+const chatEl = (props = {}) => h(R.theme.ForceScheme, { scheme: 'dark' }, h(Conversation, { id: 'c1', ...props }));
+const cardOf = (tree, id = 'hl') => tree.root.findAll((n) => n.type === HandoverCard && n.props.id === id)[0];
+const picsOf = (node) => node.findAll((n) => typeof n.props?.source?.uri === 'string').map((n) => n.props.source.uri);
+async function openChat(props) {
+  let tree;
+  await act(async () => { tree = TR.create(chatEl(props)); });
+  await flush();
+  // The card's width is learnt from its layout.
+  await act(async () => {
+    for (const n of cardOf(tree).findAll((x) => typeof x.props?.onLayout === 'function' && x.props.style?.minHeight === 120)) {
+      n.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 340, height: 200 } } });
+    }
+  });
+  await flush();
+  await wait(300);
+  return tree;
+}
+const viewers = () => new Set(WS.calls.filter(([t]) => t.endsWith('.frame')).map(([, d]) => d.viewer));
 
 const checks = [];
 const ready = (async () => {
@@ -233,6 +275,118 @@ const ready = (async () => {
     await act(async () => { tree.unmount(); });
   }
 
+  // ── 3b · a card that closes under a finger lets go of the list ───────────
+  {
+    stand();
+    const tree = await openChat();
+    const pic = cardOf(tree).findAll((n) => typeof n.props?.onTouchStart === 'function')[0];
+    await act(async () => { pic.props.onTouchStart({}); });
+    const holding = list(tree).props.scrollEnabled;
+    // The page reached its address while the finger was still down: the
+    // daemon says it is over and the picture goes, its touch-end with it.
+    await act(async () => { emit({ event: 'captcha', chat_id: 'c1', data: { id: 'hl', what: 'closed', state: 'solved' } }); });
+    await flush();
+    const words = strings(tree.toJSON()).join(' ');
+    checks.push([`hold: a card that closes with a finger on it lets the list scroll again (${holding} → ${list(tree).props.scrollEnabled})`,
+      holding === false && list(tree).props.scrollEnabled === true && words.includes('Signed in')]);
+    await act(async () => { tree.unmount(); });
+
+    // The same, closed by its handover.closed event arriving in the log.
+    stand();
+    const again = await openChat();
+    const pic2 = cardOf(again).findAll((n) => typeof n.props?.onTouchStart === 'function')[0];
+    await act(async () => { pic2.props.onTouchStart({}); });
+    const held2 = list(again).props.scrollEnabled;
+    R.store.set({ events: { c1: [...EVENTS, ev(40, 'handover.closed', { handover_id: 'hl', reason: 'login', state: 'done' })] } });
+    await act(async () => { again.update(chatEl()); });
+    await flush();
+    checks.push([`hold: …and one closed by its handover.closed event (${held2} → ${list(again).props.scrollEnabled})`,
+      held2 === false && list(again).props.scrollEnabled === true]);
+    await act(async () => { again.unmount(); });
+  }
+
+  // ── 3c · every view on the phone is sent the picture of a still page ─────
+  {
+    const CaptchaScreen = require(path.join(root, 'app/captcha.tsx')).default;
+    stand();
+    FOCUSED = true;
+    let chat = await openChat();
+    const first = picsOf(cardOf(chat));
+    await wait(200);
+    const sameAnswers = WS.calls.filter(([t, d]) => t === 'handover.frame').length;
+    checks.push([`views: the card draws the still page and keeps it while the daemon says same (${sameAnswers} asks)`,
+      first.includes('data:image/jpeg;base64,AAAA') && sameAnswers >= 2
+      && picsOf(cardOf(chat)).includes('data:image/jpeg;base64,AAAA')]);
+
+    // Full screen over it, on the same phone, the page still.
+    R.nav.reset();
+    await act(async () => { byLabel({ root: cardOf(chat) }, T('hoExpand'))[0].props.onPress(); });
+    const route = R.nav.pushed()[0];
+    FOCUSED = false;
+    await act(async () => { chat.update(chatEl()); });
+    R.params.set(route.params);
+    let full;
+    await act(async () => { full = TR.create(h(R.theme.ForceScheme, { scheme: 'dark' }, h(CaptchaScreen))); });
+    await flush();
+    await wait(300);
+    const fullWords = strings(full.toJSON()).join(' ');
+    const fullField = full.root.findAll((n) => typeof n.props?.onChangeText === 'function' && n.props.maxLength)[0];
+    checks.push([`views: Full screen over the card draws the same still page, not "${T('capWaiting')}"`,
+      picsOf(full.root).includes('data:image/jpeg;base64,AAAA') && !fullWords.includes(T('capWaiting'))]);
+    checks.push(['views: …titled for a sign-in, the password field masked, with the next-field key',
+      fullWords.includes(T('hoLoginTitle')) && fullField?.props.secureTextEntry === true && fullWords.includes(T('hoTab'))]);
+    checks.push([`views: the card and the full screen each name their own view (${viewers().size} names)`,
+      viewers().size === 2 && !viewers().has(undefined)]);
+
+    // A tap in the full screen changed the page, which then sat still.
+    WS.picture = 'BBBB';
+    await wait(300);
+    const fullNow = picsOf(full.root);
+    await act(async () => { full.unmount(); });
+    // Back to the chat: the card asks again and is sent the page as it is now.
+    FOCUSED = true;
+    await act(async () => { chat.update(chatEl()); });
+    await flush();
+    await wait(300);
+    checks.push([`views: back from Full screen the card shows the page as it is now, not its picture from before (${picsOf(cardOf(chat)).join(' ')})`,
+      fullNow.includes('data:image/jpeg;base64,BBBB') && picsOf(cardOf(chat)).includes('data:image/jpeg;base64,BBBB')
+      && !picsOf(cardOf(chat)).includes('data:image/jpeg;base64,AAAA')]);
+
+    // Out of the chat and back in (or a push tap): a new card, same phone.
+    await act(async () => { chat.unmount(); });
+    chat = await openChat();
+    checks.push([`views: the chat opened again draws the still page in its card, not "${T('capWaiting')}"`,
+      picsOf(cardOf(chat)).includes('data:image/jpeg;base64,BBBB')
+      && !strings(chat.toJSON()).join(' ').includes(T('capWaiting'))]);
+    await act(async () => { chat.unmount(); });
+
+    // A sign-in of the computer's own (no chat): its push names the reason,
+    // and the full screen it opens is titled and masked for it.
+    stand();
+    const noChat = P.routeForTap(P.tapFromPush({ kind: 'captcha', captcha_id: 'ab12', reason: 'login' }));
+    checks.push([`push: a login handover with no chat opens the full screen with its reason (${noChat.join(' ')})`,
+      noChat.length === 1 && noChat[0] === '/captcha?id=ab12&reason=login'
+      && P.routeForTap(P.tapFromPush({ kind: 'captcha', captcha_id: 'ab12', reason: 'code' }))[0] === '/captcha?id=ab12&reason=code'
+      && P.routeForTap(P.tapFromPush({ kind: 'captcha', captcha_id: 'ab12', reason: 'captcha' }))[0] === '/captcha?id=ab12'
+      && P.routeForTap(P.tapFromPush({ kind: 'captcha', captcha_id: 'ab12', reason: '../x' }))[0] === '/captcha?id=ab12']);
+    for (const [label, params] of [['from the push', { id: 'ab12', reason: 'login' }],
+                                   ['from the frame, for a daemon whose push did not say', { id: 'ab12' }]]) {
+      R.params.reset();
+      R.params.set(params);
+      WS.sent.clear();
+      let scr;
+      await act(async () => { scr = TR.create(h(R.theme.ForceScheme, { scheme: 'dark' }, h(CaptchaScreen))); });
+      await flush();
+      await wait(300);
+      const w = strings(scr.toJSON()).join(' ');
+      const f = scr.root.findAll((n) => typeof n.props?.onChangeText === 'function' && n.props.maxLength)[0];
+      checks.push([`full screen, no chat, reason ${label}: titled "${T('hoLoginTitle')}", password masked, next-field key`,
+        w.includes(T('hoLoginTitle')) && !w.includes(T('capTitle')) && f?.props.secureTextEntry === true
+        && f.props.textContentType === 'password' && w.includes(T('hoTab'))]);
+      await act(async () => { scr.unmount(); });
+    }
+  }
+
   // ── 4 · a push opens the chat at the card ────────────────────────────────
   {
     const tap = P.tapFromPush({ kind: 'handover', handover_id: 'hl', reason: 'login', chat_id: 'c1', device_id: 'd1' });
@@ -252,6 +406,34 @@ const ready = (async () => {
     const went = scrolls.all();
     checks.push([`push: opened at handover:hl, the chat is scrolled to the card, not left at the bottom (${JSON.stringify(went)})`,
       went.length === 1 && went[0].key === 'ho6' && went[0].index > 0]);
+    await act(async () => { tree.unmount(); });
+
+    // The push tapped while that chat is the one open: not opened again, moved
+    // to the card — a reader who scrolled up would not see it otherwise.
+    const tapped = P.tapFromPush({ kind: 'handover', handover_id: 'hl', reason: 'login', chat_id: 'c1', device_id: 'd1' });
+    const here = P.inOpenChat(tapped, 'c1');
+    checks.push([`push: for the chat already open, a handover tap moves it to the card (${JSON.stringify(here)})`,
+      here?.at === 'handover:hl' && P.inOpenChat(tapped, 'c2') === null && P.inOpenChat(tapped, null) === null
+      && JSON.stringify(P.inOpenChat(P.tapFromPush({ kind: 'done', chat_id: 'c1' }), 'c1')) === '{}']);
+    const layout = fs.readFileSync(path.join(root, 'app/_layout.tsx'), 'utf8');
+    checks.push(['push: the root layout asks inOpenChat and jumps the open chat, rather than returning early',
+      /inOpenChat\(tap, getOpenChat\(\)\)/.test(layout) && /jumpInChat\(tap\.chat!?, here\.at\)/.test(layout)
+      && !/getOpenChat\(\) === tap\.chat\) return/.test(layout)]);
+    stand();
+    const PUSH = require(path.join(root, 'src/push.ts'));
+    await act(async () => { tree = TR.create(chatEl()); });
+    await flush();
+    await wait(40);
+    scrolls.reset();
+    await act(async () => { PUSH.jumpInChat('c2', 'handover:hl'); });
+    await wait(40);
+    const elsewhere = scrolls.all().length;
+    await act(async () => { PUSH.jumpInChat('c1', here.at); });
+    await flush();
+    await wait(40);
+    const moved = scrolls.all();
+    checks.push([`push: the open chat, told so, scrolls to the card (${JSON.stringify(moved)}); another chat's is not its business`,
+      elsewhere === 0 && moved.length === 1 && moved[0].key === 'ho6' && moved[0].index > 0]);
     await act(async () => { tree.unmount(); });
   }
 })();

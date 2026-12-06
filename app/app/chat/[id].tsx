@@ -11,7 +11,7 @@ import { buildTimeline, fileUrl, useStore, useT, type Attachment, type TimelineI
 import type { CliAccount } from '../../src/protocol';
 import { useNavGuard } from '../../src/nav';
 import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
-import { getOpenChat, isProtectedChat, setChatOnScreen, setOpenChat } from '../../src/push';
+import { getOpenChat, isProtectedChat, onJumpInChat, setChatOnScreen, setOpenChat } from '../../src/push';
 import { PLACE_ROUTE } from '../../src/shell';
 import { LimitsRing } from '../../src/components/limits';
 import { em, useColors } from '../../src/theme';
@@ -332,16 +332,25 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // answer. When even that does not hold it (further back than the first
   // page), it is not chased: the chat stays at the bottom.
   const anchored = useRef(false);
+  // A push tapped while this chat is open (a handover's card): the place it
+  // names, anchored to the same way as one the chat was opened at.
+  const [jump, setJump] = useState<{ at: string; n: number } | null>(null);
+  useEffect(() => onJumpInChat((chat, where) => {
+    if (chat !== id) return;
+    anchored.current = false;
+    setJump((j) => ({ at: where, n: (j?.n ?? 0) + 1 }));
+  }), [id]);
+  const target = jump?.at ?? at;
   useEffect(() => {
-    if (!at || anchored.current || !loaded) return;
-    const key = anchorKey(items, at, since);
+    if (!target || anchored.current || !loaded) return;
+    const key = anchorKey(items, target, jump ? undefined : since);
     const index = key ? data.findIndex((d) => d.key === key) : -1;
     if (index < 0) { if (fetched) anchored.current = true; return; }
     anchored.current = true;
     // The list is inverted: position 1 is the top of the screen, which is
     // where the message starts being read.
-    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: false }));
-  }, [at, since, loaded, fetched, items, data]);
+    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: !!jump }));
+  }, [target, jump, since, loaded, fetched, items, data]);
   const retries = useRef(0);
   const onScrollToIndexFailed = useCallback((info: { index: number; averageItemLength: number }) => {
     // Not laid out yet: get near it by the average height, then ask again.

@@ -12,8 +12,8 @@ import { saveHistoryNow, useStore, useT } from '../src/store';
 import { em, FONTS, useColors } from '../src/theme';
 import { Button, Icon, Text } from '../src/components/ui';
 import { DialogHost, MenuHost } from '../src/components/overlay';
-import { getOpenChat, protectChat, registerForPush } from '../src/push';
-import { follow, Taps } from '../src/tap';
+import { getOpenChat, jumpInChat, protectChat, registerForPush } from '../src/push';
+import { follow, inOpenChat, Taps } from '../src/tap';
 import { CONNECT_GRACE_MS, deliver, shares } from '../src/share';
 import { alert } from '../src/components/overlay';
 import * as ScreenOrientation from 'expo-screen-orientation';
@@ -59,8 +59,13 @@ export default function RootLayout() {
         && st.hosts.some((h) => h.id === tap.device)) {
       try { await st.switchHost(tap.device); } catch {}
     }
-    // The tap only brought the app forward — we are already reading this chat.
-    if (tap.chat && getOpenChat() === tap.chat) return;
+    // We are already reading this chat: the tap only brought the app forward,
+    // or, for a handover, moves the chat to its card.
+    const here = inOpenChat(tap, getOpenChat());
+    if (here) {
+      if (here.at) jumpInChat(tap.chat!, here.at);
+      return;
+    }
     // The pop unmounts the chat screens above the list, and an unused one
     // deletes itself on the way out — including, once, the very chat being
     // opened. Name it first so it is spared.

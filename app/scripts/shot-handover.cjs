@@ -1,5 +1,6 @@
 /** Pictures of a handover in a phone chat: a sign-in card open over the live
- *  page, with a closed captcha above it as one line.
+ *  page, with a closed captcha above it as one line; and the same sign-in in
+ *  Full screen, opened from that card on the same phone.
  *
  *     CHROME=/path/to/chrome node scripts/shot-handover.cjs <out-dir>
  *
@@ -68,13 +69,25 @@ function html(node) {
     }
   });
   await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
-  const markup = html(tree.toJSON())
+  const withPage = (tr) => html(tr.toJSON())
     .replace(/<div data-rn="Image" data-style="([^"]*)" data-src="data:image\/jpeg;base64,AAAA"><\/div>/g, (m, style) => {
       const st = JSON.parse(style.replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
       return `<img src="file://${png}" style="width:${st.width}px;height:${st.height}px;display:block">`;
     });
+  const markup = withPage(tree);
   await act(async () => { tree.unmount(); });
   fs.mkdirSync(dir, { recursive: true });
   console.log(photograph(markup, 'dark', path.join(dir, 'chat-handover.png'), 1500));
+
+  // Full screen, on a phone whose card was already sent this very picture.
+  const CaptchaScreen = require(path.join(root, 'app/captcha.tsx')).default;
+  R.params.reset();
+  R.params.set({ id: 'hl', reason: 'login', rpc: 'handover' });
+  let full;
+  await act(async () => { full = TR.create(h(R.theme.ForceScheme, { scheme: 'dark' }, h(CaptchaScreen))); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+  const fullMarkup = withPage(full);
+  await act(async () => { full.unmount(); });
+  console.log(photograph(fullMarkup, 'dark', path.join(dir, 'handover-full-screen.png'), 844));
   process.exit(0);
 })();
