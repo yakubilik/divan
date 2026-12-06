@@ -35,6 +35,7 @@ import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
 import { anchorKey, nameOf, stateOf } from '../../src/roster';
+import { useDictation } from '../../src/use-dictation';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
 import { HandoverCard } from '../../src/components/handover';
 
@@ -180,6 +181,33 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     const v = Math.max(0, Math.min(1, (m + 50) / 50));
     levels.current = [...levels.current.slice(-27), v];
   }, [rec.durationMillis, recording]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The mic dictates into the box where the computer can (use-dictation.ts):
+  // a tap starts it with a sound, words appear as they are said, a second
+  // tap stops it. Holding the mic still records a voice note.
+  // Development: `?dictateFile=/path/to.wav` dictates a recording, as the
+  // call screen's `file` does (daemon/scripts/dictate_phone.py is the same
+  // thing without a phone). `&dictateTap=MS&dictateStopAfter=MS` also taps
+  // the mic MS after the screen can dictate and taps it off MS after it
+  // listens, which is how a simulator with nobody at it times the two taps.
+  const { dictateFile, dictateTap, dictateStopAfter } = useLocalSearchParams<{ dictateFile?: string; dictateTap?: string; dictateStopAfter?: string }>();
+  const dictation = useDictation({
+    chatId: id, text, setText, audioFile: __DEV__ && typeof dictateFile === 'string' ? dictateFile : null,
+    onProblem: (why) => alert(T('error'), why === 'microphone' ? T('talkNoMic') : why === 'lost' ? T('dictateLost') : T('dictateFailed', { why })),
+  });
+  const devTapped = useRef(false);
+  useEffect(() => {
+    if (!__DEV__ || !dictateTap || !dictation.available || conn !== 'online' || devTapped.current) return;
+    devTapped.current = true;
+    const t = setTimeout(() => void dictation.start(), Number(dictateTap) || 0);
+    return () => clearTimeout(t);
+  }, [dictateTap, dictation.available, conn]); // eslint-disable-line react-hooks/exhaustive-deps
+  const devStopping = useRef(false);
+  useEffect(() => {
+    if (!__DEV__ || !dictateStopAfter || dictation.phase !== 'listening' || devStopping.current) return;
+    devStopping.current = true;
+    setTimeout(() => dictation.stop(), Number(dictateStopAfter) || 0);
+  }, [dictateStopAfter, dictation.phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A transcript that fails to arrive used to leave the screen on its loading
   // skeleton for good: nothing retried, nothing said so, and `chat` stayed
@@ -931,6 +959,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             <TextInput
               ref={inputRef}
               value={text} onChangeText={setText} placeholder={online ? T('message') : T('noConnection')}
+              // The box is the dictation's while it runs (use-dictation.ts):
+              // a word typed now would be written over by the next one heard.
+              editable={!dictation.active}
               multiline numberOfLines={Platform.OS === 'web' ? 1 : undefined}
               style={{ fontSize: 15, paddingVertical: 4, paddingHorizontal: 8, minHeight: 26, maxHeight: 160 }}
             />
@@ -955,7 +986,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: c.ink }} />
                 </Pressable>
               )}
-              {canSend ? (
+              {dictation.active ? (
+                // Dictating: the mic is the stop button, whatever the box holds.
+                <Pressable key="dictating" accessibilityLabel={T('dictateStop')} onPress={dictation.stop} hitSlop={10}
+                  disabled={dictation.phase === 'finishing'}
+                  style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center', opacity: dictation.phase === 'finishing' ? 0.6 : 1 }}>
+                  {dictation.phase === 'opening' || dictation.phase === 'finishing'
+                    ? <Spinner size={16} track="rgba(255,255,255,0.35)" color="#FFFFFF" />
+                    : <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: '#FFFFFF', transform: [{ scale: dictation.phase === 'hearing' ? 1.25 : 1 }] }} />}
+                </Pressable>
+              ) : canSend ? (
                 // Its own key: the mic below is a different button, not this
                 // one with other handlers. The View is what hears the touches
                 // whatever becomes of the press (press.ts), and both reach a
@@ -973,7 +1013,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   </Pressable>
                 </View>
               ) : (
-                <Pressable key="mic" accessibilityLabel={T('record')} onPress={() => void startRecording()} disabled={!online || uploading > 0} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
+                <Pressable key="mic" accessibilityLabel={dictation.available ? T('dictate') : T('record')}
+                  accessibilityHint={dictation.available ? T('dictateHold') : undefined}
+                  onPress={() => void (dictation.available ? dictation.start() : startRecording())}
+                  onLongPress={dictation.available ? () => void startRecording() : undefined}
+                  disabled={!online || uploading > 0} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
                   <Icon name="mic" size={22} color={c.muted} />
                 </Pressable>
               )}

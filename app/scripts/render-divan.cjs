@@ -37,7 +37,7 @@ for (const ext of ['.ts', '.tsx']) {
     mod._compile(code, filename, 'commonjs');
   };
 }
-for (const ext of ['.ttf', '.png', '.wav', '.jpg']) {
+for (const ext of ['.ttf', '.png', '.wav', '.jpg', '.mp3']) {
   require.extensions[ext] = (mod) => { mod.exports = { uri: 'asset' }; };
 }
 

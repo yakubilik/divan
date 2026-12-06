@@ -88,6 +88,7 @@ class EngineLink:
         self.calls = 0
         self._lock = asyncio.Lock()
         self._retired = False
+        self.resident = False
 
     @property
     def path(self) -> str:
@@ -108,13 +109,16 @@ class EngineLink:
 
     async def _start(self) -> None:
         Path(self.own).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # A resident engine stays for as long as the daemon runs; one started
+        # for a call leaves a quarter of an hour after the last.
+        keep = 0 if self.resident else KEEP_S
         # The engine a daemon starts never downloads: models come from
         # `divan talk-engine --fetch`, which somebody ran on purpose. Without
         # them it says so and the caller is told.
         env = {**os.environ, "HF_HUB_OFFLINE": "1"}
         with open(Path(self.own).parent / "engine.log", "ab") as logf:
             self.proc = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", "divan.talk.engine", "--socket", self.own, "--idle-exit", str(KEEP_S),
+                sys.executable, "-m", "divan.talk.engine", "--socket", self.own, "--idle-exit", str(keep),
                 stdout=logf, stderr=logf, stdin=asyncio.subprocess.DEVNULL, start_new_session=True, env=env)
         self._pidfile().write_text(str(self.proc.pid))
         log.info("started a talk engine, pid %s", self.proc.pid)
@@ -133,11 +137,60 @@ class EngineLink:
         except (OSError, ValueError):
             return False
 
-    async def open(self, cfg: dict, wait_s: float = 180.0) -> EngineCall:
-        """A call on the engine, ready to hear. Raises RuntimeError when no
-        engine can be had: the caller is told, never left on a silent line."""
+    async def warm(self) -> str:
+        """Have this daemon's own engine up, models loaded, before anybody
+        needs it: dictation is opened by a tap and its first words must not
+        wait seconds for Whisper to load (docs/TALK.md, "Dictation"). Returns
+        what it did. A shared engine is somebody else's to run and is left alone;
+        an engine of this daemon's from other code, with nobody on it, is
+        replaced, so the first dictation after an update is not the one that
+        finds out."""
+        if self.shared or not hasattr(asyncio, "open_unix_connection"):
+            return "shared"
+        async with self._lock:
+            stats = await self._stats()
+            if stats is not None:
+                if stats.get("build") in (None, wire.build()) or stats.get("calls") or self.calls:
+                    return "up"
+                if not self._retire_own():
+                    return "up"
+                for _ in range(50):
+                    if not os.path.exists(self.own):
+                        break
+                    await asyncio.sleep(0.2)
+            if self.proc is not None and self.proc.returncode is None:
+                return "starting"
+            await self._start()
+            return "started"
+
+    async def _stats(self) -> dict | None:
+        """The engine's own account of itself, or None when nothing answers."""
+        call = await self._connect()
+        if call is None:
+            return None
         try:
-            return await self._open(cfg, wait_s)
+            call.writer.write(wire.jframe({"op": "stats"}))
+            async def first():
+                async for kind, ev in call.events():
+                    if kind == "event":
+                        return ev
+                return None
+            return await asyncio.wait_for(first(), 5)
+        except (asyncio.TimeoutError, OSError):
+            return {}
+        finally:
+            try:
+                call.writer.close()
+            except Exception:
+                pass
+
+    async def open(self, cfg: dict, wait_s: float = 180.0, need: str = wire.CONFIRM_TIMELINE) -> EngineCall:
+        """A call on the engine, ready to hear. Raises RuntimeError when no
+        engine can be had: the caller is told, never left on a silent line.
+        `need` is the capability the engine must say it has: the confirmation
+        timeline for a call, dictation for a dictation."""
+        try:
+            return await self._open(cfg, wait_s, need=need)
         except RuntimeError as exc:
             if str(exc) not in ("build", "version"):
                 raise
@@ -151,7 +204,7 @@ class EngineLink:
                     break
                 await asyncio.sleep(0.2)
             try:
-                return await self._open(cfg, wait_s)
+                return await self._open(cfg, wait_s, need=need)
             except RuntimeError as exc:
                 if str(exc) not in ("build", "version"):
                     raise
@@ -167,9 +220,10 @@ class EngineLink:
         # below proves the confirmation timeline before any caller audio is
         # forwarded. It is logged, for whoever restarts things.
         log.warning("the talk engine runs other code than this daemon; checking call capabilities")
-        return await self._open(cfg, wait_s, force=True)
+        return await self._open(cfg, wait_s, force=True, need=need)
 
-    async def _open(self, cfg: dict, wait_s: float, force: bool = False) -> EngineCall:
+    async def _open(self, cfg: dict, wait_s: float, force: bool = False,
+                    need: str = wire.CONFIRM_TIMELINE) -> EngineCall:
         async with self._lock:
             call = await self._connect()
             starts, deadline = 0, time.monotonic() + 25
@@ -206,8 +260,10 @@ class EngineLink:
                 raise RuntimeError("version")
             raise RuntimeError(str(ev.get("message") or "the talk engine refused the call"))
         capabilities = ev.get("capabilities")
-        if not isinstance(capabilities, list) or wire.CONFIRM_TIMELINE not in capabilities:
+        if not isinstance(capabilities, list) or need not in capabilities:
             call.close()
+            if need == wire.DICTATION:
+                raise RuntimeError("the talk engine needs an update and restart before it can take dictation")
             raise RuntimeError("the talk engine needs an update and restart to support safe voice confirmations")
         self.calls += 1
         return call

@@ -321,6 +321,32 @@ Telegram. The phone hears of it only when the chat does not answer or hands it o
 `done`, `failed`, `leftover` and every other kind are delivered as before, and a ticket
 without `origin_chat` is untouched.
 
+### What a run's environment holds
+
+Every stage (worker, triage, check, verifier, delivery) gets the same environment whether
+launchd ran the tick or someone typed `ustabasi note`, `report` or `show` in a Divan chat or a
+worker's Bash. `wrap.run_env` builds it from a list of names, not from whoever started the
+pass, and the wrapper and the nudge tick are started the same way:
+
+- `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `LANG` and every `LC_*`;
+- every `USTABASI_*` (the state dir, the config, the fakes the tests set);
+- `DIVAN_HOME`, which the delivery stage restarts the daemon from;
+- `SSH_AUTH_SOCK` and `__CF_USER_TEXT_ENCODING`, which macOS gives every process of the
+  login, launchd's included;
+- then the run's own `env` from `cmd.json`: the account (`CLAUDE_CONFIG_DIR`,
+  `USTABASI_ACCOUNT`, `USTABASI_KEYCHAIN_KEY`), the role, `TMPDIR` and `USTABASI_TMP` for
+  the ticket's scratch folder. A `null` there unsets the name: the default account runs
+  without `CLAUDE_CONFIG_DIR`. A paid account's `ANTHROPIC_API_KEY` is still read from the
+  keychain by the wrapper at exec time and never written to the run directory.
+
+Everything else stays behind: a chat's `CLAUDE_CODE_*` session variables (among them
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY` and `CLAUDE_CODE_MESSAGING_TOKEN`), `CLAUDE_EFFORT`,
+`DIVAN_CHAT_ID`, the chat's `TMPDIR`, a `PYTHONPATH` or `VIRTUAL_ENV`. On 6 Dec 2026 #12's
+check ran from a tick started inside a chat, inherited `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and
+failed Divan's own tests three rounds running. `USTABASI_PASS_ENV` (comma-separated names, a
+trailing `*` for a prefix) lets more through; the test suite sets it to `FAKE_*` for its fake
+`claude`, `gh`, `npm` and `xcrun`.
+
 ## State
 
 Everything lives under `~/projects/.ustabasi/` (override with `USTABASI_STATE_DIR`):

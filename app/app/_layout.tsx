@@ -19,6 +19,7 @@ import { alert } from '../src/components/overlay';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { skipLaunch } from '../src/launch';
 import { LanConsent } from '../src/components/lan-consent';
+import { parsePairCode } from '../src/pair';
 
 /** Presented over the page by the app's own sheet (see components/sheet). */
 const SHEET = { presentation: 'transparentModal', animation: 'none', contentStyle: { backgroundColor: 'transparent' } } as const;
@@ -167,13 +168,18 @@ export default function RootLayout() {
    * argument (`xcrun simctl launch <udid> <bundle> -DivanRoute /diagram-fixtures`).
    * iOS puts `-Key value` arguments in the user defaults, which Settings reads.
    * It lets a simulator screenshot reach a fixture screen without `simctl
-   * openurl`, whose "Open in Divan?" prompt nothing headless can answer. */
+   * openurl`, whose "Open in Divan?" prompt nothing headless can answer.
+   * `-DivanPair 'divan://pair?host=…&port=…&token=…'` pairs with a computer
+   * first, without the "Connect?" question, for the same reason. */
   const devRoute = useRef(false);
   useEffect(() => {
     if (!__DEV__ || Platform.OS !== 'ios' || !ready || devRoute.current) return;
     devRoute.current = true;
     const route = Settings.get('DivanRoute');
-    if (typeof route === 'string' && route.startsWith('/')) setTimeout(() => router.push(route as never), 300);
+    const go = () => { if (typeof route === 'string' && route.startsWith('/')) setTimeout(() => router.push(route as never), 300); };
+    const pairing = Settings.get('DivanPair');
+    const cfg = typeof pairing === 'string' ? parsePairCode(pairing) : null;
+    if (cfg) useStore.getState().addHost(cfg).then(go, (e) => console.warn('DivanPair', e)); else go();
   }, [ready, router]);
 
   // Without the fonts the system face stands in; a blank app would not.

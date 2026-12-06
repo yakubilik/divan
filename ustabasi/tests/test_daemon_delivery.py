@@ -37,6 +37,10 @@ from ustabasi import config, supervisor  # noqa: E402
 
 SCRIPT = ROOT / "bin" / "deliver-divan-daemon.py"
 FAKEBIN = ROOT / "tests" / "fakebin"
+#: A delivery run gets an allowlisted environment (wrap.run_env); these name the throwaway
+#: Divan the real script restarts, so they are let through on purpose.
+PASS_ENV = ",".join(["FAKE_*", "DIVAN_REPO", "DIVAN_DB", "DIVAN_URL", "DIVAN_LABEL",
+                     "DIVAN_LAUNCHCTL", "DIVAN_NPM", "DIVAN_UP_TIMEOUT"])
 
 CHAT_SCHEMA = """
 CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT DEFAULT 'idle');
@@ -115,6 +119,7 @@ class ScriptCase(unittest.TestCase):
                     "DIVAN_URL": self.daemon.url, "DIVAN_LABEL": "com.example.divan-test",
                     "DIVAN_LAUNCHCTL": str(FAKEBIN / "launchctl"), "DIVAN_NPM": str(FAKEBIN / "npm"),
                     "DIVAN_UP_TIMEOUT": "4",
+                    "USTABASI_PASS_ENV": PASS_ENV,
                     "FAKE_LAUNCHCTL_LOG": str(self.launchctl_log), "FAKE_LAUNCHCTL_DB": str(self.db),
                     "FAKE_NPM_LOG": str(self.npm_log), "FAKE_NPM_DB": str(self.db)}
         for k in ("USTABASI_DELIVERY_FORCE", "FAKE_LAUNCHCTL_EXIT", "FAKE_LAUNCHCTL_NO_START",
@@ -484,6 +489,7 @@ class RealScriptTest(TwoDeliveriesCase):
         self.launchctl_log = self.tmp / "launchctl.jsonl"
         self.env.update({"DIVAN_REPO": str(self.repo), "DIVAN_DB": str(self.chat_db), "DIVAN_URL": self.fake.url,
                          "DIVAN_LABEL": "com.example.divan-test", "DIVAN_UP_TIMEOUT": "4",
+                         "USTABASI_PASS_ENV": PASS_ENV,
                          "DIVAN_LAUNCHCTL": str(FAKEBIN / "launchctl"), "DIVAN_NPM": str(FAKEBIN / "npm"),
                          "FAKE_LAUNCHCTL_LOG": str(self.launchctl_log), "FAKE_LAUNCHCTL_DB": str(self.chat_db),
                          "FAKE_NPM_LOG": str(self.tmp / "npm.jsonl"), "FAKE_NPM_DB": str(self.chat_db)})

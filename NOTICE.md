@@ -35,6 +35,14 @@ covered by this repository's MIT licence; using them elsewhere needs Skola
 Labs' own permission. A pack a person puts in their own daemon's home
 (docs/AGENT-ART.md) is theirs and outside this notice.
 
+## Dictation sounds
+
+`app/assets/sounds/enter_voice_mode.mp3` and `exit_voice_mode.mp3` are the
+start and stop cues of Claude Desktop's own dictation (Anthropic), put in the
+app at its owner's request so dictation sounds the way Claude's does. They are
+not covered by this repository's MIT licence and are Anthropic's; using them
+elsewhere is a question for Anthropic.
+
 ## Code adapted from other projects
 
 - **Hermes Agent** (Nous Research, MIT): the routine scheduler's contract and

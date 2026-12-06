@@ -18,6 +18,9 @@ export interface TalkStart {
   lang: string;
   /** Development only: a 16 kHz mono WAV to send instead of the microphone. */
   audioFile?: string | null;
+  /** `dictate`: words back into the text box, nothing said (docs/PROTOCOL.md,
+   *  "Dictation"). A call when left out. */
+  mode?: 'call' | 'dictate';
 }
 
 /** What the phone measured over one call. Times are milliseconds from the
@@ -44,7 +47,16 @@ export type TalkEvent = { line: number } & (
   | { type: 'open'; chatId: string; requestId?: string | null }
   | { type: 'level'; mic: number; out: number }
   | { type: 'numbers'; numbers: TalkNumbers }
-  | { type: 'ended'; reason: string; message?: string | null; numbers: TalkNumbers });
+  | { type: 'ended'; reason: string; message?: string | null; numbers: TalkNumbers }
+  /** Dictation: the microphone is open and the start sound is playing; `ms`
+   *  since the tap reached the native side. */
+  | { type: 'listening'; ms: number }
+  /** Dictation: words of phrase `n`, a preview or its final text. `ms`, on a
+   *  final, is from the end of the phrase at the microphone to its words here. */
+  | { type: 'words'; n: number; text: string; final: boolean; ms?: number }
+  /** Dictation: a start or stop sound has played out. `ms`: from the tap to
+   *  its start; `played_ms`: how long it took to play. */
+  | { type: 'cue'; name: 'start' | 'stop'; ms: number; played_ms: number });
 
 interface Native {
   start(options: TalkStart): Promise<number>;
@@ -54,6 +66,8 @@ interface Native {
   setSpeaker(on: boolean): void;
   setUrl(url: string): void;
   confirm(yes: boolean, id: string): void;
+  end?(line: number | null): void;
+  setCues?(start: string, stop: string): void;
   addListener(name: 'talk', fn: (e: TalkEvent) => void): { remove(): void };
 }
 
@@ -69,6 +83,15 @@ const native: Native | null = (() => {
 
 /** Whether this build can make a call at all. */
 export const talkAvailable = native !== null && typeof native.setStartAllowed === 'function';
+
+/** Whether this build can dictate through the call's audio path. */
+export const dictationAvailable = talkAvailable && typeof native?.end === 'function' && typeof native?.setCues === 'function';
+
+/** The start and stop sounds, as the bundle resolved them, decoded ahead of
+ *  the first tap. */
+export function setDictationCues(start: string, stop: string): void { native?.setCues?.(start, stop); }
+/** Tap the microphone off: the stop sound, the last words, then `ended`. */
+export function endDictation(line: number | null = null): void { native?.end?.(line); }
 
 /** Start a call; resolves with its line id. A call already up is ended first. */
 export function startTalk(options: TalkStart): Promise<number> {

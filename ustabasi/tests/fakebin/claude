@@ -30,6 +30,7 @@ Role comes from USTABASI_ROLE (set by the supervisor). Behaviour knobs via env:
   FAKE_SETTLE_QUOTE  = with owner_settles: the words it quotes as settling the criterion
                        (default "Leave it for now")
   FAKE_LIMIT_TYPE    = five_hour | seven_day, on a limit_real rejection (default five_hour)
+  FAKE_ENV_DUMP      = any role: append {"role", "env"} as one JSON line to this file
   FAKE_MERGE_BREAKS_CHECK = with merge_fix: resolve the conflict, but break verify_cmd doing it
   FAKE_MOVE_BASE     = with merge_fix: in the first N merge rounds, a human commits another
                        conflicting feature.txt on the base right after the round resolved it
@@ -70,6 +71,12 @@ import time
 
 role = os.environ.get("USTABASI_ROLE", "worker")
 mode = os.environ.get("FAKE_WORKER_MODE", "ok")
+
+# FAKE_ENV_DUMP: append this run's role and whole environment, one JSON line, to that file
+# (test_run_env proves what a stage inherits from whoever ran the tick)
+if os.environ.get("FAKE_ENV_DUMP"):
+    with open(os.environ["FAKE_ENV_DUMP"], "a") as _f:
+        _f.write(json.dumps({"role": role, "env": dict(os.environ)}) + "\n")
 
 
 def read_message():

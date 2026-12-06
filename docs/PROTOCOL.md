@@ -828,6 +828,44 @@ Rules for a client:
 * **Come back.** A socket that closes without `bye` is a network that blinked:
   dial again with `resume`, and keep the microphone open meanwhile.
 
+### Dictation
+
+The same socket and the same audio carry dictation into a text box
+(`daemon/divan/talk/dictation.py`; docs/TALK.md, "Dictation"). A `hello` with
+`mode: "dictate"` opens one instead of a call: nothing is said back, no
+answering model is started, and the computer only sends words.
+
+    {t: "hello", v: 1, mode: "dictate", lang, codecs, chat_id?}
+
+`chat_id` is the chat the words are for; its title and the computer's projects
+are given to the recogniser as names to spell. A phone dictates into one box
+at a time: a second dictation from the same device ends the first
+(`replaced`). A dictation is not taken up again after a lost socket; there is
+no `resume`. It needs `talk: true` in `host.status`, like a call.
+
+Phone to daemon: audio frames as in a call (up, 16 kHz), and
+
+| `t` | fields | meaning |
+|---|---|---|
+| `end` | | the microphone was tapped off. What is being said is finished at once; every final phrase follows, then `done` |
+| `ping` | `{n}` | answered with `pong {n}` |
+| `bye` | | stop now, without the last words |
+
+Daemon to phone:
+
+| `t` | fields | meaning |
+|---|---|---|
+| `ready` | `{call, codec, up_rate, frame_ms, lang, mode: "dictate", v, open_ms}` | audio may flow; `open_ms` is how long the daemon took to open it |
+| `state` | `{s}` | `hearing` while a phrase is being spoken, `listening` between phrases |
+| `words` | `{n, text, final, eos_t?, dropped?}` | words of phrase `n` (1, 2, ... in the order spoken). `final: false` is a preview of a phrase still being spoken, replaced by the next one for the same `n`. `final: true` is the phrase's text, sent once and in order; `eos_t` is the capture-clock time its speech ended, and an empty `text` with `dropped` is a phrase that held no words (`noise_phrase`, `no_speech`, `too_short`, ...) |
+| `done` | `{phrases}` | after `end`: every final has been sent; the socket closes |
+| `error` | `{message}` | the dictation cannot go on (the talk engine is missing or of an older version); the socket closes |
+
+Rules for a client: a final is never replaced, so text built from finals
+stays as it is and only the previews after it change. Frames heard before
+`ready` are worth keeping and sending once it comes, with their own `t_ms`:
+people start talking at the start sound, not when the socket is up.
+
 ## HTTP: the LAN door
 
 With `"lan"` in `bind`, `host.status` carries `lan: ["192.168.x.y"]` and the
