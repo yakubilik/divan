@@ -1,5 +1,6 @@
 /** One product's board, checked without a phone: the four columns, the mark on a
- *  card, the machine it runs on, and what Done is allowed to draw.
+ *  card, the machine it runs on, and what Done is allowed to draw; then the
+ *  company board the Board button opens (its items: test-board-item.cjs).
  *  Run: node scripts/test-board.cjs  (also folded into test-ustabasi.cjs.)
  */
 const path = require('path');
@@ -180,67 +181,153 @@ const ids = (list) => list.map((i) => i.card.id).join(',');
   );
 }
 
-// ── 5 · the page itself, in both themes ─────────────────────────────────────
+// ── 5 · the way in ──────────────────────────────────────────────────────────
 
+const F = require('./board-fixture.cjs');
 const Dashboard = require(path.join(root, 'app/dashboard.tsx')).Dashboard;
+const Board = require(path.join(root, 'app/board.tsx')).default;
+const { Shell } = require(path.join(root, 'src/components/shell.tsx'));
 
-function draw(scheme, hosts, params) {
+function stand(state, params = {}) {
   R.store.reset();
   R.params.reset();
   R.nav.reset();
-  R.store.set({
-    hosts: hosts.map((e) => ({ id: e.id, name: e.name })),
-    divan: Object.fromEntries(hosts.map((e) => [e.id, e.state])),
-    host: hosts.length ? { id: hosts[0].id } : null,
-    conn: 'online', loadDivan() {}, ustabasi: null, ustabasiOld: false, loadUstabasi() {},
-  });
+  R.store.set(state);
   R.params.set(params);
-  return R.render(scheme, h(Dashboard));
+}
+const hosts = (list, doors) => ({
+  hosts: list.map((e) => ({ id: e.id, name: e.name })), host: { id: list[0].id }, activeHostId: list[0].id,
+  divan: Object.fromEntries(list.map((e) => [e.id, e.state])), boardDoors: doors,
+  conn: 'online', loadDivan() {}, ustabasi: null, ustabasiOld: false, loadUstabasi() {},
+});
+
+{
+  // A computer that only relays, with no products of its own: the button is
+  // about the board, never about what is on this computer.
+  const EMPTY = paired('h9', 'own', { reachable: true, at: NOW, snapshot: snapshot('own', {}) });
+  const line = (doors) => { stand(hosts([EMPTY], doors)); R.render('dark', h(Shell, { place: 'chat' })); return R.presses().map((p) => p.label); };
+  const none = line({});
+  const there = line({ h9: 'relay' });
+  R.presses().find((p) => p.label === 'bdBoard').press();
+  checks.push(['one press on the line over the chat list opens the board, next to Machine, with no products on the paired computer',
+    there.indexOf('bdBoard') === there.indexOf('tabMachine') - 1 && eq(R.nav.pushed(), ['/board']) && !none.includes('bdBoard')]);
+
+  const order = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  checks.push(['with several boards the first computer in the phone\u2019s order is read, until another is picked, and a product opens where it is',
+    B.boardHost(order, { b: 'relay', c: 'home' }) === 'b' && B.boardHost(order, { b: 'relay', c: 'home' }, 'c') === 'c'
+    && B.boardHost(order, {}) === null && B.boardHostFor(order, { a: 'home', c: 'home' }, { c: 'quire-on-c' }) === 'c'
+    && B.boardHostFor(order, { b: 'relay' }, { a: 'x' }) === 'b']);
 }
 
-/** The same studio, whose Quire has a Plane project: the board is that page. */
-const PLANE = 'http://thinkpad:8090/skola/projects/p1/issues/';
-const PLANED = { ...STUDIO, state: { ...STUDIO.state, snapshot: { ...STUDIO.state.snapshot,
-  projects: STUDIO.state.snapshot.projects.map((p) => (p.slug === 'quire' ? { ...p, plane: PLANE } : p)) } } };
+{
+  /** The same studio, whose Quire has a Plane project: the board is not that page. */
+  const PLANE = 'http://thinkpad:8090/skola/projects/p1/issues/';
+  const PLANED = { ...STUDIO, state: { ...STUDIO.state, snapshot: { ...STUDIO.state.snapshot,
+    projects: STUDIO.state.snapshot.projects.map((p) => (p.slug === 'quire' ? { ...p, plane: PLANE } : p)) } } };
+  stand(hosts([PLANED, MINI], { h1: 'home' }), { project: 'quire' });
+  R.render('dark', h(Dashboard));
+  R.presses().filter((p) => p.text.includes('bdBoard'))[0].press();
+  const pressed = R.nav.pushed();
+  stand(hosts([PLANED, MINI], { h1: 'home' }), { project: 'quire', tab: 'board', col: 'queued' });
+  const linked = R.render('dark', h(Dashboard));
+  checks.push(['a product\u2019s Board face is the company board on that product, pressed or by its old address, and no web view',
+    eq(pressed, ['/board?host=h1&project=quire']) && !linked.includes('data-webview')
+    && eq(R.nav.replaced(), ['/board?host=h1&project=quire&col=queued'])]);
 
-/** Every state the board face can be in, which the last check of the loop renders. */
-const BOARDS = {
-  'a product whose machine has a Plane': [[PLANED, MINI], { project: 'quire', tab: 'board' }],
-  'a product on a machine with no Plane': [[STUDIO], { project: 'quire', tab: 'board' }],
-  'a product whose only machine has gone quiet': [[MINI], { project: 'quire', tab: 'board' }],
-  'a machine that has never answered': [[STUDIO, NEVER], { project: 'quire', tab: 'board' }],
-  'a project that is no longer in the view': [[STUDIO], { project: 'gone', tab: 'board' }],
-  'nothing paired at all': [[], { project: 'quire', tab: 'board' }],
-};
+  // Plane is no longer opened from there, and still works where it is.
+  const { PlaneBoard } = require(path.join(root, 'src/components/plane.tsx'));
+  checks.push(['the merged product still carries the Plane page of whichever machine has one, and its page still draws',
+    M.project(M.merge([MINI, PLANED], NOW), 'quire').plane === PLANE && M.project(M.merge([STUDIO], NOW), 'quire').plane === ''
+    && R.render('dark', h(PlaneBoard, { url: PLANE })).includes(`data-webview="${PLANE}"`)]);
+}
 
-checks.push(['the merged product carries the Plane page of whichever machine has one',
-  M.project(M.merge([MINI, PLANED], NOW), 'quire').plane === PLANE
-  && M.project(M.merge([STUDIO], NOW), 'quire').plane === '']);
+// ── 6 · the company board ───────────────────────────────────────────────────
 
-for (const scheme of ['dark', 'light']) {
-  const board = draw(scheme, [PLANED, MINI], { project: 'quire', tab: 'board' });
-  const none = draw(scheme, [STUDIO], { project: 'quire', tab: 'board' });
+const refs = (list) => list.map((i) => i.seq);
+const board = (scheme, state, params) => { stand(state, params); return R.render(scheme, h(Board)); };
+
+{
+  const snap = F.snapshot();
+  const at = (col, filter = B.NO_FILTER) => B.columnView(snap, 'p1', filter, col);
   checks.push(
-    [`${scheme}: the board is the product's Plane page, in a web view`,
-      board.includes(`data-webview="${PLANE}"`) && !board.includes('>bdInProgress<')],
-    [`${scheme}: a product with no Plane says so instead of drawing an empty page`,
-      none.includes('>plNone<') && !none.includes('data-webview')],
-    [`${scheme}: the segment is still Overview, Board and Chats`,
-      board.includes('>overview<') && board.includes('>bdBoard<') && board.includes('>pjChats<')],
-    [`${scheme}: every state of the board renders`,
-      Object.values(BOARDS).every(([hosts, params]) => /tabChat|>divan</.test(draw(scheme, hosts, params)))],
+    ['four columns with their counts: what is being checked is in progress, a cancelled item is folded under Done',
+      eq(at('in_progress').chips.map((c) => [c.label, c.count]),
+         [['boBacklog', 3], ['bdQueued', 1], ['boInProgress', 3], ['bdDone', 2]])
+      && eq(refs(at('in_progress').items), [66, 68, 65]) && eq(refs(at('done').items), [48, 49])
+      && eq(refs(at('done').cancelled), [47]) && !at('queued').cancelled.length],
+    ['a filter narrows the cards and the counts, and one on the state leaves only its columns',
+      eq(refs(at('in_progress', { ...B.NO_FILTER, labels: ['identity'], assignee: [B.AGENT] }).items), [66, 68])
+      && eq(at('in_progress', { ...B.NO_FILTER, state: ['queued'] }).chips.map((c) => c.key), ['queued'])
+      && at('in_progress', { ...B.NO_FILTER, state: ['queued'] }).on === 'queued'
+      && eq(refs(at('ice_box', { ...B.NO_FILTER, assignee: [B.NOBODY] }).items), [69, 64])],
+    ['the switcher lists the products, and the holding place only while something waits in it',
+      eq(B.products(snap).map((p) => p.id), ['p1', 'p2']) && B.productOn(snap, 'hush').id === 'p2' && B.productOn(snap, 'gone').id === 'p1'
+      && eq(B.products(F.snapshot('yakup', { items: [F.item(1, 'x', { project: 'p0' })] })).map((p) => p.id), ['p1', 'p2', 'p0'])],
+  );
+
+  // The same board a poll later: 66 went to Done, 70 came in above everything.
+  const moved = F.snapshot('yakup', { rev: 8, items: [F.item(70, 'New', { position: -1, status: 'running' }),
+    ...F.ITEMS.map((i) => (i.seq === 66 ? { ...i, column: 'done', asking: false, status: 'verified' } : i))] });
+  const now = B.tookBoard(snap, moved);
+  const was = B.holding(null, 'k', at('in_progress'), snap.items);
+  const next = B.columnView(now, 'p1', B.NO_FILTER, 'in_progress');
+  checks.push(
+    ['a poll moves no card: one that left stays where it was with its new state, one that came in goes last, until something is picked',
+      eq(refs(B.heldItems(B.holding(was, 'k', next, now.items).ids, now.items)), [66, 68, 65, 70])
+      && eq(refs(B.heldItems(B.holding(was, 'another column', next, now.items).ids, now.items)), [70, 68, 65])
+      && B.stateIcon(now.items.find((i) => i.seq === 66)) === 'done'],
+    ['and what did not change is the same object, so it is not drawn again',
+      now.items.find((i) => i.seq === 68) === snap.items.find((i) => i.seq === 68) && B.tookBoard(now, { rev: 8, same: true }) === now],
   );
 }
 
-// ── 6 · the way in ──────────────────────────────────────────────────────────
+for (const scheme of ['dark', 'light']) {
+  const t = K.tokensFor(scheme);
+  const page = board(scheme, F.store().state);
+  const styles = R.styles(page);
+  const chips = R.presses().filter((p) => /^(boBacklog|bdQueued|boInProgress|bdDone) \d+$/.test(p.label ?? ''));
+  const cards = R.presses().filter((p) => /^QUI-/.test(p.text));
+  cards[0].press();
+  const round = styles.filter((s) => s.width === 28 || (s.height === 28 && s.borderRadius === 14));
+  checks.push(
+    [`${scheme}: the product\u2019s name, the four chips with the open one filled, and that column\u2019s cards only`,
+      page.includes('>Quire<') && eq(chips.map((c) => c.label), ['boBacklog 3', 'bdQueued 1', 'boInProgress 3', 'bdDone 2'])
+      && styles.filter((s) => s.height === 36 && s.backgroundColor === t.ink).length === 1
+      && eq(cards.map((c) => c.text.slice(0, 6)), ['QUI-66', 'QUI-68', 'QUI-65'])
+      && eq(R.nav.pushed(), ['/board-item/i66?host=h1'])],
+    [`${scheme}: the icon chips are true circles of 28, and only the item that waits for somebody has the amber edge`,
+      round.length === 5 && round.every((s) => s.width === 28 && s.height === 28 && s.borderRadius === 14)
+      && styles.filter((s) => s.borderColor === t.amberRing && s.padding === 15).length === 1],
+  );
+}
 
 {
-  const face = draw('dark', [PLANED], { project: 'quire' });
-  R.presses().filter((p) => p.text.includes('bdBoard'))[0].press();
+  // The whole of quick create, as the request it becomes.
+  const admin = F.snapshot(), sam = F.snapshot('sam');
+  const d = (snap, o) => ({ ...B.newItem(snap, 'p1'), title: ' Fix  the   mail ', ...o });
+  const turkish = `Mail${String.fromCharCode(0x131)}`;
   checks.push(
-    ['the Overview is what a product opens on, and the Board is one tap away',
-      !face.includes('data-webview') && R.params.get().tab === 'board'
-      && draw('dark', [PLANED], { project: 'quire', tab: 'board' }).includes('data-webview')]);
+    ['a new item is the caller\u2019s in the backlog; the agent\u2019s starts in the queue; anybody but the admin has the backlog only',
+      eq(B.createOf(admin, d(admin)), { project_id: 'p1', title: 'Fix the mail', summary: '', priority: 'medium', labels: [],
+        column: 'ice_box', assignee: { kind: 'person', key: 'yakup' } })
+      && B.createOf(admin, d(admin, { agent: true })).column === 'queued'
+      && B.createOf(sam, d(sam, { agent: true, column: 'queued' })).column === 'ice_box'
+      && eq(B.landings(sam, false), ['ice_box']) && B.createOf(sam, d(sam, { title: ' ' })) === null],
+    ['the English title is asked for only when the agent\u2019s item is not in English, and sent as it was written',
+      !B.asksEnglish(d(admin, { title: turkish })) && !B.asksEnglish(d(admin, { agent: true }))
+      && B.asksEnglish(d(admin, { agent: true, title: turkish }))
+      && B.createOf(admin, d(admin, { agent: true, title: turkish, english: 'Mail' })).ticket_title === 'Mail'
+      && B.createOf(admin, d(admin, { agent: true, title: turkish, english: turkish })) === null],
+  );
+}
+
+{
+  // Every state the screen can be in has an answer.
+  const none = board('dark', F.store({ door: null, snap: null }).state);
+  const loading = board('dark', F.store({ snap: null }).state);
+  const down = board('dark', { ...F.store({ snap: null }).state, boards: { h1: { snap: null, error: 'the company board cannot be reached' } } });
+  checks.push(['no board, a board not read yet and one that does not answer are three different pages',
+    none.includes('>plNone<') && !loading.includes('>plNone<') && down.includes('>the company board cannot be reached<')]);
 }
 
 R.store.reset();
