@@ -115,7 +115,8 @@ async function press(key) {
     : { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' };
   await page('Input.dispatchKeyEvent', { type: 'keyDown', ...k });
   await page('Input.dispatchKeyEvent', { type: 'keyUp', ...k, text: undefined });
-  await evaluate('await new Promise((r) => setTimeout(r, 80));');
+  // Long enough for the card to fold away (300 ms) when the key closed it.
+  await evaluate('await new Promise((r) => setTimeout(r, 420));');
 }
 
 const state = () => evaluate(`

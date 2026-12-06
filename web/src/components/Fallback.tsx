@@ -18,6 +18,7 @@
  *  boundary that goes black with it.
  */
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { t } from '../lib/i18n';
 
 interface State {
   error: Error | null;
@@ -49,11 +50,10 @@ export class Fallback extends Component<{ children: ReactNode }, State> {
         font: '400 14px/1.5 -apple-system, system-ui, sans-serif',
       }}>
         <div style={{ fontSize: 24, fontWeight: 600, letterSpacing: '-.02em' }}>
-          The panel stopped.
+          {t('fallbackThePanelStopped')}
         </div>
         <div style={{ maxWidth: 560, opacity: 0.75 }}>
-          Something it drew threw an error, so it put itself down rather than
-          showing half a screen. The daemon and your chats are untouched.
+          {t('fallbackSomethingItDrewThrew')}
         </div>
         <pre style={{
           maxWidth: 560, margin: 0, padding: '10px 12px', overflow: 'auto',
@@ -62,7 +62,7 @@ export class Fallback extends Component<{ children: ReactNode }, State> {
         }}>{`${error.name}: ${error.message}${info ? `\n${info}` : ''}`}</pre>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <button type="button" onClick={() => window.location.reload()} style={BTN}>
-            Reload
+            {t('fallbackReload')}
           </button>
           <button
             type="button"
@@ -75,7 +75,7 @@ export class Fallback extends Component<{ children: ReactNode }, State> {
             }}
             style={{ ...BTN, opacity: 0.8 }}
           >
-            Forget this browser’s state and start over
+            {t('fallbackForgetThisBrowserS')}
           </button>
         </div>
       </div>

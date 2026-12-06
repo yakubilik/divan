@@ -47,7 +47,7 @@ createRoot(root).render(
         <span>icons: search · check · plus</span>
       </div>
       <Overview view={view} project={null} onProject={() => {}}
-        composer={<Composer view={view} onAsk={async () => {}} onOptions={() => {}} />} />
+        composer={<Composer view={view} onAsk={async () => {}} />} />
     </div>
   </Shell>,
 );

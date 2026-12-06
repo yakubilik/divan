@@ -117,7 +117,7 @@ async def call(text: str, system: str, env: dict[str, str], *,
     never a fallback to another provider. `recap` asks through here too."""
     if provider not in ("claude", "codex"):
         return None
-    cli = tools.find_cli(provider)
+    cli = await tools.find_cli_async(provider)
     if not cli:
         return None
     # An empty folder to run in: a project's CLAUDE.md is no part of the question.

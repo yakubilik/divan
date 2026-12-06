@@ -22,6 +22,7 @@ import { talkOf, type Flight } from '../lib/work';
 import { ExecutorBadge, Panel, PanelHead, Pill } from '../ui/divan';
 import { mono } from '../ui/kit';
 import { DictatingComposer } from './Mic';
+import { t as tl } from '../lib/i18n';
 
 const RIGHT = 24;
 const BOTTOM = 22;
@@ -85,7 +86,7 @@ export function WorkChat({ f, machine, onClose, onSent }: {
       setText('');
       onSent?.(f.host);
     } catch (e: any) {
-      setError(e?.message ?? 'That did not reach the computer');
+      setError(e?.message ?? tl('chatPaneThatDidNotReach'));
     } finally {
       setBusy(false);
     }
@@ -114,7 +115,7 @@ export function WorkChat({ f, machine, onClose, onSent }: {
         foot={(
           <DictatingComposer
             hostKey={f.host}
-            placeholder={busy ? 'Sending…' : `Reply to ${talk.who}…`} value={text}
+            placeholder={busy ? tl('askingSending') : tl('askingReplyTo', { who: talk.who })} value={text}
             onChange={setText}
             onSend={() => { const words = text.trim(); if (words) void answer(words); }}
           />
@@ -127,16 +128,16 @@ export function WorkChat({ f, machine, onClose, onSent }: {
           <div data-work-answers="" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {talk.answers.map((words, i) => (
               <Pill key={words} label={words} face={i === 0 ? 'amber' : 'outline'}
-                title={`Answer ${talk.who}: ${words}`} onClick={() => void answer(words)} />
+                title={tl('askingAnswer', { who: talk.who, words })} onClick={() => void answer(words)} />
             ))}
           </div>
         )}
         {mine.map((words) => (
           <div key={words} data-work-sent="" style={{ ...mono, fontSize: 11, color: T.ink3 }}>
-            {STATE_MARK.done} sent · {words}
+            {tl('sessionsSent', { done: STATE_MARK.done, words })}
           </div>
         ))}
-        {!!error && <div style={{ ...mono, fontSize: 11, color: T.red }}>not sent · {error}</div>}
+        {!!error && <div style={{ ...mono, fontSize: 11, color: T.red }}>{tl('askingNotSent', { error })}</div>}
         <div ref={end} />
       </Panel>
     </div>

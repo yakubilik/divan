@@ -124,6 +124,18 @@ const ready = (async () => {
       got === 'agent:Health Coach🩺[h1] | loose:Daily[h2,h3]']);
   }
 
+  // ── a heading stays put when one of its chats moves ──────────────────────
+  {
+    const order = (zetaAt) => web.sections([
+      chat('p1', 'Plan', { project_id: 'pa', project: 'Alpha', updated_at: NOW - 600 }),
+      chat('p2', 'Ship', { project_id: 'pz', project: 'Zeta', updated_at: zetaAt }),
+    ], [], 'h', false, NOW).filter((x) => x.kind === 'project').map((x) => x.title).join(' | ');
+    const before = order(NOW - 900);
+    const after = order(NOW - 5);
+    checks.push([`product headings stand by name, not by their newest chat: one answering does not move it — ${before} / ${after}`,
+      before === 'Alpha | Zeta' && after === before]);
+  }
+
   // ── what the web has always drawn for this fixture ──────────────────────
   const studio = readWeb(webList(STUDIO, 'h1', {}));
   const pinned = show(studio) === [
@@ -226,6 +238,8 @@ const ready = (async () => {
     }
     return out;
   };
+  // The two labels below are read as a person hears them: in words, not keys.
+  R.words.real();
   let markup = stage(undefined);
   const drawn = layout();
   const expect = readWeb(webList(STUDIO, 'h1', {}));
@@ -242,8 +256,10 @@ const ready = (async () => {
   const offered = webList(STUDIO, 'h1', {}).filter((s) => web.newChatIn(s, [{ path: '/Users/y/r/quire', name: 'quire' }]).offered).map((s) => s.title);
   checks.push([`driven: a heading carries the web's + where the web offers one (${plus.join(', ')}) and a group its ... (${dots.join(', ')})`,
     plus.join() === offered.join() && dots.join() === 'Ops,Quire,Divan' && !plus.includes('Archive')]);
+  R.words.keys();
+  markup = stage(undefined);
 
-  const card = R.presses().find((p) => p.label === 'Whose chats');
+  const card = R.presses().find((p) => p.label === 'clWhoseChats');
   const cardText = card?.text ?? '';
   const noTheirs = !/Brother notes|Ops budget/.test(markup);
   R.menus.reset();
@@ -254,7 +270,7 @@ const ready = (async () => {
   const picked = prefsSet.at(-1)?.chatPerson?.h1;
   markup = stage('');
   const everyone = layout();
-  const allCard = R.presses().find((p) => p.label === 'Whose chats')?.text ?? '';
+  const allCard = R.presses().find((p) => p.label === 'clWhoseChats')?.text ?? '';
   checks.push([`driven: the person card shows this phone's person and count (${cardText}), lists only theirs, offers ${items.join(' / ')}, a pick is kept per computer (${picked}), and Everyone lists both (${allCard})`,
     /^Yakup12$/.test(cardText) && noTheirs && items[0] === 'Everyone · 15' && items.includes('Bedriyan · 3') && picked === 'Bedriyan'
       && /^Everyone15$/.test(allCard) && /Brother notes/.test(markup)
@@ -266,7 +282,7 @@ const ready = (async () => {
   R.render('light', h(Chats, {}));
   const plain = layout().map((s) => `${s.title} ${s.count}`).join(' | ');
   checks.push([`driven: one person on the computer draws no person card, and the plain list is the web's (${plain})`,
-    !R.presses().some((p) => p.label === 'Whose chats') && plain === 'Chats 2 | Archive 1']);
+    !R.presses().some((p) => p.label === 'clWhoseChats') && plain === 'Chats 2 | Archive 1']);
 
   // ── the list's lights: one file kept twice, and drawn from the chat ──────
   const WEB_LIGHT = path.join(root, '..', 'web/src/lib/light.ts');

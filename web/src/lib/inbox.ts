@@ -10,6 +10,7 @@
 import { create } from 'zustand';
 import { queueNotices, type QueueNotice } from './actions';
 import { useFleet } from './fleet';
+import { t } from './i18n';
 
 export interface Notice extends QueueNotice { host: string }
 
@@ -92,8 +93,8 @@ export function chatOfTicket(items: Notice[], host: string, ticket: number | nul
 /** What a notice says, said for a list: the ticket's title, and the kind as a
  *  word. The queue's own headline ("#111 ✅ … — done") repeats both. */
 export const KIND_WORD: Record<string, string> = {
-  done: 'done', blocked: 'asks you', failed: 'failed', reminder: 'still waiting',
-  limit: 'usage limit', deadline: 'past its deadline', deadman: 'queue stopped',
+  done: 'done', get blocked() { return t('chatPaneAsksYou'); }, failed: 'failed', get reminder() { return t('inboxStillWaiting'); },
+  get limit() { return t('inboxUsageLimit'); }, get deadline() { return t('inboxPastItsDeadline'); }, get deadman() { return t('inboxQueueStopped'); },
 };
 
 /** A browser notification, when the reader allowed them. A click brings the

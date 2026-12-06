@@ -18,6 +18,7 @@ import * as Haptics from 'expo-haptics';
 import { em, family, useColors, type Palette } from '../theme';
 import { brandChanges } from '../brand';
 import { useStore, useT } from '../store';
+import { locale as appLocale, t as tl } from '../i18n';
 import { Icon, SelectableText, Spinner, Text } from './ui';
 import { FileChip, ImageGroup, VideoBubble, VoiceBubble } from './media';
 import { CodeBlock } from './code';
@@ -28,6 +29,8 @@ import { fenceLang, fenceView, markClosedFences } from '../mermaid';
 import { isPhoto } from '../media-size';
 import type { Attachment } from '../store';
 import { ticketNotice, type TicketNotice } from '../notice';
+import { NOTICE_ROW, STACK_GAP, type RowStatus } from '../task-row';
+import { DetailLine, TaskRow } from './task-row';
 import type { OutState } from '../outbox';
 
 export function UserBubble({ text, attachments, queued, onTicket, out, onOut }: {
@@ -98,41 +101,27 @@ const NOTICE_TONE = {
 
 /** A ticket that ended, told to the chat that filed it (`src/notice.ts`).
  *
- *  One line — state, number, title — and a tap opens the report under it, the
- *  same as the web's. The paragraph that tells the agent what to do is part of
- *  the stored message and of what the agent read; it is not drawn at all. */
-export function TicketNoticeRow({ notice, queued, onTicket }: { notice: TicketNotice; queued?: boolean; onTicket?: (n: number) => void }) {
+ *  One capsule row — its badge, title, number and pill — and a tap drops the
+ *  report out under it, the same as the web's. The paragraph that tells the
+ *  agent what to do is part of the stored message and of what the agent read;
+ *  it is not drawn at all. */
+export function TicketNoticeRow({ notice, queued, onTicket, index = 0 }: {
+  notice: TicketNotice; queued?: boolean; onTicket?: (n: number) => void; index?: number;
+}) {
   const c = useColors();
   const T = useT();
-  const [open, setOpen] = useState(false);
-  const tone = NOTICE_TONE[notice.state];
-  const color = c[tone.color];
-  const word = T(tone.word);
+  const word = T(NOTICE_TONE[notice.state].word);
   return (
-    <View style={{ alignSelf: 'stretch', backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: 12, overflow: 'hidden' }}>
-      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${word} #${notice.ticket}: ${notice.title}`}
-        style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 12, opacity: pressed ? 0.6 : 1 })}>
-        <Icon name={tone.icon} size={16} color={color} />
-        <Text style={{ fontSize: 13, fontWeight: '600', color }}>{word}</Text>
-        <Text mono style={{ fontSize: 12, color: c.muted }}>#{notice.ticket}</Text>
-        <Text numberOfLines={1} style={{ flex: 1, fontSize: 13.5, color: c.ink }}>{notice.title}</Text>
-        {queued && <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>}
-        <Icon name={open ? 'expand_less' : 'expand_more'} size={16} color={c.faint} />
-      </Pressable>
-      {open && (
-        <View accessibilityLabel={T('tnReport', { n: notice.ticket })}
-          style={{ borderTopWidth: 1, borderTopColor: c.line, paddingTop: 10, paddingBottom: 12, paddingHorizontal: 12, gap: 8 }}>
-          {notice.report
-            ? <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{withSecrets(notice.report, c)}</SelectableText>
-            : <Text style={{ fontSize: 15, color: c.muted }}>{T('tnNoReport')}</Text>}
-          {notice.facts.length > 0 && (
-            <SelectableText mono style={{ fontSize: 12, lineHeight: 18, color: c.muted }}>{notice.facts.join('\n')}</SelectableText>
-          )}
-          {onTicket && <GoDetails ticket={notice.ticket} onPress={() => onTicket(notice.ticket)} />}
-        </View>
-      )}
-    </View>
+    <TaskRow state={NOTICE_ROW[notice.state]} title={notice.title} meta={`#${notice.ticket}`} word={word} index={index}
+      label={`${word} #${notice.ticket}: ${notice.title}`} regionLabel={T('tnReport', { n: notice.ticket })}
+      after={queued ? <Text mono style={{ fontSize: 11, color: c.faint, flexShrink: 0 }}>{T('tnQueued')}</Text> : undefined}
+      details={[
+        notice.report
+          ? <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{withSecrets(notice.report, c)}</SelectableText>
+          : <Text style={{ fontSize: 15, color: c.muted }}>{T('tnNoReport')}</Text>,
+        ...notice.facts.map((f) => <SelectableText mono style={{ fontSize: 12, lineHeight: 18, color: c.muted }}>{f}</SelectableText>),
+        onTicket ? <GoDetails ticket={notice.ticket} onPress={() => onTicket(notice.ticket)} /> : null,
+      ]} />
   );
 }
 
@@ -313,13 +302,13 @@ function keyTree(nodes: any[], path: string): any[] {
  *  and is safe, so the screen says `🔒 OpenAI key`. */
 const SECRET = /\[secret ([a-z]+) rac-secret-[a-z]+-[0-9a-f]{8}( — not saved)?[^\]]*\]/g;
 const SECRET_NAME: Record<string, string> = {
-  openai: 'OpenAI key', anthropic: 'Anthropic key', github: 'GitHub token', aws: 'AWS key',
-  google: 'Google key', stripe: 'Stripe key', resend: 'Resend key', posthog: 'PostHog key',
-  sentry: 'Sentry token', slack: 'Slack token', telegram: 'Telegram bot token', jwt: 'token',
-  pem: 'private key', secret: 'secret', password: 'password', apppassword: 'app password',
+  get openai() { return tl('secOpenai'); }, get anthropic() { return tl('secAnthropic'); }, get github() { return tl('secGithub'); }, get aws() { return tl('secAws'); },
+  get google() { return tl('secGoogle'); }, get stripe() { return tl('secStripe'); }, get resend() { return tl('secResend'); }, get posthog() { return tl('secPosthog'); },
+  get sentry() { return tl('secSentry'); }, get slack() { return tl('secSlack'); }, get telegram() { return tl('secTelegram'); }, get jwt() { return tl('secJwt'); },
+  get pem() { return tl('secPem'); }, get secret() { return tl('secSecret'); }, get password() { return tl('secPassword'); }, get apppassword() { return tl('secAppPassword'); },
 };
 const secretLabel = (kind: string, unsaved?: string) =>
-  `🔒 ${SECRET_NAME[kind] ?? kind}${unsaved ? ' (not saved)' : ''}`;
+  `🔒 ${SECRET_NAME[kind] ?? kind}${unsaved ? tl('secNotSaved') : ''}`;
 
 /** A user's own message, with each placeholder as a chip inside the text. */
 function withSecrets(text: string, c: Palette): React.ReactNode[] {
@@ -630,8 +619,8 @@ export function TurnFooter({ cost, duration, error, usage, stopReason }: { cost?
   if (stopReason === 'interrupted') parts.push(T('stopped'));
   if (cost != null) parts.push(`$${cost.toFixed(3)}`);
   const tok = usage?.output_tokens ?? usage?.total_tokens;
-  if (cost == null && tok) parts.push(`${tok >= 1000 ? (tok / 1000).toFixed(1) + 'k' : tok} tok`);
-  if (duration != null) parts.push(`${Math.round(duration / 1000)}s`);
+  if (cost == null && tok) parts.push(T('nTok', { n: tok >= 1000 ? (tok / 1000).toFixed(1) + 'k' : tok }));
+  if (duration != null) parts.push(T('durSec', { n: Math.round(duration / 1000) }));
   if (!parts.length) return null;
   return <Text mono style={{ fontSize: 11, color: c.faint }}>{parts.join(' · ')}</Text>;
 }
@@ -646,7 +635,7 @@ export function TurnFooter({ cost, duration, error, usage, stopReason }: { cost?
 export function SwitchNote({ to, until, label, from, window: win, reason }: { to?: string | null; until?: number | null; label?: string; from?: string; window?: string; reason?: string }) {
   const T = useT();
   const c = useColors();
-  const back = until ? new Date(until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
+  const back = until ? new Date(until * 1000).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderBottomWidth: 1, borderColor: c.line, paddingVertical: 7 }}>
       <Icon name="swap_horiz" size={16} color={c.muted} />
@@ -777,37 +766,34 @@ export function FiledRule({ project }: { project: string }) {
   );
 }
 
-/** A card this conversation filed, as the small chip under the message: its
- *  column and its title. A tap opens the card inline, in the chat; only its
- *  Go details button leaves for the ticket. */
-export function CardLink({ ticket, column, title, detail, onPress }: {
-  ticket: number; column: string; title: string; detail?: string; onPress: () => void;
+/** A card this conversation filed, as a capsule row under the message: its
+ *  real status, its title and its number. A tap drops the card open in the
+ *  chat; only its Go details button leaves for the ticket. Several filed in one
+ *  turn stack 8 pt apart and arrive one after another (`index`). */
+export function CardLink({ ticket, column, status, title, detail, onPress, index = 0 }: {
+  ticket: number;
+  /** The word for where it is: its board column, or its status in the queue. */
+  column: string;
+  status: RowStatus;
+  title: string; detail?: string; onPress: () => void; index?: number;
 }) {
   const c = useColors();
   const T = useT();
-  const [open, setOpen] = useState(false);
   return (
-    <View style={{ alignSelf: open ? 'stretch' : 'flex-start', maxWidth: open ? '100%' : '88%', borderRadius: 12, borderWidth: 1,
-                   borderColor: c.line, backgroundColor: c.card, overflow: 'hidden' }}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={`${column}: ${title}`}
-        onPress={() => setOpen((o) => !o)}
-        style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10,
-                                   paddingVertical: 10, paddingHorizontal: 12, opacity: pressed ? 0.6 : 1 })}>
-        <Text mono style={{ fontSize: 11.5, color: c.muted, flexShrink: 0 }}>{column}</Text>
-        <Text numberOfLines={1} style={{ fontSize: 13.5, fontWeight: '500', color: c.ink, flexShrink: 1, flexGrow: open ? 1 : 0 }}>{title}</Text>
-        <Icon name={open ? 'expand_less' : 'expand_more'} size={16} color={c.muted} />
-      </Pressable>
-      {open && (
-        <View accessibilityLabel={T('chCardOpen', { n: ticket })}
-          style={{ borderTopWidth: 1, borderTopColor: c.line, paddingTop: 10, paddingBottom: 12, paddingHorizontal: 12, gap: 8 }}>
-          <Text mono style={{ fontSize: 12, color: c.muted }}>#{ticket} · {column}</Text>
-          <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{title}</SelectableText>
-          {!!detail && <SelectableText style={{ color: c.text2, fontSize: 14, lineHeight: 20 }}>{detail}</SelectableText>}
-          <GoDetails ticket={ticket} onPress={onPress} />
-        </View>
-      )}
-    </View>
+    <TaskRow state={status.state} round={status.round} title={title} meta={`#${ticket}`} word={column} index={index}
+      label={`${column}: ${title}`} regionLabel={T('chCardOpen', { n: ticket })}
+      details={[
+        <DetailLine label={column} meta={`#${ticket}`} />,
+        <SelectableText style={{ color: c.ink, fontSize: 15, lineHeight: 22 }}>{title}</SelectableText>,
+        detail ? <SelectableText style={{ color: c.text2, fontSize: 14, lineHeight: 20 }}>{detail}</SelectableText> : null,
+        <GoDetails ticket={ticket} onPress={onPress} />,
+      ]} />
   );
+}
+
+/** Tickets filed in one turn, stacked. */
+export function TaskStack({ children }: { children: React.ReactNode }) {
+  return <View style={{ alignSelf: 'stretch', gap: STACK_GAP }}>{children}</View>;
 }
 
 /** The one control in an opened ticket that leaves the chat for it. */

@@ -14,6 +14,7 @@
 import type { DivanView, MergedProject } from './divan';
 import type { CliAccount, LimitWindow, Provider, ProviderCatalog } from './protocol';
 import { accountName } from './fields';
+import { t } from './i18n';
 
 // ── @project ────────────────────────────────────────────────────────────────
 
@@ -75,9 +76,9 @@ export function writer(view: Pick<DivanView, 'hosts'>, p: MergedProject | null):
 /** `Good evening.` by the reader's own clock. No name: nothing a computer
  *  reports says who is reading. */
 export function greeting(hour: number): string {
-  if (hour >= 5 && hour < 12) return 'Good morning.';
-  if (hour >= 12 && hour < 18) return 'Good afternoon.';
-  return 'Good evening.';
+  if (hour >= 5 && hour < 12) return t('composeGoodMorning');
+  if (hour >= 12 && hour < 18) return t('composeGoodAfternoon');
+  return t('composeGoodEvening');
 }
 
 /** The one line under the greeting: what needs you, what is working, what is
@@ -86,9 +87,9 @@ export function summary(view: Pick<DivanView, 'totals'>): { key: string; n: numb
   const { needsYou, running, stuck } = view.totals;
   return [
     { key: 'needs', n: needsYou,
-      text: needsYou === 0 ? 'nothing needs you' : needsYou === 1 ? '1 thing needs you' : `${needsYou} things need you` },
-    { key: 'working', n: running, text: running === 0 ? 'nothing working' : `${running} working` },
-    { key: 'stuck', n: stuck, text: stuck === 0 ? 'nothing is stuck' : `${stuck} stuck` },
+      text: needsYou === 0 ? t('composeNothingNeedsYou') : needsYou === 1 ? t('composeOneThingNeedsYou') : t('composeThingsNeedYou', { needsYou }) },
+    { key: 'working', n: running, text: running === 0 ? t('composeNothingWorking') : t('nWorking', { n: running }) },
+    { key: 'stuck', n: stuck, text: stuck === 0 ? t('composeNothingIsStuck') : t('nStuck', { n: stuck }) },
   ];
 }
 
@@ -96,20 +97,20 @@ export function summary(view: Pick<DivanView, 'totals'>): { key: string; n: numb
  *  age of its newest commit. */
 export function quietFor(seconds: number, queued: number): string {
   const days = Math.floor(seconds / 86400);
-  const span = days >= 60 ? `${Math.floor(days / 30)} months`
-    : days >= 14 ? `${Math.floor(days / 7)} weeks` : `${days} days`;
-  return `Quiet for ${span}. ${queued ? `${queued} queued.` : 'Nothing queued.'}`;
+  const span = days >= 60 ? t('nMonths', { n: Math.floor(days / 30) })
+    : days >= 14 ? t('nWeeks', { n: Math.floor(days / 7) }) : t('nDays', { n: days });
+  return t('composeQuietFor', { span, v1: queued ? t('nQueuedSentence', { n: queued }) : t('composeNothingQueued') });
 }
 
 /** A short age for a tile's corner: `14m`, `3h`, `5w`, `2mo`. */
 export function short(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
-  if (s < 3600) return `${Math.max(1, Math.floor(s / 60))}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  if (s < 3600) return t('durM', { n: Math.max(1, Math.floor(s / 60)) });
+  if (s < 86400) return t('durH', { n: Math.floor(s / 3600) });
   const d = Math.floor(s / 86400);
-  if (d < 14) return `${d}d`;
-  if (d < 60) return `${Math.floor(d / 7)}w`;
-  return `${Math.floor(d / 30)}mo`;
+  if (d < 14) return t('durD', { n: d });
+  if (d < 60) return t('durW', { n: Math.floor(d / 7) });
+  return t('durMo', { n: Math.floor(d / 30) });
 }
 
 // ── the four chips ──────────────────────────────────────────────────────────

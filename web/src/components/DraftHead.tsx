@@ -22,6 +22,7 @@ import { fieldChip, fieldRows, type Field } from '../lib/fields';
 import { tilde } from '../lib/format';
 import { modelEffort } from '../lib/model-settings';
 import type { Agent, Chat } from '../lib/protocol';
+import { t } from '../lib/i18n';
 
 type Menu = Field | 'agent';
 
@@ -96,8 +97,8 @@ export function DraftHead({ hostKey, picks, onPicks }: {
   const usual = hostDefaults(prefs, hostKey).lastAgent;
   const hermes = defaultAgent(agents ?? [], usual);
   const agentLabel = picks.agent === undefined
-    ? defaultAgentLabel(agents, usual, 'no agent')
-    : picks.agent === null ? 'no agent'
+    ? defaultAgentLabel(agents, usual, t('draftHeaNoAgent'))
+    : picks.agent === null ? t('draftHeaNoAgent')
       : (agents?.find((a) => a.id === picks.agent)?.label ?? picks.agent);
   const set = (patch: ToldPicks) => { onPicks({ ...picks, ...patch }); setMenu(null); setQuery(''); };
   const toggle = (m: Menu) => { setMenu(menu === m ? null : m); setQuery(''); };
@@ -125,73 +126,73 @@ export function DraftHead({ hostKey, picks, onPicks }: {
       borderBottom: `1px solid ${C.border}`, flexShrink: 0, position: 'relative',
     }}>
       <div className="dv-chatname" style={{ flex: '1 1 0', minWidth: 120 }}>
-        <div style={{ fontSize: 17, fontWeight: 600, lineHeight: '24px', color: C.text }}>New chat</div>
+        <div style={{ fontSize: 17, fontWeight: 600, lineHeight: '24px', color: C.text }}>{t('newChat')}</div>
         <div style={{ fontSize: 12, color: C.mute, marginTop: 2, display: 'flex', gap: 8, alignItems: 'center' }}>
-          <span title={`${name} — the chat opens with these when you send`} style={{
+          <span title={t('draftHeaTheChatOpensWith', { name })} style={{
             minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>{name.replace(/\.local$/, '')}</span>
           {changed && (
             <button type="button" onClick={() => { onPicks({}); setMenu(null); }}
               style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: C.accent, fontSize: 12 }}>
-              back to defaults
+              {t('draftHeaBackToDefaults')}
             </button>
           )}
         </div>
       </div>
       <div className="dv-chatchips" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-        <Drop open={menu === 'agent'} label="Agents"
-          chip={<Chip onClick={() => toggle('agent')} title="Agent">
+        <Drop open={menu === 'agent'} label={t('agentsTab')}
+          chip={<Chip onClick={() => toggle('agent')} title={t('chatDetaAgent')}>
             <Icon path={P.agent} size={12} color={C.mute} /> {agentLabel}
           </Chip>}
           options={[
             ...(agents ?? []).map((a) => ({ value: a.id, label: a.label || a.name })),
-            { value: '', label: 'No agent' },
+            { value: '', label: t('prefsNoAgent') },
           ]}
           value={picks.agent === undefined ? (hermes?.id ?? '') : (picks.agent ?? '')}
-          empty={agents === null ? 'Reading the agents…' : 'No agent installed.'}
+          empty={agents === null ? t('draftHeaReadingTheAgents') : t('draftHeaNoAgentInstalled')}
           onPick={(v) => set({ agent: v || null })} />
-        <Drop open={menu === 'account_id'} label="Accounts" shrink
-          chip={<Chip onClick={() => toggle('account_id')} title="Account this chat will spend" shrink>
+        <Drop open={menu === 'account_id'} label={t('accounts')} shrink
+          chip={<Chip onClick={() => toggle('account_id')} title={t('draftHeaAccountThisChatWill')} shrink>
             <Icon path={P.agent} size={12} color={C.mute} />
             <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {fieldChip('account_id', src)}
             </span>
           </Chip>}
           options={rowsFor('account_id')} value={draft.account_id ?? ''}
-          empty="No sign-in reported yet." onPick={(v) => set({ account_id: v })} />
-        <Drop open={menu === 'model'} label="Models"
-          chip={<Chip onClick={() => toggle('model')} title="Model">
-            <Dot color={C.accent} live /> {fieldChip('model', src) || 'model'}
+          empty={t('draftHeaNoSignInReported')} onPick={(v) => set({ account_id: v })} />
+        <Drop open={menu === 'model'} label={t('draftHeaModels')}
+          chip={<Chip onClick={() => toggle('model')} title={t('modelRow')}>
+            <Dot color={C.accent} live /> {fieldChip('model', src) || t('draftHeaModel')}
           </Chip>}
           options={modelOptions(slot.catalog)} value={modelValue(draft.provider, draft.model)}
-          empty="This computer has not said what it can open a chat on."
+          empty={t('draftHeaThisComputerHasNot')}
           onPick={pickModel} />
         {!!draft.effort && (
-          <Drop open={menu === 'effort'} label="Effort"
-            chip={<Chip onClick={() => toggle('effort')} title="Effort">
+          <Drop open={menu === 'effort'} label={t('effortRow')}
+            chip={<Chip onClick={() => toggle('effort')} title={t('effortRow')}>
               <Icon path={P.bolt} size={12} color={C.mute} /> {draft.effort}
             </Chip>}
             options={rowsFor('effort')} value={draft.effort}
-            empty="No effort levels." onPick={(v) => set({ effort: v })} />
+            empty={t('draftHeaNoEffortLevels')} onPick={(v) => set({ effort: v })} />
         )}
-        <Drop open={menu === 'perm_mode'} label="Permission mode"
-          chip={<Chip onClick={() => toggle('perm_mode')} title="Permission mode"
+        <Drop open={menu === 'perm_mode'} label={t('permRow')}
+          chip={<Chip onClick={() => toggle('perm_mode')} title={t('permRow')}
             tone={draft.perm_mode === 'bypass' ? 'warn' : 'plain'}>
             <Icon path={P.shield} size={12} color={draft.perm_mode === 'bypass' ? C.warn : C.mute} />
             {draft.perm_mode}
           </Chip>}
           options={rowsFor('perm_mode')} value={draft.perm_mode}
-          empty="No permission modes." onPick={(v) => set({ perm_mode: v })} />
-        <Drop open={menu === 'cwd'} label="Folders" shrink
+          empty={t('draftHeaNoPermissionModes')} onPick={(v) => set({ perm_mode: v })} />
+        <Drop open={menu === 'cwd'} label={t('shellFolders')} shrink
           chip={<Chip onClick={() => toggle('cwd')} title={draft.cwd} shrink>
             <Icon path={P.folder} size={12} color={C.mute} />
             <span style={{ ...mono, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {draft.cwd ? fieldChip('cwd', src) : 'folder'}
+              {draft.cwd ? fieldChip('cwd', src) : t('draftHeaFolder')}
             </span>
           </Chip>}
           search={{ value: query, onChange: setQuery }}
           options={rowsFor('cwd')} value={draft.cwd}
-          empty={query ? 'No folder matches.' : 'No folders reported yet.'}
+          empty={query ? t('draftHeaNoFolderMatches') : t('draftHeaNoFoldersReportedYet')}
           onPick={(v) => set({ cwd: v })}
           note={draft.cwd ? tilde(draft.cwd) : undefined} />
       </div>
@@ -219,7 +220,7 @@ function Drop({ open, chip, label, options, value, onPick, empty, shrink, search
           style={{ left: 'auto', right: 0, minWidth: 260, maxWidth: 420, zIndex: 40 }}>
           {!!search && (
             <input autoFocus value={search.value} onChange={(e) => search.onChange(e.target.value)}
-              placeholder="Search folders" aria-label="Search folders"
+              placeholder={t('newChatSearchFolders')} aria-label={t('newChatSearchFolders')}
               style={{
                 margin: '2px 2px 6px', height: 30, padding: '0 8px', borderRadius: 6, outline: 'none',
                 background: C.surface2, border: `1px solid ${C.border}`, color: C.text, font: 'inherit', fontSize: 13,
