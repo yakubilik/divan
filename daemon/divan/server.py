@@ -8,7 +8,9 @@ import json
 import logging
 import mimetypes
 import platform
+import base64
 import hashlib
+import hmac
 import re
 import shutil
 import sqlite3
@@ -17,6 +19,10 @@ import sys
 import time
 import tempfile
 from collections import deque
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from functools import wraps
+from weakref import WeakValueDictionary
 from urllib.parse import unquote, urlsplit
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -37,17 +43,20 @@ from .db import DB
 from . import hermes, secret_share
 from .talk.service import TalkService, can_run as talk_can_run
 from . import lang as langmod
+from . import brand as brandmod
 from . import plane_gateway as plane_gw
 from . import accounts as acct
 from . import pool as poolmod
 from . import usage as usagemod
 from .errors import Err
-from . import agents, projectmarks, tools
+from . import agent_art, agents, projectmarks, tools
 from . import fleet as fleetmod
 from . import link_peer
+from . import preview as previewmod
 from .push import send_push
-from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available
+from .transcribe import transcribe, dictate, warm as transcribe_warm, available as transcribe_available, Busy as TranscriberBusy
 from .transcribe import known as transcribe_known, disable as transcribe_disable
+from . import attachments, config
 from .attachments import KINDS, discard_views, media_type_of, normalize_image, peaks, served_inert, sniff
 from .security import (ACCESS_EMAIL, SOCKET_PEER, ForgedTunnel, PathPolicy, TunnelAccess, TunnelGate,
                        TunnelLock, tunnel_via)
@@ -124,6 +133,31 @@ if isinstance(_TR.get("captcha_push"), str):
     CAPTCHA_PUSH_TEXT["tr"] = _TR["captcha_push"]
 if isinstance(_TR.get("tunnel_push"), dict):
     TUNNEL_PUSH_TEXT["tr"] = {**TUNNEL_PUSH_TEXT["en"], **_TR["tunnel_push"]}
+if isinstance(_TR.get("link_push"), str):
+    LINK_PUSH_TEXT["tr"] = _TR["link_push"]
+
+# The languages a device may ask its notifications to be worded in (`hello`,
+# `device.prefs`). English is the tables above; any other is its pack.
+DEVICE_LANGS = ("en", "tr")
+
+
+def push_words(table: dict, pack_key: str, lang: str | None):
+    """A push text in a device's language: the pack's words for `lang`
+    (`<lang>/daemon/server.json`, key `pack_key`) as they are when the push
+    goes out, else the table's own row for it, else English. A dict merges
+    over English key by key, so a pack that lacks one message still sends it."""
+    en = table["en"]
+    lang = str(lang or "")
+    if lang in ("", "en"):
+        return en
+    got = langmod.load(lang, "daemon/server").get(pack_key) if langmod.valid(lang, "daemon/server") else None
+    if isinstance(en, dict):
+        row = {**en, **table.get(lang, {})}
+        if isinstance(got, dict):
+            row.update({k: v for k, v in got.items() if k in en and isinstance(v, str) and v})
+        return row
+    return got if isinstance(got, str) and got else table.get(lang, en)
+
 
 # How far a client may fall behind before it is cut loose, and how long one
 # write may take before the socket counts as gone.
@@ -139,11 +173,16 @@ if isinstance(_TR.get("tunnel_push"), dict):
 # for what it missed, which is a round trip, not a dead chat.
 OUTBOX_MAX = 1024
 REQUESTS_MAX = 32
+#: Every method a dev server may be asked with through /preview/<port>/.
+PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
 # The largest attachment /upload takes, and the size it is read in.
 UPLOAD_MAX = 100 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
 UPLOAD_OVERHEAD = 1024 * 1024
 UPLOAD_SLOTS = 4
+UPLOAD_WAITERS = 4
+UPLOAD_IDLE_SECONDS = 60
 SEND_TIMEOUT_S = 20.0
 # The longest message sent to a client that asked for parts (`?parts=1`) in
 # one frame. Anything longer goes as consecutive `part` frames of at most this
@@ -313,6 +352,24 @@ def _git_info(path: str) -> dict:
     return info
 
 
+def account_operation(handler):
+    """Serialize credential requests through thread completion and persistence."""
+    @wraps(handler)
+    async def serialized(self, dev, d, *args, **kwargs):
+        account_id = d.get("account_id", "")
+        if not isinstance(account_id, str):
+            raise Err("account_gone", "that account was removed")
+        if account_id not in self.accounts:
+            return await handler(self, dev, d, *args, **kwargs)
+        # A waiter keeps a strong reference, but arbitrary/deleted IDs must not
+        # leave permanent entries in this request-controlled map.
+        locks = self.__dict__.setdefault("_account_locks", WeakValueDictionary())
+        lock = locks.setdefault(account_id, asyncio.Lock())
+        async with lock:
+            return await acct.complete_on_cancel(handler(self, dev, d, *args, **kwargs))
+    return serialized
+
+
 class Server:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -342,6 +399,7 @@ class Server:
         self.outbox: dict[WebSocket, Outbox] = {}
         self.writers: dict[WebSocket, asyncio.Task] = {}
         self._dispatches: set[asyncio.Task] = set()   # requests being answered
+        self._send_dispatches: dict[str, set[asyncio.Task]] = {}  # survives socket reconnects
         self.conns: dict[WebSocket, Conn] = {}
         # device id -> when each of its recent `client.note`s arrived (monotonic).
         self._notes: dict[str, list[float]] = {}
@@ -361,6 +419,9 @@ class Server:
         # account id -> window -> last reported usage of the plan's limits,
         # reloaded from disk so a restart does not blank the ring out.
         self.limits: dict[str, dict[str, dict]] = self.db.load_limits()
+        # Retired generations only protect providers that are still running.
+        self._retired_limits: dict[tuple[str, int], dict[str, dict]] = {}
+        self._quota_aliases: dict[tuple[str, int], dict[str, dict]] = {}
         # account id -> when the service was last asked about its plan.
         self._usage_asked: dict[str, float] = {}
         # Several sign-ins of one tool, driven as one. It reads the two
@@ -405,6 +466,8 @@ class Server:
         self.tunnel_lock = TunnelLock()
         self.tunnel_access = TunnelAccess()
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
+        # What a tunnel sign-in's browser token is derived from (`tunnel_pair`).
+        self.pair_key = plane_gw.load_key(CONFIG_DIR / "tunnel-pair.key")
         from .plane_sync import PlaneSync
         self.plane_sync = PlaneSync(
             self.cfg, repos_for=lambda slug: list((self.db.divan.find_project(slug) or {}).get("repos") or []),
@@ -417,6 +480,9 @@ class Server:
         self._allow_cross_origin()
         # Added after CORS and therefore outermost: an address that is not
         # allowed in gets its 403 before anything here looks at the request.
+        # Inside the tunnel's gate, outside CORS: previews on their own host
+        # only, and nothing else on it (preview.HostGate, docs/PREVIEW.md).
+        self.app.add_middleware(previewmod.HostGate, cfg=self.cfg)
         self.app.add_middleware(TunnelGate, cfg=self.cfg, access=self.tunnel_access)
         self.app.websocket("/ws")(self.ws_endpoint)
         # The realtime call: its own socket, behind the same doors (talk/service.py).
@@ -424,12 +490,17 @@ class Server:
         self.app.websocket("/talk")(self.talk.endpoint)
         self.app.get("/health")(lambda: {"ok": True, "version": __version__})
         self.app.get("/lan/proof")(self.lan_proof)
+        self.app.post("/tunnel/pair")(self.tunnel_pair)
+        self._pairing = asyncio.Lock()
         self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
+        self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
         self.app.post("/upload")(self.upload_request)
         # Dictation, which is an upload with nothing to upload: see `dictate`.
         self.app.post("/dictate")(self.dictate)
         self.app.post("/dictate/warm")(self.dictate_warm)
         self.app.get("/files")(self.files)
+        # An agent's pictures (agent_art.py), behind the same header as /files.
+        self.app.get("/agent-art")(self.agent_art_file)
         # The board's face: a pass for the Plane gateway on port + 1
         # (plane_gateway.py), and where that gateway answers for this page.
         self.app.get("/plane/pass")(self.plane_pass)
@@ -459,6 +530,15 @@ class Server:
         # that computer (fleet.py). Before the panel, which would take any path.
         self.app.websocket("/peer/{peer_id}/ws")(self.peer_ws)
         self.app.api_route("/peer/{peer_id}/{rest:path}", methods=["GET", "POST"])(self.peer_http)
+        # A dev server on this computer's loopback, through this door
+        # (preview.py, docs/PREVIEW.md). Before the panel, which would take any path.
+        self.preview_key = previewmod.load_key(previewmod.key_path(CONFIG_DIR))
+        self.preview_used = previewmod.Used()
+        self.preview_clock = time.time
+        self._preview_client: tuple[asyncio.AbstractEventLoop, object] | None = None
+        self.app.api_route("/preview/{port}", methods=PREVIEW_METHODS)(self.preview_bare)
+        self.app.api_route("/preview/{port}/{rest:path}", methods=PREVIEW_METHODS)(self.preview_http)
+        self.app.websocket("/preview/{port}/{rest:path}")(self.preview_ws)
         self._mount_panel()
         # The board mirror runs one at a time (`_mirrored_queue`): two of them
         # over one database connection is what left the board a poll behind
@@ -684,6 +764,12 @@ class Server:
         `{lang, names?}` -> `{lang, packs: {name: data}}`, client areas only."""
         return await asyncio.to_thread(langmod.client_packs, str(d.get("lang") or ""), d.get("names"))
 
+    async def h_brand_get(self, dev: Device, d: dict) -> dict:
+        """The computer's brand pack (divan/brand.py): `{have?}` ->
+        `{version, brand, assets}`, empty when there is none or `have` is current."""
+        have = d.get("have") if isinstance(d, dict) else None
+        return await asyncio.to_thread(brandmod.get, have if isinstance(have, str) else None)
+
     async def h_agent_list(self, dev: Device, d: dict) -> dict:
         home = self._account(d.get("account_id"), d.get("provider", "claude")).home
         cwd = d.get("cwd") or None
@@ -717,6 +803,10 @@ class Server:
         if self.cfg.demo:
             return None, {}
         a = self._account(chat.get("account_id"), chat["provider"])
+        if a.id in getattr(self, "_credential_writes", set()):
+            raise Err("busy", "This sign-in is being replaced; retry the message shortly.")
+        if a.expected_email and not a.logged_in:
+            raise Err("no_credentials", "The sign-in identity does not match this account.")
         return a.home, a.env()
 
     def _naming_env(self, chat: dict) -> dict[str, str] | None:
@@ -726,7 +816,8 @@ class Server:
             return None
         try:
             account = self._account(chat.get("account_id"), chat["provider"])
-            if self.pool.state(account.id, account.provider).blocked:
+            if (account.id in getattr(self, "_credential_writes", set()) or acct.is_metered(account)
+                    or self.pool.state(account.id, account.provider).blocked):
                 return None
             return account.env()
         except (Err, KeyError):
@@ -780,7 +871,12 @@ class Server:
         kept = [{**shared, **r, "at": now} for r in rows if isinstance(r, dict) and r.get("window")]
         if not kept:
             return None
-        slot = self.limits.setdefault(key, {})
+        generation = event.get("_quota_generation", self.db.quota_generation(key))
+        current = generation == self.db.quota_generation(key)
+        slot = (self.limits.setdefault(key, {}) if current else
+                getattr(self, "_retired_limits", {}).get((key, generation)))
+        if slot is None:
+            return None
         self._learn_steps(slot, kept)
         for r in kept:
             slot[str(r["window"])] = r
@@ -794,7 +890,8 @@ class Server:
                 log.info("%s no longer reports %s — dropping it", key, gone)
                 del slot[gone]
         try:
-            self.db.save_limits(key, kept, now, complete=complete)
+            if slot is self.limits.get(key):
+                self.db.save_limits(key, kept, now, complete=complete)
         except Exception as e:
             log.warning("could not write down the plan's limits: %s", e)
         return key
@@ -813,12 +910,14 @@ class Server:
         now = time.time()
         if a is None or now - self._usage_asked.get(key, 0.0) < self.USAGE_EVERY_S:
             return
+        generation = self.db.quota_generation(key)
         self._usage_asked[key] = now
         try:
             rows = await asyncio.wait_for(asyncio.to_thread(usagemod.read, a), usagemod.TIMEOUT_S + 1)
         except Exception:
             return
-        if not rows:
+        if (not rows or generation != self.db.quota_generation(key)
+                or self.accounts.get(key) is not a):
             return
         slot = self.limits.setdefault(key, {})
         kept = []
@@ -944,7 +1043,7 @@ class Server:
         flip the switch without having to know the rest of the settings."""
         raw = {**self.pool.settings.to_dict(),
                **{k: v for k, v in d.items()
-                  if k in ("enabled", "threshold", "thresholds", "use_overage", "allow_api_fallback",
+                  if k in ("enabled", "threshold", "thresholds", "use_overage",
                            "overage_by_account", "reserve", "order", "max_hops",
                            "wait_under_s")}}
         self.pool.settings = poolmod.Settings.from_dict(raw)
@@ -970,10 +1069,12 @@ class Server:
         anybody has to remember. `pool_pinned` is the way out of it, for the
         chat that has to stay on one sign-in.
         """
-        if not self._pool_on(chat):
-            return None
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        if current in getattr(self, "_credential_writes", set()):
+            return poolmod.Wait(time.time() + 3600, True)
+        if not self._pool_on(chat):
+            return None
         if not self.pool.state(current, provider).blocked:
             return None
         # The stored reading is only as fresh as the last turn that ran here,
@@ -981,25 +1082,47 @@ class Server:
         # here. Ask the service before acting on it: a week reset early, or a
         # window that has room again, is only ever seen this way.
         await self._recheck_blocked(provider, [current])
-        if not self.pool.state(current, provider).blocked:
+        seen = time.time()
+        if not self.pool.state(current, provider, seen).blocked:
             return None
-        plan = await self._pool_plan(provider, current)
-        if isinstance(plan, poolmod.Stop) or (isinstance(plan, poolmod.Wait) and not plan.stay):
+        plan = await self._pool_plan(provider, current, blocked_at=seen)
+        # A wait no longer than the one the person accepts on a sign-in
+        # (`wait_under_s`) is waited out: moving to another tool is for good.
+        if (isinstance(plan, poolmod.Wait) and not plan.stay
+                and plan.until - time.time() > self.pool.settings.wait_under_s):
             return await self._pool_codex(chat) or plan
         return plan
+
+    # A Claude permission mode, as the nearest Codex one that allows no more.
+    CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
+                  "bypass": "bypass"}
+    # Anything in the log that says the model already answered or acted here.
+    SPOKEN = ("turn.done", "message.assistant", "tool.use")
 
     async def _pool_codex(self, chat: dict) -> dict | None:
         """A Claude chat that has never run opens on Codex when every Claude
         sign-in is spent (Yakup, 4 Dec 2026). It has no conversation a move
-        could lose; waiting hours for a reset is what lost the 3 Dec posts."""
-        if (chat.get("provider") or "claude") != "claude" or self.db.tail_events(chat["id"], ("turn.done",), 1):
+        could lose; waiting hours for a reset is what lost the 3 Dec posts.
+
+        "Never run" is read off the log, not off `turn.done` alone: a first
+        turn that ended in an error, or was taken off its sign-in mid-way,
+        has a conversation all the same. A chat of an agent the Codex sign-in
+        cannot find stays, or it would quietly stop being that agent; and only
+        a Codex subscription is moved to, never a key that bills per call
+        (Yakup, 5 Dec 2026)."""
+        if (chat.get("provider") or "claude") != "claude" or self.db.tail_events(chat["id"], self.SPOKEN, 1):
             return None
         aid = await self._pool_next("codex", set())
         if not aid:
             return None
+        agent_id = chat.get("agent_id")
+        if agent_id and (agent_id == agents.CREATOR_ID
+                         or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
+            return None
         from .providers import codex
         return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
-                "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None}
+                "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
+                "perm_mode": self.CODEX_PERM.get(chat.get("perm_mode"), "suggest")}
 
     async def _recheck_blocked(self, provider: str, keys: list[str]) -> None:
         """Ask the service again about every one of these sign-ins whose stored
@@ -1012,7 +1135,8 @@ class Server:
         if blocked:
             await asyncio.gather(*(self._fresh_usage(k) for k in blocked), return_exceptions=True)
 
-    async def _pool_plan(self, provider: str, current: str) -> "str | poolmod.Wait | poolmod.Stop":
+    async def _pool_plan(self, provider: str, current: str,
+                         blocked_at: float | None = None) -> "str | poolmod.Wait | poolmod.Stop":
         """What a chat on a spent sign-in does next.
 
         Prefer a short wait, then another sign-in, then the earliest reset.
@@ -1022,10 +1146,20 @@ class Server:
         With none left, the earliest moment any of them comes back, so the chat
         picks itself up then instead of stopping for good. Stop when no
         eligible account says when it will be back.
+
+        `blocked_at` is when `_pool_pick` last read `current` as blocked by
+        its stored windows. Only that caller passes it: after a provider
+        refusal (`_pool_next_for`) the refusal itself is the evidence, and a
+        sign-in whose windows show room must still be moved from.
         """
         now = time.time()
         st = self.pool.state(current, provider, now)
-        if st.blocked and st.until and 0 < st.until - now <= self.pool.settings.wait_under_s:
+        if (blocked_at is not None and not st.blocked
+                and self.pool.state(current, provider, blocked_at).blocked):
+            # A known window reset between the caller's reading and this one
+            # (a slow recheck in between). It has room again: stay.
+            return current
+        if st.until and 0 < st.until - now <= self.pool.settings.wait_under_s:
             return poolmod.Wait(st.until, True)
         nxt = await self._pool_next(provider, {current})
         if nxt:
@@ -1069,6 +1203,24 @@ class Server:
                 return aid
         return None
 
+    async def _unmetered_account(self, provider: str, exclude: set[str] = frozenset()) -> str | None:
+        """The best signed-in subscription of this tool, for work nobody chose
+        an account for: one with room first, a spent one rather than none (the
+        pool waits for its reset), never a key that bills per call. None when
+        there is none."""
+        if aid := await self._first_signed_in(provider, set(exclude)):
+            return aid
+        for aid in self.pool.order(provider):
+            a = self.accounts.get(aid)
+            if (aid not in exclude and a is not None and self.pool.allows_fallback(aid)
+                    and await self._signed_in(a) and self.pool.allows_fallback(aid)):
+                return aid
+        return None
+
+    def _default_metered(self, provider: str) -> bool:
+        a = self.accounts.get(acct.DEFAULT_ID + "-" + provider)
+        return a is not None and acct.is_metered(a)
+
     async def _live_account(self, chat: dict, failed: bool = False) -> str | None:
         """The sign-in a chat should run on instead of its own, or None to stay.
 
@@ -1107,6 +1259,11 @@ class Server:
             return None
         provider = chat.get("provider") or "claude"
         current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        live = self.sessions.sessions.get(chat.get("id"))
+        if live and live._provider_quota_generation != self.db.quota_generation(current):
+            # The refusal belongs to the provider that was stopped, not
+            # necessarily to the newly verified sign-in now in its slot.
+            return await self._pool_pick(chat) or current
         return await self._pool_plan(provider, current)
 
     async def _pool_next(self, provider: str, exclude: set[str]) -> str | None:
@@ -1128,7 +1285,8 @@ class Server:
                 await asyncio.to_thread(acct.refresh, a)
             except Exception:
                 continue
-            if a.logged_in and self.pool.allows_fallback(aid) and not self.pool.state(aid, provider).blocked:
+            if (a.logged_in and self.pool.allows_fallback(aid)
+                    and not self.pool.state(aid, provider).blocked):
                 return aid
         return None
 
@@ -1141,12 +1299,12 @@ class Server:
             chat = self.db.get_chat(cid) or {}
             if chat.get("pool_pinned"):
                 continue
-            owner = s._provider_owner
+            owner = s._provider_quota_owner
             if owner and owner.split(":", 1)[1] == account_key:
                 out.append(s)
         return out
 
-    async def _pool_sweep(self, account_key: str) -> None:
+    async def _pool_sweep(self, account_key: str, generation: int | None = None) -> None:
         """A window just filled. Take every running chat off this sign-in.
 
         The report arrives on one chat's turn, but the limit belongs to the
@@ -1156,7 +1314,13 @@ class Server:
         """
         try:
             a = self.accounts.get(account_key)
-            if a is None or not self.pool.state(account_key, a.provider).blocked:
+            current = self.db.quota_generation(account_key)
+            slot = (self.limits.get(account_key, {}) if generation in (None, current) else
+                    getattr(self, "_retired_limits", {}).get((account_key, generation)))
+            if a is None or slot is None:
+                return
+            view = poolmod.Pool(self.pool.settings, lambda: self.accounts, lambda _: list(slot.values()))
+            if not view.state(account_key, a.provider).blocked:
                 return
             live = self._sessions_on(account_key)
             if not live:
@@ -1169,7 +1333,14 @@ class Server:
             # thing we are here to prevent. The session asks for itself, once
             # the model has actually stopped.
             for s in live:
-                await s.handover(None, "limit")
+                current = self.db.quota_generation(account_key)
+                own_generation = s._provider_quota_generation
+                own_slot = (self.limits.get(account_key, {}) if own_generation == current else
+                            getattr(self, "_retired_limits", {}).get((account_key, own_generation)))
+                same_plan = (slot is self.limits.get(account_key)
+                             and getattr(self, "_quota_aliases", {}).get((account_key, own_generation)) is slot)
+                if own_slot is slot or same_plan:
+                    await s.handover(None, "limit")
         except Exception:
             log.exception("the pool could not move a chat off %s", account_key)
 
@@ -1237,7 +1408,9 @@ class Server:
         for f in got:
             if f["chat"] and self.db.get_chat(f["chat"]):
                 try:
-                    await self.sessions.get(f["chat"]).send(ustabasimod.follow_message(f), None)
+                    await self.h_chat_send(None, {"chat_id": f["chat"],
+                                                  "text": ustabasimod.follow_message(f),
+                                                  "client_id": f"ticket-notification:{f['id']}"})
                     log.info("ticket #%s %s: told chat %s", f["ticket"], f["kind"], f["chat"])
                 except Exception:
                     log.exception("could not tell chat %s about ticket #%s", f["chat"], f["ticket"])
@@ -1383,11 +1556,20 @@ class Server:
             self._recovery_chats = {cid: asyncio.create_task(self._recover_chat(cid)) for cid in ids}
             self._recovery = asyncio.create_task(self._recover())
         task = self._recovery if chat_id is None else self._recovery_chats.get(chat_id)
+        if chat_id is not None and task is not None and task.done() and (
+                task.cancelled() or task.exception() is not None):
+            # An ownership lookup can fail temporarily. Retry reconciliation,
+            # never bypass it: the old holder may still be executing the turn.
+            task = self._recovery_chats[chat_id] = asyncio.create_task(self._recover_chat(chat_id))
         if task is not None:
             await asyncio.shield(task)
 
     async def _recover(self) -> None:
-        await asyncio.gather(*self._recovery_chats.values())
+        tasks = list(self._recovery_chats.items())
+        results = await asyncio.gather(*(task for _, task in tasks), return_exceptions=True)
+        for (cid, _), result in zip(tasks, results):
+            if isinstance(result, BaseException):
+                log.warning("recovery of %s is waiting for another attempt: %s", cid, result)
 
     async def _recover_chat(self, chat_id: str) -> None:
         lost = await self.attach_held(chat_id)
@@ -1400,7 +1582,7 @@ class Server:
         for m in self.db.deliveries(chat_id, ("held", "pending")):
             messages[m["seq"]] = (m["text"], m["attachments"], m["seq"])
         if messages:
-            await self._resume_plans([{"chat_id": chat_id, "messages": [messages[k] for k in sorted(messages)]}])
+            await self._resume_plans([{"chat_id": chat_id, "messages": [messages[k] for k in sorted(messages, key=lambda seq: seq or 0)]}])
 
     async def attach_held(self, chat_id: str | None = None) -> list[dict]:
         """Take back every CLI a holder kept; resume plans for the ones that failed.
@@ -1427,8 +1609,9 @@ class Server:
                 return None
             except Exception:
                 log.warning("could not take back the held CLI of %s; stopping it", cid, exc_info=True)
-            await held.stop(cid)
-            return cid if self.db.deliveries(cid, ("running", "pending")) else None
+            if not await held.stop(cid):
+                raise RuntimeError("Could not confirm that the previous provider stopped; retry this send.")
+            return cid if (state or {}).get("in_turn") or self.db.deliveries(cid, ("running", "pending")) else None
 
         live = [c for c in held.live_keys() if chat_id is None or c == chat_id]
         lost = [c for c in await asyncio.gather(*(one(c) for c in live)) if c]
@@ -1449,14 +1632,15 @@ class Server:
                 sess = self.sessions.get(cid)
             except KeyError:
                 continue                      # the chat was deleted meanwhile
-            try:
-                adopted = await sess.resume(plan["messages"])
-                log.info("adopted %d interrupted message(s) in %s", adopted, cid)
-            except Exception:
-                # The note the old process could not write. Better a chat that
-                # says what happened than one that silently never answers.
-                log.warning("could not pick up %s again", cid, exc_info=True)
-                self.db.close_interrupted_turn(cid)
+            for message in plan["messages"]:
+                try:
+                    await sess.resume([message])
+                except Err as exc:
+                    # Only a recorded preparation failure is safe to skip.
+                    # Storage/ownership failures must still stop this handoff.
+                    if exc.code != "delivery_failed":
+                        raise
+                    log.warning("could not prepare a message in %s", cid, exc_info=True)
 
     DRAIN_TIMEOUT_S = 180
     DRAIN_POLL_S = 1.0
@@ -1595,7 +1779,13 @@ class Server:
 
     async def broadcast(self, event: dict) -> None:
         if event.get("event") == "limits":
-            self._sweep_later(self._remember_limits(event))
+            key = self._remember_limits(event)
+            generation = event.get("_quota_generation")
+            self._sweep_later(key, generation)
+            if generation is not None and (key is None or generation != self.db.quota_generation(key)):
+                # The phone keys its ring by slot too; retired readings must
+                # enforce the old turn without redrawing the new account.
+                return
         msg = json.dumps({"type": "event", "event": event["event"], "chat_id": event.get("chat_id"),
                           "seq": event.get("seq"), "data": event.get("data"), "ts": event.get("ts")},
                          ensure_ascii=False, default=str)
@@ -1610,11 +1800,13 @@ class Server:
         if event.get("event") in ("chat.updated", "tool.use", "tool.result") and self._presence:
             self._presence_soon()
 
-    def _sweep_later(self, key: str | None) -> None:
+    def _sweep_later(self, key: str | None, generation: int | None = None) -> None:
         """A reading for this account was just written down; let the pool act
         on it without making whoever reported it wait."""
         if key and self.pool.settings.enabled:
-            task = asyncio.create_task(self._pool_sweep(key))
+            if generation is None:
+                generation = self.db.quota_generation(key)
+            task = asyncio.create_task(self._pool_sweep(key, generation))
             self._sweeps.add(task)
             task.add_done_callback(self._sweeps.discard)
 
@@ -1819,17 +2011,17 @@ class Server:
             return
         for d in self._phones():
             if kind == "approval" and d.push_approval:
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["approval"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["approval"]
             elif kind == "report" and d.push_done:
                 # Something an agent did on its own: a routine's result in
                 # its home chat. The banner carries no conversation content.
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["report"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["report"]
             elif kind == "done" and d.push_done:
                 # Sent to connected phones too. A phone that is looking at this
                 # very chat silences it itself — the computer cannot know what
                 # is on screen, and staying silent for every open app meant the
                 # notification never arrived at all.
-                body = PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])["done"]
+                body = push_words(PUSH_TEXT, "push_text", d.lang)["done"]
             else:
                 continue
             # Which computer this came from, named by the pairing it was sent
@@ -1852,7 +2044,7 @@ class Server:
 
     async def _tunnel_push(self, kind: str, **words) -> None:
         for d in self._phones():
-            text = TUNNEL_PUSH_TEXT.get(d.lang, TUNNEL_PUSH_TEXT["en"])[kind]
+            text = push_words(TUNNEL_PUSH_TEXT, "tunnel_push", d.lang)[kind]
             await send_push([d.push_token], self.cfg.host_name, text.format(**words), {
                 "kind": "tunnel_" + kind, "device_id": d.id, "host_name": self.cfg.host_name,
             })
@@ -1863,7 +2055,7 @@ class Server:
             for d in self._phones():
                 if d.id == new.id:
                     continue
-                text = LINK_PUSH_TEXT.get(d.lang, LINK_PUSH_TEXT["en"])
+                text = push_words(LINK_PUSH_TEXT, "link_push", d.lang)
                 await send_push([d.push_token], self.cfg.host_name, text.format(name=new.name), {
                     "kind": "link_paired", "device_id": d.id, "host_name": self.cfg.host_name,
                 })
@@ -1887,17 +2079,26 @@ class Server:
                 raise HTTPException(400, "invalid content length")
             if size > cap:
                 raise HTTPException(413, "request body too large")
-        if self._uploads.locked():
-            raise HTTPException(503, "uploads busy; try again later")
-        async with self._uploads:
-            parser = MultiPartParser(request.headers, _body_chunks(request, cap),
+        if self._upload_admission.locked():
+            raise HTTPException(503, "uploads busy; try again later", headers={"Retry-After": "1"})
+
+        async def receive():
+            try:
+                async with asyncio.timeout(UPLOAD_IDLE_SECONDS):
+                    return await request.receive()
+            except TimeoutError:
+                raise HTTPException(408, "upload stalled") from None
+
+        async with self._upload_admission, self._uploads:
+            stream = Request(request.scope, receive)
+            parser = MultiPartParser(request.headers, _body_chunks(stream, cap),
                                      max_files=1, max_fields=1)
             try:
                 form = await parser.parse()
                 file, chat_id = form.get("file"), form.get("chat_id", "")
                 if not isinstance(file, StarletteUploadFile) or not isinstance(chat_id, str):
                     raise HTTPException(422, "expected file and optional chat_id")
-                return await self.upload(file, chat_id, authorization, cf_connecting_ip)
+                out = await self._save_upload(file, chat_id, authorization, cf_connecting_ip)
             except MultiPartException as exc:
                 raise HTTPException(400, exc.message)
             finally:
@@ -1907,9 +2108,26 @@ class Server:
                     for spool in parser._files_to_close_on_error:
                         spool.close()
                 await workers.thread(close_spools)
+        return await self._transcribe_upload(out)
 
     async def upload(self, file: UploadFile = File(...), chat_id: str = Form(""), authorization: str = Header(default=""),
                      cf_connecting_ip: str | None = Header(default=None)) -> dict:
+        out = await Server._save_upload(self, file, chat_id, authorization, cf_connecting_ip)
+        return await Server._transcribe_upload(self, out)
+
+    async def _transcribe_upload(self, out: dict) -> dict:
+        try:
+            if out["kind"] == "audio":
+                t = await transcribe(Path(out["path"]))
+                if t:
+                    out["transcript"] = t["text"]
+            return out
+        except BaseException:
+            await workers.run(Path(out["path"]).unlink, True)
+            raise
+
+    async def _save_upload(self, file: UploadFile, chat_id: str, authorization: str,
+                           cf_connecting_ip: str | None) -> dict:
         self._device(authorization, cf_connecting_ip)
         safe_chat = "".join(c for c in (chat_id or "misc") if c.isalnum())[:32] or "misc"
         # The name arrives percent-encoded. Without decoding it the `%` was then
@@ -1953,12 +2171,7 @@ class Server:
             return result
 
         try:
-            out = await workers.run(save)
-            if out["kind"] == "audio":
-                t = await transcribe(Path(out["path"]))
-                if t:
-                    out["transcript"] = t["text"]
-            return out
+            return await workers.run(save)
         except BaseException:
             def discard():
                 for path in created:
@@ -2039,8 +2252,16 @@ class Server:
         # tag that is not a language at all is dropped rather than refused:
         # detection is a worse answer than being told, not a wrong one.
         lang = lang.strip().lower().split("-")[0]
-        t = await dictate(data, lead, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None,
-                          peek=peek == "1")
+        try:
+            t = await dictate(data, lead, lang if re.fullmatch(r"[a-z]{2,3}", lang) else None,
+                              peek=peek == "1")
+        except TranscriberBusy:
+            # The panel retries a finished phrase after Retry-After and then
+            # tells the speaker it was not written; an empty 200 lost it.
+            raise HTTPException(status_code=429, detail="transcriber busy",
+                                headers={"Retry-After": "2"})
+        except TimeoutError:
+            raise HTTPException(status_code=504, detail="dictation took too long")
         text = (t or {}).get("text", "").strip()
         if prompt and text and text.rstrip(".") in prompt:
             text = ""
@@ -2146,7 +2367,7 @@ class Server:
             return await self.h_chat_send(dev, {"chat_id": chat_id, "text": text,
                                                 "client_id": str(body.get("client_id") or "")[:100] or None})
         except Err as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            return JSONResponse({"code": exc.code, "detail": str(exc)}, status_code=409)
 
     async def office_archive(self, request: Request, authorization: str = Header(default=""),
                              token: str = Query(default=""),
@@ -2366,7 +2587,7 @@ class Server:
             return
         where = (c.title or c.url or "browser")[:80]
         for d in self._phones():
-            text = CAPTCHA_PUSH_TEXT.get(d.lang, CAPTCHA_PUSH_TEXT["en"])
+            text = push_words(CAPTCHA_PUSH_TEXT, "captcha_push", d.lang)
             await send_push([d.push_token], self.cfg.host_name, text.format(where=where), {
                 "kind": "captcha", "captcha_id": c.id, "chat_id": c.chat_id,
                 "device_id": d.id, "host_name": self.cfg.host_name,
@@ -2457,6 +2678,12 @@ class Server:
         something the agent wants the person to see — a screenshot it took, a
         PDF it built. The second kind lives wherever the agent put it, so the
         rule is the path policy's: inside an allowed root and not a secret.
+        A third kind is a file in a chat's own TMPDIR (its scratch folder,
+        which the policy keeps out with the rest of the divan home): served
+        only when that same chat showed it, i.e. one of its messages carries
+        it as an attachment, and only while it is still inside that chat's
+        folder. Another chat's folder, the scratch root and the rest of the
+        home stay refused.
         `download=1` asks the browser to save rather than display. Anything
         that is not a picture, a recording, a PDF or plain text is a download
         whatever was asked, and nothing is shown with a way to run (see
@@ -2465,13 +2692,38 @@ class Server:
         self._device(authorization, cf_connecting_ip, token)
         p = Path(path).expanduser().resolve()
         uploaded = UPLOAD_DIR.resolve() in p.parents and p.is_file()
-        if not uploaded and not self.policy.is_servable(p):
+        if not uploaded and not self.policy.is_servable(p) and not self._shown_from_scratch(p):
             raise HTTPException(status_code=404, detail="not found")
         # Starlette's own guess, made here so that the decision is made on it.
         mt = media_type_of(p) or mimetypes.guess_type(p.name)[0] or "text/plain"
         inline, headers = served_inert(mt)
         return FileResponse(str(p), media_type=mt, headers=headers,
                             filename=p.name if download or not inline else None)
+
+    def _shown_from_scratch(self, p: Path) -> bool:
+        """A file in a chat's scratch folder that this same chat showed."""
+        try:
+            if config.SCRATCH_DIR.resolve() not in p.parents:
+                return False
+        except OSError:
+            return False
+        return any(attachments.in_chat_scratch(p, cid) for cid in self.db.chats_that_showed(str(p)))
+
+    async def agent_art_file(self, name: str = Query(...), authorization: str = Header(default=""),
+                             cf_connecting_ip: str | None = Header(default=None)) -> FileResponse:
+        """One picture of an agent's look, by the plain file name
+        `agent.looks` gave for it. Only a header carries the token here: the
+        clients fetch these with one, and a token in an address is a token in
+        every log and history that address passes through. `v`, the version
+        the list came with, is in the address only so a changed pack is a new
+        address; whatever it says, today's file is what is sent."""
+        self._device(authorization, cf_connecting_ip)
+        path = await asyncio.to_thread(agent_art.find, name)
+        if path is None:
+            raise HTTPException(status_code=404, detail="not found")
+        return FileResponse(str(path), media_type="image/png",
+                            headers={"Cache-Control": "private, max-age=86400",
+                                     "X-Content-Type-Options": "nosniff"})
 
     # ── the board (Plane) ──────────────────────────────────────────────────
     def plane_gateway(self, binds: list[str]):
@@ -2526,6 +2778,190 @@ class Server:
             return base if base and plane_gw.shared_domain(host, urlsplit(base).hostname or "") else ""
         h = f"[{host}]" if ":" in host else host
         return f"http://{h}:{self.cfg.port + 1}"
+
+    # ── previews (preview.py) ──────────────────────────────────────────────
+    async def h_preview_open(self, dev: Device, d: dict) -> dict:
+        """A link that opens the dev server on `port` for this device: good
+        once, for ten minutes, through the door this device uses."""
+        try:
+            port = int(d.get("port"))
+        except (TypeError, ValueError):
+            raise Err("bad_request", "port must be a number")
+        if self._preview_port(str(port)) is None:
+            raise Err("forbidden", f"port {port} is not in this computer's preview range")
+        self.cfg.refresh_preview_host()
+        origin = previewmod.origin_for(self.cfg.preview_host, dev.tunnel, self.cfg.port)
+        if origin is None:
+            raise Err("previews_off", "previews are off: set preview_host in config.toml (docs/PREVIEW.md)")
+        now = self.preview_clock()
+        keep = d.get("keep_prefix") is True
+        ticket = previewmod.mint_ticket(self.preview_key, port, dev.id, now, keep=keep)
+        base = previewmod.prefix(port) + "/"
+        path = f"{base}?{previewmod.TICKET_PARAM}={ticket}"
+        return {"port": port, "base": base, "keep_prefix": keep, "path": path, "url": origin + path,
+                "ticket": ticket, "expires_at": int(now) + previewmod.TICKET_TTL_S,
+                "listening": await asyncio.to_thread(previewmod.listening, port)}
+
+    def _preview_port(self, text: str) -> int | None:
+        """The port in a preview path if `preview_ports` allows it, read as the
+        file says now: a hand edit needs no restart."""
+        self.cfg.refresh_tunnel()
+        return previewmod.port_of(text, self.cfg.preview_ports)
+
+    def _preview_door(self, device_id: str | None, via: str | None) -> Device | None:
+        """The device a ticket or cookie was made for, if it is still paired and
+        this request came in by its door: a tunnel device only through the
+        tunnel and not while the address is locked, any other only off it —
+        the rule `_admit` holds a token to."""
+        if not device_id:
+            return None
+        self.cfg.reload_devices()
+        dev = self.cfg.devices.get(device_id)
+        if dev is None:
+            return None
+        if via is None:
+            return None if dev.tunnel else dev
+        if self.tunnel_lock.locked_until(self.cfg.tunnel_key(via)) is not None:
+            return None
+        return dev if dev.tunnel else None
+
+    def _preview_http_client(self):
+        """One connection pool per event loop: a test client runs each on its own."""
+        import httpx
+        loop = asyncio.get_running_loop()
+        if self._preview_client is None or self._preview_client[0] is not loop:
+            # No proxy from the environment (trust_env), no redirect followed:
+            # the only place this client goes is 127.0.0.1.
+            self._preview_client = (loop, httpx.AsyncClient(
+                trust_env=False, follow_redirects=False,
+                timeout=httpx.Timeout(connect=5.0, read=None, write=None, pool=30.0),
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16)))
+        return self._preview_client[1]
+
+    async def preview_close(self) -> None:
+        """Let go of the dev servers' connections, at shutdown."""
+        held, self._preview_client = self._preview_client, None
+        if held is not None and held[0] is asyncio.get_running_loop():
+            await held[1].aclose()
+
+    def _is_device_token(self, token: str) -> bool:
+        return bool(token) and (self.cfg.find_device_by_token(token) is not None
+                                or self.cfg.was_revoked(token))
+
+    @staticmethod
+    def _preview_refused(status: int, text: str) -> Response:
+        return Response(text + "\n", status_code=status, media_type="text/plain",
+                        headers={"Cache-Control": "no-store"})
+
+    async def preview_bare(self, request: Request, port: str) -> Response:
+        """`/preview/5173` is `/preview/5173/`: the cookie's path ends in a slash."""
+        if self._preview_port(port) is None:
+            return self._preview_refused(403, f"port {port} is not open to previews")
+        qs = request.url.query
+        return Response(status_code=308, headers={
+            "Location": f"/preview/{port}/" + (f"?{qs}" if qs else ""), "Cache-Control": "no-store"})
+
+    async def preview_http(self, request: Request, port: str, rest: str) -> Response:
+        p = self._preview_port(port)
+        if p is None:
+            return self._preview_refused(403, f"port {port} is not open to previews")
+        peer = request.client.host if request.client else None
+        try:
+            via = tunnel_via(request.headers.get("cf-connecting-ip"), peer)
+        except ForgedTunnel:
+            return self._preview_refused(403, "forbidden")
+        proto = "https" if via is not None or request.url.scheme == "https" else "http"
+        now = self.preview_clock()
+        ticket = request.query_params.get(previewmod.TICKET_PARAM)
+        if ticket is not None and request.method in ("GET", "HEAD"):
+            got = previewmod.read_ticket(self.preview_key, ticket, now)
+            # A ticket minted before this daemon started may already have been
+            # spent with the one before it, which kept the record of that.
+            if got is None or got.port != p or got.minted < int(self.started) \
+                    or not self.preview_used.spend(got.nonce, got.minted, now):
+                return self._preview_refused(401, "this preview link was used or has expired: "
+                                                  f"run `divan preview {p}` again")
+            dev = self._preview_door(got.device, via)
+            if dev is None:
+                return self._preview_refused(401, "this preview link is not for this device or door")
+            log.info("preview of port %d opened by %s (%s)", p, dev.name, dev.id)
+            clean = previewmod.clean_query(request.url.query)
+            path = (request.scope.get("raw_path") or request.url.path.encode()).decode("latin-1")
+            cookie = (f"{previewmod.COOKIE}={previewmod.mint_cookie(self.preview_key, p, dev.id, now, keep=got.keep)}; "
+                      f"Path={previewmod.prefix(p)}/; Max-Age={previewmod.COOKIE_TTL_S}; HttpOnly; "
+                      f"SameSite=Lax" + ("; Secure" if proto == "https" else ""))
+            return Response(status_code=303, headers={
+                "Location": path + (f"?{clean}" if clean else ""),
+                "Set-Cookie": cookie, "Cache-Control": "no-store"})
+        held = request.cookies.get(previewmod.COOKIE) or ""
+        got = previewmod.read_cookie(self.preview_key, held, p, now) if held else None
+        dev = self._preview_door(got[0], via) if got else None
+        if dev is None:
+            return self._preview_refused(401, f"open this preview with a fresh link: divan preview {p}")
+        import httpx
+        client = self._preview_http_client()
+        headers = previewmod.upstream_headers(
+            request.headers.items(), p, proto=proto, host=request.headers.get("host", ""),
+            client=via or peer, is_device_token=self._is_device_token,
+            preview_host=self.cfg.preview_host)
+        has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
+        url = httpx.URL(f"http://127.0.0.1:{p}/").copy_with(raw_path=previewmod.target(request.scope, port, got[1]))
+        req = client.build_request(request.method, url, headers=headers,
+                                   content=request.stream() if has_body else None)
+        try:
+            r = await client.send(req, stream=True)
+        except httpx.ConnectError:
+            return self._preview_refused(502, f"nothing is listening on port {p}")
+        except httpx.HTTPError as exc:
+            return self._preview_refused(502, f"the dev server on port {p} did not answer ({type(exc).__name__})")
+
+        async def body():
+            try:
+                async for chunk in r.aiter_raw():
+                    yield chunk
+            finally:
+                await r.aclose()
+
+        out = StreamingResponse(body(), status_code=r.status_code)
+        out.raw_headers = previewmod.downstream_headers(r.headers.multi_items(), p)
+        return out
+
+    async def preview_ws(self, ws: WebSocket, port: str, rest: str) -> None:
+        """A dev server's WebSocket (hot reload), by the same cookie and door."""
+        import websockets
+        p = self._preview_port(port)
+        peer = ws.client.host if ws.client else None
+        try:
+            via = tunnel_via(ws.headers.get("cf-connecting-ip"), peer)
+        except ForgedTunnel:
+            via, p = None, None
+        held = ws.cookies.get(previewmod.COOKIE) or ""
+        got = previewmod.read_cookie(self.preview_key, held, p, self.preview_clock()) if p and held else None
+        dev = self._preview_door(got[0], via) if got else None
+        if dev is None:
+            await ws.close(code=1008)
+            return
+        proto = "https" if via is not None or ws.url.scheme == "wss" else "http"
+        skip = {"sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions",
+                "sec-websocket-protocol", "host"}
+        headers = [(k, v) for k, v in previewmod.upstream_headers(
+            ws.headers.items(), p, proto=proto, host=ws.headers.get("host", ""),
+            client=via or peer, is_device_token=self._is_device_token,
+            preview_host=self.cfg.preview_host) if k.lower() not in skip]
+        url = f"ws://127.0.0.1:{p}" + previewmod.target(ws.scope, port, got[1]).decode("latin-1")
+        protocols = list(ws.scope.get("subprotocols") or [])
+        extra = {"proxy": None} if plane_gw.PROXY_ARG else {}
+        try:
+            up = await websockets.connect(url, additional_headers=headers, subprotocols=protocols or None,
+                                          user_agent_header=None, open_timeout=10, ping_interval=None,
+                                          max_size=None, **extra)
+        except Exception as exc:  # noqa: BLE001 - any failure is "the dev server does not answer"
+            log.info("preview websocket to port %d refused: %s", p, exc)
+            await ws.close(code=1011)
+            return
+        await ws.accept(subprotocol=up.subprotocol)
+        dev_id = dev.id
+        await previewmod.pump_ws(ws, up, lambda: self._preview_door(dev_id, via) is not None)
 
     # ── auth ───────────────────────────────────────────────────────────────
     def _admit(self, token: str, via: str | None, peer: str | None = None) -> tuple[Device | None, str]:
@@ -2645,7 +3081,7 @@ class Server:
     # ── the machine directory and its gateway (fleet.py) ───────────────────
     #: The HTTP routes a peer is reached on through `/peer/<id>/…`. Only these:
     #: the gateway is a door to a Divan daemon, not a proxy to anything on it.
-    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm", "plane/pass",
+    PEER_HTTP = {"upload", "files", "screen.jpg", "dictate", "dictate/warm", "plane/pass", "agent-art",
                  "office/stream", "office/poll", "office/chat", "office/status",
                  "office/send", "office/archive", "office/report"}
     PEER_OFFICE_ASSETS = {"", "index.html", "office.js", "pixtuoid_web.js",
@@ -2963,6 +3399,51 @@ class Server:
         proof = hashlib.sha256(f"{dev.token_hash}:{nonce}".encode()).hexdigest()
         return JSONResponse({"proof": proof})
 
+    async def tunnel_pair(self, request: Request) -> JSONResponse:
+        """Pair the panel of somebody Cloudflare Access signed in, by itself.
+
+        The panel behind the tunnel needs a device token as well as the Access
+        sign-in, and the `web --at` link that carried one loses it across the
+        Access login. So a tunnelled request whose Access token `TunnelGate`
+        verified for a mail on `tunnel_access_emails` — the case where the mail
+        alone lets a person in — is given a tunnel device for that mail and
+        this hostname (`Config.access_device`), the same kind `web --at` makes.
+
+        Nothing else is: off the tunnel, without Access, without a mail list,
+        or a mail not on it is a 404, as if the route were not here. The token
+        and the lock check every connection made with it as before.
+        """
+        try:
+            via = tunnel_via(request.headers.get("cf-connecting-ip"),
+                             request.client.host if request.client else None)
+        except ForgedTunnel:
+            return JSONResponse({"detail": "forbidden"}, status_code=403)
+        email = ACCESS_EMAIL.get()
+        want = self.cfg.tunnel_access()
+        signs_in = (want is not None and bool(want[1]) and all(t and a for t, a in want[0])
+                    and bool(email) and email in want[1])
+        if via is None or not signs_in:
+            return JSONResponse({"error": "not_here"}, status_code=404)
+        host = (request.headers.get("host") or "").split(":")[0].strip().lower()
+        # Only the page this hostname served may ask: another site posting here
+        # with the person's Access cookie gets nothing it could read anyway,
+        # but is not let make a device either.
+        if (not re.fullmatch(r"[a-z0-9.-]{1,253}", host)
+                or request.headers.get("origin") != f"https://{host}"):
+            return JSONResponse({"error": "wrong_origin"}, status_code=403)
+
+        def token_of(device_id: str) -> str:
+            mac = hmac.new(self.pair_key, f"tunnel-pair:{device_id}".encode(), hashlib.sha256)
+            return base64.urlsafe_b64encode(mac.digest()).decode().rstrip("=")
+
+        async with self._pairing:
+            known = {d.id for d in self.cfg.devices.values() if d.access_for == f"{email} {host}"}
+            dev, token = self.cfg.access_device(email, host, token_of)
+        if dev.id not in known:
+            log.warning("tunnel device %s (%s) paired for %s, signed in by Access at %s",
+                        dev.name, dev.id, email, host)
+        return JSONResponse({"t": token, "d": dev.id}, headers={"Cache-Control": "no-store"})
+
     # ── websocket ──────────────────────────────────────────────────────────
     async def ws_endpoint(self, ws: WebSocket) -> None:
         dev, why = self._auth(ws)
@@ -3002,6 +3483,16 @@ class Server:
                                 "seq": None, "data": self.host_info(), "ts": time.time()})
         code, reason = None, ""
         pending: set[asyncio.Task] = set()
+        sends: set[asyncio.Task] = set()
+
+        def sent(task):
+            sends.discard(task)
+            owned = self._send_dispatches.get(dev.id)
+            if owned is not None:
+                owned.discard(task)
+                if not owned:
+                    self._send_dispatches.pop(dev.id, None)
+
         try:
             while True:
                 raw = await ws.receive_text()
@@ -3013,7 +3504,7 @@ class Server:
                 # that is not a string used to raise inside the task, outside its
                 # try, and the phone got no answer while the log got "Task
                 # exception was never retrieved".
-                if not isinstance(req, dict) or not isinstance(req.get("type", ""), str):
+                if not isinstance(req, dict) or not isinstance(req.get("type"), str):
                     rid = req.get("id") if isinstance(req, dict) else None
                     await self.send_to(ws, {"id": rid, "type": "error", "data": {
                         "message": "a request is an object with a string type", "code": "bad_request"}})
@@ -3024,7 +3515,9 @@ class Server:
                     break
                 # Held until done: the loop keeps only a weak reference to a
                 # task, so one nobody holds can be collected mid-flight.
-                if len(pending) >= REQUESTS_MAX and req["type"] not in URGENT_TYPES:
+                if ((len(pending) >= REQUESTS_MAX and req["type"] not in URGENT_TYPES)
+                        or (req["type"] == "chat.send"
+                            and len(self._send_dispatches.get(dev.id, ())) >= REQUESTS_MAX)):
                     await self.send_to(ws, {"id": req.get("id"), "type": "error", "data": {
                         "code": "busy", "message": "too many requests in progress; try again"}})
                     continue
@@ -3033,6 +3526,10 @@ class Server:
                 task.add_done_callback(pending.discard)
                 self._dispatches.add(task)
                 task.add_done_callback(self._dispatches.discard)
+                if req["type"] == "chat.send":
+                    sends.add(task)
+                    self._send_dispatches.setdefault(dev.id, set()).add(task)
+                    task.add_done_callback(sent)
                 if req["type"] in URGENT_TYPES:
                     # Keep heartbeats tracked, with at most one beyond the
                     # normal request limit while this receive loop waits.
@@ -3043,9 +3540,14 @@ class Server:
             log.warning("ws loop error: %s", exc)
             code, reason = "error", str(exc)
         finally:
-            for task in pending:
+            # A socket owns reads, but the daemon owns an accepted send. Losing
+            # its ack must not cancel preparation or steering halfway through.
+            # These tasks stay in _dispatches: shutdown can still cancel them
+            # before detaching sessions, without waiting on this socket.
+            cancelled = pending - sends
+            for task in cancelled:
                 task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            await asyncio.gather(*cancelled, return_exceptions=True)
             self._drop(ws)
             self.conns.pop(ws, None)
             dev.last_seen = time.time()
@@ -3187,7 +3689,7 @@ class Server:
             dev.voip_token = d["voip_token"] or None
         if d.get("device_name"):
             dev.name = d["device_name"]
-        if d.get("lang") in ("en", "tr"):
+        if d.get("lang") in DEVICE_LANGS:
             dev.lang = d["lang"]
         self.cfg.save()
         await self.learn_transcription()
@@ -3209,6 +3711,10 @@ class Server:
             dev.push_token = d["push_token"] or None
         if "voip_token" in d:
             dev.voip_token = d["voip_token"] or None
+        # The language its notifications are worded in, changed in the app's
+        # Settings without waiting for the next `hello`.
+        if d.get("lang") in DEVICE_LANGS:
+            dev.lang = d["lang"]
         self.cfg.save()
         return {"push_approval": dev.push_approval, "push_done": dev.push_done,
                 "has_push_token": bool(dev.push_token), "can_be_called": bool(dev.voip_token)}
@@ -3398,10 +3904,6 @@ class Server:
         cat = self.catalog()[provider]
         agent_id = d.get("agent_id") or None
         model = d.get("model") or cat["models"][0]["id"]
-        # No chat opens on Fable, whatever a client remembers (owner, 2 Dec
-        # 2026); the catalog no longer offers it either.
-        if provider == "claude" and model == "fable":
-            model = "opus"
         effort = model_effort(cat, model, d.get("effort"), strict=True)
         validate_limits(provider, d)
         # A chat nobody gave a mode opens in the tool's declared default, which
@@ -3532,7 +4034,7 @@ class Server:
         switching_provider = provider != prev["provider"]
         if switching_provider and provider not in PROVIDERS:
             raise Err("unknown_provider", "unknown tool")
-        validate_limits(provider, fields)
+        validate_limits(provider, fields, previous=prev)
         if switching_provider:
             # Caps from the old tool have no meaning on the destination.
             # Unrelated edits to legacy rows leave their stored values alone.
@@ -3652,7 +4154,8 @@ class Server:
         answer = None
         if client_id:
             first = self._sent.get(key)
-            if first is not None:
+            failed = self.db.delivery(chat_id, client_id)
+            if first is not None and (not first.done() or not failed or failed["state"] != "failed"):
                 return dict(await asyncio.shield(first))
             # Claim before routing, recovery or any other await. Pending
             # claims are never evicted by the bounded completed-answer cache.
@@ -3665,10 +4168,15 @@ class Server:
                 phone = dev is not None and bool(dev.push_token)
                 existing = self.db.delivery(chat_id, client_id) if client_id else None
                 if existing:
+                    if existing["state"] == "failed":
+                        raise Err("delivery_failed", "This message could not start. Send it again to retry.")
                     if existing["state"] in ("pending", "running", "held") and not self.draining:
-                        await s.resume([(m["text"], m.get("attachments") or [], m["seq"])
-                                        for m in self.db.deliveries(chat_id, ("pending", "held", "running"))
-                                        if m["seq"] <= existing["seq"]])
+                        older = [(m["text"], m.get("attachments") or [], m["seq"])
+                                 for m in self.db.deliveries(chat_id, ("pending", "held", "running"))
+                                 if m["seq"] < existing["seq"]]
+                        if older:
+                            await self._resume_plans([{"chat_id": chat_id, "messages": older}])
+                        await s.release(existing["text"], existing.get("attachments") or [], existing["seq"])
                     ack = {"accepted": True, "queued": bool(existing.get("queued")), "client_id": client_id}
                     if existing.get("held"):
                         ack["held"] = True
@@ -3679,10 +4187,12 @@ class Server:
                     if self.draining:
                         ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone)
                     else:
-                        # Retry older preparation failures before admitting a
-                        # new request. Already owned deliveries are no-ops.
-                        await s.resume([(m["text"], m.get("attachments") or [], m["seq"])
-                                        for m in self.db.deliveries(chat_id, ("pending", "held", "running"))])
+                        # Older unstarted work keeps its order, but a failed
+                        # preparation must not block or revive on a fresh send.
+                        older = [(m["text"], m.get("attachments") or [], m["seq"])
+                                 for m in self.db.deliveries(chat_id, ("pending", "held", "running"))]
+                        if older:
+                            await self._resume_plans([{"chat_id": chat_id, "messages": older}])
                         if dev is not None and (prev := self.db.get_chat(chat_id)) and \
                                 (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
                             self.db.mark_chat(chat_id, seen_at=time.time())
@@ -3745,7 +4255,7 @@ class Server:
                 **({"client_id": client_id} if client_id else {})}
 
     async def deliver_held(self) -> None:
-        """Transfer each held delivery separately; failed transfers stay durable."""
+        """Release held work in order, skipping only terminal preparation failures."""
         delivered = 0
         failed = set()
         for m in self.db.deliveries():
@@ -3757,8 +4267,11 @@ class Server:
                 continue
             try:
                 delivered += await sess.release(m["text"], m.get("attachments") or [], m["seq"])
-            except Exception:
-                failed.add(m["chat_id"])
+            except Exception as exc:
+                # Only a recorded preparation failure leaves no execution
+                # owner to reconcile before the next message can start.
+                if not isinstance(exc, Err) or exc.code != "delivery_failed":
+                    failed.add(m["chat_id"])
                 log.exception("could not deliver a held message to %s", m["chat_id"])
         log.info("adopted %d message(s) held during the restart", delivered)
 
@@ -3813,6 +4326,7 @@ class Server:
             if a.provider == provider and a.id != skip and a.label.strip().casefold() == want:
                 raise Err("duplicate_label", "an account with that name already exists")
 
+    @account_operation
     async def h_account_rename(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
@@ -3835,13 +4349,14 @@ class Server:
         self._save_accounts()
         return a.public()
 
+    @account_operation
     async def h_account_login(self, dev: Device, d: dict, ws: WebSocket) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
-        old = self.logins.pop(a.id, None)
-        if old:
-            await old.cancel()                      # one live login per account
+        previous_identity = self._quota_identity(a)
+        await asyncio.to_thread(acct.invalidate_transfers, a)
+        await self._cancel_account_login(a.id)
         live = [s for s in self.logins.values() if not s.done]
         if len(live) >= acct.MAX_LOGINS:
             raise Err("too_many_logins", "too many sign-ins are already in progress")
@@ -3850,8 +4365,6 @@ class Server:
             # Only the phone that asked; never written to the event table.
             await self.send_to(ws, {"type": "event", "event": kind, "chat_id": None,
                                     "seq": None, "data": payload, "ts": time.time()})
-            if kind == "account.login.done" and method != "api_key":
-                self._save_accounts()
 
         email = str(d.get("email") or "").strip()[:200]
         method = str(d.get("method") or "").strip() or acct.default_method(a.provider)
@@ -3864,11 +4377,14 @@ class Server:
         if method == "api_key":
             if not key:
                 raise Err("key_required", "paste the key for that sign-in method")
-            a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
-            if ok:
-                self.accounts[a.id] = a
-                self._save_accounts()
-                await self._refresh_account_chats(a.id)
+            async with self._credential_write(a):
+                a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
+                if ok:
+                    self.accounts[a.id] = a
+                    self._replace_account_quota(a.id, previous_identity)
+                    self._save_accounts()
+                    await self._refresh_account_chats(a.id)
+                    await self._discard_staged_signins(a)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -3877,12 +4393,22 @@ class Server:
             })
             return {"started": True, "provider": a.provider, "needs_code": False}
 
+        async def install(candidate, blob):
+            async with self._credential_write(a):
+                await acct.complete_on_cancel(asyncio.to_thread(acct._install_credentials, a, blob))
+                self.accounts[a.id] = replace(candidate, home=a.home, imported=False)
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(self.accounts[a.id])
+
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
-                              captchas=self.captchas)
+                              captchas=self.captchas, install=install)
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
 
+    @account_operation
     async def h_account_login_submit(self, dev: Device, d: dict) -> dict:
         s = self.logins.get(d.get("account_id", ""))
         if s is None or s.done:
@@ -3890,22 +4416,27 @@ class Server:
         await s.submit_code(str(d.get("code") or ""))
         return {}
 
+    @account_operation
     async def h_account_login_cancel(self, dev: Device, d: dict) -> dict:
-        s = self.logins.pop(d.get("account_id", ""), None)
+        await self._cancel_account_login(d.get("account_id", ""))
+        return {}
+
+    async def _cancel_account_login(self, account_id: str) -> None:
+        s = self.logins.pop(account_id, None)
         if s:
             await s.cancel()
-        return {}
 
     @staticmethod
     def _signin_gate(dev: Device) -> None:
         if dev.tunnel:
             raise Err("forbidden", "a sign-in is moved from the phone, not through the tunnel")
 
+    @account_operation
     async def h_account_export(self, dev: Device, d: dict) -> dict:
         """Hand this account's stored sign-in to the phone so it can be moved to
         another computer. The blob is a bearer credential: the app keeps it in
         memory for one transfer and never writes it to disk. The phone calls
-        account.forget here once the destination has verified it — two computers
+        account.transfer_cleanup here once the destination has verified it — two computers
         cannot share one login, the refresh token is single-use.
 
         Only to a tailnet device: moving a sign-in is the phone's job
@@ -3913,64 +4444,93 @@ class Server:
         a credential off the computer. The gateway refuses it as well
         (fleet.BLOCKED), so a peer's sign-in does not leave through this one."""
         self._signin_gate(dev)
+        if d.get("cleanup_protocol") != 1:
+            raise Err("cleanup_failed", "Update the phone app before moving a sign-in. Older cleanup cannot protect a later login.")
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        login = self.logins.get(a.id)
+        if login is not None and not login.done:
+            raise Err("cleanup_failed", "Finish the source sign-in before moving it.")
         await asyncio.to_thread(acct.refresh, a)
         if not a.logged_in:
             raise Err("no_credentials", "that account is not signed in on this computer")
-        blob = await asyncio.to_thread(acct.export_credentials, a)
+        blob, token = await asyncio.to_thread(acct.export_transfer, a)
         log.warning("sign-in exported: account=%s provider=%s device=%s",
                     a.id, a.provider, dev.name)
-        return {"provider": a.provider, "label": a.label, "detail": a.detail, "credentials": blob}
+        return {"provider": a.provider, "label": a.label, "detail": a.detail, "credentials": blob,
+                "cleanup_protocol": 1, "cleanup_token": token}
 
+    @account_operation
     async def h_account_import(self, dev: Device, d: dict) -> dict:
         self._signin_gate(dev)
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        previous_identity = self._quota_identity(a)
+        await asyncio.to_thread(acct.invalidate_transfers, a)
+        await self._cancel_account_login(a.id)
         blob = d.get("credentials")
-        a, ok, why = await asyncio.to_thread(acct.verified_import, a, blob)
+        async with self._credential_write(a):
+            a, ok, why = await asyncio.to_thread(acct.verified_import, a, blob)
+            if ok:
+                self.accounts[a.id] = a
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(a)
         if ok:
-            self.accounts[a.id] = a
-            self._save_accounts()
-            await self._refresh_account_chats(a.id)
             log.warning("sign-in imported: account=%s provider=%s device=%s",
                         a.id, a.provider, dev.name)
         return {**a.public(), "verified": ok, "verify_error": None if ok else why}
 
     async def h_account_forget(self, dev: Device, d: dict) -> dict:
-        """Clear this computer's copy of a sign-in that was moved elsewhere.
-        Local only: a real sign-out would revoke the token the other computer
-        is now using."""
+        # Old mobile deployments must not turn a delayed retry into a sign-out.
+        raise Err("cleanup_failed", "Update the phone app and daemon. Review legacy source cleanup manually; do not sign out a newly signed-in account.")
+
+    @account_operation
+    async def h_account_transfer_cleanup(self, dev: Device, d: dict) -> dict:
+        """A distinct RPC makes downgrades safe: old daemons cannot ignore a guard."""
+        self._signin_gate(dev)
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        token = d.get("cleanup_token")
+        if await asyncio.to_thread(acct.check_transfer, a, token):
+            return {"cleaned": True}
+        login = self.logins.get(a.id)
+        if login is not None and not login.done:
+            raise Err("cleanup_failed", "The source sign-in changed. Finish its current login and review the old transfer manually.")
+        await asyncio.to_thread(acct.check_transfer, a, token, start=True)
+        await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
-        await asyncio.to_thread(acct.forget_credentials, a)
+        await asyncio.to_thread(acct.finish_transfer, a, token)
         log.warning("sign-in moved away: account=%s provider=%s device=%s",
                     a.id, a.provider, dev.name)
-        return a.public()
+        return {"cleaned": True}
 
+    @account_operation
     async def h_account_logout(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
+        await asyncio.to_thread(acct.invalidate_transfers, a)
+        await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
         await asyncio.to_thread(acct.logout, a)
         self._save_accounts()          # a key signed out stays signed out after a restart
         return a.public()
 
+    @account_operation
     async def h_account_delete(self, dev: Device, d: dict) -> dict:
         a = self.accounts.get(d.get("account_id", ""))
         if a is None:
             raise Err("account_gone", "that account was removed")
         if not a.home:
             raise Err("default_account", "this computer's own account cannot be removed")
+        await asyncio.to_thread(acct.invalidate_transfers, a)
+        await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
-        s = self.logins.pop(a.id, None)
-        if s:
-            await s.cancel()
         await asyncio.to_thread(acct.delete_account_dir, a)
         self.accounts.pop(a.id, None)
         self._save_accounts()
@@ -4516,20 +5076,113 @@ class Server:
                 ustabasimod.telemetry, card["ustabasi_id"])
         return out
 
+    @staticmethod
+    def _quota_identity(account: acct.Account) -> str | None:
+        # Labels and plan names are not identity. A verified email or the exact
+        # same explicit key can prove that a new login still spends the same plan.
+        if account.api_key:
+            return "key:" + hashlib.sha256(account.api_key.encode()).hexdigest()
+        email = account.detail.strip().casefold()
+        return "email:" + email if "@" in email else None
+
+    def _replace_account_quota(self, account_id: str, previous_identity: str | None) -> None:
+        generation = self.db.quota_generation(account_id)
+        same = previous_identity is not None and previous_identity == self._quota_identity(self.accounts[account_id])
+        slot = self.limits.setdefault(account_id, {})
+        retired = getattr(self, "_retired_limits", {})
+        retired[account_id, generation] = dict(slot)
+        aliases = getattr(self, "_quota_aliases", {})
+        # Fresh readings still govern old providers of the same identity,
+        # but their delayed reports can only update their retired snapshot.
+        aliases[account_id, generation] = slot
+        # Pinned providers also retain their own readings, though the pool
+        # never interrupts them. No retired rows survive a daemon restart.
+        owners = {(s._provider_quota_owner.split(":", 1)[1], s._provider_quota_generation)
+                  for s in self.sessions.sessions.values() if s._provider_quota_owner}
+        self._retired_limits = {k: v for k, v in retired.items() if k in owners}
+        self._quota_aliases = {k: v for k, v in aliases.items() if k in owners}
+        self.db.replace_quota(account_id, clear=not same)
+        if not same:
+            self.limits.pop(account_id, None)
+        self._usage_asked.pop(account_id, None)
+
+    async def _discard_staged_signins(self, account: acct.Account) -> None:
+        try:
+            await asyncio.to_thread(acct.discard_staged_signins, account)
+        except (Err, OSError):
+            # The replacement is already persisted. Leftover recovery markers
+            # name the previous destination, so they cannot restore that login.
+            log.exception("could not remove superseded sign-in staging for %s", account.id)
+
+    @asynccontextmanager
+    async def _credential_write(self, account: acct.Account):
+        """No CLI may write an old identity over a newly installed sign-in."""
+        writing = self.__dict__.setdefault("_credential_writes", set())
+        if account.id in writing:
+            raise Err("busy", "This sign-in is already being replaced.")
+        writing.add(account.id)
+        affected = []
+        try:
+            owner = f"{account.provider}:{account.id}"
+            for live in self.sessions.sessions.values():
+                chat = self.db.get_chat(live.chat_id)
+                if (live._provider_owner == owner or live._provider_quota_owner == owner
+                        or (chat is not None and live._session_owner(chat) == owner)):
+                    affected.append(live)
+            if any((live.is_busy() and live._wake is None)
+                   or any(task is not None and not task.done() for task in
+                          (live._renaming, live._recapping, live._reviewing, live._noting))
+                   for live in affected):
+                raise Err("busy", "Finish or stop this account's active chats before replacing its sign-in.")
+            for live in affected:
+                async with live.lock:
+                    if live.is_busy() and live._wake is None:
+                        raise Err("busy", "Finish or stop this account's active chats before replacing its sign-in.")
+                    await live._rebuild()
+                    live.dirty = True
+            yield
+        finally:
+            writing.discard(account.id)
+            for live in affected:
+                live.recheck_pool()
+
     async def _refresh_account_chats(self, account_id: str) -> None:
-        """Use validated credentials on the next turn, preserving chat ownership."""
+        """Keep bindings and replay each chat's own history under a fresh identity."""
         self._live_checked.pop(account_id, None)
+        owner = f"{self.accounts[account_id].provider}:{account_id}"
         for chat in self.db.list_chats(include_archived=True):
             provider = chat.get("provider") or "claude"
-            if self.pool.key(chat.get("account_id"), provider) == account_id:
-                live = self.sessions.peek(chat["id"])
-                if live:
-                    await live.reconfigure()
+            active = self.pool.key(chat.get("account_id"), provider) == account_id
+            ids = json.loads(chat.get("session_ids") or "{}")
+            cached = owner in ids
+            if active or cached:
+                ids.pop(owner, None)
+                fields = {"session_ids": json.dumps(ids)}
+                if active:
+                    fields["provider_session_id"] = None
+                chat = self.db.update_chat(chat["id"], **fields)
+            live = self.sessions.peek(chat["id"])
+            if live and (active or live._provider_owner == owner):
+                await live.reconfigure(invalidated_owner=owner)
+            if active or cached:
+                await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
+                                      "data": chat, "ts": time.time()})
+        # A newly usable fallback can release waits on other slots too. Wake
+        # means ask the pool again; it never grants permission to bypass it.
+        for cid, live in self.sessions.sessions.items():
+            chat = self.db.get_chat(cid) or {}
+            if (self._pool_on(chat) and chat.get("provider") == self.accounts[account_id].provider):
+                live.recheck_pool()
 
     async def _release_chats(self, account_id: str) -> None:
         """Free every chat bound to this account: a running turn is interrupted,
-        the CLI session is dropped and the binding cleared — a resume id from one
-        account is meaningless under another."""
+        the CLI session is dropped and the chat moved to the best subscription
+        sign-in left — a resume id from one account is meaningless under
+        another. Unbound, it would fall to the computer's own account, which
+        may be a key that bills per call, and that is never chosen for the
+        person: with no subscription left the chat keeps the released id and
+        refuses to run until one is chosen."""
+        moved_to: dict[str, str | None] = {}
         for chat in self.db.list_chats(include_archived=True):
             if chat.get("account_id") != account_id:
                 continue
@@ -4537,7 +5190,12 @@ class Server:
             if live and live.is_busy():
                 await live.interrupt()
             await self.sessions.drop(chat["id"])
-            updated = self.db.update_chat(chat["id"], account_id=None, provider_session_id=None)
+            provider = chat.get("provider") or "claude"
+            if provider not in moved_to:
+                to = await self._unmetered_account(provider, {account_id})
+                moved_to[provider] = to or (account_id if self._default_metered(provider) else None)
+            to = moved_to[provider]
+            updated = self.db.update_chat(chat["id"], account_id=to, provider_session_id=None)
             await self.broadcast({"seq": None, "chat_id": chat["id"], "event": "chat.updated",
                                   "data": updated, "ts": time.time()})
 
@@ -4628,6 +5286,11 @@ class Server:
             "terminal": self.cfg.terminal,
             # Hours a chat may be quiet before it is archived; 0 is off.
             "auto_archive_h": self.cfg.auto_archive_h,
+            # Who the empty chat greets by name (config.toml `owner_name`).
+            "owner_name": self.cfg.owner_name.strip(),
+            # The language a client opens in when its person picked none
+            # (config.toml `default_lang`); null, it follows the device.
+            "default_lang": self.cfg.default_lang if self.cfg.default_lang in DEVICE_LANGS else None,
             "active_sessions": self.sessions.active_count(),
             "connected_devices": len(self.clients),
             "lan": list(self.lan_addrs),
@@ -4857,6 +5520,12 @@ class Server:
         chat runs without the agent's prompt, and so does its routine, rather
         than not at all."""
         spec = {k: v for k, v in spec.items() if v}
+        cat = self.catalog().get(spec.get("provider", "claude"))
+        if cat is None:
+            raise Err("unknown_provider", "unknown tool")
+        if not spec.get("model") or not any(spec["model"] in (m["id"], m.get("model_id")) for m in cat["models"]):
+            spec["model"] = cat["models"][0]["id"]
+        spec["effort"] = model_effort(cat, spec["model"], spec.get("effort"))
         try:
             return await self.h_chat_create(None, spec)
         except Err as exc:
@@ -4923,7 +5592,7 @@ class Server:
             # it is; its name and look on the roster are the roster's.
             if any(d.get(k) is not None for k in ("description", "persona", "color")):
                 raise Err("agent_not_yours", "only the name and look of an agent not made here are changed")
-            if d.get("character") and d["character"] not in agents.CHARACTERS:
+            if d.get("character") and not agent_art.has(d["character"]):
                 raise Err("bad_agent", "unknown character")
             if d.get("character"):
                 self._free_character(d["character"], besides=res["agent_id"])
@@ -4981,6 +5650,11 @@ class Server:
         account_id = d.get("account_id") or None
         if not account_id and not self.cfg.demo:
             account_id = await self._live_account({"provider": provider, "account_id": None}) or None
+            if not account_id and self._default_metered(provider):
+                # Nobody chose this computer's own key for the agent.
+                account_id = await self._unmetered_account(provider)
+                if not account_id:
+                    raise Err("no_account", "Choose an account for this agent: there is no subscription sign-in to run it on.")
         quiet = None
         if d.get("quiet_hours"):
             try:
@@ -5061,6 +5735,7 @@ class Server:
         earlier agent already has, is given the first free one. Oldest first,
         so the agent that had a look keeps it."""
         seen: set[str] = set()
+        looks = agent_art.ids()
         for r in self.db.residents.residents():
             c = self._drawn_as(r)
             if c and c not in seen:
@@ -5070,7 +5745,7 @@ class Server:
                 # Its definition could not be read just now (a sign-in away):
                 # not a reason to give it a look for good.
                 continue
-            free = next((x for x in FIRST_LOOKS if x not in seen), None)
+            free = next((x for x in looks if x not in seen), None)
             if free is None:
                 return                      # more agents than characters
             self.db.residents.put_resident(r["agent_id"], character=free)
@@ -5082,10 +5757,15 @@ class Server:
             if wanted in taken:
                 raise Err("character_taken", "another agent already looks like that")
             return wanted
-        free = next((x for x in FIRST_LOOKS if x not in taken), None)
+        free = next((x for x in agent_art.ids() if x not in taken), None)
         if free is None:
             raise Err("character_taken", "every character is taken")
         return free
+
+    async def h_agent_looks(self, dev: Device, d: dict) -> dict:
+        """`{}` -> `{version, looks}`: every look an agent can be drawn as, the
+        defaults with this computer's own pack over them (agent_art.py)."""
+        return await asyncio.to_thread(agent_art.catalogue)
 
     async def h_resident_list(self, dev: Device, d: dict) -> dict:
         # Agent files are read for every row: off the loop.
@@ -5327,9 +6007,6 @@ def _ver(cmd: list[str]) -> str | None:
 
 
 #: The order looks are handed out in: the two drawn in a pose per state first.
-FIRST_LOOKS = ("doctor", "engineer") + tuple(f"avatar-{i}" for i in range(1, 9))
-
-
 def _agentless(agent_id: str) -> bool:
     """A resident that is a chat with no agent rather than an agent."""
     return agent_id == "default" or agent_id.startswith("chat:")

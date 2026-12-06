@@ -349,7 +349,9 @@ const ready = (async () => {
 
     // ── 4 · a group's ... menu: the web's GroupMenu ─────────────────────────
     const groupMenuSrc = sidebar.slice(sidebar.indexOf('function GroupMenu('));
-    const webGroupMenu = [...groupMenuSrc.matchAll(/\{row\('([^']+)'/g)].map((m) => m[1]);
+    // The panel names its rows by string-table key; its English is the table's.
+    const webEn = require(path.join(__dirname, '..', '..', 'scripts', 'lang-missing.cjs')).table('web/src/lib/i18n.ts');
+    const webGroupMenu = [...groupMenuSrc.matchAll(/\{row\((?:'([^']+)'|t\('([^']+)'\))/g)].map((m) => m[1] ?? webEn[m[2]]);
     const webGroupWiring = /onSubmit=\{\(name\) => renameGroup\(asking\.hostKey, asking\.id, name\)\}/.test(sidebar)
       && /deleteGroup\(asking\.hostKey, asking\.id\)/.test(sidebar);
     await reset();

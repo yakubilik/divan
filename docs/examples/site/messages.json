@@ -1,0 +1,25 @@
+{
+  "about": "The words Divan sends on this computer, in the site's language. Every key is optional; a missing one is said in English. {name} fields are filled in by the code.",
+  "health": {
+    "title": "Divan: the isolation check failed",
+    "body": "People with a problem:{people}. Details in {log}."
+  },
+  "disk": {
+    "floor_title": "Divan: the disk is filling up",
+    "floor_body": "Only {free_gb} GB free. Everybody's daemon was stopped.",
+    "stop_title": "Divan: {name} was stopped",
+    "stop_body": "Using {gb} GB, the limit is {limit} GB. Their daemon was stopped.",
+    "over_title": "Divan: {name} is over the limit",
+    "over_body": "Using {gb} GB, the limit is {limit} GB. Their agent started cleaning up.",
+    "warn_title": "Divan: {name} is near the limit",
+    "warn_body": "Using {gb} GB, the limit is {limit} GB."
+  },
+  "clean": {
+    "title": "Disk clean-up",
+    "question": "Disk clean-up is needed; may I delete these files?",
+    "asked_marker": "may i delete",
+    "push_body": "Your approval is needed to free space.",
+    "prompt": "Disk clean-up is needed: this user's folder is at {gb} GB, the limit is {limit} GB. At {stop_gb} GB this Divan will be stopped.\n\nDo this:\n1. Find the folders and files that take the most space in the home folder (with du, hidden folders included).\n2. Delete without asking what is plainly rubbish: caches, temporary files, old logs and build output, unfinished downloads.\n3. For the other large things, ask the user and stop. Begin your message with exactly this sentence: \"{question}\" Below it, one line for each: its path, its size and what it is. Delete none of them before the answer, and only those approved.\n4. If there is nothing to ask, ask nothing: say in one line how much space you freed and the folder's new size, and stop.\n\nDo not touch project code, memory files, or the .divan and .claude folders.",
+    "demo_prompt": "This is an example, not a real clean-up. Run no command. Only write: \"{question}\" and below it one line: \"~/example-file.zip, 3 GB, an old download\"."
+  }
+}

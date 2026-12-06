@@ -1,6 +1,7 @@
 import { modelEffort } from './model-settings';
 import { create } from 'zustand';
 import type { CliAccount, Provider, ProviderCatalog } from './protocol';
+import { t } from './i18n';
 
 /** What a new chat opens with, per tool. Null means "whatever that computer
  *  offers first": a stored model, effort or permission word is only ever a
@@ -107,7 +108,7 @@ export function defaultAgent<A extends { id: string; name: string }>(
 
 /** …and what its chip says before that list has been read. */
 export function defaultAgentLabel<A extends { id: string; name: string; label?: string }>(
-  agents: A[] | null, chosen: string | null | undefined, none = 'No agent',
+  agents: A[] | null, chosen: string | null | undefined, none = t('prefsNoAgent'),
 ): string {
   if (chosen === null) return none;
   if (!agents) return !chosen || chosen.split(':').pop() === 'hermes' ? 'Hermes' : '…';

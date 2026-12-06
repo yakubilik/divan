@@ -12,7 +12,7 @@ import type {
 
 function slot(key: string) {
   const s = useFleet.getState().hosts[key];
-  if (!s) throw new Error('No such computer');
+  if (!s) throw new Error(t('errNoSuchComputer'));
   return s;
 }
 
@@ -37,7 +37,11 @@ export const send = async (key: string, chatId: string, text: string, attachment
     return ack;
   });
   sending.set(clientId, work);
-  try { return await work; } finally { sending.delete(clientId); }
+  try { return await work; }
+  catch (error: any) {
+    if (error?.code === 'delivery_failed') saveDelivery(clientId, { failed: true });
+    throw error;
+  } finally { sending.delete(clientId); }
 };
 
 /** Set the folder new chats open in on that computer — for the phone as well,
@@ -265,8 +269,12 @@ export async function planePass(key: string): Promise<{ base: string; upstream: 
   const r = await fetch(`${base(cfg)}/plane/pass`, {
     headers: { Authorization: `Bearer ${cfg.token}` }, credentials: 'include',
   });
-  if (!r.ok) throw new Error(`The board did not answer (${r.status})`);
-  return r.json();
+  if (!r.ok) throw new Error(cfg.via && r.status === 404
+    ? t('planeGatewayUnavailable') : t('actionsTheBoardDidNot', { status: r.status }));
+  const gate = await r.json();
+  // Older direct passes work locally, but do not prove a gateway can forward
+  // a peer's board. Never embed a private peer address on that assumption.
+  return cfg.via && gate.forward !== true ? { ...gate, forward: false } : gate;
 }
 
 /** Uploads go over plain HTTP, not the socket: the daemon shrinks images and
@@ -283,10 +291,10 @@ export async function upload(key: string, chatId: string, file: File): Promise<a
     body,
   });
   if (!r.ok) {
-    if (r.status === 413) throw new Error('File is too large (100 MB max)');
-    if (r.status === 415) throw new Error('That file type is not supported');
+    if (r.status === 413) throw new Error(t('errFileTooLarge100'));
+    if (r.status === 415) throw new Error(t('errFileTypeUnsupported'));
     if (r.status === 401) throw new Error(refusalText(await noteRefusal(cfg.token, r)).long);
-    throw new Error(`Upload failed (${r.status})`);
+    throw new Error(t('errUploadFailedStatus', { status: r.status }));
   }
   return r.json();
 }
@@ -309,21 +317,36 @@ export async function dictate(key: string, pcm: Int16Array, prompt: string, lang
   // when the computer is busy (`transcribe.dictate`).
   const q = new URLSearchParams({ lang, ...(prompt ? { prompt } : {}), ...(context ? { context } : {}),
     ...(peek ? { peek: '1' } : {}) });
-  const r = await fetch(`${base(cfg)}/dictate?${q}`, {
+  // Admission retries must send the original phrase, even if the microphone
+  // reuses its buffer or the composer advances while this request waits.
+  const url = `${base(cfg)}/dictate?${q}`;
+  const request = {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${cfg.token}`,
       'Content-Type': 'application/octet-stream',
     },
     body: pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer,
-  });
-  if (!r.ok) {
-    if (r.status === 503) throw new Error('That computer has no transcriber installed.');
-    if (r.status === 413) throw new Error('That is more than ten minutes of audio.');
-    if (r.status === 401) throw new Error(refusalText(await noteRefusal(cfg.token, r)).long);
-    throw new Error(`Dictation failed (${r.status})`);
+  };
+  for (let attempt = 0; ; attempt++) {
+    stillWelcome(cfg);
+    const r = await fetch(url, request);
+    if (r.status === 429 && !peek && attempt < 2) {
+      const seconds = Number(r.headers.get('Retry-After') || '1');
+      const delay = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 5) : 1;
+      await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+      continue;
+    }
+    if (!r.ok) {
+      if (r.status === 429) throw new Error(t('dictationBusy'));
+      if (r.status === 504) throw new Error(t('dictationExpired'));
+      if (r.status === 503) throw new Error(t('errNoTranscriber'));
+      if (r.status === 413) throw new Error(t('errAudioTooLong'));
+      if (r.status === 401) throw new Error(refusalText(await noteRefusal(cfg.token, r)).long);
+      throw new Error(t('errDictationFailedStatus', { status: r.status }));
+    }
+    return String((await r.json()).text ?? '');
   }
-  return String((await r.json()).text ?? '');
 }
 
 /** Load the model while the microphone is still opening. Fire and forget: a
@@ -349,6 +372,34 @@ export function fileUrl(key: string, path: string, download = false): string {
   const q = new URLSearchParams({ path, token: cfg.token });
   if (download) q.set('download', '1');
   return `${base(cfg)}/files?${q}`;
+}
+
+const art = new Map<string, Promise<string>>();
+
+/** One picture of an agent's look, as a local address an <img> can draw. An
+ *  <img> cannot carry a header and this route takes no token in the address
+ *  (PROTOCOL.md, HTTP: agent art), so the picture is fetched here with one and
+ *  kept by the version the list came with: a changed pack is a new version,
+ *  and so a new fetch. */
+export function agentArt(key: string, name: string, version: string): Promise<string> {
+  const id = `${key}\n${version}\n${name}`;
+  let got = art.get(id);
+  if (!got) {
+    got = (async () => {
+      const { cfg } = slot(key);
+      stillWelcome(cfg);
+      const r = await fetch(`${base(cfg)}/agent-art?${new URLSearchParams({ name, v: version })}`, {
+        headers: { Authorization: `Bearer ${cfg.token}` },
+      });
+      if (r.status === 401) await noteRefusal(cfg.token, r);
+      if (!r.ok) throw new Error(`No picture (${r.status})`);
+      return URL.createObjectURL(await r.blob());
+    })();
+    // A failure is not kept: the next draw asks again.
+    got.catch(() => art.delete(id));
+    art.set(id, got);
+  }
+  return got;
 }
 
 /** The office page a computer serves (daemon office.py), or '' once it has
@@ -415,7 +466,7 @@ export function parsePairing(input: string): HostConfig | null {
  *  a daemon from before directories) does this browser pair on its own. */
 export async function pairComputer(link: string): Promise<string> {
   const cfg = parsePairing(link);
-  if (!cfg) throw new Error('That is not a pairing link. It starts divan://pair?');
+  if (!cfg) throw new Error(t('errNotPairingLink'));
   const fleet = useFleet.getState();
   const home = directoryKey(fleet);
   if (home && fleet.hosts[home]?.status === 'online') {

@@ -2,6 +2,7 @@ import React, { useCallback, useMemo } from 'react';
 import { Pressable, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useStore, useT } from '../src/store';
+import { locale as appLocale } from '../src/i18n';
 import { useColors, type Palette } from '../src/theme';
 import { Card, Icon, Label, Note, Segmented, Text, Toggle } from '../src/components/ui';
 import { alert } from '../src/components/overlay';
@@ -20,7 +21,7 @@ const pct = (v: string) => `${Math.round(Number(v) * 100)}%`;
 /** Where one sign-in stands, in as few words as the row has room for. */
 function standing(a: PoolAccount, T: (k: any, p?: any) => string, c: Palette): { text: string; color: string } {
   if (a.blocked) {
-    const back = a.until ? new Date(a.until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
+    const back = a.until ? new Date(a.until * 1000).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
     return { text: back ? T('poolBlocked', { time: back }) : T('poolBlockedNoTime'), color: c.muted };
   }
   if (a.spending) return { text: T('poolSpending'), color: c.danger };
@@ -79,12 +80,6 @@ export default function PoolScreen() {
             <Toggle value={on} onChange={(v) => save({ enabled: v })} disabled={!pool} />
           </View>
           <Text style={{ fontSize: 13, color: c.muted, lineHeight: 13 * 1.45 }}>{T('poolHint')}</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <Text style={{ fontSize: 15, flex: 1 }}>{T('poolApiFallback')}</Text>
-            <Toggle value={!!pool?.allow_api_fallback}
-              onChange={(v) => save({ allow_api_fallback: v })} disabled={!pool} />
-          </View>
-          <Text style={{ fontSize: 13, color: c.muted }}>{T('poolApiFallbackHint')}</Text>
         </Card>
         {PROVIDERS.filter((p) => counts[p] < 2).map((p) => (
           <Note key={p} icon="warning">{T('poolNeedsTwo', { p: NAMES[p] })}</Note>

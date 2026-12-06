@@ -1,7 +1,9 @@
 import { useShallow } from 'zustand/react/shallow';
 import type { ApprovalResponse } from './lib/approval-input';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLangPacks } from './lib/lang';
+import { t, type Key } from './lib/i18n';
+import { useLang } from './lib/use-lang';
+import { useBrand } from './lib/brand';
 import { RADIUS, SHADOW, T, setThemeChoice, themeCss, useTheme } from './lib/theme';
 import { KEYFRAMES, P, mono } from './ui/kit';
 import { Button } from './ui/divan';
@@ -44,13 +46,16 @@ import { createGroup, deleteChat, interrupt, markSeen, respond, send, updateChat
 import { unseen } from './lib/light';
 import { idOfTold, tell, useTold, whereFor, type Scoped, type ToldPicks } from './lib/tell';
 import type { SendFile } from './lib/delivery';
+import { draftChoices, draftKey, useDrafts } from './lib/drafts';
 import type { Agent, Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
 
 export function App() {
   // A language pack arriving for the first time re-renders the panel in it.
-  useLangPacks();
+  useLang();
+  // A brand pack arriving re-draws the panel in it (lib/brand.ts).
+  useBrand();
   const fleet = useFleet(useShallow((s) => ({
     hosts: s.hosts, order: s.order, focus: s.focus, pending: s.pending,
     ready: s.ready, allHosts: s.allHosts, removalNotice: s.removalNotice,
@@ -139,7 +144,9 @@ export function App() {
   /** …and the Chat place's own empty composer, where New chat leads there. */
   const firstWordRef = useRef<HTMLTextAreaElement>(null);
   // What the empty chat's head was changed to; the next send opens with it.
-  const [draftPicks, setDraftPicks] = useState<ToldPicks>({});
+  const newDraftKey = draftKey(fleet.focus ?? '', 'new');
+  const draftPicks = useDrafts((s) => draftChoices(s, newDraftKey)) as ToldPicks;
+  const setDraftPicks = (next: ToldPicks) => useDrafts.getState().setChoices(newDraftKey, next);
 
   // Whether the sidebar is a list or a rail. Remembered because it is a way of
   // working — terminal mode wants the width, the chat screen wants the list —
@@ -344,17 +351,17 @@ export function App() {
   const back = view === 'terminal' && ticket != null && ticketFrom
     ? { label: placeName(ticketFrom, divan), onBack: () => history.back() }
     : view !== 'overview'
-    ? { label: 'Dashboard', onBack: () => go(HOME) }
+    ? { label: t('shellDashboard'), onBack: () => go(HOME) }
     : project && card
       ? (from
         ? { label: placeName(from, divan), onBack: () => history.back() }
-        : { label: `${scopedName ?? 'Project'} · Board`, onBack: () => { setCard(null); setTab('board'); } })
+        : { label: `${scopedName ?? t('workProject')} · ${t('wordBoard')}`, onBack: () => { setCard(null); setTab('board'); } })
         : project && (tab === 'board' || (tab === 'chat' && sel))
-          ? { label: scopedName ?? 'Project', onBack: () => setTab('overview') }
+          ? { label: scopedName ?? t('workProject'), onBack: () => setTab('overview') }
           : project
-          ? { label: 'Dashboard', onBack: () => chooseProject(null) }
+          ? { label: t('shellDashboard'), onBack: () => chooseProject(null) }
           : tab === 'waiting' || tab === 'work' || tab === 'havuz'
-            ? { label: 'Dashboard', onBack: () => setTab('overview') }
+            ? { label: t('shellDashboard'), onBack: () => setTab('overview') }
             : null;
 
   const slot = sel ? fleet.hosts[sel.hostKey] : (fleet.focus ? fleet.hosts[fleet.focus] : null);
@@ -661,7 +668,7 @@ export function App() {
   }, [peek, palette, field, blocking]);
 
   const doSend = async (text: string, attachments: any[] = [], clientId?: string) => {
-    if (!sel) throw new Error('No chat open');
+    if (!sel) throw new Error(t('errNoChatOpen'));
     setSending(true);
     try { await send(sel.hostKey, sel.chatId, text, attachments, clientId); }
     finally { setSending(false); }
@@ -670,7 +677,7 @@ export function App() {
   // The upload happens as the file is chosen; the send waits for the composer,
   // so a picture can be looked at (and captioned) before the agent gets it.
   const doUpload = async (f: File) => {
-    if (!sel) throw new Error('No chat open');
+    if (!sel) throw new Error(t('errNoChatOpen'));
     return upload(sel.hostKey, sel.chatId, f);
   };
 
@@ -794,7 +801,7 @@ export function App() {
     onUpload: doUpload,
     onInterrupt: () => { if (sel) interrupt(sel.hostKey, sel.chatId).catch(() => {}); },
     onRespond: (rid: string, d: 'allow' | 'allow_session' | 'deny', response?: ApprovalResponse) => {
-      if (!sel) return Promise.reject(new Error('Chat unavailable'));
+      if (!sel) return Promise.reject(new Error(t('errChatUnavailable')));
       return respond(sel.hostKey, sel.chatId, rid, d, response);
     },
     onEdit: setField,
@@ -825,16 +832,16 @@ export function App() {
 
   const commands: Command[] = useMemo(() => {
     const list: Command[] = [
-      { id: 'new', label: 'New chat', shortcut: '⌘N', hint: 'in the Composer', run: compose },
-      { id: 'new-options', label: 'New chat with every option', hint: slot?.info?.name, run: () => setNewChat({}) },
+      { id: 'new', label: t('newChat'), shortcut: '⌘N', hint: t('appInTheComposer'), run: compose },
+      { id: 'new-options', label: t('appNewChatWithEvery'), hint: slot?.info?.name, run: () => setNewChat({}) },
       // The three places first, then every page of the third one: the palette is
       // the one list of everywhere you can go, so it says the same thing the
       // shell does and in the same order.
-      { id: 'dashboard', label: PLACE_LABEL.dashboard, hint: 'every product', run: () => goView(PLACE_VIEW.dashboard) },
+      { id: 'dashboard', label: PLACE_LABEL.dashboard, hint: t('appEveryProduct'), run: () => goView(PLACE_VIEW.dashboard) },
       { id: 'chat', label: PLACE_LABEL.chat, hint: slot?.info?.name, run: () => goView(PLACE_VIEW.chat) },
-      { id: 'machine', label: PLACE_LABEL.machine, hint: 'the computers', run: () => goView(PLACE_VIEW.machine) },
+      { id: 'machine', label: PLACE_LABEL.machine, hint: t('appTheComputers'), run: () => goView(PLACE_VIEW.machine) },
       // The line's own button: Settings, which is a tab of the Machine place.
-      { id: 'settings-line', label: 'Settings', shortcut: '⌘,', hint: 'the button on the line', run: () => goView('settings') },
+      { id: 'settings-line', label: t('settings'), shortcut: '⌘,', hint: t('appTheButtonOnThe'), run: () => goView('settings') },
       ...MACHINE_ROWS.map((row) => ({
         id: row.view,
         label: `${PLACE_LABEL.machine} › ${row.label}`,
@@ -851,8 +858,8 @@ export function App() {
       })),
       {
         id: 'theme',
-        label: theme.scheme === 'dark' ? 'Light theme' : 'Dark theme',
-        hint: theme.choice === 'system' ? 'following this computer' : 'set by hand',
+        label: theme.scheme === 'dark' ? t('appLightTheme') : t('appDarkTheme'),
+        hint: theme.choice === 'system' ? t('appFollowingThisComputer') : t('appSetByHand'),
         run: () => setThemeChoice(theme.scheme === 'dark' ? 'light' : 'dark'),
       },
     ];
@@ -860,8 +867,8 @@ export function App() {
     if (fleet.order.length > 1) {
       list.push({
         id: 'all-hosts',
-        label: fleet.allHosts ? 'Show one computer' : 'Show every computer',
-        hint: fleet.allHosts ? (slot?.info?.name ?? undefined) : `${fleet.order.length} paired`,
+        label: fleet.allHosts ? t('appShowOneComputer') : t('appShowEveryComputer'),
+        hint: fleet.allHosts ? (slot?.info?.name ?? undefined) : t('nPaired', { n: fleet.order.length }),
         run: () => { fleet.setAllHosts(!fleet.allHosts); goView(PLACE_VIEW.chat); },
       });
     }
@@ -870,8 +877,8 @@ export function App() {
     if (running.length) {
       list.push({
         id: 'stop-all',
-        label: 'Stop every session',
-        hint: `${running.length} running`,
+        label: t('appStopEverySession'),
+        hint: t('nRunning', { n: running.length }),
         danger: true,
         run: () => { for (const r of running) interrupt(r.k, r.c.id).catch(() => {}); },
       });
@@ -905,7 +912,11 @@ export function App() {
     <div data-whose="" style={{ padding: '8px 16px', flexShrink: 0 }}><ComputerPicker /></div>
   ) : null;
 
-  if (fleet.ready && !fleet.order.length) {
+  // Until boot knows what is paired — behind the tunnel it may be asking the
+  // computer — neither the setup screen nor an empty panel is the answer yet.
+  if (!fleet.ready) return <style>{themeCss()}</style>;
+
+  if (!fleet.order.length) {
     return (
       <>
         <style>{themeCss()}</style>
@@ -1039,16 +1050,15 @@ export function App() {
                 // is made on the computer until it is sent.
                 <div data-first-word style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
                   {!!fleet.focus && <DraftHead hostKey={fleet.focus} picks={draftPicks} onPicks={setDraftPicks} />}
-                  <div style={{ flex: 1 }} />
-                  <p className="dv-meta" style={{ margin: '0 0 4px', textAlign: 'center' }}>No conversation yet.</p>
+                  <Hello name={fleet.focus ? fleet.hosts[fleet.focus]?.info?.owner_name : undefined} />
                   <div style={{ width: '100%', maxWidth: 800, margin: '0 auto', flexShrink: 0 }}>
                     <ChatComposer
                       chat={null} hostKey={fleet.focus ?? ''} busy={false} sending={false}
-                      placeholder="Talk to Hermes" autoFocus={fresh} fieldRef={firstWordRef}
+                      intent={draftPicks}
+                      placeholder={t('appTalkToHermes')} autoFocus={fresh} fieldRef={firstWordRef}
                       onInterrupt={() => {}}
                       onSend={async (text, held, clientId) => {
                         const told = await tell(text, null, draftPicks, held.map((a) => a.file ?? a), clientId);
-                        setDraftPicks({});
                         useTold.getState().close(idOfTold(told));
                         // The chat takes over the empty composer's entry: Back
                         // from it is the chat that was open before New chat.
@@ -1121,13 +1131,13 @@ export function App() {
                 whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
               }}>{slot?.info?.name ?? slot?.cfg.name ?? sel.hostKey}</span>
               <Button
-                small face="outline" icon={P.external} label="Open"
-                title="Open in the chat screen"
+                small face="outline" icon={P.external} label={t('machineOpen')}
+                title={t('appOpenInTheChat')}
                 onClick={() => open(sel.hostKey, sel.chatId)}
               />
               <Button
-                small face="outline" icon={P.x} label="Close"
-                title="Back to the wall (Esc)" onClick={() => setPeek(false)}
+                small face="outline" icon={P.x} label={t('divanClose')}
+                title={t('ticketChBackToTheWall')} onClick={() => setPeek(false)}
               />
             </div>
             <ChatView {...chatProps} />
@@ -1191,7 +1201,7 @@ export function App() {
           limits={fleet.hosts[sel.hostKey]?.limits ?? {}}
           busy={log.busy || chat.status !== 'idle'}
           onPick={(value) => updateChat(sel.hostKey, sel.chatId, { [field]: value })
-            .catch((e) => window.alert(e?.message ?? 'That did not work'))}
+            .catch((e) => window.alert(e?.message ?? t('terminalThatDidNotWork')))}
           onClose={() => setField(null)}
         />
       )}
@@ -1200,18 +1210,34 @@ export function App() {
 }
 
 const COLUMN_WORD: Record<string, string> = {
-  ice_box: 'Ice Box', queued: 'Queued', in_progress: 'In Progress', done: 'Done',
+  get ice_box() { return t('overviewIceBox'); }, get queued() { return t('overviewQueued'); }, get in_progress() { return t('overviewInProgress'); }, get done() { return t('loginDone'); },
 };
 
 /** A place, as the words the way back to it says: `Waiting on you`,
  *  `Quire · Board`, `Dashboard`. */
 function placeName(p: Place, view: ReturnType<typeof useDivanView>): string {
-  if (p.view !== 'overview') return p.view === 'chats' ? 'Chats' : p.view === 'panes' ? 'Panes' : 'Machine';
+  if (p.view !== 'overview') return p.view === 'chats' ? t('chats') : p.view === 'panes' ? t('shellPanes') : t('shellMachine');
   if (!p.project) {
-    return p.tab === 'waiting' ? 'Waiting on you' : p.tab === 'work' ? 'Work' : p.tab === 'havuz' ? 'Havuz' : 'Dashboard';
+    return p.tab === 'waiting' ? t('boardWaitingOnYou') : p.tab === 'work' ? t('shellWork') : p.tab === 'havuz' ? 'Havuz' : t('shellDashboard');
   }
   const name = projectIn(view, p.project)?.name ?? p.project;
   if (p.card) return name;
   if (p.tab === 'board') return `${name} · Board`;
   return name;
+}
+
+const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
+
+/** The empty chat's opener, picked once, with the person's name when the
+ *  computer knows it. */
+function Hello({ name }: { name?: string }) {
+  const [key] = useState(() => HELLOS[Math.floor(Math.random() * HELLOS.length)]);
+  const who = name?.trim();
+  return (
+    <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+      <p style={{ margin: 0, fontSize: 28, lineHeight: '34px', fontWeight: 600, letterSpacing: '-0.025em', textAlign: 'center' }}>
+        {t(key, { name: who ? `, ${who}` : '' })}
+      </p>
+    </div>
+  );
 }

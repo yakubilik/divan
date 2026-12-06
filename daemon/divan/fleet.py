@@ -63,6 +63,7 @@ BLOCKED = {
     # gateway is no reason for a peer's login to leave that computer.
     "account.export": "a sign-in is moved from the phone, not through the gateway",
     "account.import": "a sign-in is moved from the phone, not through the gateway",
+    "account.transfer_cleanup": "a sign-in is moved from the phone, not through the gateway",
 }
 # Keyed the way the peer finds a handler (`Server._dispatch`: "h_" + the type
 # with every "." made "_"), so that `account_export` is the request

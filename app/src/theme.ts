@@ -1,6 +1,7 @@
-import { createContext, createElement, useContext, type ReactNode } from 'react';
+import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { useColorScheme } from 'react-native';
-import { dark, light, type Palette, type Scheme, type Tokens, tokensFor } from './tokens';
+import { paletteOf, type Palette, type Scheme, type Tokens } from './tokens';
+import { brandChanges, brandFamily, brandTokens, onBrand } from './brand';
 
 /** The palette is plain data and lives next door with the tokens it is made
  *  of, so that a check can read it without a phone. What is left here is how a
@@ -25,14 +26,26 @@ export function useScheme(): Scheme {
   return forced ?? (phone === 'dark' ? 'dark' : 'light');
 }
 
+/** Re-render when a brand pack arrives, is read back at launch, or its fonts
+ *  finish loading (brand.ts). */
+export function useBrandChanges(): number {
+  return useSyncExternalStore(onBrand, brandChanges, brandChanges);
+}
+
+/** Divan's palette, with the computer's brand colours laid over it when it
+ *  has a brand pack (brand.ts). Without one it is Divan's own, unchanged. */
 export function useColors(): Palette {
-  return useScheme() === 'dark' ? dark : light;
+  const scheme = useScheme();
+  const v = useBrandChanges();
+  return useMemo(() => paletteOf(brandTokens(scheme)), [scheme, v]);
 }
 
 /** The design's own sixteen names, for anything drawn from the Divan frames.
  *  `useColors` is the same table under the names the older screens use. */
 export function useTokens(): Tokens {
-  return tokensFor(useScheme());
+  const scheme = useScheme();
+  useBrandChanges();
+  return brandTokens(scheme);
 }
 
 /** Font families as registered in the root layout. React Native cannot pick a
@@ -54,6 +67,9 @@ export const MONO = 'mono';
 
 export function family(weight: string | number | undefined, mono: boolean): string {
   const w = Number(weight === 'bold' ? 700 : weight === 'normal' || weight == null ? 400 : weight) || 400;
+  // A brand pack's typeface for this role, once its files are loaded; Geist otherwise.
+  const branded = brandFamily(mono ? 'mono' : 'ui', w);
+  if (branded) return branded;
   if (mono) return w >= 600 ? 'GeistMono-SemiBold' : w >= 500 ? 'GeistMono-Medium' : 'GeistMono-Regular';
   return w >= 700 ? 'Geist-Bold' : w >= 600 ? 'Geist-SemiBold' : w >= 500 ? 'Geist-Medium' : 'Geist-Regular';
 }

@@ -23,6 +23,7 @@ import { C, R, SHADOW } from '../lib/theme';
 import { limitTone, planUse, type ContextUse, type LimitTone } from '../lib/machine';
 import type { LimitWindow } from '../lib/protocol';
 import { mono } from '../ui/kit';
+import { t } from '../lib/i18n';
 
 const TONE: Record<LimitTone, string> = {
   plain: C.text2, warn: C.warn, danger: C.danger,
@@ -104,8 +105,8 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
         type="button" onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         title={use.unknown
-          ? 'Usage — nothing measured yet'
-          : `Usage · ${Math.round((share ?? 0) * 100)}% of ${use.top?.label}`}
+          ? t('limitsRiUsageNothingMeasuredYet')
+          : t('limitsRiUsageOf', { round: Math.round((share ?? 0) * 100), label: use.top?.label })}
         style={{
           display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
           height: 28, width: 28, padding: 0, borderRadius: R.chip,
@@ -129,7 +130,7 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
           display: 'flex', flexDirection: 'column', gap: 12,
         }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-            <span style={{ fontSize: 14, fontWeight: 600 }}>Usage limits</span>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>{t('limitsRiUsageLimits')}</span>
             <span style={{
               ...mono, marginLeft: 'auto', fontSize: 10.5, color: C.mute,
               minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -141,7 +142,7 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
               something about from this chat. */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-              <span style={{ fontSize: 12.5 }}>Context window</span>
+              <span style={{ fontSize: 12.5 }}>{t('limitsRiContextWindow')}</span>
               <span style={{
                 ...mono, marginLeft: 'auto', fontSize: 12.5,
                 color: context ? TONE[context.tone] : C.mute,
@@ -159,9 +160,9 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
               )}
             </div>
             <div style={{ fontSize: 11, color: C.mute }}>
-              {!context ? 'Not measured yet — it is read off the next turn.'
-                : context.share == null ? 'The size of the window arrives when this turn ends.'
-                : `${context.says} tokens in this conversation`}
+              {!context ? t('limitsRiNotMeasuredYetIt')
+                : context.share == null ? t('limitsRiTheSizeOfThe')
+                : t('limitsRiTokensInThisConversation', { says: context.says })}
             </div>
           </div>
           <div style={{ height: 1, background: C.border }} />
@@ -169,10 +170,10 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
           {use.unknown ? (
             <div style={{ fontSize: 12.5, lineHeight: 1.5, color: C.text2 }}>
               {use.lapsed
-                ? 'The plan has refilled since it was last measured, so what is left now is '
-                  + 'not known. It reports itself on the next turn.'
-                : 'No reading yet — the plan reports itself while a turn runs, so send a '
-                  + 'message and this fills in.'}
+                ? t('limitsRiThePlanHasRefilled')
+                  + t('limitsRiNotKnownItReports')
+                : t('limitsRiNoReadingYetThe')
+                  + t('limitsRiMessageAndThisFills')}
             </div>
           ) : use.windows.map((w) => (
             <div key={w.key} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -202,7 +203,7 @@ export function LimitsRing({ windows, now, accountLabel, context }: {
 
           {use.spent && (
             <div style={{ fontSize: 12, lineHeight: 1.5, color: C.danger }}>
-              A send was refused on this plan and it has not reset yet.
+              {t('limitsRiASendWasRefused')}
             </div>
           )}
         </div>

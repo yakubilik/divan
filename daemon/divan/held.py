@@ -781,7 +781,16 @@ async def relay(argv_in: list[str]) -> int:
             return
         leaving.set()
         try:
-            if _detaching(parent):
+            # A daemon killed outright closes this pipe a moment before the
+            # system hands this process to launchd, so for that moment it looks
+            # like a chat done with its CLI. 3 Dec 2026: a `kickstart -k` stopped
+            # a turn mid-way that the holder was there to keep.
+            detach = _detaching(parent)
+            end = time.monotonic() + 0.5
+            while not detach and time.monotonic() < end:
+                await asyncio.sleep(0.02)
+                detach = _detaching(parent)
+            if detach:
                 w.write(b'{"detach":1}\n')
             else:
                 note(key, f"relay asks to stop (daemon {parent}, parent now {os.getppid()})")

@@ -7,6 +7,7 @@
  *  Change one, copy it over the other. Everything here is pure: chats in,
  *  sections out, no clock read and no storage touched. */
 import type { Chat, Group } from './protocol';
+import { t } from './i18n';
 
 /** `group` is the only kind somebody made, and so the only one with a name to
  *  change or a heading to take away. `project` is a product the chats were
@@ -102,8 +103,8 @@ export function projectSections(
     const mine = byRecency(hosts[k].chats.filter((c) => c.project_id === ids[k] && matches(c, q)));
     const cur = mine.filter((c) => isCurrent(c, now));
     const old = mine.filter((c) => !isCurrent(c, now));
-    if (cur.length) today.push({ key: `chats:${k}`, title: keys.length > 1 ? name : 'Chats', hostKey: k, chats: cur, kind: 'loose' });
-    if (old.length) quiet.push({ key: `__archive:${k}`, title: keys.length > 1 ? `Archive · ${name}` : 'Archive', hostKey: k, chats: old, kind: 'archive' });
+    if (cur.length) today.push({ key: `chats:${k}`, title: keys.length > 1 ? name : t('chats'), hostKey: k, chats: cur, kind: 'loose' });
+    if (old.length) quiet.push({ key: `__archive:${k}`, title: keys.length > 1 ? `Archive · ${name}` : t('archive'), hostKey: k, chats: old, kind: 'archive' });
   }
   return [...today, ...quiet];
 }
@@ -182,10 +183,13 @@ export function sections(chats: Chat[], groups: Group[], hostKey: string, search
   // Drawn empty beside other sections, like a group: it is where a chat is
   // dropped to take it out of its group and its product.
   if (daily.length || (out.length && !searching)) {
-    out.push({ key: '__loose', title: out.length ? 'Daily' : 'Chats', hostKey, chats: byRecency(daily), kind: 'loose' });
+    out.push({ key: '__loose', title: out.length ? t('ungrouped') : t('chats'), hostKey, chats: byRecency(daily), kind: 'loose' });
   }
-  if (quiet.length) out.push({ key: '__archive', title: 'Archive', hostKey, chats: quiet, kind: 'archive' });
-  if (jobs.length) out.push({ key: '__background', title: 'Background', hostKey, chats: jobs, kind: 'archive' });
+  if (quiet.length) out.push({ key: '__archive', title: t('archive'), hostKey, chats: quiet, kind: 'archive' });
+  // A job's chat speaks in the owner's home chat; its own is not a heading
+  // anybody wants to scroll past, only something a search may turn up
+  // (Yakup, 5 Dec 2026).
+  if (jobs.length && searching) out.push({ key: '__background', title: t('chatlistBackground'), hostKey, chats: jobs, kind: 'archive' });
   return out;
 }
 

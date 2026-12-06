@@ -33,7 +33,7 @@ class Host:
         self.accounts = {"acct-1": Account(id="acct-1", provider="claude", label="main", home="/tmp/a1")}
         self.limits: dict[str, dict[str, dict]] = {}
         self._usage_asked: dict[str, float] = {}
-        self.db = types.SimpleNamespace(save_limits=lambda *a, **k: None)
+        self.db = types.SimpleNamespace(quota_generation=lambda key: 0, save_limits=lambda *a, **k: None)
         self.swept: list[str] = []
         self._sweep_later = self.swept.append
         self.USAGE_EVERY_S = Server.USAGE_EVERY_S

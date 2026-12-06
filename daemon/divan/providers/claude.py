@@ -5,6 +5,7 @@ import asyncio
 import os
 import logging
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ from claude_agent_sdk import (
 
 from ..config import UPLOAD_DIR
 from ..security import MONEY, asked, destructive_reason, prints_secret, redact
-from .. import accounts, agents, held, legacy
+from .. import accounts, agents, held, legacy, widgets
 from . import claude_models
 from .settings import model_effort
 from .base import EXPIRED, EXPIRED_TO_AGENT, Provider, ProviderConfig, TurnResult, is_auth_failure
@@ -159,6 +160,8 @@ class ClaudeProvider(Provider):
     FALLBACK_MODELS = [
         {"id": "opus", "label": "Opus 5", "model_id": "claude-opus-5",
          "hint": "1M context · $5/$25 per 1M", "efforts": EFFORTS},
+        {"id": "fable", "label": "Fable 5.1", "model_id": "claude-fable-5-1",
+         "hint": "most capable · 1M context · $10/$50 per 1M", "efforts": EFFORTS},
         {"id": "sonnet", "label": "Sonnet 5", "model_id": "claude-sonnet-5",
          "hint": "1M context · $2/$10 per 1M", "efforts": EFFORTS},
         {"id": "haiku", "label": "Haiku 4.5", "model_id": "claude-haiku-4-5",
@@ -345,9 +348,7 @@ class ClaudeProvider(Provider):
 
     # ── lifecycle ──────────────────────────────────────────────────────────
     def _model(self) -> str:
-        # A chat saved on Fable, or moved to it by an older client, runs on
-        # Opus: no chat runs on Fable (owner, 2 Dec 2026).
-        alias = "opus" if self.cfg.model == "fable" else self.cfg.model
+        alias = self.cfg.model
         return claude_models.resolved(alias) or MODEL_ALIASES.get(alias, alias)
 
     def _env(self) -> dict[str, str]:
@@ -441,7 +442,9 @@ class ClaudeProvider(Provider):
         opts.resume, opts.fork_session = self._session_id, True
         opts.max_turns = hermes.REVIEW_MAX_STEPS
         opts.extra_args = {**(opts.extra_args or {}), "no-session-persistence": None}
-        opts.mcp_servers = {**(opts.mcp_servers or {}), hermes.SERVER: {"type": "stdio", **server}}
+        # Not the widgets: a review draws nothing for anybody.
+        opts.mcp_servers = {**{k: v for k, v in (opts.mcp_servers or {}).items() if k != widgets.SERVER},
+                            hermes.SERVER: {"type": "stdio", **server}}
         opts.include_partial_messages = False
 
         def allowed(tool: str) -> bool:
@@ -824,18 +827,20 @@ class ClaudeProvider(Provider):
         return self._spoken > 0
 
     # ── the turn ───────────────────────────────────────────────────────────
-    async def _query_delivery(self, client, prompt: str) -> None:
-        if self.delivery_id is None:
+    async def _query_delivery(self, client, prompt: str, *, delivery_id: str | None = None) -> None:
+        identity = delivery_id or self.delivery_id
+        if identity is None:
             await client.query(prompt)
             return
 
         async def message():
-            yield {"type": "user", "uuid": self.delivery_id,
+            yield {"type": "user", "uuid": identity,
                    "message": {"role": "user", "content": prompt},
                    "parent_tool_use_id": None}
 
         await client.query(message())
-        self.submitted_delivery_id = self.delivery_id
+        if delivery_id is None:
+            self.submitted_delivery_id = identity
 
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         # Claimed before the client exists: connecting emits hook events and
@@ -843,7 +848,14 @@ class ClaudeProvider(Provider):
         # flight would report the connection itself as something the model had
         # said unasked.
         self._turn_active = True
+        interrupted = self._interrupted
         self._interrupted = False
+        if interrupted:
+            # Stop leaves background replies on the old stream. They carry no
+            # query identity and may arrive even after the next query, so an
+            # inbox flush cannot separate them. Resume on a fresh connection
+            # after the interrupted turn has finished draining.
+            await self.close()
         client = await self._ensure_client()
         started = time.monotonic()
 
@@ -875,7 +887,7 @@ class ClaudeProvider(Provider):
 
         return await self._drain(started)
 
-    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool:
+    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool | str:
         # Only into a turn this provider is draining: with none in flight the
         # CLI would open a turn nobody is reading, and the message belongs in
         # the session's queue instead. The CLI delivers it right after the
@@ -886,12 +898,13 @@ class ClaudeProvider(Provider):
             return False
         if attachments:
             prompt = f"{prompt}\n\n{describe_attachments(attachments)}"
+        identity = str(uuid.uuid4())
         try:
-            await self._client.query(prompt)
+            await self._query_delivery(self._client, prompt, delivery_id=identity)
         except Exception as exc:
             log.warning("steer failed, queueing instead: %s", exc)
             return False
-        return True
+        return identity
 
     async def run_continuation(self) -> TurnResult:
         """Drain a turn the model began on its own. Nothing is asked of it."""
@@ -1098,7 +1111,11 @@ class ClaudeProvider(Provider):
                             open_tools += 1
                             self._open_tools = open_tools
                             await progress(force=True)
-                            payload = {"id": block.id, "tool": block.name, "input": _trim(block.input)}
+                            # A widget's input is the card: a draft cut at 3000
+                            # characters would be copied cut.
+                            drawn = block.name.startswith(f"mcp__{widgets.SERVER}__")
+                            payload = {"id": block.id, "tool": block.name,
+                                       "input": block.input if drawn else _trim(block.input)}
                             if text_open:
                                 pending_tools.append(payload)
                             else:

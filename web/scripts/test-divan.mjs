@@ -1116,7 +1116,8 @@ group('the keyboard and the palette still work');
   ok('…and no digit is bound: ⌘ and Ctrl with a number are the browser’s tabs', !/e\.key === '\d'/.test(app));
   ok('the palette is still mounted', /<Palette$|<Palette\b/m.test(app));
   ok('…and it offers the theme that is not on screen',
-    /theme\.scheme === 'dark' \? 'Light theme' : 'Dark theme'/.test(app));
+    /theme\.scheme === 'dark' \? t\('appLightTheme'\) : t\('appDarkTheme'\)/.test(app)
+    && /appLightTheme: 'Light theme'/.test(src('src/lib/i18n.ts')) && /appDarkTheme: 'Dark theme'/.test(src('src/lib/i18n.ts')));
 }
 
 // ── 7 · the greys still separate ───────────────────────────────────────────
@@ -1285,7 +1286,10 @@ group('every carried screen asks its computer for exactly what it did');
    *  saying a sign-in's plan moved without a turn on it. */
   const ASKS = {
     'src/lib/actions.ts': ['host.default_cwd'],
-    'src/lib/fleet.ts': ['host.default_cwd', 'limits.changed'],
+    // The fleet asks each computer, with its roster, for the looks its agents
+    // are drawn in (`agent.looks`, docs/AGENT-ART.md): the pictures moved
+    // from the panel to the daemon, where a computer's own pack overrides them.
+    'src/lib/fleet.ts': ['host.default_cwd', 'limits.changed', 'agent.looks'],
     // An account added here whose sign-in was left is deleted only if the
     // computer, asked again, still has it signed out.
     'src/screens/Preferences.tsx': ['account.list'],

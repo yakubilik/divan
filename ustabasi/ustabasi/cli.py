@@ -197,6 +197,9 @@ def cmd_add(a) -> None:
     # that fails every round with exit 126/127 and is refused here like in `edit`
     if supervisor.blank_command(card.get("verify_cmd")):
         sys.exit("card.verify_cmd is blank; give a command that proves the work, or leave it out")
+    gone = supervisor.missing_programs(card.get("verify_cmd"))
+    if gone:
+        sys.exit(f"card.verify_cmd runs {', '.join(gone)}, which is not on PATH here; every check would exit 127")
     problem = check_title(spec.get("title") or "", config.load())
     if problem:
         sys.exit(problem)
@@ -579,6 +582,9 @@ def cmd_edit(a) -> None:
     # fails until somebody puts the old one back (A31: #202 on 13 Oct, #289 on 16 Oct 2026)
     if supervisor.blank_command(a.verify):
         sys.exit("--verify is blank; a ticket's check cannot be emptied — give a command that proves the work")
+    gone = supervisor.missing_programs(a.verify)
+    if gone:
+        sys.exit(f"--verify runs {', '.join(gone)}, which is not on PATH here; every check would exit 127")
     with db.tx() as conn:
         t = db.get(conn, a.id)
         if not t:
@@ -863,7 +869,9 @@ def cmd_attach(a) -> None:
         print("\nto sit in the conversation yourself, stop the run first, then:")
     else:
         print("\nopen the conversation with:")
-    print(f"  cd {where} && CLAUDE_CONFIG_DIR={acct['dir']} claude --resume {sid}")
+    cfg_dir = supervisor.config_dir_env(acct["dir"])
+    prefix = f"CLAUDE_CONFIG_DIR={cfg_dir} " if cfg_dir else ""
+    print(f"  cd {where} && {prefix}claude --resume {sid}")
 
 
 def cmd_tick(a) -> None:

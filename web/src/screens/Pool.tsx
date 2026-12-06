@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { poolGet, poolSet } from '../lib/actions';
 import { onAnyEvent, useFleet } from '../lib/fleet';
 import { T } from '../lib/theme';
-import { t } from '../lib/i18n';
+import { t, locale as uiLocale } from '../lib/i18n';
 import type { PoolView } from '../lib/protocol';
 import { Card, Choice, SectionHeader } from '../ui/divan';
 import { mono } from '../ui/kit';
@@ -55,7 +55,7 @@ function HostPool({ hostKey, slot }: {
       // anything it does not know — with nothing in it. That is not a pool
       // that is off, so it is drawn as a question nobody answered.
       .then((r) => { if (mine) { setView(r?.settings ? r : null); setFailed(null); } })
-      .catch((e) => { if (mine) setFailed(e?.message ?? 'that computer did not answer'); });
+      .catch((e) => { if (mine) setFailed(e?.message ?? t('poolThatComputerDidNot')); });
     return () => { mine = false; };
   }, [hostKey, slot?.status]);
 
@@ -76,7 +76,7 @@ function HostPool({ hostKey, slot }: {
       const r = await poolSet(hostKey, patch);
       if (alive.current && r?.settings) setView(r);
     }
-    catch (e: any) { if (alive.current) setFailed(e?.message ?? 'that did not reach the computer'); }
+    catch (e: any) { if (alive.current) setFailed(e?.message ?? t('poolThatDidNotReach')); }
     finally { pending.current = false; if (alive.current) setBusy(false); }
   };
 
@@ -88,24 +88,24 @@ function HostPool({ hostKey, slot }: {
   return (
     <Card>
       <SectionHeader
-        title="When a sign-in runs out"
+        title={t('poolWhenASignIn')}
         note={slot?.info?.name ?? hostKey}
-        right={view ? (on ? 'tries another eligible sign-in' : 'the turn stops') : undefined}
+        right={view ? (on ? t('poolTriesAnotherEligibleSign') : t('poolTheTurnStops')) : undefined}
         tone={on ? 'run' : undefined}
       />
       {failed ? (
         <div style={{ ...mono, fontSize: 11.5, color: T.red }}>{failed}</div>
       ) : !view?.settings ? (
         <div style={{ ...mono, fontSize: 11.5, color: T.ink3 }}>
-          {slot?.status === 'online' ? 'this computer has not said what its pool is set to'
-            : 'not asked while that computer is offline'}
+          {slot?.status === 'online' ? t('poolThisComputerHasNot')
+            : t('poolNotAskedWhileThat')}
         </div>
       ) : (
         <fieldset disabled={busy || slot.status !== 'online'} style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 12, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <Choice
-              label="Whether the pool is on" value={on ? 'on' : 'off'}
-              options={[{ key: 'on', label: 'On' }, { key: 'off', label: 'Off' }]}
+              label={t('poolWhetherThePoolIs')} value={on ? 'on' : 'off'}
+              options={[{ key: 'on', label: t('poolOn') }, { key: 'off', label: t('poolOff') }]}
               onChange={(v) => void set({ enabled: v === 'on' })}
             />
             <span style={{ fontSize: 13, color: T.ink2 }}>{t('poolGeneralThreshold')}</span>
@@ -126,18 +126,10 @@ function HostPool({ hostKey, slot }: {
                 value: Number((value * 100).toFixed(4)) })}
             </div>
           ))}
-          <Choice label={t('poolApiFallback')}
-            value={view.settings.allow_api_fallback ? 'on' : 'off'}
-            options={[{ key: 'off', label: t('poolApiFallbackOff') },
-                      { key: 'on', label: t('poolApiFallbackOn') }]}
-            onChange={(v) => void set({ allow_api_fallback: v === 'on' })} />
-          <div style={{ fontSize: 13.5, lineHeight: 1.5, color: T.ink2 }}>
-            {t('poolApiFallbackHint')}
-          </div>
           {!!blocked.length && (
             <div style={{ ...mono, fontSize: 11.5, color: T.ink3 }}>
-              {blocked.map((a) => `${a.label} is out${a.until ? ` until ${new Date(a.until * 1000)
-                .toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}`)
+              {blocked.map((a) => t('poolIsOut', { label: a.label, v1: a.until ? ` until ${new Date(a.until * 1000)
+                .toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}` : '' }))
                 .join(' · ')}
             </div>
           )}

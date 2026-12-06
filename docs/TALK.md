@@ -1,14 +1,18 @@
 # Talk: a spoken conversation with the computer
 
-You phone your computer and talk to it: what is running, what a chat is doing,
-what is waiting for you; tell a chat to do something, start new work, allow or
-deny an ordinary approval, stop a chat. It answers out loud, in under a second
-on a good line, and you can talk over it.
+You phone your computer and talk to it as you would to a person: small talk,
+a quick question, what is running and what each chat is doing. Work that
+needs tools or time is handed to a chat in the background, at once, and the
+conversation goes on; when the chat answers, the call tells you at the next
+pause, and you can ask about what it found. Allowing or denying an approval,
+and stopping a chat the call did not start, are read back and need a yes. It
+answers out loud, its first words about a second and a quarter after yours on
+this computer, and you can talk over it.
 
 This is the design, what it was chosen over, and the numbers both rest on.
 Everything was measured on the computer it was built for (Apple M2 Max, 32 GB,
-macOS 26) on 2 December 2026; the wire format is in `docs/PROTOCOL.md` ("The
-call"), the code in `daemon/divan/talk/` and `app/modules/talk/`.
+macOS 26), on 2 and 4 December 2026; the wire format is in `docs/PROTOCOL.md`
+("The call"), the code in `daemon/divan/talk/` and `app/modules/talk/`.
 
 ## The shape
 
@@ -16,11 +20,10 @@ call"), the code in `daemon/divan/talk/` and `app/modules/talk/`.
 phone (app/modules/talk, Swift)                 computer
 ┌──────────────────────────────┐   one WebSocket, /talk    ┌────────── daemon ──────────┐   unix socket   ┌──── talk engine ────┐
 │ mic → echo canceller → 16 kHz│ ── Opus, 20 ms frames ──▶ │ auth, relay, policy:       │ ──────────────▶ │ voice activity      │
-│ speaker ← playout buffer     │ ◀─ Opus, 20 ms frames ─── │ what a voice may do,       │ ◀────────────── │ end of turn         │
-│ numbers: end of speech →     │    JSON: captions, state  │ read-back and confirmation │                 │ speech recognition  │
-│ first sound, per answer      │                           │ per-call log               │                 │ answering model     │
-└──────────────────────────────┘                           └────────────────────────────┘                 │ speech synthesis    │
-                                                                                                          └─────────────────────┘
+│ speaker ← playout buffer     │ ◀─ Opus, 20 ms frames ─── │ what a voice may do        │ ◀────────────── │ end of turn         │
+│ numbers: end of speech →     │    JSON: captions, state  │ the answer: one warm Claude│  words; answers │ speech recognition  │
+│ first sound, per answer      │                           │ per-call log               │  a clause at a  │ speech synthesis    │
+└──────────────────────────────┘                           └────────────────────────────┘  time           └─────────────────────┘
 ```
 
 Three decisions carry the rest.
@@ -34,12 +37,14 @@ likes.
 authenticated exactly as `/ws` is, so a call works wherever the app works: on
 the tailnet, through the link door, and through a Cloudflare tunnel.
 
-**The models are a process of their own.** The talk engine owns the five
-models and nothing else; the daemon starts one on the first call and lets it
-leave after fifteen idle minutes, or uses one somebody runs for the whole
-computer (`divan talk-engine --socket …`, `talk_engine = "…"` in
+**The models that hear and speak are a process of their own.** The talk
+engine owns them and nothing else; the daemon starts one on the first call and
+lets it leave after fifteen idle minutes, or uses one somebody runs for the
+whole computer (`divan talk-engine --socket …`, `talk_engine = "…"` in
 `config.toml`), so three people's daemons on one Mac load the models once and
-queue for the GPU instead of fighting over it.
+queue for the GPU instead of fighting over it. **What to answer is the
+daemon's**: Claude, on its owner's own sign-in, one warm process per call
+(below), so a shared engine shares nobody's subscription.
 
 ## What was chosen, and over what
 
@@ -130,7 +135,7 @@ naming the projects and chats on the computer. An utterance under a second and
 a half stays in the call's language: allowed to choose, Whisper heard the
 Turkish for "okay" as "come on" in six noisy clips out of nine.
 
-### End of turn: Silero VAD, Smart Turn, and no waiting
+### End of turn: Silero VAD, Smart Turn, and a hold before the answer
 
 Silero VAD v5 (MIT) on 32 ms windows says where speech is. Recognition starts
 after 64 ms of silence, speculatively: if the caller goes on, it is thrown
@@ -138,62 +143,100 @@ away. [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3)
 (BSD-2, 23 languages including Turkish) reads the last eight seconds of audio
 and says whether the sentence sounded finished: 23 ms on two CPU threads here,
 and it called 98-100 % of finished Turkish sentences finished. When it does,
-and the transcript does not end on a word that promises more (a list in the
-language pack), the turn is committed after 288 ms of silence; otherwise after
-a second. Its other half, holding on when the speaker is not done, could not
-be validated on read speech (cutting a recording mid-sentence is not how
-people hesitate) and is taken on the model card's word. LiveKit's turn
-detector was not used: its licence ties it to LiveKit Agents.
+and the transcript does not end on words that promise more (the `trailing`
+list of the language pack; an entry may be several words, and the sentence
+must end on all of them), the turn is committed after 288 ms of silence;
+otherwise after a second, however sure the model is. LiveKit's turn detector
+was not used: its licence ties it to LiveKit Agents.
 
-Because recognition and the answer start before the turn is committed, the
-commit costs nothing: by 288 ms the recogniser is still working.
+Its other half, holding on when the speaker is not done, does not hold up in
+conversation. In the call of 5 December (5c364f8a857e) the owner spoke Turkish
+in long thoughts with short pauses, and all eight turns were committed after
+320-384 ms of silence with `turn_p` 0.96-0.98: nearly every clause end
+sounded finished, the long wait was never taken, and he was answered in the
+middle of what he was saying.
 
-### Answering: a small local model, because Claude is not fast enough
+So the commit is only where the work starts, not where the answer is heard.
+The turn is still committed at 288 ms (recognition at 64 ms, and the daemon
+puts the words to Claude at once), but no sound of the answer leaves for the
+phone before the caller has been silent for the **hold** (`hold.py`, 900 ms to begin with). An answer
+that is ready sooner waits; Claude's first clause usually is not (below), so
+the hold costs little. If the caller speaks again inside the hold (64 ms of
+speech, as in a pause before the commit), the answer is dropped unheard
+(nothing was played, so there is no barge-in and no flush), and the turn goes
+on: the engine hears the earlier words and the new ones as one clip, and the
+daemon answers that one turn. The half answered first is taken out of
+Claude's conversation (`talker.py` rewinds the CLI's conversation to before
+its message), so the model sees one message for the turn, not the fragment
+and then the whole; the STATE and NOTE lines the removed message carried go
+in the new one. An action the model writes for a turn waits until the hold
+says the turn stands, so nothing is done for words the caller went on from.
 
-Claude Haiku through the subscription CLI, warm session, six short turns:
-first token after **842 to 2467 ms, median 1395**. That alone is more than the
-whole budget, so the model that answers a call cannot be Claude.
+The hold is the caller's own. A cut-off, speech that resumes inside the hold
+or a barge-in within 1.5 s of the first sound of an answer to an utterance of
+2.5 s or less, adds 200 ms to it for the rest of the call, up to 1.6 s. The
+daemon keeps it in `<home>/talk/hold.json` for the owner's next call, and a
+call without a cut-off lets it down by 50 ms, never below 900 ms.
 
-Gemma 4 E4B (4-bit, MLX, Apache-2.0) answers in one line: `SAY …` or
-`DO send|start|approve|deny|stop|bye …`. 32 Turkish and English requests
-against a made-up computer:
+### Answering: Claude, one warm process per call
 
-| Model | right | first token | whole line | memory |
-|---|---|---|---|---|
-| **Gemma 4 E4B 4-bit**, examples as chat turns | 28/32 | 44 ms | 227 ms | 5.0 GB |
-| Qwen3.5 4B 4-bit, examples as chat turns | 30/32 | 64 ms | 180 ms | 3.8 GB |
-| Gemma 4 E4B, rules only | invents instructions, answers English in Turkish | 45 ms | 252 ms | |
-| Qwen3.5 4B, rules only | echoes the question back | 59 ms | 181 ms | |
+The call used to be answered by a small local model (Gemma 4 E4B), and it was
+fast and not much use: asked "what's up?" it listed the chats, asked why it
+kept doing that it listed them again, and asked to sum each one up it read
+out a quoted fragment and stopped. The owner's decision (4 December 2026):
+the call is answered by Claude through the subscription `claude` CLI, and
+the speed is to be won back around it.
 
-Small models follow examples, not rules, and only when the examples are real
-turns of the conversation: pasted into the system prompt, the same examples
-were ignored. The two are within the noise of 32 cases. Gemma was kept because
-of *which* cases it missed: an approval marked app-only that it proposed to
-allow, two phrases Whisper writes over silence, and a sentence said to somebody
-else that it took for a goodbye. Each of those is decided by the daemon, not
-the model (below), so none of them reaches the caller; Qwen's miss ("stop the
-chat", answered with a question) does. `DIVAN_TALK_LLM` names another model.
-Upstream Gemma 4 is Apache-2.0 (`google/gemma-4-e4b-it`); the MLX conversion's
-card still carries the old Gemma tag.
+So each call starts its own `claude` when it opens (`talker.py`): the
+computer's own Claude sign-in, nothing loaded (no settings, hooks, tools, MCP
+servers or CLAUDE.md, no thinking), the rules in `phrases.py` as its system
+prompt, and stream-json both ways for the whole call. The conversation is the
+process's own, so a turn sends only what is new: the caller's words, what the
+computer did since (a NOTE: "the approve was done"), and the state of the
+computer only when it changed. The prompt cache stays warm, and the process
+is asked one throwaway question while the greeting plays, so the caller's
+first words do not wait for a program to start (1.3 s) or a cache to be
+written. The answer is streamed to the engine as it is written; its first
+clause is voiced at once (below). An answer still being written when the
+caller says something new is interrupted. One that has not come in 10 s is
+given up on, in words, and waited out or the process stopped, so that it is
+never taken for the answer to the next question (the first question, asked
+while the program starts, waits up to 45 s); a process that dies is started
+again by the next turn, at most once a minute, and a plan's usage limit is
+said as such.
 
-The prompt up to the caller's words (rules, examples, what was said so far,
-the state of the computer: about 1400 tokens) is evaluated while the caller is
-still speaking, so when the words arrive only they and the answer are left:
-44 ms to the first token in isolation, about 100 ms in a call, right after
-Whisper has had the GPU. Two things about `mlx-lm` cost a day's worth of
-confusion and are worth knowing:
+Measured in exactly that form, 23 turns in Turkish and English against a
+made-up computer (small talk, the call's failures above, a fact, a hand-off,
+"is it done?", the chat's answer arriving, a follow-up, approve, stop, bye):
 
-* `stream_generate` re-pins memory on every call: 80 to 250 ms before the
-  first token when another model has just run. Generation here is driven a
-  step at a time (`generate_step`).
-* Gemma keeps twenty of its twenty-four layers in a 512-token *rotating*
-  cache, which cannot be trimmed once it has wrapped; `trim_prompt_cache`
-  then trims nothing and says so only in its return value. Going back to
-  "before the caller's words" is therefore done by restoring a saved state.
-  The first version trimmed, and a forty-turn call stopped making sense after
-  four.
+| Answering model | first words | first clause (what the voice waits for) | right |
+|---|---|---|---|
+| **Claude Sonnet**, warm process | **522 ms** median, p90 1043 | **687 ms** | 23/23 |
+| Claude Haiku, warm process | 684 ms, p90 784 | 815 ms | 19/23: tells the chats as small talk, takes Whisper's "thanks for watching" for a goodbye |
+| Claude Haiku, a warm session of the older kind (2 Dec) | 842-2467 ms, median 1395 | | |
 
-**What the model is not trusted with** is in "Nothing by accident" below.
+The rule given was Haiku unless Sonnet came within about 300 ms of it.
+Sonnet came first, by 160 ms, and made none of the mistakes, so it is Sonnet
+(`DIVAN_TALK_MODEL` names another). Each turn is a request on the owner's
+plan; a cached turn is small, and it is the background chats that do the
+expensive work.
+
+What it costs, plainly: the local models answered sooner. Before the owner's
+decision, with the same prompt and a corrected cache (a bug in it, gone with
+the code, had the hybrid model forget nothing between turns), on 40 harder
+turns: Qwen3.5 9B 4-bit gave its first clause in 289 ms and got 36 right,
+Gemma 4 12B 4-bit 37 right (639 ms, while an image model shared the GPU),
+Gemma 4 E4B 202 ms. A local model is about 0.4 s faster to the first word and
+is not what the owner asked for: in whole calls the 9B one still answered
+"okay, let's cancel it" in words instead of cancelling, and offered to start
+research instead of starting it. The 26B and 35B
+mixture-of-experts models (15-20 GB at 4 bits) were not tried: with the
+engine's other models they would need more memory than this shared computer
+has free. Local weights for answering are no longer downloaded or loaded; the
+engine holds about 4.3 GB in a call, not 7.
+
+**What Claude is not trusted with** is in "Nothing by accident" below: it
+proposes; the daemon decides what is done.
 
 ### Speech: Yazgi for Turkish, Kokoro for English
 
@@ -246,65 +289,80 @@ computer does not rely on it alone:
 
 ## Where the time goes
 
-From the caller's last word, in a call on this machine (medians of the turn
-log; the phone's own measurement is the last line):
+From the caller's last word, in a call on this machine with the GPU free
+(medians of the turn log, 4 December, with the hold added; the phone's own
+measurement is the last line):
 
 | at | what |
 |---|---|
 | 0 ms | last speech window |
 | 64 ms | two silent windows: recognition starts; the end-of-turn model runs beside it (23 ms) |
-| ~390 ms | the words are known (Whisper, 300-355 ms); the answering model starts on them |
-| ~500 ms | its first token (110 ms with the prompt already evaluated) |
-| ~590 ms | the first clause exists (earlier for a short answer, later for a long one) |
-| ~690 ms | first audio leaves the engine (Yazgi, 97 ms) |
+| ~390 ms | the words are known (Whisper, about 330 ms); a finished sentence is committed (288 ms of silence have passed), and the daemon asks Claude |
+| 900 ms | the hold: no answer is heard before this much silence (more for a caller who was cut off, up to 1.6 s); speech before it drops the answer and the turn goes on |
+| ~960 ms | Claude's first words (median 573 ms, 401 to 1254, over 26 turns) |
+| ~1110 ms | the first clause is complete, and goes to the voice |
+| ~1230 ms | first audio leaves the engine (Yazgi, about 120 ms), or at the end of the hold if that is later |
 | + one round trip | the network, there and back |
 | + 40 ms | the phone's playout buffer |
+
+A sentence the end-of-turn model thinks unfinished, or that ends on a
+trailing word, waits a second of silence instead of 288 ms before it is
+committed, and that second is added. Claude could be asked on the words
+before the commit; it was not done, because for a finished sentence the words
+arrive after the commit point anyway.
+
+What the hold costs, measured on the turn logs of the four calls kept before
+it (22 turns): first audio left the engine 742 to 2974 ms after the last word,
+median 1172 ms. A 900 ms hold would have delayed 6 of the 22, by a median of
+124 ms (29 ms over all turns), and none of the eight in the call that showed
+the problem. Each turn's log line now says what it cost (`held_ms`).
 
 ### What was measured
 
 With `talk_phone.py` (the phone's protocol, buffer and clock, fed recordings
 of a synthetic Turkish caller), against a throwaway daemon, the models warm.
 "ms" is what the phone reports: the caller's last word to the first sound at
-the speaker. The old call, on the installed build, reported a median of
-2183 ms on one real call.
+the speaker.
 
 | Condition | answers | median | p90 | worst | gaps heard |
 |---|---|---|---|---|---|
-| loopback, one 40-turn call | 30 | **841 ms** | 856 | 884 | none |
-| loopback, eight scenarios | 10 | 877 ms | 895 | 895 | none |
-| 110 ms round trip, ±15 ms jitter, 1 % loss (last night's kind of line) | 11 | **1055 ms** | 1086 | 1299 | 140 ms in all |
-| 240 ms, ±60 ms, 5 % loss (late November's) | 11 | 1282 ms | 1504 | 1515 | 760 ms in all |
-| 380 ms, ±80 ms, 6 % loss (its worst) | 10 | 1720 ms | 2630 | 2630 | 2.2 s in all |
-| three callers speaking at once | 8 | 1321 ms | 1682 | 1682 | none |
-| another process decoding Whisper back to back on the same GPU | 12 | 2042 ms | 3120 | 4326 | none |
-| a Blender render started by somebody else on the same GPU | 8 | 4-6 s | | 6110 | |
-| Release build in the simulator, real microphone, through the air | 3 | 776 ms | | | |
+| loopback, one caller, GPU free (two runs) | 18 | **1321 ms** | 1829 | 2279 | none |
+| loopback, every scenario, with another job on the GPU during three of them | 25 | 1762 ms | 3831 | 6288 | 30 ms |
+| 110 ms round trip, ±15 ms jitter, 1 % loss, GPU free | 4 | 1507 ms | | 2088 | none |
+| three callers speaking at once | 9 | 1943 ms | | 2751 | 12 s in all |
+| the owner's call of 4 December, before this (local model, an image model rendering on the same GPU) | 5 | 3767 ms | 4607 | 4607 | 16 s in all |
+| loopback, one caller, before this (local model, GPU free) | 30 | 841 ms | 856 | 884 | none |
 
 Read plainly:
 
-* **The target, well under a second on that kind of path, was missed.** On
-  this machine the chain takes about 0.85 s before the network is added; a
-  110 ms line makes it about 1.05 s. That is half the old 2.2 s, and it is
-  not "well under 1 s". After these runs the first words of a long answer
-  were made to start sooner (about 0.80 s on loopback in the few turns
-  measured before the GPU was taken by another job); it does not change the
-  conclusion.
-* **Where the second goes** is the table above it: recognition is 40 % of
-  it, and nothing measured that is faster is accurate enough. The honest
-  ways to get under a second are a faster recogniser of the same accuracy,
-  a faster or shorter-winded answering model, or the smaller Turkish voice
-  (about 70 ms); none is free.
-* **The GPU is shared and the call has no priority on it.** Three people
-  talking at the same instant cost each of them half a second; a render on
-  the same GPU makes a call unusable while it runs.
-* **A bad line is heard as late, and at 5 % loss also as gaps**: three
-  quarters of a second of silence spread over twenty utterances, after the
-  playout buffer was made to follow the line (it was 1.4 s with a fixed
-  one). This is the cost of TCP that WebRTC would not have paid.
-* Hanging up and calling again: the line is open 6 to 11 ms after dialling
-  and the greeting's first sound is at 130 to 195 ms, as long as the engine
-  is still up (fifteen minutes); a cold engine takes about ten seconds, and
-  the phone says so.
+* **Claude costs about half a second, and the target of 1.2 s was missed.**
+  One caller on loopback hears the first words about 1.3 s after their own,
+  where the small local model took 0.85 s; on a 110 ms line, about 1.5 s.
+  The half second is Claude's first words (0.57 s median, warm process and
+  cache) against a local model's 0.12 s; nothing around it got slower.
+* **Under load it is now better, not worse.** The owner's call of 4
+  December was slow because an image model (FLUX, via mflux, for another
+  job) was rendering on the same GPU through all of it: Whisper took 0.7 to
+  1.4 s instead of 0.33, the local model's answer stalled, the phone ran dry
+  mid-sentence, and when the caller said "and?" into the silence the rest of
+  the answer was dropped. The missing `llm_*` numbers of that call were the
+  log's fault: they were written only with an answer's first sound, and a
+  slow answer finished after it (fixed). With Claude answering, only the
+  recogniser and the voices share the GPU: in the runs where the image job
+  rendered, Whisper took 1.4 to 3.4 s and Claude's first words still came in
+  0.5 to 0.6 s.
+* **Three callers at once** cost each other about 0.6 s, and long answers
+  are heard with gaps: two Turkish voices serve all calls, and an answer
+  spoken a clause at a time can wait for a voice between its clauses.
+* **A bad line is heard as late, and at 5 % loss also as gaps**, as measured
+  with the previous model (three quarters of a second of silence over twenty
+  utterances at 240 ms and 5 % loss): this is the cost of TCP that WebRTC
+  would not have paid, and the answering model does not change it.
+* Hanging up and calling again: the line is open 13 to 24 ms after dialling
+  and the greeting's first sound is at 101 to 142 ms, as long as the engine
+  is still up (fifteen minutes); a cold engine takes about eight seconds, and
+  the phone says so. Claude starts beside the greeting (about 1.3 s) and has
+  been asked once before the caller's first words are.
 * A socket dropped mid-call is taken up again by the same call, with what
   was said so far and anything pending.
 
@@ -317,30 +375,68 @@ by a pause, and one lost a part to the noise checks.
 
 ## Nothing by accident
 
-Noise, half a word and a misheard phrase must not send or run anything. The
-guarantee is in code that no model can talk its way past
-(`daemon/divan/talk/policy.py`, `tests/test_talk_policy.py`):
+Noise, half a word and a misheard phrase must not send, start, stop or allow
+anything. The guarantee is in code that no model can talk its way past
+(`daemon/divan/talk/policy.py`, `tests/test_talk_policy.py`). Claude only
+writes a line; the daemon decides what, if anything, is done. There are two
+kinds of action, guarded differently.
 
-1. **A voice only proposes.** The answering model can write `DO send c1 | …`;
-   the daemon does not carry it out. It reads it back, word for word as it
-   would be done, and shows it on the phone with a yes and a no button.
+**Work handed to a chat goes at once.** Sending a chat a message and starting
+a new one are what the call is for, and a conversation that stops for a
+read-back and a yes every time is not a conversation. So they are not read
+back; instead:
+
+1. **Only a sentence starts work.** What was heard must be three words or
+   more, heard with the confidence a yes needs (`hand_off_refusal`). A word or
+   two, a mumble, and the phrases the recogniser writes over silence (the
+   pack's list, dropped before any model sees them) start nothing.
+2. **What is sent is what was said, whole.** The caller's own sentence goes,
+   never the model's tidier version of it: a word that version leaves out can
+   turn the meaning round ("tell it not to push to main" is "Push to main."
+   without its "not"). The model's version only tells whether the caller
+   spoke an instruction at all (`phrases.faithful`): when fewer than two
+   thirds of its words are the caller's, it is the model's own, as after
+   "yes, go for it" to something it offered, and nothing is sent. A bare yes
+   or no is never an instruction either.
+3. **The call says what it did**, in fixed words, once it is done ("I've
+   handed that to a new chat in alpha. I'll tell you when it's back."), and the
+   caller can call it back: a chat this call handed work to is stopped by voice
+   ("cancel that") without a read-back, on the same bar as a hand-off; a word
+   or two ("stop it") or a mumble is read back first. A bare "cancel" or
+   "stop" stops nothing: it is what people say to a voice that is talking.
+4. **Nothing said unasked acts.** When a chat answers, the model is told
+   (`EVENT`) and says what it found; whatever it writes back to that, nobody
+   asked for it, and nothing is done. What it found is told until it has been
+   heard: if the caller speaks first, or over it before a word of it, it is
+   told again at the next pause.
+
+What this does not do: a sentence that is whole as far as the recogniser can
+tell and still half an instruction ("tell the demo chat", and then a pause)
+passes the first check; what stands between it and a chat is the model, which
+asks what to tell it. It did, in every scripted call; a smaller local model
+did not. And a misheard sentence of three confident words that reads like an
+instruction is sent: the call says so at once, and "cancel that" stops it.
+
+**Everything else is read back and needs a yes**: allowing or denying an
+approval, and stopping a chat this call did not hand work to.
+
+1. **A voice only proposes.** The model can write `DO approve c1`; the daemon
+   does not carry it out. It reads it back, word for word as it would be done,
+   and shows it on the phone with a yes and a no button.
 2. **Only a clear yes carries it out.** The next thing heard must be, whole, a
    phrase from the yes list; the recogniser must be confident of it; it must
    have 220 ms of speech in it; and the phone must have reported the read-back
    as played to its end. A yes spoken over the read-back is asked for again.
-   The confidence is the one heard without the names hint: with a hint ending
-   in a clipped chat title the same spoken Turkish yes scored -1.02 against -0.21
-   without, and -0.8 is the bar, so every short utterance heard below -0.5 is
-   heard a second time without it while a proposal waits (about 340 ms more, on those only).
-   Anything else drops the proposal, and what was said is heard afresh.
+   While a proposal waits, what is said is heard without the names hint:
+   with a hint ending in a clipped chat title the same spoken Turkish yes
+   scored -1.02 against -0.21 without, -0.8 is the bar, and with long titles
+   in the hint the yes was written as another word.
+   Anything else drops the proposal, and what was said is answered afresh.
 3. **A proposal lapses** after 25 s. A yes later than that is a yes to nothing.
-4. **What is read back is what was said.** If fewer than two thirds of the
-   model's instruction are words the caller spoke, the caller's own sentence
-   is used instead. A bare yes or no is never an instruction.
-5. **Before that**, an utterance is not taken as speech at all when the
+4. **Before that**, an utterance is not taken as speech at all when the
    recogniser says it probably is not, is unsure of its words, or wrote one of
    the phrases it is known to write over silence (the pack's list).
-6. **The call is not ended by a guess**: `DO bye` needs a farewell in what was
+5. **The call is not ended by a guess**: `DO bye` needs a farewell in what was
    heard.
 
 Measured on 200 short clips (four voices, clean and with noise at 12 and 5 dB,
@@ -400,9 +496,16 @@ to the first sound at the speaker (`[talk] answer N: … ms`), shows the median
 on the call screen, and sends each number to the daemon. The daemon writes one
 line per call to `<home>/logs/talk.jsonl`: both ends' medians, every turn's
 stages (`stt_ms`, `turn_p`, `silence_ms`, `llm_first_ms`, `llm_ms`,
-`tts_first_ms`, `out_ms`, `phone_ms`), what was dropped and why, interruptions,
-reconnects, and the phone's own count of milliseconds it ran dry. The same
-summary is one line in `daemon.log`. No audio and no transcript is kept.
+`tts_first_ms`, `out_ms`, `phone_ms`), the hold the turn was given
+(`hold_ms`), how long its answer waited for it (`held_ms`) and how many
+earlier parts it took in (`merged`, 0 for a turn the caller did not go on
+from), what was dropped and why, interruptions, merges and cut-offs, the hold
+at the call's start and end (`hold_ms_start`, `hold_ms`), reconnects, and the
+phone's own count of milliseconds it ran dry. The same
+summary is one line in `daemon.log`. No audio is kept, and no transcript
+either unless `talk_transcript = true` is in config.toml: then the line also
+carries `said`, every caption both sides saw, with its second into the call and
+why a phrase was dropped, for reading back a call that went wrong.
 
 ## Testing it
 
@@ -411,8 +514,13 @@ protocol as the app does, plays what comes back through the same 40 ms buffer
 in simulated time, and so measures what a phone measures. `talk_calls.py`
 drives whole calls with it against a throwaway daemon and reads the daemon's
 database for what was actually done. `talk_line.py` puts a lossy mobile path in
-between. `tests/test_talk_policy.py` holds the guarantees above with no model
-at all.
+between. The calls include small talk, a summary of every chat, work handed
+off with the conversation going on, the chat's approval and then its answer
+arriving mid-call and being told, a question about what it found, "cancel
+that", a half sentence, words not meant for the computer, the recogniser's
+silence phrases and noise, and a stop and an approval that need their yes.
+`tests/test_talk_policy.py` holds the guarantees above with no model at all,
+and `tests/test_talk_review.py` how an answer is streamed and dropped.
 
 ## Running it
 
@@ -423,7 +531,7 @@ button. Two steps, both deliberate:
 
 ```bash
 brew install opus                  # the codec; without it calls are held in PCM
-divan talk-engine --fetch          # the models: about 7 GB, into this user's Hugging Face cache
+divan talk-engine --fetch          # the models: about 3 GB, into this user's Hugging Face cache
 ```
 
 ```toml
@@ -436,9 +544,11 @@ the line above, and nothing is fetched behind anybody's back. `voice = false`
 (no speech recognition at all) switches calls off too, and so does a
 `voice_call = false` left over from the old call.
 
-With that, the first call starts an engine on a socket in the daemon's home
-(about 7 GB of memory while it is up), a call after that opens at once, and
-the engine leaves fifteen minutes after the last call. `talk_voice_tr` is one
+The answers come from Claude Code, signed in on the computer: the sign-in
+the daemon's chats use by default. With that, the first call starts an engine
+on a socket in the daemon's home (about 4.3 GB of memory while it is up), a
+call after that opens at once, and the engine leaves fifteen minutes after
+the last call. Each call also runs one `claude` of its own while it lasts. `talk_voice_tr` is one
 of Yazgi's eight voices (`female-01` … `female-04`, `male-01` … `male-04`),
 `talk_voice_en` one of Kokoro's.
 
@@ -450,7 +560,7 @@ GPL-3.0 and so is not installed by this project. `pip install
 ### One engine for a whole computer
 
 Where several people run daemons on one machine, each engine of their own
-would hold seven gigabytes. One engine for all of them:
+would hold four gigabytes. One engine for all of them:
 
 ```bash
 DIVAN_TALK_SOCKET_MODE=660 divan talk-engine --socket /Users/Shared/divan/talk.sock
@@ -470,17 +580,23 @@ administrator, and neither may be writable by everybody. (`/Users/Shared`
 itself is; a folder inside it that is not, is fine.)
 
 The engine reads no language pack and no daemon state: each call brings its
-own prompt, examples and word lists. It hears every caller's audio, so it
+own word lists. It answers nothing: each daemon asks Claude on its own
+owner's sign-in and sends the engine what to say. It hears every caller's audio, so it
 belongs to somebody all of them trust. `DIVAN_TALK_VOICES` (default 2) is how
 many callers can be spoken to at the same instant in Turkish; a third waits
 for a free voice.
 
 A daemon and an engine can be of different versions of the code (the daemon
 updates itself; a shared engine is restarted by whoever runs it). The engine
-says so, and the daemon checks the ready handshake for `confirmation-timeline-v1`.
-Different builds can call when this capability is present. Older engines without
-it are refused with an update/restart error before any voice is sent, rather than
-silently ignoring confirmation answers. Nothing a client sends stops a shared engine.
+says so, the daemon logs it and calls anyway, as long as the two speak the
+same protocol (`wire.ENGINE`) and the engine's ready handshake lists
+`confirmation-timeline-v1`: a call on mismatched code beats none. Of
+different protocols they refuse each other, and the caller is told: an
+engine of the first protocol answers with a model of its own, which a daemon
+of this one never hears, and the other way round nothing would be said at
+all. An engine without the capability is refused with an update/restart
+error before any voice is sent, rather than silently ignoring confirmation
+answers. Nothing a client sends stops an engine.
 The one engine a daemon does replace is its own: the one it started, known by
 the pid it wrote beside the socket in its own home, and only when no call is
 on it.
@@ -489,15 +605,14 @@ on it.
 
 Everything said and listened for in a language other than English comes from
 `<lang dir>/<lang>/daemon/talk.json` (`daemon/divan/talk/phrases.py` lists the
-keys and holds the English): the examples the answering model learns the
-format from, the sentences of every read-back, the yes and no phrases, the
-farewells, what the recogniser writes over silence, the words a sentence does
+keys and holds the English): the sentences of every read-back and of what
+the call says it did, the yes and no phrases, the farewells, what the recogniser writes over silence, the words a sentence does
 not end on, and how to pronounce words the Turkish voice would spell out. A
 language without a pack is answered in English.
 
 Confirmation answers carry the proposal generation and the first speech window
 on the microphone capture clock. The read-back completion uses that same clock;
 recognition finishing after playback does not make an earlier answer valid.
-Rechecking a short answer logs confidence values only. Versions before this fix
-could log the recognized words in that path; upgrading does not rewrite existing
-`talk/engine.log` files. Owners may remove those old engine logs if needed.
+Older engine versions could log the recognized words of a short answer they
+heard a second time; upgrading does not rewrite existing `talk/engine.log`
+files. Owners may remove those old engine logs if needed.

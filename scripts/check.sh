@@ -1,11 +1,12 @@
 #!/bin/sh
 # Every check CI runs, on this computer, side by side.
 #
-#     sh scripts/check.sh                 # all five parts
+#     sh scripts/check.sh                 # all six parts
 #     sh scripts/check.sh daemon web      # only those
 #
 # The parts are the jobs of .github/workflows/ci.yml, command for command:
-# audit, docs, daemon, app, web. Each writes to a log of its own; the last
+# audit, docs, daemon, app, web; and people, the multi-user tools of
+# ops/people, which need macOS and so are checked here, not on CI. Each writes to a log of its own; the last
 # lines printed say which passed, and a failed part's log tail is shown. The
 # exit status is non-zero if any part failed.
 #
@@ -14,8 +15,10 @@
 # is a second opinion to read afterwards, not something to wait on.
 #
 # From a git worktree it borrows what the main checkout has installed: its
-# daemon venv, and its node_modules when the lockfile is the same (a link,
-# removed again at the end). Otherwise it installs with `npm ci`. Set PYTHON
+# daemon venv, and its node_modules when the lockfile is the same and was
+# installed since it last changed (a link, removed again at the end: a pull
+# that adds a dependency leaves the main checkout's install behind it until
+# someone runs npm there). Otherwise it installs with `npm ci`. Set PYTHON
 # to choose the interpreter. The web part builds the panel into this tree's
 # daemon/divan/webui, as `npm run build` always does.
 #
@@ -49,7 +52,8 @@ trap 'unlink_modules; rm -rf "$LOGS"; trap - TERM; kill -TERM 0; exit 130' INT T
 modules() {                       # modules <dir> <npm ci flags>
   [ -d "$ROOT/$1/node_modules" ] && return 0
   if [ "$MAIN" != "$ROOT" ] && [ -d "$MAIN/$1/node_modules" ] \
-     && cmp -s "$ROOT/$1/package-lock.json" "$MAIN/$1/package-lock.json"; then
+     && cmp -s "$ROOT/$1/package-lock.json" "$MAIN/$1/package-lock.json" \
+     && [ ! "$MAIN/$1/package-lock.json" -nt "$MAIN/$1/node_modules/.package-lock.json" ]; then
     ln -s "$MAIN/$1/node_modules" "$ROOT/$1/node_modules" && LINKED="$LINKED $1"
   else
     (cd "$ROOT/$1" && npm ci $2)
@@ -78,6 +82,13 @@ part_daemon() {
     && PYTHON="$PYTHON" sh scripts/ci.sh
 }
 
+part_people() {
+  # A daemon home of its own, as for the daemon part.
+  DIVAN_HOME="$LOGS/people-home"; export DIVAN_HOME
+  mkdir -p "$DIVAN_HOME"
+  PYTHON="$PYTHON" sh "$ROOT/ops/people/tests/run.sh"
+}
+
 part_app() {
   cd "$ROOT/app" && npx tsc --noEmit \
     && PY="$PYTHON" npm test
@@ -91,9 +102,9 @@ part_web() {
   test -s ../daemon/divan/webui/build.json
 }
 
-PARTS="${*:-audit docs daemon app web}"
+PARTS="${*:-audit docs daemon app web people}"
 for part in $PARTS; do
-  case "$part" in audit|docs|daemon|app|web) ;; *) echo "no such part: $part" >&2; exit 2 ;; esac
+  case "$part" in audit|docs|daemon|app|web|people) ;; *) echo "no such part: $part" >&2; exit 2 ;; esac
 done
 # Installed before anything runs, and not side by side: two `npm ci` at once
 # fight over the cache.

@@ -21,15 +21,21 @@ import { Sheet, useSheet } from '../../src/components/sheet';
 import { GalleryProvider } from '../../src/components/media';
 import { isPhoto } from '../../src/media-size';
 import { tailCwd, tilde } from '../../src/components/pickers';
+import { CardBoundary, Widget } from '../../src/components/widget';
+import { widgetOf } from '../../src/widgets';
+import { chatOptionAnswers } from '../../src/option-answers';
 import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, TranscriptSkeleton, TurnFooter, UserBubble, WorkingAvatar } from '../../src/components/chat';
-import { useDivanView } from '../../src/queue';
+import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
-import { filedBy, filedUnder, ticketRoute } from '../../src/filed';
-import { COLUMN_LABEL } from '../../src/board';
-import { errText } from '../../src/i18n';
+import { filedBy, filedLabel, filedUnder, ticketRoute } from '../../src/filed';
+import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
+import { anchorKey, nameOf, stateOf } from '../../src/roster';
+import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
+
+const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
 /** What the tools call a tier, written the way the billing page writes it.
  *  Anything unrecognised is title-cased rather than dropped: a plan we have
@@ -47,7 +53,7 @@ function planName(account: CliAccount | undefined, provider: string | undefined)
   return provider === 'codex' ? 'Codex' : 'Claude';
 }
 
-const WINDOW_WORDS: Record<string, string> = { five_hour: '5-hour', seven_day: 'weekly', seven_day_opus: 'weekly Opus', seven_day_sonnet: 'weekly Sonnet' };
+const WINDOW_WORDS: Record<string, Key> = { five_hour: 'win5h', seven_day: 'winWeekly', seven_day_opus: 'winWeeklyOpus', seven_day_sonnet: 'winWeeklySonnet' };
 
 function fmt(sec: number) { const s = Math.max(0, Math.floor(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 
@@ -84,8 +90,13 @@ function useTypewriter(target: string, segment: number | null): string {
  *  (`app/chat/index.tsx`) draws it as Divan's second place, and a notification
  *  about a chat — or an agent being opened from the Machine list — pushes
  *  `/chat/<id>` over whatever was on screen. Which is why the id is a prop
- *  rather than something this screen reads out of the address itself. */
-export function Conversation({ id }: { id: string }) {
+ *  rather than something this screen reads out of the address itself.
+ *
+ *  `at` opens it somewhere other than the bottom: an agent tapped on the
+ *  roster while it waits on a question (`approval`) or has news (`news`,
+ *  everything it said after `since`) opens its home at that message
+ *  (`roster.ts` `opensAt`, `anchorKey`). */
+export function Conversation({ id, at, since }: { id: string; at?: string; since?: string }) {
   const router = useRouter();
   const go = useNavGuard();
   const insets = useSafeAreaInsets();
@@ -93,6 +104,8 @@ export function Conversation({ id }: { id: string }) {
   const c = useColors();
   const chat = useStore((s) => s.chats[id!]);
   const agentMarks = useStore((s) => s.agentMarks);
+  // A resident agent's home: the header is the agent, as the roster draws it.
+  const resident = useStore((s) => (s.residents ?? []).find((r) => r.home_chat_id === id));
   const events = useStore((s) => s.events[id!]);
   const live = useStore((s) => s.live[id!]);
   const busy = useStore((s) => s.busy[id!]);
@@ -125,6 +138,8 @@ export function Conversation({ id }: { id: string }) {
   const limits = useStore((s) => s.limits);
   // This chat's messages still on their way (#292), oldest first. A chat id
   // is one computer's, so which computer they are for needs no asking here.
+  const outboxError = useStore((s) => s.outboxError);
+  const outboxRecovered = useStore((s) => s.outboxRecovered);
   const outgoing = useStore(useShallow((s) => (s.outbox ?? []).filter((m) => m.chat_id === id)));
   // Selector-less `useStore()` would subscribe this screen to every store write,
   // so a *different* chat streaming in the background re-rendered this one on
@@ -171,6 +186,9 @@ export function Conversation({ id }: { id: string }) {
   // a chat the computer no longer has sends us back to the list rather than to
   // a screen that can never fill.
   const [openError, setOpenError] = useState<string | null>(null);
+  // The computer has answered for this chat at least once since the screen
+  // opened: what is in hand is no longer only this phone's older copy.
+  const [fetched, setFetched] = useState(false);
   const [tryCount, setTryCount] = useState(0);
   // What this phone already has of the chat, at once and whatever the
   // connection is doing: a conversation read a minute ago does not need the
@@ -187,7 +205,7 @@ export function Conversation({ id }: { id: string }) {
     if (conn !== 'online') return;
     let alive = true;
     void openChat(id!).then(
-      () => { if (alive) setOpenError(null); },
+      () => { if (alive) { setOpenError(null); setFetched(true); } },
       (e: any) => {
         if (!alive) return;
         console.warn('openChat failed', e?.message);
@@ -265,6 +283,8 @@ export function Conversation({ id }: { id: string }) {
   }, [id]);
 
   const items = useMemo(() => buildTimeline(events || []), [events]);
+  // How each options card was answered, from the conversation and the outbox.
+  const answers = useMemo(() => chatOptionAnswers(items, outgoing, events), [items, outgoing, events]);
   const typed = useTypewriter(live?.text ?? '', live ? live.segment : null);
   useEffect(() => {
     if (live?.final && typed.length >= live.text.length) settleLive(id!);
@@ -279,6 +299,13 @@ export function Conversation({ id }: { id: string }) {
     // Messages the computer has not got yet go last: they are the newest thing
     // said. One the timeline already has — sent before the answer was lost, say
     // — is drawn once, as the timeline's (outbox.ts `delivered`).
+    // A preparation refusal can arrive after message.user. Keep its explicit
+    // retry on that existing bubble instead of hiding the failed outbox item.
+    for (const m of outgoing) {
+      if (m.state !== 'failed' || m.error_code !== 'delivery_failed') continue;
+      const index = out.findIndex((i) => i.kind === 'user' && i.data.client_id === m.client_id);
+      if (index >= 0) out[index] = { ...out[index], data: { ...out[index].data, out: 'failed', error: m.error } };
+    }
     const have = delivered(events);
     const waiting: TimelineItem[] = outgoing.filter((m) => !have.has(m.client_id)).map((m) => ({
       key: `o${m.client_id}`, kind: 'user',
@@ -294,6 +321,30 @@ export function Conversation({ id }: { id: string }) {
     out.push(...waiting);
     return out.reverse();
   }, [items, live, typed, busy, outgoing, events]);
+
+  // Opened at a message rather than at the bottom: once, as soon as the
+  // message is in hand — from this phone's copy, or else from the computer's
+  // answer. When even that does not hold it (further back than the first
+  // page), it is not chased: the chat stays at the bottom.
+  const anchored = useRef(false);
+  useEffect(() => {
+    if (!at || anchored.current || !loaded) return;
+    const key = anchorKey(items, at, since);
+    const index = key ? data.findIndex((d) => d.key === key) : -1;
+    if (index < 0) { if (fetched) anchored.current = true; return; }
+    anchored.current = true;
+    // The list is inverted: position 1 is the top of the screen, which is
+    // where the message starts being read.
+    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: false }));
+  }, [at, since, loaded, fetched, items, data]);
+  const retries = useRef(0);
+  const onScrollToIndexFailed = useCallback((info: { index: number; averageItemLength: number }) => {
+    // Not laid out yet: get near it by the average height, then ask again.
+    listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
+    if (retries.current++ < 4) {
+      setTimeout(() => listRef.current?.scrollToIndex({ index: info.index, viewPosition: 1, animated: false }), 60);
+    }
+  }, []);
 
   // Every photo and video in the chat, oldest first, for the viewer to page
   // through — each message's in the order its bubble draws them: photos, then
@@ -334,9 +385,9 @@ export function Conversation({ id }: { id: string }) {
             // Back into the composer, unless something new is already there.
             setText((cur) => (cur.trim() ? cur : m.text));
             setPending((p) => (p.length ? p : m.attachments as Attachment[]));
-          });
+          }).catch(err);
         } },
-      { text: T('outRetry'), onPress: () => { void retrySend(clientId); } },
+      { text: T('outRetry'), onPress: () => { void retrySend(clientId).catch(err); } },
     ]);
   }
   // The send button, watched from underneath (press.ts): a tap that lands on
@@ -524,6 +575,9 @@ export function Conversation({ id }: { id: string }) {
   // the moment a second one was paired, and it is nowhere in the transcript.
   // The live name when connected; the paired one is all that is left offline.
   const hostName = hostInfo?.name?.replace('.local', '') || host?.name || T('computer');
+  // One opener per chat screen, so it does not change under a re-render.
+  const helloKey = useMemo(() => HELLOS[Math.floor(Math.random() * HELLOS.length)], [id]);
+  const ownerName = hostInfo?.owner_name?.trim();
 
   const accountLabel = (accId?: string | null) => {
     const a = accounts.find((x) => x.id === accId);
@@ -531,7 +585,7 @@ export function Conversation({ id }: { id: string }) {
   };
   const fullest = (accId?: string | null) => {
     const w = [...(limits[accId || ''] ?? [])].sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0))[0];
-    return w ? WINDOW_WORDS[w.window] : undefined;
+    return w && WINDOW_WORDS[w.window] ? T(WINDOW_WORDS[w.window]) : undefined;
   };
 
   // HANDOVER §4.8: where Hermes filed this conversation, and the cards it filed.
@@ -540,12 +594,22 @@ export function Conversation({ id }: { id: string }) {
   const cardsNow = useRef(view.cards);
   cardsNow.current = view.cards;
   const openTicket = (n: number) => go(() => router.push(ticketRoute(cardsNow.current, n)));
+  // A ticket filed with no board card says its own status in the queue, so the
+  // queue is asked while this chat has filed anything — once for the screen.
+  const filesTickets = useMemo(() => (events ?? []).some((e: any) =>
+    e.event === 'tool.result' && !e.data?.is_error && !!filedBy(e.data?.output)), [events]);
+  const queue = useQueueWhile(filesTickets);
+  const queueNow = useRef(queue);
+  queueNow.current = queue;
+  // The rows are drawn by a memoised renderItem; this changes only when some
+  // ticket's status does, which is when a chip has a new word to show.
+  const queueWords = useMemo(() => (queue?.tickets ?? []).map((t) => `${t.id}:${t.status}`).join(','), [queue]);
   const links = (results: any[]) => results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
     .filter((f): f is NonNullable<typeof f> => !!f)
     .map((f) => {
       const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
       return (
-        <CardLink key={f.id} ticket={f.id} column={card ? T(COLUMN_LABEL[card.column] ?? 'chCardQueued') : T('chCardQueued')}
+        <CardLink key={f.id} ticket={f.id} column={filedLabel(f.id, cardsNow.current, queueNow.current, T)}
           title={card?.title ?? f.title} detail={card?.agent_detail || card?.summary || undefined}
           onPress={() => openTicket(f.id)} />
       );
@@ -564,9 +628,35 @@ export function Conversation({ id }: { id: string }) {
       case 'assistant':
         // A thought is the agent's work, not something it said.
         if (item.data.thinking) return null;
-        return <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
-      // A tool call is not drawn; a card it filed is a result and stays.
-      case 'tool': return links([item.result])[0] ?? null;
+        {
+          // Said without being asked: which routine it came from, as the panel labels it.
+          const text = <AssistantText text={item.data.text} streaming={item.data.live} attachments={item.data.attachments} chatId={id} sentAt={item.ts} />;
+          if (item.data.origin?.kind !== 'routine') return text;
+          return (
+            <View style={{ gap: 4 }}>
+              <OriginLabel origin={item.data.origin} />
+              {text}
+            </View>
+          );
+        }
+      // A tool call is not drawn; an options card to answer, or a card it
+      // filed, is a result and stays.
+      case 'tool': {
+        const filed = links([item.result]);
+        if (!widgetOf(item.data.tool, item.data.input, !!item.result && !item.result.is_error)) return filed[0] ?? null;
+        return (
+          <View style={{ gap: 8 }}>
+            <CardBoundary fallback={null}>
+              <Widget tool={item.data.tool} input={item.data.input} shown answer={answers.get(item.data.id)}
+                onSend={async (t) => {
+                  try { await send(id!, t, []); }
+                  catch (e: any) { alert(T('notSent'), e?.message || T('error')); throw e; }
+                }} />
+            </CardBoundary>
+            {filed}
+          </View>
+        );
+      }
       case 'tools': return <>{links((item.data as any[]).map((x) => x.result))}</>;
       case 'approval': return (
         <ApprovalCard tool={item.data.tool} input={item.data.input} preview={item.data.preview} danger={item.data.danger} decision={item.decision ?? null} why={item.why ?? null} cwd={chat?.cwd}
@@ -582,7 +672,7 @@ export function Conversation({ id }: { id: string }) {
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, chat?.provider, agentMark]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, T, accounts, limits, chat?.provider, agentMark, queueWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const meta = !online ? (conn === 'connecting' ? T('connecting') : T('offline')) : chat?.perm_mode;
   const metaColor = !online ? c.warn : chat?.perm_mode === 'bypass' ? c.accentText : c.muted;
@@ -606,8 +696,30 @@ export function Conversation({ id }: { id: string }) {
         <Pressable accessibilityLabel={T('back')} onPress={() => go(() => { if (router.canGoBack()) router.back(); else router.replace(PLACE_ROUTE.chat); })} hitSlop={6} style={({ pressed }) => [sq40, pressed && { opacity: 0.5 }]}>
           <Icon name="chevron_left" size={26} />
         </Pressable>
-        {/* The meta line may run a little under the two buttons: their glyphs
-            sit in the middle of 40 pt squares, and the path is worth the room. */}
+        {resident ? (
+          // An agent's home is called what the agent is called, and drawn as
+          // it: the character in the pose of what it is doing, its line under
+          // its name. Both open the agent's own page.
+          <Pressable accessibilityRole="button" accessibilityLabel={T('agAbout', { name: nameOf(resident) })}
+            onPress={() => go(() => router.push({ pathname: '/agent', params: { id: resident.agent_id } }))}
+            style={({ pressed }) => [{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 }, pressed && { opacity: 0.6 }]}>
+            <AgentPicture r={resident} state={stateOf(resident)} size={56} />
+            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 18, fontWeight: '600' }}>{nameOf(resident)}</Text>
+                <Icon name="chevron_right" size={16} color={c.muted} />
+              </View>
+              <AgentLine r={resident} />
+              {chat && (
+                <Text mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 11, color: metaColor }}>
+                  {online ? hostName : meta} · {tailCwd(chat.cwd)}
+                </Text>
+              )}
+            </View>
+          </Pressable>
+        ) : (
+        /* The meta line may run a little under the two buttons: their glyphs
+           sit in the middle of 40 pt squares, and the path is worth the room. */
         <View style={{ flex: 1, alignItems: 'center', gap: 5, minWidth: 0, marginHorizontal: -8 }}>
           <LimitsRing chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} sub={planSub} dot={dot}
             onOpenChange={(o) => setDim(o ? 2 : 0)} />
@@ -629,7 +741,12 @@ export function Conversation({ id }: { id: string }) {
             </View>
           )}
         </View>
-        <View style={{ flexDirection: 'row' }}>
+        )}
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          {resident && (
+            <LimitsRing compact chatId={id} accountId={chat?.account_id} provider={chat?.provider} label={planLabel} sub={planSub} dot={dot}
+              onOpenChange={(o) => setDim(o ? 2 : 0)} />
+          )}
           {/* A call from here talks to this chat; the chat list's button is the general call. */}
           {hostInfo?.talk === true && (
             <Pressable accessibilityLabel={T('mCall')} onPress={() => go(() => router.push({ pathname: '/talk', params: { chat: id } }))} hitSlop={6} style={({ pressed }) => [sq40, { marginRight: -6 }, pressed && { opacity: 0.5 }]}>
@@ -652,6 +769,13 @@ export function Conversation({ id }: { id: string }) {
         </Pressable>
       )}
 
+      {(outboxRecovered || outboxError) && (
+        <View accessibilityRole="alert" style={{ padding: 14, gap: 8, backgroundColor: c.card }}>
+          <Text style={{ fontSize: 13, color: c.muted }}>{outboxError ? T('outStorageError', { error: outboxError }) : T('outRecovered')}</Text>
+          <SmallButton title={T('close')} onPress={() => { void useStore.getState().dismissOutboxWarning().catch(err); }} />
+        </View>
+      )}
+
       {/* The rule says where Hermes filed this one. */}
       {!!filed && (
         <View style={{ paddingHorizontal: 14, paddingTop: 4 }}>
@@ -669,6 +793,7 @@ export function Conversation({ id }: { id: string }) {
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
+          onScrollToIndexFailed={onScrollToIndexFailed}
           initialNumToRender={20}
           windowSize={9}
           // The list is inverted, so its end is the top of the conversation:
@@ -699,7 +824,9 @@ export function Conversation({ id }: { id: string }) {
               )
             ) : (
               <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 8, transform: [{ scaleY: -1 }] }}>
-                <Text style={{ fontSize: 22, fontWeight: '600', letterSpacing: em(22, -0.01), textAlign: 'center' }}>{chat?.title}</Text>
+                <Text style={{ fontSize: 22, fontWeight: '600', letterSpacing: em(22, -0.01), textAlign: 'center' }}>
+                  {T(helloKey, { name: ownerName ? `, ${ownerName}` : '' })}
+                </Text>
                 {chat && (
                   <Text style={{ fontSize: 13, color: c.muted, textAlign: 'center' }}>
                     {T('worksInLabel')}<Text mono style={{ color: c.text2 }}>{tilde(chat.cwd)}</Text>
@@ -902,6 +1029,6 @@ const sq40 = { width: 40, height: 40, alignItems: 'center', justifyContent: 'cen
 
 /** `/chat/<id>`: the conversation the address names. */
 export default function ChatRoute() {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  return <Conversation id={id!} />;
+  const { id, at, since } = useLocalSearchParams<{ id: string; at?: string; since?: string }>();
+  return <Conversation id={id!} at={at} since={since} />;
 }

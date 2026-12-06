@@ -25,9 +25,9 @@
  *  caller opens the chat, uploads the files to it and sends, in that order.
  */
 import { useEffect, useRef, useState } from 'react';
-import { appendAttachments, draftAttached, draftKey, draftText, missingAttachment, useDrafts } from '../lib/drafts';
-import { beginDelivery, delivery, saveDelivery, finishDelivery, newDeliveryId, requireFile, sendsOnEnter } from '../lib/delivery';
-import { t as translate, sendError } from '../lib/i18n';
+import { appendAttachments, draftAttached, draftChoices, draftKey, draftText, missingAttachment, useDrafts } from '../lib/drafts';
+import { beginDelivery, releaseDelivery, delivery, saveDelivery, finishDelivery, newDeliveryId, requireFile, sendsOnEnter } from '../lib/delivery';
+import { t, sendError } from '../lib/i18n';
 import { C, R } from '../lib/theme';
 import { Icon, P, Spinner, mono } from '../ui/kit';
 import { fileUrl } from '../lib/actions';
@@ -92,7 +92,7 @@ export function Tray({ items, hostKey, busy, onRemove }: {
             </div>
           )}
           <button
-            type="button" onClick={() => onRemove(a.path)} title="Remove"
+            type="button" onClick={() => onRemove(a.path)} title={t('remove')}
             style={{
               position: 'absolute', top: -6, right: -6, width: 18, height: 18, borderRadius: 9,
               display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
@@ -115,13 +115,15 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2,
 export const FRESH = 'new';
 
 export function ChatComposer({ chat, hostKey, busy, sending, compact,
-                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef }: {
+                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef, intent }: {
   /** Null for New chat: the box before there is a chat (see the top). */
   chat: Chat | null; hostKey: string; busy: boolean; sending: boolean;
   /** Drawn for a 350 pt window: the same parts, one size down, and the line of
    *  keyboard hints dropped — there is no room for it and nobody reads it
    *  twice. */
   compact?: boolean;
+  /** New-chat choices are part of the retry identity; existing chats use their key. */
+  intent?: Record<string, any>;
   /** Resolves only after the computer acknowledges the send. */
   onSend: (text: string, attachments: any[], clientId: string) => Promise<unknown>;
   onInterrupt: () => void;
@@ -141,11 +143,14 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     useDrafts.getState().setAttached(key, next);
   const [uploading, setUploading] = useState(false);
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
-  const error = failure?.key === key ? failure.message : null;
+  const choiceError = useDrafts((s) => s.choiceErrors[key]);
+  const error = choiceError ?? (failure?.key === key ? failure.message : null);
   const setError = (message: string | null) => setFailure(message ? { key, message } : null);
   const [dragging, setDragging] = useState(false);
   const [starting, setStarting] = useState(false);
   const submitting = useRef(false);
+  const latestIntent = useRef(intent);
+  latestIntent.current = intent;
   const ref = useRef<HTMLTextAreaElement | null>(null);
   const setRef = (el: HTMLTextAreaElement | null) => {
     ref.current = el;
@@ -191,7 +196,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         const uploaded = await onUpload(a.file);
         setPending((p) => p.map((item) => item === a ? uploaded : item));
       }
-    } catch (e: any) { setError(e?.message ?? translate('uploadFailed')); }
+    } catch (e: any) { setError(e?.message ?? t('uploadFailed')); }
     finally { setUploading(false); }
   };
 
@@ -235,31 +240,40 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   }, [shown, disc, tallest]);
 
   const submit = async () => {
-    if (submitting.current || sending || uploading) return;
+    if (submitting.current || sending || uploading || choiceError) return;
     if (mic.state !== 'idle') { mic.stop(); return; }
     const words = text.trim();
     if (!words && !pending.length) return;
-    const clientId = beginDelivery(key, text, pending);
     submitting.current = true;
     setStarting(true); setError(null);
+    let clientId: string | undefined;
     try {
+      clientId = beginDelivery(key, text, pending, intent === undefined ? undefined : { picks: intent, target: { host: hostKey } });
       const attached = chat ? [...(delivery(clientId)?.uploaded ?? [])] : [];
       for (const a of pending.slice(attached.length)) {
         if (chat && (a.file || a.missingFile)) {
           const file = requireFile(a.file ?? a);
-          if (!onUpload) throw new Error(translate('uploadFailed'));
+          if (!onUpload) throw new Error(t('uploadFailed'));
           attached.push(await onUpload(file));
         } else attached.push(a);
         if (chat) saveDelivery(clientId, { uploaded: [...attached] });
       }
       const caption = !chat ? words : words
         || attached.map((a) => a.transcript).filter(Boolean).join('\n')
-        || 'Have a look at this.';
+        || t('lookAtFile');
       await onSend(caption, attached, clientId);
-      useDrafts.getState().acknowledge(key, text, pending);
+      if (latestIntent.current === intent) {
+        useDrafts.getState().acknowledge(key, text, pending);
+        if (!chat && draftChoices(useDrafts.getState(), key) === intent) {
+          useDrafts.getState().setChoices(key, {});
+        }
+      }
       finishDelivery(clientId);
     } catch (e: any) { setError(e?.message || sendError(e)); }
-    finally { submitting.current = false; setStarting(false); }
+    finally {
+      if (clientId) releaseDelivery(clientId);
+      submitting.current = false; setStarting(false);
+    }
   };
 
   const folder = chat?.cwd.split(/[/\\]/).pop();
@@ -297,7 +311,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
       {mic.state === 'installing' && (
         <div style={{ fontSize: 12, color: C.text2, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
           <Spinner size={12} />
-          {`Fetching the ${langName(dictateLang())} speech model. This happens once, and then it runs on this computer.`}
+          {t('micFetchingTheSpeechModel', { langName: langName(dictateLang()) })}
         </div>
       )}
       {/* The chat's own box is the Composer of the frame (HANDOVER §4.8); the
@@ -313,7 +327,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
           onChange={(e) => { if (e.target.files?.length) addFiles(e.target.files); e.target.value = ''; }}
         />
         <button
-          type="button" onClick={() => file.current?.click()} title="Attach a file" aria-label="Attach a file"
+          type="button" onClick={() => file.current?.click()} title={t('chatCompAttachAFile')} aria-label={t('chatCompAttachAFile')}
           style={{
             width: disc, height: disc, borderRadius: disc / 2, flexShrink: 0, cursor: 'pointer',
             background: C.surface2, border: `1px solid ${C.border}`,
@@ -323,7 +337,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
           <Icon path={P.plus} size={compact ? 15 : 18} color={C.text} />
         </button>
         <textarea
-          ref={setRef} name="composer" aria-label="Message" value={shown} rows={1} autoFocus={autoFocus}
+          ref={setRef} name="composer" aria-label={t('message')} value={shown} rows={1} autoFocus={autoFocus}
           onChange={(e) => setText(e.target.value)}
           onPaste={onPaste}
           onKeyDown={(e) => {
@@ -336,8 +350,8 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
               mic.state === 'idle' ? mic.start() : mic.stop();
             }
           }}
-          placeholder={listening ? 'Listening…'
-            : busy ? 'You can already type the next message…' : placeholder ?? `Message ${folder}…`}
+          placeholder={listening ? t('micListening')
+            : busy ? t('chatCompYouCanAlreadyType') : placeholder ?? t('chatCompMessage', { folder })}
           style={{
             flex: 1, minWidth: 0, alignSelf: 'center', boxSizing: 'border-box', minHeight: press, maxHeight: tallest, resize: 'none',
             background: 'transparent', border: 'none', outline: 'none',
@@ -348,8 +362,8 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         <MicButton mic={mic} size={disc} />
         <button
           type="button" onClick={busy && !ready ? onInterrupt : submit}
-          disabled={starting || uploading || sending || (!busy && !ready && mic.state === 'idle')}
-          title={busy && !ready ? 'Stop' : 'Send'} aria-label={busy && !ready ? 'Stop' : 'Send'}
+          disabled={starting || uploading || sending || !!choiceError || (!busy && !ready && mic.state === 'idle')}
+          title={busy && !ready ? t('chatCompStop') : t('divanSend')} aria-label={busy && !ready ? t('chatCompStop') : t('divanSend')}
           style={{
             width: disc, height: disc, borderRadius: disc / 2, flexShrink: 0,
             cursor: busy || ready ? 'pointer' : 'default',
@@ -369,18 +383,18 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
               {/* Not a hint any more: while it is listening this line is the one
                   place that says it still is, and for how long. */}
               <span style={{ color: C.accent }}>
-                {`recording ${clock(mic.seconds)}`}
-                {mic.writing ? ' · writing…' : mic.engine === 'whisper' ? ' · on the computer' : ''}
+                {t('chatCompRecording', { clock: clock(mic.seconds) })}
+                {mic.writing ? t('chatCompWriting') : mic.engine === 'whisper' ? t('chatCompOnTheComputer') : ''}
               </span>
-              <span>⏎ or ⌥Space to stop</span>
-              <span>esc discards</span>
+              <span>{t('chatCompOrSpaceToStop')}</span>
+              <span>{t('chatCompEscDiscards')}</span>
             </>
           ) : (
             <>
-              <span>⏎ {busy ? 'queue' : 'send'}</span>
-              <span>⇧⏎ newline</span>
-              {mic.availability && mic.availability !== 'none' && <span>⌥Space dictate</span>}
-              <span>⌘K command palette</span>
+              <span>⏎ {busy ? t('chatCompQueue') : t('chatCompSend')}</span>
+              <span>{t('chatCompNewline')}</span>
+              {mic.availability && mic.availability !== 'none' && <span>{t('chatCompSpaceDictate')}</span>}
+              <span>{t('chatCompKCommandPalette')}</span>
             </>
           )}
         </div>

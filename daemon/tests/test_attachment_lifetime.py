@@ -193,3 +193,134 @@ def test_deleted_session_does_not_leave_an_unowned_view(store, tmp_path):
     asyncio.run(session.emit("message.assistant", {"text": f"![shot]({source})"}, True))
     assert store.db.events(chat["id"]) == []
     assert not attachments.VIEW_DIR.exists()
+
+
+@pytest.mark.parametrize("route", ["emit", "send", "steer", "hold"])
+@pytest.mark.parametrize("field", ["path", "view"])
+def test_pending_shared_attachment_cannot_outlive_its_deleted_owner(
+        store, tmp_path, monkeypatch, route, field):
+    source = tmp_path / "shot.png"
+    att = picture(source)
+    view = Path(attachments.keep_views([att])[0]["view"])
+    first, second = [store.db.create_chat(title=title, cwd=str(tmp_path))
+                     for title in ("First", "Second")]
+    store.db.append_event(first["id"], "message.assistant", {
+        "attachments": [{**att, "view": str(view)}]})
+    pending = [{**att, field: str(view)}]
+    session = ChatSession(second, store.db, Config(allowed_roots=[str(tmp_path)]),
+                          AsyncMock(), AsyncMock())
+    session._prepare = AsyncMock()
+    session._run = AsyncMock()
+    session._recap_now = lambda: None
+    session.provider = SimpleNamespace(steer=AsyncMock(return_value=True))
+    worker = server.workers.run
+
+    async def run():
+        selected, unlink, arriving = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def paused_worker(fn, *args):
+            if fn is server.shutil.rmtree:
+                selected.set()
+                await unlink.wait()
+            return await worker(fn, *args)
+
+        monkeypatch.setattr(server.workers, "run", paused_worker)
+        if route == "steer":
+            session.running = asyncio.create_task(asyncio.Event().wait())
+
+        async def publish():
+            arriving.set()
+            if route == "emit":
+                return await session.emit("message.user", {"text": "Look", "attachments": pending}, True)
+            if route == "hold":
+                return await session.hold("Look", pending, client_id="pending-image")
+            return await session.send("Look", pending, client_id="pending-image")
+
+        deletion = asyncio.create_task(store.h_chat_delete(None, {"chat_id": first["id"]}))
+        await asyncio.wait_for(selected.wait(), 2)
+        publication = asyncio.create_task(publish())
+        try:
+            await asyncio.wait_for(arriving.wait(), 2)
+            # Unrelated messages must not queue behind another chat's unlink.
+            ordinary = [att, {"path": str(attachments.UPLOAD_DIR / second["id"] / "voice.wav"),
+                              "kind": "audio"}]
+            await asyncio.wait_for(session.emit("message.user", {
+                "text": "Just text", "attachments": ordinary}, True), 2)
+            unlink.set()
+            await asyncio.wait_for(deletion, 2)
+            with pytest.raises(Err, match="Attach it again") as caught:
+                await asyncio.wait_for(publication, 2)
+            assert caught.value.code == "delivery_failed"
+            assert not view.exists() and source.is_file()
+            assert not store.db._view_paths(second["id"])
+            assert store.db.delivery(second["id"], "pending-image") is None
+            assert all(e["data"]["text"] == "Just text" for e in store.db.events(second["id"]))
+            session.provider.steer.assert_not_awaited()
+            session._run.assert_not_awaited()
+            assert session.queued == []
+        finally:
+            unlink.set()
+            for task in (deletion, publication, session.running):
+                if task is not None and not task.done():
+                    task.cancel()
+            await asyncio.gather(*(t for t in (deletion, publication, session.running) if t is not None),
+                                 return_exceptions=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_admitted_shared_image_survives_concurrent_owner_deletion(store, tmp_path, busy):
+    source = tmp_path / "shot.png"
+    att = picture(source)
+    view = Path(attachments.keep_views([att])[0]["view"])
+    first, second = [store.db.create_chat(title=title, cwd=str(tmp_path))
+                     for title in ("First", "Second")]
+    store.db.append_event(first["id"], "message.assistant", {
+        "attachments": [{**att, "view": str(view)}]})
+    pending = [{**att, "path": str(view)}]
+    session = ChatSession(second, store.db, Config(allowed_roots=[str(tmp_path)]),
+                          AsyncMock(), AsyncMock())
+    session._run = AsyncMock()
+    session._recap_now = lambda: None
+
+    async def run():
+        preparing, publish, deleting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def prepare(*args):
+            preparing.set()
+            await publish.wait()
+            assert view.read_bytes() == source.read_bytes()
+            return True
+
+        session._prepare = prepare
+        session.provider = SimpleNamespace(steer=prepare)
+        if busy:
+            session.running = asyncio.create_task(asyncio.Event().wait())
+
+        async def delete():
+            deleting.set()
+            await store.h_chat_delete(None, {"chat_id": first["id"]})
+
+        publication = asyncio.create_task(session.send("Look", pending, client_id="image"))
+        await asyncio.wait_for(preparing.wait(), 2)
+        deletion = asyncio.create_task(delete())
+        try:
+            await asyncio.wait_for(deleting.wait(), 2)
+            publish.set()
+            assert await asyncio.wait_for(publication, 2) is False
+            await asyncio.wait_for(deletion, 2)
+            assert view.read_bytes() == source.read_bytes()
+            assert store.db.delivery(second["id"], "image")["attachments"] == pending
+            assert store.db._view_paths(second["id"]) == {view}
+            await store.h_chat_delete(None, {"chat_id": second["id"]})
+            assert not view.exists() and source.is_file()
+        finally:
+            publish.set()
+            for task in (publication, deletion, session.running):
+                if task is not None and not task.done():
+                    task.cancel()
+            await asyncio.gather(*(t for t in (publication, deletion, session.running) if t is not None),
+                                 return_exceptions=True)
+
+    asyncio.run(run())

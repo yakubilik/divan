@@ -42,3 +42,37 @@ def test_hand_edit_of_voice_is_not_undone_by_a_save():
     again = Config.load()
     assert again.voice is True
     assert again.talk is True
+
+
+def test_owner_name_set_by_hand_survives_a_save():
+    Config.load()
+    running = Config.load()              # started before the name was written
+    _set("owner_name", '"Ada"')
+    running.save()
+    assert running.owner_name == "Ada"   # host_info sends it without a restart
+    assert Config.load().owner_name == "Ada"
+
+    lines = [l for l in cfgmod.CONFIG_PATH.read_text().splitlines() if not l.startswith("owner_name =")]
+    cfgmod.CONFIG_PATH.write_text("\n".join(lines) + "\n")
+    running.save()                       # the line deleted by hand clears it
+    assert Config.load().owner_name == ""
+
+
+def test_call_transcript_switched_on_by_hand_survives_a_save():
+    """3 Dec 2026: `talk_transcript = true` went into the file, the running
+    daemon's next save wrote its `false` back, and the restart came up off."""
+    Config.load()
+    running = Config.load()              # started with the transcript off
+    _set("talk_transcript", "true")
+    running.save()
+    assert running.talk_transcript is True   # the next call records, no restart
+    assert Config.load().talk_transcript is True
+
+
+def test_default_lang_set_by_hand_survives_a_save():
+    Config.load()
+    running = Config.load()
+    _set("default_lang", '"tr"')
+    running.save()
+    assert running.default_lang == "tr"  # host_info sends it without a restart
+    assert Config.load().default_lang == "tr"

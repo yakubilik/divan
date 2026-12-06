@@ -28,11 +28,12 @@ import { ChatComposer } from './ChatComposer';
 import { OlderHistory } from './OlderHistory';
 import { ProviderMark } from './Sidebar';
 import { Timeline } from './Timeline';
+import { t } from '../lib/i18n';
 
 /** What the head says the chat is doing, in the words the other windows use. */
 function doing(status: string | null, busy: boolean): { badge: string | null; tone: Tone } {
-  if (status === 'awaiting_approval') return { badge: 'asks you', tone: 'amber' };
-  if (status === 'running' || busy) return { badge: 'working', tone: 'run' };
+  if (status === 'awaiting_approval') return { badge: t('chatPaneAsksYou'), tone: 'amber' };
+  if (status === 'running' || busy) return { badge: t('chatPaneWorking'), tone: 'run' };
   return { badge: null, tone: 'ink3' };
 }
 
@@ -170,7 +171,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
     // A turn that is running is using all five of these; changing one under it
     // is how a chat ends up half on one model and half on another.
     if (busy) {
-      setError('a turn is running on this chat — stop it before changing that');
+      setError(t('chatPaneATurnIsRunning'));
       setPicking(null);
       return;
     }
@@ -181,7 +182,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
         { [field]: field === 'account_id' ? (value || null) : value });
       setPicking(null);
     } catch (e: any) {
-      setError(e?.message ?? 'That did not reach the computer');
+      setError(e?.message ?? t('chatPaneThatDidNotReach'));
     }
   };
 
@@ -225,7 +226,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
               window is anchored to the bottom right, so the top left is where
               it grows from. */}
           {!big && !fill && <span
-            role="separator" aria-label="Resize this window"
+            role="separator" aria-label={t('chatPaneResizeThisWindow')}
             onMouseDown={(e) => { e.stopPropagation(); hold(e, 'size'); }}
             style={{
               position: 'absolute', top: 0, left: 0, width: 16, height: 16,
@@ -256,8 +257,8 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
               <HeadGlyph
                 label={big ? '⤡' : '⤢'}
                 title={fill
-                  ? (big ? 'Restore the layout' : 'Fill the Panes screen')
-                  : (big ? 'Back to the corner' : 'Open it in the middle of the screen')}
+                  ? (big ? t('chatPaneRestoreTheLayout') : t('chatPaneFillThePanesScreen'))
+                  : (big ? t('chatPaneBackToTheCorner') : t('chatPaneOpenItInThe'))}
                 onClick={() => onBig(!big)}
               />
             )}
@@ -285,7 +286,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
                     key={field} type="button"
                     onClick={() => setPicking((p) => (p === field ? null : field))}
                     aria-expanded={picking === field}
-                    title={`${FIELD_LABEL[field]} — press to change`}
+                    title={t('chatPanePressToChange', { v1: FIELD_LABEL[field] })}
                     style={{
                       ...mono, flex: 'none', maxWidth: '100%', height: 20, padding: '0 7px',
                       borderRadius: RADIUS.chip, border: 'none', font: 'inherit', fontSize: 10.5,
@@ -319,17 +320,17 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
         />
       ) : (
         <div style={{ ...mono, flex: 'none', padding: '0 14px 14px', fontSize: 11, color: T.ink3 }}>
-          opening…
+          {t('chatPaneOpening')}
         </div>
       )}
     >
       {slot?.status !== 'online' && (
         <div style={{ ...mono, fontSize: 11, color: T.ink3 }}>
-          {machine} cannot be reached — this is what it last said
+          {t('chatPaneCannotBeReachedThis', { machine })}
         </div>
       )}
       {log.loading && !log.items.length && (
-        <div style={{ ...mono, fontSize: 11, color: T.ink3 }}>opening…</div>
+        <div style={{ ...mono, fontSize: 11, color: T.ink3 }}>{t('chatPaneOpening')}</div>
       )}
       <OlderHistory hostKey={told.host} chatId={told.chatId} log={log} />
       <Timeline
@@ -337,6 +338,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
         face={chat ? <ProviderMark provider={chat.provider} size={26}
           agent={chat.agent_id ? slot?.agentMarks?.[chat.agent_id] : null} /> : undefined}
         onRespond={(rid, d, response) => respond(told.host, told.chatId, rid, d, response)}
+        onSend={(text) => say(text)}
       />
       {!!log.error && <div style={{ ...mono, fontSize: 11, color: T.red }}>{log.error}</div>}
       {!!error && <div style={{ ...mono, fontSize: 11, color: T.red }}>{error}</div>}
@@ -377,7 +379,7 @@ function Options({ field, rows, current, loading, onPick }: {
     >
       {!rows.length && (
         <div style={{ ...mono, fontSize: 11, color: T.ink3, padding: 8 }}>
-          {loading ? 'asking the computer…' : `nothing to choose — ${FIELD_LABEL[field].toLowerCase()}`}
+          {loading ? t('chatPaneAskingTheComputer') : t('chatPaneNothingToChoose', { v1: FIELD_LABEL[field].toLowerCase() })}
         </div>
       )}
       {rows.map((r) => {
@@ -412,14 +414,13 @@ function Options({ field, rows, current, loading, onPick }: {
                 whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
               }}>{r.right}</span>
             )}
-            {on && <span style={{ ...mono, flex: 'none', fontSize: 11, color: T.ink3 }}>on</span>}
+            {on && <span style={{ ...mono, flex: 'none', fontSize: 11, color: T.ink3 }}>{t('chatPaneOn')}</span>}
           </button>
         );
       })}
       {field === 'account_id' && rows.length > 1 && (
         <div style={{ ...mono, fontSize: 10.5, lineHeight: 1.45, color: T.ink3, padding: '4px 8px 2px' }}>
-          moving starts a fresh session on the other sign-in — what was said is
-          handed over as a recap
+          {t('chatPaneMovingStartsAFresh')}
         </div>
       )}
     </div>

@@ -13,10 +13,12 @@ import type { Field } from './FieldSheet';
 import type { AgentMark, Chat, Group, LimitWindow } from '../lib/protocol';
 import { useLogs, type ChatLog } from '../lib/timeline';
 import { OlderHistory } from './OlderHistory';
+import { newDeliveryId } from '../lib/delivery';
 import { useFleet } from '../lib/fleet';
 import { AgentFace, AgentFigure } from './Roster';
 import { ProviderMark } from './Sidebar';
 import type { PresenceState, Resident } from '../lib/protocol';
+import { t } from '../lib/i18n';
 
 /** The chat's name, which is also where it is renamed: pressed, it becomes a
  *  field in the same place. Save and Discard appear only once the text says
@@ -61,7 +63,7 @@ function TitleField({ chat, onRename }: {
     return (
       <button
         type="button" data-chat-title onClick={() => onRename && setDraft(sent ?? shown)}
-        title={onRename ? `${chat.title} — click to rename` : chat.title}
+        title={onRename ? t('chatViewClickToRename', { title: chat.title }) : chat.title}
         style={{
           ...text, display: 'block', maxWidth: '100%', padding: 0, margin: 0, textAlign: 'left',
           background: 'transparent', border: 'none', cursor: onRename ? 'text' : 'default',
@@ -73,7 +75,7 @@ function TitleField({ chat, onRename }: {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
       <input
-        ref={field} data-chat-title-input aria-label="Chat name" autoFocus
+        ref={field} data-chat-title-input aria-label={t('chatName')} autoFocus
         value={draft} onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') { e.preventDefault(); if (changed) save(); else discard(); }
@@ -86,8 +88,8 @@ function TitleField({ chat, onRename }: {
         }}
       />
       {changed && <>
-        <button type="button" onMouseDown={keep} onClick={save} style={{ ...small(true), marginLeft: 8 }}>Save</button>
-        <button type="button" onMouseDown={keep} onClick={discard} style={small(false)}>Discard</button>
+        <button type="button" onMouseDown={keep} onClick={save} style={{ ...small(true), marginLeft: 8 }}>{t('save')}</button>
+        <button type="button" onMouseDown={keep} onClick={discard} style={small(false)}>{t('chatViewDiscard')}</button>
       </>}
     </div>
   );
@@ -136,16 +138,16 @@ function ProjectTitle({ name, onDashboard }: { name: string; onDashboard: () => 
               border: 'none', borderRadius: 8, padding: '10px 14px', color: T.ink, font: 'inherit',
               fontSize: 14, fontWeight: 600,
             }}
-          >Dashboard</button>
+          >{t('shellDashboard')}</button>
         </div>
       )}
     </div>
   );
 }
 
-function Header({ chat, agent, resident, groupName, project, onDashboard, count, accountLabel, accountLimits, context, now,
+function Header({ chat, hostKey, agent, resident, groupName, project, onDashboard, count, accountLabel, accountLimits, context, now,
                  onEdit, onRename, onMenu, onDetails, detailsOpen, onCloseView }: {
-  chat: Chat; groupName: string | null; count: number; accountLabel: string | null;
+  chat: Chat; hostKey: string | null; groupName: string | null; count: number; accountLabel: string | null;
   /** Which agent is answering: the first thing asked of a chat that could be
    *  Hermes or the coach (23 Nov 2026). Null for a plain chat. */
   agent?: AgentMark | null;
@@ -168,7 +170,7 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
    *  page again. Only navigation — the chat, its history and its agent stay. */
   onCloseView?: () => void;
 }) {
-  const sub = [groupName, chat.cwd.split(/[/\\]/).pop(), `${count} ${count === 1 ? 'message' : 'messages'}`].filter(Boolean).join(' · ');
+  const sub = [groupName, chat.cwd.split(/[/\\]/).pop(), (count === 1 ? t('oneMessage') : t('nMessages', { n: count }))].filter(Boolean).join(' · ');
   const running = chat.status === 'running';
   const awaiting = chat.status === 'awaiting_approval';
   // With a product in the middle the two sides are given the same width, which
@@ -183,7 +185,7 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
           and a floor of 120 so it never collapses away entirely. */}
       {resident && (
         // An agent's home: the agent itself, as the roster draws it.
-        <AgentFigure r={resident} height={64} state={(resident.presence?.state ?? 'idle') as PresenceState} />
+        <AgentFigure hostKey={hostKey ?? ''} r={resident} height={64} state={(resident.presence?.state ?? 'idle') as PresenceState} />
       )}
       <div className="dv-chatname" style={{ flex: '1 1 0', minWidth: 120 }}>
         {/* An agent's home is called what the agent is called. */}
@@ -196,27 +198,27 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
           <span style={{
             minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>{sub}</span>
-          {running && <><Pulse /><span style={{ color: C.accent }}>running</span></>}
+          {running && <><Pulse /><span style={{ color: C.accent }}>{t('chatViewRunning')}</span></>}
           {awaiting && <>
             <Icon path={P.warn} size={11} color={C.warn} />
-            <span style={{ color: C.warn }}>awaiting approval</span>
+            <span style={{ color: C.warn }}>{t('chatViewAwaitingApproval')}</span>
           </>}
         </div>
       </div>
       {centred && <ProjectTitle name={project.name} onDashboard={() => onDashboard(project.key)} />}
       <div className="dv-chatchips" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
         {agent && !resident && (
-          <Chip title="Agent answering this chat" tone="accent">
+          <Chip title={t('chatViewAgentAnsweringThisChat')} tone="accent">
             <span aria-hidden style={{ fontSize: 12, lineHeight: 1 }}>{agent.glyph}</span>
             <span style={{ whiteSpace: 'nowrap' }}>{agent.label}</span>
           </Chip>
         )}
         {/* Which sign-in is being spent, and the way to another one: this is
             where a person looks when a plan's limit has run out mid-chat. */}
-        <Chip onClick={() => onEdit('account_id')} title="Account running this chat" shrink>
+        <Chip onClick={() => onEdit('account_id')} title={t('chatViewAccountRunningThisChat')} shrink>
           <Icon path={P.agent} size={12} color={C.mute} />
           <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {accountLabel ?? 'account'}
+            {accountLabel ?? t('chatViewAccount')}
           </span>
         </Chip>
         <Chip onClick={() => onEdit('model')}>
@@ -246,7 +248,7 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
             ids, the last few tools. `data-chat-details-toggle` is how the popover tells
             this click apart from a click outside it. */}
         <button
-          type="button" onClick={onDetails} title="Chat details" data-chat-details-toggle
+          type="button" onClick={onDetails} title={t('chatDetaChatDetails')} data-chat-details-toggle
           style={{
             display: 'flex', alignItems: 'center', gap: 6, height: 26, padding: '0 9px',
             borderRadius: R.btn, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap',
@@ -257,13 +259,13 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
           }}
         >
           <Icon path={P.info} size={12} color={detailsOpen ? C.text : C.mute} />
-          Details
+          {t('chatViewDetails')}
         </button>
         {/* The menu and the X are one pair: where the chips wrap on a narrow
             window they wrap together, so the X never lands apart from it. */}
         <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
           <button
-            type="button" onClick={onMenu} title="Chat menu" aria-label="Chat menu"
+            type="button" onClick={onMenu} title={t('chatViewChatMenu')} aria-label={t('chatViewChatMenu')}
             style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 6, lineHeight: 0 }}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill={C.mute}>
@@ -272,7 +274,7 @@ function Header({ chat, agent, resident, groupName, project, onDashboard, count,
           </button>
           {!!onCloseView && (
             <button
-              type="button" onClick={onCloseView} title="Close chat" aria-label="Close chat"
+              type="button" onClick={onCloseView} title={t('chatViewCloseChat')} aria-label={t('chatViewCloseChat')}
               data-close-chat=""
               style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 6, lineHeight: 0 }}
             >
@@ -376,8 +378,8 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
     return (
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: C.bg }}>
         <Empty
-          title="Pick a chat, or open a new one"
-          hint="Click a chat in the list, or press ⌘N to start one. The panel is connected to every paired computer at once."
+          title={t('chatViewPickAChatOr')}
+          hint={t('chatViewClickAChatIn')}
         />
       </div>
     );
@@ -397,7 +399,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg }}>
       <div style={{ position: 'relative', flexShrink: 0 }}>
         <Header
-          chat={chat} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount} accountLabel={accountLabel}
+          chat={chat} hostKey={hostKey} agent={agent} resident={resident} groupName={groupName} project={project} onDashboard={onDashboard} count={msgCount} accountLabel={accountLabel}
           accountLimits={accountLimits} now={now} onRename={(title) => onUpdate({ title })}
           context={contextUse(log.items.filter((i) => i.kind === 'turn') as any[], liveContext)}
           onEdit={onEdit} onMenu={() => { setDetails(false); setMenu(true); }}
@@ -438,26 +440,27 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
           <OlderHistory hostKey={hostKey ?? ''} chatId={chat.id} log={log} />
           {!!filedUnder && (
             <div className="dv-filed" data-filed-under={filedUnder}>
-              <span className="dv-meta">filed under {filedUnder}</span>
+              <span className="dv-meta">{t('chatViewFiledUnder', { filedUnder })}</span>
             </div>
           )}
           {resident && !log.loading && !log.items.length && (
             // An agent's home on its first day: what it is for, and the first
             // thing worth asking it.
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '48px 20px', textAlign: 'center' }}>
-              <AgentFigure r={resident} height={128} state="idle" />
+              <AgentFigure hostKey={hostKey ?? ''} r={resident} height={128} state="idle" />
               <div style={{ fontSize: 17, fontWeight: 600, color: C.text }}>{resident.label}</div>
               <div style={{ fontSize: 13, color: C.text2, maxWidth: 440 }}>
                 {resident.description ? `${resident.description}. ` : ''}
-                This chat never resets; what {resident.label} finds on its own arrives here.
+                {t('chatViewThisChatNeverResets', { label: resident.label })}
               </div>
               <div style={{ fontSize: 13, color: C.mute, maxWidth: 440 }}>
-                Try: “every morning at 8, tell me what changed in my projects” or “keep an eye on my CI and tell me only if it breaks”.
+                {t('chatViewTryEveryMorningAt')}
               </div>
             </div>
           )}
           <Timeline items={log.items} hostKey={hostKey ?? ''} chatId={chat.id} onRespond={onRespond} tickets={tickets} busy={busy}
-            face={resident ? <AgentFace r={resident} state="idle" size={26} /> : <ProviderMark provider={chat.provider} agent={agent} size={26} />} />
+            onSend={(text) => onSend(text, [], newDeliveryId())}
+            face={resident ? <AgentFace hostKey={hostKey ?? ''} r={resident} state="idle" size={26} /> : <ProviderMark provider={chat.provider} agent={agent} size={26} />} />
         </div>
       </div>
       {/* The same column the conversation reads in, so the box sits under it. */}
@@ -465,7 +468,7 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
         <ChatComposer
           chat={chat} hostKey={hostKey ?? ''} busy={busy} sending={sending}
           onSend={onSend} onInterrupt={onInterrupt} onUpload={onUpload}
-          placeholder={resident?.label ? `Message ${resident.label}…` : undefined}
+          placeholder={resident?.label ? t('chatViewMessage', { label: resident.label }) : undefined}
         />
       </div>
     </div>

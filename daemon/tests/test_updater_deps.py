@@ -157,6 +157,23 @@ def test_neither_tool_fails_the_update_and_rolls_back(env, repos):
 
 # ── 3. a commit that would not install is not retried ────────────────────────
 
+def test_automatic_update_retries_the_same_commit_after_git_unlocks(env, repos):
+    u = _updater(repos.work, _fake_python(env.bin, env.log, pip=True), [])
+    (repos.other / "note.txt").write_text("New revision")
+    _git(repos.other, "add", "note.txt")
+    _git(repos.other, "-c", "commit.gpgsign=false", "commit", "-qm", "Update the note")
+    _git(repos.other, "push", "-q", "origin", "HEAD:main")
+    target = _git(repos.other, "rev-parse", "HEAD")
+    lock = repos.work / ".git" / "index.lock"
+    lock.touch()
+    asyncio.run(u.tick())
+    assert _git(repos.work, "rev-parse", "HEAD") == repos.start
+    lock.unlink()
+    asyncio.run(u.tick())
+    assert _git(repos.work, "rev-parse", "HEAD") == target
+    assert u.failed is None
+
+
 def test_a_failed_commit_is_held_until_origin_moves_or_someone_asks(env, repos):
     py = _fake_python(env.bin, env.log, pip=True, install_rc=1)
     bad = _commit_dep(repos.other, "b")

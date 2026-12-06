@@ -1,4 +1,5 @@
 import { uptime } from './format';
+import { t as tl } from './i18n';
 import type { SignInSource } from './machine';
 import type { useFleet } from './fleet';
 
@@ -7,7 +8,7 @@ import type { useFleet } from './fleet';
  *  is the point at which the hours are what you want to know. */
 export function left(seconds: number | null): string {
   const days = seconds == null ? 0 : Math.floor(seconds / 86_400);
-  return days ? `${days} day${days === 1 ? '' : 's'}` : uptime(seconds);
+  return days ? (days === 1 ? tl('oneDay') : tl('nDays', { n: days })) : uptime(seconds);
 }
 
 /** What the screens need out of the fleet store to say anything here. Built

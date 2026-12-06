@@ -11,6 +11,7 @@ class File {
   write(text) { fs.writeFileSync(this.uri, text); }
   async text() { return fs.readFileSync(this.uri, 'utf8'); }
   delete() { fs.unlinkSync(this.uri); }
+  copy(destination) { fs.copyFileSync(this.uri, destination.uri); }
   move(destination) {
     if (destination.exists) throw new Error('destination already exists');
     fs.renameSync(this.uri, destination.uri);

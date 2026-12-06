@@ -2,21 +2,24 @@ import { create } from 'zustand';
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { Directory, File, Paths } from 'expo-file-system';
-import { useCallback } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
 import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
-import { t as tt, type Key } from './i18n';
+import { activeLang, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
-import type { Agent, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
+import type { Agent, AgentLooks, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
 import { oldHost } from './tickets';
 import { answered, DIVAN_TIMEOUT_MS, Polls, silent, type HostDivan } from './divan';
 import { missed, opening, took, type Open, type Say } from './card';
 import { filed, NO_DRAFT, type ComposeDraft, type Filing } from './compose';
 import { delivered, Outbox, type OutMsg } from './outbox';
 import { OUTBOX_STORAGE } from './outbox-storage';
+import { clearExternalFiles } from './open-file';
 import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
+import { widgetName } from './widgets';
 import { keepPacksIn, setPacks, type Pack } from './lang';
+import { brandVersion, keepBrandIn, setBrand, type BrandAnswer } from './brand';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
 
 const HOSTS_KEY = 'rac.hosts';
@@ -33,6 +36,17 @@ void keepPacksIn({
   },
   write: (text) => {
     try { const f = langFile(); if (!f.exists) f.create(); f.write(text); } catch { /* this launch only */ }
+  },
+});
+
+/** The brand pack, kept the same way (brand.ts): the next launch is drawn in it. */
+const brandFile = () => new File(Paths.document, 'brand-pack.json');
+void keepBrandIn({
+  read: async () => {
+    try { const f = brandFile(); return f.exists ? await f.text() : null; } catch { return null; }
+  },
+  write: (text) => {
+    try { const f = brandFile(); if (!f.exists) f.create(); f.write(text); } catch { /* this launch only */ }
   },
 });
 
@@ -54,16 +68,16 @@ export const HISTORY_STORAGE: HistoryStorage = {
     if (!f.exists) f.create();
     f.write(text);
   },
-  remove: async (key) => {
-    try { const f = historyFile(key); if (f.exists) f.delete(); } catch {}
+  remove: async (key, strict) => {
+    try { const f = historyFile(key); if (f.exists) f.delete(); } catch (e) { if (strict) throw e; }
   },
-  list: async () => {
+  list: async (strict) => {
     try {
       const d = historyDir();
       if (!d.exists) return [];
       return d.list().filter((x): x is File => x instanceof File && x.name.endsWith('.json'))
         .map((f) => ({ key: f.name.slice(0, -5), at: f.modificationTime ?? 0 }));
-    } catch { return []; }
+    } catch (e) { if (strict) throw e; return []; }
   },
 };
 /** The transcripts on this phone's disk. Module-level, like the requests in
@@ -83,6 +97,7 @@ export interface TurnProgress { output_tokens: number; open_tools: number }
 /** How long until a linked computer's local port is asked for again. */
 const REDIAL_MS = 5000;
 export interface StoredHost extends HostConfig { id: string; historyDenied?: boolean }
+type RemovedHost = { id: string; removed: true };
 /** How the chat list is laid out. `grouped` keeps the project/group sections;
  *  `flat` is one list, newest first. A preference, not a computed thing — the
  *  same list can be read either way and only the person reading it knows which. */
@@ -101,6 +116,9 @@ export interface Prefs {
   /** The computer a cold start connects to and opens its empty chat on
    *  (`src/launch.ts`). Absent: the first one paired. */
   launchHost?: string;
+  /** The language the app is shown in (Settings › Language): `system`
+   *  follows the phone. Absent is `system`. */
+  lang?: LangPref;
 }
 export interface DeviceInfo { id: string; name: string; push_approval: boolean; push_done: boolean; has_push_token: boolean }
 /** `path` is the file the message names — what a link opens, and what the text
@@ -166,6 +184,18 @@ interface State {
    *  computer running a daemon older than this screen, not a broken one. */
   ustabasiOld: boolean;
   loadUstabasi: () => Promise<void>;
+  /** The computer's resident agents (`resident.list`), each with what it is
+   *  doing, kept current by `agent.presence`; and the looks they are drawn in
+   *  (`agent.looks`), null on a daemon from before it. */
+  residents: Resident[];
+  looks: AgentLooks | null;
+  loadResidents: () => Promise<void>;
+  /** An agent's home chat, opened on the computer the first time it is asked for. */
+  residentHome: (agentId: string) => Promise<string>;
+  /** One of the requests the panel's agent sheet makes (`routine.list`,
+   *  `routine.run`, `resident.set`, …), as it makes it. What it changes comes
+   *  back as `routines.changed`, and the roster is read again from that. */
+  agentCall: <R = any>(type: string, data: Record<string, unknown>) => Promise<R>;
   /** One Divan snapshot per **paired** computer, keyed by host id — not by the
    *  active one, and deliberately not part of `perHost()`. Divan's whole subject
    *  is every machine at once: the project is the context and the machine is a
@@ -353,6 +383,9 @@ interface State {
   send: (id: string, text: string, attachments?: Attachment[]) => Promise<void>;
   /** Messages not yet the computer's, every chat and every computer. */
   outbox: OutMsg[];
+  outboxRecovered: boolean;
+  outboxError: string | null;
+  dismissOutboxWarning: () => Promise<void>;
   pendingSends: (host: string) => Promise<number>;
   /** Try a message that was given up on again. */
   retrySend: (clientId: string) => Promise<void>;
@@ -537,6 +570,10 @@ const polls = new Polls();
 let cardPoll: string | null = null;
 
 export const useStore = create<State>((set, get) => {
+  // Saved with the host list itself: a removed pairing cannot outlive its
+  // cleanup intent, even if the app stops between the two disk writes.
+  const pendingRemovals = new Set<string>();
+  const removals = new Map<string, Promise<void>>();
   // Fast Refresh can re-evaluate this module; make sure only the newest store listens.
   const anyClient = client as any;
   if (anyClient.__unbind) anyClient.__unbind();
@@ -548,7 +585,9 @@ export const useStore = create<State>((set, get) => {
     storage: OUTBOX_STORAGE,
     host: () => get()?.activeHostId ?? null,
     online: () => client.status === 'online',
-    onChange: (items) => set({ outbox: items }),
+    onChange: (items) => set({ outbox: items, outboxError: null }),
+    onRecovery: () => set({ outboxRecovered: true }),
+    onError: (e) => set({ outboxError: e instanceof Error ? e.message : String(e) }),
     words: { offline: tt('wsNotConnected') },
   });
   anyClient.__outbox = outbox;
@@ -587,7 +626,7 @@ export const useStore = create<State>((set, get) => {
       const hosts = get().hosts.map((h) => h.id === id ? { ...h, historyDenied: true } : h);
       const divan = { ...get().divan }; delete divan[id];
       set({ hosts, host: hosts.find((h) => h.id === id)!, ...perHost(), switching: false, divan });
-      void SecureStore.setItemAsync(HOSTS_KEY, JSON.stringify(hosts)).catch(() => {});
+      void SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts)).catch(() => {});
       void history.forgetHost(id);
     }
   }));
@@ -597,13 +636,18 @@ export const useStore = create<State>((set, get) => {
     try {
       // Why the last socket went, so the daemon's log can say (see ws.ts).
       const reconnect = client.takeReconnect() ?? undefined;
-      const hello = await client.call('hello', { device_name: 'iPhone', push_token: get().pushToken ?? undefined, reconnect });
+      const hello = await client.call('hello', { device_name: 'iPhone', push_token: get().pushToken ?? undefined, reconnect, lang: activeLang() });
       if (get().activeHostId !== host || get().host?.historyDenied) return;
       set({ hostInfo: hello.host, catalog: hello.catalog, device: hello.device ?? null });
       // Turkish is the one other language the phone speaks; its words are the
       // computer's (lang.ts). A daemon from before lang.get just says no.
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
         .then((r) => setPacks('tr', r?.packs))
+        .catch(() => {});
+      // The computer's brand pack, if it has one (brand.ts). `have` spares
+      // the fonts a second trip; an empty answer keeps the brand the phone has.
+      client.call<BrandAnswer>('brand.get', { have: brandVersion() || undefined })
+        .then((r) => setBrand(r))
         .catch(() => {});
       // What the computer already knows about the plan, so the ring is filled
       // in before the first turn rather than after it.
@@ -617,6 +661,8 @@ export const useStore = create<State>((set, get) => {
       // so a ticket waiting since last night is visible before anybody goes
       // looking for it. Costs one existence check on a computer with no queue.
       void get().loadUstabasi();
+      // The roster over the chat list, and what its agents look like.
+      void get().loadResidents();
       // Every paired machine, not just this one: a dashboard is every computer
       // at once, and a connection is the moment its numbers are most likely to
       // be hours old. One request each, and a machine that is asleep costs one
@@ -727,16 +773,36 @@ export const useStore = create<State>((set, get) => {
       case 'chat.created':
       case 'chat.updated': set({ chats: { ...s.chats, [ev.data.id]: ev.data } }); saveListSoon(); return;
       case 'chat.deleted': { forgetChat(get, set, ev.data.id); saveListSoon(); return; }
+      // What an agent is doing moved: folded in without asking. Its envelope
+      // names the home chat, which has nothing of its own to do with it.
+      case 'agent.presence': {
+        const d = ev.data;
+        set({ residents: s.residents.map((r) => (r.agent_id === d?.agent_id ? { ...r, presence: d } : r)) });
+        return;
+      }
+      // A routine added, run or finished, or an agent made or taken off.
+      case 'routines.changed': void get().loadResidents(); return;
     }
     if (!cid) return;
     // The timeline's own copy of a message the outbox sent: its waiting
     // bubble is done, whether or not this chat's events are kept here.
     if (ev.event === 'message.user' && ev.data?.client_id) outbox.seen([ev.data.client_id]);
     switch (ev.event) {
-      case 'turn.started':
+      case 'turn.started': {
+        // Keep live start evidence beside its durable predecessor. A synthetic
+        // sequence would corrupt pagination; old daemons do not persist starts.
+        const list = s.events[cid];
+        if (s.loadedChats[cid] && !s.later[cid] && list?.length &&
+            list.some((event) => event.event === 'message.user' && event.data?.delivery_state == null && event.data?.queued)) {
+          const last = list[list.length - 1];
+          set({ events: { ...s.events, [cid]: [...list.slice(0, -1),
+            { ...last, data: { ...last.data, _clientTurnStarted: true } }] } });
+          saveSoon(cid);
+        }
         set({ busy: { ...s.busy, [cid]: true }, live: { ...s.live, [cid]: null },
               progress: { ...s.progress, [cid]: null }, thinking: { ...s.thinking, [cid]: '' } });
         return;
+      }
       case 'text.delta':
         bufferDelta(cid, ev.data.segment as number, ev.data.text as string);
         return;
@@ -937,7 +1003,7 @@ export const useStore = create<State>((set, get) => {
       chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [],
       progress: {}, thinking: {}, loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false,
       agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-      ustabasi: null, ustabasiError: null, ustabasiOld: false,
+      ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
     };
   };
 
@@ -1013,7 +1079,7 @@ export const useStore = create<State>((set, get) => {
       // everything else now, since no screen draws it without a live computer.
       set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [],
             agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-            ustabasi: null, ustabasiError: null, ustabasiOld: false,
+            ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
             chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, switching: true });
     } else {
       set({ ...perHost(), switching: false });
@@ -1024,8 +1090,35 @@ export const useStore = create<State>((set, get) => {
     }
   }
 
+  function storedHosts(hosts: StoredHost[], completed?: string): string {
+    const removed: RemovedHost[] = [...pendingRemovals]
+      .filter((id) => id !== completed && !hosts.some((h) => h.id === id))
+      .map((id) => ({ id, removed: true }));
+    return JSON.stringify([...hosts, ...removed]);
+  }
+
+  function finishRemoval(id: string): Promise<void> {
+    if (!pendingRemovals.has(id)) return Promise.resolve();
+    const running = removals.get(id);
+    if (running) return running;
+    const work = (async () => {
+      try {
+        try { clearExternalFiles(id); } catch (e) { console.warn('external files: cleanup failed', e); }
+        await outbox.forgetHost(id);
+        await history.forgetHost(id, true);
+        await SecureStore.setItemAsync(HOSTS_KEY, storedHosts(get().hosts, id));
+        pendingRemovals.delete(id);
+      } catch (e) {
+        outbox.blockHost(id);
+        throw e;
+      } finally { removals.delete(id); }
+    })();
+    removals.set(id, work);
+    return work;
+  }
+
   async function persistHosts(hosts: StoredHost[], active: string | null) {
-    await SecureStore.setItemAsync(HOSTS_KEY, JSON.stringify(hosts));
+    await SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts));
     // The host list owns the pairing. A failed last-selection write must not
     // turn a completed revocation or pairing into a reported failure.
     await SecureStore.setItemAsync(ACTIVE_KEY, active ?? '').catch(() => {});
@@ -1078,17 +1171,21 @@ export const useStore = create<State>((set, get) => {
     compose: NO_DRAFT, drafts: {},
     chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, later: {}, truncated: {}, earlier: {},
     agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
-    ustabasi: null, ustabasiError: null, ustabasiOld: false, divan: {}, openCard: null,
+    ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null, divan: {}, openCard: null,
     chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
 
     init: async () => {
+      try { clearExternalFiles(); } catch (e) { console.warn('external files: cleanup failed', e); }
       void history.prune();
-      let hosts = await loadJSON<StoredHost[]>(HOSTS_KEY, []);
-      if (!Array.isArray(hosts)) hosts = [];
+      const saved = await loadJSON<(StoredHost | RemovedHost)[]>(HOSTS_KEY, []);
+      let hosts = Array.isArray(saved) ? saved.filter((h): h is StoredHost => !('removed' in h)) : [];
+      if (Array.isArray(saved)) for (const h of saved) {
+        if ('removed' in h && h.removed && !hosts.some((paired) => paired.id === h.id)) pendingRemovals.add(h.id);
+      }
       // migrate the single-host key from the first build
       try {
         const legacy = await SecureStore.getItemAsync('rac.host');
-        if (legacy && hosts.length === 0) {
+        if (legacy && hosts.length === 0 && !pendingRemovals.size) {
           const h = JSON.parse(legacy);
           hosts = [{ ...h, id: h.device_id || `${h.host}:${h.port}` }];
           await SecureStore.setItemAsync(HOSTS_KEY, JSON.stringify(hosts));
@@ -1101,6 +1198,7 @@ export const useStore = create<State>((set, get) => {
       // so a phone that set its chat view under the old default holds a `false`
       // nobody chose; only a switch the person moved themselves outlives this.
       if (!prefs.faceIdLaunchChosen) prefs.faceIdLaunch = true;
+      setLangPref(prefs.lang);
       const last = (await SecureStore.getItemAsync(ACTIVE_KEY).catch(() => null)) || null;
       // A cold start always opens on the launch computer, not on whichever one
       // was in use when the app was last killed (src/launch.ts).
@@ -1118,13 +1216,17 @@ export const useStore = create<State>((set, get) => {
             defaults: defaultsFor(byHost, active), prefs, authAvailable,
             // Before a computer is paired there is nothing behind the lock, and a
             // first launch that opens on a Face ID prompt explains nothing.
-            locked: authAvailable && prefs.faceIdLaunch && hosts.length > 0, ready: true });
+            locked: authAvailable && prefs.faceIdLaunch && hosts.length > 0 });
       // The chats as this phone last saw them, on screen while the socket is
       // still being dialled (history.ts).
       if (host) void listFromDisk(host.id);
       // What the last run left unsent, before the socket that will send it.
       await outbox.load().catch((e) => console.warn('outbox: could not read', e));
+      for (const id of pendingRemovals) {
+        await finishRemoval(id).catch((e) => console.warn('host cleanup: could not finish', e));
+      }
       for (const h of get().hosts) outbox.allowHost(h.id);
+      set({ ready: true });
       // A pairing link may have put another computer in its place meanwhile.
       if (host && get().host?.id === host.id) dial(host);
     },
@@ -1154,6 +1256,7 @@ export const useStore = create<State>((set, get) => {
       await reachable(cfg);
       if (get().locked) throw new Error(tt('pairUnlockFirst'));
       const id = cfg.device_id || `${cfg.host}:${cfg.port}`;
+      await finishRemoval(id);
       for (const old of get().hosts) {
         if ((old.id === id || sameComputer(old, cfg)) && old.historyDenied) await history.forgetHost(old.id);
       }
@@ -1183,7 +1286,7 @@ export const useStore = create<State>((set, get) => {
 
     removeHost: async (id, localOnly = false) => {
       const gone = get().hosts.find((h) => h.id === id);
-      if (!gone) return;
+      if (!gone) return finishRemoval(id);
       if (!localOnly) {
         try {
           // The live socket may be using the confirmed LAN shortcut while the
@@ -1201,9 +1304,9 @@ export const useStore = create<State>((set, get) => {
       }
       // The selected computer may have changed while revocation was pending.
       if (get().hosts.find((h) => h.id === id)?.token !== gone.token) return;
-      await outbox.forgetHost(id);
-      if (get().hosts.find((h) => h.id === id)?.token !== gone.token) return;
-      clearRenderCaches();
+      // Stop new sends while saving the removal, but retain pending work until
+      // the pairing write succeeds. A storage error must leave it retryable.
+      outbox.blockHost(id);
       const wasActive = get().activeHostId === id;
       const hosts = get().hosts.filter((h) => h.id !== id);
       const active = wasActive ? (hosts[0]?.id ?? null) : get().activeHostId;
@@ -1213,14 +1316,16 @@ export const useStore = create<State>((set, get) => {
       // of the merged view: unreachable keeps its last answer, unpaired is gone.
       const divan = { ...get().divan };
       delete divan[id];
-      set({ divan });
       try {
         await persistDefaults(byHost);
+        pendingRemovals.add(id);
         await persistHosts(hosts, active);
-      } catch (e) { outbox.allowHost(id); throw e; }
+      } catch (e) { pendingRemovals.delete(id); outbox.allowHost(id); throw e; }
+      set({ divan });
+      clearRenderCaches();
       unreach(gone, hosts);
       if (wasActive) connectTo(hosts.find((h) => h.id === active) ?? null);
-      await history.forgetHost(id);       // after the old connection can no longer write copies
+      await finishRemoval(id);           // after the old connection can no longer write copies
     },
 
     setDefaults: async (d) => {
@@ -1233,7 +1338,14 @@ export const useStore = create<State>((set, get) => {
 
     setPrefs: async (p) => {
       const prefs = { ...get().prefs, ...p };
+      const was = activeLang();
+      if ('lang' in p) setLangPref(prefs.lang);
       set({ prefs });
+      // The computer words its notifications in the language the phone is
+      // shown in (`device.prefs`, docs/PROTOCOL.md); an older one ignores it.
+      if (activeLang() !== was && get().conn === 'online') {
+        void client.call('device.prefs', { lang: activeLang() }).catch(() => {});
+      }
       await SecureStore.setItemAsync(PREFS_KEY, JSON.stringify(prefs));
     },
 
@@ -1586,6 +1698,12 @@ export const useStore = create<State>((set, get) => {
     },
 
     outbox: [],
+    outboxRecovered: false,
+    outboxError: null,
+    dismissOutboxWarning: async () => {
+      await OUTBOX_STORAGE.dismissRecovery?.();
+      set({ outboxRecovered: false, outboxError: null });
+    },
     pendingSends: async (host) => {
       await outbox.load();
       return outbox.items.filter((m) => m.host === host && m.state !== 'sent').length;
@@ -1658,6 +1776,34 @@ export const useStore = create<State>((set, get) => {
         set({ ustabasiError: e?.message ?? null, ustabasiOld: oldHost(e) });
       }
     },
+
+    loadResidents: async () => {
+      const host = get().activeHostId;
+      // A daemon from before resident agents, or before looks, says no to
+      // that one request; the roster or its pictures stay empty, nothing else.
+      const [list, looks] = await Promise.allSettled([
+        client.call<{ residents: Resident[] }>('resident.list', {}),
+        client.call<AgentLooks>('agent.looks', {}),
+      ]);
+      if (get().activeHostId !== host) return;
+      set({
+        ...(list.status === 'fulfilled' ? { residents: list.value?.residents ?? [] } : {}),
+        // The same version is the same pictures: keep the object, so nothing
+        // that draws them is asked to again.
+        looks: looks.status === 'fulfilled'
+          ? (get().looks?.version === looks.value?.version ? get().looks : looks.value ?? null) : null,
+      });
+    },
+
+    residentHome: async (agentId) => {
+      const known = get().residents.find((r) => r.agent_id === agentId)?.home_chat_id;
+      if (known) return known;
+      const r = await client.call<{ chat_id: string }>('resident.home', { agent_id: agentId });
+      void get().loadResidents();
+      return r.chat_id;
+    },
+
+    agentCall: (type, data) => client.call(type, data),
 
     loadDivan: async (only) => {
       const targets = get().hosts.filter((h) => !only || h.id === only);
@@ -1914,6 +2060,16 @@ export const useStore = create<State>((set, get) => {
   };
 });
 
+// The language the computer in use names for a phone whose person picked none
+// follows the computer: another computer, or none, and it goes with it.
+// The push text follows what the phone then shows.
+useStore.subscribe((s, prev) => {
+  if (s.hostInfo === prev.hostInfo) return;
+  const shown = activeLang();
+  setComputerLang(s.hostInfo?.default_lang);
+  if (activeLang() !== shown && client.status === 'online') void client.call('device.prefs', { lang: activeLang() }).catch(() => {});
+});
+
 function guessMime(name: string) {
   const ext = name.split('.').pop()?.toLowerCase();
   return ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', pdf: 'application/pdf' } as Record<string, string>)[ext ?? ''] || 'application/octet-stream';
@@ -1923,6 +2079,7 @@ export interface TimelineItem {
   key: string;
   kind: 'user' | 'assistant' | 'tool' | 'tools' | 'approval' | 'done' | 'error' | 'switch' | 'learned';
   data: any;
+  legacy?: 'active' | 'pending' | 'blocked' | 'done';
   result?: any;
   decision?: string | null;
   /** Why an `expired` approval expired: 'timeout', or 'restart' when the daemon dropped it. */
@@ -1934,10 +2091,58 @@ export interface TimelineItem {
 export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const toolIdx = new Map<string, number>();
+  const userIdx = new Map<number, number>();
   const apprIdx = new Map<string, number>();
+  function legacyBoundary(event: string, data: any) {
+    if (event === 'pool.exhausted' || event === 'message.user' && data?.delivery_state == null && !data?.queued) {
+      for (const item of items) if (item.legacy && (event === 'pool.exhausted' || item.legacy !== 'active')) {
+        item.legacy = 'done';
+        item.data = { ...item.data, queued: false };
+      }
+    }
+    const active = items.some((item) => item.legacy === 'active');
+    const terminal = event === 'turn.done' || event === 'turn.error';
+    const pendingAt = items.findIndex((item) => item.legacy === 'pending');
+    const starts = event === 'turn.started' || (event === 'message.assistant' && !data?.origin && pendingAt >= 0 &&
+      items.slice(pendingAt + 1).some((item) => item.kind === 'done' || item.kind === 'error'));
+    if (!terminal && !(starts && !active)) return;
+    let consumed = false;
+    for (const item of items) {
+      if (!item.legacy || item.legacy === 'done') continue;
+      // A silent or truncated preceding turn has no active user bubble. Its
+      // completion only unblocks the first arrival; it did not process it.
+      if (item.legacy === 'blocked' && data?.stop_reason !== 'interrupted') {
+        consumed = true;
+        if (terminal) item.legacy = 'pending';
+        continue;
+      }
+      if (terminal && data?.stop_reason === 'interrupted' || terminal && item.legacy === 'active' ||
+          !active && !consumed && item.legacy === 'pending') {
+        consumed = true;
+        item.legacy = terminal ? 'done' : 'active';
+        item.data = { ...item.data, queued: false };
+      }
+    }
+  }
   for (const ev of events) {
+    if (['message.delivery', 'turn.done', 'turn.error'].includes(ev.event) && Array.isArray(ev.data?.deliveries)) {
+      for (const row of ev.data.deliveries) {
+        const i = userIdx.get(row.seq);
+        if (i == null) continue;
+        const item = items[i];
+        items[i] = { ...item, legacy: undefined, data: { ...item.data, delivery_state: row.state,
+          queued: row.state === 'pending' || row.state === 'held' } };
+      }
+    }
+    legacyBoundary(ev.event, ev.data);
     switch (ev.event) {
-      case 'message.user': items.push({ key: `u${ev.seq}`, kind: 'user', data: ev.data }); break;
+      case 'message.user':
+        if (ev.seq != null) userIdx.set(ev.seq, items.length);
+        items.push({ key: `u${ev.seq}`, kind: 'user',
+          legacy: ev.data?.delivery_state == null ? (!ev.data?.queued ? 'active' : ev.data?.held ||
+            items.some((item) => item.legacy && item.legacy !== 'done') ? 'pending' : 'blocked') : undefined,
+          data: { ...ev.data, queued: ev.data?.delivery_state == null ? !!ev.data?.queued :
+            ev.data?.queued !== false && (ev.data?.delivery_state === 'pending' || ev.data?.delivery_state === 'held') } }); break;
       case 'message.assistant': items.push({ key: `a${ev.seq}`, kind: 'assistant', data: ev.data, ts: ev.ts }); break;
       case 'tool.use': toolIdx.set(ev.data.id, items.length); items.push({ key: `t${ev.seq}`, kind: 'tool', data: ev.data }); break;
       case 'tool.result': { const i = toolIdx.get(ev.data.id); if (i != null) items[i] = { ...items[i], result: ev.data }; break; }
@@ -1961,6 +2166,7 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
       // Hermes's review after a turn, shown only when it changed something.
       case 'hermes.review': if (ev.data?.actions?.length) items.push({ key: `h${ev.seq}`, kind: 'learned', data: ev.data }); break;
     }
+    if (ev.data?._clientTurnStarted) legacyBoundary('turn.started', {});
   }
   return groupTools(items);
 }
@@ -1968,8 +2174,10 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
 /** What kind of work a tool call is, for folding: commands fold with
  *  commands and searches with searches, so the folded line can say which
  *  ("Ran 5 commands"). An edit never folds — its diff is the point of it. */
-function toolKind(tool: string): 'command' | 'search' | 'edit' | 'other' {
+function toolKind(tool: string): 'command' | 'search' | 'edit' | 'card' | 'other' {
   if (tool === 'Bash') return 'command';
+  // A card is an answer, not a step behind a chevron (src/widgets.ts).
+  if (widgetName(tool)) return 'card';
   if (tool === 'Edit' || tool === 'MultiEdit' || tool === 'Write' || tool === 'NotebookEdit') return 'edit';
   if (tool === 'Grep' || tool === 'Glob' || tool === 'LS' || tool === 'Read' || tool === 'WebSearch' || tool === 'WebFetch') return 'search';
   return 'other';
@@ -1981,7 +2189,7 @@ function toolKind(tool: string): 'command' | 'search' | 'edit' | 'other' {
  *  explained them scrolled off the top. A run is only folded once it is over:
  *  a call still waiting for its answer stays out in the open, because that is
  *  the one the reader is waiting on. Approvals break a run — a decision must
- *  never be hidden behind a chevron. */
+ *  never be hidden behind a chevron, and a card is never folded. */
 function groupTools(items: TimelineItem[]): TimelineItem[] {
   const out: TimelineItem[] = [];
   let run: TimelineItem[] = [];
@@ -1991,7 +2199,7 @@ function groupTools(items: TimelineItem[]): TimelineItem[] {
     run = [];
   };
   for (const it of items) {
-    if (it.kind === 'tool' && it.result && toolKind(it.data.tool) !== 'edit') {
+    if (it.kind === 'tool' && it.result && toolKind(it.data.tool) !== 'edit' && toolKind(it.data.tool) !== 'card') {
       if (run.length && toolKind(run[0].data.tool) !== toolKind(it.data.tool)) flush();
       run.push(it);
       continue;
@@ -2003,9 +2211,25 @@ function groupTools(items: TimelineItem[]): TimelineItem[] {
   return out;
 }
 
-/** Translation hook: re-renders when the language pref changes. */
+/** Translation hook: re-renders when the language setting, the phone's
+ *  language or a language pack changes (i18n.ts). */
 export function useT() {
-  return useCallback((key: Key, params?: Record<string, string | number>) => tt(key, params), []);
+  const v = useSyncExternalStore(onLang, langVersionNow, langVersionNow);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useCallback((key: Key, params?: Record<string, string | number>) => tt(key, params), [v]);
+}
+
+/** One picture of an agent's look on the active computer, as an <Image>
+ *  source: the token rides in a header, never in the address (PROTOCOL.md,
+ *  HTTP: agent art), and the list's version is in the address, so a pack
+ *  changed on the computer is a new address for the image cache. */
+export function agentArt(name: string | undefined): { uri: string; headers: Record<string, string> } | null {
+  const st = useStore.getState();
+  const h = st.host;
+  const at = h && addressOf(h);
+  if (!h || !at || !name || !st.looks) return null;
+  const q = `name=${encodeURIComponent(name)}&v=${encodeURIComponent(st.looks.version)}`;
+  return { uri: `${httpBase(at.host, at.port)}/agent-art?${q}`, headers: { Authorization: `Bearer ${h.token}` } };
 }
 
 /** Absolute, authenticated URL for a file that lives on the active computer. */

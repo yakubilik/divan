@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import agent_art
 from .accounts import ACCOUNTS_DIR, DEFAULT_ID
 from .config import CONFIG_DIR, machine_home
 from .errors import Err
@@ -159,8 +160,8 @@ def _one(path: Path, scope: str) -> dict | None:
         "glyph": h.get("glyph") or GLYPHS[seed % len(GLYPHS)],
         "model": h.get("model") or None,
         "route": h.get("route") or None,
-        # Who it looks like on the panel's roster (`web/public/agents`):
-        # `avatar-1`..`avatar-8`, or a path that grows, `doctor` or `engineer`.
+        # Who it looks like on the roster: a look of `agent_art.catalogue()`,
+        # `avatar-1`..`avatar-8`, `doctor`, `engineer` or one a pack added.
         "character": h.get("character") or None,
         "scope": scope,
         "path": str(path),
@@ -695,9 +696,6 @@ def _own_agents_dir(account_home: str | None) -> Path:
     return root
 
 
-CHARACTERS = tuple(f"avatar-{i}" for i in range(1, 9)) + ("doctor", "engineer")
-
-
 def _one_line(v) -> str:
     """A header value: one line by every rule `_header`'s `splitlines` knows
     (U+2028, U+0085, a form feed...), so nothing written into a label can
@@ -729,7 +727,7 @@ def write_own(account_home: str | None, name: str, label: str, description: str,
     stem = _slug(name)
     if not stem:
         raise Err("bad_agent", "the agent needs a name in letters or digits")
-    if character and character not in CHARACTERS:
+    if character and not agent_art.has(character):
         raise Err("bad_agent", "unknown character")
     PANEL_AGENTS.mkdir(parents=True, exist_ok=True)
     target = PANEL_AGENTS / f"{stem}.md"
@@ -771,7 +769,7 @@ def update_own(account_home: str | None, agent_id: str, label: str | None = None
     path = Path(a["path"])
     if path.is_symlink() or path.parent.resolve() != PANEL_AGENTS.resolve():
         raise Err("agent_not_yours", "that agent was not made on the panel, so it is not changed here")
-    if character and character not in CHARACTERS:
+    if character and not agent_art.has(character):
         raise Err("bad_agent", "unknown character")
     if is_store_bundle(a):
         raise Err("agent_not_yours", "an installed agent is not changed here")

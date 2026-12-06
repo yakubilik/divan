@@ -257,6 +257,16 @@ tunnel_access_aud = "4714c1358e65fe4b408ad6d4…"   # the application's AUD tag
 tunnel_access_emails = ["you@example.com"]        # optional, but see below
 ```
 
+A daemon reached through more than one Access application — two hostnames,
+perhaps on two Cloudflare accounts — lists the others as `team:aud`:
+
+```toml
+tunnel_access_doors = ["other-team:9c1e7a…"]
+```
+
+A token from any of them is checked against its own team's keys and aud, and
+held to the same mail list.
+
 Why the daemon needs telling: Access refusing the unsigned at the edge is a
 setting in somebody's dashboard, and the day the hostname is edited out of the
 application — or a second hostname is routed to the same tunnel — requests
@@ -298,8 +308,22 @@ What Access does to the address list depends on the mail list:
   listed one has to pass.
 
 Either way the device token and the lock come after, unchanged: whoever Access
-lets in still needs a token made with `--at`, and five wrong ones lock the
-address they came from.
+lets in still needs a tunnel device's token, and five wrong ones lock the
+address they came from. With a mail list that token can come from the sign-in
+itself (below), so the mail list, not the token, is then what keeps a person
+out.
+
+With all three set the panel needs no link either. A browser that has no
+computer paired asks `POST /tunnel/pair` on the page's own origin, and the
+daemon answers it only through the tunnel, only for a request whose Access
+token verified for a mail on `tunnel_access_emails`, and only from a page that
+hostname served (its `Origin`). The answer is a tunnel device's token, the same
+kind `--at` makes, named `<mail> at <hostname>`: one device per mail and
+hostname, given again to every browser and reload that asks, because its token
+is derived from a key kept in `~/.divan/tunnel-pair.key` rather than drawn by
+chance. `revoke` it and the next sign-in is given a new one; take the mail off
+the list to keep somebody out. Anything else is a 404 and the panel shows its
+setup screen.
 
 - **All three empty** is no Access: nothing looks for a token, and the tunnel
   behaves exactly as described above. **Some but not all of team and aud** is
@@ -440,3 +464,12 @@ from the retained release and configuration. Old releases are not pruned by the
 patch script. A later manual Compose invocation must include the same operator
 files followed by `-f docker-compose.divan.yml` to retain the patch; rerun the
 patch script after upgrading Plane's image.
+
+## A dev server through the tunnel
+
+`divan preview <port> --at <hostname>` prints a link to a dev server on this
+computer's loopback, served under `/preview/<port>/` by the same door and
+held to the same rules as `/files`. The link is on a second hostname of its
+own, `preview_host`, routed through the same tunnel and Access application to
+the same daemon port; the panel's hostname never serves a preview. See
+[PREVIEW.md](PREVIEW.md).

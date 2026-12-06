@@ -55,17 +55,6 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_chat ON events(chat_id, seq);
 CREATE INDEX IF NOT EXISTS idx_events_chat_type ON events(chat_id, type, seq);
-CREATE TABLE IF NOT EXISTS deliveries (
-  seq INTEGER PRIMARY KEY,
-  chat_id TEXT NOT NULL,
-  client_id TEXT,
-  state TEXT NOT NULL,
-  turn_id TEXT,
-  attempts INTEGER NOT NULL DEFAULT 0,
-  ack TEXT,
-  UNIQUE(chat_id, client_id)
-);
-CREATE INDEX IF NOT EXISTS idx_deliveries_pending ON deliveries(chat_id, state, seq);
 CREATE TABLE IF NOT EXISTS limits (
   account_key TEXT NOT NULL,
   window TEXT NOT NULL,
@@ -79,6 +68,17 @@ CREATE TABLE IF NOT EXISTS limits (
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY, value TEXT NOT NULL, at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS deliveries (
+  seq INTEGER PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  client_id TEXT,
+  state TEXT NOT NULL,
+  turn_id TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  ack TEXT,
+  UNIQUE(chat_id, client_id)
+);
+CREATE INDEX IF NOT EXISTS idx_deliveries_pending ON deliveries(chat_id, state, seq);
 """
 
 
@@ -185,9 +185,24 @@ class DB:
                 self._close_open_tools(cid)
             msgs = self._unanswered_messages(cid) if running else self.deliveries(cid, ("pending",))
             if not msgs:
-                # Nothing on disk to run again — a turn the model opened by
-                # itself, or a chat whose question is already answered.
-                self.close_interrupted_turn(cid)
+                # A self-started turn has no delivery row; keep its separate
+                # retry guard while ordinary messages use their ledger attempts.
+                chat = self.get_chat(cid) or {}
+                end = self._last_turn_end(cid)
+                if not running or not chat.get("provider_session_id") or not self._c.execute(
+                        "SELECT 1 FROM events WHERE chat_id=? AND seq>? AND type IN "
+                        "('tool.use', 'message.assistant') LIMIT 1", (cid, end)).fetchone():
+                    self.close_interrupted_turn(cid)
+                    continue
+                tries = self.meta_get("resume_tries", {}) or {}
+                prev = tries.get(cid) or {}
+                n = int(prev.get("tries", 0)) if prev.get("seq") == -end else 0
+                if n >= self.RESUME_TRIES:
+                    self.close_interrupted_turn(cid, again=True)
+                    continue
+                tries[cid] = {"seq": -end, "tries": n + 1}
+                self.meta_set("resume_tries", tries)
+                plans.append({"chat_id": cid, "messages": [(self.CARRY_ON, [], None)]})
                 continue
             retryable = []
             for m in msgs:
@@ -201,6 +216,15 @@ class DB:
             plans.append({"chat_id": cid,
                           "messages": [(m["text"], m["attachments"], m["seq"]) for m in retryable]})
         return plans
+
+    CARRY_ON = ("Divan restarted while you were working on this, so the last tool call "
+                "may not have finished. Check where things stand and carry on.")
+
+    def _last_turn_end(self, chat_id: str) -> int:
+        row = self._c.execute(
+            "SELECT MAX(seq) FROM events WHERE chat_id=? AND type IN ('turn.done', 'turn.error')",
+            (chat_id,)).fetchone()
+        return int(row[0] or 0)
 
     def _close_open_tools(self, chat_id: str) -> None:
         """End the calls the dead turn left open. Their CLI is gone, so no
@@ -248,11 +272,16 @@ class DB:
             "WHERE d.chat_id=? AND d.client_id=?", (chat_id, client_id)).fetchone()
         return {"attachments": [], **json.loads(row["payload"]), **dict(row)} if row else None
 
-    def delivery_state(self, seq: int, state: str, turn_id: str | None = None) -> None:
+    def delivery_state(self, seq: int, state: str, turn_id: str | None = None) -> dict | None:
         with self._lock, self._c:
-            self._c.execute("UPDATE deliveries SET state=?, turn_id=?, "
+            changed = self._c.execute("UPDATE deliveries SET state=?, turn_id=?, "
                             "attempts=attempts+CASE WHEN ?='running' THEN 1 ELSE 0 END "
-                            "WHERE seq=?", (state, turn_id, state, seq))
+                            "WHERE seq=? AND state IN ('pending', 'held', 'running')",
+                            (state, turn_id, state, seq))
+            if not changed.rowcount:
+                return None
+            row = self._c.execute("SELECT chat_id FROM deliveries WHERE seq=?", (seq,)).fetchone()
+            return self._delivery_event(row["chat_id"], [{"seq": seq, "state": state}]) if row else None
 
     def delivery_ack(self, chat_id: str, client_id: str, ack: dict) -> None:
         with self._lock, self._c:
@@ -265,18 +294,33 @@ class DB:
             self._c.execute("UPDATE deliveries SET turn_id=? WHERE chat_id=? "
                             "AND turn_id=? AND state='running'", (turn_id, chat_id, previous))
 
-    def delivery_unclaimed(self, seq: int) -> None:
+    def delivery_unclaimed(self, seq: int) -> dict | None:
         """A surviving holder proves this request never reached its CLI."""
         with self._lock, self._c:
             self._c.execute("UPDATE deliveries SET state='pending', turn_id=NULL, "
                             "attempts=MAX(0, attempts-1) WHERE seq=? AND state='running'", (seq,))
+            row = self._c.execute("SELECT chat_id,state FROM deliveries WHERE seq=?", (seq,)).fetchone()
+            return self._delivery_event(row["chat_id"], [{"seq": seq, "state": row["state"]}]) if row else None
 
     def cancel_deliveries(self, chat_id: str,
-                          states: tuple[str, ...] = ("pending", "running", "held")) -> None:
+                          states: tuple[str, ...] = ("pending", "running", "held")) -> dict | None:
         holes = ",".join("?" for _ in states)
         with self._lock, self._c:
+            rows = self._c.execute(f"SELECT seq FROM deliveries WHERE chat_id=? AND state IN ({holes}) ORDER BY seq",
+                                   (chat_id, *states)).fetchall()
             self._c.execute("UPDATE deliveries SET state='cancelled' WHERE chat_id=? "
                             f"AND state IN ({holes})", (chat_id, *states))
+            return self._delivery_event(chat_id, [{"seq": r["seq"], "state": "cancelled"} for r in rows])
+
+    def _delivery_event(self, chat_id: str, rows: list[dict]) -> dict | None:
+        if not rows:
+            return None
+        ts = time.time()
+        payload = {"deliveries": rows}
+        cur = self._c.execute("INSERT INTO events(chat_id,type,payload,ts) VALUES(?,?,?,?)",
+                              (chat_id, "message.delivery", json.dumps(payload), ts))
+        return {"seq": cur.lastrowid, "chat_id": chat_id, "event": "message.delivery",
+                "data": payload, "ts": ts}
 
     def _migrate_deliveries(self, interrupted: set[str]) -> None:
         """Import the old timeline/held list once, without replaying completed work."""
@@ -691,6 +735,15 @@ class DB:
         return {p for row in self._c.execute(query, args)
                 for p in attachments.view_paths(json.loads(row["payload"]))}
 
+    def chats_that_showed(self, path: str) -> list[str]:
+        """The chats with an event whose attachments name this exact path."""
+        with self._lock:
+            rows = self._c.execute(
+                "SELECT DISTINCT e.chat_id FROM events e, json_each(e.payload, '$.attachments') a "
+                "WHERE json_type(e.payload, '$.attachments')='array' "
+                "AND json_extract(a.value, '$.path')=?", (path,)).fetchall()
+        return [r["chat_id"] for r in rows]
+
     def delete_chat(self, cid: str) -> set[Path]:
         """Delete a confirmed chat and return copies whose last owner went away."""
         with self._lock, self._c:
@@ -716,6 +769,10 @@ class DB:
                     "AND json_extract(payload,'$.origin.run_id')=? LIMIT 1", (origin["run_id"],)).fetchone()
                 if previous:
                     return self._event_row(previous)
+            if type_ in ("turn.done", "turn.error") and turn_id:
+                rows = self._c.execute("SELECT seq FROM deliveries WHERE chat_id=? "
+                                       "AND turn_id=? AND state='running'", (chat_id, turn_id)).fetchall()
+                payload = {**payload, "deliveries": [{"seq": r["seq"], "state": "done"} for r in rows]}
             cur = self._c.execute(
                 "INSERT INTO events (chat_id,type,payload,ts) VALUES (?,?,?,?)",
                 (chat_id, type_, json.dumps(payload, ensure_ascii=False), ts),
@@ -729,14 +786,18 @@ class DB:
             elif type_ in ("turn.done", "turn.error") and turn_id:
                 self._c.execute("UPDATE deliveries SET state='done' WHERE chat_id=? "
                                 "AND turn_id=? AND state='running'", (chat_id, turn_id))
-        return {"seq": seq, "chat_id": chat_id, "event": type_, "data": payload, "ts": ts}
+        event = {"seq": seq, "chat_id": chat_id, "event": type_, "data": payload, "ts": ts}
+        event = self._project_delivery(event)
+        if type_ == "message.user":
+            event["data"]["queued"] = bool(payload.get("queued"))
+        return event
 
     def events(self, chat_id: str, since_seq: int = 0, limit: int = 500) -> list[dict]:
         rows = self._c.execute(
             "SELECT * FROM events WHERE chat_id=? AND seq>? ORDER BY seq LIMIT ?",
             (chat_id, since_seq, limit),
         ).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def last_phone_message_ts(self, chat_id: str) -> float | None:
         """When a phone last wrote to this chat: a `message.user` marked `phone`."""
@@ -760,7 +821,7 @@ class DB:
             " ORDER BY seq",
             (chat_id, limit),
         ).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def events_before(self, chat_id: str, before_seq: int, limit: int = 500) -> list[dict]:
         """The `limit` events just above a sequence number, oldest first.
@@ -775,7 +836,7 @@ class DB:
             " ORDER BY seq",
             (chat_id, before_seq, limit),
         ).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def count_events(self, chat_id: str, since_seq: int = 0) -> int:
         row = self._c.execute(
@@ -784,10 +845,43 @@ class DB:
         ).fetchone()
         return int(row["n"]) if row else 0
 
-    @staticmethod
-    def _event_row(r) -> dict:
-        return {"seq": r["seq"], "chat_id": r["chat_id"], "event": r["type"],
-                "data": json.loads(r["payload"]), "ts": r["ts"]}
+    def _event_row(self, r) -> dict:
+        return self._event_rows([r])[0]
+
+    def _event_rows(self, rows) -> list[dict]:
+        return self._project_deliveries([
+            {"seq": r["seq"], "chat_id": r["chat_id"], "event": r["type"],
+             "data": json.loads(r["payload"]), "ts": r["ts"]} for r in rows])
+
+    def _project_delivery(self, event: dict) -> dict:
+        return self._project_deliveries([event])[0]
+
+    def _project_deliveries(self, events: list[dict]) -> list[dict]:
+        # Arrival flags are history. Batch current state across the whole page;
+        # replaying an old transition must not restore its former queue badge.
+        targets = set()
+        for event in events:
+            if event["event"] == "message.user":
+                targets.add(event["seq"])
+            elif event["event"] in ("message.delivery", "turn.done", "turn.error"):
+                targets.update(d["seq"] for d in event["data"].get("deliveries", []))
+        states = {}
+        targets = list(targets)
+        for offset in range(0, len(targets), 500):
+            batch = targets[offset:offset + 500]
+            holes = ",".join("?" for _ in batch)
+            rows = self._c.execute(f"SELECT seq,chat_id,state FROM deliveries WHERE seq IN ({holes})", batch)
+            states.update(((r["chat_id"], r["seq"]), r["state"]) for r in rows)
+        for event in events:
+            data, cid = event["data"], event["chat_id"]
+            if event["event"] == "message.user":
+                state = states.get((cid, event["seq"]), "unknown")
+                event["data"] = {**data, "delivery_state": state, "queued": state in ("pending", "held")}
+            elif event["event"] in ("message.delivery", "turn.done", "turn.error") and "deliveries" in data:
+                event["data"] = {**data, "deliveries": [
+                    {"seq": d["seq"], "state": states.get((cid, d["seq"]), "unknown")}
+                    for d in data["deliveries"]]}
+        return events
 
     def tail_events(self, chat_id: str, types: tuple[str, ...], limit: int = 12) -> list[dict]:
         """The newest events of a few kinds, newest first.
@@ -824,7 +918,7 @@ class DB:
         rows = self._c.execute(
             "SELECT * FROM events WHERE chat_id=? AND type IN ('message.user','message.assistant') "
             "ORDER BY seq", (chat_id,)).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def said_count(self, chat_id: str) -> int:
         return self._c.execute(
@@ -871,7 +965,7 @@ class DB:
             " ORDER BY seq DESC LIMIT ?) ORDER BY seq",
             (chat_id, limit),
         ).fetchall()
-        return [self._event_row(r) for r in rows]
+        return self._event_rows(rows)
 
     def last_event_ts(self) -> float | None:
         """When anything last happened in any chat."""
@@ -886,6 +980,20 @@ class DB:
     # The tool reports what is left of the plan only while a turn is running.
     # Keeping the last word on disk is what lets the ring show a number right
     # after a restart, instead of going blank until someone sends a message.
+
+    def quota_generation(self, account_key: str) -> int:
+        return self.meta_get("quota_generation:" + account_key, 0)
+
+    def replace_quota(self, account_key: str, *, clear: bool) -> None:
+        """Fence old usage requests and retire a replaced identity's rows together."""
+        with self._lock, self._c:
+            generation = self.quota_generation(account_key) + 1
+            self._c.execute(
+                "INSERT INTO meta (key, value, at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, at=excluded.at",
+                ("quota_generation:" + account_key, json.dumps(generation), time.time()))
+            if clear:
+                self._c.execute("DELETE FROM limits WHERE account_key=?", (account_key,))
 
     def save_limits(self, account_key: str, windows: list[dict], at: float,
                     complete: bool = False) -> None:

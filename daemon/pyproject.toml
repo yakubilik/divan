@@ -31,8 +31,7 @@ dependencies = [
   "pillow-heif>=0.16; platform_system != 'Darwin'",
   "python-multipart>=0.0.9",
   "mlx-whisper>=0.4; sys_platform == 'darwin'",          # voice transcription on Apple silicon
-  "mlx-lm>=0.32; sys_platform == 'darwin' and platform_machine == 'arm64'",       # the voice engine's local model
-  "onnxruntime>=1.20; sys_platform == 'darwin' and platform_machine == 'arm64'",  # ... and its turn model
+  "onnxruntime>=1.20; sys_platform == 'darwin' and platform_machine == 'arm64'",  # the voice engine's turn model
   "faster-whisper>=1.0; platform_system != 'Darwin'",    # ... and on Windows / Linux (CPU, CTranslate2)
   # The talk engine (docs/TALK.md): Apple silicon only, like the models it runs.
   "silero-vad>=5.1; sys_platform == 'darwin' and platform_machine == 'arm64'",            # voice activity

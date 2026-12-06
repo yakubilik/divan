@@ -332,8 +332,9 @@ checks.push(
   ['…and a row of it opens one conversation',
     /router\.push\(`\/chat\/\$\{chat\.id\}`\)/.test(chatPlace)],
   ['…which is the same screen a notification about a chat opens',
-    /export function Conversation\(\{ id \}/.test(conversation)
-    && /<Conversation id=\{id!\} \/>/.test(conversation)],
+    // (an agent's home is opened at a message, which is two more props)
+    /export function Conversation\(\{ id(, at, since)? \}/.test(conversation)
+    && /<Conversation id=\{id!\}( at=\{at\} since=\{since\})? \/>/.test(conversation)],
   ['the list stands in the shell, so the three places are still under it',
     /<Shell place="chat">/.test(chatPlace)],
   ['…and it is the tab that lands on it, not a push off the Dashboard',

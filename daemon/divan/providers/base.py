@@ -131,10 +131,12 @@ class Provider(ABC):
         self.skills_told: str | None = None
 
     async def attach_agent(self) -> list[tuple[str, str]]:
-        """Give the chat what its agent brings from outside this app, before
-        the tool is started. Today that is one agent: the Hermes this app
-        installed, when Hermes Agent is on the computer (`hermes.py`). Its
-        definition replaces the skill pack's and its server joins the config.
+        """Give the chat what it brings from outside the tool, before the tool
+        is started. Every chat gets the widgets server (`widgets.py`), whose
+        tools draw cards and so are never asked about. Then what its agent
+        brings: today that is one agent, the Hermes this app installed, when
+        Hermes Agent is on the computer (`hermes.py`). Its definition replaces
+        the skill pack's and its server joins the config.
 
         Asked again each time the tool is started, not once: Hermes takes its
         memory into the prompt when a session starts, an update of Hermes
@@ -143,14 +145,16 @@ class Provider(ABC):
         be had, the config is put back to the skill pack.
 
         Returns the tools nobody is asked about, as (server, tool), for a
-        provider that asks before a tool runs; none when the install was not
-        attached, so that a server of the person's own with the same name is
-        asked about as it always was.
+        provider that asks before a tool runs: the widgets, and Hermes's
+        listing only when the install was attached, so that a server of the
+        person's own with Hermes's name is asked about as it always was.
         """
-        from .. import hermes
+        from .. import hermes, widgets
+        self.cfg.mcp_servers = {**self.cfg.mcp_servers, widgets.SERVER: widgets.server()}
+        drawn = [(widgets.SERVER, tool) for tool in widgets.TOOLS]
         if not (self.cfg.agent_installed and self._pack_prompt
                 and hermes.is_agent(self.cfg.agent_name)):
-            return []
+            return drawn
         async with self._agent_lock:
             # A turn cancelled while this waits leaves the config as it was,
             # and the next start asks again.
@@ -165,7 +169,7 @@ class Provider(ABC):
                 self.cfg.agent_prompt, self.cfg.skill_plugin = brain.prompt, False
                 servers[hermes.SERVER] = brain.server
             self.cfg.mcp_servers = servers
-        return [(hermes.SERVER, tool) for tool in hermes.READ_TOOLS] if brain else []
+        return drawn + ([(hermes.SERVER, tool) for tool in hermes.READ_TOOLS] if brain else [])
 
     async def review(self, prompt: str, server: dict) -> list[dict] | None:
         """Hermes's review of this chat (`hermes.review`): a copy of the
@@ -223,7 +227,7 @@ class Provider(ABC):
         """True when the model has said something no turn has claimed yet."""
         return False
 
-    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool:
+    async def steer(self, prompt: str, attachments: list[dict] | None = None) -> bool | str:
         """Hand the model a message while a turn is in flight.
 
         The model reads it at its next step — after the tool it is running
@@ -231,6 +235,8 @@ class Provider(ABC):
         running Claude Code session works. Returns False when the provider
         cannot do that (no turn in flight, or a tool that only takes input
         between turns); the session then queues the message instead.
+        A held provider returns the accepted request's native receipt ID so
+        recovery can recognise it even inside a self-started background turn.
         """
         return False
 

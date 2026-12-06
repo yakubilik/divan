@@ -1,6 +1,8 @@
-// Tiny i18n. The app ships in English; every string it shows is in here. One
-// name per string, in one file, is what keeps adding a language a table rather
-// than a search through the screens.
+// Tiny i18n. Every string the app shows is in here, in English. One name per
+// string, in one file, is what keeps adding a language a table rather than a
+// search through the screens: another language is a pack of the same names
+// (see `t` below).
+import { onPacks, pack, packsVersion } from './lang';
 
 const en = {
   // common
@@ -43,6 +45,38 @@ const en = {
   viewGrouped: 'Grouped', viewFlat: 'Flat',
   groupedShort: 'Grouped', flatShort: 'Flat', newGroupAction: 'New group…',
   deleteGroup: 'Delete group', deleteGroupBody: 'Chats are kept; they only leave the group.', couldNotOpen: "Couldn't open",
+  // resident agents: the roster over the chat list, a home chat, an agent's page
+  agAgents: 'Agents', agWaitingCount: '{n} waiting for you', agAbout: 'About {name}',
+  agPaused: 'Paused', agNeedsYou: 'Needs you', agThinking: 'Thinking', agWorking: 'Working',
+  agFailed: 'Something did not run', agNews: 'Has news for you', agResting: 'Quiet hours', agIdle: 'Free',
+  agWorkingOn: 'Working: {what}', agNeedsYouOn: 'Needs you: {what}', agFailedOn: 'Something did not run: {what}', agNewLine: 'New: {what}',
+  agOnItsOwn: '{title} · on its own', agOnItsOwnBare: 'On its own', agDidNotRun: '{title} · did not run', agDidNotRunBare: 'Did not run',
+  agLastReport: 'last report {when}', agToday: 'today {time}',
+  agOpenHome: 'Open home chat', agLastSaid: 'Last said: {what}', agHomeEmpty: 'Nothing said yet',
+  agRoutines: 'Routines', agAskToAdd: 'Ask {name} in its chat to add one',
+  agSettling: '{name} is deciding what to keep an eye on.',
+  agNoRoutines: 'None yet. Ask {name} in its chat, for example: “every morning at 8, tell me what changed in my projects”.',
+  agEveryMinute: 'Every minute', agEveryMinutes: 'Every {n} minutes', agEveryHour: 'Every hour', agEveryHours: 'Every {n} hours',
+  agEveryDay: 'Every day', agEveryDays: 'Every {n} days', agDailyAt: 'Every day at {time}', agWeekdaysAt: 'Weekdays at {time}',
+  agWeekendsAt: 'Weekends at {time}', agOnceAt: 'Once, {day} at {time}', agDaysAt: '{days} at {time}',
+  agRunningNow: 'running now', agRoutinePaused: 'paused', agNext: 'next {when}', agNextAfterQuiet: 'next {when}, after quiet hours',
+  agHeldQuiet: 'held by quiet hours', agHeldOff: 'held: speaks up only when asked', agHeldPaused: 'held: {name} is paused',
+  agCheckKind: 'only if it matters', agTaskKind: 'reports every time', agOwnIdea: 'its own idea',
+  agFailure: '1 failure in a row', agFailures: '{n} failures in a row',
+  agRunNow: 'Run now', agPauseRoutine: 'Pause', agResumeRoutine: 'Resume', agRemoveRoutine: 'Remove routine',
+  agRemoveRoutineBody: 'Its past runs stay on record.', agRoutineMenu: 'Routine: {title}',
+  agRecentRuns: 'Recent runs', agRunQuiet: 'nothing to say', agRunReported: 'reported', agRunFailed: 'failed',
+  agRunRunning: 'running', agRunSkipped: 'skipped',
+  agSpeaksUp: 'Speaks up',
+  agSpeaksOff: 'Only when asked', agSpeaksOffNote: 'Its own checks do not run. What you scheduled still does.',
+  agSpeaksLow: 'Rarely', agSpeaksLowNote: 'Comes to you only for what needs you today.',
+  agSpeaksNormal: 'Sometimes', agSpeaksNormalNote: 'Comes to you with what is new and matters.',
+  agSpeaksHigh: 'Often', agSpeaksHighNote: 'Also tells you what is worth knowing.',
+  agQuietHours: 'Quiet hours', agQuietNote: 'No check-ins in these hours. What you scheduled still runs.',
+  agQuietAsk: 'From when to when, as 22:00-08:00.', agQuietBad: 'Write it as 22:00-08:00.',
+  agPause: 'Pause {name}', agResume: 'Resume {name}', agPausedNote: '{name} is paused: none of its routines run.',
+  agRemoveTitle: 'Remove {name}?', agRemoveBody: 'Its routines go with it. Its chat stays, as an ordinary chat.',
+  agGone: 'This agent is not on this computer any more.',
   // new chat / settings sheet
   newChat: 'New chat', tool: 'Tool', model: 'Model', effort: 'Effort', permMode: 'Permission mode', folder: 'Folder', group: 'Group',
   startChat: 'Start chat', couldNotStart: "Couldn't start", noFolders: 'No folders under the allowed roots.',
@@ -65,6 +99,7 @@ const en = {
   approvalExpired: 'Permission timed out, so it was not run', approvalDropped: 'Dropped when the daemon restarted, so it was not run',
   errorPrefix: 'Error: ', empty: '(empty)', stopped: 'stopped',
   dropHere: 'Drop to attach',
+  fileOpenFailed: 'The file could not be opened',
   photos: 'Photos', camera: 'Camera', video: 'Video', file: 'File', voiceMessage: 'Voice message', noTranscript: 'No transcript (transcription is off on the computer)', noSpeech: 'No speech detected', micDenied: 'Microphone access was not granted.', 
   chatMenu: 'Chat', chatSettingsItem: 'Chat settings', moreSettings: 'More settings', 
   accounts: 'Accounts', 
@@ -124,11 +159,16 @@ const en = {
   moveNoAccounts: 'No signed-in account', moveLoadingHost: 'Reading accounts…',
   moveWorking: 'Moving…', 
   moveDone: 'Signed in', moveDoneBody: '{label} now uses this account. Sign in again on {host} when you need it there.',
+  moveCleanupUnreadable: 'The saved transfer could not be read. Retry, or review the source sign-in before clearing this reminder. No sign-in has been removed.',
+  moveCleanupReview: 'Review cleanup manually',
+  moveCleanupReviewBody: 'Review the source computer before continuing. Keep any newer sign-in; remove only the old transferred sign-in if needed. Clearing this reminder does not sign out either computer and does not confirm that source cleanup succeeded.',
+  moveCleanupReviewed: 'I reviewed it; clear the reminder',
   moveCleanupPending: 'Signed in; source cleanup pending',
   moveCleanupBody: 'The sign-in was verified here. Removal of the stored sign-in on {host} is not confirmed. Retry cleanup without importing again.',
   moveRetryCleanup: 'Retry source cleanup',
   moveSourceUnavailable: 'Pair the source computer again to finish cleanup.',
-  fileOpenFailed: 'The file could not be opened',
+  moveCleanupUpgrade: 'Update the source daemon and phone app before moving this sign-in. Safe source cleanup is not supported. Keep any current source login; review an older transfer on that computer manually.',
+  moveCleanupLegacy: 'This saved transfer has no safety proof. Keep the current source login and review the old transfer on that computer manually. Do not sign out a newly signed-in account. Update the app and daemon before moving again.',
   moveFailed: 'The sign-in did not work here', moveKeptSource: 'Nothing was changed on {host}.',
   moveConfirm: 'Move this sign-in?', moveConfirmBody: '{host} will be signed out of {label}.',
   copyUnauthorized: 'That computer refused this phone. Pair it again under Computers.',
@@ -161,8 +201,6 @@ const en = {
   poolThreshold5h: '5-hour threshold', poolThresholdWeek: 'Weekly threshold', 
   poolOverage: 'Overage', poolOverageAccount: 'Follow account setting',
   poolOverageNever: 'Never',
-  poolApiFallback: 'Allow automatic API-key fallback',
-  poolApiFallbackHint: 'API accounts bill usage separately. Off keeps automatic moves on subscription accounts. You can still select an API account for a chat.',
   poolReserve: 'Reserve',
   poolReserveHint: 'Kept free on each account when overage is off.',
   poolStrict: 'strict', poolMargin: '{percent}% margin',
@@ -224,6 +262,7 @@ const en = {
   errWrongAccount: 'That signed in as a different account than the one asked for. Start again and pick the right one.',
   errCwdOutside: 'That folder is outside the allowed roots', errNoChat: 'That chat no longer exists',
   errNoSuchFolder: 'That folder is not on this computer any more',
+  errDeliveryFailed: 'This message could not start. Send it again to retry.',
   errBusy: 'Too many messages waiting in this chat', errEmptyMessage: 'Empty message', errNoPendingApproval: 'That request is no longer waiting, so nothing was run. Ask the agent to try again.',
   errApprovalExpired: 'That request timed out before your answer arrived, so it was not run. Ask the agent to try again.',
   errApprovalDropped: 'That request was dropped when the daemon restarted, so it was not run. Ask the agent to try again.',
@@ -335,9 +374,22 @@ const en = {
   nameTakenOn: '“{name}” is already used on {host}. Try another name.',
   newGroupPill: '+ New group',
   noAgentsHere: 'No agents on this account',
+  outStorageError: 'Could not save or restore pending messages: {error}',
+  outRecovered: 'Some saved messages were damaged. Recovered messages need review before retrying. Original data was kept on this phone.',
+  outRecoveredRetry: 'Recovered from damaged storage. Check whether this message was already sent or deleted before retrying.',
   notSentBody: 'Your message and attachments are back in the composer.',
   outSending: 'Sending…', outFailed: 'Not sent · Tap to retry',
   copyCode: 'Copy code', diagramFailed: "Couldn't draw the diagram",
+  // the widget cards an agent draws in a chat (src/components/widget.tsx)
+  wgCopy: 'Copy', wgDraft: 'Draft', wgTo: 'To', wgCc: 'Cc', wgSubject: 'Subject',
+  wgOpenMail: 'Open in Mail', wgOpenMessages: 'Open in Messages',
+  wgQuiz: 'Quiz', wgFlashcards: 'Flashcards', wgNext: 'Next', wgBack: 'Back', wgSeeScore: 'See score',
+  wgQuestionOf: 'Question {n} of {total}', wgCardOf: '{n} / {total}', wgTapToFlip: 'Tap to flip',
+  wgScore: '{n} of {total} correct', wgAgain: 'Start over',
+  wgServings: 'Servings', wgIngredients: 'Ingredients', wgSteps: 'Steps', wgStartCooking: 'Start cooking',
+  wgStepOf: 'Step {n} of {total}', wgDone: 'Done',
+  wgViewAll: 'View all {n} steps', wgShowLess: 'Show less',
+  wgHighLow: 'H {h} · L {l}', wgFeels: 'Feels like {t}', wgPick: 'Pick', wgOther: 'Other',
   outFailedTitle: 'Message not sent', outRetry: 'Try again', outDiscard: 'Delete message',
   online: 'online',
   openDevicePage: 'Open device page',
@@ -356,6 +408,10 @@ const en = {
   toolOutput: 'Output',
   uploadsLimits: 'Up to 4 photos · videos up to 120 s',
   worksInLabel: 'Working in ',
+  // An empty chat opens on one of these, picked at random; `{name}` is
+  // ", <name>" or nothing.
+  hello1: "What's up{name}?", hello2: 'What are we building today{name}?', hello3: 'Where were we{name}?',
+  hello4: "What's on your mind{name}?", hello5: 'Ready when you are{name}.', hello6: 'Where do we start{name}?',
   wrongCodeShort: 'That looks like the code from your email. The sign-in page gives a longer code.',
   wsStarting: 'starting',
   wsThinking: 'thinking',
@@ -620,6 +676,42 @@ const en = {
   tmNote: 'Every chat on this computer, and the ticket queue.', tmNone: 'No chat on this computer yet.',
   tmIdle: 'idle', tmWorking: 'working', tmAsking: 'needs approval',
   tmShell: 'Shell', tmChats: 'Chats', tmOpening: 'Opening a shell on {name}…',
+  scrStillAsking: 'Still asking this computer what it allows…',
+  scrNoScreen: 'There is no screen to show on this computer.',
+  scrOnlyWatched: 'This computer cannot be controlled from here, only watched.',
+  scrControlOff: 'Remote control is off on this computer. Turn it on to tap, type and paste.',
+  scrNotThrough: 'That did not go through',
+  scrClipboardNotSet: 'The clipboard could not be set',
+  scrPasted: 'Pasted {n} characters',
+  scrClipboardEmpty: 'Your clipboard is empty — pasted what the computer had',
+  scrCopyNotBack: 'The copy did not come back',
+  scrControlNotOn: 'Could not turn control on',
+  scrPaste: 'Paste',
+  scrCopyFromRemote: 'Copy from remote',
+  scrKeys: 'keys',
+  scrWhyNoControl: 'Why control is unavailable',
+  scrTurnOn: 'Turn on',
+  scrNote: 'Screen note',
+  scrTypeOnto: 'Type onto the computer',
+  tmShellState: 'Shell state',
+  tmKeyEscape: 'Escape',
+  tmKeyTab: 'Tab',
+  tmKeyControl: 'Control',
+  tmKeyLeft: 'Left arrow',
+  tmKeyUp: 'Up arrow',
+  tmKeyDown: 'Down arrow',
+  tmKeyRight: 'Right arrow',
+  tmKeyPipe: 'Pipe',
+  tmKeyTilde: 'Tilde',
+  clWhoseChats: 'Whose chats',
+  afOpenLink: 'Open the link, finish the request, then confirm below.',
+  afCouldNotOpen: 'Could not open this link.',
+  afUnsafeLink: 'Unsupported or unsafe link. Deny this request.',
+  afChooseOrType: 'Choose an option or type your answer',
+  afUnsupportedForm: 'Unsupported input form. Deny this request and ask the agent to use a supported form.',
+  afCompleted: 'I have completed the request',
+  afSubmit: 'Submit answers',
+  chatlistBackground: 'Background',
   tmEnded: 'The shell ended.', tmNewShell: 'New shell', tmFailed: 'The shell did not open.',
   tmRetry: 'Try again', tmHideKeyboard: 'Hide keyboard', tmNoComputer: 'No computer connected.',
   stNewChats: 'New chats', stDefaultAccount: 'Default account', stDefaultModel: 'Default model',
@@ -630,7 +722,7 @@ const en = {
   stOwnAccount: "This computer's account", stNoModel: 'none offered yet',
   // HANDOVER §4.8: one conversation, filed by Hermes.
   chFiled: 'filed under {project}', chTalk: 'Talk to Hermes', chNoneYet: 'No conversation yet.',
-  chCardQueued: 'Queued', chGoDetails: 'Go details', chGoDetailsOf: 'Go to ticket #{n} details', chCardOpen: 'Ticket #{n}',
+  chGoDetails: 'Go details', chGoDetailsOf: 'Go to ticket #{n} details', chCardOpen: 'Ticket #{n}',
   // A ticket filed from this chat ended (docs/ticket-notices.md); the words match the web.
   tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnQueued: 'queued',
   tnNoReport: 'No report came with it.', tnReport: 'Ticket #{n} report',
@@ -776,24 +868,232 @@ const en = {
   capSolved: 'Solved. The agent carries on.', capClosed: 'This captcha is no longer waiting.',
   capWaiting: 'Waiting for the box…', capBanner: 'A captcha is waiting for you', capOpen: 'Solve',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
+  // errors whose daemon text names the specific thing: English keeps the
+  // daemon's own words, another language reads these (see ERR_GENERAL)
+  errAgentExists: 'An agent with that name is already here.',
+  errAgentFetchFailed: 'That agent could not be downloaded.',
+  errAgentNotYours: 'That agent was not made here, so it is not changed here.',
+  errAgentTooBig: 'That file is too large to be an agent.',
+  errApprovalCancelled: 'The agent stopped waiting for this answer.',
+  errBackgroundChat: "A routine's run does not make or change routines.",
+  errBadAgent: 'That is not a valid agent.',
+  errBadCard: 'That card is not valid.',
+  errBadCredentials: 'The stored sign-in could not be read.',
+  errBadData: 'That data is not valid.',
+  errBadExecutor: 'That executor setting is not valid.',
+  errBadHours: 'That number of hours is not valid.',
+  errBadMailReply: 'Paste the code or the link from the e-mail.',
+  errBadMilestone: 'That milestone is not valid.',
+  errBadMove: 'That move is not possible.',
+  errBadName: 'A name is 1 to 60 printable characters.',
+  errBadOpenItem: 'That open item is not valid.',
+  errBadPriority: 'A priority is a number.',
+  errBadProactivity: 'That proactivity level is not valid.',
+  errBadProject: 'That project is not valid.',
+  errBadRequest: 'The computer could not read that request.',
+  errBadSize: 'That terminal size is not valid.',
+  errCancelled: 'Cancelled.',
+  errCharacterTaken: 'Another agent already looks like that.',
+  errControlDisabled: 'Remote control is turned off on this computer.',
+  errControlUnavailable: 'Remote control is not available on this computer.',
+  errCredentialsLocked: 'The tool is using that file. Close it and try again.',
+  errForbidden: 'That is not allowed from this device.',
+  errInvalidApprovalResponse: 'That answer does not fit the question.',
+  errNoAccount: 'Choose an account for this agent.',
+  errNoAgent: 'That agent is not on this computer.',
+  errNoCredentials: 'That account is not signed in on this computer.',
+  errNoPeer: 'There is no such computer.',
+  errNoPerson: 'Nobody by that name shares this computer.',
+  errNoProject: 'There is no such project.',
+  errNoResident: 'There is no such agent.',
+  errNoSuchCard: 'There is no such card.',
+  errNoSuchProject: 'There is no such project.',
+  errNoTerm: 'That terminal has ended.',
+  errPeerIsSelf: 'That link is for this computer.',
+  errScreenFailed: 'The screen could not be reached.',
+  errTermBusy: 'The terminal is not reading its input.',
+  errTermUnsupported: 'A terminal is not available on this computer.',
+  errTooLarge: 'That is too large.',
+  errTooManyTerms: 'Too many terminals are open.',
+  errUnsupported: 'That is not supported on this computer yet.',
+  errWrongProvider: 'That sign-in belongs to a different tool.',
+  couldNotSendRetry: 'Could not send. Please try again.',
+  // the language setting (Settings)
+  sgLanguage: 'language', language: 'Language', langSystem: 'System', langEn: 'English',
+  // audit: language-data — each language is named in its own words in the language picker
+  langTr: 'Türkçe',
+  // audit: end-language-data
+  langNote: 'System follows the phone, unless the computer names a language. Words other than English come from the computer\'s language pack.',
+  langNoPack: 'This computer has no Turkish pack yet, so the app stays in English.',
+  // Composed lines: counts, ages and sentences built around a figure.
+  scrCouldNotAsk: 'Could not ask the computer about its screen',
+  scrClipboardTooLong: 'That is {n} characters; the clipboard takes {max} at most.',
+  scrRemoteClipboardEmpty: "The computer's clipboard is empty",
+  scrCopiedToPhone: 'Copied {n} characters to this phone',
+  scrCutShort: ' (cut short)',
+  scrCouldNotRead: 'The screen could not be read. Is the computer locked?',
+  scrScreenOf: 'screen {n}/{of}',
+  scrNoScreenHere: 'no screen here',
+  scrWatchingOnly: 'You are watching. Turn control on to click and type.',
+  maSeenJustNow: 'seen just now',
+  maLastSeenJustNow: 'last seen just now',
+  maSeenAgo: 'seen {d} ago',
+  maLastSeenAgo: 'last seen {d} ago',
+  clGroupMenu: 'Group menu: {title}',
+  clNewChatIn: 'New chat in {title}',
+  mdPhotoNamed: 'photo {name}',
+  mdVideoNamed: 'video {name}',
+  win5h: '5-hour',
+  winWeekly: 'weekly',
+  winWeeklyOpus: 'weekly Opus',
+  winWeeklySonnet: 'weekly Sonnet',
+  secOpenai: 'OpenAI key',
+  secAnthropic: 'Anthropic key',
+  secGithub: 'GitHub token',
+  secAws: 'AWS key',
+  secGoogle: 'Google key',
+  secStripe: 'Stripe key',
+  secResend: 'Resend key',
+  secPosthog: 'PostHog key',
+  secNotSaved: ' (not saved)',
+  nTok: '{n} tok',
+  durSec: '{n}s',
+  secSentry: 'Sentry token',
+  secSlack: 'Slack token',
+  secTelegram: 'Telegram bot token',
+  secJwt: 'token',
+  secPem: 'private key',
+  secSecret: 'secret',
+  secPassword: 'password',
+  secAppPassword: 'app password',
+  tmShellEndedLine: 'shell ended',
+  tmShellEndedWith: 'shell ended with {code}',
+  shNoFolder: 'No folder to open a chat in',
+  unitWeek: 'w',
+  unitMonth: 'mo',
 };
 export type Key = keyof typeof en;
 
-/** Turkish, for the strings that have one so far, is the computer's language
- *  pack `app/i18n` (lang.ts), not this file: the repository is English only.
- *  `t` still reads English — the app ships in English (`LOCALE`) — and a
- *  Turkish build finds its words there, a key missing in it falling back to
- *  `en`. */
+/** The languages the app can be shown in, and the setting that picks one.
+ *
+ *  English is this file. Every other language is the computer's language pack
+ *  `<lang>/app/i18n.json` (`{"strings": {key: text}}`, delivered by `lang.get`
+ *  and kept by lang.ts), never this repository: it is English only. A key the
+ *  pack does not carry, or carries empty, falls back to English one key at a
+ *  time, so a pack that is behind the table still shows every screen.
+ *
+ *  `system` follows the computer's `default_lang` when it has one
+ *  (`setComputerLang`, from `hello`), else the phone's own language
+ *  (`setDeviceLocale`, read once at launch by the root layout); before anything is set the app is English, which
+ *  is also what every test sees. */
+export type Lang = 'en' | 'tr';
+export type LangPref = 'system' | Lang;
+export const LANG_PREFS: LangPref[] = ['system', 'en', 'tr'];
+/** The packs a language's words are read from, in order. `app/i18n-talk` is
+ *  the call screen's own pack, kept apart so the live call never waits on the
+ *  big one; a key in both reads `app/i18n`. */
+const PACKS = ['app/i18n', 'app/i18n-talk'];
+
+let pref: LangPref = 'system';
+let device = 'en';
+let computer: Lang | null = null;
+let langVersion = 0;
+const langListeners = new Set<() => void>();
+
+function langChanged(): void {
+  langVersion++;
+  for (const l of langListeners) l();
+}
+
+/** Whether a stored value is a language setting. */
+export function isLangPref(v: unknown): v is LangPref {
+  return v === 'system' || v === 'en' || v === 'tr';
+}
+
+/** The language setting: System, English or Turkish. */
+export function setLangPref(p: LangPref | null | undefined): void {
+  const next = isLangPref(p) ? p : 'system';
+  if (next === pref) return;
+  pref = next;
+  langChanged();
+}
+
+export function langPref(): LangPref {
+  return pref;
+}
+
+/** The phone's own language, as a BCP 47 tag (`tr-TR`, `en-US`), for `system`. */
+export function setDeviceLocale(tag: string | null | undefined): void {
+  const next = String(tag || 'en');
+  if (next === device) return;
+  device = next;
+  langChanged();
+}
+
+/** The connected computer's `default_lang` (host_info), what `system` opens in when set. */
+export function setComputerLang(v: unknown): void {
+  const next: Lang | null = v === 'en' || v === 'tr' ? v : null;
+  if (next === computer) return;
+  computer = next;
+  langChanged();
+}
+
+/** The language a setting comes to on this phone. */
+export function resolveLang(p: LangPref = pref, deviceTag: string = device, home: Lang | null = computer): Lang {
+  if (p !== 'system') return p;
+  if (home) return home;
+  return /^tr(?:[-_]|$)/i.test(deviceTag) ? 'tr' : 'en';
+}
+
+/** The language the app is shown in now. */
+export function activeLang(): Lang {
+  return resolveLang();
+}
+
+/** The locale dates, times and numbers are written in: the chosen language's. */
+export function locale(): string {
+  return activeLang() === 'tr' ? 'tr-TR' : 'en-US';
+}
+
+/** A number that changes whenever the language or its words do (with `onLang`,
+ *  for `useSyncExternalStore`). */
+export function langVersionNow(): number {
+  return langVersion * 100003 + packsVersion();
+}
+
+/** Call `fn` whenever the language setting, the phone's language or a pack changes. */
+export function onLang(fn: () => void): () => void {
+  langListeners.add(fn);
+  const off = onPacks(fn);
+  return () => { langListeners.delete(fn); off(); };
+}
+
+/** The word a language pack has for `key`, or undefined. */
+export function packText(lang: string, key: string): string | undefined {
+  for (const name of PACKS) {
+    const strings = pack<{ strings?: Record<string, unknown> }>(lang, name)?.strings;
+    const v = strings && typeof strings === 'object' ? strings[key] : undefined;
+    if (typeof v === 'string' && v) return v;
+  }
+  return undefined;
+}
 
 export function t(key: Key, params?: Record<string, string | number>): string {
-  let s = en[key] ?? key;
+  const lang = activeLang();
+  let s = (lang !== 'en' ? packText(lang, key) : undefined) ?? en[key] ?? key;
   if (params) for (const [k, v] of Object.entries(params)) s = s.split(`{${k}}`).join(String(v));
   return s;
+}
+
+/** Every key of the English table: what a language pack has to carry. */
+export function keys(): Key[] {
+  return Object.keys(en) as Key[];
 }
 
 /** Daemon error code -> translation key. The daemon always sends English text
  *  next to the code, which is what we fall back to for a code we don't know. */
 const ERR_KEYS: Record<string, Key> = {
+  delivery_failed: 'errDeliveryFailed',
   stale_frame: 'errStaleFrame',
   unknown_model: 'errUnknownModel', unknown_effort: 'errUnknownEffort',
   unsupported_limits: 'errUnsupportedLimits', invalid_limit: 'errInvalidLimit',
@@ -821,16 +1121,73 @@ const ERR_KEYS: Record<string, Key> = {
   // and a sentence of ours in its place would say less than it does.
 };
 
+/** Daemon error codes whose English text is already the best thing to show
+ *  (it names the agent, the number, the platform): in English it is shown as
+ *  sent, as before; in another language this general sentence is read from the
+ *  pack, and the daemon's English only where the pack has none. */
+const ERR_GENERAL: Record<string, Key> = {
+  agent_exists: 'errAgentExists',
+  agent_fetch_failed: 'errAgentFetchFailed',
+  agent_not_yours: 'errAgentNotYours',
+  agent_too_big: 'errAgentTooBig',
+  approval_cancelled: 'errApprovalCancelled',
+  background_chat: 'errBackgroundChat',
+  bad_agent: 'errBadAgent',
+  bad_card: 'errBadCard',
+  bad_credentials: 'errBadCredentials',
+  bad_data: 'errBadData',
+  bad_executor: 'errBadExecutor',
+  bad_hours: 'errBadHours',
+  bad_mail_reply: 'errBadMailReply',
+  bad_milestone: 'errBadMilestone',
+  bad_move: 'errBadMove',
+  bad_name: 'errBadName',
+  bad_open_item: 'errBadOpenItem',
+  bad_priority: 'errBadPriority',
+  bad_proactivity: 'errBadProactivity',
+  bad_project: 'errBadProject',
+  bad_request: 'errBadRequest',
+  bad_size: 'errBadSize',
+  cancelled: 'errCancelled',
+  character_taken: 'errCharacterTaken',
+  control_disabled: 'errControlDisabled',
+  control_unavailable: 'errControlUnavailable',
+  credentials_locked: 'errCredentialsLocked',
+  forbidden: 'errForbidden',
+  invalid_approval_response: 'errInvalidApprovalResponse',
+  no_account: 'errNoAccount',
+  no_agent: 'errNoAgent',
+  no_credentials: 'errNoCredentials',
+  no_peer: 'errNoPeer',
+  no_person: 'errNoPerson',
+  no_project: 'errNoProject',
+  no_resident: 'errNoResident',
+  no_such_card: 'errNoSuchCard',
+  no_such_project: 'errNoSuchProject',
+  no_term: 'errNoTerm',
+  peer_is_self: 'errPeerIsSelf',
+  screen_failed: 'errScreenFailed',
+  term_busy: 'errTermBusy',
+  term_unsupported: 'errTermUnsupported',
+  too_large: 'errTooLarge',
+  too_many_terms: 'errTooManyTerms',
+  unsupported: 'errUnsupported',
+  wrong_provider: 'errWrongProvider',
+};
+
 export function errText(code?: string | null, fallback?: string | null): string {
   const key = code ? ERR_KEYS[code] : undefined;
-  return key ? t(key) : (fallback || t('error'));
+  if (key) return t(key);
+  const general = code ? ERR_GENERAL[code] : undefined;
+  const lang = activeLang();
+  if (general && lang !== 'en' && packText(lang, general)) return t(general);
+  return fallback || t('error');
 }
 
 /** What an answer that did not go through says. A request the daemon no longer
  *  holds says why — timed out, dropped by a restart — since trying again cannot
  *  help; only a send that never arrived is worth another press. */
 export function sendError(e: any): string {
-  return e?.code && e.code !== 'offline' ? errText(e.code, e.message) : 'Could not send. Please try again.';
+  return e?.code && e.code !== 'offline' ? errText(e.code, e.message) : t('couldNotSendRetry');
 }
 
-export const LOCALE = 'en-US';
