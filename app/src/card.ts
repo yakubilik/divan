@@ -32,7 +32,7 @@ import { clock, executorKey, type Ago, type Said } from './dashboard';
 import { answers, executorFace } from './waiting';
 import { arranged, mark, type Mark } from './board';
 import { marks } from './tickets';
-import { LOCALE, type Key } from './i18n';
+import { locale as appLocale, type Key } from './i18n';
 import type { DivanBrief, DivanCardDetail, DivanColumn, DivanExecutor, Ticket } from './protocol';
 import { attach, silence as silenceOf, trim, turns, type RunSilence, type Turn } from './transcript';
 import type { Tone } from './tokens';
@@ -219,7 +219,7 @@ export function details(view: DivanView, card: MergedCard, project: MergedProjec
 }
 
 /** `26 Sep, 21:40` — the frame's own stamp for a moment that is not today's. */
-export function stamp(at: number | null | undefined, locale = LOCALE): string {
+export function stamp(at: number | null | undefined, locale = appLocale()): string {
   if (at == null || !Number.isFinite(at)) return '';
   const d = new Date(at * 1000);
   const day = d.toLocaleDateString(locale, { day: 'numeric', month: 'short' });

@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../../src/store';
 import { useNavGuard } from '../../src/nav';
 import { useNow, useQueue } from '../../src/queue';
-import { LOCALE } from '../../src/i18n';
+import { locale as appLocale } from '../../src/i18n';
 import { useColors } from '../../src/theme';
 import { BackBar, EmptyState, Icon, Spinner, Text } from '../../src/components/ui';
 import { TicketHeader, tone } from '../../src/components/ticket';
@@ -143,8 +143,8 @@ export default function TicketAbout() {
 function when(ts: number): string {
   if (!ts) return '';
   const d = new Date(ts * 1000);
-  return `${d.toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })} `
-    + d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false });
+  return `${d.toLocaleDateString(appLocale(), { day: 'numeric', month: 'short' })} `
+    + d.toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 /** The way back to the chat. The two pages are one ticket seen twice, so this

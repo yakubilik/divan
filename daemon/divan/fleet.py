@@ -31,8 +31,10 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -63,6 +65,7 @@ BLOCKED = {
     # gateway is no reason for a peer's login to leave that computer.
     "account.export": "a sign-in is moved from the phone, not through the gateway",
     "account.import": "a sign-in is moved from the phone, not through the gateway",
+    "account.transfer_cleanup": "a sign-in is moved from the phone, not through the gateway",
 }
 # Keyed the way the peer finds a handler (`Server._dispatch`: "h_" + the type
 # with every "." made "_"), so that `account_export` is the request
@@ -195,15 +198,17 @@ def _loopback(host: str) -> bool:
 _PROXY_ARG = "proxy" in inspect.signature(websockets.connect).parameters
 
 
-async def dial(host: str, port: int, token: str):
+async def dial(host: str, port: int, token: str, once: bool = False):
     """An open, authenticated socket to a peer, or PeerError.
 
     The token goes in a header rather than the query string, so it is not in
     any access log on the way. A peer that refuses it closes with 4401 straight
     after accepting; that is waited for here, so a socket handed back is one
-    that was let in.
+    that was let in. `once` says it is a socket for one request (the server's
+    `ws_endpoint`), so the peer does not write it down as a device coming and
+    going.
     """
-    uri = _base(host, port, "wss", "ws") + "/ws"
+    uri = _base(host, port, "wss", "ws") + "/ws" + ("?once=1" if once else "")
     # A linked peer's port is on this machine, and so is never a proxy's to dial.
     direct = {"proxy": None} if _loopback(host) and _PROXY_ARG else {}
     try:
@@ -223,6 +228,185 @@ async def dial(host: str, port: int, token: str):
             raise PeerError("peer_refused", f"{host}:{port} refused the credential") from exc
         raise PeerError("peer_unreachable", f"{host}:{port} did not answer") from exc
     return ws, first
+
+
+class Backoff:
+    """When each peer may be dialled again, after the dials it did not answer.
+
+    Every browser socket to a peer used to be a dial of its own, and the
+    browser's retry ladder ends at one every fifteen seconds, per tab: a
+    computer that was asleep all day was dialled thousands of times, each one
+    waiting out CONNECT_TIMEOUT_S and writing a line (795 lines a day for one
+    Windows peer, 5 Dec 2026). Now a peer that did not answer is not dialled
+    again for FIRST_S, then twice that after every further miss, up to CAP_S;
+    a socket asked for meanwhile is declined at once, as the dial would have
+    been. One answer starts it from nothing again.
+
+    `failed` and `answered` say whether the peer's state changed, so the
+    caller writes one line when a peer goes and one when it comes back, not
+    one per attempt.
+    """
+
+    FIRST_S = 2.0
+    CAP_S = 120.0
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        #: peer id -> (dials missed in a row, the last one's code, not before)
+        self._down: dict[str, tuple[int, str, float]] = {}
+
+    def wait(self, pid: str) -> float:
+        """Seconds until the peer may be dialled; 0 when it may be now."""
+        down = self._down.get(pid)
+        return max(0.0, down[2] - self.clock()) if down else 0.0
+
+    def delay(self, pid: str) -> float:
+        """How long the peer is left alone after its latest miss."""
+        down = self._down.get(pid)
+        return min(self.CAP_S, self.FIRST_S * 2 ** (down[0] - 1)) if down else 0.0
+
+    def failed(self, pid: str, code: str) -> bool:
+        """A dial was not answered. True when that is news: the peer was
+        answering, or is now failing in another way."""
+        misses, was, _ = self._down.get(pid, (0, "", 0.0))
+        misses += 1
+        self._down[pid] = (misses, code, self.clock() + min(self.CAP_S, self.FIRST_S * 2 ** (misses - 1)))
+        return misses == 1 or code != was
+
+    def answered(self, pid: str) -> int:
+        """A dial was answered. How many had not been before it: 0 when the
+        peer was answering already, and there is nothing to say."""
+        down = self._down.pop(pid, None)
+        return down[0] if down else 0
+
+    def misses(self, pid: str) -> int:
+        down = self._down.get(pid)
+        return down[0] if down else 0
+
+
+class Spares:
+    """Sockets to peers whose browser left, kept a moment for its next one.
+
+    The gateway opens a socket to the peer for every socket a browser opens,
+    and closed it the moment the browser's went. A browser that comes straight
+    back (a reload, a second mount, a retry) made the peer see a device that
+    connected and left within a second, never having sent a ping: 98 such
+    sessions in a day on one computer (5 Dec 2026). Worse, the panel gives up
+    on a handshake after five seconds and the gateway's dial may take longer:
+    the socket it then opened had nobody to hand it to, was dropped at once,
+    and the browser's next try dialled again.
+
+    So a socket whose browser left while the peer was still there is held for
+    KEEP_S, under the browser device and the credential it was opened with,
+    and that device's next socket to the same peer takes it instead of
+    dialling. Only a socket the peer itself is still holding open is handed
+    out; one that has closed meanwhile is dropped, and a new dial made.
+    """
+
+    KEEP_S = 30.0
+    #: Held per browser device and peer: a few tabs reloading at once.
+    PER_KEY = 4
+
+    def __init__(self):
+        #: key -> [(socket, its first message, the timer that closes it, its loop)]
+        self._held: dict[tuple, list[tuple]] = {}
+        #: Closes in flight, held so that they are not collected.
+        self._closing: set[asyncio.Task] = set()
+
+    @staticmethod
+    def key(peer: "Peer", device_id: str) -> tuple:
+        return (peer.id, peer.host, peer.port, peer.token, device_id)
+
+    def _drop(self, ws) -> None:
+        task = asyncio.ensure_future(_close(ws))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+
+    def put(self, key: tuple, ws, first) -> None:
+        if not _open(ws):
+            self._drop(ws)
+            return
+        held = self._held.setdefault(key, [])
+        while len(held) >= self.PER_KEY:
+            old, _, timer, _ = held.pop(0)
+            timer.cancel()
+            self._drop(old)
+        loop = asyncio.get_running_loop()
+        held.append((ws, first, loop.call_later(self.KEEP_S, self._expire, key, ws), loop))
+
+    def take(self, key: tuple):
+        """(socket, its first message) held for this key, or None."""
+        held = self._held.pop(key, [])
+        loop = asyncio.get_running_loop()
+        while held:
+            ws, first, timer, owner = held.pop()
+            # A socket belongs to the loop that opened it; a test client runs
+            # each connection on a loop of its own, gone by the next one.
+            if owner is not loop:
+                continue
+            timer.cancel()
+            if _open(ws):
+                if held:
+                    self._held[key] = held
+                return ws, first
+            self._drop(ws)
+        return None
+
+    def _expire(self, key: tuple, ws) -> None:
+        held = [h for h in self._held.get(key, []) if h[0] is not ws]
+        if held:
+            self._held[key] = held
+        else:
+            self._held.pop(key, None)
+        self._drop(ws)
+
+    def __len__(self) -> int:
+        return sum(len(v) for v in self._held.values())
+
+
+#: Requests that tie something on the peer to the socket that asked: a
+#: terminal, a sign-in, an install in progress, a mouse button held on its
+#: screen (released when that socket closes). A socket that carried one is
+#: not handed to another browser.
+_BOUND = ("term.", "term_", "account.login", "account_login", "tool.install", "tool_install",
+          "screen.input", "screen_input")
+#: An answer, as a daemon writes it (`Server._dispatch`): its id comes first.
+_ANSWER = re.compile(r'\{"id": (-?\d{1,18}|"[^"\\]{0,80}")[,}]')
+
+
+def request_id(raw: str) -> str | None:
+    """The id of a request on its way to a peer, as an answer will spell it;
+    None for one that is not an object with an id."""
+    try:
+        req = json.loads(raw)
+    except ValueError:
+        return None
+    rid = req.get("id") if isinstance(req, dict) else None
+    if not isinstance(rid, (int, str)) or isinstance(rid, bool):
+        return None
+    return json.dumps(rid, ensure_ascii=False)
+
+
+def answer_id(raw: str) -> str | None:
+    """The id of an answer from a peer, read off its start: an event, or a
+    message of any other shape, has none. Not parsed whole: a chat's history
+    is megabytes."""
+    m = _ANSWER.match(raw[:128])
+    return m[1] if m else None
+
+
+def binds(raw: str) -> bool:
+    """Whether a request ties something on the peer to its socket."""
+    try:
+        typ = json.loads(raw).get("type")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(typ, str) and typ.startswith(_BOUND)
+
+
+def _open(ws) -> bool:
+    """Whether a socket to a peer is still open both ways."""
+    return getattr(ws, "close_code", 0) is None
 
 
 async def register(text: str, self_fp: str = "") -> dict:

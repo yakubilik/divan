@@ -28,7 +28,6 @@ const ROUTES = [
 const OVER = [
   ['dashboard-picker', '/', `[...document.querySelectorAll('button')].find((e) => e.getAttribute('aria-label') === 'Agent: Hermes').click();`],
   ['dashboard-palette', '/', `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }));`],
-  ['dashboard-more-options', '/', `[...document.querySelectorAll('button')].find((e) => e.textContent.trim() === 'More options').click();`],
 ];
 const THEMES = [['dark', 'night'], ['light', 'day']];
 const WIDTHS = [1440, 390];
@@ -206,7 +205,7 @@ try {
     await new Promise((r) => setTimeout(r, 300)); return document.body.innerText;`);
   ok('…the Terminal’s wall of chats says no chat has been started', /No chat has been started anywhere/.test(term), term.slice(0, 300));
   const chats = await empty('/chats');
-  ok('…and the Chat place opens a chat’s own box to write in, with no conversation invented', /No conversation yet/.test(chats) && /⇧⏎ newline/.test(chats) && !/Webhook retry policy/.test(chats), chats.slice(0, 300));
+  ok('…and the Chat place opens a chat’s own box to write in, with no conversation invented', /(What's up|What are we building today|Where were we|What's on your mind|Ready when you are|Where do we start)/.test(chats) && /⇧⏎ newline/.test(chats) && !/Webhook retry policy/.test(chats), chats.slice(0, 300));
   const emptyBad = b.drain();
   ok('…with no console errors', !emptyBad.length, emptyBad.join('\n    '));
 } finally {

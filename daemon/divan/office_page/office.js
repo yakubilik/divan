@@ -516,9 +516,13 @@ async function send() {
   const text = bInput.value.trim();
   if (!open || !text || sending) return;
   const chat = open.id, version = bubbleVersion;
-  const key = chat + '\n' + text;
-  const client_id = retries.get(key) || 'office-' + (crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
-  retries.set(key, client_id);
+  let attempt = retries.get(chat);
+  if (!attempt || attempt.text !== text) {
+    attempt = { text, client_id: 'office-' + (crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)) };
+    retries.set(chat, attempt);
+  }
+  const { client_id } = attempt;
+  const ownsDraft = () => bubbleVersion === version && retries.get(chat) === attempt;
   sending = true;
   bInput.disabled = bSend.disabled = true;
   try {
@@ -527,11 +531,17 @@ async function send() {
       body: JSON.stringify({ chat, text, client_id }),
     });
     if (res.ok) {
-      retries.delete(key);
-      if (bubbleVersion === version) { bInput.value = ''; setTimeout(refresh, 400); }
-    } else if (bubbleVersion === version) bState.textContent = 'not sent (' + res.status + ')';
+      if (ownsDraft()) { bInput.value = ''; setTimeout(refresh, 400); }
+      if (retries.get(chat) === attempt) retries.delete(chat);
+    } else {
+      const failure = await res.json().catch(() => null);
+      // A definitive preparation refusal closes that identity. Only the next
+      // deliberate send creates a new one; unknown failures retain it.
+      if (ownsDraft()) bState.textContent = 'not sent (' + res.status + ')';
+      if (failure?.code === 'delivery_failed' && retries.get(chat) === attempt) retries.delete(chat);
+    }
   } catch (e) {
-    if (bubbleVersion === version) bState.textContent = 'not sent';
+    if (ownsDraft()) bState.textContent = 'not sent';
   } finally {
     sending = false;
     bInput.disabled = bSend.disabled = false;
@@ -539,6 +549,10 @@ async function send() {
   }
 }
 bSend.onclick = send;
+bInput.addEventListener('input', () => {
+  // An edit starts a new command, even when it returns to the same text.
+  if (open) retries.delete(open.id);
+});
 bInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });

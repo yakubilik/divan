@@ -20,6 +20,7 @@
  *  and never as something still to come.
  */
 import type { Status, Ticket } from './ustabasi';
+import { t as tl } from './i18n';
 
 /** The three stages every round walks, in the order it walks them. */
 export const STAGES = ['worker', 'check', 'verifier'] as const;
@@ -164,7 +165,7 @@ export function current(rounds: Round[]): { round: number; step: Step } | null {
 export function stepNote(s: Step): string {
   const bits: string[] = [];
   if (s.outcome && s.outcome !== 'ok') bits.push(s.outcome);
-  if (s.tries > 1) bits.push(`${s.tries} goes`);
+  if (s.tries > 1) bits.push(tl('nGoes', { n: s.tries }));
   return bits.join(' · ');
 }
 

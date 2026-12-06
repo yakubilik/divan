@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { useStore, useT } from '../store';
-import { LOCALE, type Key } from '../i18n';
+import { locale as appLocale, type Key } from '../i18n';
 import { em, useColors, type Palette } from '../theme';
 import { Dot, Icon, Text } from './ui';
 import { alert, Layer, measure, noteClosed, type Rect } from './overlay';
@@ -27,7 +27,7 @@ function resetLabel(ts: number | null, T: ReturnType<typeof useT>): string {
   const h = Math.floor(ms / 3600000);
   if (h < 24) return T('limResetsIn', { h: String(h), m: String(Math.floor((ms % 3600000) / 60000)) });
   const d = new Date(ts * 1000);
-  return T('limResetsAt', { when: `${d.toLocaleDateString(LOCALE, { weekday: 'short' })} ${d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false })}` });
+  return T('limResetsAt', { when: `${d.toLocaleDateString(appLocale(), { weekday: 'short' })} ${d.toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false })}` });
 }
 
 /** How long ago the tool last measured. Shown because these numbers are only
@@ -48,9 +48,12 @@ function ageLabel(at: number | undefined, T: ReturnType<typeof useT>): string {
  *  the ring is drawn empty, which is the difference between "you have used
  *  nothing" and "nobody has measured yet". A provider that never reports keeps
  *  the chip and loses only the ring. */
-export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpenChange }: {
+export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpenChange, compact }: {
   chatId?: string; accountId?: string | null; provider?: string; label: string; sub?: string; dot: string;
   onOpenChange?: (open: boolean) => void;
+  /** The ring alone, for a header whose middle is taken by something else (an
+   *  agent's home chat, where the agent is). The card it opens is the same. */
+  compact?: boolean;
 }) {
   const T = useT();
   const c = useColors();
@@ -110,13 +113,13 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
 
   return (
     <>
-      <Pressable ref={chip} hitSlop={6}
+      <Pressable ref={chip} hitSlop={6} accessibilityLabel={compact ? label : undefined}
         onPress={() => void measure(chip).then(setOpen)}
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: c.card, borderWidth: 1, borderColor: lineOpen, borderRadius: 999,
+        style={compact ? { padding: 2 } : { flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: c.card, borderWidth: 1, borderColor: lineOpen, borderRadius: 999,
                  paddingVertical: 4, paddingRight: reports ? 5 : 11, paddingLeft: 11, boxShadow: open ? undefined : c.shadow.pill, maxWidth: 240 }}>
-        <Dot color={dot} size={7} />
-        <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '600' }}>{label}</Text>
-        {!!sub && <Text numberOfLines={1} style={{ fontSize: 13, color: c.muted, flexShrink: 1 }}>{sub}</Text>}
+        {!compact && <Dot color={dot} size={7} />}
+        {!compact && <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '600' }}>{label}</Text>}
+        {!compact && !!sub && <Text numberOfLines={1} style={{ fontSize: 13, color: c.muted, flexShrink: 1 }}>{sub}</Text>}
         {reports && (
           <View style={{ width: 30, height: 30, alignItems: 'center', justifyContent: 'center' }}>
             <Svg width={30} height={30} viewBox="0 0 30 30" style={StyleSheet.absoluteFill}>

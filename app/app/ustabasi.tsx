@@ -4,7 +4,7 @@ import { useRouter } from 'expo-router';
 import { useStore, useT } from '../src/store';
 import { useNavGuard } from '../src/nav';
 import { useNow, useQueue } from '../src/queue';
-import { LOCALE } from '../src/i18n';
+import { locale as appLocale } from '../src/i18n';
 import { em, useColors } from '../src/theme';
 import { Dot, EmptyState, Skeleton, Text } from '../src/components/ui';
 import { LargeTitlePage } from '../src/components/page';
@@ -128,7 +128,7 @@ export default function Ustabasi() {
           </View>
           {paused && (
             <Text mono style={{ fontSize: 12, color: c.warn }}>
-              · {T('queuePaused', { time: paused.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false }) })}
+              · {T('queuePaused', { time: paused.toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }) })}
             </Text>
           )}
         </View>

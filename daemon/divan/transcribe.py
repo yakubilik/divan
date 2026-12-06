@@ -33,6 +33,7 @@ import threading
 import tempfile
 import wave
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from . import lang, workers
 
@@ -49,6 +50,98 @@ _fw_lock = threading.Lock()
 # in the air at once. Queueing them is both correct and faster than letting
 # them fight over the GPU.
 _run_lock = threading.Lock()
+# Wait on the event loop before taking a thread. Long voice notes share one
+# model and must leave the general file workers available for chat replies.
+_audio_gates: WeakValueDictionary = WeakValueDictionary()
+_audio_admission: WeakValueDictionary = WeakValueDictionary()
+_audio_tasks: set[asyncio.Task] = set()
+
+
+class Busy(Exception):
+    """Every audio slot is taken. Dictation says so (the panel retries or
+    tells the speaker) instead of answering with no words."""
+
+
+async def _audio_work(fn, *args, timeout: float, peek=False, wait=False,
+                      source: Path | None = None):
+    """`peek` gives up quietly (None) when whisper is busy at all; `wait`
+    queues for a slot until the deadline; anything else raises `Busy` when
+    every slot is taken."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    gate = _audio_gates.setdefault(loop, asyncio.Lock())
+    slots = _audio_admission.setdefault(loop, asyncio.Semaphore(workers.LIMIT))
+    if peek and (slots.locked() or gate.locked()):
+        return None
+    if wait:
+        # Waiting here holds no thread and no file copy: a voice note keeps
+        # its turn rather than being stored without a transcript.
+        await asyncio.wait_for(slots.acquire(), timeout=max(0, deadline - loop.time()))
+    elif slots.locked():
+        raise Busy
+    else:
+        await slots.acquire()
+    private: list[Path] = []
+
+    def snapshot():
+        folder = Path(tempfile.mkdtemp(prefix="divan-transcribe-"))
+        private.append(folder)
+        target = folder / ("audio" + source.suffix)
+        try:
+            os.link(source, target)
+        except OSError:
+            shutil.copyfile(source, target)
+        return target
+
+    try:
+        if source is not None:
+            # Complete ownership transfer before the caller may delete its
+            # upload. Linking immutable uploads avoids another file-sized RAM
+            # buffer; different filesystems fall back to a streaming copy.
+            args = (await workers.run(snapshot), *args)
+
+        async def run():
+            async with gate:
+                if loop.time() >= deadline:
+                    raise TimeoutError
+                return await workers.thread(fn, *args)
+
+        work = asyncio.create_task(run())
+    except BaseException:
+        try:
+            if private:
+                await workers.run(shutil.rmtree, private[0])
+        finally:
+            slots.release()
+        raise
+
+    async def own():
+        try:
+            return await work
+        finally:
+            if private:
+                await workers.run(shutil.rmtree, private[0])
+
+    # The request cancels work, never its owner. Even work cancelled before
+    # its first step must have an owner left to remove the private snapshot.
+    task = asyncio.create_task(own())
+    _audio_tasks.add(task)
+
+    def finished(task):
+        _audio_tasks.discard(task)
+        slots.release()
+        if not task.cancelled():
+            task.exception()
+
+    task.add_done_callback(finished)
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=max(0, deadline - loop.time()))
+    except BaseException:
+        # Queued work cancels immediately. A started thread retains its model
+        # lock, input and admission slot until it really exits, without making
+        # the HTTP request wait for it.
+        work.cancel()
+        raise
 
 
 def _backend() -> str | None:
@@ -173,13 +266,19 @@ def _transcribe_sync(path: Path, prompt: str | None = None) -> dict | None:
 
 
 async def transcribe(path: Path, prompt: str | None = None) -> dict | None:
-    if not await workers.run(available):
-        return None
-    # The very first call may have to download the model; give it longer.
-    timeout = 240 if (await workers.run(_backend) == "mlx" or _fw_model is not None) else 900
+    deadline = asyncio.get_running_loop().time() + 900
     try:
-        return await asyncio.wait_for(workers.run(_transcribe_sync, path, prompt),
-                                      timeout=timeout)
+        if not await _audio_work(available, timeout=900, wait=True):
+            return None
+        remaining = deadline - asyncio.get_running_loop().time()
+        backend = await _audio_work(_backend, timeout=remaining, wait=True)
+        if backend is None:
+            return None
+        # The very first call may have to download the model; give it longer.
+        timeout = 240 if backend == "mlx" or _fw_model is not None else 900
+        remaining = deadline - asyncio.get_running_loop().time()
+        return await _audio_work(_transcribe_sync, prompt, source=path, wait=True,
+                                 timeout=min(timeout, remaining))
     except Exception as exc:
         log.warning("transcription failed: %s", exc)
         return None
@@ -283,12 +382,22 @@ PEEK_MODEL = os.environ.get("DIVAN_VOICE_STT_MODEL", "").strip() or "mlx-communi
 async def dictate(data: bytes, prompt: str | None = None, language: str | None = None,
                   peek: bool = False) -> dict | None:
     """`peek` is a look at a phrase still being spoken: the small model, and
-    nothing at all rather than a wait when whisper is busy."""
-    if not await workers.run(available):
-        return None
+    nothing at all rather than a wait when whisper is busy.
+
+    A finished phrase is never answered with silence it did not contain:
+    `Busy` when every audio slot is taken and `TimeoutError` past the
+    deadline reach the caller, which tells the panel (429 and 504)."""
+    deadline = asyncio.get_running_loop().time() + 300
     try:
-        return await asyncio.wait_for(workers.run(
-            pcm, data, prompt, language, PEEK_MODEL if peek else None, not peek), timeout=300)
+        if not await _audio_work(available, peek=peek, timeout=300):
+            return None
+        return await _audio_work(
+            pcm, data, prompt, language, PEEK_MODEL if peek else None, not peek, peek=peek,
+            timeout=deadline - asyncio.get_running_loop().time())
+    except (Busy, TimeoutError):
+        if peek:
+            return None
+        raise
     except Exception as exc:
         log.warning("dictation failed: %s", exc)
         return None

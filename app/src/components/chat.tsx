@@ -16,7 +16,9 @@ import groupTextTokens from 'react-native-markdown-display/src/lib/util/groupTex
 import omitListItemParagraph from 'react-native-markdown-display/src/lib/util/omitListItemParagraph';
 import * as Haptics from 'expo-haptics';
 import { em, family, useColors, type Palette } from '../theme';
+import { brandChanges } from '../brand';
 import { useStore, useT } from '../store';
+import { locale as appLocale, t as tl } from '../i18n';
 import { Icon, SelectableText, Spinner, Text } from './ui';
 import { FileChip, ImageGroup, VideoBubble, VoiceBubble } from './media';
 import { CodeBlock } from './code';
@@ -75,6 +77,7 @@ export function UserBubble({ text, attachments, queued, onTicket, out, onOut, fr
           <SelectableText style={{ color: c.ink, fontSize: 17, lineHeight: 24 }}>{withSecrets(text, c)}</SelectableText>
         </View>
       )}
+      {queued && !out && <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>}
       {out === 'sending' && (
         <View testID="out-sending" style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 }}>
           <Spinner size={10} color={c.faint} />
@@ -303,8 +306,14 @@ function mdStyles(c: Palette) {
   } as const;
 }
 
+/** One renderer per scheme, built for the brand as it stands: its styles bake
+ *  in the palette and `family()`, so a brand that arrives, is replaced or has
+ *  its fonts finish loading (each one a `brandChanges()` tick) starts afresh. */
 const renderers = new Map<string, any>();
+let renderersFor = -1;
 function rendererFor(c: Palette) {
+  const v = brandChanges();
+  if (v !== renderersFor) { renderers.clear(); renderersFor = v; }
   let r = renderers.get(c.scheme);
   if (!r) {
     r = new (AstRenderer as any)(
@@ -339,13 +348,13 @@ function keyTree(nodes: any[], path: string): any[] {
  *  and is safe, so the screen says `🔒 OpenAI key`. */
 const SECRET = /\[secret ([a-z]+) rac-secret-[a-z]+-[0-9a-f]{8}( — not saved)?[^\]]*\]/g;
 const SECRET_NAME: Record<string, string> = {
-  openai: 'OpenAI key', anthropic: 'Anthropic key', github: 'GitHub token', aws: 'AWS key',
-  google: 'Google key', stripe: 'Stripe key', resend: 'Resend key', posthog: 'PostHog key',
-  sentry: 'Sentry token', slack: 'Slack token', telegram: 'Telegram bot token', jwt: 'token',
-  pem: 'private key', secret: 'secret', password: 'password', apppassword: 'app password',
+  get openai() { return tl('secOpenai'); }, get anthropic() { return tl('secAnthropic'); }, get github() { return tl('secGithub'); }, get aws() { return tl('secAws'); },
+  get google() { return tl('secGoogle'); }, get stripe() { return tl('secStripe'); }, get resend() { return tl('secResend'); }, get posthog() { return tl('secPosthog'); },
+  get sentry() { return tl('secSentry'); }, get slack() { return tl('secSlack'); }, get telegram() { return tl('secTelegram'); }, get jwt() { return tl('secJwt'); },
+  get pem() { return tl('secPem'); }, get secret() { return tl('secSecret'); }, get password() { return tl('secPassword'); }, get apppassword() { return tl('secAppPassword'); },
 };
 const secretLabel = (kind: string, unsaved?: string) =>
-  `🔒 ${SECRET_NAME[kind] ?? kind}${unsaved ? ' (not saved)' : ''}`;
+  `🔒 ${SECRET_NAME[kind] ?? kind}${unsaved ? tl('secNotSaved') : ''}`;
 
 /** A user's own message, with each placeholder as a chip inside the text. */
 function withSecrets(text: string, c: Palette): React.ReactNode[] {
@@ -656,8 +665,8 @@ export function TurnFooter({ cost, duration, error, usage, stopReason }: { cost?
   if (stopReason === 'interrupted') parts.push(T('stopped'));
   if (cost != null) parts.push(`$${cost.toFixed(3)}`);
   const tok = usage?.output_tokens ?? usage?.total_tokens;
-  if (cost == null && tok) parts.push(`${tok >= 1000 ? (tok / 1000).toFixed(1) + 'k' : tok} tok`);
-  if (duration != null) parts.push(`${Math.round(duration / 1000)}s`);
+  if (cost == null && tok) parts.push(T('nTok', { n: tok >= 1000 ? (tok / 1000).toFixed(1) + 'k' : tok }));
+  if (duration != null) parts.push(T('durSec', { n: Math.round(duration / 1000) }));
   if (!parts.length) return null;
   return <Text mono style={{ fontSize: 11, color: c.faint }}>{parts.join(' · ')}</Text>;
 }
@@ -672,7 +681,7 @@ export function TurnFooter({ cost, duration, error, usage, stopReason }: { cost?
 export function SwitchNote({ to, until, label, from, window: win, reason }: { to?: string | null; until?: number | null; label?: string; from?: string; window?: string; reason?: string }) {
   const T = useT();
   const c = useColors();
-  const back = until ? new Date(until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
+  const back = until ? new Date(until * 1000).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderBottomWidth: 1, borderColor: c.line, paddingVertical: 7 }}>
       <Icon name="swap_horiz" size={16} color={c.muted} />

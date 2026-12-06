@@ -1,0 +1,59 @@
+#!/bin/sh
+# The browser everybody on this Mac shares. The profile is yours: pass
+#   --user-data-dir="$HOME/.divan/browser/<name>"
+#
+# Localhost is shared by every user of this computer, so a browser listening on
+# a DevTools port can be driven by anybody who finds the port. Each user has a
+# span of ports of their own that the firewall keeps the others out of; this
+# keeps a DevTools port inside them. A browser driven over a pipe
+# (--remote-debugging-pipe, what Playwright does) has no port and needs nothing.
+#
+# Installed at <paths.browsers>/chrome-bin by divan-people install. The
+# browser's app bundle, the port span and the people's group come from
+# /etc/divan-people/site.conf ($DIVAN_PEOPLE_CONF for anybody but root).
+conf=/etc/divan-people/site.conf
+if [ -n "${DIVAN_PEOPLE_CONF:-}" ] && [ "$(id -u)" != 0 ]; then conf=$DIVAN_PEOPLE_CONF; fi
+BROWSER_BASE=20000 BROWSER_SPAN=100 GROUP=divanpeople CHROME_APP=""
+# shellcheck disable=SC1090
+[ -f "$conf" ] && . "$conf"
+APP=$CHROME_APP
+[ -n "$APP" ] || { echo "chrome-bin: no browser is set (paths.chrome_app of the site pack)" >&2; exit 69; }
+uid=$(id -u)
+lo=$((BROWSER_BASE + (uid - 500) * BROWSER_SPAN)); hi=$((lo + BROWSER_SPAN - 1))
+
+free_port() {
+  p=$lo
+  while [ "$p" -le "$hi" ]; do
+    if ! nc -z -G 1 127.0.0.1 "$p" >/dev/null 2>&1; then echo "$p"; return; fi
+    p=$((p + 1))
+  done
+  echo "$lo"
+}
+
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1; shift; n=$((n - 1))
+  case "$a" in
+    --remote-debugging-port=*)
+      want=${a#--remote-debugging-port=}
+      if [ "$want" = 0 ]; then
+        a="--remote-debugging-port=$(free_port)"
+      elif ! [ "$want" -ge "$lo" ] 2>/dev/null || ! [ "$want" -le "$hi" ] 2>/dev/null; then
+        echo "chrome-bin: DevTools port $want is not yours. Use one from $lo to $hi (for example --remote-debugging-port=$lo), or 0 to be given a free one, or --remote-debugging-pipe." >&2
+        exit 64
+      fi ;;
+    --remote-debugging-address=*)
+      a="--remote-debugging-address=127.0.0.1" ;;
+  esac
+  set -- "$@" "$a"
+done
+# People have no screen, and Chrome asks the keychain for its cookie key on
+# every start. Theirs is the "divan" keychain, which is open only inside the
+# daemon's own session, so the question lands as a password window on the
+# screen of whoever sits at the Mac, and Chrome hangs behind it. With this flag
+# Chrome keeps the key itself and never asks; the profile is in their home,
+# which is the wall around that keychain's password file as well.
+case " $(id -Gn) " in
+  *" $GROUP "*) set -- --use-mock-keychain "$@" ;;
+esac
+exec "$APP/Contents/MacOS/Google Chrome for Testing" "$@"

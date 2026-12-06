@@ -248,8 +248,7 @@ class Bridge(gw.PlaneGateway):
                 await send({"type": "http.response.start", "status": 200, "headers": headers})
                 await send({"type": "http.response.body", "body": page})
                 return
-            await send({"type": "http.response.start", "status": 502 if response.status_code in (401, 403)
-                        else response.status_code,
+            await send({"type": "http.response.start", "status": response.status_code,
                         "headers": headers})
             async for chunk in response.aiter_raw():
                 await send({"type": "http.response.body", "body": chunk, "more_body": True})

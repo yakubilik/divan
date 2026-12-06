@@ -17,6 +17,7 @@ import sys
 import time
 import tempfile
 import tomllib
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,10 +81,14 @@ UPLOAD_DIR = CONFIG_DIR / "uploads"
 SCRATCH_DIR = CONFIG_DIR / "scratch"
 
 
+def chat_scratch_name(chat_id: str) -> str:
+    """The name of the chat's folder under the scratch root: one path part, never `..`."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", chat_id).strip(".") or "chat"
+
+
 def chat_scratch(chat_id: str, root: Path | None = None) -> Path:
     """The chat's own temp folder, made if missing; its TMPDIR."""
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", chat_id).strip(".") or "chat"
-    d = (SCRATCH_DIR if root is None else root) / safe
+    d = (SCRATCH_DIR if root is None else root) / chat_scratch_name(chat_id)
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -165,6 +170,10 @@ class Device:
     # only once. The second is a list of `tunnel_key`s: a v6 address is its /64.
     last_addr: str | None = None
     seen_addrs: list[str] = field(default_factory=list)
+    # "<mail> <hostname>" for the browser device a tunnel sign-in paired by
+    # itself (`access_device`): the one every later sign-in of that mail at
+    # that hostname is given again.
+    access_for: str | None = None
 
 
 # How many addresses a tunnel device is remembered at. A browser that has been
@@ -226,6 +235,16 @@ class Config:
     # phone's own TLS is inside, and the tunnel reads none of it. Empty is none.
     link_tunnel: str = ""
     tunnel_allow_ips: list[str] = field(default_factory=list)
+    # The loopback ports `/preview/<port>/` may reach (preview.py,
+    # docs/PREVIEW.md), "LO-HI". Empty is this macOS user's own hundred on a
+    # shared Mac: 20000 + (uid - 500) * 100 and the 99 after it. Written by
+    # hand and re-read like the tunnel's settings; a typo allows no port.
+    preview_ports: str = ""
+    # The hostname previews are served on, and the only thing served there
+    # (preview.HostGate): a second name for this same daemon, so a previewed
+    # page never shares an origin with the panel and the device tokens it
+    # keeps. Empty is no previews at all. Re-read like `preview_ports`.
+    preview_host: str = ""
     # Cloudflare Access in front of the tunnel's hostname: a sign-in at the
     # edge, which then puts a signed token on every request it lets through.
     # The team is the name in `<team>.cloudflareaccess.com` and the aud is the
@@ -235,6 +254,10 @@ class Config:
     tunnel_access_team: str = ""
     tunnel_access_aud: str = ""
     tunnel_access_emails: list[str] = field(default_factory=list)
+    # More Access applications the same daemon is reached through, each
+    # "team:aud" — one person's daemon behind two hostnames on two
+    # Cloudflare accounts. Held to the same mail list.
+    tunnel_access_doors: list[str] = field(default_factory=list)
     # The people who share this computer, and which devices are whose: a name,
     # and the ids of that person's devices. A chat belongs to whoever's device
     # opened it, and the list of chats can be read one person at a time. The
@@ -295,11 +318,20 @@ class Config:
     talk_engine: str = ""
     talk_voice_tr: str = "female-01"
     talk_voice_en: str = "af_heart"
+    # Keep what was said on a call (both sides' captions) in its talk.jsonl
+    # line. Off: a call keeps no words unless whoever runs it asks.
+    talk_transcript: bool = False
     # The office (office.py): this computer's agents as a pixel office, from
     # the hook lines of pixtuoid's shim. Off unless set by hand: the socket is
     # per macOS user, so a second daemon under the same user (another person's
     # Divan) would otherwise show this person's agents.
     office: bool = False
+    # What the person this daemon answers is called, for the empty chat's
+    # greeting. Set by hand; empty, the greeting goes without a name.
+    owner_name: str = ""
+    # The language the panel and the app open in for a person who has not
+    # picked one (`en`, `tr`); empty, they follow the device. Set by hand.
+    default_lang: str = ""
     # Follow origin/main by itself. Safe to leave on even where the code is
     # written: a checkout with uncommitted work is never touched (see updater).
     auto_update: bool = True
@@ -366,12 +398,20 @@ class Config:
             cfg.link_relay = ""
         if not isinstance(cfg.link_tunnel, str):
             cfg.link_tunnel = ""
+        if not isinstance(cfg.owner_name, str):
+            cfg.owner_name = ""
+        if not isinstance(cfg.default_lang, str):
+            cfg.default_lang = ""
+        if not isinstance(cfg.preview_host, str):
+            cfg.preview_host = ""
+        cfg._preview_host_mtime = _mtime(CONFIG_PATH)
         cfg.voice = raw.get("voice") is not False
         cfg.talk_engine = raw.get("talk_engine") if isinstance(raw.get("talk_engine"), str) else ""
         cfg.talk = cls._talk_on(raw)
         for key in ("talk_voice_tr", "talk_voice_en"):
             if isinstance(raw.get(key), str) and raw[key]:
                 setattr(cfg, key, raw[key])
+        cfg.talk_transcript = raw.get("talk_transcript") is True
         cfg._hand_seen = cfg._hand_values()
         cfg.devices = devices
         cfg.accounts = accounts
@@ -416,6 +456,10 @@ class Config:
             "tunnel_access_team": self.tunnel_access_team,
             "tunnel_access_aud": self.tunnel_access_aud,
             "tunnel_access_emails": self.tunnel_access_emails,
+            "tunnel_access_doors": self.tunnel_access_doors,
+            # Only when somebody wrote one: the default is a formula, not a value.
+            **({"preview_ports": self.preview_ports} if self.preview_ports else {}),
+            **({"preview_host": self.preview_host} if self.preview_host else {}),
             "people": self.people,
             "allowed_roots": self.allowed_roots,
             "default_cwd": self.default_cwd,
@@ -434,7 +478,10 @@ class Config:
             "talk_engine": self.talk_engine,
             "talk_voice_tr": self.talk_voice_tr,
             "talk_voice_en": self.talk_voice_en,
+            "talk_transcript": self.talk_transcript,
             "office": self.office,
+            "owner_name": self.owner_name,
+            "default_lang": self.default_lang,
             # Left out once, and `bypass_asks = false` set by hand was gone
             # after the next pairing — the exact trap the comment above names.
             "bypass_asks": self.bypass_asks,
@@ -495,15 +542,45 @@ class Config:
     def hash_token(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def add_device(self, name: str, tunnel: bool = False) -> tuple[Device, str]:
-        token = secrets.token_urlsafe(32)
+    def add_device(self, name: str, tunnel: bool = False, access_for: str | None = None,
+                   token_of: Callable[[str], str] | None = None) -> tuple[Device, str]:
+        """A new device and its token. `token_of`, given the new id, makes the
+        token instead of chance: see `access_device`."""
+        did = secrets.token_hex(6)
+        token = token_of(did) if token_of else secrets.token_urlsafe(32)
         dev = Device(
-            id=secrets.token_hex(6), name=name,
-            token_hash=self.hash_token(token), created_at=time.time(), tunnel=tunnel,
+            id=did, name=name, token_hash=self.hash_token(token), created_at=time.time(),
+            tunnel=tunnel, access_for=access_for,
         )
         self.devices[dev.id] = dev
         self.save()
         return dev, token
+
+    def access_device(self, email: str, host: str, token_of: Callable[[str], str]) -> tuple[Device, str]:
+        """The tunnel browser device for `email` signed in by Access at `host`.
+
+        One per mail and hostname, however many browsers and reloads ask: the
+        token is `token_of(device id)`, a keyed hash the caller holds the key
+        to, so the device found here hands out the same token it was made with
+        and nothing is stored that a token could be read back from. Handing out
+        a fresh token instead would cut off the person's other browser, and
+        every stale token it then sent would count towards the tunnel lock.
+
+        A row whose token no longer matches (the key was replaced) is dropped
+        and made again. A revoked device has no row, so the next sign-in makes
+        a new one: the mail list, not the device, is what lets a person in.
+        """
+        self.reload_devices()
+        who = f"{email} {host}"
+        for dev in list(self.devices.values()):
+            if dev.access_for != who:
+                continue
+            token = token_of(dev.id)
+            h = self.hash_token(token)
+            if dev.tunnel and secrets.compare_digest(dev.token_hash, h) and h not in self.revoked_tokens:
+                return dev, token
+            self.revoke(dev.id, remember=False)
+        return self.add_device(f"{email} at {host}", tunnel=True, access_for=who, token_of=token_of)
 
     def find_device_by_token(self, token: str) -> Device | None:
         """The device this token belongs to, as the file says now.
@@ -588,6 +665,14 @@ class Config:
                       self._talk_on(raw) if key == "talk" else raw[key])
                 if key in seen and on != seen[key]:
                     setattr(self, key, on)
+        # The name, the default language and the call transcript are only ever set by hand, so the
+        # file wins outright: a line
+        # deleted to clear it is a cleared name, not one to write back.
+        name = raw.get("owner_name")
+        self.owner_name = name if isinstance(name, str) else ""
+        lang = raw.get("default_lang")
+        self.default_lang = lang if isinstance(lang, str) else ""
+        self.talk_transcript = raw.get("talk_transcript") is True
 
     def _keep_link(self) -> None:
         """`link`, `link_port`, `link_relay` and `link_tunnel` are only ever set by hand, and
@@ -605,6 +690,20 @@ class Config:
         self.link_relay = relay if isinstance(relay, str) else ""
         tunnel = raw.get("link_tunnel")
         self.link_tunnel = tunnel if isinstance(tunnel, str) else ""
+
+    def refresh_preview_host(self) -> None:
+        """Re-read `preview_host` alone if config.toml changed: asked on every
+        request (preview.HostGate), so it reads one setting and leaves every
+        other this process holds as it is."""
+        mtime = _mtime(CONFIG_PATH)
+        if mtime is None or mtime == getattr(self, "_preview_host_mtime", None):
+            return
+        self._preview_host_mtime = mtime
+        try:
+            host = tomllib.loads(CONFIG_PATH.read_text()).get("preview_host", "")
+        except Exception:
+            return
+        self.preview_host = host if isinstance(host, str) else ""
 
     def refresh_tunnel(self) -> bool:
         """Re-read the tunnel's settings if config.toml changed under us.
@@ -638,9 +737,16 @@ class Config:
         emails = raw.get("tunnel_access_emails", [])
         if isinstance(emails, list):
             self.tunnel_access_emails = [str(x) for x in emails]
+        doors = raw.get("tunnel_access_doors", [])
+        if isinstance(doors, list):
+            self.tunnel_access_doors = [str(x) for x in doors]
         people = raw.get("people", {})
         if isinstance(people, dict):
             self.people = people
+        ports = raw.get("preview_ports", "")
+        self.preview_ports = ports if isinstance(ports, str) else ""
+        host = raw.get("preview_host", "")
+        self.preview_host = host if isinstance(host, str) else ""
         # Plane is written by hand as well, and the same save would undo it.
         plane = raw.get("plane", {})
         if isinstance(plane, dict):
@@ -739,23 +845,30 @@ class Config:
                 continue
         return False
 
-    def tunnel_access(self) -> tuple[str, str, set[str]] | None:
+    def tunnel_access(self) -> tuple[list[tuple[str, str]], set[str]] | None:
         """What a tunnelled request's Access token is held to, or None for no Access.
 
-        The team as the bare name, whichever way it was written down; the aud;
-        and the mails allowed, lowercased, where an empty set is anybody the
+        The doors a token may come from — the team as the bare name, whichever
+        way it was written down, and the aud; `tunnel_access_team`/`_aud`
+        first, then each of `tunnel_access_doors` — and the mails allowed, lowercased, where an empty set is anybody the
         Access policy let through. Half a configuration is not None: a team
         without an aud, or a mail list with neither, comes back with the
         missing part empty and verifies nothing, so every tunnelled request is
         refused. Somebody who wrote one of the three meant Access to be on.
         """
-        team = self.tunnel_access_team.strip().lower()
-        team = team.removeprefix("https://").rstrip("/").removesuffix(".cloudflareaccess.com")
-        aud = self.tunnel_access_aud.strip()
+        def door(team: str, aud: str) -> tuple[str, str]:
+            team = team.strip().lower()
+            team = team.removeprefix("https://").rstrip("/").removesuffix(".cloudflareaccess.com")
+            return team, aud.strip()
+
+        doors = [door(self.tunnel_access_team, self.tunnel_access_aud)]
+        doors += [door(*d.rpartition(":")[::2]) for d in self.tunnel_access_doors if d.strip()]
         emails = {e.strip().lower() for e in self.tunnel_access_emails if e.strip()}
-        if not (team or aud or emails):
+        if not (emails or any(t or a for t, a in doors)):
             return None
-        return team, aud, emails
+        if len(doors) > 1 and doors[0] == ("", ""):
+            doors = doors[1:]
+        return doors, emails
 
     @staticmethod
     def tunnel_key(ip: str) -> str:

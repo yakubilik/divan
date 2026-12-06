@@ -28,7 +28,7 @@ import logging
 import sys
 from pathlib import Path
 
-from . import residents
+from . import keychain, residents
 
 log = logging.getLogger("rac.preamble")
 
@@ -67,7 +67,7 @@ def secret_line() -> str:
         f"(`… | {sys.executable} -m divan secret put NAME --label 'OpenAI key'`, value on stdin) "
         "or use an existing `rac-secret-…` item, and write `[secret-share rac-secret-NAME label]` "
         "in your reply: the app shows a chip that copies the value on a tap, for one hour. "
-        "Use a key in a command as `$(security find-generic-password -s NAME -w)`; a command "
+        f"Use a key in a command as `$(security find-generic-password -s NAME -w{keychain.hint()})`; a command "
         "that prints one is refused."
     )
 
@@ -102,6 +102,18 @@ DIAGRAM_LINE = (
     "diagram in the app; for a simple chart or diagram prefer it over rendering a PNG."
 )
 
+# The widgets server's cards (widgets.py). Without this a model that has the
+# tools still answers "give me a recipe" with a page of Markdown.
+# The sentence of text is what is left of the card for every reader that does
+# not draw it: a notification, a call, another agent reading the chat.
+WIDGETS_LINE = (
+    "The `divan-widgets` tools draw cards in the app: a recipe, a quiz, a draft message, a "
+    "chart, the weather, choices to tap, links, places, steps, a comparison, an itinerary, "
+    "images, a translation. When your answer has one of these shapes, call the tool instead "
+    "of writing it all out, and always also write one short plain sentence that carries the "
+    "gist (what the card is and its headline, e.g. the recipe's name), saying the card is above."
+)
+
 
 def build(cfg, pc, tool: str = "claude") -> str:
     """The preamble for one session: where it is, then how to talk.
@@ -134,7 +146,13 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "  choices, run-together words and missing punctuation are usually artifacts of",
         "  that, not the person's meaning. Read through them; ask only if it changes",
         "  what you would do.",
-        "- The app renders your tool calls as they happen. Narrating them back is noise.",
+        "- The app renders your tool calls as they happen, so recapping them after they",
+        "  ran is noise. A silent wait looks like a hang, though: before work that takes",
+        "  more than a second or two (any tool call past a quick lookup: generating an",
+        "  image or a video, a build, a search), and on the first reply of a chat that",
+        "  uses tools, first send one short line in the person's language saying what",
+        "  you are starting (\"OK, generating it with FLUX.\"), then work. One line, no",
+        "  plan.",
         "- Long tables and deep-nested bullets do not survive the screen. Prose and a",
         "  short list do.",
         "- A permission request sends a push notification and may sit unanswered while",
@@ -151,9 +169,11 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "  `![caption](/abs/path.png)` for a picture, `[name](/abs/path.pdf)` for",
         "  anything else. The app shows pictures inline and other files as an",
         "  attachment they can open or share. Only files under the reachable roots",
-        "  are served; a path outside them stays plain text. This is the way to",
-        "  send a screenshot, a rendered slide, a PDF — not e-mail, not base64.",
+        "  or in this chat's own $TMPDIR are served; a path anywhere else stays plain",
+        "  text. This is the way to send a screenshot, a rendered slide, a PDF — not",
+        "  e-mail, not base64.",
         f"- {DIAGRAM_LINE}",
+        f"- {WIDGETS_LINE}",
         f"- {secret_line()}",
         f"- {captcha_line()}",
         f"- {agent_note_line()}",

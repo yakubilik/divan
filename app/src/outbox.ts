@@ -39,6 +39,7 @@ export interface OutMsg {
   state: OutState;
   /** Why it failed, in words a person can read. */
   error?: string | null;
+  error_code?: string | null;
 }
 
 /** How long a message waits on a connection that is not there before it is
@@ -50,8 +51,10 @@ export const GIVE_UP_MS = 120_000;
 export const TICK_MS = 5_000;
 
 export interface OutboxStorage {
-  read(): Promise<string | null>;
+  read(onRecovery?: () => void): Promise<string | null>;
   write(text: string): Promise<void>;
+  purgeRecovery?(): Promise<void>;
+  dismissRecovery?(): Promise<void>;
 }
 
 /** The request, as `client.call` makes it. */
@@ -86,6 +89,8 @@ export interface OutboxDeps {
   /** Whether the socket is up right now (not what the banner shows). */
   online: () => boolean;
   onChange: (items: OutMsg[]) => void;
+  onRecovery?: () => void;
+  onError?: (error: unknown) => void;
   now?: () => number;
   /** The words for a failure; the store passes its translator. */
   words?: { offline: string };
@@ -115,10 +120,10 @@ export class Outbox {
       this.loaded = (async () => {
         let saved: OutMsg[] = [];
         try {
-          const raw = await this.deps.storage.read();
+          const raw = await this.deps.storage.read(this.deps.onRecovery);
           const parsed = raw ? JSON.parse(raw) : [];
           if (Array.isArray(parsed)) saved = parsed.filter((m) => m && m.client_id && m.chat_id && m.host);
-        } catch (e) { this.loaded = null; throw e; }
+        } catch (e) { this.loaded = null; this.deps.onError?.(e); throw e; }
         const mine = new Set(this.items.map((m) => m.client_id));
         // A message the app was killed in the middle of sending is still only
         // sending: the computer may or may not have it, and the id settles it.
@@ -144,11 +149,13 @@ export class Outbox {
     return m;
   }
 
-  /** Try a failed message again, as if it had just been written. */
+  /** A definitive preparation failure closes its delivery id. Only this
+   * manual gesture starts a new delivery; uncertain failures keep their id. */
   async retry(client_id: string): Promise<void> {
     await this.load();
     await this.commit((items) => items.map((m) => (m.client_id === client_id && m.state === 'failed'
-      ? { ...m, state: 'sending' as const, at: this.now(), error: null } : m)));
+      ? { ...m, client_id: m.error_code === 'delivery_failed' ? newClientId() : m.client_id,
+        state: 'sending' as const, at: this.now(), error: null, error_code: null } : m)));
     this.startFlush();
   }
 
@@ -160,6 +167,7 @@ export class Outbox {
       removed = items.find((x) => x.client_id === client_id) ?? null;
       return items.filter((x) => x.client_id !== client_id);
     });
+    await this.deps.storage.purgeRecovery?.();
     return removed;
   }
 
@@ -239,7 +247,7 @@ export class Outbox {
           } catch (e: any) {
             if (retryable(e)) break;
             await this.commit((items) => items.map((x) => (x.client_id === m.client_id
-              ? { ...x, state: 'failed' as const, error: e?.message ?? null } : x)));
+              ? { ...x, state: 'failed' as const, error: e?.message ?? null, error_code: e?.code ?? null } : x)));
             continue;
           } finally {
             this.inFlight = null;
@@ -276,7 +284,7 @@ export class Outbox {
       this.items = next.filter((m) => !(m.state === 'sent' && this.shown.has(m.client_id)));
       this.publish();
     });
-    this.changes = work.catch(() => {});
+    this.changes = work.catch((e) => { this.deps.onError?.(e); });
     return work;
   }
 
@@ -292,12 +300,14 @@ export class Outbox {
 
   /** The removal confirmation includes every pending message for this host.
    *  Block new sends immediately, including while its disk write is pending. */
+  blockHost(host: string) { this.removedHosts.add(host); this.schedule(); }
+
   async forgetHost(host: string) {
-    this.removedHosts.add(host);
-    this.schedule();
+    this.blockHost(host);
     try {
       await this.load();
       await this.commit((items) => items.filter((m) => m.host !== host));
+      await this.deps.storage.purgeRecovery?.();
     } catch (e) {
       this.removedHosts.delete(host);
       this.schedule();
@@ -305,7 +315,7 @@ export class Outbox {
     }
   }
 
-  allowHost(host: string) { this.removedHosts.delete(host); }
+  allowHost(host: string) { this.removedHosts.delete(host); this.schedule(); }
 
   stop() { this.stopped = true; if (this.timer) clearInterval(this.timer); this.timer = null; }
 }

@@ -17,6 +17,7 @@
  *  order without a browser.
  */
 import type { LoginPrompt } from './protocol';
+import { t as tl } from './i18n';
 
 /** `method` choosing how · `waiting` on the computer or on the person, with
  *  nothing to type · `code` the page's code is wanted · `finishing` the code or
@@ -90,7 +91,7 @@ export function step(s: SignIn, e: Step): SignIn {
     case 'done':
       return {
         ...s, stage: 'done', ok: e.ok, detail: e.detail ?? '',
-        problem: e.ok ? null : (e.why || 'The sign-in did not complete.'),
+        problem: e.ok ? null : (e.why || tl('signinTheSignInDid')),
       };
     case 'again':
       return START;
@@ -98,7 +99,7 @@ export function step(s: SignIn, e: Step): SignIn {
 }
 
 function mailProblem(p: LoginPrompt): string | null {
-  return p.mail_error ? 'That code did not work. Check the newest email from Claude and try again.' : null;
+  return p.mail_error ? tl('signinThatCodeDidNot') : null;
 }
 
 /** While this is true the sheet is holding a live sign-in on that computer,

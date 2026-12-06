@@ -13,6 +13,10 @@ STATE="${USTABASI_STATE_DIR:-$HOME/projects/.ustabasi}"
 AGENTS="$HOME/Library/LaunchAgents"
 mkdir -p "$STATE" "$AGENTS"
 
+# ProcessType is Standard, not Background: every worker and check is a child of the tick and
+# inherits its QoS, and macOS throttles a Background job's CPU, I/O and timers. On 5 Dec 2026
+# Divan's check.sh ran about four times slower under it and scripts/test_autoarchive.py never
+# exited, so one ticket's check was killed at the 45-minute ceiling three times in a row.
 plist() {  # label, interval, program args...
   local label=$1 interval=$2; shift 2
   local args=""
@@ -26,7 +30,7 @@ plist() {  # label, interval, program args...
 $(printf "$args")  </array>
   <key>StartInterval</key><integer>$interval</integer>
   <key>RunAtLoad</key><true/>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Standard</string>
   <key>EnvironmentVariables</key><dict>
     <key>HOME</key><string>$HOME</string>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin</string>

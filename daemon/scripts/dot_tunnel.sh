@@ -12,7 +12,7 @@ DAEMON="$(cd "$(dirname "$0")/.." && pwd)"
 PY="$DAEMON/.venv312/bin/python"
 [[ -x "$PY" ]] || PY="$DAEMON/.venv/bin/python"
 TID="${CONTROL_PLANE_TUNNEL_ID:-$(cat "${DIVAN_HOME:-$HOME/.divan}/dot-tunnel-id")}"
-CONTROL_PLANE_API_KEY="$(security find-generic-password -s "${DOT_TUNNEL_KEY_SERVICE:-divan-openai-tunnel}" -w)"
+CONTROL_PLANE_API_KEY="$(security find-generic-password -s "${DOT_TUNNEL_KEY_SERVICE:-divan-openai-tunnel}" -w ${DIVAN_KEYCHAIN:+"$DIVAN_KEYCHAIN"})"
 export CONTROL_PLANE_API_KEY
 exec tunnel-client run \
   --control-plane.tunnel-id "$TID" \

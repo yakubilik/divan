@@ -181,11 +181,13 @@ const ready = (async () => {
       R.nav.reset();
       one((p) => p.label === 'In Progress: Webhook retry policy').press();
       R.render('dark', h(Conversation, { id: 'c1' }));
-      one((p) => p.label === 'Queued: Refund policy page').press();
+      one((p) => p.label === 'Ticket #99: Refund policy page').press();
       // A tap opens the card inside the chat (#159); its Go details button,
       // pressed in test-notice.cjs, is what leaves for the ticket.
+      // #99 has no board card and no queue snapshot is loaded: its chip names
+      // the ticket rather than claiming it is queued (test-filed.cjs).
       checks.push(['phone: a chat filed under a project shows the thin rule, and tapping a card it filed stays in the chat',
-        rule && page.includes('Queued: Refund policy page') && R.nav.pushed().length === 0]);
+        rule && page.includes('Ticket #99: Refund policy page') && R.nav.pushed().length === 0]);
     }
 
     // 3 · the Chat place is the list; a chat's back comes back to it
@@ -205,7 +207,9 @@ const ready = (async () => {
       const none = R.render('dark', h(ChatPlace));
       R.typeInto('Talk to Hermes', 'hello');
       checks.push(['phone: the Chat place is the list of chats, a chat opened cold goes back to it, /chat/<id> draws one cold, and with none there is a box to talk into',
-        eq(landed, []) && rows && eq(back, ['/chat']) && cold.includes('Safari login')
+        eq(landed, []) && rows && eq(back, ['/chat'])
+        // an empty chat opens on a greeting, not its title
+        && /(What(?:'|&#x27;|&#39;)s up|What are we building today|Where were we|What(?:'|&#x27;|&#39;)s on your mind|Ready when you are|Where do we start)/.test(cold)
         && none.includes('Talk to Hermes')]);
     }
 

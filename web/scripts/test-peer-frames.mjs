@@ -33,21 +33,31 @@ try {
   let param = 'divan_peer_pass';
   let base = 'http://gateway.invalid:8791';
   let forward = true;
+  let status = 200;
   let passPath = '/peer/desk/plane/pass';
   globalThis.fetch = async (url, options) => {
     assert.equal(url, 'http://gateway.invalid:8790' + passPath);
     assert.equal(options.headers.Authorization, 'Bearer dummy-browser');
-    return { ok: true, json: async () => ({ base, upstream: 'http://private-plane.invalid',
+    return { ok: status === 200, status, json: async () => ({ base, upstream: 'http://private-plane.invalid',
       ticket: 'dummy-ticket', ...(param ? { ticket_param: param } : {}),
       ...(forward === undefined ? {} : { forward }) }) };
   };
-  const draw = async (key) => React.act(async () => root.render(React.createElement(PlaneFrame,
-    { key, hostKey: 'desk', url: 'http://private-plane.invalid/workspace/projects/' })));
+  const draw = async (key, page = 'http://private-plane.invalid/workspace/projects/') => React.act(async () => root.render(React.createElement(PlaneFrame,
+    { key, hostKey: 'desk', url: page })));
   await draw('peer');
   let src = new URL(document.querySelector('iframe').src);
   assert.equal(src.origin, base);
   assert.equal(src.pathname, '/workspace/projects/');
   assert.equal(src.searchParams.get('divan_peer_pass'), 'dummy-ticket');
+  status = 404;
+  await draw('old-gateway');
+  assert.equal(document.querySelector('iframe'), null);
+  assert.match(document.body.textContent, /This gateway cannot show another computer's board/);
+  status = 200;
+  forward = undefined;
+  await draw('peer-without-forwarding-capability');
+  assert.equal(document.querySelector('iframe'), null);
+  assert.match(document.body.textContent, /Open in Plane/);
   param = undefined;
   forward = undefined;
   passPath = '/plane/pass';
@@ -73,6 +83,10 @@ try {
   await draw('no-gateway');
   assert.equal(document.querySelector('iframe'), null);
   assert.match(document.body.textContent, /Open in Plane/);
+  await draw('loopback-peer', 'http://127.0.0.1:8080/workspace/projects/');
+  assert.equal(document.querySelector('iframe'), null);
+  assert(![...document.querySelectorAll('button')].some(button => button.textContent.includes('Open in Plane')));
+  assert.match(document.body.textContent, /Update the gateway and the computer hosting this board/);
   console.log('Office peer URL, Plane peer/direct tickets and external-link fallback passed');
 } finally {
   if (root) { const React = require('react'); await React.act(async () => root.unmount()); }

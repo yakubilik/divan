@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
-import { onPacks, packsVersion } from '../src/lang';
+import { getLocales } from 'expo-localization';
+import { langVersionNow, onLang, setDeviceLocale } from '../src/i18n';
+import { followBrandFonts } from '../src/brand-fonts';
 import { AppState, Platform, Settings, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -22,8 +24,9 @@ import { LanConsent } from '../src/components/lan-consent';
 const SHEET = { presentation: 'transparentModal', animation: 'none', contentStyle: { backgroundColor: 'transparent' } } as const;
 
 export default function RootLayout() {
-  // A language pack arriving for the first time re-renders the app in it.
-  useSyncExternalStore(onPacks, packsVersion, packsVersion);
+  // A language pack arriving for the first time, or a change of language,
+  // re-renders the app in it.
+  useSyncExternalStore(onLang, langVersionNow, langVersionNow);
   const init = useStore((s) => s.init);
   const ready = useStore((s) => s.ready);
   const locked = useStore((s) => s.locked);
@@ -105,15 +108,21 @@ export default function RootLayout() {
     setTimeout(() => void deliverShare(), CONNECT_GRACE_MS + 100);
   }), [deliverShare]);
   const [fontsLoaded, fontError] = useFonts(FONTS);
+  // A brand pack's typefaces, over Geist once they load (src/brand.ts).
+  useEffect(() => followBrandFonts(), []);
 
   useEffect(() => {
     // The binary allows landscape so that the screen viewer can ask for it.
     // Everything else is the portrait app it was drawn as, and says so once.
     void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+    // Settings › Language › System follows the phone's own language.
+    const deviceLocale = () => { try { setDeviceLocale(getLocales()[0]?.languageTag); } catch { /* English */ } };
+    deviceLocale();
     void init();
     void registerForPush().then((t) => t && setPushToken(t));
     const sub = AppState.addEventListener('change', (st) => {
       if (st === 'active') {
+        deviceLocale();
         useStore.getState().foreground();
         // re-lock after 60s in background
         if (bg.current && Date.now() - bg.current > 60_000) lock();
@@ -183,6 +192,9 @@ export default function RootLayout() {
         <Stack.Screen name="chat/index" />
         <Stack.Screen name="machine" />
         <Stack.Screen name="chat/[id]" />
+        {/* One resident agent: its routines, how often it speaks up, its
+            quiet hours. Reached from its home chat's header. */}
+        <Stack.Screen name="agent" />
         {/* The Needs-you counter, opened up: everything waiting on a person
             across every project and every machine. Pushed over the Dashboard
             rather than being a fourth place — it is one of the Dashboard's own

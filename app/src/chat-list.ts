@@ -7,6 +7,7 @@
  *  Change one, copy it over the other. Everything here is pure: chats in,
  *  sections out, no clock read and no storage touched. */
 import type { Chat, Group } from './protocol';
+import { t } from './i18n';
 
 /** `group` is the only kind somebody made, and so the only one with a name to
  *  change or a heading to take away. `project` is a product the chats were
@@ -102,8 +103,8 @@ export function projectSections(
     const mine = byRecency(hosts[k].chats.filter((c) => c.project_id === ids[k] && matches(c, q)));
     const cur = mine.filter((c) => isCurrent(c, now));
     const old = mine.filter((c) => !isCurrent(c, now));
-    if (cur.length) today.push({ key: `chats:${k}`, title: keys.length > 1 ? name : 'Chats', hostKey: k, chats: cur, kind: 'loose' });
-    if (old.length) quiet.push({ key: `__archive:${k}`, title: keys.length > 1 ? `Archive · ${name}` : 'Archive', hostKey: k, chats: old, kind: 'archive' });
+    if (cur.length) today.push({ key: `chats:${k}`, title: keys.length > 1 ? name : t('chats'), hostKey: k, chats: cur, kind: 'loose' });
+    if (old.length) quiet.push({ key: `__archive:${k}`, title: keys.length > 1 ? `Archive · ${name}` : t('archive'), hostKey: k, chats: old, kind: 'archive' });
   }
   return [...today, ...quiet];
 }
@@ -168,30 +169,38 @@ export function sections(chats: Chat[], groups: Group[], hostKey: string, search
     const arr = byGroup.get(g.id) ?? [];
     if (arr.length || !searching) out.push({ key: g.id, title: g.name, hostKey, chats: arr, kind: 'group' });
   }
-  for (const [name, arr] of byProject) {
+  // Headings nobody has dragged stand by name, never by which chat moved last:
+  // a heading that jumps whenever one of its chats answers is a list nobody can
+  // find anything in. Only a drag moves one (`arrange`).
+  const byName = <T,>(m: Map<string, T>, name: (k: string) => string = (k) => k) =>
+    [...m].sort(([a], [b]) => name(a).localeCompare(name(b), 'tr'));
+  for (const [name, arr] of byName(byProject)) {
     out.push({ key: `project:${name}`, title: name, hostKey, chats: arr, kind: 'project',
                projectId: arr[0].project_id ?? undefined });
   }
-  for (const [id, arr] of byAgent) {
+  for (const [id, arr] of byName(byAgent, (k) => agents[k]!.label!)) {
     out.push({ key: `agent:${id}`, title: agents[id]!.label!, hostKey, chats: arr, kind: 'agent', glyph: agents[id]!.glyph });
   }
-  for (const [path, arr] of byCwd) {
+  for (const [path, arr] of byName(byCwd)) {
     if (byCwd.size > 1 && path) out.push({ key: `cwd:${path}`, title: home(path), hostKey, chats: arr, kind: 'folder' });
     else daily.push(...arr);
   }
   // Drawn empty beside other sections, like a group: it is where a chat is
   // dropped to take it out of its group and its product.
   if (daily.length || (out.length && !searching)) {
-    out.push({ key: '__loose', title: out.length ? 'Daily' : 'Chats', hostKey, chats: byRecency(daily), kind: 'loose' });
+    out.push({ key: '__loose', title: out.length ? t('ungrouped') : t('chats'), hostKey, chats: byRecency(daily), kind: 'loose' });
   }
-  if (quiet.length) out.push({ key: '__archive', title: 'Archive', hostKey, chats: quiet, kind: 'archive' });
-  if (jobs.length) out.push({ key: '__background', title: 'Background', hostKey, chats: jobs, kind: 'archive' });
+  if (quiet.length) out.push({ key: '__archive', title: t('archive'), hostKey, chats: quiet, kind: 'archive' });
+  // A job's chat speaks in the owner's home chat; its own is not a heading
+  // anybody wants to scroll past, only something a search may turn up
+  // (Yakup, 5 Dec 2026).
+  if (jobs.length && searching) out.push({ key: '__background', title: t('chatlistBackground'), hostKey, chats: jobs, kind: 'archive' });
   return out;
 }
 
 /** The sections as they were arranged. One nobody has placed keeps the place
- *  it would have had, after the ones somebody did; the archive is last
- *  whatever anybody dragged. */
+ *  it would have had (groups by their order, the rest by name), after the ones
+ *  somebody did; the archive is last whatever anybody dragged. */
 export function arrange(list: Section[], saved: string[]): Section[] {
   const at = (s: Section) => {
     if (s.kind === 'archive') return saved.length + 1;

@@ -315,7 +315,7 @@ group('nothing was dropped in the move');
   }
   ok('Accounts and Settings are drawn by Preferences, as pages of their tabs',
     /view === 'accounts'[\s\S]{0,400}<Preferences only=\{\['accounts'\]\}/.test(machine)
-    && /view === 'settings'\) return <Preferences only=\{\['defaults', 'appearance'\]\}/.test(machine));
+    && /view === 'settings'[^\n]*\{[\s\S]{0,200}<Preferences only=\{\['defaults', 'appearance', 'about', 'tools', 'security'\]\} \/>\s*<Update only=/.test(machine));
 
   // …and a page with no row of its own is opened from the page above it: a
   // screen that is only in a list is a screen nobody gets to.
@@ -325,8 +325,9 @@ group('nothing was dropped in the move');
     // Admin's rows — what each one is and where its button goes — are decided
     // in the same place everything else on these pages is.
     admin: ['src/screens/Admin.tsx', 'src/lib/machine.ts'],
-    // Settings' pages are the links under its tab.
-    settings: ['src/lib/shell.ts'],
+    // Settings is one page since 6 Dec 2026: the pages under it are its
+    // sections, drawn where Settings is dispatched.
+    settings: ['src/screens/Machine.tsx'],
   };
   const orphan = shell.MACHINE_ASIDE.filter((a) => (
     !pages[a.under].some((f) => new RegExp(`'${a.view}'`).test(src(f)))
@@ -372,9 +373,16 @@ group('nothing was dropped in the move');
   // draws dots of its own and counting those would say nothing.
   const column = renderToStaticMarkup(h(MachineUI.Machine, machineProps('machines', view('fresh'))))
     .split('data-machine-page')[0];
-  ok('…and the Machine tabs draw them again on the tab each is about, and the pages under it',
-    /Terminal<i class="dv-dot dv-dot--ask"/.test(column) && /Computers<i class="dv-dot dv-dot--ask"/.test(column)
-    && /Update<\/span><i class="dv-dot dv-dot--ask"/.test(column),
+  ok('…and the Machine tabs draw them again on the tab each is about',
+    /Terminal<i class="dv-dot dv-dot--ask"/.test(column) && /Settings<i class="dv-dot dv-dot--ask"/.test(column),
+    column.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 200));
+  // Owner, 6 Dec 2026: no row of sub-page links under the tabs, only the
+  // computer picker.
+  const settingsColumn = renderToStaticMarkup(h(MachineUI.Machine, machineProps('settings', view('fresh'))))
+    .split('data-machine-page')[0];
+  ok('…and under the tabs there is no row of sub-page links, only the computer picker',
+    !/<nav/.test(column) && !/<nav/.test(settingsColumn) && /aria-label="Computer"/.test(settingsColumn)
+    && shell.MACHINE_TABS.every((t) => machine.includes(`view === '${t.pages[0]}'`) || t.pages[0] === 'machines'),
     column.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 200));
 }
 

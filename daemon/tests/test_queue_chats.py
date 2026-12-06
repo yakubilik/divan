@@ -188,8 +188,8 @@ def test_ticket_with_origin_chat_goes_to_that_chat_only(world):
     notify(conn, 2, "blocked", "#2 ⛔ Pick a colour\nRed or blue?")
     notify(conn, 2, "reminder", "#2 still waiting")
     asyncio.run(srv._follow_pass(start))
-    assert not named(calls, "chat.create") and not named(calls, "chat.send")
-    told = named(calls, "origin.send")
+    assert not named(calls, "chat.create") and not named(calls, "origin.send")
+    told = named(calls, "chat.send")
     assert [t["chat_id"] for t in told] == [origin["id"]]
     assert "Red or blue?" in told[0]["text"]
 

@@ -1,0 +1,229 @@
+# One Mac, many people: Divan's multi-user setup
+
+Divan is one daemon per person. On a computer that several people share (a
+team's Mac mini in a cupboard, say) each person gets a macOS user of their
+own, hidden from the login window, with their own Divan daemon, their own
+Claude sign-in, keychain, memory, Hermes home and browser profile. One user,
+the admin, sets it up and keeps it running. The tools are in
+[`ops/people/`](../ops/people/); what belongs to one computer and one company
+is a folder of local files, the **site pack**, kept outside the repository the
+way a brand pack is ([BRANDING.md](BRANDING.md)).
+
+## The model
+
+| What | Where | Whose |
+|---|---|---|
+| A person | a macOS user in the people's group (`people.group`), uid in `firewall.uid_min..uid_max` | theirs; home closed (700) |
+| Their daemon | LaunchDaemon `com.divan.person.NAME`, run as them by `divan-serve` | theirs |
+| Its ports | `PORT` (the daemon) and `PORT + 1` (its board gateway) | theirs alone, by the firewall |
+| Their browser ports | a span of `firewall.browser_span` from `browser_base + (uid - 500) * span` | theirs alone |
+| Their secrets | `~/Library/Keychains/divan.keychain-db`, opened by `divan-serve`, named to the daemon as `DIVAN_KEYCHAIN` | theirs |
+| The shared code | `paths.code` (`/opt/divan`): the admin's checkout, mirrored on the admin's commit | the admin's; people read |
+| The shared Hermes | `paths.hermes`: the admin's Hermes, on the admin's commit; each person's home is their `~/.hermes` | the admin's; people read |
+| The shared brain | `paths.brain`: rules, skills and project memory every agent reads | the admin's; people read |
+| The company repos | `paths.repos`: bare read-only mirrors of `repos.conf` | the admin's; people read |
+| Production requests | `paths.requests/NAME`: one folder per person | theirs, and the admin's by an ACL |
+| The team door | `door.py` on `door.port`: an Access-signed mail picks the daemon | the admin's |
+
+Everything a person's process could use to reach somebody else is closed by
+the operating system, not by Divan: homes are 700, the shared folders are
+written only by the admin, and a packet filter anchor (`divan-firewall`)
+divides localhost by port. Every user shares localhost, and pf sees who opens
+a connection but not whose program answers, so each port that matters belongs
+to one user, both ways: only its owner may connect to it and only its owner
+may listen on it. The admin owns every other port of the guarded ranges, and
+people may not open a connection into the tailnet at all.
+
+A daemon owns two ports: its own, and the one after it, where its board
+gateway listens. `divan-person add` therefore allocates a port only when
+neither it nor its neighbours are another daemon's, and the firewall guards
+both.
+
+`divan-person check NAME` runs a fixed list of probes as that person (what
+they must reach, what they must not) and the nightly health job runs it for
+everybody, telling the admin's phone when any of them stops holding.
+
+## The pieces
+
+Installed as root (by `divan-people install`, below):
+
+| File | What it does |
+|---|---|
+| `/usr/local/sbin/divan-person` | adds, starts, stops, checks and configures people; the one command the admin may run through sudo without a password (`/etc/sudoers.d/divan-person`) |
+| `/usr/local/sbin/divan-serve` | what launchd runs for a person: opens their keychain, exports `DIVAN_KEYCHAIN`, becomes `divan serve` |
+| `/usr/local/sbin/divan-firewall` | writes and loads the pf anchor; run at boot, every five minutes, and when somebody is added |
+| `/usr/local/sbin/divan-clean-chat.py` | the disk clean-up chat in a person's own Divan |
+| `/usr/local/bin/divan-request` | a person's agent sends a prototype branch to the admin (plus any `requests.aliases`) |
+| `<paths.browsers>/chrome-bin` | the shared browser, kept inside each user's DevTools span |
+| `/Library/LaunchDaemons/com.divan.firewall.plist` | runs the firewall |
+| `/etc/divan-people/site.conf`, `messages.json` | root's copy of the site pack |
+
+Run as the admin, from the admin's checkout (LaunchAgents `com.divan.people.*`):
+
+| Job | Script | When |
+|---|---|---|
+| `update` | `update-people.sh` | every `schedule.update_seconds`: mirrors, shared code, shared Hermes, restarts, and a note when the root helpers fall behind |
+| `health` | `health.sh` | nightly at `schedule.health`: `divan-person check` for everybody |
+| `disk` | `disk-limits.sh` | every `schedule.disk_seconds`: limits from `limits.conf` |
+| `memory` | `memory-keeper.sh` | nightly at `schedule.memory`: the inbox notes into the brain's memory |
+| `door` | `door.py` | always (only when the pack has `doors.json`) |
+| `requests`, `requests-watch` | `divan-people requests notify` / `watch` | when a person's request folder changes |
+
+Logs and state go to `paths.state` (`~/.divan/people` by default), never into
+the checkout: an untracked file there would stop the Divan updater.
+
+## The site pack
+
+The pack lives in `$DIVAN_SITE_DIR`, else `/Users/Shared/divan/site`. A complete
+example, for a made-up studio, is [examples/site/](examples/site/).
+
+```
+site/
+  site.json        the computer: admin, ports, paths, schedule
+  messages.json    the words sent to people and to the admin's phone
+  doors.json       Access team, AUD tag, and which mail reaches which port
+  repos.conf       NAME URL lines: the company repos people may prototype on
+  limits.conf      NAME GB lines, and "default GB"
+  brain/           CLAUDE.md, the rules file, skills: planted into an empty brain;
+                   rules-requests.md is appended once to brain.rules_file
+```
+
+It is trusted only when nobody but the admin or root can change it: the
+folder, its parent and everything in it owned by one of them, no group or
+world write bit, no link, and no ACL that grants a change. Make it the admin's,
+mode 700; it holds people's mail addresses.
+
+### site.json
+
+Every field but `admin.user` is optional; the defaults are shown.
+
+```json
+{
+  "admin":    { "user": "ada", "checkout": "",
+                "daemon_port": 8790, "loopback_ports": [], "browser_ports": [9222] },
+  "people":   { "group": "divanpeople", "first_port": 8801, "last_port": 8899 },
+  "paths":    { "code": "/opt/divan", "hermes": "/opt/hermes", "brain": "/opt/brain",
+                "browsers": "/opt/browsers", "chrome_app": "",
+                "repos": "/opt/repos", "requests": "/opt/divan-requests",
+                "documents": "/Users/Shared/divan/documents",
+                "memory_inbox": "/Users/Shared/divan/inbox/memory",
+                "state": "~/.divan/people", "hermes_source": "~/.hermes/hermes-agent" },
+  "firewall": { "guard_ports": "8790:8899", "devtools_ports": "9222:9229",
+                "browser_base": 20000, "browser_span": 100, "browser_ports": "20000:29999",
+                "uid_min": 502, "uid_max": 599,
+                "tailnet_probe_ports": [22, 80, 443, 445, 3389, 5900, 8790] },
+  "door":     { "port": 8895 },
+  "requests": { "branch_prefix": "request/", "projects": "~/projects",
+                "ustabasi": "@checkout/ustabasi/bin/ustabasi",
+                "ustabasi_config": "~/projects/.ustabasi/config.json", "aliases": [] },
+  "disk":     { "floor_gb": 50, "warn_pct": 80, "stop_pct": 120 },
+  "memory":   { "language": "English", "model": "sonnet",
+                "author": "Memory keeper", "email": "memory-keeper@localhost" },
+  "schedule": { "update_seconds": 900, "disk_seconds": 3600, "health": "04:00", "memory": "03:30" },
+  "brain":    { "rules_file": "rules.md" },
+  "legacy":   { "agents": [], "files": [] }
+}
+```
+
+- `~` is the admin's home; `@checkout` is `admin.checkout`, which defaults to
+  the main checkout `divan-people` runs from.
+- `admin.loopback_ports` are the admin's own loopback doors (the link door
+  and its carrier, gateways that hold a service token, cloudflared's metrics,
+  the team door); `divan-person check` makes sure no person reaches them.
+- `people.first_port..last_port`, `admin.daemon_port` and `door.port` must
+  lie inside `firewall.guard_ports`, the range the firewall divides.
+- `people.default_lang` (`en`, `tr`, empty by default) is written as
+  `default_lang` into a new person's `config.toml`: the language their panel and
+  app open in until they pick one. People already set up keep their own file.
+- `requests.aliases` installs `divan-request` under more names, for agents
+  whose rules still name an older command.
+- `legacy` is for moving a computer that was set up by hand: `agents` are
+  `com.divan.*` LaunchAgents of the admin's that the new jobs replace (stopped,
+  their plists kept in `paths.state/legacy-agents`), and `files` are
+  `{"from", "to"}` state files carried over once (the record of which requests
+  the admin was already told about, say).
+
+Every value is checked against a pattern before it is used, and one that does
+not fit stops the install with the field's name: paths are plain absolute
+paths, ports are ports, names are names. No value can carry a quote or a
+newline.
+
+### messages.json
+
+The words, in the site's language. English is used for any key the pack
+leaves out, so an English site needs no file at all. `{name}` fields are
+filled in by the code. The keys are those of
+[examples/site/messages.json](examples/site/messages.json): `health.*` and
+`disk.*` (the admin's phone) and `clean.*` (the disk clean-up chat a person's
+own agent gets, with `clean.asked_marker`, the words that show the agent asked
+the person something).
+
+## Root's copy, and why
+
+The root helpers never read the pack. `divan-people install`, run with sudo,
+checks the pack and writes `/etc/divan-people/site.conf` (one `KEY='value'`
+line per setting) and `/etc/divan-people/messages.json`, root-owned; the
+helpers source or read that copy, and only when root owns it and its folder
+and nobody else may write either. The admin's account is the one an agent
+works in, unattended: if the pack itself were read by root, an agent that
+edited it could change what root does. This way a change to the pack changes
+root's behaviour only through a sudo the admin typed. The admin's jobs read
+the same copy, so they and the helpers always agree; the files that are data
+rather than settings (`doors.json`, `repos.conf`, `limits.conf`) are read
+live from the pack.
+
+## Installing and upgrading
+
+From the admin's own checkout:
+
+```bash
+mkdir -p /Users/Shared/divan && cp -R my-site /Users/Shared/divan/site
+chmod -R go-rwx /Users/Shared/divan/site
+python3 ops/people/divan-people site                 # the pack, checked, as site.conf would say it
+python3 ops/people/divan-people install --check      # what install would change; changes nothing
+sudo python3 ops/people/divan-people install         # does it, and prints each change
+sudo /usr/local/sbin/divan-person add mira           # a person
+```
+
+`install` is idempotent: every step looks before it changes, prints
+`changed: ...` for what it did, and a second run prints `nothing to change`.
+The root steps run as root; the admin's part (the brain, the LaunchAgents, the
+legacy moves) is run as the admin, through `sudo -u`, so root never writes into
+a home. When the firewall's rules change it reloads them and then makes sure
+the admin's own daemon still answers on the tailnet; if it does not, the rules
+come out again and the install fails.
+
+Upgrades arrive the usual way. The admin's checkout follows `main` through the
+Divan updater, and the admin's jobs run from it, so a change to them is live on
+their next run. `update-people.sh` then mirrors that commit into the shared
+code and restarts people. The root helpers are copies, and nothing unattended
+may write a file root runs, so for them `update-people.sh` runs
+`divan-people install --check --brief` on every pass and logs, once, which
+helper fell behind; the admin runs `sudo ... install` again. A new
+`divan-serve` restarts every person's daemon, since it takes effect at a
+start.
+
+## Day to day
+
+```bash
+sudo divan-person list                       # name port state listening-addresses
+sudo divan-person check NAME                 # the isolation probes, as NAME
+sudo divan-person door NAME TEAM AUD MAIL    # let them in from outside (and add them to doors.json)
+python3 ops/people/divan-people requests list --new
+python3 ops/people/divan-people requests approve NAME/ID
+```
+
+A person's agent prototypes on a clone of a mirror, shows it with a preview
+link, and only when the person asks for it sends `divan-request send`. The
+admin hears about it in their own Hermes chat the moment it lands, and
+`approve` imports the branch as `<branch_prefix><person>-<id>` of the admin's
+clone and files an Ustabasi ticket; the person hears the answer in theirs.
+
+## Testing
+
+`sh scripts/check.sh people` runs `ops/people/tests/run.sh`: port allocation
+and firewall rules (a daemon's port and port + 1), `DIVAN_KEYCHAIN`, the
+browser wrapper, the site pack's checks, the whole request flow against a
+`file://` remote, the team door against stand-in daemons and Access keys, and
+`install` under a prefix, twice. No sudo, no launchctl, no network. It needs
+macOS, so it runs here and not on CI.

@@ -1,0 +1,47 @@
+{
+  "about": "Saltmarsh Studio's shared Mac: one Divan per person. A made-up company; see docs/MULTIUSER.md.",
+  "admin": {
+    "user": "ada",
+    "checkout": "~/projects/divan",
+    "daemon_port": 8790,
+    "loopback_ports": [8792, 8793, 8895],
+    "browser_ports": [9222]
+  },
+  "people": { "group": "divanpeople", "first_port": 8801, "last_port": 8899 },
+  "paths": {
+    "code": "/opt/divan",
+    "hermes": "/opt/hermes",
+    "brain": "/opt/brain",
+    "browsers": "/opt/browsers",
+    "chrome_app": "/opt/browsers/chrome/mac_arm-158.0.8127.88/chrome-mac-arm64/Google Chrome for Testing.app",
+    "repos": "/opt/repos",
+    "requests": "/opt/divan-requests",
+    "documents": "/Users/Shared/saltmarsh/documents",
+    "memory_inbox": "/Users/Shared/saltmarsh/inbox/memory",
+    "state": "~/.divan/people",
+    "hermes_source": "~/.hermes/hermes-agent"
+  },
+  "firewall": {
+    "guard_ports": "8790:8899",
+    "devtools_ports": "9222:9229",
+    "browser_base": 20000,
+    "browser_span": 100,
+    "browser_ports": "20000:29999",
+    "uid_min": 502,
+    "uid_max": 599,
+    "tailnet_probe_ports": [22, 80, 443, 445, 3389, 5900, 8790]
+  },
+  "door": { "port": 8895 },
+  "requests": {
+    "branch_prefix": "request/",
+    "projects": "~/projects",
+    "ustabasi": "@checkout/ustabasi/bin/ustabasi",
+    "ustabasi_config": "~/projects/.ustabasi/config.json",
+    "aliases": []
+  },
+  "disk": { "floor_gb": 50, "warn_pct": 80, "stop_pct": 120 },
+  "memory": { "language": "English", "model": "sonnet", "author": "Memory keeper", "email": "memory-keeper@localhost" },
+  "schedule": { "update_seconds": 900, "disk_seconds": 3600, "health": "04:00", "memory": "03:30" },
+  "brain": { "rules_file": "rules.md" },
+  "legacy": { "agents": [], "files": [] }
+}

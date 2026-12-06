@@ -280,8 +280,8 @@ group('a sign-in is seen expiring before it expires');
     has(drawn.body, 'expires in 12 days', 'Renew')
     && anyStyle(drawn.body, (d) => d.background === v('amberBg')),
     words(drawn.body).slice(300, 1200));
-  ok('…and the row of pages under Accounts carries how many want a person',
-    /Sign-ins<\/span><i class="dv-dot dv-dot--ask"/.test(drawn.drawer),
+  ok('…and the Accounts tab carries that it wants a person',
+    /Accounts<i class="dv-dot dv-dot--ask"/.test(drawn.drawer),
     words(drawn.drawer).slice(0, 200));
 }
 
@@ -349,7 +349,8 @@ group('Terminals and Remote screen: the frames’ chrome, today’s behaviour');
     && !/<select/.test(screen.body),
     words(screen.body).slice(0, 160));
 
-  const source = src('src/screens/Screen.tsx');
+  // The words are in the panel's string table since the panel speaks more than English.
+  const source = src('src/screens/Screen.tsx') + src('src/lib/i18n.ts');
   ok('…and the line W15 draws under the picture says what the link is doing while it is live',
     ['live screen', 'latency ', 'quality auto', 'no audio'].every((w) => source.includes(w))
     && !has(screen.body, 'live screen'),
