@@ -1093,10 +1093,12 @@ class Board:
                        started_at: Any = None) -> dict:
         """A product, with its branches, its repositories and what it is.
 
-        **The only thing on this computer that writes a row into `projects`.**
-        Nothing derives a product from a folder any more: the mirror files the
-        work it finds and a product exists because somebody said it does, which
-        is this call and the one request that reaches it.
+        **The only thing on this computer that makes a product.** Nothing
+        derives one from a folder any more: the mirror files the work it finds
+        and a product exists because somebody said it does, which is this call
+        and the one request that reaches it. (A person's daemon on a shared Mac
+        also keeps copies of the company's, which the admin made this way:
+        `adopt_company`.)
 
         Everything past the name is optional and stays empty on the four
         products that predate it. `kind` is a word (`PROJECT_KINDS` is the list

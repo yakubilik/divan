@@ -1087,16 +1087,18 @@ async def wire() -> None:
     # nobody had decided on and one called "unfiled". A poll now writes cards and
     # the marks on them, and nothing else at all.
 
-    # Said once at the source, because it is the rule and not an outcome: two
-    # places in that module put a row in `projects`, and a third one appearing is
-    # this whole behaviour coming back by a different route.
+    # Said once at the source, because it is the rule and not an outcome: three
+    # places in that module put a row in `projects`, and a fourth one appearing is
+    # this whole behaviour coming back by a different route. The third is a
+    # person's daemon keeping the company's products, which the admin made: a
+    # copy of products somebody decided on, never one read off a folder.
     tree = ast.parse(Path(divan.__file__).read_text())
     writers = sorted({n.name for n in ast.walk(tree)
                       if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                       and "INSERT INTO projects" in ast.unparse(n)})
-    check("only two things in the module write a project row: the create, and the"
-          " migration that seeds the holding place", writers,
-          ["_seed_unfiled", "create_project"])
+    check("only three things in the module write a project row: the create, the"
+          " migration that seeds the holding place, and the company's copies", writers,
+          ["_seed_unfiled", "adopt_company", "create_project"])
 
     bare = fresh_db("bare")
     bare_host = Host(bare)
