@@ -116,9 +116,10 @@ async def main():
         check([e["event"] for e in ev] == ["message.assistant"],
               "a new request is exactly one message in the home chat of the admin's Hermes, on its side", ev)
         check(srv.db.get_chat(home)["agent_id"] == "user:hermes", "  the chat is Hermes's")
-        text = ev[0]["data"]["text"] if ev else ""
-        check(ev and ev[0]["data"]["origin"]["kind"] == "notice" and ev[0]["data"]["origin"]["title"] == "Production requests",
-              "  said as a notice, titled", ev and ev[0]["data"]["origin"])
+        text = ev[0]["data"].get("text", "") if ev else ""
+        origin = (ev[0]["data"].get("origin") or {}) if ev else {}
+        check(origin.get("kind") == "notice" and origin.get("title") == "Production requests",
+              "  said as a notice, titled", origin)
         check("from ayse, for shop" in text and "\"Dark mode\"" in text and "teachers who work at night" in text,
               "  saying who asked, for which repo and what they want", text)
         check(all(f"requests {verb} {one}" in text for verb in ("show", "approve", "reject")),
