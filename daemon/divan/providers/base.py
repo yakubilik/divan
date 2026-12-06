@@ -121,6 +121,10 @@ class Provider(ABC):
         # process that ran them goes. A provider that runs nothing in the
         # background never calls it.
         self.on_tasks: Callable[[list[dict]], Awaitable[None]] | None = None
+        # The text of the person's last own message in the chat, read when a
+        # provider wants to know which language they write in. Filled by the
+        # session.
+        self.last_said: Callable[[], str | None] | None = None
         # The definition the chat came with, kept for when what would replace
         # it cannot be had; and one attach at a time.
         self._pack_prompt = cfg.agent_prompt
