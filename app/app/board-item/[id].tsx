@@ -102,22 +102,27 @@ function Item({ host, snap, item, detail }: {
   // ── the keyboard: the foot rides on it, and what is typed into is in view ──
   const [typing, setTyping] = useState(false);
   const page = useRef<ScrollView>(null);
-  const pageHeight = useRef(0);
+  const seen = useRef({ offset: 0, height: 0, up: false });
   const asked = useRef({ y: 0, height: 0 });
   const focus = useRef<'comment' | 'reply' | null>(null);
+  const toReply = (animated: boolean) => {
+    page.current?.scrollTo({ y: Math.max(0, asked.current.y + asked.current.height + 12 - seen.current.height), animated });
+  };
   useEffect(() => {
     const subs = [
       Keyboard.addListener('keyboardWillShow', () => setTyping(true)),
-      Keyboard.addListener('keyboardWillHide', () => setTyping(false)),
+      Keyboard.addListener('keyboardWillHide', () => { setTyping(false); seen.current.up = false; }),
       Keyboard.addListener('keyboardDidShow', () => {
+        seen.current.up = true;
         if (focus.current === 'comment') page.current?.scrollToEnd({ animated: true });
-        if (focus.current === 'reply') {
-          page.current?.scrollTo({ y: Math.max(0, asked.current.y + asked.current.height + 12 - pageHeight.current), animated: true });
-        }
+        if (focus.current === 'reply') toReply(true);
       }),
     ];
     return () => subs.forEach((s) => s.remove());
   }, []);
+
+  /** Said from here just now: the activity goes to it when it arrives. */
+  const sent = useRef(false);
 
   // ── the question ──
   const heldQuestion = useRef<string | null>(null);
@@ -128,11 +133,12 @@ function Item({ host, snap, item, detail }: {
   const answer = async (text: string) => {
     if (busy || !text.trim()) return;
     setBusy('answer');
+    sent.current = true;
     try {
       await writeBoard(host, 'board.answer', { item_id: item.id, text: text.trim() });
       setDraft(replyKey, { text: '' });
       Keyboard.dismiss();
-    } catch (e) { refused(e); } finally { setBusy(null); }
+    } catch (e) { sent.current = false; refused(e); } finally { setBusy(null); }
   };
 
   const decide = async (decision: 'approve' | 'reject', note?: string) => {
@@ -177,7 +183,6 @@ function Item({ host, snap, item, detail }: {
   const list = useRef<ScrollView>(null);
   const at = useRef({ offset: 0, height: 0, content: 0 });
   const last = useRef<string | null>(null);
-  const sent = useRef(false);
   const toEnd = (animated: boolean) => {
     at.current.offset = Math.max(0, at.current.content - at.current.height);
     list.current?.scrollToEnd({ animated });
@@ -202,7 +207,14 @@ function Item({ host, snap, item, detail }: {
       <ScrollView ref={page} style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }}
         keyboardShouldPersistTaps="handled" bounces={false}
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-        onLayout={(e) => { pageHeight.current = e.nativeEvent.layout.height; }}>
+        scrollEventThrottle={16} onScroll={(e) => { seen.current.offset = e.nativeEvent.contentOffset.y; }}
+        onLayout={(e) => {
+          // A comment that grows a line takes it from the page: what was just
+          // above the box stays there.
+          const took = seen.current.height - e.nativeEvent.layout.height;
+          seen.current.height = e.nativeEvent.layout.height;
+          if (seen.current.up && took) page.current?.scrollTo({ y: Math.max(0, seen.current.offset + took), animated: false });
+        }}>
         <View key="head" style={{ paddingHorizontal: 20, paddingTop: 8, gap: 12 }}>
           <Text mono style={{ fontSize: 12.5, color: t.ink3 }}>{item.ref}</Text>
           <Text accessibilityRole="header" selectable
@@ -216,7 +228,12 @@ function Item({ host, snap, item, detail }: {
         </View>
 
         {question != null && (
-          <View key="question" onLayout={(e) => { asked.current = e.nativeEvent.layout; }}
+          <View key="question"
+            onLayout={(e) => {
+              const grew = e.nativeEvent.layout.height > asked.current.height;
+              asked.current = e.nativeEvent.layout;
+              if (grew && seen.current.up && focus.current === 'reply') toReply(false);
+            }}
             style={{ marginTop: 18, marginHorizontal: 15 }}>
             <Card ring="amber" inset={false} style={{ padding: 15, gap: 12 }}>
               {!!question && <Text selectable style={{ fontSize: 15.5, lineHeight: 15.5 * 1.45, fontWeight: '500' }}>{question}</Text>}
