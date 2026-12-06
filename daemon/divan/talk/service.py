@@ -24,6 +24,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from . import codec as codecs
 from . import hold as holds
 from . import models, policy, wire
+from .dictation import DictationCall
 from .enginelink import EngineCall, EngineLink
 from .phrases import RULES, Phrases, faithful
 from . import talker as talker_mod
@@ -966,6 +967,7 @@ class TalkService:
         self.server, self.home = server, home
         self._link: EngineLink | None = None
         self.calls: dict[str, TalkCall] = {}
+        self.dictations: dict[str, DictationCall] = {}
         self.log_path = home / "logs" / "talk.jsonl"
         self.hold = holds.HoldStore(home)
 
@@ -986,6 +988,10 @@ class TalkService:
         for call in list(self.calls.values()):
             if call.dev.id not in self.server.cfg.devices:
                 await call.end("revoked")
+                gone += 1
+        for d in list(self.dictations.values()):
+            if d.dev.id not in self.server.cfg.devices:
+                await d.end("revoked")
                 gone += 1
         return gone
 
@@ -1018,6 +1024,9 @@ class TalkService:
             hello = json.loads(await asyncio.wait_for(ws.receive_text(), 10))
             if hello.get("t") != "hello":
                 raise ValueError("no hello")
+            if hello.get("mode") == "dictate":
+                await self._dictate(ws, dev, hello)
+                return
             call = self.calls.get(str(hello.get("resume") or ""))
             if call is not None and (call.closing or call.dev.id != dev.id):
                 call = None
@@ -1055,7 +1064,47 @@ class TalkService:
             if call is not None:
                 call.detach(ws)
 
+    async def _dictate(self, ws: WebSocket, dev, hello: dict) -> None:
+        """A dictation on this socket (dictation.py): words back, nothing said.
+        A phone dictates into one box at a time; an older dictation of the same
+        phone is over."""
+        for old in [d for d in self.dictations.values() if d.dev.id == dev.id]:
+            await old.end("replaced")
+        d = DictationCall(self, dev, hello)
+        self.dictations[d.id] = d
+        d.ws = ws
+        t0 = time.monotonic()
+        try:
+            await d.start()
+        except RuntimeError as exc:
+            log.warning("dictation refused: %s", exc)
+            await d.tell("error", message=str(exc))
+            await d.end("engine")
+            return
+        await d.tell("ready", call=d.id, codec=d.codec, up_rate=wire.UP_RATE, frame_ms=wire.FRAME_MS,
+                     lang=d.lang, mode="dictate", v=wire.VERSION, open_ms=int((time.monotonic() - t0) * 1000))
+        try:
+            await d.from_phone(ws)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await d.end("lost" if not d.closing else d.closing)
+
+    async def warm(self) -> str | None:
+        """Keep the engine loaded while the daemon runs (`talk_resident`), so
+        a dictation opens on a warm model. Called at start and once a minute:
+        an engine that died is started again before somebody taps the mic."""
+        cfg = self.server.cfg
+        if not getattr(cfg, "talk", False) or not getattr(cfg, "talk_resident", True):
+            return None
+        if not can_run(getattr(cfg, "talk_engine", "") or ""):
+            return None
+        self.link.resident = True
+        return await self.link.warm()
+
     async def stop(self) -> None:
+        for d in list(self.dictations.values()):
+            await d.end("shutdown")
         for call in list(self.calls.values()):
             await call.end("shutdown")
         if self._link is not None:

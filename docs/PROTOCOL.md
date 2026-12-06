@@ -510,6 +510,7 @@ refused with `background_chat` when that, or `chat_id`, is a routine's own run.
 | `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, a character `agent.looks` does not list), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
 | `agent.looks` | – | `{version, looks: [{id, label, posed, head, poses}]}` — every look an agent can be drawn as: the daemon's defaults with this computer's own pack over them ([AGENT-ART.md](AGENT-ART.md)), in the order a new agent is given one. `poses` maps a pose to a file name: `face` always, and for a `posed` look `front` (thinking), `back` (a routine running) and `walk-front` (news) where it has them; a client draws `face` for a pose a look lacks. `head` is the file for a face in a list. `version` changes whenever the pack does: a client keeps the pictures by it, and asks for the list again with the roster |
 | `resident.home` | `{agent_id \| chat_id, account_id?, provider?}` | `{resident, chat_id}` — the agent's home chat, opened (and the agent made a resident) the first time |
+| `resident.notice` | `{agent_id, title, text, key?}` | `{chat_id, seq, posted}` — words this computer has for the owner (a new production request, from `divan-people requests notify`), said by the agent in its home chat as a message of its own, without a turn: delivered the way a routine's report is (below), with `origin` `{kind: "notice", title, key?}` and a `segment` of 2000000 or more. Answered once it is written; a turn running in the home chat is waited for up to a minute first. The same `key` again in that chat posts nothing and answers `posted: false` with the first one's `seq`, so a caller that lost the answer asks again safely. `text` is 1-20000 characters, `title` one line of at most 120; no control characters but line breaks and tabs, and no format characters (`bad_notice`). Refused from a routine's own run chat (`background_chat`) |
 | `resident.set` | `{agent_id \| chat_id, proactivity?, quiet_hours?, paused?}` | `{resident}` — `proactivity` is `off`, `low`, `normal` or `high`: `off` stops checks and leaves tasks, the others set how high the bar for reporting is. `quiet_hours: "off"` or null clears them. `paused` stops every routine. `bad_proactivity`, `bad_quiet_hours` |
 | `agent.remove_resident` | `{agent_id}` | `{removed}` — an agent off the roster with its routines; a panel-made agent's definition is deleted too. Its home chat stays as an ordinary chat, unpinned |
 | `agent.get` | `{agent_id}` | `{agent_id, label, description, character, color, persona, editable}` — what an agent's sheet edits. `persona` is the personality as the person wrote it; `editable` is false for an agent not made on this panel (installed, shared, or a person's own file), which is shown and not changed |
@@ -545,7 +546,8 @@ the run id, so it never joins a bubble a turn is writing, and whose `origin` is
 for a turn running there to end first) and a push goes out with
 `kind: "done"` and the chat's id, no words of the report in it. The next
 message to the home chat is sent to the agent with what was delivered since
-its last turn in front of it.
+its last turn in front of it; a notice (`resident.notice`) is in that list
+too, marked as this computer's words rather than the agent's.
 
 Events:
 
@@ -593,6 +595,8 @@ says what it is *about*, and the phone routes on that:
 | key | what a tap opens |
 |---|---|
 | `chat_id` (with `kind` `approval` or `done`) | that chat |
+| `kind` `handover`, with `chat_id`, `handover_id` and `reason` | that chat, scrolled to the handover's card (see *Handovers*) |
+| `kind` `captcha`, with `captcha_id` and `reason` (no `chat_id`) | the full-screen handover view, titled and masked for its `reason`: a check the computer's own sign-in hit |
 | `ticket_id`, or `ticket` | that ustabasi ticket |
 | `device_id` | which pairing it was sent to — a phone paired to two computers switches to the one that actually has the chat rather than opening it against whichever one it happens to be connected to |
 | `kind` `tunnel_new_address` or `tunnel_locked` | nothing — it is about the tunnel's door, not a chat, and the body says which device or which address (`docs/TUNNEL.md`) |
@@ -632,6 +636,8 @@ than on the list.
 | `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
 | `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
+| `handover.open` | ✓ | `{handover_id, reason, url, title, deadline}` — an agent of this chat ran `divan handover` and waits on a person (see *Handovers*). `reason` is `captcha`, `login` or `code`; `url` is the tab's address without its query or fragment |
+| `handover.closed` | ✓ | `{handover_id, reason, state}` — it is over. `state` is `done`, `cancelled`, `timeout`, or `dropped` when the daemon stopped while it was open (written by the next start, once) |
 | `hermes.review` | ✓ | `{scopes, actions}` — Hermes Agent's review after a turn ran (`docs/hermes.md`). `scopes` is what it reviewed (`memory`, `skills`); `actions` is what it changed, in Hermes's own words, empty when it changed nothing or could not run |
 | `pool.updated` | – | `{settings, accounts}` — someone changed the pool from another device |
 | `update.available` | – | the whole of `update.status` — the daemon holds the fetch loop and says so when it finds this computer behind, or its panel stale |
@@ -675,6 +681,55 @@ CLI's task type (`local_agent`, `local_bash`, `local_workflow`, …). `bg` is em
 the CLI closes and when the daemon starts. A row is lit, worst news first: awaiting
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
+
+## Handovers
+
+An agent whose browser needs a person runs `divan handover` and blocks:
+
+    divan handover --reason captcha|login|code [--url-match S] [--port N]
+                   [--selector CSS] [--until url:SUBSTR|selector:CSS|gone] [--timeout S]
+
+`captcha` is the captcha box alone; `login` is a site's sign-in page, where the
+person types their own password; `code` is a page asking for a one-time code
+(an authenticator app's, an e-mail's). A login or a code is the visible page,
+closing in on the input field that has the focus once one has it. It is over
+when `--until` holds (the address contains `SUBSTR`, an element matches `CSS`,
+or for `gone` the box goes); without it a captcha ends when its box goes or the
+page holds its token, and a login or a code when the page leaves the address it
+was opened at. A `url:` match the opening address already has
+(`/login?next=/home` for `url:/home`) does not count: then only another page
+with `SUBSTR` in its own path, not its query, ends it. The command prints `outcome: done`, `cancelled` or `timeout` and
+exits 0 only for `done`. What the person typed goes to the page and nowhere
+else: not into an answer, an event, the daemon's log or the command's output.
+`divan captcha` is the older name of `--reason captcha` and keeps its `--url`
+and `--whole`.
+
+Everything goes through the browser's DevTools port (`captcha.py`):
+screenshots with a clip, `Input.dispatchMouseEvent`, `Input.insertText` and
+`Input.dispatchKeyEvent`. `Runtime.enable` is never sent, and a touch lands
+only inside the region the phone was shown.
+
+| request | data | answer |
+|---|---|---|
+| `handover.open` | `{reason?, port?, url_match?, selector?, until?, whole?, timeout_s?, wait?}` | the handover, below; with `wait`, answered only when it ended. The command's own call; `chat_id` is taken from its `DIVAN_CHAT_ID` |
+| `handover.list` | `{}` | `{handovers: [handover]}` — the open ones |
+| `handover.frame` | `{id, width?, viewer?}` | `{state, jpeg, w, h, frame, reason?, focus?}`, or `{state, same: true, frame}` when this view already has that picture, or `{state}` once closed. `viewer` is the asking view's own key (a card, a full screen, the card again after a reopen; a new one each time a view starts asking), so a new view of a still page is sent its picture; without it the view is the device, as for app builds from before it, and a device that has not asked for 3 s is sent the picture again. `w`/`h` are the region shown, in CSS pixels. For a login or a code, `focus` is the focused field in 0..1 across the region and whether it is a password field (`{x, y, w, h, secret}`), or null; never its value |
+| `handover.input` | `{id, actions, frame?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab"}` |
+| `handover.finish` | `{id, cancel?}` | the handover — the person says it is done (or gives up) before the page does |
+
+A handover is `{id, chat_id, reason, url, title, state, outcome, created,
+deadline}`; `state` is the desk's own (`open`, `solved`, `gone`, `cancelled`,
+`timeout`) and `outcome` what the agent is told (`done`, `cancelled`,
+`timeout`, null while open).
+
+The `captcha.open`, `captcha.list` (`{captchas: [...]}`), `captcha.frame`,
+`captcha.input` and `captcha.finish` requests are the same five under their
+older names, and every handover is still announced with the `captcha` event
+(`{what: "open"|"closed", ...handover}`, not durable) for app builds from
+before the card. A handover in a chat is in that chat's event log as
+`handover.open` / `handover.closed`, which is what the app draws its card from;
+one with no chat (a check claude.ai put up during the computer's own sign-in)
+has only the `captcha` event and a `captcha` push.
 
 ## Widgets
 
@@ -772,6 +827,44 @@ Rules for a client:
   reported; the daemon ignores `played` for one it knows was cut.
 * **Come back.** A socket that closes without `bye` is a network that blinked:
   dial again with `resume`, and keep the microphone open meanwhile.
+
+### Dictation
+
+The same socket and the same audio carry dictation into a text box
+(`daemon/divan/talk/dictation.py`; docs/TALK.md, "Dictation"). A `hello` with
+`mode: "dictate"` opens one instead of a call: nothing is said back, no
+answering model is started, and the computer only sends words.
+
+    {t: "hello", v: 1, mode: "dictate", lang, codecs, chat_id?}
+
+`chat_id` is the chat the words are for; its title and the computer's projects
+are given to the recogniser as names to spell. A phone dictates into one box
+at a time: a second dictation from the same device ends the first
+(`replaced`). A dictation is not taken up again after a lost socket; there is
+no `resume`. It needs `talk: true` in `host.status`, like a call.
+
+Phone to daemon: audio frames as in a call (up, 16 kHz), and
+
+| `t` | fields | meaning |
+|---|---|---|
+| `end` | | the microphone was tapped off. What is being said is finished at once; every final phrase follows, then `done` |
+| `ping` | `{n}` | answered with `pong {n}` |
+| `bye` | | stop now, without the last words |
+
+Daemon to phone:
+
+| `t` | fields | meaning |
+|---|---|---|
+| `ready` | `{call, codec, up_rate, frame_ms, lang, mode: "dictate", v, open_ms}` | audio may flow; `open_ms` is how long the daemon took to open it |
+| `state` | `{s}` | `hearing` while a phrase is being spoken, `listening` between phrases |
+| `words` | `{n, text, final, eos_t?, dropped?}` | words of phrase `n` (1, 2, ... in the order spoken). `final: false` is a preview of a phrase still being spoken, replaced by the next one for the same `n`. `final: true` is the phrase's text, sent once and in order; `eos_t` is the capture-clock time its speech ended, and an empty `text` with `dropped` is a phrase that held no words (`noise_phrase`, `no_speech`, `too_short`, ...) |
+| `done` | `{phrases}` | after `end`: every final has been sent; the socket closes |
+| `error` | `{message}` | the dictation cannot go on (the talk engine is missing or of an older version); the socket closes |
+
+Rules for a client: a final is never replaced, so text built from finals
+stays as it is and only the previews after it change. Frames heard before
+`ready` are worth keeping and sending once it comes, with their own `t_ms`:
+people start talking at the start sound, not when the socket is up.
 
 ## HTTP: the LAN door
 

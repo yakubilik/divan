@@ -11,7 +11,7 @@ import { buildTimeline, fileUrl, useStore, useT, type Attachment, type TimelineI
 import type { CliAccount } from '../../src/protocol';
 import { useNavGuard } from '../../src/nav';
 import { useFileDrop, type DroppedFile } from '../../modules/drop-target';
-import { getOpenChat, isProtectedChat, setChatOnScreen, setOpenChat } from '../../src/push';
+import { getOpenChat, isProtectedChat, onJumpInChat, setChatOnScreen, setOpenChat } from '../../src/push';
 import { PLACE_ROUTE } from '../../src/shell';
 import { LimitsRing } from '../../src/components/limits';
 import { em, useColors } from '../../src/theme';
@@ -34,7 +34,9 @@ import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
 import { anchorKey, nameOf, stateOf } from '../../src/roster';
+import { useDictation } from '../../src/use-dictation';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
+import { HandoverCard } from '../../src/components/handover';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
@@ -114,23 +116,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const busy = useStore((s) => s.busy[id!]);
   const conn = useStore((s) => s.conn);
   const historyDenied = useStore((s) => s.host?.historyDenied);
-  // A captcha an agent of this chat is waiting on (daemon captcha.py): a bar
-  // under the header until it is solved, asked for on open and kept current
-  // by the daemon's `captcha` events.
-  const [captchaId, setCaptchaId] = useState<string | null>(null);
-  useEffect(() => {
-    if (conn !== 'online') return;
-    let gone = false;
-    client.call<any>('captcha.list', {})
-      .then((r) => { if (!gone) setCaptchaId((r?.captchas ?? []).find((x: any) => x.chat_id === id)?.id ?? null); })
-      .catch(() => {});
-    const off = client.on((ev) => {
-      if (ev.event !== 'captcha' || ev.chat_id !== id) return;
-      if (ev.data?.what === 'open') setCaptchaId(ev.data.id);
-      else setCaptchaId((cur) => (cur === ev.data?.id ? null : cur));
-    });
-    return () => { gone = true; off(); };
-  }, [conn, id]);
+  // A finger on a handover card's picture (components/handover.tsx): the list
+  // holds still until it lifts, or a slider dragged sideways would scroll it.
+  const [held, setHeld] = useState(false);
   const linkGen = useStore((s) => s.linkGen);
   const catalog = useStore((s) => s.catalog);
   const groups = useStore((s) => s.groups);
@@ -192,6 +180,33 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     const v = Math.max(0, Math.min(1, (m + 50) / 50));
     levels.current = [...levels.current.slice(-27), v];
   }, [rec.durationMillis, recording]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The mic dictates into the box where the computer can (use-dictation.ts):
+  // a tap starts it with a sound, words appear as they are said, a second
+  // tap stops it. Holding the mic still records a voice note.
+  // Development: `?dictateFile=/path/to.wav` dictates a recording, as the
+  // call screen's `file` does (daemon/scripts/dictate_phone.py is the same
+  // thing without a phone). `&dictateTap=MS&dictateStopAfter=MS` also taps
+  // the mic MS after the screen can dictate and taps it off MS after it
+  // listens, which is how a simulator with nobody at it times the two taps.
+  const { dictateFile, dictateTap, dictateStopAfter } = useLocalSearchParams<{ dictateFile?: string; dictateTap?: string; dictateStopAfter?: string }>();
+  const dictation = useDictation({
+    chatId: id, text, setText, audioFile: __DEV__ && typeof dictateFile === 'string' ? dictateFile : null,
+    onProblem: (why) => alert(T('error'), why === 'microphone' ? T('talkNoMic') : why === 'lost' ? T('dictateLost') : T('dictateFailed', { why })),
+  });
+  const devTapped = useRef(false);
+  useEffect(() => {
+    if (!__DEV__ || !dictateTap || !dictation.available || conn !== 'online' || devTapped.current) return;
+    devTapped.current = true;
+    const t = setTimeout(() => void dictation.start(), Number(dictateTap) || 0);
+    return () => clearTimeout(t);
+  }, [dictateTap, dictation.available, conn]); // eslint-disable-line react-hooks/exhaustive-deps
+  const devStopping = useRef(false);
+  useEffect(() => {
+    if (!__DEV__ || !dictateStopAfter || dictation.phase !== 'listening' || devStopping.current) return;
+    devStopping.current = true;
+    setTimeout(() => dictation.stop(), Number(dictateStopAfter) || 0);
+  }, [dictateStopAfter, dictation.phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A transcript that fails to arrive used to leave the screen on its loading
   // skeleton for good: nothing retried, nothing said so, and `chat` stayed
@@ -332,7 +347,10 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       if (thinking?.trim()) out.push({ key: 'thinking', kind: 'thinking', data: { text: thinking.trim().slice(-240) } } as any);
       // A turn waiting on a decision is not working; the card says what it
       // is waiting for.
-      if (!items.some((i) => i.kind === 'approval' && !i.decision)) out.push({ key: 'working', kind: 'working', data: { phase } } as any);
+      // So is one waiting on the person's hands in its browser.
+      if (!items.some((i) => (i.kind === 'approval' && !i.decision) || (i.kind === 'handover' && !i.closed))) {
+        out.push({ key: 'working', kind: 'working', data: { phase } } as any);
+      }
     }
     out.push(...waiting);
     return out.reverse();
@@ -343,16 +361,25 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // answer. When even that does not hold it (further back than the first
   // page), it is not chased: the chat stays at the bottom.
   const anchored = useRef(false);
+  // A push tapped while this chat is open (a handover's card): the place it
+  // names, anchored to the same way as one the chat was opened at.
+  const [jump, setJump] = useState<{ at: string; n: number } | null>(null);
+  useEffect(() => onJumpInChat((chat, where) => {
+    if (chat !== id) return;
+    anchored.current = false;
+    setJump((j) => ({ at: where, n: (j?.n ?? 0) + 1 }));
+  }), [id]);
+  const target = jump?.at ?? at;
   useEffect(() => {
-    if (!at || anchored.current || !loaded) return;
-    const key = anchorKey(items, at, since);
+    if (!target || anchored.current || !loaded) return;
+    const key = anchorKey(items, target, jump ? undefined : since);
     const index = key ? data.findIndex((d) => d.key === key) : -1;
     if (index < 0) { if (fetched) anchored.current = true; return; }
     anchored.current = true;
     // The list is inverted: position 1 is the top of the screen, which is
     // where the message starts being read.
-    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: false }));
-  }, [at, since, loaded, fetched, items, data]);
+    requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, viewPosition: 1, animated: !!jump }));
+  }, [target, jump, since, loaded, fetched, items, data]);
   const retries = useRef(0);
   const onScrollToIndexFailed = useCallback((info: { index: number; averageItemLength: number }) => {
     // Not laid out yet: get near it by the average height, then ask again.
@@ -690,6 +717,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             alert(T('error'), errText(e?.code, e?.message));
           })} />
       );
+      case 'handover': return (
+        <HandoverCard id={item.data.handover_id} reason={item.data.reason} url={item.data.url} title={item.data.title}
+          closed={item.closed ?? null} onHold={setHeld}
+          onExpand={() => router.push({ pathname: '/captcha', params: { id: item.data.handover_id, reason: item.data.reason, rpc: 'handover' } })} />
+      );
       case 'done': return <TurnFooter cost={item.data.cost_usd} duration={item.data.duration_ms} usage={item.data.usage} stopReason={item.data.stop_reason} />;
       case 'error': return <TurnFooter error={item.data.message} />;
       case 'learned': return <LearnedNote actions={item.data.actions} />;
@@ -786,15 +818,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       </View>
 
       {conn !== 'online' && <ConnectionBanner text={T('wReconnecting')} />}
-      {!!captchaId && (
-        <Pressable onPress={() => router.push({ pathname: '/captcha', params: { id: captchaId } })}
-          style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10,
-                                     backgroundColor: c.card, borderBottomWidth: 1, borderBottomColor: c.line }, pressed && { opacity: 0.6 }]}>
-          <Text style={{ flex: 1, fontSize: 14, fontWeight: '600' }}>{T('capBanner')}</Text>
-          <Text style={{ fontSize: 14, fontWeight: '600', color: c.accent }}>{T('capOpen')}</Text>
-        </Pressable>
-      )}
-
       {(outboxRecovered || outboxError) && (
         <View accessibilityRole="alert" style={{ padding: 14, gap: 8, backgroundColor: c.card }}>
           <Text style={{ fontSize: 13, color: c.muted }}>{outboxError ? T('outStorageError', { error: outboxError }) : T('outRecovered')}</Text>
@@ -814,6 +837,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           ref={listRef}
           data={data}
           inverted
+          scrollEnabled={!held}
           keyExtractor={(it) => it.key}
           contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 12, paddingBottom: 12, gap: 12, flexGrow: 1 }}
           keyboardDismissMode="interactive"
@@ -932,6 +956,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             <TextInput
               ref={inputRef}
               value={text} onChangeText={setText} placeholder={online ? T('message') : T('noConnection')}
+              // The box is the dictation's while it runs (use-dictation.ts):
+              // a word typed now would be written over by the next one heard.
+              editable={!dictation.active}
               multiline numberOfLines={Platform.OS === 'web' ? 1 : undefined}
               style={{ fontSize: 15, paddingVertical: 4, paddingHorizontal: 8, minHeight: 26, maxHeight: 160 }}
             />
@@ -956,7 +983,16 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: c.ink }} />
                 </Pressable>
               )}
-              {canSend ? (
+              {dictation.active ? (
+                // Dictating: the mic is the stop button, whatever the box holds.
+                <Pressable key="dictating" accessibilityLabel={T('dictateStop')} onPress={dictation.stop} hitSlop={10}
+                  disabled={dictation.phase === 'finishing'}
+                  style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center', opacity: dictation.phase === 'finishing' ? 0.6 : 1 }}>
+                  {dictation.phase === 'opening' || dictation.phase === 'finishing'
+                    ? <Spinner size={16} track="rgba(255,255,255,0.35)" color="#FFFFFF" />
+                    : <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: '#FFFFFF', transform: [{ scale: dictation.phase === 'hearing' ? 1.25 : 1 }] }} />}
+                </Pressable>
+              ) : canSend ? (
                 // Its own key: the mic below is a different button, not this
                 // one with other handlers. The View is what hears the touches
                 // whatever becomes of the press (press.ts), and both reach a
@@ -974,7 +1010,11 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                   </Pressable>
                 </View>
               ) : (
-                <Pressable key="mic" accessibilityLabel={T('record')} onPress={() => void startRecording()} disabled={!online || uploading > 0} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
+                <Pressable key="mic" accessibilityLabel={dictation.available ? T('dictate') : T('record')}
+                  accessibilityHint={dictation.available ? T('dictateHold') : undefined}
+                  onPress={() => void (dictation.available ? dictation.start() : startRecording())}
+                  onLongPress={dictation.available ? () => void startRecording() : undefined}
+                  disabled={!online || uploading > 0} style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center', opacity: online ? 1 : 0.45 }}>
                   <Icon name="mic" size={22} color={c.muted} />
                 </Pressable>
               )}

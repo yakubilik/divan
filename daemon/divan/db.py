@@ -157,6 +157,7 @@ class DB:
         self.residents = residentsmod.Store(self._c, self._lock)
         self._file_unfiled()
         self._expire_orphan_approvals()
+        self._drop_orphan_handovers()
         self._migrate_deliveries(interrupted_at_start)
         # What the last process was doing when it stopped, and whether this one
         # can carry on with it. Decided here, before anything else runs: the
@@ -413,6 +414,23 @@ class DB:
             if rid and rid not in resolved:
                 self.append_event(r["chat_id"], "approval.resolved", {
                     "request_id": rid, "decision": EXPIRED, "why": "restart", "note": DROPPED_NOTE})
+
+    def _drop_orphan_handovers(self) -> None:
+        """A handover (captcha.py: a captcha, a sign-in, a code) lives in the
+        process that holds the browser for it. One still open when that
+        process ended is over — the agent's command lost its answer with it —
+        so the card is closed as `dropped` rather than left asking for hands
+        nothing is waiting on."""
+        closed = {json.loads(r["payload"]).get("handover_id") for r in self._c.execute(
+            "SELECT payload FROM events WHERE type='handover.closed'").fetchall()}
+        for r in self._c.execute(
+                "SELECT chat_id, payload FROM events WHERE type='handover.open' ORDER BY seq").fetchall():
+            data = json.loads(r["payload"])
+            hid = data.get("handover_id")
+            if hid and hid not in closed:
+                closed.add(hid)
+                self.append_event(r["chat_id"], "handover.closed", {
+                    "handover_id": hid, "reason": data.get("reason") or "captcha", "state": "dropped"})
 
     def approval_outcome(self, chat_id: str, request_id: str) -> dict | None:
         """How an approval request ended, or None if it never did (or never was)."""
@@ -916,6 +934,15 @@ class DB:
         ).fetchall()
         return [{"seq": r["seq"], "chat_id": r["chat_id"], "event": r["type"],
                  "data": json.loads(r["payload"]), "ts": r["ts"]} for r in rows]
+
+    def notice_event(self, chat_id: str, key: str) -> dict | None:
+        """The notice (`resident.notice`) said in a chat under `key`, if one was."""
+        with self._lock:
+            row = self._c.execute(
+                "SELECT * FROM events WHERE chat_id=? AND type='message.assistant' "
+                "AND json_extract(payload,'$.origin.kind')='notice' "
+                "AND json_extract(payload,'$.origin.key')=? ORDER BY seq LIMIT 1", (chat_id, key)).fetchone()
+        return self._event_row(row) if row else None
 
     def last_tool_use(self, chat_id: str, tools: tuple[str, ...]) -> int:
         """The seq of the chat's newest call of one of `tools`, 0 for none."""

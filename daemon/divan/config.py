@@ -331,6 +331,13 @@ class Config:
     # Keep what was said on a call (both sides' captions) in its talk.jsonl
     # line. Off: a call keeps no words unless whoever runs it asks.
     talk_transcript: bool = False
+    # Keep the talk engine and its models (Whisper large-v3-turbo first of
+    # all) loaded for as long as the daemon runs, so a dictation from the
+    # phone opens on a warm model instead of waiting seconds for a load.
+    # About 4 GB of memory while calls are on (docs/TALK.md, "Dictation");
+    # `false` starts the engine on the first call or dictation and lets it
+    # leave fifteen idle minutes later.
+    talk_resident: bool = True
     # The office (office.py): this computer's agents as a pixel office, from
     # the hook lines of pixtuoid's shim. Off unless set by hand: the socket is
     # per macOS user, so a second daemon under the same user (another person's
@@ -424,6 +431,7 @@ class Config:
             if isinstance(raw.get(key), str) and raw[key]:
                 setattr(cfg, key, raw[key])
         cfg.talk_transcript = raw.get("talk_transcript") is True
+        cfg.talk_resident = raw.get("talk_resident") is not False
         cfg._hand_seen = cfg._hand_values()
         cfg.devices = devices
         cfg.accounts = accounts

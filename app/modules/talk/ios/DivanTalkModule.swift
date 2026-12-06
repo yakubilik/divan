@@ -44,12 +44,16 @@ public class DivanTalkModule: Module {
       }
       let opt = TalkLine.Options(
         url: url, kind: (options["kind"] as? String) ?? "general", chatId: options["chatId"] as? String,
-        lang: (options["lang"] as? String) ?? "en", audioFile: options["audioFile"] as? String)
+        lang: (options["lang"] as? String) ?? "en", audioFile: options["audioFile"] as? String,
+        mode: (options["mode"] as? String) == "dictate" ? "dictate" : "call")
+      // Dictation is started by a tap on the chat screen, not by the call
+      // screen being ready: the call screen's gate is not its gate.
+      let gated = opt.mode != "dictate"
       let generation = self.q.sync { self.startGeneration }
       let begin = { [weak self] in
         guard let self else { return }
         self.q.async {
-          guard self.startAllowed, self.startGeneration == generation else {
+          guard !gated || (self.startAllowed && self.startGeneration == generation) else {
             promise.reject("cancelled", "the call screen is no longer ready")
             return
           }
@@ -76,7 +80,7 @@ public class DivanTalkModule: Module {
           promise.resolve(new.id)
         }
       }
-      guard self.q.sync(execute: { self.startAllowed }) else {
+      guard !gated || self.q.sync(execute: { self.startAllowed }) else {
         promise.reject("cancelled", "the call screen is not ready")
         return
       }
@@ -104,6 +108,18 @@ public class DivanTalkModule: Module {
       }
       target?.stop()
     }
+
+    /// Dictation: the stop tap. The line plays its stop sound, waits for the
+    /// computer's last words and ends; a call's line ignores it.
+    Function("end") { (id: Int?) in
+      let target: TalkLine? = self.q.sync {
+        guard let l = self.line, id == nil || l.id == id else { return nil }
+        return l
+      }
+      target?.end()
+    }
+    /// The start and stop sounds, decoded ahead of the first tap.
+    Function("setCues") { (start: String, stop: String) in Cues.load(start: start, stop: stop) }
 
     Function("setMuted") { (on: Bool) in self.current()?.setMuted(on) }
     Function("setSpeaker") { (on: Bool) in self.current()?.setSpeaker(on) }
