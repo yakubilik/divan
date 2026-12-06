@@ -5,12 +5,13 @@
  *     CHROME=/path/to/chrome node scripts/test-chatcontrols-ui.mjs
  *
  *  The head holds the chat's name, Details and the menu and nothing of the
- *  settings. Under the box, at 1440 pixels, the sign-in, the model, the
- *  effort, the permission mode, the folder and the plan's ring are one line,
- *  right-aligned under the box, words without a frame — with the question
- *  windows open beside the chat and with them closed. Bypass reads in the
- *  warning colour. A real press on each opens the editor it opened from the
- *  head, and the ring's card opens upwards inside the window. While a
+ *  settings. Under the box, at 1440 pixels, one button saying the model and
+ *  the plan's ring are one line, right-aligned under the box, words without a
+ *  frame — with the question windows open beside the chat and with them
+ *  closed. A press on the button lists the sign-in, the model, the effort, the
+ *  permission mode and the folder above it, bypass in the warning colour, and
+ *  a real press on each row opens its editor; the ring's card opens upwards
+ *  inside the window. While a
  *  dictation runs, the line says so at its left and the settings keep their
  *  place. At 390 pixels the row wraps inside the box and nothing runs out of
  *  it. The small box of a question's window has no line under it.
@@ -25,7 +26,7 @@ const b = await launch('chatcontrols-ui');
 const shots = process.env.USTABASI_SHOTS || join(b.build, 'shots');
 mkdirSync(shots, { recursive: true });
 const CHAT = '/chats/c1';
-const ORDER = 'account_id,model,effort,perm_mode,cwd,limits';
+const ORDER = 'model,limits';
 const LABEL = { account_id: 'Account', model: 'Model', effort: 'Effort', perm_mode: 'Permission mode', cwd: 'Project folder' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -129,11 +130,10 @@ try {
     ok('the head is the name, Details and the menu: none of the settings in it',
       JSON.stringify(l.head) === JSON.stringify(['Webhook retry policy', 'Quire', 'Details', 'Chat menu']) && !l.headSettings,
       JSON.stringify(l.head));
-    ok('under the box: the sign-in, the model, the effort, the mode, the folder, the ring — in that order, as they are read',
+    ok('under the box: the model button, then the ring',
       l.items.map((it) => it.f).join(',') === ORDER && leftToRight(l) && l.row.t >= l.box.b && l.foot.t >= l.box.b,
       brief(l));
-    ok('…saying what they are', /claude-opus-5/.test(l.items[1].text) && l.items[2].text === 'high'
-      && l.items[3].text === 'default' && l.items[4].text === '…/projects/quire', l.items.map((it) => it.text).join(' | '));
+    ok('…the button saying the model by name', /^Opus 5/.test(l.items[0].text), l.items.map((it) => it.text).join(' | '));
     ok('words, not chips: no frame and no fill', l.items.filter((it) => it.f !== 'limits').every((it) => it.border === 0
       && it.fill === 'rgba(0, 0, 0, 0)') && l.items.find((it) => it.f === 'limits').border === 0,
       l.items.map((it) => `${it.f}:${it.border}/${it.fill}`).join(' | '));
@@ -155,21 +155,36 @@ try {
     }
     await b.shot(join(shots, mobile ? 'chat-settings-narrow.png' : 'chat-settings.png'), width, mobile);
 
-    // Bypass, in the warning colour; the default mode in the quiet one.
+    // The list: every setting, above the button, inside the window.
+    const rowsOf = () => b.evaluate(`const m = document.querySelector('[data-chat-controls] [data-chat-settings-menu]');
+      if (!m) return null; const r = m.getBoundingClientRect();
+      return { box: { l: r.left, r: r.right, t: r.top, b: r.bottom },
+        rows: [...m.querySelectorAll('[data-chat-field]')].map((el) => { const q = el.getBoundingClientRect();
+          return { f: el.dataset.chatField, text: el.textContent, colour: getComputedStyle(el.lastElementChild).color,
+            box: { l: q.left, r: q.right, t: q.top, b: q.bottom } }; }) };`);
+    const openList = async () => { await press((await layout()).items.find((it) => it.f === 'model').box); return rowsOf(); };
+    let list = await openList();
+    const button = (await layout()).items.find((it) => it.f === 'model').box;
+    ok('a press lists the sign-in, the model, the effort, the mode and the folder',
+      list?.rows.map((r) => r.f).join(',') === 'account_id,model,effort,perm_mode,cwd', JSON.stringify(list?.rows.map((r) => r.f)));
+    ok('…over the button, inside the window', !!list && list.box.b <= button.t + 0.5 && list.box.t >= 0 && list.box.l >= 0
+      && list.box.r <= l.width, JSON.stringify({ list: list?.box, button }));
+    ok('…each saying its value', /high/.test(list.rows[2].text) && /default/.test(list.rows[3].text)
+      && /…\/projects\/quire/.test(list.rows[4].text), list.rows.map((r) => r.text).join(' | '));
+    if (!mobile) await b.shot(join(shots, 'chat-settings-list.png'), width, mobile);
+    ok('…and the default mode is not in the warning colour', list.rows[3].colour !== 'rgb(230, 178, 97)', list.rows[3].colour);
+    await escape();
     await setMode('bypass');
-    l = await layout();
-    const mode = l.items.find((it) => it.f === 'perm_mode');
-    const model = l.items.find((it) => it.f === 'model');
-    ok('bypass reads in the warning colour', mode.text === 'bypass' && mode.colour === 'rgb(230, 178, 97)'
-      && model.colour !== mode.colour, `${mode.text} · ${mode.colour}`);
-    if (!mobile) await b.shot(join(shots, 'chat-settings-bypass.png'), width, mobile);
+    list = await openList();
+    ok('bypass reads in the warning colour', /bypass/.test(list.rows[3].text) && list.rows[3].colour === 'rgb(230, 178, 97)',
+      `${list.rows[3].text} · ${list.rows[3].colour}`);
+    await escape();
     await setMode('default');
-    ok('…and the default mode does not', (await layout()).items.find((it) => it.f === 'perm_mode').colour !== 'rgb(230, 178, 97)');
 
-    // A real press on each opens the editor the head's chip opened.
+    // A real press on each row opens its editor.
     for (const f of ['account_id', 'model', 'effort', 'perm_mode', 'cwd']) {
-      l = await layout();
-      await press(l.items.find((it) => it.f === f).box);
+      list = await openList();
+      await press(list.rows.find((r) => r.f === f).box);
       const title = await sheet();
       ok(`${f}: a press opens the ${LABEL[f]} sheet`, title === LABEL[f], String(title));
       await closeSheet();

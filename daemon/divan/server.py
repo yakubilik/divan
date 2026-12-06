@@ -5679,7 +5679,8 @@ class Server:
                     key, home_chat_id=chat["id"], provider=chat["provider"],
                     account_id=chat.get("account_id"), model=chat.get("model"),
                     effort=chat.get("effort"), cwd=chat.get("cwd"))
-                self.db.update_chat(chat["id"], pinned=1, title_by="user")
+                if not _agentless(key):
+                    self.db.update_chat(chat["id"], pinned=1, title_by="user")
                 log.info("agent %s lives in chat %s from now on", key, chat["id"])
             return res
         key = str(d.get("agent_id") or "")
@@ -5717,7 +5718,8 @@ class Server:
             spec["agent_id"] = key
         chat = await self.open_as_agent(spec)
         # Named after its agent for good: the chat is the agent's, whatever it talks about.
-        self.db.update_chat(chat["id"], pinned=1, title_by="user")
+        if not _agentless(key):
+            self.db.update_chat(chat["id"], pinned=1, title_by="user")
         self.db.residents.put_resident(key, home_chat_id=chat["id"], provider=chat["provider"],
                                        account_id=chat.get("account_id"), model=chat.get("model"),
                                        cwd=chat.get("cwd"))
@@ -5982,7 +5984,9 @@ class Server:
         # Agent files are read for every row: off the loop.
         def rows() -> list[dict]:
             self._distinct_characters()
-            return [self._resident_row(r) for r in self.db.residents.residents()]
+            # Routines set from a plain chat are not an agent: no roster row.
+            return [self._resident_row(r) for r in self.db.residents.residents()
+                    if not _agentless(r["agent_id"])]
         return {"residents": await asyncio.to_thread(rows)}
 
     async def h_resident_home(self, dev: Device, d: dict) -> dict:

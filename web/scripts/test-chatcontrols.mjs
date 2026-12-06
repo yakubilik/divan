@@ -192,41 +192,48 @@ ok('the line under the name is still there', /quire · \d+ messages?/.test(head(
 
 // ── the row under the box ───────────────────────────────────────────────────
 
-group('under the box: the sign-in, the model, the effort, the mode, the folder, the ring');
+group('under the box: one button that says the model, and the ring');
 ok('one row, after the box, in the chat’s own composer',
   !!row() && !!(composer().querySelector('.dv-composer').compareDocumentPosition(row()) & w.Node.DOCUMENT_POSITION_FOLLOWING));
-ok('in that order',
-  settings().map((el) => el.getAttribute('data-chat-setting')).join(',') === 'account_id,model,effort,perm_mode,cwd,limits',
+ok('the model button, then the ring, and nothing else',
+  settings().map((el) => el.getAttribute('data-chat-setting')).join(',') === 'model,limits',
   settings().map((el) => el.getAttribute('data-chat-setting')).join(','));
-ok('each says its value', words(setting('model')) === 'claude-opus-5' && words(setting('effort')) === 'high'
-  && words(setting('perm_mode')) === 'default' && words(setting('cwd')) === '…/projects/quire'
-  && /^(This computer's account|account)$/.test(words(setting('account_id'))),
-  settings().map(words).join(' | '));
-ok('the folder says its whole path on hover, the others what they are',
-  setting('cwd').title === '/Users/x/projects/quire' && setting('model').title === FIELD_LABEL.model
-    && setting('effort').title === FIELD_LABEL.effort && setting('perm_mode').title === FIELD_LABEL.perm_mode
-    && setting('account_id').title === 'Account running this chat',
-  settings().map((el) => el.title).join(' | '));
+ok('it says the model by its catalog name, and nothing else of the chat',
+  words(setting('model')) === 'Opus 5' && !/This computer|high|default|quire/.test(words(row())),
+  words(row()));
 ok('it is at the right of its line', row().style.marginLeft === 'auto' && row().style.justifyContent === 'flex-end');
 ok('…and gives the screen reader a name', row().getAttribute('role') === 'group' && row().getAttribute('aria-label') === 'Chat settings');
-const plain = settings().filter((el) => el.tagName === 'BUTTON');
-ok('they are words, not chips: no frame, no fill of their own, lit only under the pointer',
-  plain.length === 5 && plain.every((el) => el.classList.contains('dv-chatsetting')
-    && el.style.borderStyle === 'none' && !el.style.background),
-  plain.map((el) => `${el.style.borderStyle}/${el.style.background}`).join(' | '));
+ok('it is words, not a chip: no frame, no fill of its own, lit only under the pointer',
+  setting('model').classList.contains('dv-chatsetting') && setting('model').style.borderStyle === 'none' && !setting('model').style.background);
 const css = readFileSync(join(web, 'src', 'styles', 'divan-app.css'), 'utf8').replace(/\s+/g, ' ');
-ok('…and the stylesheet lights them the way a menu row is lit',
+ok('…and the stylesheet lights it the way a menu row is lit',
   /\.dv-chatsetting\{background:transparent;min-width:0\}/.test(css)
     && /\.dv-chatsetting:hover,\.dv-chatsetting:focus-visible\{background:var\(--glass-2\)\}/.test(css));
 ok('the ring sits in the row bare, not in a chip’s frame',
   (() => { const b = setting('limits')?.querySelector('[data-limits-ring]'); return !!b && b.classList.contains('dv-chatsetting') && b.style.borderStyle === 'none' && !b.style.background; })());
-ok('the sign-in and the folder are the two that give up width, cut with an ellipsis',
-  ['account_id', 'cwd'].every((f) => setting(f).style.flexShrink === '1' && setting(f).firstElementChild?.style.textOverflow === 'ellipsis')
-    && ['model', 'effort', 'perm_mode'].every((f) => setting(f).style.flexShrink === '0'));
+
+group('a press opens everything else, above the button');
+const menu = () => row()?.querySelector('[data-chat-settings-menu]') ?? null;
+const item = (f) => menu()?.querySelector(`[data-chat-field="${f}"]`) ?? null;
+const items = () => [...(menu()?.querySelectorAll('[data-chat-field]') ?? [])].map((el) => el.getAttribute('data-chat-field')).join(',');
+ok('closed until pressed', !menu());
+await click(setting('model'));
+ok('open: the sign-in, the model, the effort, the mode, the folder, in that order',
+  items() === 'account_id,model,effort,perm_mode,cwd', items());
+ok('…over the button, since this is the foot of the window', menu()?.style.bottom === 'calc(100% + 8px)' && !menu()?.style.top);
+ok('each row says its value', /Opus 5/.test(words(item('model'))) && /high/.test(words(item('effort')))
+  && /default/.test(words(item('perm_mode'))) && /…\/projects\/quire/.test(words(item('cwd')))
+  && /(This computer's account|account)$/.test(words(item('account_id'))),
+  [...menu().querySelectorAll('[data-chat-field]')].map(words).join(' | '));
+ok('the folder row says the whole path on hover', item('cwd').title === '/Users/x/projects/quire');
+await escape();
+ok('Escape closes it', !menu());
 
 group('bypass is written in the warning colour');
-ok('the default mode is not', setting('perm_mode').style.color === C.text2 && C.text2 !== C.warn,
-  setting('perm_mode').style.color);
+const modeValue = () => item('perm_mode')?.lastElementChild;
+await click(setting('model'));
+ok('the default mode is not', modeValue().style.color === C.text && C.text !== C.warn, modeValue().style.color);
+await escape();
 const patchChat = async (id, patch) => {
   await act(async () => {
     useFleet.setState((s) => ({ hosts: { ...s.hosts, studio: { ...s.hosts.studio,
@@ -234,16 +241,19 @@ const patchChat = async (id, patch) => {
   });
 };
 await patchChat('c1', { perm_mode: 'bypass' });
-ok('bypass is', words(setting('perm_mode')) === 'bypass' && setting('perm_mode').style.color === C.warn,
-  `${words(setting('perm_mode'))} · ${setting('perm_mode').style.color} vs ${C.warn}`);
+await click(setting('model'));
+ok('bypass is', words(modeValue()) === 'bypass' && modeValue().style.color === C.warn,
+  `${words(modeValue())} · ${modeValue().style.color} vs ${C.warn}`);
+await escape();
 await patchChat('c1', { perm_mode: 'default' });
 
-group('each opens the editor it opened from the head');
+group('each row opens the editor it always opened');
 for (const f of ['account_id', 'model', 'effort', 'perm_mode', 'cwd']) {
-  await click(setting(f));
+  await click(setting('model'));
+  await click(item(f));
   await settle();
   const open = sheet();
-  ok(`${f}: the ${FIELD_LABEL[f]} sheet`, open?.title === FIELD_LABEL[f], JSON.stringify(open?.title));
+  ok(`${f}: the ${FIELD_LABEL[f]} sheet, and the list closed`, open?.title === FIELD_LABEL[f] && !menu(), JSON.stringify(open?.title));
   if (open) { await click(open.close); await settle(); }
 }
 ok('…and each closed again', !sheet());
@@ -266,14 +276,14 @@ ok('the name, the agent, Details and the menu',
     && !head().querySelector('[data-chat-setting], [data-limits-ring]'),
   JSON.stringify(headButtons()));
 ok('…and its settings are under its box like any chat’s',
-  settings().map((el) => el.getAttribute('data-chat-setting')).join(',') === 'account_id,model,effort,perm_mode,cwd,limits');
+  settings().map((el) => el.getAttribute('data-chat-setting')).join(',') === 'model,limits');
 
 group('a chat with no effort has no effort to show');
 await click(rowOf('c4'));
 await settle();
-ok('the row skips it, and keeps the order of the rest',
-  settings().map((el) => el.getAttribute('data-chat-setting')).join(',') === 'account_id,model,perm_mode,cwd,limits',
-  settings().map((el) => el.getAttribute('data-chat-setting')).join(','));
+await click(setting('model'));
+ok('the list skips it, and keeps the order of the rest', items() === 'account_id,model,perm_mode,cwd', items());
+await escape();
 await click(rowOf('c1'));
 await settle();
 
@@ -292,22 +302,23 @@ ok('dictating: the line says it is recording, and for how long', /^recording 0:0
 ok('…with how to stop and how to throw it away beside it',
   /⏎ or ⌥Space to stop/.test(foot()?.textContent ?? '') && /esc discards/.test(foot()?.textContent ?? ''));
 ok('…at the left of the same line as the settings, which stay',
-  foot()?.firstElementChild?.contains(recording()) && foot()?.lastElementChild === row() && settings().length === 6);
+  foot()?.firstElementChild?.contains(recording()) && foot()?.lastElementChild === row() && settings().length === 2);
 await click(mic());
 await settle();
 ok('stopped: the settings have the line again, with no hints back', !recording()
-  && !composer().querySelector('[data-composer-hints]') && settings().length === 6, foot()?.textContent);
+  && !composer().querySelector("[data-composer-hints]") && settings().length === 2, foot()?.textContent);
 ok('the speech engine was the one asked', recognizers.length >= 1, String(recognizers.length));
 
-group('New chat has no settings under its box, so it keeps its hints');
+group('New chat has its one model button under its box too');
 await click(nav('Chats'));
 await settle();
 const fresh = [...doc.querySelectorAll('button')].find((b) => /^New chat/.test(words(b)));
 await click(fresh);
 await settle();
 ok('the box of a chat not made yet', !!doc.querySelector('[data-first-word]') && !!field(), location.pathname);
-ok('…with its hints under it and no row of settings',
-  /⇧⏎ newline/.test(composer()?.textContent ?? '') && !row(), composer()?.textContent);
+ok('…with the model button under it and the hints gone, as in a chat',
+  !/⇧⏎ newline/.test(composer()?.textContent ?? '') && settings().map((el) => el.getAttribute('data-chat-setting')).join(',') === 'model',
+  composer()?.textContent);
 
 // ── the small box ───────────────────────────────────────────────────────────
 

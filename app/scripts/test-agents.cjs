@@ -142,7 +142,7 @@ function stand(o = {}) {
   scrolls.reset();
   calls = [];
   R.store.set({
-    hosts: [{ id: 'h1', name: 'navi-mac', host: '100.64.0.1', port: 8765 }],
+    hosts: [{ id: 'h1', name: 'navi-mac', host: '100.64.0.1', port: 8765 }, { id: 'h2', name: 'air', host: '100.64.0.2', port: 8765 }],
     ready: true, locked: false, authAvailable: true, activeHostId: 'h1', host: { id: 'h1', name: 'navi-mac', token: 't' }, conn: 'online',
     divan: {}, loadDivan() {}, ustabasi: null, ustabasiOld: false, loadUstabasi() {},
     chats: CHATS, events: { 'hermes-home': HERMES, 'coach-home': COACH, 'ops-home': OPS, c1: [] },

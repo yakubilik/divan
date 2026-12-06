@@ -9,9 +9,10 @@ Usage: patch_logo.py <Plane's built site> <out dir>
 Copies the whole built site (index.html and assets/) into <out dir>, patches the
 chunk that holds the component, and moves assets/ to a new folder named after
 the patch, rewriting every reference to it. The new folder is what makes it
-reach a browser: Plane's files carry no Cache-Control, so a browser that has
-the old chunk keeps using it for days under its old name; under a new one it
-cannot. Prints the folder's name. Exits non-zero, saying why, when the
+reach a browser: Divan's board gateway lets a browser keep these files for a
+year, so one that has the old chunk keeps using it under its old name; under a
+new one it cannot. The name hashes the patched chunk and this script, so a
+change to either is a new folder. Prints the folder's name. Exits non-zero, saying why, when the
 component is not where it was (a Plane upgrade moved it): then the patch needs a
 look, and Plane keeps drawing emoji meanwhile.
 """
@@ -44,7 +45,7 @@ if out.exists():
     shutil.rmtree(out)
 shutil.copytree(site, out)
 (out / "assets" / f.name).write_text(patched)
-folder = "dv-" + hashlib.sha256(patched.encode()).hexdigest()[:10]
+folder = "dv-" + hashlib.sha256(patched.encode() + pathlib.Path(__file__).read_bytes()).hexdigest()[:10]
 (out / "assets").rename(out / folder)
 # Every way the build names a file in assets/: "/assets/x" (and `/assets/x`,
 # (/assets/x in CSS) and the preload list's bare "assets/x". Never /api/assets/.
