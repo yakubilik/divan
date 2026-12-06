@@ -86,7 +86,7 @@ export const HOME: Place = {
 // Accounts and Executors joined on 7 Nov 2026, when every tab but Computers got
 // a computer picker: the sign-ins and the workers of the one chosen.
 export const ABOUT_ONE: View[] = ['terminal', 'screen', 'projects', 'settings', 'preferences',
-  'accounts', 'executors', 'tools', 'security', 'about'];
+  'accounts', 'executors', 'tools', 'security', 'about', 'passwords'];
 
 /** The parts of a page a path can name, by page. Anything else in that spot
  *  is not a part and is read as the page itself. */
@@ -101,7 +101,7 @@ export const SUBS: Partial<Record<View, string[]>> = {
  *  reads as a page. */
 const MACHINE: View[] = [
   'machines', 'executors', 'terminal', 'screen', 'accounts', 'quota', 'admin', 'settings',
-  'fleet', 'projects', 'update', 'preferences', 'tools', 'security', 'about',
+  'fleet', 'projects', 'update', 'preferences', 'tools', 'security', 'about', 'passwords',
 ];
 
 const enc = (s: string) => encodeURIComponent(s);

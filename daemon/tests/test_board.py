@@ -116,8 +116,8 @@ def test_the_snapshot_is_the_whole_board_or_nothing_changed(world):
         assert snap["you"] == {"key": "yakup", "name": "Yakup", "admin": True}
         assert snap["admin"] == {"key": "yakup", "name": "Yakup"}
         assert [p["key"] for p in snap["people"]][:4] == ["yakup", "bedirhan", "mira", "deniz"]
-        assert {"id": divan["id"], "key": "DIV", "name": "Divan", "slug": "divan",
-                "hidden": False} in snap["projects"]
+        assert {"id": divan["id"], "key": "DIV", "name": "Divan", "slug": "divan", "summary": "",
+                "kind": "", "sort": 0, "hidden": False, "repos": ["divan"]} in snap["projects"]
         items = {i["title"]: i for i in snap["items"]}
         agent, person_item, request = items["Merge it"], items["Pick the domain"], items["Dark mode"]
         assert {k: agent[k] for k in ("ref", "column", "position", "priority", "labels",
