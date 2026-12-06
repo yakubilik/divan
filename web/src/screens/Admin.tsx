@@ -23,6 +23,7 @@ import { updateWaiting, type View } from '../lib/shell';
 import { T } from '../lib/theme';
 import { Button, Card, EmptyState, Row, SectionHeader, Tag } from '../ui/divan';
 import { glyph } from '../ui/kit';
+import { t } from '../lib/i18n';
 
 export function Admin({ now, onView }: { now: number; onView: (view: View) => void }) {
   const hosts = useFleet((s) => s.hosts);
@@ -33,10 +34,9 @@ export function Admin({ now, onView }: { now: number; onView: (view: View) => vo
   if (!slot) {
     return (
       <EmptyState
-        title="Nothing to administer yet."
-        body="Admin is about a computer: what it is running, what it keeps and what it lets an
-              agent open. Pair one under Machines."
-        actions={<Button label="Machines" onClick={() => onView('machines')} />}
+        title={t('adminNothingToAdministerYet')}
+        body={t('adminAdminIsAboutA')}
+        actions={<Button label={t('shellMachines')} onClick={() => onView('machines')} />}
       />
     );
   }
@@ -65,7 +65,7 @@ export function Admin({ now, onView }: { now: number; onView: (view: View) => vo
   return (
     <>
       <SectionHeader
-        kind="page" title="Admin" note="the update, the logs, the keys and the folders"
+        kind="page" title={t('shellAdmin')} note={t('adminTheUpdateTheLogs')}
         right={source.machine}
       />
 
@@ -87,8 +87,7 @@ export function Admin({ now, onView }: { now: number; onView: (view: View) => vo
       </Card>
 
       <div style={{ fontSize: 12.5, lineHeight: 1.5, color: T.ink3, maxWidth: 560 }}>
-        Everything above is on {source.machine} itself. The panel reads it and asks that
-        computer to change it; nothing about it is kept here or anywhere else.
+        {t('adminEverythingAboveIsOn', { machine: source.machine })}
       </div>
     </>
   );

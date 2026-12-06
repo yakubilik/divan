@@ -637,7 +637,7 @@ const ready = (async () => {
     /linkGen: get\(\)\.linkGen \+ 1/.test(store)
     && /\[id, conn, linkGen, openChat, tryCount\]/.test(fs.readFileSync(path.join(root, 'app/chat/[id].tsx'), 'utf8')));
   check('ws: `hello` carries the reason the socket came back',
-    /const reconnect = client\.takeReconnect\(\)/.test(store) && /client\.call\('hello', \{[^}]*reconnect \}/.test(store));
+    /const reconnect = client\.takeReconnect\(\)/.test(store) && /client\.call\('hello', \{[^}]*\breconnect[, ][^}]*\}/.test(store));
 })();
 
 module.exports = { checks, ready };

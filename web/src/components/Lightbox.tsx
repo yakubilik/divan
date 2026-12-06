@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { MEDIA, R } from '../lib/theme';
 import { Icon, P, mono } from '../ui/kit';
+import { t } from '../lib/i18n';
 
 export interface Shot {
   /** what to show — the daemon's own viewable copy where there is one */
@@ -93,9 +94,9 @@ export function Lightbox({ shots, start, onClose }: {
             {i + 1} / {shots.length}
           </span>
         )}
-        <Tool icon={P.download} title="Download" href={shot.download} />
-        <Tool icon={P.external} title="Open in a tab" onClick={() => window.open(shot.src, '_blank', 'noopener')} />
-        <Tool icon={P.x} title="Close" onClick={onClose} />
+        <Tool icon={P.download} title={t('lightboxDownload')} href={shot.download} />
+        <Tool icon={P.external} title={t('lightboxOpenInATab')} onClick={() => window.open(shot.src, '_blank', 'noopener')} />
+        <Tool icon={P.x} title={t('divanClose')} onClick={onClose} />
       </div>
 
       {/* The backdrop closes on a click that lands on it, so the row around the
@@ -104,7 +105,7 @@ export function Lightbox({ shots, start, onClose }: {
         onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
         style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', gap: 12 }}
       >
-        {many && <Tool icon={P.chevronLeft} title="Previous" onClick={() => setI((n) => (n - 1 + shots.length) % shots.length)} />}
+        {many && <Tool icon={P.chevronLeft} title={t('lightboxPrevious')} onClick={() => setI((n) => (n - 1 + shots.length) % shots.length)} />}
         <div
           onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
           style={{
@@ -114,7 +115,7 @@ export function Lightbox({ shots, start, onClose }: {
         >
           <Media key={shot.src} shot={shot} />
         </div>
-        {many && <Tool icon={P.chevronRight} title="Next" onClick={() => setI((n) => (n + 1) % shots.length)} />}
+        {many && <Tool icon={P.chevronRight} title={t('lightboxNext')} onClick={() => setI((n) => (n + 1) % shots.length)} />}
       </div>
     </div>
   );

@@ -182,7 +182,7 @@ touched the session or the provider adapters.
 All of it at once, the way CI runs it, on your own computer:
 
 ```bash
-sh scripts/check.sh                # audit, docs, daemon, app and web, side by side
+sh scripts/check.sh                # audit, docs, daemon, app, web and people, side by side
 sh scripts/check.sh daemon web     # only those parts
 ```
 
