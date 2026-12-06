@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /** A product's chat in a real browser, at desktop and phone width: it closes
  *  from an X beside the menu in its own head — no row above the head — by
- *  click and by keyboard, and reopened it is the same conversation.
+ *  click and by keyboard, and reopened it is the same conversation. The head
+ *  holds the chat's name, Details, the menu and the X, and none of the chat's
+ *  settings: those are under the message box (`test-chatcontrols-ui.mjs`).
  *
  *     CHROME=/path/to/chrome node scripts/test-chathead-ui.mjs
  *
@@ -28,6 +30,11 @@ const layout = () => b.evaluate(`
     pane: pane && box(pane), head: head && box(head), menu: menu && box(menu), x: x && box(x),
     adjacent: !!x && menu?.nextElementSibling === x, title: x?.title ?? null,
     worded: [...document.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Close chat'),
+    // The product's name in the middle is part of the title (test-chatproject-ui.mjs).
+    buttons: head ? [...head.querySelectorAll('button:not([data-chat-project-name])')]
+      .map((el) => el.getAttribute('aria-label') || el.textContent.trim() || el.title) : [],
+    settings: !!head?.querySelector('[data-chat-setting], [data-limits-ring]'),
+    below: [...(pane?.querySelectorAll('[data-chat-controls] [data-chat-setting]') ?? [])].map((el) => el.dataset.chatSetting).join(','),
     page: document.documentElement.scrollWidth, width: innerWidth,
   };`);
 const path = () => b.evaluate('return location.pathname;');
@@ -55,6 +62,10 @@ try {
     ok('the chat’s own head is the top of the pane: no row above it',
       !!l.head && !!l.pane && Math.abs(l.head.t - l.pane.t) < 1, JSON.stringify({ pane: l.pane, head: l.head }));
     ok('no worded Close chat button anywhere', !l.worded);
+    ok('the head is the chat’s name (and its product’s), Details, the menu and the X — none of the chat’s settings',
+      JSON.stringify(l.buttons) === JSON.stringify(['Webhook retry policy', 'Details', 'Chat menu', 'Close chat']) && !l.settings,
+      JSON.stringify(l.buttons));
+    ok('…which are under the message box instead', l.below === 'model,limits', l.below);
     ok('an X labelled Close chat sits right after the menu, on its line, the same size, not overlapping it, inside the window',
       l.adjacent && l.title === 'Close chat' && l.x.l >= l.menu.r - 0.5 && Math.abs(l.x.h - l.menu.h) < 1 && Math.abs(l.x.t - l.menu.t) < 1
         && l.x.r <= l.width && l.page <= l.width,

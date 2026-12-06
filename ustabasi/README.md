@@ -321,6 +321,32 @@ Telegram. The phone hears of it only when the chat does not answer or hands it o
 `done`, `failed`, `leftover` and every other kind are delivered as before, and a ticket
 without `origin_chat` is untouched.
 
+### What a run's environment holds
+
+Every stage (worker, triage, check, verifier, delivery) gets the same environment whether
+launchd ran the tick or someone typed `ustabasi note`, `report` or `show` in a Divan chat or a
+worker's Bash. `wrap.run_env` builds it from a list of names, not from whoever started the
+pass, and the wrapper and the nudge tick are started the same way:
+
+- `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `LANG` and every `LC_*`;
+- every `USTABASI_*` (the state dir, the config, the fakes the tests set);
+- `DIVAN_HOME`, which the delivery stage restarts the daemon from;
+- `SSH_AUTH_SOCK` and `__CF_USER_TEXT_ENCODING`, which macOS gives every process of the
+  login, launchd's included;
+- then the run's own `env` from `cmd.json`: the account (`CLAUDE_CONFIG_DIR`,
+  `USTABASI_ACCOUNT`, `USTABASI_KEYCHAIN_KEY`), the role, `TMPDIR` and `USTABASI_TMP` for
+  the ticket's scratch folder. A `null` there unsets the name: the default account runs
+  without `CLAUDE_CONFIG_DIR`. A paid account's `ANTHROPIC_API_KEY` is still read from the
+  keychain by the wrapper at exec time and never written to the run directory.
+
+Everything else stays behind: a chat's `CLAUDE_CODE_*` session variables (among them
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY` and `CLAUDE_CODE_MESSAGING_TOKEN`), `CLAUDE_EFFORT`,
+`DIVAN_CHAT_ID`, the chat's `TMPDIR`, a `PYTHONPATH` or `VIRTUAL_ENV`. On 6 Dec 2026 #12's
+check ran from a tick started inside a chat, inherited `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and
+failed Divan's own tests three rounds running. `USTABASI_PASS_ENV` (comma-separated names, a
+trailing `*` for a prefix) lets more through; the test suite sets it to `FAKE_*` for its fake
+`claude`, `gh`, `npm` and `xcrun`.
+
 ## State
 
 Everything lives under `~/projects/.ustabasi/` (override with `USTABASI_STATE_DIR`):
@@ -559,7 +585,8 @@ blocks a ticket for cost.
 
 `default_allowed` in the config is `["merge"]`: once the independent verifier passes, the
 supervisor itself (plain git, no model) merges the ticket branch into `base_branch` in the
-main checkout with `--no-ff`, and says so in the done notification. It refuses, and tells
+main checkout with `--no-ff` (a base that is a remote branch is pushed to instead, below),
+and says so in the done notification. It refuses, and tells
 you why, if the checkout is on another branch, is in the middle of a merge, rebase,
 cherry-pick or revert, has uncommitted changes in a file the merge would overwrite (git's
 own refusal; a dirty file the branch does not touch is merged around and left as it was),
@@ -577,6 +604,23 @@ same command, timeout and environment, tracked in the `base_check_round` column 
 anything goes into the base. Green, the merge goes ahead. Red, the base is left alone and
 the worker gets one more round with the failing output as its note; you are not asked.
 A branch already up to date with the base costs no extra run.
+
+A base that is a remote branch, such as `origin/main` (what `add` picks when the checkout's
+main follows one), is never merged into the main checkout: its updater moves the live
+checkout, and a merge into its local main would sit there unpushed and hold every later
+update. The supervisor fetches the remote branch, merges it into the ticket branch in the
+worktree when it has moved (the same step and the same re-check as above), and pushes the
+verified head to the remote as a fast-forward, `git push origin <sha>:refs/heads/main`.
+Nothing in the main checkout is looked at or written: whichever branch it is on and
+whatever is uncommitted there, the ticket lands, and no held-checkout push is ever about
+it. A push the remote refuses because someone pushed in between is never forced: the new
+remote head is merged into the branch, the check runs again, and only then is it pushed.
+A push refused for any other reason, or a fetch that fails, is an ordinary merge block,
+and the way out by hand it offers works in the worktree (pull the remote branch there,
+push `HEAD` to it). `push` in `allowed` adds nothing here, since landing is a push, and its
+CI is watched like that of any pushed merge. Until 6 Dec 2026 these tickets were refused
+with "is on 'main', not 'origin/main'" and #22 and #11 were landed by hand; one still held
+like that lands on the next tick by itself.
 
 A conflict is not a question, so it is no longer escalated on sight. When the base and the
 finished branch disagree about the same lines, the supervisor starts one **merge-only

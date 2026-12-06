@@ -39,6 +39,9 @@ os.environ.setdefault("USTABASI_FAKE_BATTERY", "ac")
 # test ticket as filed from it: their blocks would go to the chat only (notify.chat_first)
 # and every case expecting a push would fail. test_chat_first sets it per ticket itself.
 os.environ.pop("DIVAN_CHAT_ID", None)
+# a run's environment is an allowlist (wrap.run_env): the knobs of tests/fakebin's claude,
+# gh, npm and xcrun are let through by name, so a case can still set them on the tick it runs
+os.environ["USTABASI_PASS_ENV"] = "FAKE_*"
 
 
 #: The Divan checkout this copy of ustabasi lives in.

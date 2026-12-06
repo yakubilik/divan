@@ -28,7 +28,7 @@ import logging
 import sys
 from pathlib import Path
 
-from . import keychain, residents
+from . import askpass, keychain, residents
 
 log = logging.getLogger("rac.preamble")
 
@@ -73,13 +73,18 @@ def secret_line() -> str:
 
 
 def captcha_line() -> str:
-    """What an agent does when a browser it drives is stopped by a captcha."""
+    """What an agent does when a browser it drives is stopped by a captcha, a
+    site's sign-in page or a two-factor code: hand it over, never ask."""
     return (
-        "A captcha in a browser you drive is for the person, not you: never try to solve it "
-        f"or use a solving service. Run `{sys.executable} -m divan captcha` (add `--port N` for "
-        "the browser's DevTools port, `--url` part of the tab's address if several are open) and "
-        "wait: their phone shows the captcha box alone and they solve it by hand. Exit 0 means "
-        "solved, carry on; anything else, say so and stop. The browser needs a DevTools port."
+        "A captcha, a site's sign-in page or a 2FA / e-mail code in a browser you drive is for the "
+        "person, not you: never solve a captcha or use a solving service, and never ask for a "
+        f"password or a code in the chat. Run `{sys.executable} -m divan handover --reason "
+        "captcha|login|code` (`--port N` for the browser's DevTools port, `--url-match` part of the "
+        "tab's address if several are open, `--until url:/home` or `--until selector:CSS` for what "
+        "the page shows once it is done) and wait: the chat shows them the page as a card and they "
+        "tap and type into it themselves. You get back only `outcome: done`, `cancelled` or "
+        "`timeout`, never what they typed; exit 0 means done, carry on; anything else, say so and "
+        "stop. The browser needs a DevTools port."
     )
 
 
@@ -175,6 +180,7 @@ def build(cfg, pc, tool: str = "claude") -> str:
         f"- {DIAGRAM_LINE}",
         f"- {WIDGETS_LINE}",
         f"- {secret_line()}",
+        *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",
         f"- {agent_note_line()}",
         f"- {residents.skill_line(sys.executable)}",

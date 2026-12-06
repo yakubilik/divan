@@ -58,9 +58,14 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
         aria-expanded={open} aria-label={count ? t('inboxInboxNew', { count }) : t('inboxInbox')}
         title={count ? t('inboxNewFromTheQueue', { count }) : t('inboxWhatTheQueueSent')}
         onClick={toggle}>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d={P.bell} /></svg>
+        {/* The count is a badge on the bell, not words after it: the bell is
+            the same width with or without one, so its arriving moves nothing
+            else on the line. */}
+        <span className="dv-badged">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d={P.bell} /></svg>
+          {!!count && <span className="dv-badge" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
+        </span>
         <span className="sys-word">{t('inboxInbox')}</span>
-        {!!count && <><b>{count}</b><i className="dv-dot dv-dot--ask" aria-hidden="true" /></>}
       </button>
       {open && (
         <div role="dialog" aria-label={t('inboxInbox')} style={{

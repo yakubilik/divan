@@ -70,7 +70,7 @@ export function useMic({ hostKey, folder, onCommit, scopeKey }: {
 /** The round button beside a box. Draws nothing when this browser has no way
  *  to listen, rather than a button that cannot work. */
 export function MicButton({ mic, size = 36 }: { mic: Dictation; size?: number }) {
-  if (!mic.availability || mic.availability === 'none') return null;
+  if (!mic.listens) return null;
   const listening = mic.state === 'listening';
   const waiting = mic.state === 'thinking' || mic.state === 'installing';
   return (

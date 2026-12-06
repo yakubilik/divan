@@ -93,7 +93,7 @@ def _nudge(argv: list[str] | None, run_dir: Path) -> subprocess.Popen | None:
             argv, cwd=str(REPO_DIR),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
-            env={**os.environ, "PYTHONPATH": str(REPO_DIR)},
+            env=run_env({"env": {"PYTHONPATH": str(REPO_DIR)}}),
         )
     except Exception as e:  # noqa: BLE001
         # Not on stderr.log: that file is read back as the run's own output, and a
@@ -246,20 +246,42 @@ def _watch_browsers(run_dir: Path, proc: subprocess.Popen, every: float) -> None
             pass                      # one bad read (ps timed out on a loaded Mac) is not the end
 
 
-# What a Divan chat's shell sets for its own session. A tick, restart or note run from
-# inside a chat would hand them to the run, and a check that sees the chat's
-# CLAUDE_CODE_DISABLE_AUTO_MEMORY fails Divan's own tests (#12 on 6 Dec 2026). A run
-# gets what launchd gives it, whoever started the pass.
-CHAT_ONLY = ("CLAUDECODE", "CLAUDE_CODE_", "CLAUDE_AGENT_SDK_", "CLAUDE_EFFORT", "CLAUDE_PID",
-             "AI_AGENT", "DIVAN_CHAT_ID")
+# A run's environment is built from a list of names, not from whatever started the pass.
+# A tick, restart or note run from inside a Divan chat (or a worker's own Bash) used to hand
+# the chat's session to the run: CLAUDE_CODE_DISABLE_AUTO_MEMORY, CLAUDE_CODE_MESSAGING_TOKEN,
+# CLAUDE_EFFORT, DIVAN_CHAT_ID, its TMPDIR. A check that saw the first failed Divan's own
+# tests (#12, three rounds on 6 Dec 2026). Only these come through, the same whether launchd
+# or a chat ran the tick; everything else a run needs is in cmd.json's `env`.
+#
+#   KEEP       the login itself: who, where, which shell, which tools
+#   KEEP_PREFIX the locale (LC_*) and the queue's own settings (USTABASI_*)
+#   DIVAN_HOME the delivery stage restarts the daemon this names; a test points it at its own
+#   SSH_AUTH_SOCK, __CF_USER_TEXT_ENCODING  what macOS gives every process of the login,
+#              launchd's included: git over ssh and CoreFoundation's text encoding
+KEEP = frozenset({"HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "DIVAN_HOME",
+                  "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"})
+KEEP_PREFIX = ("LC_", "USTABASI_")
+#: Extra names a caller lets through, comma-separated; a name ending in `*` is a prefix.
+#: The test suite sets it to FAKE_* so its fake claude, gh and xcrun still get their knobs.
+PASS_ENV = "USTABASI_PASS_ENV"
+
+
+def _kept(name: str, extra: tuple[str, ...]) -> bool:
+    if name in KEEP or name.startswith(KEEP_PREFIX):
+        return True
+    return any(name.startswith(e[:-1]) if e.endswith("*") else name == e for e in extra)
 
 
 def run_env(spec: dict) -> dict:
-    """The run's environment: this process's, less a chat's session variables, plus cmd.json's."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(CHAT_ONLY)}
+    """The run's environment: the allowed part of this process's, plus cmd.json's `env`.
+
+    A null in cmd.json unsets a name, e.g. CLAUDE_CONFIG_DIR on the default account.
+    """
+    extra = tuple(e.strip() for e in os.environ.get(PASS_ENV, "").split(",") if e.strip())
+    env = {k: v for k, v in os.environ.items() if _kept(k, extra)}
     for k, v in spec.get("env", {}).items():
         if v is None:
-            env.pop(k, None)     # null means unset, e.g. CLAUDE_CONFIG_DIR on the default account
+            env.pop(k, None)
         else:
             env[k] = v
     return env

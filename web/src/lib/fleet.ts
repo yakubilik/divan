@@ -59,6 +59,15 @@ export function pickedKey(s: Pick<FleetState, 'hosts' | 'order' | 'focus'>): str
   return s.focus && s.hosts[s.focus] ? s.focus : directoryKey(s);
 }
 
+/** The first answers a region of the panel is drawn from, by what asks them:
+ *  `info` the greeting, `chats` the chat list, `residents` the roster,
+ *  `limits` the plans' windows, `accounts` the sign-ins and `board` the
+ *  board's snapshot (lib/divan.ts). See lib/first-pass.ts. */
+export type FirstAnswer = 'info' | 'chats' | 'residents' | 'limits' | 'accounts' | 'board';
+const FIRST: Record<FirstAnswer, boolean> = {
+  info: true, chats: true, residents: true, limits: true, accounts: true, board: true,
+};
+
 export interface HostSlot {
   cfg: HostConfig;
   status: ConnStatus;
@@ -93,6 +102,13 @@ export interface HostSlot {
   lastOnline: number | null;
   /** Why the computer refused this panel's token, while status is unauthorized. */
   refusal?: Refusal | null;
+  /** The first answers this computer has not given yet since its row was
+   *  made: a region drawn from one of them waits for it (lib/first-pass.ts)
+   *  rather than drawing an empty state that the answer then replaces. Each
+   *  part is cleared when its answer comes back or fails, and all of them when
+   *  the computer cannot be reached. Absent on a row a test fills by hand,
+   *  which owes nothing. */
+  unheard?: Partial<Record<FirstAnswer, boolean>>;
 }
 
 export interface Activity {
@@ -194,7 +210,7 @@ function emptySlot(cfg: HostConfig): HostSlot {
   return {
     cfg, status: 'idle', info: null, catalog: null,
     chats: [], groups: [], agentMarks: {}, projectMarks: {}, people: { names: [], me: null }, projects: [], residents: [], accounts: [], limits: {},
-    loading: {}, lastOnline: null,
+    loading: {}, lastOnline: null, unheard: { ...FIRST },
   };
 }
 
@@ -405,7 +421,7 @@ export const useFleet = create<FleetState>((set, get) => ({
           archiveCursor: archived.length ? Math.min(...archived.map((chat) => chat.updated_at)) : null,
           archiveLoading: false, archiveError: null,
         }));
-      }).finally(() => { request.listing = false; watched.stop(); }),
+      }).finally(() => { request.listing = false; watched.stop(); heard(key, 'chats'); }),
       c.call('host.projects', {}).then((projects) => {
         if (current()) patch(set, key, (slot) => ({ ...slot, projects: projects.projects }));
       }),
@@ -417,7 +433,7 @@ export const useFleet = create<FleetState>((set, get) => ({
       loadResidents(key, c, set),
       c.call('limits.get', {}).then((lim) => {
         if (current()) patch(set, key, (slot) => ({ ...slot, limits: lim?.accounts ?? {} }));
-      }),
+      }).finally(() => heard(key, 'limits')),
     ]);
   },
 
@@ -482,6 +498,7 @@ export const useFleet = create<FleetState>((set, get) => ({
       } finally {
         accountsInFlight.delete(key);
         patch(set, key, (s) => ({ ...s, loading: { ...s.loading, accounts: false } }));
+        heard(key, 'accounts');
       }
     })();
     accountsInFlight.set(key, run);
@@ -593,6 +610,8 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
     patch(set, key, (slot) => ({
       ...slot, status, refusal: c.refusal,
       lastOnline: status === 'online' ? Date.now() : slot.lastOnline,
+      // Not reached: nothing is coming from it soon, and nothing waits for it.
+      ...(status === 'offline' || status === 'unauthorized' ? { unheard: {} } : null),
     }));
     for (const tap of statusTaps) tap(key, status);
     // The directory's own computer cannot be reached: nothing is coming from it.
@@ -613,12 +632,15 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
           patch(set, key, (slot) => ({
             ...slot, cfg: named ? { ...slot.cfg, name: named } : slot.cfg,
             info: r.host ?? slot.info, catalog: r.catalog ?? slot.catalog,
+            unheard: slot.unheard && { ...slot.unheard, info: false },
           }));
         })
         .then(() => get().refresh(key))
         .then(() => loadDirectory(key, set, get))
         .catch((e) => {
           console.warn('rac: greeting', key, 'failed', e);
+          // Whatever the greeting was to bring is not coming on this socket.
+          patch(set, key, (slot) => (slot.unheard ? { ...slot, unheard: {} } : slot));
           // The directory is asked at the end of that chain: it was not.
           if (get().pending && directoryKey(get()) === key) set(() => ({ pending: null }));
         });
@@ -664,7 +686,7 @@ function attach(cfg: HostConfig, set: Setter, get: () => FleetState) {
   // if the directory has it, loadDirectory replaces this row with one that
   // goes through the gateway.
   if (!cfg.via && !dialable(cfg.host)) {
-    patch(set, key, (slot) => ({ ...slot, status: 'offline' }));
+    patch(set, key, (slot) => ({ ...slot, status: 'offline', unheard: {} }));
     return;
   }
   c.connect(cfg.host, cfg.port, cfg.token, cfg.via);
@@ -759,6 +781,13 @@ async function loadResidents(key: string, c: RacClient, set: Setter): Promise<vo
       (looks) => patch(set, key, (slot) => (slot.looks?.version === looks?.version ? slot : { ...slot, looks })),
       () => patch(set, key, (slot) => ({ ...slot, looks: null }))),
   ]);
+  heard(key, 'residents');
+}
+
+/** A first answer in, or given up on: whatever waited for it is drawn. */
+export function heard(key: string, part: FirstAnswer): void {
+  patch(useFleet.setState, key, (slot) => (slot.unheard?.[part]
+    ? { ...slot, unheard: { ...slot.unheard, [part]: false } } : slot));
 }
 
 /** Fold one event into a computer's slot. Chat timelines are built elsewhere

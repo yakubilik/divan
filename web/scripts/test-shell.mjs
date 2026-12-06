@@ -364,10 +364,12 @@ group('nothing was dropped in the move');
   }));
   // The Machine place's light is on the machines count, which is the way into
   // it now that the line has no Machine button.
+  // A place's light is on its icon's corner, so that it coming and going
+  // leaves the button the width it was (test-load-steady-ui.mjs).
   ok('…and the line draws each on the place it belongs to',
-    /Chats<\/span><i class="dv-dot dv-dot--ask"/.test(lit)
+    /<i class="dv-dot dv-dot--ask"[^>]*><\/i><\/span><span class="sys-word">Chats<\/span>/.test(lit)
     && /machines<\/span><i class="dv-dot dv-dot--ask"/.test(lit)
-    && !/Settings<\/span><i class="dv-dot/.test(lit));
+    && !/<i class="dv-dot[^>]*><\/i><\/span><span class="sys-word">Settings/.test(lit));
   seed({ hosts: { studio: withUpdate() }, order: ['studio'], focus: 'studio', ready: true });
   // The column, and not the screen beside it: the fleet panel on the right
   // draws dots of its own and counting those would say nothing.

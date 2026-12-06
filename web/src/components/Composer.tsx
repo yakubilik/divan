@@ -19,6 +19,7 @@ import { appendAttachments, draftAttached, draftChoices, draftKey, draftText, us
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DivanView } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
+import { useAnswered } from '../lib/first-pass';
 import { defaultAgent, defaultAgentLabel, hostDefaults, providerDefaults, usePrefs } from '../lib/prefs';
 import { useThresholds } from '../lib/machine';
 import { listAgents } from '../lib/actions';
@@ -207,6 +208,13 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
     }
   };
 
+  // The chips say what a chat would open with, which is not known until this
+  // computer has said what it offers — models, sign-ins and their limits, the
+  // agents those have — and the boards which product is the usual one. Drawn
+  // as each came in, they grew and slid along the row; now they are drawn
+  // once, in the row's own room, and the buttons at its end never move.
+  const offered = useAnswered(['info', 'accounts', 'limits'], [host], agents !== null || slot?.status !== 'online');
+  const boards = useAnswered(['board']);
   const pick = (patch: Picks) => { setPicks((p) => ({ ...p, ...patch })); setMenu(null); };
   const reset = (key: keyof Picks) => setPicks((p) => { const next = { ...p }; delete next[key]; return next; });
 
@@ -260,7 +268,9 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
         }}
       />
       <div className="dv-composer-foot">
-        <div className="dv-pickers" role="group" aria-label={t('composerWhatANewChat')}>
+        <div className="dv-pickers" role="group" aria-label={t('composerWhatANewChat')}
+          aria-busy={!(offered && boards) || undefined}>
+          {offered && boards && (<>
           {lock ? (
             <span className="dv-chip dv-picker" data-picker="Project" data-locked="true"
               aria-label={t('composerProjectFixedToThis', { v1: project?.name ?? lock })}>
@@ -299,6 +309,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
               empty={t('draftHeaThisComputerHasNot')}
               onPick={(v) => pick({ model: v })} />
           </Picker>
+          </>)}
         </div>
         <div className="dv-composer-acts">
           <span className="dv-meta" title={t('composerSearchChatsFoldersAnd')}>⌘K</span>

@@ -168,7 +168,9 @@ def test_a_hermes_chat_on_claude_gets_hermes_itself(monkeypatch, tmp_path):
     o = p._options()
     srv = o.mcp_servers[hermes.SERVER]
     assert srv["type"] == "stdio" and srv["args"][-2:] == [str(hermes.HOST), "serve"]
-    assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1", "DIVAN_HERMES_SESSIONS": str(hermes.sessions_file())}
+    # (and Hermes's home, when the daemon was given one: the tests' own)
+    assert srv["env"] == {"DIVAN_CHAT_ID": "chat-1", "DIVAN_HERMES_SESSIONS": str(hermes.sessions_file()),
+                          **{k: os.environ[k] for k in hermes.HOME_ENV if os.environ.get(k)}}
     # Hermes's own sections, in Hermes's order, after who the agent is here
     text = o.system_prompt["append"]
     marks = ["You are Hermes", "MEMORY GUIDANCE. SKILLS GUIDANCE.", "MEMORY BLOCK", "PROFILE BLOCK",
@@ -253,7 +255,7 @@ def _shared(root: Path, monkeypatch, facts: str | None = "run") -> Path:
     the environment named by `installs/<key>/facts.json`. `facts`: "run", an
     interpreter that runs; "dead", one that may not be run; None, no record.
     Returns the environment's interpreter."""
-    real = hermes.launcher
+    real = getattr(hermes.launcher, "unpatched", hermes.launcher)     # conftest keeps the real one aside
     tree = _install(root, monkeypatch)
     monkeypatch.setattr(hermes, "launcher", real)
     exe = tree / ".hermes" / "bin" / "hermes"
@@ -307,10 +309,12 @@ def test_a_shared_install_not_usable_here_is_the_skill_pack(monkeypatch, tmp_pat
 @pytest.mark.parametrize("agent, installed", [("user:reviewer", True), ("project:hermes", False)])
 def test_only_the_hermes_this_app_installed_is_changed(monkeypatch, tmp_path, agent, installed):
     """Another agent, or a `hermes.md` somebody wrote for themselves: Hermes is
-    not even started for it."""
+    not even started for it as Hermes. (Another agent keeps a memory of its own
+    through the install, `test_agent_memory.py`; without one it is as it was.)"""
     def started(*a):
         raise AssertionError("Hermes was started for a chat that is not the app's Hermes")
     monkeypatch.setattr(hermes, "attach", started)
+    _no_install(monkeypatch)
     p = _claude(tmp_path, agent=agent, installed=installed)
     asyncio.run(p._prepare())
     o = p._options()

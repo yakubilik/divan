@@ -15,7 +15,7 @@ from .accounts import DEFAULT_ID
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
-from . import attachments, hermes, naming, preamble, recap, residents, secrets, structured_approval
+from . import askpass, attachments, hermes, naming, preamble, recap, residents, secret_values, secrets, structured_approval
 from .pool import Stop, Wait
 from .security import PathPolicy
 from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, ProviderConfig
@@ -253,6 +253,11 @@ class ChatSession:
         self._handover: tuple[str | None, str] | None = None
         self._retry_handover = False
         self._turn_has_output = False
+        #: The provider's streamed text, held back where it could be the start
+        #: of a known keychain value (secret_values.Stream): the pieces a
+        #: client joins never hold one whole. What is held goes out when the
+        #: stream ends: a stored provider event, or the end of the turn.
+        self._stream = secret_values.Stream()
         #: What a silent turn was asked: on no timeline, so a move to another
         #: sign-in has to carry it along itself.
         self._unsaid: str | None = None
@@ -282,6 +287,20 @@ class ChatSession:
 
     async def emit(self, type_: str, payload: dict, persist: bool,
                    require_broadcast: bool = True, *, views_locked: bool = False) -> dict | None:
+        # A `rac-secret-` item named here (a share, the token `divan secret put`
+        # prints, a command reading or writing one) is read now, before this
+        # payload is stored or sent: its value, new or just changed, is blanked
+        # here and from then on. Streamed text reads only a first mention.
+        named = secret_values.to_read(payload, streamed=type_ in secret_values.STREAMED)
+        if named:
+            await workers.run(secret_values.refresh, named)
+        payload = secret_values.scrub_obj(payload)
+        stream = getattr(self, "_stream", None)
+        if type_ in ("turn.done", "turn.error") and stream is not None:
+            # A turn that ended without its message (stopped, failed) must not
+            # leave text held for the next one: its segments start at 0 again.
+            for k, d in stream.flush():
+                await self.emit(k, d, False)
         if persist:
             # This decision belongs to the queue as it stood before any
             # broadcast can yield and admit a newer request.
@@ -373,7 +392,8 @@ class ChatSession:
         self.pending[req_id] = fut
         self._approval_inputs[req_id] = tool_input
         try:
-            preview = _preview(tool, tool_input)
+            # The chat row, the list and the banner carry it: no known value in it.
+            preview = secret_values.scrub(_preview(tool, tool_input))
             request = {"request_id": req_id, "tool": tool, "input": tool_input,
                        "preview": preview, "danger": reason is not None, "reason": reason}
             if hazard is not False:
@@ -466,6 +486,7 @@ class ChatSession:
             max_turns=chat.get("max_turns"), max_budget_usd=chat.get("max_budget_usd"),
             chat_id=self.chat_id, bypass_asks=self.cfg.bypass_asks,
             ask_for=self.cfg.ask_for, approval_timeout_s=self.cfg.approval_timeout_s,
+            extra_env=askpass.configure(self.cfg),
         )
         pc.preamble = preamble.build(self.cfg, pc, chat["provider"])
         # A settings edit can change the chat row while this provider is still
@@ -473,9 +494,29 @@ class ChatSession:
         provider_name, account_key = self._session_owner(chat).split(":", 1)
         generation = self.db.quota_generation(account_key)
 
+        stream = getattr(self, "_stream", None)
+        if stream is None:
+            stream = self._stream = secret_values.Stream()
+
         async def emit(kind, data, persist):
             if kind in ("text.delta", "thinking.delta", "message.assistant", "tool.use", "tool.result"):
                 self._turn_has_output = True
+            if kind in secret_values.STREAMED:
+                # An item first named in this piece, or across the held end and
+                # it, is read before the piece is cut.
+                named = secret_values.to_read(stream.pending(kind, data), streamed=True)
+                if named:
+                    await workers.run(secret_values.refresh, named)
+                first, data = stream.feed(kind, data)
+                for k, d in first:
+                    await self.emit(k, d, False)
+                if data is None:
+                    return
+            elif persist:
+                # A stored event ends what was streamed before it: the message
+                # it was the text of, or a tool call after it.
+                for k, d in stream.flush():
+                    await self.emit(k, d, False)
             if kind == "limits":
                 data = {**data, "account_id": account_key, "provider": provider_name}
                 # Limits are a live provider reading. The generation belongs to the
@@ -1143,7 +1184,8 @@ class ChatSession:
         with the next message. Asked again after a review, which may have
         written one; one asking at a time, and one more if asked meanwhile."""
         brain = getattr(self.provider, "brain", None)
-        if brain is None or self.cfg.demo:
+        # Another agent's memory, kept by Hermes's, comes with no skills.
+        if brain is None or self.cfg.demo or getattr(brain, "agent", None):
             return
         if self._noting and not self._noting.done():
             self._note_again = True

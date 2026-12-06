@@ -215,15 +215,29 @@ python3 ops/people/divan-people requests approve NAME/ID
 
 A person's agent prototypes on a clone of a mirror, shows it with a preview
 link, and only when the person asks for it sends `divan-request send`. The
-admin hears about it in their own Hermes chat the moment it lands, and
+moment it lands, the admin's Hermes says so in its home chat, as a message of
+its own (`resident.notice`, never a message in the admin's name): who asked,
+for which repo, what they want in their words, and the `show`, `approve` and
+`reject` commands. The words are the site's, `requests` in `messages.json`.
 `approve` imports the branch as `<branch_prefix><person>-<id>` of the admin's
 clone and files an Ustabasi ticket; the person hears the answer in theirs.
+
+Every request is also a card on the company board (`board.*`,
+[PROTOCOL.md](PROTOCOL.md#the-company-board)): the admin's daemon runs
+`divan-people requests list --json` from its own checkout on board reads, at
+most every 15 seconds, and keeps one card per request on the product that owns
+`<requests.projects>/<repo>`. `list --json` prints `{"projects", "requests":
+[{person, id, repo, branch, title, what_and_why, preview_note, state, note,
+ticket}]}`; a request that cannot be read is left out, and a missing spool is an
+error rather than an empty list. The admin can approve and reject from the board
+as well; it runs the same `approve` and `reject`.
 
 ## Testing
 
 `sh scripts/check.sh people` runs `ops/people/tests/run.sh`: port allocation
 and firewall rules (a daemon's port and port + 1), `DIVAN_KEYCHAIN`, the
 browser wrapper, the site pack's checks, the whole request flow against a
-`file://` remote, the team door against stand-in daemons and Access keys, and
-`install` under a prefix, twice. No sudo, no launchctl, no network. It needs
+`file://` remote, a new request's notice against a real daemon of its own, the
+team door against stand-in daemons and Access keys, and `install` under a
+prefix, twice. No sudo, no launchctl, no network. It needs
 macOS, so it runs here and not on CI.

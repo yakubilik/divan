@@ -16,10 +16,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ticketNote } from '../lib/actions';
 import {
-  PHASE_WORD, pending, phase, points, useAsking, type Pending, type Phase, type Thread,
+  PHASE_WORD, pending, phase, points, sync, useAsking, type Pending, type Phase, type Thread,
 } from '../lib/asking';
 import { cardAt, useDivanStore, type DivanView } from '../lib/divan';
 import { useFleet } from '../lib/fleet';
+import { useAnswered } from '../lib/first-pass';
 import { clock } from '../lib/overview';
 import { executorFace } from '../lib/sessions';
 import type { Place } from '../lib/tell';
@@ -59,9 +60,17 @@ const ROOMY = 1100;
 
 /** The width a page should keep clear on its right for the dock: the window
  *  and its gap, while anything is open in it and the page is wide enough to
- *  spare it. Narrower, the window floats over the page as on a phone. */
-export function useAskingRoom(): number {
-  const open = useAsking((s) => s.threads.length > 0);
+ *  spare it. Narrower, the window floats over the page as on a phone.
+ *
+ *  What is open is read the way `Asking` is about to fold it in (its effect,
+ *  after this frame is painted), not the way it stood before: a frame with
+ *  the board in and the room not taken yet drew the chat wide, and narrowed
+ *  it a moment later. */
+export function useAskingRoom(view: DivanView): number {
+  const state = useAsking();
+  const hosts = useFleet((s) => s.hosts);
+  const open = useMemo(() => sync(state, pending(view, hosts), view, Date.now() / 1000).threads.length > 0,
+    [state, view, hosts]);
   const vp = useViewport();
   return open && vp.width >= ROOMY ? 24 + SIZE.panel + 30 + 16 : 0;
 }
@@ -75,8 +84,13 @@ export function Asking({ view }: { view: DivanView }) {
   // What is asking now, folded into what is open. The same answer twice is the
   // same state (`sync`), so a poll that changed nothing does nothing.
   useEffect(() => { useAsking.getState().sync(asking, view); }, [asking, view]);
+  // What asks comes from two places — a ticket's question from the boards, a
+  // chat waiting to be allowed something from the chat lists — so on a
+  // refresh the windows and their tabs are drawn once both are in, not a tab
+  // at a time with the row of them growing along the bottom.
+  const answered = useAnswered(['board', 'chats']);
 
-  if (!state.threads.length) return null;
+  if (!answered || !state.threads.length) return null;
 
   const narrow = vp.width < NARROW;
   const tabsTall = SIZE.tabTall + GAP;

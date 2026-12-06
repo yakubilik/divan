@@ -35,6 +35,14 @@ covered by this repository's MIT licence; using them elsewhere needs Skola
 Labs' own permission. A pack a person puts in their own daemon's home
 (docs/AGENT-ART.md) is theirs and outside this notice.
 
+## Dictation sounds
+
+`app/assets/sounds/enter_voice_mode.mp3` and `exit_voice_mode.mp3` are the
+start and stop cues of Claude Desktop's own dictation (Anthropic), put in the
+app at its owner's request so dictation sounds the way Claude's does. They are
+not covered by this repository's MIT licence and are Anthropic's; using them
+elsewhere is a question for Anthropic.
+
 ## Code adapted from other projects
 
 - **Hermes Agent** (Nous Research, MIT): the routine scheduler's contract and
@@ -46,8 +54,9 @@ Labs' own permission. A pack a person puts in their own daemon's home
 
 - **Geist** and **Geist Mono** (`app/assets/fonts/*.ttf`) are licensed under
   the SIL Open Font License 1.1; their licence texts sit next to them
-  (`OFL-Geist.txt`, `OFL-GeistMono.txt`). The web panel loads the same two
-  families from Google Fonts.
+  (`OFL-Geist.txt`, `OFL-GeistMono.txt`). The web panel ships the same two
+  families, in the weights it uses, in `web/public/fonts/` with the same
+  licence texts.
 - **Material Symbols Rounded** by Google is licensed under the Apache License
   2.0. The app does not ship the font: `app/scripts/gen-icons.py` cuts the
   glyphs it uses out of it and `app/src/icons.gen.ts` holds them as SVG paths.
@@ -60,6 +69,18 @@ Labs' own permission. A pack a person puts in their own daemon's home
   `app/src/xterm.gen.ts` holds their UMD builds and stylesheet as text, made by
   `app/scripts/gen-xterm.cjs`, so the phone's Terminal draws without fetching
   anything. The web panel installs the same packages from npm.
+
+- **Thinking orbs** by Jakub Antalik (<https://libraries.dev/orbs>,
+  Libraries.dev), licensed under the MIT License, Copyright (c) 2026 Jakub
+  Antalik. The web panel installs the `thinking-orbs` package from npm; the app
+  installs the same package for its geometry and ships the library's React
+  Native port, `thinking-orbs-native`, copied unchanged into
+  `app/vendor/thinking-orbs-native/` with its licence beside it. Only the MIT
+  library is used, nothing else from Libraries.dev.
+- **React Native Skia** (`@shopify/react-native-skia`, MIT, Copyright
+  2021-present Shopify Inc.) and Software Mansion's **Reanimated** and
+  **Worklets** (`react-native-reanimated`, `react-native-worklets`, MIT), which
+  the app draws the orbs with. All three are installed from npm.
 
 ## Models and libraries a call uses
 

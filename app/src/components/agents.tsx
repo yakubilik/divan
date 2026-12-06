@@ -17,7 +17,8 @@ import { em, useTokens } from '../theme';
 import type { PresenceState, Resident } from '../protocol';
 import { busy, lineOf, lookOf, nameOf, opensAt, originLabel, rosterOrder, spriteFile, stateOf } from '../roster';
 import { alert } from './overlay';
-import { Spinner, Text } from './ui';
+import { Text } from './ui';
+import { AgentOrb } from './orb';
 
 const NOBODY: Resident[] = [];
 
@@ -80,14 +81,15 @@ export function OriginLabel({ origin }: { origin: { kind?: string; title?: strin
   );
 }
 
-/** The line under a name, with a spinner in front of it while the agent works. */
+/** The line under a name, with an orb in front of it while the agent works:
+ *  `solving` while it thinks, `working` while it runs tools. */
 export function AgentLine({ r, size = 13, lines = 1 }: { r: Resident; size?: number; lines?: number }) {
   const t = useTokens();
   const T = useT();
   const st = stateOf(r);
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
-      {busy(st) && <Spinner size={size - 2} color={t.run} track={t.line2} />}
+      {busy(st) && <AgentOrb state={st === 'thinking' ? 'solving' : 'working'} />}
       <Text numberOfLines={lines} style={{ flexShrink: 1, fontSize: size, lineHeight: size * 1.35,
         color: st === 'needs_you' ? t.amber : st === 'failed' ? t.red : t.ink3,
         fontWeight: st === 'needs_you' ? '600' : '400' }}>{lineOf(r, T)}</Text>
@@ -119,11 +121,13 @@ export function AgentStrip({ style }: { style?: StyleProp<ViewStyle> }) {
   const T = useT();
   const router = useRouter();
   const go = useNavGuard();
-  const conn = useStore((s) => s.conn);
   const residents = useStore((s) => s.residents) ?? NOBODY;
   const open = useOpenAgent();
   const ordered = useMemo(() => rosterOrder(residents), [residents]);
-  if (conn !== 'online' || !ordered.length) return null;
+  // Drawn while connecting too, from the phone's copy of the roster: the
+  // list hides the agents' home chats, so a strip waiting for the socket
+  // showed a home chat as a pinned chat first and then swapped it out.
+  if (!ordered.length) return null;
   const waiting = ordered.filter((r) => stateOf(r) === 'needs_you').length;
   return (
     <View style={style}>

@@ -54,6 +54,12 @@ from divan.server import Server                                  # noqa: E402
 
 failures: list[str] = []
 TOKEN = "peer-credential-" + "z" * 32
+#: KEEP_S while browsers come and go: longer than any pause a loaded runner
+#: takes between two sockets, so that a socket is never let go before the
+#: browser's next one only because the computer was slow.
+HOLD = 60.0
+#: KEEP_S where the test waits for a kept socket to be let go.
+SHORT = 1.0
 
 
 def check(ok: bool, label: str, detail: str = "") -> None:
@@ -100,14 +106,18 @@ def until(cond, timeout: float = 5.0) -> bool:
 
 class FakePeer:
     """A Divan computer, as far as a session goes: greets with host.status,
-    answers every request (after `slow` seconds), and keeps a record of every
-    session it was opened: when, with what query, and when it ended."""
+    answers every request, and keeps a record of every session it was opened:
+    when, with what query, what it was asked, and when it ended.
+
+    `hold` keeps every answer on its way, and `hold_accept` every new session
+    waiting to be let in, until the test sets them back to False: what the
+    test sees then does not depend on how fast this computer is."""
 
     def __init__(self, port: int):
         self.port = port
         self.sessions: list[dict] = []
-        self.slow = 0.0
-        self.accept_after = 0.0
+        self.hold = False
+        self.hold_accept = False
         app = FastAPI()
         app.websocket("/ws")(self.ws)
         self.app = app
@@ -119,8 +129,8 @@ class FakePeer:
             return
         session = {"opened": time.monotonic(), "closed": None, "query": str(ws.url.query), "requests": []}
         self.sessions.append(session)
-        if self.accept_after:
-            await asyncio.sleep(self.accept_after)
+        while self.hold_accept:
+            await asyncio.sleep(0.02)
         await ws.accept()
         await ws.send_text(json.dumps({"type": "event", "event": "host.status", "chat_id": None,
                                        "seq": None, "ts": time.time(), "data": {"name": "Salure"}}))
@@ -128,8 +138,8 @@ class FakePeer:
             while True:
                 req = json.loads(await ws.receive_text())
                 session["requests"].append(req.get("type"))
-                if self.slow:
-                    await asyncio.sleep(self.slow)
+                while self.hold:
+                    await asyncio.sleep(0.02)
                 await ws.send_text(json.dumps({"id": req.get("id"), "type": "ok",
                                                "data": {"echo": req.get("type")}}))
         except Exception:
@@ -178,6 +188,24 @@ def browse(gw: int, pid: str, token: str, requests: tuple = ("hello",), query: s
         return first["data"]["name"]
 
 
+def visit(gw: int, pid: str, token: str, lines: Lines, **kw):
+    """One browser socket, as `browse`, and then the gateway done with it: its
+    socket to the peer is kept or closed by the time this returns.
+
+    The browser's close is complete before the gateway hears of it (the
+    websocket layer answers a close frame by itself), so the socket to the
+    peer is kept a moment after the browser has gone (`Server.peer_ws`, in
+    its `finally`). A browser's next socket comes after a page load; a test's
+    could come in that moment, find nothing kept yet and dial a second
+    session (5 of 20 runs on a loaded Mac, 6 Dec 2026). So the test waits
+    until the gateway has written, for every browser socket it said was
+    connected, that it left: this one's, and one the gateway let in after
+    its browser had already given up."""
+    name = browse(gw, pid, token, **kw)
+    until(lambda: len(lines.about(" left peer ")) == len(lines.about(" connected to peer ")), 10)
+    return name
+
+
 def refused(gw: int, pid: str, token: str) -> bool:
     try:
         with connect(f"ws://127.0.0.1:{gw}/peer/{pid}/ws?token={token}", open_timeout=5):
@@ -190,11 +218,12 @@ def main() -> None:
     cfg = Config.load()
     _, tok = cfg.add_device("Mac reels")
     _, tok2 = cfg.add_device("second browser")
+    _, tok3 = cfg.add_device("third browser")
     srv = Server(Config.load())
     lines = Lines()
     logging.getLogger("rac.server").addHandler(lines)
     logging.getLogger("rac.server").setLevel(logging.INFO)
-    srv.peer_spares.KEEP_S = 1.5
+    srv.peer_spares.KEEP_S = HOLD
 
     # Every dial the gateway makes, counted where it is made.
     dials: list[str] = []
@@ -213,7 +242,7 @@ def main() -> None:
     gw_port = free_port()
     gw = serve(srv.app, gw_port)
     try:
-        churn(gw_port, live.id, tok, tok2, peer, srv, dials)
+        churn(gw_port, live.id, (tok, tok2, tok3), peer, srv, lines, dials)
         backoff(gw_port, dead.id, dead_port, tok, srv, lines, dials)
     finally:
         fleet.dial = real_dial
@@ -226,74 +255,106 @@ def main() -> None:
     print("all ok")
 
 
-def churn(gw: int, pid: str, tok: str, tok2: str, peer: FakePeer, srv: Server, dials: list) -> None:
+def churn(gw: int, pid: str, toks: tuple, peer: FakePeer, srv: Server, lines: Lines, dials: list) -> None:
+    tok, tok2, tok3 = toks
+
+    def asked(typ: str) -> dict | None:
+        """The session the peer was sent a request of this type on."""
+        return next((s for s in peer.sessions if typ in s["requests"]), None)
+
+    def closed(typ: str) -> bool:
+        s = asked(typ)
+        return s is not None and s["closed"] is not None
+
     print("── N reloads of the panel are one session on the peer, not N")
     for _ in range(6):
-        check(browse(gw, pid, tok) == "Salure", "a reload reaches the peer and is answered")
+        check(visit(gw, pid, tok, lines) == "Salure", "a reload reaches the peer and is answered")
     check(len(peer.sessions) == 1, "six browser sockets, one session on the peer",
           f"{len(peer.sessions)} sessions")
     check(peer.sessions[0]["requests"] == ["hello"] * 6, "every request reached it on that one session",
           str(peer.sessions[0]["requests"]))
-    check(until(lambda: len(srv.peer_spares) == 1) and peer.open_sessions() == 1,
+    check(len(srv.peer_spares) == 1 and peer.open_sessions() == 1,
           "it is kept open for the browser's next socket", f"{peer.open_sessions()} {len(srv.peer_spares)}")
-
-    print("── and the kept session ends when nobody came back for it")
-    check(until(lambda: peer.open_sessions() == 0, 5), "closed once KEEP_S has passed")
-    s = peer.sessions[0]
-    check(s["closed"] is not None and s["closed"] - s["opened"] > srv.peer_spares.KEEP_S,
-          "it lived the browsers' time and then KEEP_S, not half a second")
-    check(len(srv.peer_spares) == 0, "and nothing is left held")
 
     print("── a socket is kept only for the same browser device")
     before = len(peer.sessions)
-    browse(gw, pid, tok)
-    browse(gw, pid, tok2)
-    check(len(peer.sessions) == before + 2, "another device's socket dials a session of its own",
+    visit(gw, pid, tok2, lines)
+    check(len(peer.sessions) == before + 1, "another device's socket dials a session of its own",
           f"{len(peer.sessions) - before}")
-    browse(gw, pid, tok)
-    browse(gw, pid, tok2)
-    check(len(peer.sessions) == before + 2, "and each device then reuses its own")
+    visit(gw, pid, tok, lines)
+    visit(gw, pid, tok2, lines)
+    check(len(peer.sessions) == before + 1 and len(srv.peer_spares) == 2, "and each device then reuses its own",
+          f"{len(peer.sessions) - before} {len(srv.peer_spares)}")
 
     print("── a socket with an answer still on its way is not handed on")
-    peer.slow = 0.6
-    before = len(peer.sessions)
-    browse(gw, pid, tok, requests=("chat.list",), leave_early=True)
-    peer.slow = 0.0
-    check(until(lambda: peer.sessions[-1]["closed"] is not None, 3),
-          "the gateway closes it rather than keep it", str(peer.sessions[-1]))
-    browse(gw, pid, tok)
+    before, held = len(peer.sessions), len(srv.peer_spares)
+    # The answer stays on its way until the gateway is done with the browser.
+    peer.hold = True
+    try:
+        visit(gw, pid, tok, lines, requests=("chat.list",), leave_early=True)
+        check(len(srv.peer_spares) == held - 1, "the gateway closes it rather than keep it",
+              f"{held} {len(srv.peer_spares)}")
+    finally:
+        peer.hold = False
+    check(until(lambda: closed("chat.list")), "and the peer sees it closed", str(asked("chat.list")))
+    visit(gw, pid, tok, lines)
     check(len(peer.sessions) == before + 1, "the next socket dials anew, so no answer reaches the wrong ask",
           f"{len(peer.sessions) - before}")
 
     print("── nor is one a terminal was opened on")
-    before = len(peer.sessions)
-    browse(gw, pid, tok, requests=("term.open",))
-    check(until(lambda: peer.open_sessions() <= 1, 3), "that one is closed when its browser leaves")
-    browse(gw, pid, tok)
+    before, held = len(peer.sessions), len(srv.peer_spares)
+    visit(gw, pid, tok, lines, requests=("term.open",))
+    check(len(srv.peer_spares) == held - 1 and until(lambda: closed("term.open")),
+          "that one is closed when its browser leaves", f"{held} {len(srv.peer_spares)} {asked('term.open')}")
+    visit(gw, pid, tok, lines)
     check(len(peer.sessions) == before + 1, "and the next socket does not get it", f"{len(peer.sessions) - before}")
 
     print("── a one-shot socket is passed on as one")
-    before = len(peer.sessions)
-    browse(gw, pid, tok, query="&once=1")
+    before, held = len(peer.sessions), len(srv.peer_spares)
+    visit(gw, pid, tok, lines, query="&once=1")
     check(len(peer.sessions) == before + 1 and peer.sessions[-1]["query"] == "once=1",
           "the peer is told it is a one-shot, and so does not log it as a device leaving",
           str(peer.sessions[-1]["query"]))
-    check(until(lambda: peer.sessions[-1]["closed"] is not None, 3), "and it is closed, not kept")
+    check(until(lambda: peer.sessions[-1]["closed"] is not None, 3) and len(srv.peer_spares) == held,
+          "and it is closed, not kept", f"{held} {len(srv.peer_spares)}")
 
     print("── a browser that gave up during the dial does not cost a second one")
-    until(lambda: peer.open_sessions() == 0, 5)
-    before, dialled = len(peer.sessions), len(dials)
-    peer.accept_after = 1.0
+    # A device with nothing kept for it, so that its first socket is a dial.
+    before, dialled, held = len(peer.sessions), len(dials), len(srv.peer_spares)
+    # The peer lets the gateway in only once the browser has given up.
+    peer.hold_accept = True
     try:
-        browse(gw, pid, tok, open_timeout=0.3)
-        check(False, "the slow peer outlasts the browser's handshake")
+        browse(gw, pid, tok3, open_timeout=0.3)
+        check(False, "the held peer outlasts the browser's handshake")
     except (TimeoutError, WebSocketException, OSError):
         pass
-    peer.accept_after = 0.0
-    check(until(lambda: len(srv.peer_spares) == 1, 3), "the session the gateway opened anyway is kept")
-    check(browse(gw, pid, tok) == "Salure", "the browser's next try is let in at once")
+    finally:
+        until(lambda: len(peer.sessions) > before)
+        peer.hold_accept = False
+    check(until(lambda: len(srv.peer_spares) == held + 1), "the session the gateway opened anyway is kept",
+          f"{held} {len(srv.peer_spares)}")
+    check(visit(gw, pid, tok3, lines) == "Salure", "the browser's next try is let in at once")
     check(len(peer.sessions) == before + 1 and len(dials) == dialled + 1,
           "one session and one dial for both tries", f"{len(peer.sessions) - before} {len(dials) - dialled}")
+
+    print("── and a kept session ends when nobody came back for it")
+    # Each device comes once more and goes; this time what it leaves is kept
+    # for a short KEEP_S, and the test waits it out. Not counted as kept
+    # after the last one went: on a slow computer the first may be gone by then.
+    srv.peer_spares.KEEP_S = SHORT
+    kept = [s for s in peer.sessions if s["closed"] is None]
+    before, began = len(peer.sessions), time.monotonic()
+    for t in toks:
+        visit(gw, pid, t, lines)
+    check(len(kept) == len(toks) and len(peer.sessions) == before,
+          "each browser's last socket is on the session kept for it",
+          f"{len(kept)} kept, {len(peer.sessions) - before} dialled")
+    check(until(lambda: peer.open_sessions() == 0, SHORT + 10), "closed once KEEP_S has passed",
+          f"{peer.open_sessions()} open")
+    check(all(s["closed"] is not None and s["closed"] - began >= SHORT for s in kept),
+          "not before KEEP_S had passed since their browser came, not at once",
+          str([None if s["closed"] is None else round(s["closed"] - began, 3) for s in kept]))
+    check(len(srv.peer_spares) == 0, "and nothing is left held")
 
 
 def backoff(gw: int, pid: str, port: int, tok: str, srv: Server, lines: Lines, dials: list) -> None:
@@ -325,6 +386,9 @@ def backoff(gw: int, pid: str, port: int, tok: str, srv: Server, lines: Lines, d
           str(lines.about("not reached")))
 
     print("── one answer starts it from nothing")
+    # What its browser leaves is kept only a moment: once the peer is gone
+    # again, the next socket is a dial, not that one.
+    srv.peer_spares.KEEP_S = SHORT
     peer = FakePeer(port)
     peer.start()
     try:

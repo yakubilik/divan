@@ -42,7 +42,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { create } from 'zustand';
-import { useFleet, type HostSlot } from './fleet';
+import { heard, useFleet, type HostSlot } from './fleet';
 import { limitsKey } from './compose';
 import { usePrefs } from './prefs';
 import { toldDefaults } from './tell';
@@ -788,16 +788,26 @@ export const useDivanStore = create<DivanStore>((set, get) => ({
       inFlight.add(key);
       const put = (d: HostDivan) => set((s) => ({ snaps: { ...s.snaps, [key]: d } }));
       const asked = mainAccount(key);
+      // Whether this is the computer's own answer: a board it sent, or a
+      // failure while it was online (a daemon that has no board, one that took
+      // too long). A request refused because the socket is not open yet — the
+      // first poll on a refresh goes out before any computer is — is not one:
+      // the poll asks again when the computer comes online.
+      let said = false;
       try {
         const snap = await withTimeout(
           fleet.call<DivanSnapshot>(key, 'divan.snapshot', { usage_for: asked }), DIVAN_TIMEOUT_MS);
         put(answered(snap, Date.now() / 1000));
+        said = true;
       } catch (e: any) {
         // The last answer stays, and `silent` is where that rule lives.
         put(silent(get().snaps[key], e?.message ?? null, oldDaemon(e)));
+        said = useFleet.getState().hosts[key]?.status === 'online';
       } finally {
         inFlight.delete(key);
       }
+      // The board this computer gave the page is what it has, for now.
+      if (said) heard(key, 'board');
       // The list of sign-ins can arrive while this was out, and the week that
       // came back is then another account's: ask again rather than show it
       // for a minute.

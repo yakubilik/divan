@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import stat
 import sys
 import time
@@ -43,6 +44,17 @@ for line in sys.stdin:
     said = m["message"]["content"]
     if "crash" in said:
         sys.exit(3)
+    elif "hang up" in said:
+        # gone, but its exit is heard of late: its output ends now, the process only later
+        sys.stdout.flush(); os.close(1)
+        import time; time.sleep(20); sys.exit(3)
+    elif "goodbye" in said:
+        # its output ends now, and the process a moment later, by itself
+        sys.stdout.flush(); os.close(1)
+        import time; time.sleep(1.0); os._exit(3)
+    elif "flood" in said:
+        # a line past the talker's stream limit: not heard any more, it goes on running
+        sys.stdout.write("x" * (5 << 20) + "\\n"); sys.stdout.flush()
     elif "stuck" in said:
         pass          # never answers, and does not stop when asked
     elif "slow" in said:
@@ -64,10 +76,24 @@ def fake(tmp_path, monkeypatch):
     cli.write_text(FAKE.format(python=sys.executable, pids=str(pids)))
     cli.chmod(cli.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(tools, "find_cli", lambda name: str(cli))
+    # A turn that is meant to stall is given up on in TIMEOUT_S; a turn that is
+    # meant to be answered waits ANSWER_S, because a fake that has just been
+    # started can take longer than TIMEOUT_S to answer on a busy computer
+    # (the full check runs every suite side by side).
     monkeypatch.setattr(talker_mod, "TIMEOUT_S", 0.5)
     monkeypatch.setattr(talker_mod, "DRAIN_S", 0.5)
-    monkeypatch.setattr(talker_mod, "RESTART_EVERY_S", 0.5)
+    # Longer than any of these tests: the restart window is passed by `later`,
+    # not by the clock, so a slow start cannot run out the window by itself.
+    monkeypatch.setattr(talker_mod, "RESTART_EVERY_S", 60.0)
     return pids
+
+
+ANSWER_S = 15
+
+
+def later(t: Talker) -> None:
+    """As if RESTART_EVERY_S had gone by since the talker last started again."""
+    t.restarted_at -= talker_mod.RESTART_EVERY_S
 
 
 def running(pids: Path) -> list[int]:
@@ -86,19 +112,22 @@ def test_a_turn_gets_its_own_answer_and_a_late_one_is_not_the_next_turns(fake):
         t = Talker("rules", dict(os.environ))
         await t.start()
         seen: list[str] = []
-        line, first = await t.ask("hello", seen.append)
+        # The first turn also waits for the process to start, as the call's
+        # warm-up question does (WARM_S): on a busy computer starting Python
+        # alone can take longer than the turn's TIMEOUT_S.
+        line, first = await t.ask("hello", seen.append, timeout=talker_mod.WARM_S)
         assert line == "SAY you said hello" and first is not None and seen[-1] == line
         # a stalled answer is given up on, in a call's time, and interrupted
         t0 = time.monotonic()
         assert await t.ask("slow") == (None, None) and t.error == "timeout"
         assert time.monotonic() - t0 < 2
         # what it wrote once interrupted belonged to that turn, not to this one
-        assert (await t.ask("next"))[0] == "SAY you said next"
+        assert (await t.ask("next", timeout=ANSWER_S))[0] == "SAY you said next"
         # a turn nobody wants any more by the time it comes is not asked
         assert await t.ask(lambda: None) == (None, None) and t.error == "unwanted"
-        assert (await t.ask("after"))[0] == "SAY you said after"
+        assert (await t.ask("after", timeout=ANSWER_S))[0] == "SAY you said after"
         # the plan's limit is said as such
-        assert (await t.ask("limit"))[0] is None and t.error == "limit"
+        assert (await t.ask("limit", timeout=ANSWER_S))[0] is None and t.error == "limit"
         await t.close()
     asyncio.run(go())
 
@@ -115,21 +144,99 @@ def test_a_model_that_does_not_stop_is_stopped_and_one_that_died_is_started_agai
         assert (await t.ask("stuck"))[0] is None and t.error == "timeout"
         assert not t.alive() and not running(fake), "nothing it says later can answer anything"
         made: list[int] = []
-        assert (await t.ask(lambda: made.append(t.generation) or "hello"))[0] == "SAY you said hello"
+        assert (await t.ask(lambda: made.append(t.generation) or "hello", timeout=ANSWER_S))[0] == "SAY you said hello"
         assert made == [2], "the text is made after the start, for the new process"
-        assert (await t.ask("crash"))[0] is None and t.error == "exited"
+        assert (await t.ask("crash", timeout=ANSWER_S))[0] is None and t.error == "exited"
         assert (await t.ask("hello"))[0] is None and t.error == "exited", "not again at once"
-        await asyncio.sleep(0.6)
-        assert (await t.ask("crash"))[0] is None
-        await asyncio.sleep(0.6)
-        both = await asyncio.gather(t.ask("one"), t.ask("two"))
+        later(t)
+        assert (await t.ask("crash", timeout=ANSWER_S))[0] is None
+        later(t)
+        both = await asyncio.gather(t.ask("one", timeout=ANSWER_S), t.ask("two", timeout=ANSWER_S))
         assert [a for a, _ in both] == ["SAY you said one", "SAY you said two"] and t.generation == 4
         assert len(running(fake)) == 1
         # the first question waits for a cold start: it has an allowance of its own
         assert (await t.ask("sleepy"))[0] is None and t.error == "timeout"
-        await asyncio.sleep(0.6)
-        assert (await t.ask("sleepy", timeout=3))[0] == "SAY awake"
+        later(t)
+        assert (await t.ask("sleepy", timeout=ANSWER_S))[0] == "SAY awake"
         await t.close()
+    asyncio.run(go())
+
+
+def test_a_model_whose_output_has_ended_is_gone_before_its_exit_is_heard_of(fake):
+    """Its output ended, so its turn is over (exited), and so is the process,
+    even while its exit is still on the way: Python 3.11 hears of an exit
+    from a thread, some loop turns after the output ends, and a turn that
+    came meanwhile took it for alive, wrote to nobody and waited out its
+    whole time (GitHub's Linux runs). The fake that hangs up ends its output
+    at once and its process only seconds later, so that window is always open."""
+    async def go():
+        t = Talker("rules", dict(os.environ))
+        await t.start()
+        assert (await t.ask("hang up", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        assert not t.alive()
+        # two turns at once: the first starts it again, and both are answered
+        both = await asyncio.gather(t.ask("one", timeout=ANSWER_S), t.ask("two", timeout=ANSWER_S))
+        assert [a for a, _ in both] == ["SAY you said one", "SAY you said two"] and t.generation == 2
+        assert len(running(fake)) == 1, "the one that hung up was stopped when it was started again"
+        # within RESTART_EVERY_S: refused at once, not written to and waited out
+        assert (await t.ask("hang up", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        assert (await t.ask("hello"))[0] is None and t.error == "exited", "not again at once"
+        await t.close()
+        assert not running(fake)
+    asyncio.run(go())
+
+
+def test_a_model_that_is_not_heard_any_more_is_stopped_and_started_again(fake):
+    """A line past the stream's limit ends the reading while the process goes
+    on running. Nothing it says is heard any more, so as far as the call goes
+    it is gone (`alive`): the next turn stops it and starts it again, and is
+    answered, where it used to be written to nobody and waited out."""
+    async def go():
+        t = Talker("rules", dict(os.environ))
+        await t.start()
+        deaf = t.proc
+        assert (await t.ask("flood", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        assert deaf.returncode is None and not t.alive()
+        assert (await t.ask("hello", timeout=ANSWER_S))[0] == "SAY you said hello" and t.generation == 2
+        await asyncio.wait_for(deaf.wait(), ANSWER_S)
+        assert len(running(fake)) == 1, "the one not heard any more was stopped"
+        await t.close()
+        assert not running(fake)
+    asyncio.run(go())
+
+
+def test_a_model_is_given_time_to_exit_only_when_its_output_has_ended(fake, monkeypatch):
+    """A process is given EXIT_S to exit by itself only when its output has
+    ended and it is still there. Here EXIT_S is longer than the test may take
+    (each turn is bounded below): a turn that waited it out would fail, so the
+    others show that no such wait is added for them."""
+    monkeypatch.setattr(talker_mod, "EXIT_S", 3600.0)
+    bound = 4 * ANSWER_S
+
+    async def go():
+        t = Talker("rules", dict(os.environ))
+        await t.start()
+        # its output has ended and its exit is a moment away: let go, not signalled
+        leaving = t.proc
+        assert (await t.ask("goodbye", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        assert (await asyncio.wait_for(t.ask("one", timeout=ANSWER_S), bound))[0] == "SAY you said one"
+        assert leaving.returncode == 3, "it exited by itself"
+        # its output still open and no answer coming: stopped at once
+        stuck = t.proc
+        assert (await asyncio.wait_for(t.ask("stuck"), bound))[0] is None and t.error == "timeout"
+        await asyncio.wait_for(stuck.wait(), ANSWER_S)
+        assert stuck.returncode in (-signal.SIGTERM, -signal.SIGKILL), "stopped, not waited for"
+        # its exit code known already: started again with nothing to wait for
+        later(t)
+        assert (await asyncio.wait_for(t.ask("two", timeout=ANSWER_S), bound))[0] == "SAY you said two"
+        crashed = t.proc
+        assert (await t.ask("crash", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        await asyncio.wait_for(crashed.wait(), ANSWER_S)
+        later(t)
+        assert (await asyncio.wait_for(t.ask("three", timeout=ANSWER_S), bound))[0] == "SAY you said three"
+        assert t.generation == 4 and len(running(fake)) == 1
+        await t.close()
+        assert not running(fake)
     asyncio.run(go())
 
 

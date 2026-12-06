@@ -19,6 +19,7 @@ import { useState } from 'react';
 import { fileUrl } from '../lib/actions';
 import { C, R } from '../lib/theme';
 import { Icon, P, Spinner, mono } from '../ui/kit';
+import { AgentOrb } from '../ui/orb';
 import type { RunRead } from '../lib/run';
 import { Lightbox, type Shot } from './Lightbox';
 import type { RunSilence, Turn } from '../lib/transcript';
@@ -132,7 +133,7 @@ export function RunLog({ run, hostKey }: { run: RunRead; hostKey?: string | null
       {shots}
       {run.live && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-          <Spinner size={11} />
+          <AgentOrb state="working" label={t('runLogWorking')} />
           <span style={{ ...mono, fontSize: 11, color: C.mute }}>{t('runLogWorking')}</span>
         </div>
       )}
