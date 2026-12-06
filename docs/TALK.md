@@ -608,7 +608,9 @@ the same path a call uses (`daemon/divan/talk/dictation.py`; the wire is
 "Dictation" in `docs/PROTOCOL.md`). A tap plays the start sound and opens the
 microphone; words appear in the box while the person speaks; a second tap
 plays the stop sound, and the last phrase's final words land a moment later.
-Holding the microphone still records a voice note.
+Holding the microphone still records a voice note. The web panel's
+microphone does the same wherever the computer that hears it has calls on
+("In the web panel", below).
 
 It used to record the whole thing as an m4a, upload it when the person
 stopped, and wait for the daemon's whisper: nothing was in the box while they
@@ -736,6 +738,51 @@ what was wrong: the start sound was asked for while the engine had not yet
 come up and was skipped, then was cut off 100 ms in by the graph rebuild; and
 the computer closing the socket after `done` ended the line as `lost`, which
 cut off the stop sound.
+
+### In the web panel
+
+The panel's microphone (`web/src/components/Mic.tsx`, beside every box that
+has one) dictates over `/talk` too, where the computer that hears it reports
+`talk: true` in `host.status`. Which computer hears is unchanged
+(`listener()` in `web/src/lib/dictate.ts`: the chat's own if it is a Mac with
+a transcriber, otherwise another of the person's Macs), and so are the
+dictation language from Settings and the names Whisper is told to spell,
+which the panel sends in the `hello` (`prompt`) because it sees the projects
+of every computer it is paired with.
+
+A tap opens the microphone and plays `enter_voice_mode.mp3` the moment it is
+open; the socket is dialled beside it. The microphone is taken at 16 kHz mono
+and sent as 20 ms `pcm16` frames (`web/src/lib/talk.ts`): a page has no Opus
+encoder every browser shares, and the daemon takes both. What is heard before
+`ready` is kept and sent once it comes, in order. The box
+(`web/src/lib/dictation.ts`, by the rules of the phone's `app/src/dictation.ts`)
+shows the preview of the phrase being spoken after whatever was typed,
+revealed a word at a time; a final, once shown, becomes the box's own text and
+is never rewritten, and only the trailing preview moves. The box is read-only
+while the line is up, as on the phone. A second tap plays
+`exit_voice_mode.mp3`, sends `end`, and the last final lands when `done`
+comes. Esc gives the dictation up. The two sounds are the phone's files,
+copied into `web/public/sounds/`.
+
+Nothing else changes where `talk` is off, where the dictation language is not
+one Whisper knows, or where the person chose the browser's own engine in
+Settings: phrases go over `POST /dictate` as they end, or to the browser's
+`SpeechRecognition`. A `/talk` that does not say `ready` within 5 s, or that
+closes or errs first, is not a failed dictation: the same microphone, and
+what it heard so far, go over `POST /dictate`. A computer the panel reaches
+through another one is dictated to through `/peer/<id>/talk` there
+(docs/PROTOCOL.md, "the gateway").
+
+`web/scripts/test-dictate-talk.mjs` drives a chat's box and microphone
+against a stand-in `/talk`: the start sound, the `hello`, the frames before
+and after `ready`, the previews, the finals, the stop.
+`daemon/tests/test_panel_dictation.py` holds the daemon's two additions (the
+`prompt` and the relay). `web/scripts/e2e-dictate-browser.mjs` times the real
+thing.
+
+### Measured in the web panel
+
+MEASURED-PLACEHOLDER
 
 ## Language packs
 
