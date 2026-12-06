@@ -902,6 +902,15 @@ class DB:
         return [{"seq": r["seq"], "chat_id": r["chat_id"], "event": r["type"],
                  "data": json.loads(r["payload"]), "ts": r["ts"]} for r in rows]
 
+    def notice_event(self, chat_id: str, key: str) -> dict | None:
+        """The notice (`resident.notice`) said in a chat under `key`, if one was."""
+        with self._lock:
+            row = self._c.execute(
+                "SELECT * FROM events WHERE chat_id=? AND type='message.assistant' "
+                "AND json_extract(payload,'$.origin.kind')='notice' "
+                "AND json_extract(payload,'$.origin.key')=? ORDER BY seq LIMIT 1", (chat_id, key)).fetchone()
+        return self._event_row(row) if row else None
+
     def last_tool_use(self, chat_id: str, tools: tuple[str, ...]) -> int:
         """The seq of the chat's newest call of one of `tools`, 0 for none."""
         if not tools:

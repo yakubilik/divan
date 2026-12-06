@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import unicodedata
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -496,6 +497,8 @@ class Server:
         self.app.get("/lan/proof")(self.lan_proof)
         self.app.post("/tunnel/pair")(self.tunnel_pair)
         self._pairing = asyncio.Lock()
+        # One notice at a time: its key is looked for and written in one step.
+        self._noticing = asyncio.Lock()
         self._uploads = asyncio.Semaphore(UPLOAD_SLOTS)
         self._upload_admission = asyncio.Semaphore(UPLOAD_SLOTS + UPLOAD_WAITERS)
         self.app.post("/upload")(self.upload_request)
@@ -5944,6 +5947,87 @@ class Server:
                                       limit=min(100, int(d.get("limit") or 20)))
         return {"runs": self._titled(runs)}
 
+    #: How long a notice waits for a turn in the home chat to end before it
+    #: goes in anyway. Well under the two minutes `divan`'s commands wait for
+    #: an answer: a caller that hears nothing says the notice again.
+    NOTICE_WAIT_S = 60.0
+
+    async def h_resident_notice(self, dev: Device, d: dict) -> dict:
+        """`{agent_id, title, text, key?}` -> `{chat_id, seq, posted}`: words this
+        computer has for the owner (a new production request, from `divan-people
+        requests notify`), said by the agent in its home chat as a message of
+        its own, without a turn: drawn on the agent's side, never as the
+        owner's, and taken the way a routine's report is (the list's light, a
+        push that names the chat, a note in front of the agent's next turn
+        there). Answered once it is written. The same `key` again in that chat
+        posts nothing and answers `posted: false` with the first one's `seq`,
+        so a caller that lost the answer may simply ask again."""
+        self._not_from_a_run(d)
+        agent = str(d.get("agent_id") or "")
+        if not agent:
+            raise Err("no_resident", "say which agent")
+        text = d.get("text")
+        title = d.get("title") or "Notice"
+        key = d.get("key")
+        if not isinstance(text, str) or not text.strip() or len(text) > residentsmod.NOTICE_CHARS:
+            raise Err("bad_notice", f"a notice is text of 1-{residentsmod.NOTICE_CHARS} characters")
+        if key is not None and (not isinstance(key, str) or not key or len(key) > 200):
+            raise Err("bad_notice", "a notice's key is text of 1-200 characters")
+        # Controls (in the text, but line breaks and tabs), and format
+        # characters (bidi overrides among them) that hide or reorder what the
+        # owner reads.
+        hidden = ("Cc", "Cf", "Zl", "Zp")
+        if (not isinstance(title, str) or not title.strip() or len(title) > 120
+                or any(unicodedata.category(c) in hidden for c in title + (key or ""))):
+            raise Err("bad_notice", "a notice's title is one line of at most 120 characters")
+        if any(unicodedata.category(c) in hidden and c not in "\n\t" for c in text):
+            raise Err("bad_notice", "a notice has no control or format characters")
+        text, title = text.strip(), title.strip()
+        res = await self._resident_for({"agent_id": agent}, create=True)
+        home = await self.resident_home(res)
+        async with self._noticing:
+            said = self.db.notice_event(home, key) if key else None
+            if said is not None:
+                return {"chat_id": home, "seq": said["seq"], "posted": False}
+            await self.after_turn(home, self.NOTICE_WAIT_S)
+            mark = int(hashlib.sha256((key or text).encode()).hexdigest()[:8], 16) % residentsmod.DELIVERED_SEGMENT
+            ev = await self.say_at_home(
+                home, text, residentsmod.NOTICE_SEGMENT + mark,
+                {"kind": "notice", "title": title, **({"key": key} if key else {})},
+                {"kind": "notice", "title": title})
+        if ev is None:
+            raise Err("no_chat", "the agent's home chat went away")
+        self._presence_soon()
+        log.info("notice %r said by %s in %s", title, res["agent_id"], home)
+        return {"chat_id": home, "seq": ev.get("seq"), "posted": True}
+
+    async def after_turn(self, chat_id: str, wait_s: float) -> None:
+        """Wait, at most `wait_s`, for a turn running in a chat to end. What is
+        said there without a turn goes in after the answer being written, not
+        through it: that answer would be split around it, and the turn's
+        closing preview would be it."""
+        loop = asyncio.get_running_loop()
+        until = loop.time() + wait_s
+        while (s := self.sessions.peek(chat_id)) and s.is_busy() and loop.time() < until:
+            await asyncio.sleep(2.0)
+
+    async def say_at_home(self, home: str, text: str, segment: int, origin: dict, note: dict,
+                          failed: bool = False) -> dict | None:
+        """Something an agent says in its home chat without a turn: a routine's
+        report, or a notice. A durable `message.assistant` carrying `origin`;
+        the home chat's "not seen" light; a push that names the chat and holds
+        none of the words; and `note` (with the text) in front of the agent's
+        next turn there. The event as written, or None when the chat is gone."""
+        now = time.time()
+        ev = await self.sessions.get(home).emit("message.assistant", {
+            "segment": segment, "text": text, "origin": origin}, True)
+        self.db.update_chat(home, last_preview=plain(text)[:200])
+        chat = self.db.mark_chat(home, done_at=now, done_failed=1 if failed else 0)
+        await self.broadcast({"seq": None, "chat_id": home, "event": "chat.updated", "data": chat, "ts": now})
+        residentsmod.push_note(self.db, home, {"at": now, **note, "text": text})
+        await self.notify("report", chat)
+        return ev
+
     # presence
     def _presence_of(self, res: dict) -> dict:
         home = self.db.get_chat(res["home_chat_id"]) if res.get("home_chat_id") else None
@@ -6195,24 +6279,12 @@ class ResidentHost(residentsmod.Host):
     async def deliver(self, resident: dict, routine: dict, run: dict, text: str, status: str) -> None:
         srv = self.s
         home = await srv.resident_home(srv.db.residents.resident(resident["agent_id"]) or resident)
-        # Not into the middle of a turn: the answer being written would be
-        # split around it, and the turn's closing preview would be the report.
-        loop = asyncio.get_running_loop()
-        until = loop.time() + self.DELIVER_WAIT_S
-        while (s := srv.sessions.peek(home)) and s.is_busy() and loop.time() < until:
-            await asyncio.sleep(2.0)
-        now = time.time()
-        await srv.sessions.get(home).emit("message.assistant", {
-            "segment": residentsmod.DELIVERED_SEGMENT + int(run["id"]), "text": text,
-            "origin": {"kind": "routine", "routine_id": routine["id"], "run_id": run["id"],
-                       "title": routine["title"], "status": status, "chat_id": run.get("chat_id")},
-        }, True)
-        srv.db.update_chat(home, last_preview=plain(text)[:200])
-        chat = srv.db.mark_chat(home, done_at=now, done_failed=1 if status == "failed" else 0)
-        await srv.broadcast({"seq": None, "chat_id": home, "event": "chat.updated", "data": chat, "ts": now})
-        residentsmod.push_note(srv.db, home, {"at": now, "title": routine["title"], "status": status,
-                                              "text": text, "run_id": run["id"]})
-        await srv.notify("report", chat)
+        await srv.after_turn(home, self.DELIVER_WAIT_S)
+        await srv.say_at_home(
+            home, text, residentsmod.DELIVERED_SEGMENT + int(run["id"]),
+            {"kind": "routine", "routine_id": routine["id"], "run_id": run["id"],
+             "title": routine["title"], "status": status, "chat_id": run.get("chat_id")},
+            {"title": routine["title"], "status": status, "run_id": run["id"]}, failed=status == "failed")
         log.info("routine %s run %s: delivered to %s (%s)", routine["id"], run["id"], home, status)
 
     def changed(self, agent_id: str) -> None:
