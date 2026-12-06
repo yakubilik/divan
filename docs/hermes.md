@@ -184,9 +184,11 @@ and never replayed, and it is kept out of the owner's lists. A run that
 worked says nothing. A run that failed says so once, in a chat of its own
 called "Memory digest", with a push; that includes a run the install could
 not give its memory to (no answer from Hermes Agent, a version this was not
-written for), which fails before any model is asked. A night with nothing
-said starts nothing. Each person's daemon digests only its own chats into
-its own agents' memory.
+written for), which fails before its run opens a chat, so no model is asked
+and no failed chat is left beside the notice. A notice whose chat cannot be
+opened yet waits and is tried again until it gets in, once. A night with
+nothing said starts nothing. Each person's daemon digests only its own chats
+into its own agents' memory.
 
 Without Hermes Agent installed, agents run on Claude Code's memory as they
 always did, and no digest is armed.

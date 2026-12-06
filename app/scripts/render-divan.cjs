@@ -94,6 +94,8 @@ function host(tag, kind) {
     const { style, children, ...rest } = props;
     const attrs = { 'data-rn': kind, 'data-style': JSON.stringify(flatten(style)) };
     if (rest.accessibilityLabel) attrs['data-label'] = rest.accessibilityLabel;
+    // Which orb, at which size (`src/components/orb.tsx` names its box so).
+    if (typeof rest.testID === 'string' && rest.testID.startsWith('orb-')) attrs['data-orb'] = rest.testID.slice(4);
     // A picture's address, so a photograph of the markup can draw it.
     if (kind === 'Image' && typeof rest.source?.uri === 'string') attrs['data-src'] = rest.source.uri;
     if (rest.numberOfLines) attrs['data-lines'] = String(rest.numberOfLines);
@@ -190,6 +192,8 @@ const ReactNative = {
   Keyboard: { dismiss: () => {}, addListener: () => ({ remove() {} }) },
   Platform: { OS: 'ios', select: (o) => o.ios ?? o.default },
 };
+
+const ORB_PORT = { ThinkingOrb: host('div', 'ThinkingOrb') };
 
 const STUBS = {
   'react-native': ReactNative,
@@ -351,6 +355,13 @@ let OVERLAY_LOADING = false;
 const realLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (Object.prototype.hasOwnProperty.call(STUBS, request)) return STUBS[request];
+  // A Thinking orb is the library's port, drawn with Skia on a loop of animation
+  // frames: none of that is here. Its box stands in, named by `orb.tsx`'s
+  // testID (`data-orb`); the port itself is loaded for real by test-orb.cjs.
+  if (request.startsWith('.') && parent
+      && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'vendor/thinking-orbs-native/src')) {
+    return ORB_PORT;
+  }
   if (request.startsWith('.') && parent
       && path.resolve(path.dirname(parent.filename), request) === path.join(root, 'src/store')) return STORE;
   if (request.startsWith('.') && parent && !OVERLAY_LOADING

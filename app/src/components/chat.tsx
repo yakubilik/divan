@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { structuredInput, type ApprovalResponse } from '../approval-input';
 import { ApprovalForm } from './approval-form';
-import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { AstRenderer, MarkdownIt, renderRules, stringToTokens, tokensToAST } from 'react-native-markdown-display';
 // @ts-ignore - exported at runtime, absent from the package's typings
 import { removeTextStyleProps, styles as mdDefaults } from 'react-native-markdown-display';
@@ -20,6 +20,8 @@ import { brandChanges } from '../brand';
 import { useStore, useT } from '../store';
 import { locale as appLocale, t as tl } from '../i18n';
 import { Icon, SelectableText, Spinner, Text } from './ui';
+import { AgentOrb } from './orb';
+import { ORB_CONNECTING, ORB_QUEUED, ORB_WRITING, type OrbState } from '../orb';
 import { FileChip, ImageGroup, VideoBubble, VoiceBubble } from './media';
 import { CodeBlock } from './code';
 import { SecretChip } from './secret-chip';
@@ -75,7 +77,12 @@ export function UserBubble({ text, attachments, queued, onTicket, out, onOut }: 
           <SelectableText style={{ color: c.ink, fontSize: 17, lineHeight: 24 }}>{withSecrets(text, c)}</SelectableText>
         </View>
       )}
-      {queued && !out && <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>}
+      {queued && !out && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <AgentOrb state={ORB_QUEUED} label={T('tnQueued')} />
+          <Text mono style={{ fontSize: 11, color: c.faint }}>{T('tnQueued')}</Text>
+        </View>
+      )}
       {out === 'sending' && (
         <View testID="out-sending" style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 }}>
           <Spinner size={10} color={c.faint} />
@@ -378,6 +385,8 @@ export const AssistantText = React.memo(function AssistantText({ text, streaming
     <View style={{ maxWidth: '94%', marginBottom: -9 }}>
       {!!body && renderMarkdown(body + (streaming ? ' ▍' : ''), c, chatId, sentAt)}
       {atts.length > 0 && <AssistantAttachments items={atts} />}
+      {/* The answer is still being written. */}
+      {streaming && <AgentOrb state={ORB_WRITING} style={{ marginTop: 6, marginBottom: 9 }} />}
     </View>
   );
 });
@@ -667,8 +676,11 @@ export function LearnedNote({ actions }: { actions: string[] }) {
 
 /** One quiet line while a turn runs: a dot with a halo, then elapsed · tokens ·
  *  open tools · what it is doing. */
-export function WorkingRow({ phase, since, tokens, tools, hint }: {
-  phase: string; since: number; tokens?: number; tools?: number; hint?: string;
+export function WorkingRow({ phase, orb = 'working', since, tokens, tools, hint }: {
+  phase: string;
+  /** What the turn is doing, as an orb (`src/orb.ts`): a tool, or thinking. */
+  orb?: OrbState;
+  since: number; tokens?: number; tools?: number; hint?: string;
 }) {
   const T = useT();
   const c = useColors();
@@ -680,15 +692,6 @@ export function WorkingRow({ phase, since, tokens, tools, hint }: {
     return () => clearInterval(t);
   }, []);
   const seconds = (now - since) / 1000;
-  const pulse = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    const a = Animated.loop(Animated.sequence([
-      Animated.timing(pulse, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
-      Animated.timing(pulse, { toValue: 0, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
-    ]));
-    a.start();
-    return () => a.stop();
-  }, [pulse]);
   const secs = Math.max(0, Math.floor(seconds));
   const time = `${Math.floor(secs / 60)}${T('unitMin')} ${String(secs % 60).padStart(2, '0')}${T('unitSec')}`;
   const parts = [time];
@@ -698,11 +701,7 @@ export function WorkingRow({ phase, since, tokens, tools, hint }: {
   return (
     <View style={{ gap: 4 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <View style={{ width: 16, height: 16, alignItems: 'center', justifyContent: 'center', marginHorizontal: -4 }}>
-          <Animated.View style={{ position: 'absolute', width: 16, height: 16, borderRadius: 8, backgroundColor: c.halo,
-            opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 0.35] }) }} />
-          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: c.ink }} />
-        </View>
+        <AgentOrb state={orb} label={phase} style={{ marginHorizontal: -4 }} />
         <Text mono numberOfLines={1} style={{ fontSize: 12, color: c.text2, flexShrink: 1 }}>{parts.join(' · ')}</Text>
       </View>
       {!!hint && (
@@ -717,7 +716,7 @@ export function ThinkingRow({ text }: { text: string }) {
   const c = useColors();
   return (
     <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
-      <View style={{ paddingTop: 4 }}><Spinner /></View>
+      <AgentOrb state="solving" label={text} />
       <Text numberOfLines={3} style={{ flex: 1, fontSize: 13, lineHeight: 13 * 1.45, color: c.muted, fontStyle: 'italic' }}>…{text}</Text>
     </View>
   );
@@ -728,9 +727,7 @@ export function ConnectionBanner({ text }: { text: string }) {
   const c = useColors();
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: c.warnBg, padding: 6 }}>
-      {/* The ring sits on the band's own amber wash, so its unfilled part is
-          the emphasised line — which is what that token is for. */}
-      <Spinner size={11} color={c.warn} track={c.lineStrong} />
+      <AgentOrb state={ORB_CONNECTING} label={text} />
       <Text style={{ fontSize: 12, fontWeight: '500', color: c.warn }}>{text}</Text>
     </View>
   );

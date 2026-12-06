@@ -293,7 +293,9 @@ def attach_digest(chat_id: str | None, cwd: str | None = None) -> hermes.Brain:
     """The digest run's prompt and server, for the agents `digest_prompt`
     wrote down. Raises `Unarmed` when the install cannot give it them: the
     run then fails before it starts, and the owner is told, rather than run
-    with no memory to write and the tool's own memory on."""
+    with no memory to write and the tool's own memory on. Asked once before
+    the run's chat is opened (the server's `ResidentHost.digest`, with no
+    chat), so that such a run opens none, and again as its CLI starts."""
     cmd = hermes.runtime()
     if cmd is None:
         raise Unarmed("Hermes Agent is not installed, so the agents have no memory to keep")
