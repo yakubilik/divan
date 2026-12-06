@@ -56,6 +56,9 @@ if args == ["setup-token"]:
     w("\r\nStore\x1b[7Gthis token securely. You won't be able to see it again." + echo + "\r\n")
     sys.stdout.flush()
 elif args[:1] == ["-p"]:
+    if signed_in and os.environ.get("FAKE_LIMIT"):
+        print("You've hit your 5-hour limit · resets 2:10am (Europe/Istanbul)")
+        sys.exit(1)
     print("ok" if signed_in else "Invalid API key · Please run /login")
     sys.exit(0 if signed_in else 1)
 elif args == ["auth", "status"]:
@@ -108,9 +111,12 @@ async def wait_for(s, kind, n=1, timeout=20):
     raise AssertionError(f"no {kind}: {events(s)}")
 
 
-@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize("accepted", [True, "at its usage limit", False])
 def test_the_token_method_keeps_the_token_for_a_year_and_says_it_nowhere(
         fake_claude, tmp_path, monkeypatch, caplog, accepted):
+    # An account at its usage limit is still signed in: the token is kept.
+    if accepted == "at its usage limit":
+        monkeypatch.setenv("FAKE_LIMIT", "1")
     if not accepted:
         monkeypatch.setenv("FAKE_REJECT", "1")
         monkeypatch.setenv("FAKE_ECHO", "1")
