@@ -309,6 +309,27 @@ class RefusedTest(RemoteBaseCase):
         self.assertNotIn(f"git -C {self.repo} merge", row["escalation"])
         self.assertEqual(self.checkout_state(), before)
 
+    def test_a_pre_push_hook_that_refuses_is_told_in_its_own_words(self):
+        """Divan's checkout runs scripts/hooks/pre-push on every push, the queue's included,
+        and a red scan refuses it before the remote hears anything. What the hook printed is
+        what the owner needs, not git's "failed to push some refs"."""
+        hooks = self.tmp / "hooks"
+        hooks.mkdir()
+        (hooks / "pre-push").write_text("#!/bin/sh\necho 'pre-push: the scan found a personal path' >&2\nexit 1\n")
+        (hooks / "pre-push").chmod(0o755)
+        _git(self.repo, "config", "core.hooksPath", str(hooks))
+        start, before = self.remote_head(), self.checkout_state()
+        tid = self.remote_ticket()
+        self.assertIn("[blocked", self.run_until(tid, ENDED), self.events(tid))
+        refused = [m for m in self.merge_events(tid) if "refused the push" in m]
+        self.assertEqual(len(refused), 1, self.merge_events(tid))
+        self.assertIn("pre-push: the scan found a personal path", refused[0])
+        self.assertNotIn("hint:", refused[0])
+        self.assertIn("the scan found a personal path", self.ticket_row(tid)["escalation"])
+        self.assertEqual(self.remote_head(), start)
+        self.assertEqual(self.repo_pushes(), [])
+        self.assertEqual(self.checkout_state(), before)
+
 
 class RemoteBaseNameTest(unittest.TestCase):
     """Which bases are remote ones. Plain git, no queue."""

@@ -2886,8 +2886,9 @@ def _merge_base_into_branch(t) -> str | None:
 # same step and the same re-check as a local base), and the verified head is pushed to the
 # remote as a fast-forward. The checkout's updater fast-forwards the live checkout from there.
 
-#: How long one fetch or push of the base may take before the merge counts as failed.
-REMOTE_GIT_TIMEOUT = 120
+#: How long one fetch or push of the base may take before the merge counts as failed. A push
+#: runs the repo's pre-push hook too (Divan's scans the pushed commit: 12 s on a quiet Mac).
+REMOTE_GIT_TIMEOUT = 300
 
 #: How many pushes one `_merge` makes when each finds the remote moved on meanwhile. With a
 #: verify_cmd the first such find already goes back to the check; this only bounds a card
@@ -2898,8 +2899,9 @@ REMOTE_PUSH_TRIES = 3
 def _remote_git(wt: str, *args: str) -> tuple[int, str]:
     """A network git command in the worktree: (exit code, what it said, on one line). Never
     raises; a hung remote is a failure after REMOTE_GIT_TIMEOUT. LC_ALL=C keeps it English.
-    Of a refusal, only git's own verdict is kept — the `! [rejected] ... (fetch first)` line
-    and what the remote said — not the `To <url>` line or the hints."""
+    Of a refusal by the remote, only its verdict is kept — the `! [rejected] ... (fetch first)`
+    line and what the remote said; otherwise (a local pre-push hook, a fetch) everything but
+    the `To <url>` line and git's hints."""
     try:
         r = subprocess.run(["git", "-C", wt, *args], capture_output=True, text=True,
                            timeout=REMOTE_GIT_TIMEOUT, env={**os.environ, "LC_ALL": "C"})
@@ -2907,7 +2909,7 @@ def _remote_git(wt: str, *args: str) -> tuple[int, str]:
         return 1, repr(e)[:200]
     lines = [l.strip() for l in (r.stderr + "\n" + r.stdout).splitlines() if l.strip()]
     said = ([l for l in lines if l.startswith(("!", "remote:"))]
-            or [l for l in lines if l.startswith(("error:", "fatal:"))] or lines)
+            or [l for l in lines if not l.startswith(("hint:", "To "))])
     return r.returncode, " ".join("; ".join(said).split())[:300]
 
 
