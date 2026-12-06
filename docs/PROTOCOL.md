@@ -543,7 +543,8 @@ admin is the first name in `people` of config.toml (`owner` when there is none),
 called what `owner_name` says, and every device paired with this daemon acts as
 the admin. The people who share the Mac act as themselves, each through a socket
 of their own (*The door*, below): `key` is their macOS user name, `name` the same
-with a capital, and `admin` is false. Which socket a request arrived on is the
+with a capital, and `admin` is false. The admin's key is never a person's: a user
+of that name has no socket. Which socket a request arrived on is the
 only thing that says who sent it; a name, a key or an `admin` inside a request is
 not read.
 

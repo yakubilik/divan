@@ -269,7 +269,8 @@ board comes to them through a socket each, and nothing else of the admin's does.
 
 All three are read again when the file changes; no daemon has to be restarted. A
 person's key on the board is their macOS user name, so that is the name to use
-for them in the admin's `people`.
+for them in the admin's `people`. The first name there is the admin's own key: a
+member of the group called that gets no socket, and the log says so.
 
 To turn it on, once the admin's daemon runs a version that has it (an older one
 drops the line at its next save):

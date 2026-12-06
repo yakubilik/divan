@@ -328,7 +328,15 @@ class BoardDoor:
         if not self._swept:
             await asyncio.to_thread(sweep, folder)
             self._swept = True
-        names = await asyncio.to_thread(members, cfg.board_group)
+        # The admin's key on the board is nobody else's: whoever had it would be
+        # the one the admin's own items are written by and assigned to.
+        admin = self.srv._board_admin()["key"]
+        names = []
+        for name in await asyncio.to_thread(members, cfg.board_group):
+            if name == admin.lower():
+                self._say(name, f"no board socket for {name}: that is the admin's own key on the board")
+            else:
+                names.append(name)
         await self.close([n for n, o in self.opened.items()
                           if n not in names or o.task.done() or not o.in_place()])
         for name in names:
@@ -362,6 +370,10 @@ class BoardDoor:
             sock = bind(path)
             st = path.lstat()
             await asyncio.to_thread(grant, path, name)
+            # Listening from here on, not from when uvicorn gets round to it: a
+            # socket in `opened` is one whose person is answered, if only after
+            # a moment in the queue, and never refused.
+            sock.listen()
             app = Rpc(self, name)
             # Never `uds=`: uvicorn makes that socket itself and opens it to
             # everybody (0666). A few connections at a time is all one

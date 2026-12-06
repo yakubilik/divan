@@ -218,7 +218,8 @@ def test_the_six_types_pass_and_every_other_is_refused_twice(world, door):   # n
 
             # Every request the daemon knows, by a name `_dispatch` would take.
             known = {n[2:].replace("_", ".") for n in dir(world.srv) if n.startswith("h_")}
-            assert boarddoor.TYPES < known and {"board.answer", "board.request.decide", "chat.send"} < known
+            assert boarddoor.TYPES < known
+            assert {"board.answer", "board.request.decide", "divan.snapshot", "ustabasi.list", "chat.send"} < known
             others = [*sorted(known - boarddoor.TYPES), "board_comment", "board.snapshot ", "board.", ""]
             for typ in others:
                 assert await ask(typ, item_id=item, text="x", decision="approve") == {"error": "not_allowed"}, typ
@@ -313,6 +314,12 @@ def test_the_admins_daemon_stopped_is_board_unreachable_until_it_is_back(
 def test_the_sockets_follow_the_group(door, people, monkeypatch):
     assert boarddoor.EVERY_S < 60
     monkeypatch.setattr(boarddoor, "EVERY_S", 0.05)
+    startup = boarddoor.Listener.startup
+
+    async def slowly(self, sockets=None):       # a busy computer: a socket that is there is answered even so
+        await asyncio.sleep(0.3)
+        await startup(self, sockets=sockets)
+    monkeypatch.setattr(boarddoor.Listener, "startup", slowly)
 
     async def until(names):
         folder = Path(door.srv.cfg.board_door)
@@ -334,12 +341,19 @@ def test_the_sockets_follow_the_group(door, people, monkeypatch):
             body = b'{"type": "board.snapshot"}'
             writer.write(b"POST /rpc HTTP/1.1\r\nhost: board\r\ncontent-length: %d\r\n\r\n" % len(body))
             await writer.drain()
-            await asyncio.sleep(0.2)
+            async with asyncio.timeout(20):
+                while not door.opened[OTHER].server.server_state.tasks:     # until it is being read
+                    await asyncio.sleep(0.02)
             people.remove(OTHER)
             assert await until({ME}), "removed: no socket"
             writer.write(body)
             assert b"not_allowed" in await asyncio.wait_for(reader.read(), 10)
             writer.close()
+            # The admin's key on the board is nobody else's, whoever is in the group.
+            people.append(OTHER)
+            assert await until({ME, OTHER})
+            door.srv.cfg.people = {OTHER: []}
+            assert await until({ME}), "a person never has the admin's key"
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
