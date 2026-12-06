@@ -54,14 +54,20 @@ const escape = async () => {
   await b.page('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await sleep(250);
 };
-/** Put away the question windows the fixture opens over the page. */
+/** Close the question windows the fixture opens beside the chat, tab by tab.
+ *  Put away is not enough: while any is open in the dock the chat keeps the
+ *  dock's width clear on its right (`useAskingRoom`), and the head measured
+ *  here is the one with the page to itself. */
 const tidy = () => b.evaluate(`
-  for (let i = 0; i < 6; i++) {
-    const open = [...document.querySelectorAll('button[title^="Put "]')];
-    if (!open.length) break;
-    open[0].click();
-    await new Promise((r) => setTimeout(r, 120));
-  }`);
+  for (let i = 0; i < 12; i++) {
+    const x = document.querySelector('[data-asking-window] button[aria-label="Close"]');
+    if (x) { x.click(); await new Promise((r) => setTimeout(r, 150)); continue; }
+    const tab = document.querySelector('[data-asking-tab] button');
+    if (!tab) break;
+    tab.click();
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  await new Promise((r) => setTimeout(r, 200));`);
 const centred = (l) => !!l.name && Math.abs((l.name.l + l.name.r) / 2 - (l.head.l + l.head.r) / 2) <= 1;
 const clear = (l) => !!l.name && l.name.l >= l.nameRight && l.name.r <= l.chipsLeft
   && l.chipsRight <= l.head.r + 0.5 && l.page <= l.width;

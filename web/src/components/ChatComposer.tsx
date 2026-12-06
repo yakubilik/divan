@@ -115,13 +115,18 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2,
 export const FRESH = 'new';
 
 export function ChatComposer({ chat, hostKey, busy, sending, compact,
-                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef, intent }: {
+                               onSend, onInterrupt, onUpload, placeholder, autoFocus, fieldRef, intent, controls }: {
   /** Null for New chat: the box before there is a chat (see the top). */
   chat: Chat | null; hostKey: string; busy: boolean; sending: boolean;
   /** Drawn for a 350 pt window: the same parts, one size down, and the line of
    *  keyboard hints dropped — there is no room for it and nobody reads it
    *  twice. */
   compact?: boolean;
+  /** The chat's settings, drawn at the right of the line under the box. Where
+   *  they are given, the keyboard hints give that line up to them; what a
+   *  dictation says while it runs still has its place at the left. Not drawn
+   *  in the compact box. */
+  controls?: React.ReactNode;
   /** New-chat choices are part of the retry identity; existing chats use their key. */
   intent?: Record<string, any>;
   /** Resolves only after the computer acknowledges the send. */
@@ -377,25 +382,51 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         </button>
       </div>
       {!compact && (
-        <div style={{ ...mono, fontSize: 11, color: C.faint, marginTop: 6, display: 'flex', gap: 16 }}>
-          {listening ? (
-            <>
-              {/* Not a hint any more: while it is listening this line is the one
-                  place that says it still is, and for how long. */}
-              <span style={{ color: C.accent }}>
-                {t('chatCompRecording', { clock: clock(mic.seconds) })}
-                {mic.writing ? t('chatCompWriting') : mic.engine === 'whisper' ? t('chatCompOnTheComputer') : ''}
-              </span>
-              <span>{t('chatCompOrSpaceToStop')}</span>
-              <span>{t('chatCompEscDiscards')}</span>
-            </>
-          ) : (
-            <>
-              <span>⏎ {busy ? t('chatCompQueue') : t('chatCompSend')}</span>
-              <span>{t('chatCompNewline')}</span>
-              {mic.availability && mic.availability !== 'none' && <span>{t('chatCompSpaceDictate')}</span>}
-              <span>{t('chatCompKCommandPalette')}</span>
-            </>
+        // One line under the box: what a dictation says at the left, the
+        // chat's settings at the right. Too narrow for both, it wraps — the
+        // settings stay at the right of their own line — and never runs out
+        // past the box.
+        <div data-composer-foot="" style={{
+          display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 16, rowGap: 2,
+          marginTop: controls ? 4 : 6, minWidth: 0,
+        }}>
+          {(listening || !controls) && (
+            // It takes what the settings leave of the line and wraps inside
+            // that, so a dictation starting does not move them; only where
+            // that is less than a few words do the settings go under it.
+            <div data-composer-hints="" style={{
+              ...mono, fontSize: 11, color: C.faint, display: 'flex', flexWrap: 'wrap', columnGap: 16, rowGap: 2,
+              flex: '1 1 120px', minWidth: 0,
+            }}>
+              {listening ? (
+                <>
+                  {/* Not a hint any more: while it is listening this line is the one
+                      place that says it still is, and for how long. */}
+                  <span data-composer-recording="" style={{ color: C.accent }}>
+                    {t('chatCompRecording', { clock: clock(mic.seconds) })}
+                    {mic.writing ? t('chatCompWriting') : mic.engine === 'whisper' ? t('chatCompOnTheComputer') : ''}
+                  </span>
+                  <span>{t('chatCompOrSpaceToStop')}</span>
+                  <span>{t('chatCompEscDiscards')}</span>
+                </>
+              ) : (
+                // Only where there are no settings to show (New chat, a
+                // question's window drawn large): elsewhere the keys give
+                // their line up to them.
+                <>
+                  <span>⏎ {busy ? t('chatCompQueue') : t('chatCompSend')}</span>
+                  <span>{t('chatCompNewline')}</span>
+                  {mic.availability && mic.availability !== 'none' && <span>{t('chatCompSpaceDictate')}</span>}
+                  <span>{t('chatCompKCommandPalette')}</span>
+                </>
+              )}
+            </div>
+          )}
+          {!!controls && (
+            <div data-chat-controls="" role="group" aria-label={t('chatSettings')} style={{
+              display: 'flex', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end',
+              columnGap: 2, rowGap: 2, marginLeft: 'auto', minWidth: 0, maxWidth: '100%',
+            }}>{controls}</div>
           )}
         </div>
       )}
