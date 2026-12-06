@@ -4,9 +4,10 @@
  *  only when the first words are sent (`lib/tell.ts`). Until then there was no
  *  head at all, so nothing said which model, sign-in or folder the chat would
  *  open on, and nothing could be changed without sending something first. This
- *  is the same row of chips a chat's own head has (`ChatView`'s Header), drawn
- *  from the computer's new-chat defaults, and each one a menu: a choice made
- *  here is what the chat opens with when it is sent.
+ *  is the same one model button a chat has under its box (`ChatView`'s
+ *  ChatControls), drawn from the computer's new-chat defaults; its list holds
+ *  the agent, sign-in, model, effort, mode and folder, each a menu, and a
+ *  choice made here is what the chat opens with when it is sent.
  *
  *  Controlled: the picks live with whoever sends, because they go into `tell`.
  */
@@ -149,7 +150,7 @@ export function DraftHead({ hostKey, picks, onPicks }: {
   // One button that says the model, as a chat's own row under its box does
   // (ChatView's ChatControls); everything else is in the list it opens.
   return (
-    <span data-draft-menu="" data-draft-head="" title={t('draftHeaTheChatOpensWith', { name })}
+    <span data-draft-menu="" data-draft-head=""
       style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
       {changed && (
         <button type="button" onClick={() => { onPicks({}); setMenu(null); }}
@@ -158,7 +159,8 @@ export function DraftHead({ hostKey, picks, onPicks }: {
         </button>
       )}
       <button type="button" className="dv-chatsetting" data-chat-setting="model"
-        aria-haspopup="true" aria-expanded={menu !== null} onClick={() => toggle('all')}
+        title={t('draftHeaTheChatOpensWith', { name })}
+        aria-expanded={menu !== null} onClick={() => { setMenu(menu ? null : 'all'); setQuery(''); }}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 3, height: 26, padding: '0 7px', margin: 0,
           borderRadius: 6, border: 'none', cursor: 'pointer', whiteSpace: 'nowrap',
@@ -193,7 +195,7 @@ function Options({ label, options, value, onPick, empty, search, note }: {
 }) {
   return (
     <div role="menu" aria-label={label} className="dv-menu"
-      style={{ top: 'auto', bottom: 'calc(100% + 8px)', left: 'auto', right: 0, minWidth: 260, maxWidth: 420, zIndex: 40 }}>
+      style={{ top: 'auto', bottom: 'calc(100% + 8px)', left: 'auto', right: 0, minWidth: 260, maxWidth: 'min(420px, calc(100vw - 32px))', zIndex: 40 }}>
       {!!search && (
         <input autoFocus value={search.value} onChange={(e) => search.onChange(e.target.value)}
           placeholder={t('newChatSearchFolders')} aria-label={t('newChatSearchFolders')}
