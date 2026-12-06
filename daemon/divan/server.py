@@ -463,6 +463,10 @@ class Server:
         self.peers = fleetmod.Directory(CONFIG_DIR / "peers.json")
         # A port on loopback for every peer reached through its link door.
         self.link_peers = link_peer.Forwarder(self.peers)
+        # Which peers are not answering, and sockets to them a browser left:
+        # see fleet.Backoff and fleet.Spares.
+        self.peer_backoff = fleetmod.Backoff()
+        self.peer_spares = fleetmod.Spares()
         self.tunnel_lock = TunnelLock()
         self.tunnel_access = TunnelAccess()
         self.plane_key = plane_gw.load_key(CONFIG_DIR / "plane-gate.key")
@@ -3151,6 +3155,8 @@ class Server:
             raise
         log.warning("peer %s (%s) registered at %s by device %s (%s)",
                     peer.name, peer.id, peer.addr, dev.name, dev.id)
+        # It just answered: a wait left over from before is no longer owed.
+        self.peer_backoff.answered(peer.id)
         await self.link_peers.sync()
         if replaced is not None:
             self._background(fleetmod.retire(replaced, old_pem, self.peers))
@@ -3221,15 +3227,44 @@ class Server:
         if peer is None:
             await ws.close(code=1008)
             return
+        # A one-shot socket is passed on as one, and is neither taken from nor
+        # left to the spares: the peer writes it down as what it is.
+        once = ws.query_params.get("once") == "1"
+        spare = fleetmod.Spares.key(peer, dev.id)
+        held = None if once else self.peer_spares.take(spare)
+        if held is not None:
+            up, first = held
+        else:
+            if self.peer_backoff.wait(peer.id) > 0:
+                # Not answering, and not due to be dialled again yet.
+                await ws.close(code=1013)
+                return
+            try:
+                if peer.link and not self.link_peers.listening(peer):
+                    raise fleetmod.PeerError("peer_unreachable", "its local port is not open")
+                up, first = await fleetmod.dial(peer.host, peer.port, peer.token, once=once)
+            except fleetmod.PeerError as exc:
+                if self.peer_backoff.failed(peer.id, exc.code):
+                    log.info("peer %s (%s) not reached for device %s: %s; dialled again after %.0fs, "
+                             "then less often, up to every %.0fs, until it answers",
+                             peer.name, peer.id, dev.name, exc.code, self.peer_backoff.delay(peer.id),
+                             self.peer_backoff.CAP_S)
+                await ws.close(code=1013)
+                return
+            missed = self.peer_backoff.answered(peer.id)
+            if missed:
+                log.info("peer %s (%s) answers again, after %d dial(s) it did not", peer.name, peer.id, missed)
         try:
-            if peer.link and not self.link_peers.listening(peer):
-                raise fleetmod.PeerError("peer_unreachable", "its local port is not open")
-            up, first = await fleetmod.dial(peer.host, peer.port, peer.token)
-        except fleetmod.PeerError as exc:
-            log.info("peer %s (%s) not reached for device %s: %s", peer.name, peer.id, dev.name, exc.code)
-            await ws.close(code=1013)
+            await ws.accept()
+        except Exception:
+            # The browser gave up while the peer was being dialled (the panel
+            # waits five seconds for a handshake): the socket is kept for its
+            # next try rather than dropped and dialled again.
+            if once:
+                await fleetmod._close(up)
+            else:
+                self.peer_spares.put(spare, up, first)
             return
-        await ws.accept()
         self.peer_socks[ws] = dev
         dev.last_seen = time.time()
         log.info("device %s (%s) connected to peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
@@ -3239,21 +3274,38 @@ class Server:
             async with lock:
                 await ws.send_text(text)
 
+        # A browser that leaves while the peer is still there leaves the
+        # peer's socket for its next one (fleet.Spares), unless an answer is
+        # still on its way (the next browser would be handed it under an id
+        # of its own), something on the peer is tied to the socket, or the
+        # browser was revoked.
+        revoked = bound = False
+        asked: set[str] = set()
+
         async def down() -> None:
             await say(first if isinstance(first, str) else first.decode())
             async for msg in up:
-                await say(msg if isinstance(msg, str) else msg.decode())
+                text = msg if isinstance(msg, str) else msg.decode()
+                if asked:
+                    asked.discard(fleetmod.answer_id(text))
+                await say(text)
 
         async def upward() -> None:
+            nonlocal revoked, bound
             while True:
                 raw = await ws.receive_text()
                 if not self._still_paired(dev.id):
+                    revoked = True
                     await self._shut_revoked(ws, dev)
                     return
                 fwd, answer = fleetmod.filter_request(raw)
                 if answer is not None:
                     await say(json.dumps(answer))
                 if fwd is not None:
+                    rid = fleetmod.request_id(fwd)
+                    if rid is not None:
+                        asked.add(rid)
+                    bound = bound or fleetmod.binds(fwd)
                     await up.send(fwd)
 
         tasks = [asyncio.create_task(down()), asyncio.create_task(upward())]
@@ -3266,7 +3318,14 @@ class Server:
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             self.peer_socks.pop(ws, None)
-            await fleetmod._close(up)
+            # Revoked while idle: `close_revoked` closed the browser's socket
+            # without a request of its own to notice it by.
+            revoked = revoked or not self._still_paired(dev.id)
+            if not (revoked or once or bound or asked):
+                # Kept only while the peer still holds it open (Spares.put).
+                self.peer_spares.put(spare, up, first)
+            else:
+                await fleetmod._close(up)
             try:
                 # The peer went away, never this browser's token: not 4401.
                 await ws.close(code=4502, reason="peer_gone")
