@@ -887,7 +887,7 @@ export const useStore = create<State>((set, get) => {
       const st = get();
       if (st.activeHostId !== host || !st.chatsLoaded) return null;
       return { v: 1, chats: Object.values(st.chats), groups: st.groups, people: st.people,
-               agentMarks: st.agentMarks, projectMarks: st.projectMarks, at: Date.now() };
+               agentMarks: st.agentMarks, projectMarks: st.projectMarks, residents: st.residents, looks: st.looks, at: Date.now() };
     });
   }
 
@@ -950,7 +950,10 @@ export const useStore = create<State>((set, get) => {
     const chats: Record<string, Chat> = {};
     for (const c of saved.chats as Chat[]) chats[c.id] = c;
     const list = { chats, groups: saved.groups as Group[], people: saved.people ?? NOBODY,
-                   agentMarks: saved.agentMarks, projectMarks: saved.projectMarks };
+                   agentMarks: saved.agentMarks, projectMarks: saved.projectMarks,
+                   // The roster may have answered already; a copy never replaces it.
+                   ...(st.residents.length ? {} : { residents: saved.residents as Resident[] }),
+                   ...(st.looks ? {} : { looks: saved.looks as AgentLooks | null }) };
     // Mid-switch this is the new computer's list arriving, from disk rather
     // than from the socket: the outgoing one's goes, as it would on refresh.
     if (st.switching) settleSwitch(list); else set(list);
@@ -1793,6 +1796,7 @@ export const useStore = create<State>((set, get) => {
         looks: looks.status === 'fulfilled'
           ? (get().looks?.version === looks.value?.version ? get().looks : looks.value ?? null) : null,
       });
+      saveListSoon();
     },
 
     residentHome: async (agentId) => {
@@ -2186,39 +2190,21 @@ export function buildTimeline(events: RacEvent[]): TimelineItem[] {
   return groupTools(items);
 }
 
-/** What kind of work a tool call is, for folding: commands fold with
- *  commands and searches with searches, so the folded line can say which
- *  ("Ran 5 commands"). An edit never folds — its diff is the point of it. */
-function toolKind(tool: string): 'command' | 'search' | 'edit' | 'card' | 'other' {
-  if (tool === 'Bash') return 'command';
-  // A card is an answer, not a step behind a chevron (src/widgets.ts).
-  if (widgetName(tool)) return 'card';
-  if (tool === 'Edit' || tool === 'MultiEdit' || tool === 'Write' || tool === 'NotebookEdit') return 'edit';
-  if (tool === 'Grep' || tool === 'Glob' || tool === 'LS' || tool === 'Read' || tool === 'WebSearch' || tool === 'WebFetch') return 'search';
-  return 'other';
-}
-
-/** Fold a run of tool calls into one card.
- *
- *  A turn that reads six files used to cost six cards, and the sentence that
- *  explained them scrolled off the top. A run is only folded once it is over:
- *  a call still waiting for its answer stays out in the open, because that is
- *  the one the reader is waiting on. Approvals break a run — a decision must
- *  never be hidden behind a chevron, and a card is never folded. */
+/** Fold every run of tool calls into one line, as the web panel does
+ *  (web/src/lib/steps.ts): between two things the agent said, the calls are
+ *  one "Ran 5 commands" row, and the cards are behind its chevron. A running
+ *  call folds too; the working row under the transcript says the turn is
+ *  live. Approvals and handovers break a run, and a widget call is an answer
+ *  drawn as its card (src/widgets.ts), so it is never folded. */
 function groupTools(items: TimelineItem[]): TimelineItem[] {
   const out: TimelineItem[] = [];
   let run: TimelineItem[] = [];
   const flush = () => {
-    if (run.length > 1) out.push({ key: `g${run[0].key}`, kind: 'tools', data: run });
-    else out.push(...run);
+    if (run.length) out.push({ key: `g${run[0].key}`, kind: 'tools', data: run });
     run = [];
   };
   for (const it of items) {
-    if (it.kind === 'tool' && it.result && toolKind(it.data.tool) !== 'edit' && toolKind(it.data.tool) !== 'card') {
-      if (run.length && toolKind(run[0].data.tool) !== toolKind(it.data.tool)) flush();
-      run.push(it);
-      continue;
-    }
+    if (it.kind === 'tool' && !widgetName(it.data.tool)) { run.push(it); continue; }
     flush();
     out.push(it);
   }

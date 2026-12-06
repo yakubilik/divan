@@ -324,7 +324,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     if (live) out.push({ key: 'live', kind: 'assistant', data: { text: typed, live: !live.final || typed.length < live.text.length } });
     else if (busy) {
       // No text yet: say what the turn is doing instead of showing nothing.
-      const lastTool = [...items].reverse().find((i) => i.kind === 'tool' && !i.result);
+      const lastTool = items.flatMap((i) => (i.kind === 'tools' ? i.data as TimelineItem[] : [i]))
+        .reverse().find((i) => i.kind === 'tool' && !i.result);
       const phase = lastTool || progress?.open_tools ? T('wsWorking') : thinking ? T('wsThinking') : T('wsStarting');
       // The orb says the same: the tool that is running, or else thinking.
       const orb = lastTool ? orbOfTool(lastTool.data.tool) : progress?.open_tools ? 'working' : orbOfTurn(null);
