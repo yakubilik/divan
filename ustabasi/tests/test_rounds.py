@@ -141,6 +141,20 @@ class RunEnvTest(unittest.TestCase):
         self.assertNotIn("BASH_DEFAULT_TIMEOUT_MS", env)
         self.assertEqual(env["BASH_MAX_TIMEOUT_MS"], "900000")
 
+    def test_the_configured_effort_reaches_every_role_and_empty_leaves_the_flag_out(self):
+        """6 Dec 2026: with no --effort every ticket ran on Claude Code's default (medium)."""
+        from ustabasi import config, supervisor
+        cfg = {"claude_bin": "claude", "models": {"worker": "opus", "triage": "opus", "verifier": "sonnet"},
+               "model_aliases": {}, "claude_common_flags": [], "triage_agent": "hermes", "effort": "xhigh"}
+        for role in ("worker", "triage", "verifier"):
+            argv, _ = supervisor._claude_argv(cfg, role, {}, {}, {"dir": "/tmp", "name": "a"})
+            self.assertEqual(argv[argv.index("--effort") + 1], "xhigh", role)
+        self.assertEqual(config.DEFAULTS["effort"], "")
+        for off in ("", None):
+            cfg["effort"] = off
+            argv, _ = supervisor._claude_argv(cfg, "worker", {}, {}, {"dir": "/tmp", "name": "a"})
+            self.assertNotIn("--effort", argv, off)
+
 
 class VerifierPromptTest(unittest.TestCase):
     def test_round_two_is_held_to_round_one(self):

@@ -253,12 +253,16 @@ const ready = (async () => {
     const quire = webSections(CHATS(), GROUPS).find((s) => s.key === 'g1');
     const webSec = web.hostSections({ chats: CHATS().filter((c) => !c.archived), groups: GROUPS, hostKey: 'h1', query: '', who: 'Yakup', names: PEOPLE.names, saved: [], now: NOW });
     const g1 = webSec.find((s) => s.key === 'g1');
-    // What Sidebar.tsx hands onNewChatIn for that heading, and what NewChat.tsx makes of it.
+    // What Sidebar.tsx hands onNewChatIn for that heading, what App.tsx's
+    // composeIn makes of it (the empty composer's picks), and what tell.ts sends.
     const webIn = { cwd: web.newChatIn(g1, PROJECTS).cwd, groupId: g1.kind === 'group' ? g1.key : undefined };
     const sidebar = fs.readFileSync(path.join(WEB, 'src/components/Sidebar.tsx'), 'utf8');
-    const newChatWeb = fs.readFileSync(path.join(WEB, 'src/components/NewChat.tsx'), 'utf8');
+    const appWeb = fs.readFileSync(path.join(WEB, 'src/App.tsx'), 'utf8');
+    const tellWeb = fs.readFileSync(path.join(WEB, 'src/lib/tell.ts'), 'utf8');
     const webWiring = /onNewChatIn\(s\.hostKey, cwd, s\.kind === 'group' \? s\.key : undefined\)/.test(sidebar)
-      && /cwd: cwd \?\? undefined,\s*group_id: groupId,/.test(newChatWeb);
+      && /onNewChatIn=\{composeIn\}/.test(appWeb) && /setDraftGroup\(host && groupId \? \{ host, id: groupId \} : null\)/.test(appWeb)
+      && /group_id: group \}/.test(appWeb)
+      && /cwd: cwd \?\? undefined,\s*group_id: picks\.group_id,/.test(tellWeb);
     stand();
     R.params.set(toGroup?.params ?? {});
     PHONE_RPC.length = 0;
@@ -349,7 +353,9 @@ const ready = (async () => {
 
     // ── 4 · a group's ... menu: the web's GroupMenu ─────────────────────────
     const groupMenuSrc = sidebar.slice(sidebar.indexOf('function GroupMenu('));
-    const webGroupMenu = [...groupMenuSrc.matchAll(/\{row\('([^']+)'/g)].map((m) => m[1]);
+    // The panel names its rows by string-table key; its English is the table's.
+    const webEn = require(path.join(__dirname, '..', '..', 'scripts', 'lang-missing.cjs')).table('web/src/lib/i18n.ts');
+    const webGroupMenu = [...groupMenuSrc.matchAll(/\{row\((?:'([^']+)'|t\('([^']+)'\))/g)].map((m) => m[1] ?? webEn[m[2]]);
     const webGroupWiring = /onSubmit=\{\(name\) => renameGroup\(asking\.hostKey, asking\.id, name\)\}/.test(sidebar)
       && /deleteGroup\(asking\.hostKey, asking\.id\)/.test(sidebar);
     await reset();

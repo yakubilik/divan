@@ -1,0 +1,108 @@
+#!/bin/bash
+# Load the rules that keep people's agents apart, and make sure the packet
+# filter is on. Run by launchd at boot, every five minutes, and by
+# divan-person when somebody is added: other software reloads pf and would
+# otherwise drop the rules without a word.
+#
+# The ports and the people's group come from /etc/divan-people/site.conf,
+# which only root may change (divan-people install writes it).
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+SITE_CONF=/etc/divan-people/site.conf
+# Under com.apple/*, which the system's own pf.conf already evaluates, so that
+# file is left as Apple ships it.
+ANCHOR=com.apple/250.DivanPeople
+# Defaults for the names site.conf sets, so the tests can source this file.
+GROUP=divanpeople ADMIN_UID=501 UID_MIN=502 UID_MAX=599 GUARD_PORTS=8790:8899 DEVTOOLS_PORTS=9222:9229
+BROWSER_BASE=20000 BROWSER_SPAN=100 BROWSER_PORTS=20000:29999
+
+# People's daemons on this Mac may answer their own phones over the tailnet,
+# and may not open a connection into it: the tailnet is the admin's, with the
+# admin's other computers on it. The admin and the system are not matched.
+#
+# TCP: only the opening packet (SYN without ACK) is refused, so the answer to a
+# phone that connected to a person's daemon still leaves.
+# Tailscale's own resolver stays reachable: a tool that asks DNS by itself
+# would otherwise fail to resolve anything at all.
+tailnet_rules() {
+  cat <<RULE
+pass out quick inet proto { tcp udp } from any to 100.100.100.100 port 53
+block return out quick inet  proto tcp from any to 100.64.0.0/10        flags S/SA user >= $UID_MIN
+block return out quick inet6 proto tcp from any to fd7a:115c:a1e0::/48  flags S/SA user >= $UID_MIN
+block return out quick inet  proto udp from any to 100.64.0.0/10        user >= $UID_MIN
+block return out quick inet6 proto udp from any to fd7a:115c:a1e0::/48  user >= $UID_MIN
+RULE
+}
+
+# On this computer itself. Every user of a computer shares localhost, and pf
+# sees who opens a connection there but not whose program it reaches. So the
+# ports that matter are divided by number: each daemon has its own, and each
+# user has a span of ports for browsers driven over DevTools (BROWSER_BASE +
+# BROWSER_SPAN for every uid past 500; chrome-bin keeps a browser inside them).
+# A person may connect to their own, and to nobody else's.
+#
+# The same ports are also guarded on the way in, by who listens: pf matches an
+# incoming packet against the owner of the socket it reaches. While a daemon is
+# stopped or restarting, another user could otherwise bind its port and be
+# handed the tokens that the team door and the phones send to it.
+#
+#   person_rules UID PORT OUT IN    append one person's rules to the files OUT and IN
+person_rules() {
+  local uid=$1 port=$2 out=$3 in=$4 lo hi p
+  lo=$((BROWSER_BASE + (uid - 500) * BROWSER_SPAN)); hi=$((lo + BROWSER_SPAN - 1))
+  # A daemon owns two ports: its own, and the one after it, where its board
+  # gateway (Plane, behind the daemon's pass) listens.
+  if [[ "$port" =~ ^[0-9]{4,5}$ ]]; then
+    for p in "$port" "$((port + 1))"; do
+      echo "pass out quick on lo0 proto tcp from any to any port $p user $uid flags S/SA no state" >> "$out"
+      echo "pass in quick on lo0 proto tcp from any to any port $p user $uid flags S/SA no state" >> "$in"
+      echo "block return in quick on lo0 proto tcp from any to any port $p flags S/SA" >> "$in"
+    done
+  fi
+  echo "pass in quick on lo0 proto tcp from any to any port $lo:$hi user $uid flags S/SA no state" >> "$in"
+  echo "block return in quick on lo0 proto tcp from any to any port $lo:$hi flags S/SA" >> "$in"
+  cat >> "$out" <<RULE
+pass out quick on lo0 proto tcp from any to any port $lo:$hi user $uid flags S/SA no state
+block return out quick on lo0 proto tcp from any to any port $GUARD_PORTS user $uid flags S/SA
+block return out quick on lo0 proto tcp from any to any port $DEVTOOLS_PORTS user $uid flags S/SA
+block return out quick on lo0 proto tcp from any to any port $BROWSER_PORTS user $uid flags S/SA
+RULE
+}
+
+# Every other port of these ranges is the admin's: only the admin may listen.
+admin_rules() {
+  cat <<RULE
+pass in quick on lo0 proto tcp from any to any port $GUARD_PORTS user $ADMIN_UID flags S/SA no state
+pass in quick on lo0 proto tcp from any to any port $BROWSER_PORTS user $ADMIN_UID flags S/SA no state
+block return in quick on lo0 proto tcp from any to any port $GUARD_PORTS flags S/SA
+block return in quick on lo0 proto tcp from any to any port $BROWSER_PORTS flags S/SA
+RULE
+}
+
+# Sourced by the tests for its functions: nothing below runs then.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
+for p in "${SITE_CONF%/*}" "$SITE_CONF"; do
+  m=$(stat -f %Lp "$p" 2>/dev/null) && [ ! -L "$p" ] && [ "$(stat -f %u "$p")" = 0 ] && [ $(( 8#$m & 8#022 )) = 0 ] \
+    || { echo "divan-firewall: $p is missing or not root's alone; run divan-people install" >&2; exit 1; }
+done
+# shellcheck disable=SC1090
+. "$SITE_CONF"
+
+RULES=$(mktemp) || exit 1
+LISTEN=$(mktemp) || exit 1
+trap 'rm -f "$RULES" "$LISTEN"' EXIT
+tailnet_rules > "$RULES" || exit 1
+for name in $(dscl . -read "/Groups/$GROUP" GroupMembership 2>/dev/null | cut -d: -f2); do
+  [[ "$name" =~ ^[a-z][a-z0-9]{1,14}$ ]] || continue
+  uid=$(id -u "$name" 2>/dev/null) || continue
+  [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge "$UID_MIN" ] && [ "$uid" -le "$UID_MAX" ] || continue
+  port=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:DIVAN_PORT' \
+         "/Library/LaunchDaemons/com.divan.person.$name.plist" 2>/dev/null)
+  person_rules "$uid" "$port" "$RULES" "$LISTEN"
+done
+cat "$LISTEN" >> "$RULES"
+admin_rules >> "$RULES"
+
+pfctl -q -a "$ANCHOR" -f "$RULES" 2>/dev/null || { sleep 2; pfctl -q -a "$ANCHOR" -f "$RULES" || exit 1; }
+pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || pfctl -q -E 2>/dev/null
+exit 0

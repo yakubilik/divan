@@ -16,6 +16,7 @@ function body(text, marker) {
   assert.equal(depth, 0);
   return text.slice(start + 1, end - 1).replace(/^\s*\([^\n]*?\) in/, '');
 }
+const line = fs.readFileSync(path.join(root, 'modules/talk/ios/TalkLine.swift'), 'utf8');
 const clipboard = fs.readFileSync(path.join(root, 'modules/secret-clipboard/ios/SecretClipboardModule.swift'), 'utf8');
 const source = String.raw`
 import Foundation
@@ -140,6 +141,28 @@ final class UIPasteboard {
 func copy(_ value: String) {
 ` + body(clipboard, 'AsyncFunction("copy")') + String.raw`
 }
+struct PlayoutFixture { let speaking = true }
+final class PlayedFixture {
+  var bumpMs = 0, clockZero: Double = 0
+  let playout = PlayoutFixture()
+  var phase = "speaking", messages: [[String: Any]] = []
+  func retune() {}
+  func setPhase(_ next: String) { phase = next }
+  func sendJSON(_ message: [String: Any]) { messages.append(message) }
+  func played() {
+    let u = 7, outLatency = 0.01
+` + body(line, 'for u in r.played') + String.raw`
+  }
+}
+let playedClock = PlayedFixture()
+playedClock.played()
+assert(playedClock.messages[0]["utt"] as? Int == 7)
+assert(playedClock.messages[0]["t_ms"] == nil)
+playedClock.clockZero = ProcessInfo.processInfo.systemUptime - 2
+playedClock.played()
+let playedMs = playedClock.messages[1]["t_ms"] as! Int
+assert(playedMs >= 2000 && playedMs < 2500)
+
 let before = Date(); copy("dummy secret")
 assert(UIPasteboard.general.items == [["text": "dummy secret"]])
 assert(UIPasteboard.general.options[.localOnly] as? Bool == true)

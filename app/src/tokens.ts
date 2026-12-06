@@ -368,3 +368,12 @@ function palette(t: Tokens): Palette {
 
 export const light: Palette = palette(LIGHT);
 export const dark: Palette = palette(DARK);
+
+/** The palette a set of tokens makes: Divan's own for `LIGHT` and `DARK`
+ *  (`light`, `dark`), a brand's when a brand pack lays its colours over them
+ *  (brand.ts). */
+export function paletteOf(t: Tokens): Palette {
+  if (t === LIGHT) return light;
+  if (t === DARK) return dark;
+  return palette(t);
+}

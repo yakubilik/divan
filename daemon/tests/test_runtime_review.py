@@ -15,11 +15,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException, UploadFile
 
-from divan import fleet, naming, processes, residents, screen, server, tools, transcribe, ustabasi, workers
+from divan import fleet, processes, residents, screen, server, tools, transcribe, ustabasi, workers
 from divan.db import DB
 from divan.providers import claude
 from divan.talk import engine as engine_mod, models
-from test_talk_policy import do, heard, make_call, read_back
+from test_talk_policy import GOOD, do, heard, make_call, read_back
 
 
 def test_push_never_contains_the_chat_title(monkeypatch):
@@ -271,6 +271,7 @@ def test_screen_owned_buttons_are_released_with_control_off(monkeypatch, path):
         srv.clients, srv.outbox, srv.writers, srv._dispatches = {owner: dev}, {}, {}, set()
         srv.terms = SimpleNamespace(detach=Mock())
         srv.broadcast, srv.host_info = AsyncMock(), lambda: {}
+        srv.host_info_async = AsyncMock(return_value={})
         await screen.act({"kind": "down", "x": .5, "y": .5}, owner=owner)
         assert events == ["down"]
         srv.cfg.remote_control = False
@@ -306,36 +307,55 @@ def test_screen_owned_buttons_are_released_with_control_off(monkeypatch, path):
 def test_yes_must_start_after_readback_for_the_same_proposal(tmp_path):
     async def run():
         call, srv, _ = make_call(tmp_path)
-        await call._event(do("send", "c1", "Dummy message"))
+        await call._line(do("stop", "c1"))
         proposal = call.pending.id
         utt = await read_back(call, played=False)
         await call._event({"ev": "speech", "on": True, "speech_t": 900, "proposal": proposal})
         await call.from_phone_message({"t": "played", "utt": utt, "t_ms": 1000})
         await call._event(heard("Yes.", proposal=proposal, speech_t=900))
         await call._event({"ev": "flush", "utt": utt})
-        assert srv.sent == []
+        assert srv.stopped == []
         await call._event(heard("Yes.", proposal="previous-proposal", speech_t=2000))
-        assert srv.sent == []
+        assert srv.stopped == []
         await call._event(heard("Yes.", proposal=proposal, speech_t=2000))
-        assert len(srv.sent) == 1 and srv.sent[0]["text"] == "Dummy message"
+        assert srv.stopped == ["chat1"]
     asyncio.run(run())
 
 
-def test_recheck_logs_only_confidence(monkeypatch, caplog):
-    phrase = "dummy-private-sentinel"
-    line = object.__new__(engine_mod.Line)
-    line.id, line.spec, line.closed = "dummy", 1, False
-    line.heard = models.Heard(phrase, "en", -.7, .1, 1, 10)
-    line.e = SimpleNamespace(stt=SimpleNamespace(hear=Mock()),
-                             gpu=SimpleNamespace(submit=AsyncMock(return_value=models.Heard(phrase, "en", -.2, .01, 1, 10))))
-    line._maybe_commit = Mock()
-    with caplog.at_level(logging.INFO, logger=engine_mod.log.name):
-        asyncio.run(line._recheck(1, None))
-    assert line.heard.avg_logprob == -.2
-    assert "hearing confidence" in caplog.text and phrase not in caplog.text
+def test_words_begun_before_a_proposal_are_still_answered(tmp_path):
+    """Speech that began before the read-back was staged carries another (or no)
+    proposal. It can never confirm, but it must not vanish: the caller would
+    wait on silence."""
+    async def run():
+        call, srv, _ = make_call(tmp_path)
+        await call._line(do("stop", "c1"))
+        await read_back(call)
+        await call._event(heard("How is the build going?", {**GOOD, "words": 5}, proposal=None))
+        await asyncio.sleep(0.01)
+        assert srv.stopped == [] and call.pending is None
+        assert call.talker.asked[-1].endswith("SAID: How is the build going?")
+        # A yes begun before this proposal is asked about again, never run.
+        await call._line(do("stop", "c1"))
+        await read_back(call)
+        await call._event(heard("Yes.", proposal=None))
+        assert srv.stopped == [] and call.pending is not None
+        await call._event(heard("Yes.", proposal=call.pending.id))
+        assert srv.stopped == ["chat1"]
+    asyncio.run(run())
 
 
-@pytest.mark.parametrize("caller", ["naming", "tools", "queue"])
+def test_a_no_begun_before_a_proposal_still_cancels_it(tmp_path):
+    async def run():
+        call, srv, _ = make_call(tmp_path)
+        await call._line(do("stop", "c1"))
+        await read_back(call)
+        assert call.pending is not None
+        await call._event(heard("No.", proposal=None))
+        assert srv.stopped == [] and call.pending is None
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("caller", ["tools", "queue"])
 @pytest.mark.parametrize("ending", ["cancel", "timeout"])
 def test_helper_callers_reap_owned_processes(tmp_path, monkeypatch, caller, ending):
     async def run():
@@ -369,22 +389,18 @@ def test_helper_callers_reap_owned_processes(tmp_path, monkeypatch, caller, endi
         monkeypatch.setattr(processes.os, "killpg", stop_group)
         monkeypatch.setattr(tools, "find_cli", lambda _: "dummy-cli")
         monkeypatch.setattr(tools.shutil, "which", lambda _: "dummy-npm")
-        monkeypatch.setattr(naming, "TIMEOUT_S", .02 if ending == "timeout" else 10)
         monkeypatch.setattr(tools, "INSTALL_TIMEOUT", .02 if ending == "timeout" else 10)
         monkeypatch.setattr(ustabasi, "CLI_TIMEOUT", .02 if ending == "timeout" else 10)
         cli = tmp_path / "dummy-cli"
         cli.touch()
         monkeypatch.setattr(ustabasi, "CLI", cli)
-        coro = (naming.call("Dummy", "Dummy", {}, provider="claude") if caller == "naming" else
-                tools.install("claude", AsyncMock()) if caller == "tools" else ustabasi._cli("status"))
+        coro = (tools.install("claude", AsyncMock()) if caller == "tools" else ustabasi._cli("status"))
         task = asyncio.create_task(coro)
         await entered.wait()
         if ending == "cancel":
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        elif caller == "naming":
-            assert await task is None
         else:
             with pytest.raises((ValueError, tools.Err)):
                 await task
@@ -418,6 +434,7 @@ def test_socket_requests_are_bounded_and_ping_still_answers(monkeypatch):
         srv.terms = SimpleNamespace(detach=Mock())
         srv._auth = lambda ws: (dev, "")
         srv._still_paired, srv.host_info = lambda did: True, lambda: {}
+        srv.host_info_async = AsyncMock(return_value={})
         srv.send_to = AsyncMock(side_effect=lambda ws, payload, **kw: seen.append(payload))
         async def writer(*args):
             await asyncio.Event().wait()
@@ -662,16 +679,32 @@ def test_cancelled_upload_waits_for_writer_then_removes_its_file(tmp_path, monke
         upload.file.close()
 
 
-def test_a_check_run_is_shown_what_earlier_runs_already_reported(tmp_path):
-    db = DB(tmp_path / "db.sqlite")
-    db.residents.put_resident("agent", home_chat_id="home")
-    sched = residents.Scheduler(db.residents, residents.Host(), clock=lambda: 1000.0, settles=False)
-    routine = sched.add("agent", "Dummy", "Dummy", "every 10m")
-    for i, (text, delivered) in enumerate([("Server is down", 1), ("Kept, not sent", 0), ("Still down", 1)]):
-        rid = db.residents.claim(routine, i)
-        db.residents.set_run(rid, status="reported", delivered=delivered, result=text)
-    told = sched._told(routine)
-    assert told == ["Server is down", "Still down"]
-    prompt = residents.run_prompt(routine, "normal", 1000.0, told)
-    assert "- Server is down\n- Still down" in prompt
-    assert "already told" not in residents.run_prompt(routine, "normal", 1000.0, [])
+def test_voice_work_does_not_occupy_chat_workers(tmp_path, monkeypatch):
+    (tmp_path / "voice").write_bytes(b"dummy recording")
+    finish = threading.Event()
+    entered = threading.Event()
+
+    def slow(*args):
+        entered.set()
+        assert finish.wait(5)
+
+    monkeypatch.setattr(transcribe, "available", lambda: True)
+    monkeypatch.setattr(transcribe, "_backend", lambda: "mlx")
+    monkeypatch.setattr(transcribe, "_transcribe_sync", slow)
+    monkeypatch.setattr(transcribe, "pcm", slow)
+
+    async def run():
+        jobs = [asyncio.create_task(transcribe.transcribe(tmp_path / "voice"))
+                for _ in range(workers.LIMIT)]
+        jobs.append(asyncio.create_task(transcribe.dictate(b"audio")))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            # Let all of the other requests finish their probes and queue up.
+            await asyncio.sleep(.05)
+            assert await asyncio.wait_for(workers.run(lambda: True), timeout=.5)
+        finally:
+            finish.set()
+            results = await asyncio.gather(*jobs, return_exceptions=True)
+        # Dictation may be told the slots are full; nothing else may fail.
+        assert all(r is None or isinstance(r, transcribe.Busy) for r in results)
+    asyncio.run(run())

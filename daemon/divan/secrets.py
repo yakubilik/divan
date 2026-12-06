@@ -22,7 +22,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import lang
+from . import keychain, lang
 
 log = logging.getLogger("rac.secrets")
 
@@ -31,6 +31,8 @@ log = logging.getLogger("rac.secrets")
 _TR = lang.load("tr", "daemon/secrets")
 _TR_APP_WORDS = "".join(p + "|" for p in _TR.get("app_password_words") or ())
 _TR_SAID = (str(_TR["password_said"]) + "|") if _TR.get("password_said") else ""
+# Lowercase stems of those words, for a cheap "could there be one here" test.
+SAID_STEMS = tuple(_TR.get("password_stems") or ())
 # Letters a word may be made of beside ASCII: the Turkish capitals and small
 # letters with marks (C, G, I, O, S, U), written as escapes.
 _TR_LETTERS = "\u00c7\u011e\u0130\u00d6\u015e\u00dc\u00e7\u011f\u0131\u00f6\u015f\u00fc"
@@ -62,7 +64,7 @@ def _password_like(value: str) -> bool:
     a path, a flag, a variable or a placeholder does.
     """
     v = value.rstrip(".,;:)")
-    if len(v) < 6 or v[0] in "/~$-<{[(%`\\" or "://" in v:
+    if len(v) < 4 or v[0] in "/~$-<{[(%`\\" or "://" in v:
         return False
     return any(not (c.isalpha() or c in "._") for c in v)
 
@@ -96,6 +98,13 @@ FAMILIES: list[Family] = [
     Family("apppassword", re.compile(
         r"(?i)(?:app(?:lication)?[ \-]?(?:specific )?passw(?:or)?d|" + _TR_APP_WORDS + r"gmail|"
         r"passw(?:or)?d)[^\n]{0,40}?(?<![a-z])(?P<v>[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}|[a-z]{16})(?![a-z])")),
+    # A password piped into `sudo -S`: `echo pw | sudo -S …`, `printf '%s\n' 'pw' | sudo -S …`.
+    Family("password", re.compile(
+        r"(?:\becho(?:\s+-n)?|\bprintf\s+(?:'[^']*'|\"[^\"]*\"))\s+(['\"]?)(?P<v>[^\s'\"|]+)\1"
+        r"\s*\|\s*sudo\b[^|\n]*?\s-S\b"), check=lambda v: not v.startswith("$")),
+    # A login password handed to `security unlock-keychain -p …`.
+    Family("password", re.compile(r"\bunlock-keychain\s+-p\s+(['\"]?)(?P<v>[^\s'\"]+)\1"),
+           check=lambda v: not v.startswith("$")),
     # A password said in a sentence, in Turkish (the pack's words) or English:
     # "password is …", `pass=…`. The word and the value are kept apart by `:`,
     # `=` or "is" (or its Turkish equivalent) — a Turkish possessive by a
@@ -109,7 +118,7 @@ FAMILIES: list[Family] = [
         r"(?:" + _TR_SAID +
         r"passw(?:or)?d(?:\s*[:=]\s*|\s+is\s+)"
         r"|(?:pwd|pw|pass)\s*[:=]\s*)"
-        r"['\"]?(?P<v>[^\s'\"]{6,}?)['\"]?(?=[.,;:)]*(?:\s|$))"), check=_password_like),
+        r"['\"]?(?P<v>[^\s'\"]{4,}?)['\"]?(?=[.,;:)]*(?:\s|$))"), check=_password_like),
 ]
 
 # Spans nothing is looked for in: an inline image is long, random, and not a
@@ -142,7 +151,7 @@ def service_for(kind: str, value: str) -> str:
 
 def placeholder(kind: str, service: str, stored: bool = True) -> str:
     if stored:
-        return f"[secret {kind} {service} — read with: security find-generic-password -s {service} -w]"
+        return f"[secret {kind} {service} — read with: security find-generic-password -s {service} -w{keychain.hint()}]"
     return f"[secret {kind} {service} — not saved: the keychain refused it]"
 
 
@@ -242,11 +251,14 @@ class Keychain:
     def store(self, service: str, value: str) -> None:
         if service in self.stored:
             return
+        # The keychain file, when one is named, goes last (keychain.py); on the
+        # `-i` line it is quoted the way `security`'s own reader unquotes it.
+        named = keychain.args()
         line = (f"add-generic-password -U -a {self.account} -s {service} -l {service} "
-                f"-X {value.encode().hex()}\n")
+                f"-X {value.encode().hex()}{_interactive_word(named)}\n")
         if len(line) > self.LINE_MAX:
             self._run(["/usr/bin/security", "add-generic-password", "-U", "-a", self.account,
-                       "-s", service, "-l", service, "-X", value.encode().hex()], None)
+                       "-s", service, "-l", service, "-X", value.encode().hex(), *named], None)
             self.stored.add(service)
             return
         self._run(["/usr/bin/security", "-i"], line)
@@ -261,6 +273,13 @@ class Keychain:
         if r.returncode != 0:
             # Only the exit code: on a cut line stderr repeats part of the value.
             raise KeychainError(f"security exited {r.returncode}")
+
+
+def _interactive_word(named: list[str]) -> str:
+    """The keychain file as the last word of a `security -i` line, or ""."""
+    if not named:
+        return ""
+    return ' "' + named[0].replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 _default: Keychain | None = None

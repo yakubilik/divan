@@ -139,8 +139,9 @@ class EngineLink:
         try:
             return await self._open(cfg, wait_s)
         except RuntimeError as exc:
-            if str(exc) != "build":
+            if str(exc) not in ("build", "version"):
                 raise
+            mismatch = str(exc)
         if not self.shared and self.calls == 0 and not self._retired and self._retire_own():
             # An engine of our own from another version of the code, and
             # nobody on it: it is stopped and one of this version started.
@@ -152,11 +153,20 @@ class EngineLink:
             try:
                 return await self._open(cfg, wait_s)
             except RuntimeError as exc:
-                if str(exc) != "build":
+                if str(exc) not in ("build", "version"):
                     raise
-        # A different build may still speak the required protocol. The ready
-        # handshake below must prove it before any caller audio is forwarded.
-        log.warning("the talk engine runs other code; checking call capabilities")
+                mismatch = str(exc)
+        if mismatch == "version":
+            # Another protocol: a call on it would hear and never answer.
+            raise RuntimeError("the talk engine on this computer is of another version and has to be restarted "
+                               "before it can take a call")
+        # Other code of the same protocol: the files changed under this daemon
+        # and it has not restarted yet, or the engine is the computer's shared
+        # one. Neither is stopped; the two speak the same protocol, and a call
+        # on mismatched code beats no call, as long as the ready handshake
+        # below proves the confirmation timeline before any caller audio is
+        # forwarded. It is logged, for whoever restarts things.
+        log.warning("the talk engine runs other code than this daemon; checking call capabilities")
         return await self._open(cfg, wait_s, force=True)
 
     async def _open(self, cfg: dict, wait_s: float, force: bool = False) -> EngineCall:
@@ -173,7 +183,7 @@ class EngineLink:
                 call = await self._connect()
             if call is None:
                 raise RuntimeError("the talk engine is not running")
-        call.op("open", build=None if force else wire.build(), **cfg)
+        call.op("open", build=None if force else wire.build(), v=wire.ENGINE, **cfg)
         try:
             async def first():
                 async for kind, ev in call.events():
@@ -189,6 +199,11 @@ class EngineLink:
             raise
         if ev.get("ev") != "ready":
             call.close()
+            if ev.get("message") == "build":
+                # An engine that does not say its protocol is of the first one.
+                raise RuntimeError("build" if ev.get("v") == wire.ENGINE else "version")
+            if ev.get("v") not in (None, wire.ENGINE):
+                raise RuntimeError("version")
             raise RuntimeError(str(ev.get("message") or "the talk engine refused the call"))
         capabilities = ev.get("capabilities")
         if not isinstance(capabilities, list) or wire.CONFIRM_TIMELINE not in capabilities:

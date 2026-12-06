@@ -1295,6 +1295,20 @@ def _divan_homes(cfg: dict) -> dict[str, str] | None:
     return {a["label"].lower(): a["home"] for a in found if a.get("label")}
 
 
+def config_dir_env(d: str) -> str | None:
+    """CLAUDE_CONFIG_DIR for a run on the account in `d`, or None to leave it unset.
+
+    Claude Code's own default is not ~/.claude as a config dir: with no variable set it reads
+    ~/.claude.json and the Keychain item "Claude Code-credentials"; with the variable set to
+    ~/.claude it reads ~/.claude/.claude.json and a Keychain item suffixed with a hash of the
+    path, neither of which a plain `claude /login` writes. Every run on the default account
+    then failed to sign in although `claude` in a terminal was signed in (4 Dec 2026). So the
+    default directory is passed as "unset" (null, which wrap.py removes from the environment)."""
+    if Path(d).expanduser().resolve() == (Path.home() / ".claude").resolve():
+        return None
+    return d
+
+
 def accounts(cfg: dict) -> list[dict]:
     """Ordered Claude accounts ({name, dir}); falls back to the legacy single dir.
 
@@ -1660,6 +1674,8 @@ def _claude_argv(cfg: dict, role: str, schema: dict, card: dict, account: dict) 
             "--model", resolve_model(cfg, card, role),
             "--json-schema", json.dumps(schema),
             *cfg["claude_common_flags"]]
+    if cfg.get("effort"):
+        argv += ["--effort", cfg["effort"]]
     if role == "triage":
         # by name, out of the account's own agents/<name>.md: its rules live there, not here
         argv += ["--agent", cfg["triage_agent"]]
@@ -1671,7 +1687,8 @@ def _claude_argv(cfg: dict, role: str, schema: dict, card: dict, account: dict) 
     else:
         argv += ["--permission-mode", "default", "--permission-prompts", "none",
                  "--allowedTools", "Read", "Grep", "Glob", "--disallowedTools", "Edit", "Write", "Bash", *no_fanout]
-    env = {"CLAUDE_CONFIG_DIR": account["dir"], "USTABASI_ROLE": role, "USTABASI_ACCOUNT": account["name"]}
+    env = {"CLAUDE_CONFIG_DIR": config_dir_env(account["dir"]), "USTABASI_ROLE": role,
+           "USTABASI_ACCOUNT": account["name"]}
     if account.get("keychain_api_key"):
         # the key itself never lands in cmd.json: wrap.py reads it from the keychain at exec time
         env["USTABASI_KEYCHAIN_KEY"] = account["keychain_api_key"]
@@ -2521,6 +2538,37 @@ def blank_command(cmd) -> bool:
         return not any(w.strip() for w in shlex.split(text))
     except ValueError:  # unbalanced quotes: a broken command, but not a blank one
         return False
+
+
+_SHELL_WORDS = {"cd", "export", "test", "[", "true", "false", "set", "unset", ".", "source",
+                "exit", "echo", "env", "if", "then", "else", "elif", "fi", "for", "do", "done",
+                "while", "until", "case", "esac", "!", "{", "}", "time", "exec", "command"}
+
+
+def missing_programs(cmd) -> list[str]:
+    """The programs a check names that are not on PATH (a bare `python` on a Mac with only
+    `python3`). Such a check exits 127 every round whatever the worker did (#12, #15 on
+    6 Dec 2026). Paths, variable assignments and shell words are not looked up."""
+    if not cmd:
+        return []
+    try:
+        words = shlex.split(re.sub(r"(&&|\|\||[;|()\n])", r" ; ", str(cmd)))
+    except ValueError:
+        return []
+    missing, first = [], True
+    for w in words:
+        if w == ";":
+            first = True
+            continue
+        if not first or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
+            continue
+        first = False
+        if w in _SHELL_WORDS or "/" in w or "$" in w:
+            first = w in {"!", "{", "then", "else", "do", "time", "exec", "command"}
+            continue
+        if not shutil.which(w) and w not in missing:
+            missing.append(w)
+    return missing
 
 
 def _fix_verify_cmd(conn, t, out: dict) -> str | None:

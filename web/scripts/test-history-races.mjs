@@ -192,6 +192,33 @@ try {
   assert.equal(upwardCalls, 1, 'scrolling toward the top loads an older page');
   await act(async () => root.render(null)); releaseScroll();
 
+  // Reading older history is independent of the current live cursor.
+  client.call = async () => ({ events: [event('older-failure', 10)], truncated: true });
+  const releaseOlderFailure = logs().retain(host, 'older-failure'); releases.push(releaseOlderFailure);
+  await logs().open(host, 'older-failure');
+  const failedOlder = defer(); client.call = () => failedOlder.promise;
+  const readingOlder = logs().older(host, 'older-failure'); await flush();
+  emit(event('older-failure', 11, 'turn.started'));
+  emit(event('older-failure', null, 'text.delta', { text: 'live' }));
+  failedOlder.reject(new Error('Older page unavailable')); await readingOlder;
+  assert.equal(current('older-failure').seq, 11, 'failed backward pagination drains buffered live events');
+  assert.equal(current('older-failure').busy, true);
+  assert.equal(current('older-failure').items.at(-1).text, 'live');
+  emit(event('older-failure', 12, 'message.assistant', { text: 'live answer' }));
+  emit(event('older-failure', 13, 'turn.done'));
+  assert.equal(current('older-failure').seq, 13, 'future incoming messages still advance without a reconnect');
+  assert.equal(current('older-failure').busy, false);
+  assert.equal(current('older-failure').error, 'Older page unavailable');
+  client.call = async (_type, data) => {
+    assert.equal(data.before_seq, 10);
+    return { events: [event('older-failure', 9)], truncated: false };
+  };
+  await logs().older(host, 'older-failure');
+  assert.equal(current('older-failure').firstSeq, 9);
+  assert.equal(current('older-failure').seq, 13);
+  assert.deepEqual(current('older-failure').items.filter(i => i.kind === 'assistant').map(i => i.text), ['live answer']);
+  releaseOlderFailure();
+
   // A failed middle page must leave the durable cursor available for retry.
   client.call = async () => ({ events: [event('retry', 1)] });
   const releaseRetry = logs().retain(host, 'retry'); releases.push(releaseRetry);

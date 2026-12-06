@@ -7,14 +7,15 @@ import logging
 import re
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from typing import Awaitable, Callable
 
+from . import workers
 from .accounts import DEFAULT_ID
 from .config import Config
 from .db import DB, new_id
 from .errors import Err
-from . import attachments, hermes, naming, preamble, recap, residents, secrets, structured_approval, workers
+from . import attachments, hermes, naming, preamble, recap, residents, secrets, structured_approval
 from .pool import Stop, Wait
 from .security import PathPolicy
 from .providers.base import CANCELLED_NOTE, EXPIRED, EXPIRED_NOTE, Provider, ProviderConfig
@@ -190,6 +191,9 @@ class ChatSession:
         self.policy = PathPolicy(cfg.allowed_roots, cfg.denied_paths)
         self.provider: Provider | None = None
         self._provider_owner: str | None = None
+        # Resume permission can be revoked while the old provider still runs.
+        self._provider_quota_owner: str | None = None
+        self._provider_quota_generation = 0
         self.running: asyncio.Task | None = None
         # Set when somebody archives the chat while a turn is running: that
         # turn's own tool calls and reply are not "something happened here",
@@ -206,6 +210,7 @@ class ChatSession:
         self._owned_deliveries: set[int] = set()
         self._turn_id: str | None = None
         self._stopped = asyncio.Event()
+        self._interrupting = 0
         # When the last message from the phone still owed a push was sent
         # (`_finish`). Read back from disk, so a turn that outlives a daemon
         # restart is still pushed: one newer than the chat's last idle was
@@ -226,6 +231,7 @@ class ChatSession:
         # settings changed since the provider was built; the next turn rebuilds
         self.dirty = False
         # transcript to hand a freshly opened CLI session, built once per provider
+        self._recap_pending = False
         self._recap: str | None = None
         # The environment of the chat's own account for auxiliary calls, set by the
         # manager; and the asking itself, while one is in the air.
@@ -245,6 +251,8 @@ class ChatSession:
         # the interrupt has come back, rather than tearing the provider down
         # underneath a coroutine that is still draining it.
         self._handover: tuple[str | None, str] | None = None
+        self._retry_handover = False
+        self._turn_has_output = False
         #: What a silent turn was asked: on no timeline, so a move to another
         #: sign-in has to carry it along itself.
         self._unsaid: str | None = None
@@ -256,13 +264,29 @@ class ChatSession:
         # Set while the chat is waiting for a limit to reset; `interrupt` sets
         # it to wake the wait up and stop.
         self._wake: asyncio.Event | None = None
+        self._pool_recheck = False
         # Where a key pasted into a message is kept; None is the login keychain.
         # A test hands in its own so it never writes to the real one.
         self.keychain = None
 
     # ── events ─────────────────────────────────────────────────────────────
-    async def emit(self, type_: str, payload: dict, persist: bool) -> dict | None:
+    @asynccontextmanager
+    async def _view_ownership(self, payload: dict, *, locked: bool = False, publish: bool = False):
+        paths = attachments.view_paths(payload) if payload.get("attachments") else set()
+        async with self.db.view_lock if (paths or publish) and not locked else nullcontext():
+            # A prebuilt attachment may have waited behind the deletion of its
+            # last owner. Serializing the write alone would preserve a dead path.
+            if paths and not await workers.run(lambda: all(p.is_file() for p in paths)):
+                raise Err("delivery_failed", "This image is no longer available. Attach it again and resend.")
+            yield bool(paths or publish or locked)
+
+    async def emit(self, type_: str, payload: dict, persist: bool,
+                   require_broadcast: bool = True, *, views_locked: bool = False) -> dict | None:
         if persist:
+            # This decision belongs to the queue as it stood before any
+            # broadcast can yield and admit a newer request.
+            if type_ == "pool.exhausted":
+                await self._broadcast_delivery(self.db.cancel_deliveries(self.chat_id, ("pending", "running")))
             # Something happened here, so an archived chat — archived by hand
             # or for going quiet — is back in the list, and told so before the
             # event itself so the list has the chat the event belongs to.
@@ -279,12 +303,13 @@ class ChatSession:
         found = []
         if type_ == "message.assistant" and payload.get("text"):
             def prepare():
-                return attachments.with_peaks(attachments.extract(payload["text"], self.policy))
+                return attachments.with_peaks(attachments.extract(payload["text"], self.policy, self.chat_id))
             found = await workers.run(prepare)
         # Only shared image publication needs the deletion lock. Audio decoding
         # and ordinary stream events must not wait on another chat's pictures.
         views = any(a.get("kind") == "image" for a in found)
-        async with self.db.view_lock if views else nullcontext():
+        async with self._view_ownership({"attachments": found} if found else payload,
+                                       locked=views_locked, publish=views):
             if persist and self.db.get_chat(self.chat_id) is None:
                 return
             if found:
@@ -315,7 +340,12 @@ class ChatSession:
             else:
                 ev = {"seq": None, "chat_id": self.chat_id, "event": type_,
                       "data": payload, "ts": time.time()}
-        await self.broadcast(ev)
+        try:
+            await self.broadcast(ev)
+        except Exception:
+            if require_broadcast:
+                raise
+            log.exception("could not broadcast an admitted message")
         return ev
 
     async def _set_status(self, status: str, **fields) -> None:
@@ -393,11 +423,18 @@ class ChatSession:
         return f"{provider}:{chat.get('account_id') or DEFAULT_ID + '-' + provider}"
 
     def _build_provider(self, chat: dict) -> Provider:
+        self._provider_quota_generation = self.db.quota_generation(self._session_owner(chat).split(":", 1)[1])
         provider = self._make_provider(chat)
         self._provider_owner = self._session_owner(chat)
+        self._provider_quota_owner = self._provider_owner
         return provider
 
     def _remember_session(self, owner: str, session_id: str) -> None:
+        # Replacing credentials invalidates the old provider even when the
+        # account row keeps its id. Its late completion cannot restore a
+        # resume handle belonging to the previous sign-in.
+        if owner != self._provider_owner:
+            return
         chat = self.db.get_chat(self.chat_id)
         if chat is None:
             return
@@ -428,11 +465,19 @@ class ChatSession:
         # A settings edit can change the chat row while this provider is still
         # finishing its turn. Its quota reports always belong to its own login.
         provider_name, account_key = self._session_owner(chat).split(":", 1)
+        generation = self.db.quota_generation(account_key)
 
         async def emit(kind, data, persist):
+            if kind in ("text.delta", "thinking.delta", "message.assistant", "tool.use", "tool.result"):
+                self._turn_has_output = True
             if kind == "limits":
                 data = {**data, "account_id": account_key, "provider": provider_name}
-            await self.emit(kind, data, persist)
+                # Limits are a live provider reading. The generation belongs to the
+                # local quota observer and is omitted from the wire envelope.
+                await self.broadcast({"seq": None, "chat_id": self.chat_id, "event": kind,
+                                      "data": data, "ts": time.time(), "_quota_generation": generation})
+            else:
+                await self.emit(kind, data, persist)
 
         provider = cls(pc, emit, self._approval)
         provider.on_idle_output = self._on_idle_output
@@ -464,7 +509,8 @@ class ChatSession:
         now = time.time()
         return any(now - float(t.get("since") or 0) < BG_KEEPALIVE_S for t in self.bg)
 
-    def _build_recap(self, incoming: str, handover: bool = False) -> str | None:
+    def _build_recap(self, incoming: str, handover: bool = False,
+                     incoming_logged: bool = True) -> str | None:
         """The chat's recent transcript, addressed to a session that never saw it.
 
         A chat is not the CLI session behind it. Change the account or the tool
@@ -501,13 +547,13 @@ class ChatSession:
             body = plain((e.get("data") or {}).get("text") or "")
             if body:
                 lines.append(f"{who}: {body[:RECAP_MSG_CHARS]}")
-        # _prepare announces the new message before a queued turn reaches this
-        # point, so it can already be in the log. Quoting it back as history
+        # Queued and resumed messages are already logged; a fresh idle send
+        # has not been accepted yet. Quoting it back as history
         # would read as if the user had said it twice.
         # Exactly one copy can be there, so only one may be dropped: a user who
         # really did say the same thing twice keeps both.
         tail = f"User: {plain(incoming)[:RECAP_MSG_CHARS]}"
-        if lines and lines[-1] == tail:
+        if incoming_logged and lines and lines[-1] == tail:
             lines.pop()
         if not lines:
             return None
@@ -543,7 +589,7 @@ class ChatSession:
             + ("What to do now:\n\n" if handover else "The user's new message:\n\n")
         )
 
-    async def reconfigure(self) -> None:
+    async def reconfigure(self, *, invalidated_owner: str | None = None) -> None:
         """Called after chat settings change: drop the provider so the next turn
         picks up the new model/perm/account/cwd (resume id keeps the context).
 
@@ -554,6 +600,8 @@ class ChatSession:
         floor and the chat kept the old settings until the idle reaper got to it.
         """
         self.dirty = True
+        if invalidated_owner == self._provider_owner:
+            self._provider_owner = None
         # Under the send lock: a message being prepared either finishes first
         # (and the flag rebuilds the next turn) or waits for the close, so a
         # turn never opens on, or loses, the provider being closed.
@@ -565,6 +613,8 @@ class ChatSession:
     async def _swap_provider(self, chat: dict) -> None:
         """Put a provider built from `chat` in place, then close the old one:
         `provider` is never None while a turn is under way."""
+        if self._stopped.is_set():
+            return
         old, self.provider = self.provider, self._build_provider(chat)
         self.dirty = False
         if old:
@@ -575,6 +625,7 @@ class ChatSession:
         # Let go before awaiting the close: a turn prepared meanwhile must
         # build its own provider, not open on the one being closed.
         old, self.provider = self.provider, None
+        self._provider_quota_owner = None
         if old:
             await old.close()
 
@@ -616,19 +667,30 @@ class ChatSession:
         in its preview, so the list says why nothing is happening and when it
         will. Whatever is queued behind the turn waits with it.
         """
-        at = time.strftime("%H:%M", time.localtime(until))
-        await self.emit("pool.waiting", {"until": until, "same_account": stay}, True)
-        await self._set_status("running", last_preview=f"Usage limit — carries on at {at}")
-        log.info("chat %s: waiting for the limit until %s (%s)", self.chat_id, at,
-                 "same account" if stay else "every account is spent")
-        self._wake = self._stopped
-        try:
-            await asyncio.wait_for(self._wake.wait(), max(0.0, until - time.time()) + RESET_SLACK_S)
+        stopped = getattr(self, "_stopped", None)
+        if stopped is not None and stopped.is_set():
             return False
+        self._wake = asyncio.Event()
+        try:
+            at = time.strftime("%H:%M", time.localtime(until))
+            await self.emit("pool.waiting", {"until": until, "same_account": stay}, True)
+            await self._set_status("running", last_preview=f"Usage limit — carries on at {at}")
+            log.info("chat %s: waiting for the limit until %s (%s)", self.chat_id, at,
+                     "same account" if stay else "every account is spent")
+            await asyncio.wait_for(self._wake.wait(), max(0.0, until - time.time()) + RESET_SLACK_S)
+            return self._pool_recheck
         except asyncio.TimeoutError:
             return True
         finally:
             self._wake = None
+            self._pool_recheck = False
+
+    def recheck_pool(self) -> None:
+        if self._wake is not None and self._wake.is_set() and not self._pool_recheck:
+            return  # A user stop already won this wait.
+        self._pool_recheck = True
+        if self._wake is not None:
+            self._wake.set()
 
     async def _retry_needs_handover(self, chat: dict) -> bool:
         """Retries must honor the same quota decision as a new user turn."""
@@ -642,6 +704,7 @@ class ChatSession:
         if plan is None:
             return False
         self._handover = (plan if isinstance(plan, str) else None, "limit")
+        self._retry_handover = True
         return True
 
     async def _settle(self, chat: dict, plan, reason: str) -> dict | None:
@@ -651,31 +714,41 @@ class ChatSession:
         None when the user stopped the wait or the pool remains blocked. After a wait the pool is asked
         again: the account that came back may not be the one the chat is on.
         """
-        for _ in range(MAX_WAITS):
-            if not isinstance(plan, Wait):
-                break
-            if not await self._wait_for_reset(plan.until, plan.stay):
+        elapsed_waits = 0
+        while isinstance(plan, Wait) and elapsed_waits < MAX_WAITS:
+            if self._pool_recheck:
+                self._pool_recheck = False
+            elif not await self._wait_for_reset(plan.until, plan.stay):
                 return None
+            # Sign-in/quota updates can wake this sleep early. They are only
+            # rechecks, not a failed reset, and must not consume the retry cap.
+            if time.time() >= plan.until:
+                elapsed_waits += 1
             chat = self.db.get_chat(self.chat_id) or chat
             # A CLI process that sat through a long sleep is not one to trust.
             self.dirty = True
+            if self._stopped.is_set():
+                return None
             try:
                 plan = await self.pool_pick(chat) if self.pool_pick else None
+                if self._stopped.is_set():
+                    return None
             except Exception:
                 log.exception("the pool could not choose an account after the wait")
                 plan = Stop()
         if isinstance(plan, (Wait, Stop)):
             async with self.lock:
                 self.queued.clear()
-                self.db.cancel_deliveries(self.chat_id, ("pending", "running"))
             await self.emit("pool.exhausted", {
                 "account_id": chat.get("account_id"), "window": None,
                 "until": plan.until if isinstance(plan, Wait) else None,
             }, True)
             return None
         if isinstance(plan, (str, dict)) and plan != chat.get("account_id"):
+            if self._stopped.is_set():
+                return None
             chat = await self._rebind(chat, plan, reason)
-        return chat
+        return None if self._stopped.is_set() else chat
 
     async def _rebind(self, chat: dict, account_id: str | dict, reason: str) -> dict:
         """Point the chat at another sign-in, and say so on the timeline.
@@ -764,7 +837,6 @@ class ChatSession:
             # do not leave messages queued for a chat that cannot run them.
             async with self.lock:
                 self.queued.clear()
-                self.db.cancel_deliveries(self.chat_id, ("pending", "running"))
             await self.emit("pool.exhausted", {
                 "account_id": chat.get("account_id"), "window": None, "until": None,
             }, True)
@@ -812,7 +884,7 @@ class ChatSession:
         if phone:
             said["phone"] = True
         text = await self._capture_secrets(text)
-        async with self.lock:
+        async with self.lock, self._view_ownership({"attachments": attachments}) as views_locked:
             busy = self.is_busy()
             if busy and len(self.queued) >= MAX_QUEUED:
                 raise Err("busy", "too many queued messages")
@@ -820,33 +892,109 @@ class ChatSession:
                 self.last_active = time.monotonic()
                 steered = (not self._stopped.is_set() and not self.queued and self.provider is not None
                            and await self.provider.steer(text, attachments or []))
+                if isinstance(steered, str):
+                    # The whole turn completes together. Bind its unfinished
+                    # messages to this accepted request, including a background
+                    # continuation whose local turn ID never reached the holder.
+                    self.db.delivery_turn(self.chat_id, self._turn_id, steered)
+                    self._turn_id = steered
                 ev = await self.emit("message.user", {"text": text, "attachments": attachments or [],
-                                                     **({} if steered else {"queued": True}), **said}, True)
+                                                     **({} if steered else {"queued": True}), **said}, True,
+                                     views_locked=views_locked)
                 if steered:
                     return False
                 self.queued.append((text, attachments or [], ev["seq"]))
                 self._owned_deliveries.add(ev["seq"])
                 return True
-            # A preparation or broadcast failure leaves a retryable delivery,
-            # not a false ack inferred from the presence of a timeline bubble.
-            seq = None
-            if not silent:
-                ev = await self.emit("message.user", {"text": text, "attachments": attachments or [], **said}, True)
-                seq = ev["seq"]
+            # Old phones hide Retry as soon as message.user arrives. Validate
+            # before accepting an idle send; a refusal leaves its original ID
+            # and outbox bubble usable, without granting automatic recovery.
             self._stopped.clear()
-            await self._prepare(text, attachments, announce=False)
-            self._start_delivery(seq)
+            if not await self._prepare_delivery(text, attachments, None,
+                                                announce=None if silent else said, views_locked=views_locked):
+                return False
             self._unsaid = text if silent else None
             self.running = asyncio.create_task(self._run(text, attachments))
         return False
 
-    def _start_delivery(self, seq: int | None) -> None:
+    async def _prepare_delivery(self, text: str, attachments: list[dict] | None,
+                                seq: int | None, announce: dict | None = None, *,
+                                views_locked: bool = False) -> bool:
+        try:
+            await self._prepare(text, attachments)
+            chat = self.db.get_chat(self.chat_id)
+            if chat is None:
+                raise Err("no_chat", "no such chat")
+            recap = self._recap
+            if self._recap_pending:
+                recap = (None if chat.get("provider_session_id") else
+                         self._build_recap(text, incoming_logged=announce is None))
+        except Exception as exc:
+            # Preparation has not handed this request to a provider. Neither
+            # a permanent rejection nor a transient failure grants permission
+            # to run it later under an unrelated message.
+            if seq is not None:
+                await self._broadcast_delivery(self.db.delivery_state(seq, "failed"))
+                self._owned_deliveries.discard(seq)
+            if seq is None and isinstance(exc, Err) and exc.code == "busy":
+                # A sign-in being replaced lasts seconds, and nothing of this
+                # message was written down: a resend under the same id runs.
+                raise
+            event = self.db.append_event(self.chat_id, "turn.error", {
+                "message": f"This message could not start. Send it again to retry: {exc}"})
+            try:
+                if not self.is_busy():
+                    await self._set_status("idle", last_preview=f"Error: {exc}"[:200])
+                await self.broadcast(event)
+            except Exception:
+                log.exception("could not announce a preparation failure")
+            raise Err("delivery_failed", f"This message could not start. Send it again to retry: {exc}") from exc
+        # Publication admits this work. Its broadcast and list metadata cannot
+        # revoke acceptance or hide a legacy phone's only retry behind a bubble.
+        if announce is not None:
+            ev = await self.emit("message.user", {"text": text, "attachments": attachments or [],
+                                                 **announce}, True, require_broadcast=False,
+                                 views_locked=views_locked)
+            seq = ev["seq"]
+        # A failed publication must not install a recap for an unaccepted
+        # prompt. Recompute it on retry, even with an adapter already built.
+        self._recap = recap
+        self._recap_pending = False
+        try:
+            if text == getattr(self.db, "CARRY_ON", None):
+                await self._set_status("running")
+            else:
+                if is_untitled(chat["title"]) or self._named_for_agent(chat):
+                    self.db.update_chat(self.chat_id, title=with_project(
+                        secrets.shown(text).strip().split("\n")[0], self.policy.project_for(chat["cwd"])))
+                await self._set_status("running", last_preview=plain(secrets.shown(text))[:200])
+                if not (chat.get("task") or "").strip():
+                    self._recap_now()
+        except Exception:
+            log.exception("could not update metadata for an admitted message")
+        started = await self._start_delivery(seq)
+        if not started:
+            await self._finish(last_preview="Stopped")
+        return started
+
+    async def _broadcast_delivery(self, event: dict | None) -> None:
+        if event is not None:
+            try:
+                await self.broadcast(event)
+            except Exception:
+                log.exception("could not broadcast delivery state; reconnect will replay it")
+
+    async def _start_delivery(self, seq: int | None) -> bool:
         if self._stopped.is_set():
-            return
+            return False
         self._turn_id = new_id()
         if seq is not None:
-            self.db.delivery_state(seq, "running", self._turn_id)
+            event = self.db.delivery_state(seq, "running", self._turn_id)
+            if event is None:
+                return False
+            await self._broadcast_delivery(event)
             self._owned_deliveries.add(seq)
+        return True
 
     async def hold(self, text: str, attachments: list[dict] | None,
                    client_id: str | None = None, phone: bool = False) -> tuple[str, list[dict]]:
@@ -859,21 +1007,22 @@ class ChatSession:
                                          "queued": True, "held": True, **said}, True)
         return text, attachments or []
 
-    async def release(self, text: str, attachments: list[dict] | None, seq: int) -> bool:
+    async def release(self, text: str, attachments: list[dict] | None, seq: int | None) -> bool:
         """Hand a durable delivery to this session once, without another bubble."""
         async with self.lock:
             rows = self.db.deliveries(self.chat_id, ("held", "pending", "running"))
-            if seq in self._owned_deliveries or not any(m["seq"] == seq for m in rows):
+            if seq is not None and (seq in self._owned_deliveries or not any(m["seq"] == seq for m in rows)):
                 return False
             if self.is_busy():
                 # The queue itself is durable until its own turn finishes.
-                self.db.delivery_state(seq, "pending")
+                if seq is not None:
+                    await self._broadcast_delivery(self.db.delivery_state(seq, "pending"))
+                    self._owned_deliveries.add(seq)
                 self.queued.append((text, attachments or [], seq))
-                self._owned_deliveries.add(seq)
                 return True
             self._stopped.clear()
-            await self._prepare(text, attachments, announce=False)
-            self._start_delivery(seq)
+            if not await self._prepare_delivery(text, attachments, seq):
+                return False
             self.running = asyncio.create_task(self._run(text, attachments))
             return True
 
@@ -886,42 +1035,39 @@ class ChatSession:
                  f", {len(got.failed)} refused" if got.failed else "")
         return got.text
 
-    async def resume(self, msgs: list[tuple[str, list[dict], int]]) -> int:
+    async def resume(self, msgs: list[tuple[str, list[dict], int | None]]) -> int:
         """Restore deliveries even if a newer request already opened a turn."""
         adopted = 0
         for text, attachments, seq in msgs:
             adopted += await self.release(text, attachments, seq)
         return adopted
 
-    async def _prepare(self, text: str, attachments: list[dict] | None, announce: bool,
-                       said: dict | None = None) -> dict:
-        """Everything a turn needs before it starts: fresh provider, user event,
-        title, running status. Runs for queued messages too — those were already
-        announced when they arrived, so they come through with announce=False."""
+    async def _prepare(self, text: str, attachments: list[dict] | None) -> dict:
+        """Validate the account and build its adapter before accepting new work.
+
+        No turn, title, preview or recap is published here. A crash or refusal
+        before message.user commits must leave nothing for recovery to run.
+        """
         self.last_active = time.monotonic()
         chat = self.db.get_chat(self.chat_id)
         if chat is None:
             raise Err("no_chat", "no such chat")
-        if announce:
-            await self.emit("message.user", {"text": text, "attachments": attachments or [], **(said or {})}, True)
-        # Asked before the provider exists, because the answer decides which
-        # account the provider is built for. _build_recap drops the message
-        # that was just announced from the transcript, so announcing first
-        # costs nothing and keeps the timeline in the order things happened.
+        self._pending_wait = None
         chat = await self._pool_before_turn(chat)
-        if self.dirty:
-            await self._rebuild()
-        if self.provider is None:
-            self.provider = self._build_provider(chat)
-            # No resume id means a session with no memory of this chat.
-            self._recap = (None if chat.get("provider_session_id")
-                           else self._build_recap(text))
-        if is_untitled(chat["title"]) or self._named_for_agent(chat):
-            self.db.update_chat(self.chat_id, title=with_project(
-                secrets.shown(text).strip().split("\n")[0], self.policy.project_for(chat["cwd"])))
-        await self._set_status("running", last_preview=plain(secrets.shown(text))[:200])
-        if not (chat.get("task") or "").strip():
-            self._recap_now()       # what it is working on, while it works
+        try:
+            if self.dirty:
+                await self._rebuild()
+            if self.resolve_account:
+                # A credential replacement fences already-built idle providers too.
+                self.resolve_account(chat)
+            if self.provider is None:
+                self.provider = self._build_provider(chat)
+                self._recap_pending = True
+        except BaseException:
+            # The pool's plan belongs to this refused turn; left behind, a
+            # replacement fence's hour-long wait would hold the next message.
+            self._pending_wait = None
+            raise
         return chat
 
     def _recap_now(self) -> None:
@@ -1112,6 +1258,7 @@ class ChatSession:
         try:
             await self._run_all(text, attachments, continuation)
         finally:
+            self._retry_handover = False
             self._unsaid = None
             self._owned_deliveries.clear()
             self.queued.clear()
@@ -1133,9 +1280,11 @@ class ChatSession:
                     await self._swap_provider(settled)
                     self._recap = (None if settled.get("provider_session_id")
                                    else self._build_recap(text or ""))
-                await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
-            if not self._stopped.is_set():
-                await self._turn(text, attachments, continuation)
+                if text == getattr(self.db, "CARRY_ON", None):
+                    await self._set_status("running")
+                else:
+                    await self._set_status("running", last_preview=plain(secrets.shown(text or ""))[:200])
+            await self._turn(text, attachments, continuation)
             continuation = False
             if self._stopped.is_set():
                 self._handover = None
@@ -1143,6 +1292,8 @@ class ChatSession:
             if self._handover is not None:
                 # The turn was stopped, not finished. Same chat, same model,
                 # same effort — another sign-in.
+                retry, self._retry_handover = self._retry_handover, False
+                original = text
                 try:
                     text = await self._apply_handover()
                 except Exception as exc:
@@ -1154,38 +1305,55 @@ class ChatSession:
                     return
                 if text is None:
                     return
+                if retry and original is not None:
+                    # The refusal did not submit this message. An existing
+                    # resume id remembers earlier turns, not these words or
+                    # attachments. Replay them after the wait or account move.
+                    text = original
+                    chat = self.db.get_chat(self.chat_id) or {}
+                    self._recap = (None if chat.get("provider_session_id")
+                                   else self._build_recap(text))
+                    continue
                 if self._unsaid and text != RESUME_NOTE:
                     text += ("\n\nWhat that turn was asked, which the transcript does not show:\n\n"
                              + self._unsaid)
                 attachments = None
                 continue
-            async with self.lock:
-                if not self.queued:
-                    # Nothing was asked, but the model may have carried on by
-                    # itself while this turn ran — a background agent that
-                    # finished halfway through it. That belongs to this chat
-                    # now, not to whatever gets typed next.
-                    if not self._stopped.is_set() and self.provider is not None and self.provider.has_pending():
-                        text, attachments, continuation = None, None, True
-                        self._turn_id = new_id()
-                        self._unsaid = None
+            while True:
+                async with self.lock:
+                    if self._interrupting:
+                        self.queued.clear()
+                        await self._finish(last_preview="Stopped")
+                        return
+                    if not self.queued:
+                        # Nothing was asked, but the model may have carried on by
+                        # itself while this turn ran — a background agent that
+                        # finished halfway through it. That belongs to this chat
+                        # now, not to whatever gets typed next.
+                        if not self._stopped.is_set() and self.provider is not None and self.provider.has_pending():
+                            text, attachments, continuation = None, None, True
+                            self._turn_id = new_id()
+                            self._unsaid = None
+                            break
+                        return
+                    text, attachments, seq = self.queued.pop(0)
+                    self._stopped.clear()
+                    self._unsaid = None
+                # A queued message was already announced when it arrived; it only
+                # needs the provider and the status that a fresh send would set up.
+                try:
+                    if not await self._prepare_delivery(text, attachments, seq):
                         continue
-                    return
-                text, attachments, seq = self.queued.pop(0)
-                self._stopped.clear()
-                self._unsaid = None
-            # A queued message was already announced when it arrived; it only
-            # needs the provider and the status that a fresh send would set up.
-            try:
-                await self._prepare(text, attachments, announce=False)
-                self._start_delivery(seq)
-            except Exception as exc:
-                log.exception("queued turn could not start")
-                await self.emit("turn.error", {"message": str(exc)}, True)
-                await self._set_status("idle", last_preview=f"Error: {exc}"[:200])
-                return
+                except Exception as exc:
+                    log.exception("queued turn could not start")
+                    await self._finish(last_preview=f"Error: {exc}"[:200])
+                    continue
+                break
 
     async def _run_provider(self, prompt: str, attachments: list[dict] | None):
+        if self._stopped.is_set():
+            from .providers.base import TurnResult
+            return TurnResult(None, None, None, None, None, stop_reason="interrupted")
         # A retry is a different handoff: a previous refusal's completion must
         # never acknowledge a new request that has not reached the CLI yet.
         turn_id = str(uuid.uuid4())
@@ -1209,8 +1377,11 @@ class ChatSession:
 
     async def _turn(self, text: str | None, attachments: list[dict] | None,
                     continuation: bool = False) -> None:
+        if self._stopped.is_set():
+            return
         assert self.provider is not None
         owner = self._provider_owner
+        self._turn_has_output = False
         self.turn_started = time.time()
         await self.emit("turn.started", {}, False)
         if self._stopped.is_set():
@@ -1251,10 +1422,27 @@ class ChatSession:
             if res.session_id and owner:
                 self._remember_session(owner, res.session_id)
             try:
-                # No session yet means nothing to pick up: the message is asked again.
-                res = await self._run_provider(
-                    REVIVE_PROMPT if res.session_id or prompt is None else prompt,
-                    None if res.session_id else attachments)
+                chat = self.db.get_chat(self.chat_id) or {}
+                replay = not continuation and not self._turn_has_output
+                if await self._retry_needs_handover(chat):
+                    self._retry_handover = replay
+                    break
+                # The pool check can yield while credentials or settings change.
+                # Only the current identity may resume the killed CLI's session.
+                chat = self.db.get_chat(self.chat_id) or chat
+                rebuild = self.dirty or owner != self._provider_owner or owner != self._session_owner(chat)
+                resumable = chat.get("provider_session_id") if rebuild else res.session_id
+                again = REVIVE_PROMPT if resumable or not replay else prompt
+                files = None if resumable or not replay else attachments
+                if not resumable and (rebuild or not replay):
+                    again = text if replay else REVIVE_PROMPT
+                    recap = self._build_recap((text or "") if replay else "", handover=not replay)
+                    again = f"{recap or ''}{again}"
+                if rebuild:
+                    await self._swap_provider(chat)
+                    owner = self._provider_owner
+                    self._recap = None
+                res = await self._run_provider(again, files)
             except Exception as exc:
                 log.exception("turn crashed while being picked up again")
                 await self.emit("turn.error", {"message": str(exc)}, True)
@@ -1274,6 +1462,9 @@ class ChatSession:
             if res.session_id and owner:
                 self._remember_session(owner, res.session_id)
             self._handover = (None, "limit")
+            # A refusal before any work needs the original words and files;
+            # after output, resume instead of asking for the same actions again.
+            self._retry_handover = not continuation and not self._turn_has_output
         if self._handover is not None:
             # Stopped mid-sentence on purpose. Nothing goes idle, nothing is
             # reported as done, and no notification is sent for work that is
@@ -1338,6 +1529,10 @@ class ChatSession:
                 if not await self._retry_delay(AUTH_RETRY_DELAY_S * tries):
                     break
                 again = prompt if prompt is not None else REVIVE_PROMPT
+                chat = self.db.get_chat(self.chat_id) or chat
+                if owner != self._provider_owner and not chat.get("provider_session_id"):
+                    recap = self._build_recap(text or "", handover=text is None)
+                    again = f"{recap or ''}{text if text is not None else REVIVE_PROMPT}"
             else:
                 nxt = None
                 if self.live_account:
@@ -1356,8 +1551,6 @@ class ChatSession:
                 body = text if text is not None else REVIVE_PROMPT
                 again = f"{recap}{body}" if recap else body
             if await self._retry_needs_handover(chat):
-                break
-            if self._stopped.is_set():
                 break
             await self._swap_provider(chat)
             if self._stopped.is_set():
@@ -1397,7 +1590,7 @@ class ChatSession:
                 or self._handover is not None):
             return res, owner
         chat = self.db.get_chat(self.chat_id)
-        if chat is None or not self._windows_allow(chat.get("account_id")):
+        if self._turn_has_output or chat is None or not self._windows_allow(chat.get("account_id")):
             return res, owner
         log.warning("chat %s: account=%s refused the turn with a limit its windows do not show; "
                     "trying once more in %gs", self.chat_id, chat.get("account_id"), LIMIT_BLIP_DELAY_S)
@@ -1407,9 +1600,10 @@ class ChatSession:
             return res, owner
         # Read again: a settings change made during the wait must not be lost.
         chat = self.db.get_chat(self.chat_id) or chat
+        if owner != self._provider_owner and not chat.get("provider_session_id"):
+            recap = self._build_recap(prompt or "", handover=prompt is None)
+            prompt = f"{recap or ''}{prompt if prompt is not None else REVIVE_PROMPT}"
         if await self._retry_needs_handover(chat):
-            return res, owner
-        if self._stopped.is_set():
             return res, owner
         await self._swap_provider(chat)
         if self._stopped.is_set():
@@ -1445,18 +1639,25 @@ class ChatSession:
             await self.notify("done", self.db.get_chat(self.chat_id) or {})
 
     async def interrupt(self) -> None:
-        self._stopped.set()
-        self._handover = None
-        # Stopping means stopping: what was waiting in line never asked to be
-        # sent to an agent the user just cut off.
-        async with self.lock:
-            self.queued.clear()
-            self.db.cancel_deliveries(self.chat_id)
+        self._interrupting += 1
+        try:
+            self._stopped.set()
+            self._handover = None
+            # Stopping means stopping: what was waiting in line never asked to be
+            # sent to an agent the user just cut off.
+            async with self.lock:
+                # A fresh send may have cleared the flag while Stop waited here.
+                self._stopped.set()
+                self.queued.clear()
+                await self._broadcast_delivery(self.db.cancel_deliveries(self.chat_id))
+        finally:
+            self._interrupting -= 1
         for fut in self.pending.values():
             if not fut.done():
                 fut.set_result("deny")
         if self._wake is not None:
             # Waiting out a limit: stopping is just waking it up.
+            self._pool_recheck = False
             self._wake.set()
             return
         if self.provider:
@@ -1476,6 +1677,7 @@ class ChatSession:
         if self.provider:
             await self.provider.close()
             self.provider = None
+            self._provider_quota_owner = None
 
     def survives_restart(self) -> bool:
         """Whether this chat's CLI outlives the daemon (`held.py`). A chat with
@@ -1503,6 +1705,7 @@ class ChatSession:
             except Exception:
                 log.warning("detaching %s failed", self.chat_id, exc_info=True)
             self.provider = None
+            self._provider_quota_owner = None
         return queued
 
     async def attach(self, state: dict | None) -> bool:
@@ -1527,15 +1730,15 @@ class ChatSession:
             for m in self.db.deliveries(self.chat_id, ("running",)):
                 legacy = str(m["turn_id"]).startswith("legacy:") and "delivery_ids" not in receipts
                 if m["turn_id"] in completed or (legacy and not in_turn):
-                    self.db.delivery_state(m["seq"], "done")
+                    await self._broadcast_delivery(self.db.delivery_state(m["seq"], "done"))
                 elif in_turn and (m["turn_id"] in active or legacy):
                     running.append(m)
                 elif "delivery_ids" in receipts:
-                    self.db.delivery_unclaimed(m["seq"])
+                    await self._broadcast_delivery(self.db.delivery_unclaimed(m["seq"]))
                 else:
                     # Older holders offer no receipt. Keep uncertain work
                     # retryable; idleness alone is never completion evidence.
-                    self.db.delivery_state(m["seq"], "pending")
+                    await self._broadcast_delivery(self.db.delivery_state(m["seq"], "pending"))
             if in_turn and not self.is_busy():
                 self._turn_id = running[0]["turn_id"] if running else new_id()
                 self._owned_deliveries.update(m["seq"] for m in running)

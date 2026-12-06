@@ -23,7 +23,7 @@
 //     (`createCard`); the reading is here, where it can be checked.
 import type { DivanView, HostDivan, MergedProject } from './divan';
 import type { CliAccount, Defaults, DivanCard, DivanColumn, LimitWindow, Provider, ProviderCatalog } from './protocol';
-import type { Key } from './i18n';
+import { t, type Key } from './i18n';
 
 /** How long the card's own sentences are allowed to be. S9 counts `108 / 220`
  *  under the box and the desktop's composer counts against the same limit
@@ -308,12 +308,12 @@ export const limitsKey = (provider: Provider, account: string) => account || `de
 /** `14m`, `3h`, `5w`, `2mo`. */
 export function short(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
-  if (s < 3600) return `${Math.max(1, Math.floor(s / 60))}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  if (s < 3600) return `${Math.max(1, Math.floor(s / 60))}${t('unitMin')}`;
+  if (s < 86400) return `${Math.floor(s / 3600)}${t('unitHour')}`;
   const d = Math.floor(s / 86400);
-  if (d < 14) return `${d}d`;
-  if (d < 60) return `${Math.floor(d / 7)}w`;
-  return `${Math.floor(d / 30)}mo`;
+  if (d < 14) return `${d}${t('unitDay')}`;
+  if (d < 60) return `${Math.floor(d / 7)}${t('unitWeek')}`;
+  return `${Math.floor(d / 30)}${t('unitMonth')}`;
 }
 
 /** The tool the Composer opens a new chat on: Claude where the computer has it

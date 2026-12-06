@@ -59,7 +59,7 @@ socket, not as the device connecting and disconnecting.
 
 | type | data | returns |
 |---|---|---|
-| `hello` | `{device_name?, push_token?, reconnect?}` | `{host, catalog, device}` — `reconnect: {reason, code, offline_s, silent_s?}` is why the last socket went, for the daemon's log: `offline_s` from when the client noticed, `silent_s` from the last thing the old socket delivered (they differ by however long the phone slept) |
+| `hello` | `{device_name?, push_token?, reconnect?, lang?}` | `{host, catalog, device}` — `lang` (`en`, `tr`) is the language the client is shown in, which the computer words this device's notifications in (`push_text`, `link_push`, `captcha_push` and `tunnel_push` of its pack `<lang>/daemon/server.json`, English for anything the pack lacks); any other value is ignored. `reconnect: {reason, code, offline_s, silent_s?}` is why the last socket went, for the daemon's log: `offline_s` from when the client noticed, `silent_s` from the last thing the old socket delivered (they differ by however long the phone slept) |
 | `ping` | – | `{ts}` — the client's heartbeat. A socket can die without either end being told (the computer slept, a NAT dropped an idle flow) and the client goes on reporting it open while the turn it is watching silently stops arriving. Both clients ask every 15 s and give up on the socket after 10 s of silence (the phone after two such misses). The phone also pings with a 2 s limit before sending a request on a socket that has said nothing for longer than a heartbeat, and on a foreground return; a socket that has been silent that long on a foreground return is replaced without asking |
 | `host.info` | – | host information |
 | `client.note` | `{kind, data?}` | `{logged}` — something a client saw that only it could see, written into the daemon's log and nowhere else: `kind` is a short name (`send.lost`: a tap on the send button that no press followed, with where the finger was and how far the press got), `data` a small JSON of numbers and flags, never message text. Capped at 600 characters and twenty a minute per device (`logged: false` past that). Not an event, and nothing acts on it; a daemon from before this answers `unknown type`, which the client ignores |
@@ -67,9 +67,11 @@ socket, not as the device connecting and disconnecting.
 | `host.projects` | – | `{projects: [{path,name,is_git}], roots}` |
 | `host.default_cwd` | `{cwd?}` | `{cwd, chosen}` — the folder a new chat opens in when nothing more specific was chosen (no product page, no folder picked): the one answer both clients use, and what `chat.create` without a `cwd` opens in. With `cwd`, sets it (written to config.toml as `default_cwd`, told to every client as `host.status`); an empty or null `cwd` goes back to the first root. A folder outside the roots or not there is refused. `chosen` is whether one was set; `host.info` carries the same pair as `default_cwd` and `default_cwd_chosen`. A chosen folder that later disappears falls back to the first root |
 | `host.git` | `{paths?}` | `{repos: {<path>: {is_git, branch, dirty, staged, untracked, subject, author, committed_at}}}` — read-only git status, for the desktop panel's project grid. Without `paths`, every allowed project. Runs in a thread pool behind a 20 s cache. `host.projects` does not carry this: the phone's folder picker would have to wait on dozens of git calls every time it opened. |
-| `device.prefs` | `{push_approval?, push_done?, push_token?}` | the device's current preferences |
+| `device.prefs` | `{push_approval?, push_done?, push_token?, lang?}` | the device's current preferences. `lang` is the same as in `hello`, sent when the language is changed in the client's settings |
 | `device.revoke_self` | – | `{}` after revoking this device's token; clients wait for this acknowledgement before closing the socket and forgetting the pairing. An unconfirmed request is not proof of revocation; offline forgetting is local only |
+| `preview.open` | `{port, keep_prefix?}` | `{port, base, path, url, ticket, expires_at, keep_prefix, listening}` — a link that shows a dev server on this computer's loopback through this door (`docs/PREVIEW.md`). `path` is `/preview/<port>/?t=<ticket>`, and `url` is that path on `preview_host`, the hostname previews are served on and the panel never is (`https://` for a tunnel device, `http://<host>:<daemon port>` for any other); the panel's own host refuses `/preview/`. Good once, for ten minutes, for the asking device and through the door it uses (a tunnel device's only through the tunnel). Opening it sets an HttpOnly cookie for `/preview/<port>/`, twelve hours, that every later request and WebSocket of the preview is let in by; revoking the device ends it. `keep_prefix: true` asks the dev server for `/preview/<port>/<path>` unchanged (a server started with that base path) rather than `/<path>`. `listening` is whether anything answers on the port now. A port outside `preview_ports` is `forbidden`; no `preview_host` configured is `previews_off` |
 | `lang.get` | `{lang, names?}` | `{lang, packs: {name: data}}` — the language pack a client reads its words of another language from (the repository holds English only; the packs live on the computer, `$DIVAN_LANG_DIR` or `<DIVAN_HOME>/lang`, see `daemon/divan/lang.py`). `names` lists packs such as `app/tts-words` or `web/steps`; without it every pack under `app/` and `web/` is sent. Only those two areas are served, and a name outside them is refused. A pack the computer does not have is left out, so a computer with no pack answers `packs: {}`: a client that has no pack stays in English, and one that already holds a pack from another computer keeps it (an empty answer never replaces a pack) |
+| `brand.get` | `{have?}` | `{version, brand, assets}` — the computer's white-label brand pack, if it has one (`$DIVAN_BRAND_DIR`, else `<DIVAN_HOME>/brand`, else the machine's shared `/Users/Shared/divan/brand`; see `daemon/divan/brand.py` and [BRANDING.md](BRANDING.md)). `brand` holds `name?`, `short_name?`, `tagline?`, `tokens?: {light?, dark?: {token: colour}}`, `fonts?: {ui?, mono?: {weight: ref}}`, `icons?: {name: ref}` and `logo?: {mark?, favicon?: ref}`; every `ref` (`font:ui-400`, `icon:search`, `logo:mark`) is a key of `assets`, whose values are `data:` URIs (fonts up to 512 KB, icons 32 KB, logos 256 KB, 2 MB in all). Values the daemon does not understand are left out one by one. `version` is a hash of the whole pack; a client that sends the `have` it holds gets an empty `brand` back while it is still current. A computer with no pack answers `{version: "", brand: {}, assets: {}}`: a client that has no brand draws Divan's own, and one that keeps a brand from another computer, or from the last launch, keeps it (an empty answer never replaces a brand) |
 | `group.list` / `group.create {name}` / `group.rename {group_id,name}` / `group.delete {group_id}` | | |
 | `chat.list` | `{include_archived?, archived_limit?}` | `{chats, groups, agent_marks, project_marks, people}`. With `include_archived`, only the newest `archived_limit` archived chats come (100 when not given, all with `null`); the rest are paged with `chat.archived`. A chat carries `project_id` and `project`: the product it is work on and that product's name, filed by this computer from the folders its agent's recent tool calls were in — first by the folder it opened in, then for good by the first turn that works in a product — `""` when nothing claims it. `agent_marks` is `{agent id: {glyph, color, label}}`; `project_marks` is `{project id: {image, label}}`, `image` a PNG data URI from `<data home>/project-icons/<slug>.png`, for each listed chat's product that has one. A row wears its product's picture, else its agent's mark, else its tool's icon. It is read-only: `group_id` is where a person files a chat, and outranks it |
 | `chat.archived` | `{before?, limit?}` | `{chats, more, agent_marks, project_marks}`: one page of the archive, newest first, older than `before` (an `updated_at`); `limit` 10 by default, at most 50 |
@@ -77,19 +79,19 @@ socket, not as the device connecting and disconnecting.
 | `chat.get` | `{chat_id, since_seq?, before_seq?, limit?}` | `{chat, events, pending_approvals, busy, more, truncated}` — `events` are shaped like the envelope's events (`{event, chat_id, seq, data, ts}`). At most `limit` (500) at a time, and **which end** depends on the ask: `since_seq: 0` is a cold open and is answered from the *tail*, with `truncated: true` when there is older history above it; a `since_seq` is a catch-up and is answered forward, with `more: true` while events remain. A client that stops on `more` leaves a hole in its own timeline — the live feed only ever appends — so it asks again from the last seq it got until `more` is false. `before_seq` reads back instead: the `limit` events just above that seq, oldest first, with `truncated: true` while older history remains — how a client that opened on a short tail gets the rest. A daemon from before this ignores the field and answers with the tail again, so a client takes from the page only what is above what it holds |
 | `chat.update` | `{chat_id, ...fields}` | chat (changing model/perm/cwd rebuilds the provider; the resume id survives) |
 | `chat.delete` | `{chat_id}` | –; `no_chat` if the id does not identify a stored chat. Removes only that chat's uploads and generated views with no remaining chat references |
-| `chat.send` | `{chat_id, text, attachments?: [{path, kind?, transcript?}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer; the web panel keeps the same id, created chat and uploaded references for a failed draft's retry across reloads, and clears that draft only after `accepted: true`; browser files not yet uploaded need reselection after reload): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — claimed before asynchronous routing and stored in a durable delivery ledger with a unique `(chat_id, client_id)` key. The ledger retains the acknowledgement across restarts without a history lookback limit. A timeline message whose preparation failed remains pending and can be retried with the same id. Without one, every send is a new message, as before |
+| `chat.send` | `{chat_id, text, attachments?: [{path, kind?, transcript?}], client_id?}` | `{accepted, queued, client_id?}` — if a turn is running the message is queued (`queued: true`) and runs in order once the turn ends; `chat.interrupt` empties the queue. A full queue (20) returns `error: busy`. `client_id` is the sender's own name for the message (the phone's outbox resends until it hears this answer; the web panel keeps the same id, created chat and uploaded references for a failed draft's retry across reloads, and clears that draft only after `accepted: true`; browser files not yet uploaded need reselection after reload): it is written into the `message.user` event, and a second `chat.send` with an id already accepted for that chat runs nothing and gets the first answer again — claimed before asynchronous routing and stored in a durable delivery ledger with a unique `(chat_id, client_id)` key. The ledger retains the acknowledgement across restarts without a history lookback limit. An idle send validates its provider and recap before admission: a failure returns `delivery_failed` without publishing `message.user` or reserving its ID, so older phones retain their Retry bubble and may retry the same ID after the cause is fixed. Once `message.user` commits, optional broadcast/title/status failures cannot revoke admission; the validated work starts once. A previously accepted queued or held message whose later preparation fails is retained as failed; all duplicate sends return `delivery_failed`, including after a lost acknowledgement or restart. Only a deliberate resend with a new ID can retry that accepted failure. Newer clients allocate that ID after `delivery_failed`, never for a transport error. Independent messages and restarts do not revive failed preparations; older unstarted messages are attempted in order, and a preparation failure does not block later messages. Failed holder reconciliation is retried on the next send before any request can run. Without one, every send is a new message, as before |
 | `chat.interrupt` | `{chat_id}` | – |
 | `chat.seen` | `{chat_id}` | `{chat}` — somebody is looking at the chat, on any screen: `seen_at` is stamped and every screen gets a `chat.updated`, so the list's "finished, not seen" light goes out on the phone and the panel alike. Nothing is stamped or broadcast when nothing has ended since the last look. `updated_at` does not move. A `chat.send` from a device counts as a look too |
 | `approval.respond` | `{chat_id, request_id, decision: allow \| allow_session \| deny \| cancel, response?}` | – |
 | `limits.get` | `{fresh?}` | `{accounts: {<account_id>: [window, …]}}` — the last word on every plan. With `fresh`, every Claude sign-in is asked of the service first (at most once per three minutes each) |
 | `pool.get` | `{provider?}` | `{settings, accounts}` — see *The account pool* |
-| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, allow_api_fallback, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
+| `pool.set` | any of `{enabled, threshold, thresholds, use_overage, overage_by_account, reserve, order, max_hops}` | `{settings, accounts}` — only the keys sent are changed |
 | `ustabasi.list` | – | `{available, tickets, queue}` — a snapshot of the ustabasi ticket queue, if this computer runs one. `available: false` is the ordinary answer: most computers have no queue, which is not an error and not an empty one. A ticket carries `{id, title, status, stage, round, repo, branch, goal, done_criteria, escalation, verdict, notes, note_count, last_event, …timestamps}`; `status` is one of `queued running done blocked failed cancelled`, and `escalation` is what a stopped worker is waiting to be told (on a finished ticket, its closing report). `queue` is `{last_tick, paused_until}` — the supervisor stamps `last_tick` at the start of every tick, and a stale one means the queue is not running whatever the tickets say. Read-only, and read straight from that queue's own database |
 | `ustabasi.note` | `{id, text}` | `{ok, message}` — answer a ticket that stopped to ask. Runs the queue's own CLI: the note is appended, the escalation cleared and a blocked or failed ticket put back in front of the worker, which is that program's sequence to define rather than this one's to copy. The only write this daemon makes to that queue — starting work, cancelling it and editing a card all stay on the other side of that CLI. `error: ustabasi_refused` with the CLI's own words when it says no |
 | `ustabasi.run` | `{id, cursor?}` | `{available, reason, run, events, cursor, reset, live, caught_up, size}` — what the agent on that ticket has printed, a page at a time. Every run writes the model's stream-json to a file that is hundreds of kilobytes long by the time a worker is done, so a first open (no cursor, or one naming another run) answers with the **end** of it and `reset: true`; every later call with the cursor it gave back answers with what has been appended since, and a poll that finds nothing is a couple of hundred bytes and an empty `events`. A page is capped in records **and** in bytes, and a reader that has fallen further behind than one page is moved up to the end with `reset: true` rather than made to read its way there. `cursor` is `<run directory name>:<byte offset>` and carries no path. `live` is a run that is still being written — the ticket is running and the queue has not written its exit code. `reason` is the silence, where there is one: `no_queue`, `no_ticket`, `never_run` (nobody has been handed this ticket yet), `no_log`; each answers the same shape, with no events, no cursor and `caught_up: true`. Read-only |
 | `update.status` | `{refresh?}` | `{repo, auto, behind, ahead, busy, error, checked_at, local, remote, web, release, latest, last_update, blockers}` — where this computer stands against `origin/main`. `refresh` costs a `git fetch`, so clients only send it when someone is looking. `local` and `remote` are commits, not version numbers: the package version is a constant and cannot tell two computers apart. `web` is the bundle the browser is being served (below). `blockers` is why an update cannot run right now, in words a phone can show — `already up to date`, `uncommitted changes`, `unpushed commits`, `a turn is running` |
 | `daemon.status` | – | `{started_at, uptime_s, restarts, pending, draining, last_restart, supervisor}` — what a restart would cost right now. `pending` is one row per chat holding work a stop would destroy: `{chat_id, busy, queued}` |
-| `daemon.restart` | `{reason?, force?, timeout_s?}` | `{ok, draining, pending, deadline, reason, supervisor}` — stop, so the supervisor starts us again on whatever is on disk. **Drains first:** new `chat.send`s are accepted durably with `{accepted: true, queued: true, held: true, client_id?}` and run after restart or cancellation of the restart. Each held delivery is transferred individually; a preparation failure leaves it pending. Turns in flight are allowed to finish, and only then does the process exit. Each chat's CLI is a child of this process, so killing it kills every turn mid-sentence — that is what the draining is for. When the deadline passes the restart is **abandoned**, not forced: `daemon.restarting {state: "cancelled"}` and the daemon carries on. `force` waives the waiting and only that. Refused with `no_supervisor` where nothing would bring the process back, unless `force` — doubt is not refusal, a platform this daemon cannot read goes ahead |
+| `daemon.restart` | `{reason?, force?, timeout_s?}` | `{ok, draining, pending, deadline, reason, supervisor}` — stop, so the supervisor starts us again on whatever is on disk. **Drains first:** new `chat.send`s are accepted durably with `{accepted: true, queued: true, held: true, client_id?}` and run after restart or cancellation of the restart. Each held delivery is transferred individually; a preparation failure retains it for explicit retry. Turns in flight are allowed to finish, and only then does the process exit. Each chat's CLI is a child of this process, so killing it kills every turn mid-sentence — that is what the draining is for. When the deadline passes the restart is **abandoned**, not forced: `daemon.restarting {state: "cancelled"}` and the daemon carries on. `force` waives the waiting and only that. Refused with `no_supervisor` where nothing would bring the process back, unless `force` — doubt is not refusal, a platform this daemon cannot read goes ahead |
 | `daemon.restart.cancel` | – | `{ok}` — changed your mind while it was still waiting |
 | `term.open` | `{cols?, rows?, cwd?}` | `{term_id, pid, cwd, shell, cols, rows, created_at, attached}` — a real shell on this computer: the user's login shell (`$SHELL -l`) on a fresh pty, in `$HOME` unless `cwd` names a folder inside the allowed roots (`cwd_outside`, `no_such_folder`). Size defaults to 80×24, each side 1–1000 (`bad_size`). At most eight are open at once, every device together (`too_many_terms`). The opening socket is attached to it. See *Terminal* |
 | `term.write` | `{term_id, data}` | `{written}` — `data` is text, typed as is: `"echo hi\n"`, `"\u0003"` for ^C. `no_term` for one that has ended or is not yours |
@@ -178,8 +180,11 @@ An empty `efforts` list means no effort parameter. A missing list falls back
 to the provider's list for older catalogs. On create, or a model/provider
 change, omitted effort uses the model's declared default, then `high` if
 supported, then its first level. A valid existing effort survives a model
-change. Explicit unsupported levels return `unknown_effort`; unknown models
-return `unknown_model`. Unrelated updates do not revalidate old stored models
+change. Models without effort levels ignore a supplied effort, including the
+hidden values sent by older clients. Other explicit unsupported levels return
+`unknown_effort`; unknown models return `unknown_model`. Resident home and run
+chats normalize saved choices to the current catalog before creating a chat.
+Unrelated updates do not revalidate old stored models
 or efforts, including full settings payloads that repeat the saved selection.
 Changing provider, model or effort validates the resulting selection against
 the current catalog before saving any fields.
@@ -187,15 +192,19 @@ the current catalog before saving any fields.
 `max_turns` and `max_budget_usd` are Claude-only limits for each provider
 request, not cumulative chat limits. Turns must be a positive integer and the
 budget a positive finite number (`invalid_limit` otherwise). `null` clears a
-limit. Setting a non-null limit for Codex returns `unsupported_limits` before
-any changes are saved. Switching tools clears inherited caps unless new,
-supported caps are explicitly supplied. Existing
-Codex rows may retain old caps on unrelated updates; these are not enforced or
-shown as active limits. Both clients omit Codex caps when saving settings.
+limit. Setting or changing a non-null limit for Codex returns
+`unsupported_limits` before any changes are saved. An older client may echo
+unchanged saved Codex caps on an unrelated update: valid numeric values equal
+to the stored values are ignored, including integer or float budget values.
+Boolean values and float turn counts are not accepted as echoes. This exception
+also applies to unchanged caps echoed while switching from Claude to Codex;
+those inherited values are cleared. Switching tools clears inherited caps
+unless new, supported caps are explicitly supplied. Existing Codex rows may
+retain old caps on unrelated updates; these are not enforced.
 
 Automatic titles and recaps use the chat's provider and account (Haiku for
-Claude, the selected model for Codex), with no cross-provider fallback. New
-auxiliary calls are skipped when that account is blocked. At most two title
+Claude, the selected model at low reasoning effort for Codex). Blocked and
+metered sign-ins skip automatic auxiliary calls. At most two title
 or recap jobs run concurrently. They read bounded opening/latest message
 samples and the prior recap, not the complete conversation.
 
@@ -430,7 +439,16 @@ computers and relays to them (`daemon/divan/fleet.py`).
   the browser never sees. A peer that is unknown, someone else's, asleep or
   refusing the credential is declined before the handshake completes (HTTP: 404
   or 502), never with 4401, so the browser's token is not marked refused and the
-  client simply retries. `device.revoke_self` is refused on the relayed socket
+  client simply retries. A peer that did not answer is not dialled again for
+  2 s, then twice as long after each further miss, up to 120 s, and a socket
+  asked for meanwhile is declined at once; one answer starts that over, and
+  the log has one line when a peer stops answering and one when it is back
+  (`fleet.Backoff`). When a browser leaves while the peer is still there, the
+  peer's socket is kept for 30 s and that browser device's next socket to the
+  same peer is relayed over it instead of a new dial (`fleet.Spares`) — not
+  one with an answer still due, one a terminal or a sign-in was started on,
+  or a one-shot (`?once=1`, which is passed on to the peer as one).
+  `device.revoke_self` is refused on the relayed socket
   and `hello` loses its `device_name`, because the credential is shared.
   `account.export` and `account.import` are refused there as well, answered
   `forbidden` by the gateway itself and never forwarded: a sign-in is moved
@@ -441,7 +459,7 @@ The peer Office frame uses `/peer/<id>/office/`. Its JS, WASM, font and
 Only `office/{stream,poll,chat,status,send,archive,report}` are forwarded;
 these require the browser's gateway token and the same peer ownership check.
 The gateway removes that token and authenticates upstream with the registered
-peer's credential. Office sends carry a stable `client_id` across retries.
+peer's credential. Office sends carry a stable `client_id` across retries. A send refused with HTTP 409 includes `{code, detail}`; `delivery_failed` refuses the attempt; an already accepted identity stays permanently refused, while a pre-admission refusal has not reserved the identity. An explicit retry after this response uses a new id, while transport failures keep the same id.
 
 `GET /plane/pass` includes `forward: true` when the configured Plane can be
 served through this daemon's authenticated `/plane/forward/` mount. This is
@@ -488,8 +506,9 @@ refused with `background_chat` when that, or `chat_id`, is a routine's own run.
 
 | type | data | returns |
 |---|---|---|
-| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, settling, routines, label, description, character, color, glyph, last, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null. `settling` is true while the agent is deciding on its own routines. `character` is how the agent is drawn (`avatar-1`…`avatar-8`, or `doctor` / `engineer`, the two drawn in a pose per state). `last` is the home chat's last line. Two residents that would look alike (an older database, an agent made elsewhere) are told apart on the way out: the newer one is given the first free character. A computer whose roster is empty starts it with Hermes, when Hermes is installed, with no home until it is opened |
-| `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, an unknown character), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
+| `resident.list` | – | `{residents: [{agent_id, home_chat_id, provider, account_id, proactivity, quiet_hours, paused, settling, routines, label, description, character, color, glyph, last, presence}]}` — `routines` counts the enabled ones; `quiet_hours` is `"22:00-08:00"` or null. `settling` is true while the agent is deciding on its own routines. `character` is the id of the look the agent is drawn as, one of `agent.looks`. `last` is the home chat's last line. Two residents that would look alike (an older database, an agent made elsewhere) are told apart on the way out: the newer one is given the first free character. A computer whose roster is empty starts it with Hermes, when Hermes is installed, with no home until it is opened |
+| `agent.create` | `{name, label?, description?, character?, color?, prompt?, proactivity?, quiet_hours?, provider?, account_id?, cwd?}` | `{resident, chat_id}` — an agent made on the panel: its definition is written into the panel's own agents folder (`<DIVAN_HOME>/panel-agents`), which every sign-in reads after its own, so the agent outlives a change of account; a name any agents folder on the computer already has is refused, it becomes a resident and its home chat is opened. `prompt` is its character in the person's words. The agent settles in by itself from there (below). `bad_agent` (no name, a character `agent.looks` does not list), `agent_exists`, `character_taken` (no two agents look alike: a character another resident has is refused, and with none named the first free one is given) |
+| `agent.looks` | – | `{version, looks: [{id, label, posed, head, poses}]}` — every look an agent can be drawn as: the daemon's defaults with this computer's own pack over them ([AGENT-ART.md](AGENT-ART.md)), in the order a new agent is given one. `poses` maps a pose to a file name: `face` always, and for a `posed` look `front` (thinking), `back` (a routine running) and `walk-front` (news) where it has them; a client draws `face` for a pose a look lacks. `head` is the file for a face in a list. `version` changes whenever the pack does: a client keeps the pictures by it, and asks for the list again with the roster |
 | `resident.home` | `{agent_id \| chat_id, account_id?, provider?}` | `{resident, chat_id}` — the agent's home chat, opened (and the agent made a resident) the first time |
 | `resident.set` | `{agent_id \| chat_id, proactivity?, quiet_hours?, paused?}` | `{resident}` — `proactivity` is `off`, `low`, `normal` or `high`: `off` stops checks and leaves tasks, the others set how high the bar for reporting is. `quiet_hours: "off"` or null clears them. `paused` stops every routine. `bad_proactivity`, `bad_quiet_hours` |
 | `agent.remove_resident` | `{agent_id}` | `{removed}` — an agent off the roster with its routines; a panel-made agent's definition is deleted too. Its home chat stays as an ordinary chat, unpinned |
@@ -597,12 +616,13 @@ than on the list.
 | `host.status` | – | host information (on connect). Among it `terminal`: whether this computer answers `term.*` at all (`terminal` in its config.toml, see *Terminal*); absent on a daemon from before the switch, which always did |
 | `chat.created` / `chat.updated` / `chat.deleted` | – | chat |
 | `groups.changed` / `chats.changed` | – | `{groups}` / `{chats}` — the full list, when another device changes a group |
-| `message.user` | ✓ | `{text, attachments}` |
+| `message.user` | ✓ | `{text, attachments, delivery_state?, queued?}` — `delivery_state` is the current per-message ledger state; `queued` is its compatibility projection |
+| `message.delivery` | ✓ | `{deliveries: [{seq, state}]}` — updates only the user rows with these event sequence numbers, including messages without a client ID |
 | `turn.started` | – | – |
 | `text.delta` | – | `{segment, text}` — the same `segment` appends to the same bubble |
 | `thinking.delta` | – | `{text}` |
 | `message.assistant` | ✓ | `{segment, text, attachments?}` — the segment's final form; replace the live text with this. `attachments` lists the files the text names by local path (see below) |
-| `tool.use` | ✓ | `{id, tool, input}` |
+| `tool.use` | ✓ | `{id, tool, input}` — a `tool` named `mcp__divan-widgets__<name>` is a card (see *Widgets* below): `input` is the card's content, uncut, on Codex too |
 | `tool.result` | ✓ | `{id, output, is_error}` |
 | `approval.request` | ✓ | `{request_id, tool, input, preview, danger, reason, hazard?}`. `hazard` is on a shell command's request: what the command guard found in the folder the shell stood in, before the machine's `ask_for` was applied (null: nothing). `reason` and `danger` say what a person is asked about; `hazard` is what a voice on a call must not approve |
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
@@ -620,7 +640,32 @@ than on the list.
 | `term.output` | – | `{term_id, data}` — what the shell printed, as text (UTF-8, bytes that are not are replaced), to the sockets attached to it only. Coalesced every 10 ms, at most 64 KB an event |
 | `term.exit` | – | `{term_id, code}` — the shell ended: `exit`, `term.close`, or the reaper. `code` is its exit status, negative for a signal |
 
+Older daemons send only the arrival-time `queued`/`held` flags. Clients keep
+those messages queued through the preceding turn, consume them in FIFO order
+on the next observed `turn.started`, and reconcile completed turns from
+`turn.done`/`turn.error`. A later answer after that boundary can establish that
+the next message started when a live start event was missed. This fallback does
+not override explicit delivery states. Old history cannot prove a pending
+message's current state until a later turn boundary is available. The phone
+may cache `_clientTurnStarted` in the preceding event's data as local evidence;
+it is never sent as a request or assigned a synthetic durable sequence.
+
 Chat `status`: `idle | running | awaiting_approval`.
+
+Delivery states are `pending | held | running | done | cancelled | failed | unknown`.
+Only explicit `pending` and `held` can mean queued. A newly admitted idle send
+sets `queued: false` on its live user event while dispatch is being published;
+clients suppress the badge for that brief admission boundary. The original arrival boolean is
+not evidence of a current queue: new clients connected to older daemons omit
+that badge when the state is unavailable. Older clients ignore delivery events;
+their next history load receives a corrected `queued` projection. Completion
+and error events also carry optional `deliveries: [{seq, state}]` for their own
+turn, never the next queued message. Dispatch, cancellation and preparation
+failure persist targeted delivery events, so reconnect catch-up can update a
+previously loaded bubble. All history reads project the current ledger state
+onto user rows and delivery updates, including older pages and migrated rows;
+replaying history cannot restore a past pending state. No message is resent or
+modified to repair presentation.
 
 What the chat lists light a row with, on the chat (not per device), none of it moving `updated_at`:
 `done_at` — when a turn last ended; `done_failed` — `1` if it ended in an error;
@@ -630,6 +675,27 @@ CLI's task type (`local_agent`, `local_bash`, `local_workflow`, …). `bg` is em
 the CLI closes and when the daemon starts. A row is lit, worst news first: awaiting
 approval, running, background work, then `done_at > seen_at` (green, or red when
 `done_failed`). An idle session with background work under three hours old is not reaped.
+
+## Widgets
+
+Every chat has an MCP server named `divan-widgets` (`daemon/divan/widgets.py`), and
+its tools draw cards: `chart_display_v0`, `quiz_display_v0`,
+`recipe_display_v0`, `message_compose_v1`, `weather_display_v0`,
+`link_preview_display_v0`, `step_card_display_v0`, `options_card_display_v0`,
+`comparison_card_display_v0`, `itinerary_display_v0`, `places_list_display_v0`,
+`image_display_v0`, `translation_display_v0`. The server only checks the input
+against the tool's schema; the card is drawn by the client from the
+`tool.use` event's `input`. A client draws a call as its card only once its
+`tool.result` has arrived and is not an error (the server has checked the
+input) and every field the card reads has the type it reads; otherwise, and
+when drawing the card fails anyway, it is the ordinary tool row. A card opens
+links over http(s) only. A tap on an options card is sent as the person's
+next message, the option's label as its text; whether a card was answered,
+and with which option, is read from the next user message after it, so a card
+from history is not open again. Nothing about a card is stored apart from the
+call: it is drawn again from history. The agent is told to write a sentence
+of text with every card; readers that draw no cards (`mcp_bridge`) get the
+call as a compact text form (`widgets.as_text`).
 
 ## The ordering rule (clients)
 
@@ -683,11 +749,11 @@ Daemon to phone:
 | `ready` | `{call, codec, up_rate, down_rate, frame_ms, lang, resumed, v}` | the call is open; audio may flow |
 | `state` | `{s}` | `listening`, `hearing` (the caller is speaking), `thinking`, `speaking` |
 | `caption` | `{who: "you" \| "divan", text, final?, dropped?}` | what was heard or is being said. `dropped` names why something heard was not taken as speech for the computer (`noise_phrase`, `low_confidence`, `echo`, `too_short`, ...) |
-| `utt` | `{utt, eos_t}` | audio frames tagged `utt` follow. `eos_t` is the capture-clock time of the last word this answers, or null when it answers nothing (a greeting, a read-back) |
+| `utt` | `{utt, eos_t}` | audio frames tagged `utt` follow. `eos_t` is the capture-clock time of the last word this answers, or null when it answers nothing (a greeting, a read-back, a chat's answer told unasked) |
 | `utt_end` | `{utt, cut}` | no more frames for `utt` |
 | `hold` / `resume` | `{utt}` | the caller may be speaking over `utt`: stop playing but keep what is buffered; play on |
 | `flush` | `{utt}` | the caller did speak: drop every buffered frame up to and including `utt` |
-| `pending` | `{verb, title, text, chat_id, id}` | what the computer proposes to do and is waiting to hear yes or no to, in full: `text` is the instruction, or the whole command or the tool and file an approval is for. `verb: null` when nothing is pending any more |
+| `pending` | `{verb, title, text, chat_id, id}` | what the computer proposes to do and is waiting to hear yes or no to, in full: `verb` is `approve` or `deny` (`text` is the whole command, or the tool and file, the approval is for) or `stop` (a chat this call did not hand work to). Work handed to a chat is sent at once and never pending. `verb: null` when nothing is pending any more |
 | `open` | `{chat_id, request_id}` | an approval that cannot be answered by voice: show it in the app |
 | `pong` | `{n}` | |
 | `error` | `{message}` | the call cannot go on; `bye` follows |
@@ -719,6 +785,15 @@ Never answered through the tunnel. A `hello` after a reconnect may add `via`
 (`lan`|`tailnet`), `dials` and `fails` (`timeout`, `error`, `lan-timeout`,
 `lan-error`, `lan-proof`) to `reconnect`; the daemon logs them.
 
+## HTTP: pairing by the tunnel's sign-in
+
+`POST /tunnel/pair`, no device token, answers `{t, d}` (a tunnel device's token
+and id) only through the tunnel, for a request whose Cloudflare Access token
+verified for a mail on `tunnel_access_emails` with team and aud set, and whose
+`Origin` is `https://<Host>`. The device is one per mail and hostname, the same
+on every call. Anything else is 404 (403 for another origin). See
+[TUNNEL.md](TUNNEL.md).
+
 ## The link door
 
 With `link = true` the daemon also listens on `port + 2` for TLS 1.3 with both
@@ -742,7 +817,12 @@ Files stay under `~/.divan/uploads/<chat_id>/`.
 `GET /files?path=<abs>&token=<token>[&download=1]` serves a file to a client.
 Two kinds qualify: anything under the uploads folder (the phone sent it), and
 anything the path policy allows — inside an allowed root, outside every denied
-path, not a secret (`.env*`, keys, `.git/`, `.ssh/`, …). `download=1` sets a
+path, not a secret (`.env*`, keys, `.git/`, `.ssh/`, …). A third: a file in a
+chat's own TMPDIR (`~/.divan/scratch/<chat_id>/`, which the policy otherwise
+keeps out with the rest of the divan home), but only one that same chat's
+messages carry as an attachment and only while it is still inside that chat's
+folder after symlinks are resolved; another chat's folder, `scratch/` itself
+and the rest of the home stay refused. `download=1` sets a
 `Content-Disposition: attachment` so a browser saves instead of showing. Only a
 picture, a recording, a PDF or plain text is ever shown; anything else (an HTML
 page, an SVG) is an attachment whatever was asked, and every answer carries
@@ -752,7 +832,8 @@ it. `/peer/<id>/files` holds a peer's file to the same rule.
 
 The agent has no upload button. To show a file it writes the path into its
 message as Markdown — `![caption](/abs/path.png)` or `[name](/abs/path.pdf)` —
-and the daemon lifts every such path that the policy would serve into
+and the daemon lifts every such path that the policy would serve, or that
+lies in the answering chat's own TMPDIR, into
 `message.assistant.attachments[]`, each `{path, name, size, kind, url}` with the
 same shape as an upload. The text is left as written. A client shows images
 inline and the rest as an openable chip; a client that does not know about
@@ -770,6 +851,19 @@ and published atomically. Replacing a source image creates a new view; existing
 messages keep their copy. Stored attachments own views through either `view` or
 `path`, including older stored references. Deleting the last referring chat removes
 the copy; deleting one of several referring chats leaves it available to the others.
+New references and deletion share an ownership lock. If the last owner was already
+deleted, a send referring to the missing view returns `delivery_failed` and asks
+the sender to attach the image again, before recording or submitting the message.
+
+## HTTP: agent art
+
+`GET /agent-art?name=<file>&v=<version>` with `Authorization: Bearer <token>`
+serves one picture of a look: `name` is a plain file name `agent.looks` gave
+(`doctor-face.png`, `head-avatar-3.png`), anything else is a 404, and a token
+in the address is not taken. `v` is the version that list came with; it is only
+there so a changed pack is a new address for every cache on the way. Served as
+`image/png`, `Cache-Control: private, max-age=86400`. `/peer/<id>/agent-art`
+is a peer's, relayed.
 
 ## Codex mapping
 
@@ -797,9 +891,10 @@ has no date says nothing about one rather than guessing.
 | `account.login.cancel` | `{account_id}` | – |
 | `account.logout` | `{account_id}` | account |
 | `account.delete` | `{account_id}` | – (chats bound to it are released) |
-| `account.export` | `{account_id}` | `{provider, label, detail, credentials}` — the stored sign-in. A tailnet device only: a tunnel device is answered `forbidden`, and so is the gateway (`/peer/<id>/ws`), which never relays it. See *Moving a sign-in* |
+| `account.export` | `{account_id, cleanup_protocol: 1}` | `{provider, label, detail, credentials, cleanup_protocol: 1, cleanup_token}` — the stored sign-in. A tailnet device only: a tunnel device is answered `forbidden`, and so is the gateway (`/peer/<id>/ws`), which never relays it. See *Moving a sign-in* |
 | `account.import` | `{account_id, credentials}` | account + `{verified, verify_error}` — who may ask, as `account.export` |
-| `account.forget` | `{account_id}` | account — deletes the sign-in **locally only** |
+| `account.transfer_cleanup` | `{account_id, cleanup_token}` | `{cleaned: true}` — guarded local removal, same tailnet-only restriction as export |
+| `account.forget` | legacy | Always `cleanup_failed` with an update/manual-review instruction; never deletes credentials |
 | `tool.status` | – | `{tools: [{provider, version, path}], npm}` |
 | `tool.install` | `{provider, force?}` | `{provider, version, path}` — output streams |
 
@@ -813,7 +908,7 @@ to stay on one sign-in.
 `pool.get` answers with both halves:
 
 ```
-settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", allow_api_fallback: false, overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
+settings  {enabled, threshold, thresholds: {<window>: 0..1}, use_overage: "account" | "never", overage_by_account: {<account_id>: "account" | "never"}, reserve, order: {<provider>: [account_id, …]}, max_hops}
 accounts  [{account_id, provider, label, blocked, window, until, utilization, on_overage, spending, step, margin, strict, unknown}, …]
 ```
 
@@ -828,12 +923,11 @@ same 5% would be most of a working day. Pay-as-you-go rescues it — a sign-in t
 is reported `on_overage`, not blocked — unless `use_overage` is `"never"`. An
 account nobody has run is `unknown`: it is tried, not assumed full.
 
-`allow_api_fallback` defaults to `false`: automatic account selection and
-authentication recovery exclude metered API accounts unless explicitly enabled.
-This is separate from subscription overage policy, even when the pool is off.
-OAuth setup tokens remain subscription sign-ins. Explicitly selecting an API
-account for a chat is still supported; this switch governs automatic fallback.
-The phone and panel expose the switch with its separate billing consequence.
+Automatic account selection never picks a metered API account: not the pool,
+not authentication recovery, not a never-run Claude chat moving to Codex, and
+not even when the pool is off. There is no switch for it. OAuth setup tokens
+remain subscription sign-ins. Selecting an API account for a chat by hand is
+still supported.
 
 `"never"` is the setting with money behind it, and it is decided **per sign-in**:
 `overage_by_account` overrides `use_overage` for one account, so one can spend
@@ -906,28 +1000,82 @@ already used`). So the order is:
 
 1. The phone calls `account.export` on the source computer, over a separate
    authenticated socket using the paired connection (the pinned local bridge
-   for Link pairings), as it does for `account.list` and `account.forget`.
+   for Link pairings), as it does for `account.list` and `account.transfer_cleanup`.
+   The request must include `cleanup_protocol: 1`; the response must echo it
+   and contain a nonempty `cleanup_token` before the phone imports anything.
+   Older apps are refused before export. An older daemon may ignore unknown
+   request fields, so the phone must check the response rather than assume support.
    Only a tailnet device may: a tunnel device (one made by `web --at`)
    is answered `forbidden` for both `account.export` and `account.import`, and
    the gateway refuses both without relaying them. The panel never moves a
    sign-in.
 2. `account.import` on the target writes a candidate file with mode 0600 in a
-   temporary home and makes the CLI issue **a real request**. Only a verified
-   candidate replaces the stored credentials; failure preserves the old sign-in
-   and every chat binding. A successful import or API-key login refreshes
-   provider processes between turns without clearing account or resume IDs.
+   recoverable account-local home and makes the CLI issue **a real request**.
+   Only a verified candidate replaces the stored credentials; failure preserves
+   the old sign-in and every chat binding. Active chats or auxiliary calls owning
+   that sign-in return `busy` before import verification; idle providers are closed
+   and new calls fenced until installation and resume-ID invalidation complete.
+   Quota-waiting chats retain their messages and recheck after replacement.
+   Successful import, key and browser sign-ins preserve account bindings and
+   clear active and cached resume IDs; the next session receives the chat's own
+   recent transcript. An early quota recheck does not consume a reset retry.
+   Candidate homes and their macOS Keychain items are removed after success or
+   an unchanged rejected import. A potentially rotated token survives failures
+   in `.divan-import`; retrying the same transfer verifies that latest copy.
+   Browser login uses an isolated `.divan-login` home and only installs a matching
+   identity. A failed installation retains a verified request marker so that the
+   same login request can retry; incomplete or differently addressed attempts
+   start a fresh login. Wrong-account login leaves the previous sign-in intact.
+   Retry markers also identify the destination's previous sign-in: later
+   replacements cannot resurrect an older staged token. Successful replacement
+   removes superseded staging. A verified browser candidate survives a transient
+   status-check failure. Explicit logout and source transfer cleanup remove both
+   active and recovery credentials from files and Keychain.
+   Installing a copied Claude sign-in also removes the target account's old
+   Keychain item so it cannot override the new file. A failed removal restores
+   the previous file and reports `cleanup_failed`. A locked or unavailable
+   Keychain is not treated as an absent item. Setup tokens supplied through
+   the environment do not create native OAuth credentials and do not require
+   Keychain cleanup.
    `auth status` only reads the local file and
    will call a revoked token "signed in"; `verified` is what tells them apart.
-3. If verification passes, the phone calls `account.forget` on the source. That
-   does not make the CLI log out: a real logout would revoke the token the
-   target is now using. Success confirms removal from the local credential file
-   and, for Claude on macOS, the account's keychain item, including custom profiles.
-   Failure returns `cleanup_failed`; it does not claim that cleanup completed.
-   The phone retains the verified target and pending source/account identifiers
-   (never the exported credentials), and retries only cleanup after a failure or
-   lost response. An already absent credential is a successful cleanup retry.
-   Pending cleanup says nothing about whether the provider still accepts either
-   copy of the sign-in.
+3. If verification passes, the phone durably saves the source computer/account,
+   target account, and opaque `cleanup_token`, then calls `account.transfer_cleanup`
+   on the source. It never writes exported credentials to storage. The new RPC
+   name is intentional: an older daemon might ignore extra guard fields on
+   `account.forget`, but cannot accidentally execute this unknown method.
+   No fallback to `account.forget` is allowed, including after a downgrade.
+4. The source persists a receipt before returning export. It is scoped to the
+   account ID, provider, credential paths and exact snapshots of **both** the
+   file and native Keychain, not just the selected export blob or display email.
+   The phone receives only a random opaque token; the daemon stores its hash.
+   Login/import/logout/delete supersede pending receipts before any credential
+   writer starts, even if a failed login restores identical credentials.
+   Cleanup validates under the account-operation lock before cancelling a login
+   or releasing chats, and rechecks the stores after draining chats. A refreshed,
+   replaced, unreadable or unknown store fails closed with `cleanup_failed` and
+   an instruction to keep the current login and review the transfer manually.
+   A native CLI refresh is conservatively considered a change; this protocol
+   does not attempt to infer token lineage from an account email.
+5. A durable `cleaning` receipt precedes deletion. A retry may finish partial
+   removal only if each remaining store still matches; absent stores are allowed
+   only after cleanup started. Successful removal records `done` before replying.
+   Completed receipts replay `{cleaned: true}` after restart without inspecting,
+   cancelling or clearing a later login, including a lost-ACK retry. Receipt
+   writes use atomic replacement and fsync. Each account keeps at most 64 recent
+   receipts; evicted proof fails closed, never falling back to unguarded removal.
+   Finished/superseded receipts discard credential snapshot metadata. Corrupt
+   bookkeeping grants no cleanup authority and does not prevent a fresh login.
+   This never revokes provider tokens.
+   A failed Keychain deletion retains the receipt and reports failure, preserving
+   the existing local-cleanup and verified-import rollback behavior.
+
+Legacy pending cleanup without a token must never be upgraded by exporting the
+current source login: it may be a different sign-in. Keep the pending record,
+explain that the app and source daemon need updating, and have the user review
+that old transfer on the source manually. Do not retry unguarded removal or
+suggest provider logout, which can revoke the target's shared token. A failed
+cleanup says nothing about whether the provider still accepts either copy.
 
 `account.import` refuses to write into the computer's own (built-in) account: on
 macOS that sign-in is read from the keychain, and the `imported` flag is not
@@ -958,7 +1106,8 @@ events. Unsupported forms produce a visible error and cancel the tool request.
 ### Delivery recovery
 
 The daemon records each accepted user message separately from its execution
-state (`held`, `pending`, `running`, `done`, or `cancelled`). Queued messages
+state (`held`, `pending`, `running`, `done`, `failed`, or `cancelled`). A failed
+preparation of already accepted work stays terminal for that message ID across reconnects and restarts. An idle send refused before admission has no user event or delivery row and can reuse its ID; an unrelated send or restart cannot revive that unaccepted draft. Queued messages
 remain unfinished until their own turn ends; tool traffic and earlier turn
 completions cannot hide them. Startup handoff precedes fresh sends in the same
 chat; unrelated chats remain available. A surviving
@@ -995,8 +1144,9 @@ Each normal socket accepts at most 32 concurrent requests. Further requests rece
 normal and priority replies share the 1024-message outbox cap. Disconnect cancels
 unfinished request handlers; work already handed to a chat keeps its own lifetime.
 
-Uploads admit four concurrent requests before multipart parsing; additional
-requests receive HTTP 503 and may retry. The complete multipart body is limited
+Up to four uploads stream concurrently. Four more can wait for a slot before
+their request bodies are read. Further requests receive HTTP 503 with Retry-After.
+An upload waiting 60 seconds for its next chunk ends with HTTP 408. The complete multipart body is limited
 to 100 MiB plus 1 MiB overhead, including when Content-Length is absent or wrong.
 The form accepts one `file` and an optional `chat_id`. Files are copied in bounded
 chunks (100 MiB per file); dictation rejects an oversized body while reading it.

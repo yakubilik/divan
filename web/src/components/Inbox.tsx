@@ -12,6 +12,7 @@ import { KIND_WORD, unread, useInbox, type Notice } from '../lib/inbox';
 import { T, SHADOW } from '../lib/theme';
 import { P, mono } from '../ui/kit';
 import { uptime } from '../lib/format';
+import { t } from '../lib/i18n';
 
 const KIND_TONE: Record<string, string> = { done: T.run, blocked: T.amber, failed: T.red };
 
@@ -54,21 +55,21 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
       {/* Drawn like the line's place buttons: an icon, the word (folded away
           on a narrow window), and the count with an amber dot when it has one. */}
       <button type="button" className="dv-btn dv-btn--ghost dv-hit" data-inbox=""
-        aria-expanded={open} aria-label={count ? `Inbox, ${count} new` : 'Inbox'}
-        title={count ? `${count} new from the queue` : 'What the queue sent'}
+        aria-expanded={open} aria-label={count ? t('inboxInboxNew', { count }) : t('inboxInbox')}
+        title={count ? t('inboxNewFromTheQueue', { count }) : t('inboxWhatTheQueueSent')}
         onClick={toggle}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d={P.bell} /></svg>
-        <span className="sys-word">Inbox</span>
+        <span className="sys-word">{t('inboxInbox')}</span>
         {!!count && <><b>{count}</b><i className="dv-dot dv-dot--ask" aria-hidden="true" /></>}
       </button>
       {open && (
-        <div role="dialog" aria-label="Inbox" style={{
+        <div role="dialog" aria-label={t('inboxInbox')} style={{
           position: 'absolute', right: 0, top: 'calc(100% + 8px)', zIndex: 40, width: 440,
           maxHeight: '70vh', overflowY: 'auto', borderRadius: 14, background: T.s1,
           boxShadow: SHADOW.drawer, padding: 6,
         }}>
           {!items.length && (
-            <div style={{ padding: 16, fontSize: 13, color: T.ink3 }}>Nothing from the queue yet.</div>
+            <div style={{ padding: 16, fontSize: 13, color: T.ink3 }}>{t('inboxNothingFromTheQueue')}</div>
           )}
           {items.map((n, i) => {
             const fresh = n.id > (was[n.host] ?? 0);
@@ -94,7 +95,7 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
                       position: 'absolute', left: 8, top: 19, width: 7, height: 7,
                       borderRadius: '50%', background: T.amber,
                     }} />
-                    <span className="dv-hidden">New: </span>
+                    <span className="dv-hidden">{t('inboxNew')}{' '}</span>
                   </>
                 )}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -106,7 +107,7 @@ export function InboxBell({ onOpen }: { onOpen: (n: Notice) => void }) {
                     ...mono, fontSize: 11, color: T.ink3, marginLeft: 'auto', whiteSpace: 'nowrap',
                     overflow: 'hidden', textOverflow: 'ellipsis',
                   }}>
-                    {n.project ? `${n.project} · ` : ''}{uptime(Math.max(0, now - n.ts))} ago
+                    {n.project ? `${n.project} · ` : ''}{t('inboxAgo', { uptime: uptime(Math.max(0, now - n.ts)) })}
                   </span>
                 </div>
                 <div data-part="title" style={{

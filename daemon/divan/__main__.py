@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
+import socket
 from pathlib import Path
 import sys
 import time
@@ -32,6 +34,20 @@ def _already_serving(port: int) -> bool:
             return b'"ok":true' in r.read(200)
     except Exception:
         return False
+
+
+async def _serve_board(server) -> None:
+    # Binding here keeps a collision on the optional board port from making
+    # uvicorn exit the process that also serves chats.
+    host, port = server.config.host, server.config.port
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        listener = socket.create_server((host, port), family=family)
+    except (OSError, OverflowError) as exc:
+        logging.getLogger("rac.plane").warning("Board unavailable on %s:%s: %s", host, port, exc)
+        return
+    with listener:
+        await server.serve(sockets=[listener])
 
 
 def _panel_built() -> bool:
@@ -66,8 +82,29 @@ def cmd_serve(args: argparse.Namespace) -> None:
     here = lan_ip()
     srv.lan_addrs = [b for b in binds if here and b == here]
 
+    class Uvicorn(uvicorn.Server):
+        """A SIGTERM stops every server and lets this process finish its own way.
+
+        uvicorn raises the signal again once its server is down, which killed
+        the process before `detach_all` let go of the held CLIs, and each relay
+        then stopped its chat's turn (3 Dec 2026). And with one server per
+        address, the signal reached only the one whose handler came last."""
+
+        @contextlib.contextmanager
+        def capture_signals(self):
+            with super().capture_signals():
+                yield
+                self._captured_signals.clear()
+
+        def handle_exit(self, sig, frame) -> None:
+            super().handle_exit(sig, frame)
+            for s in (*servers, *boards):
+                s.should_exit = True
+
+    servers: list = []
+    boards: list = []
+
     async def main() -> None:
-        servers = []
         for host in binds:
             # uvicorn's own websocket keepalive tears every connection down at
             # exactly ws_ping_interval + ws_ping_timeout, whether or not the
@@ -91,13 +128,13 @@ def cmd_serve(args: argparse.Namespace) -> None:
                                 proxy_headers=False,
                                 ws_ping_interval=None, ws_ping_timeout=None,
                                 timeout_graceful_shutdown=10)
-            servers.append(uvicorn.Server(uc))
+            servers.append(Uvicorn(uc))
         # The board (Plane) on port + 1, beside every address the panel is on:
         # its own origin, framed by the panel (plane_gateway.py).
         gateway = srv.plane_gateway(binds)
         if gateway is not None:
             for host in binds:
-                servers.append(uvicorn.Server(uvicorn.Config(
+                boards.append(Uvicorn(uvicorn.Config(
                     gateway, host=host, port=cfg.port + 1, log_level="warning",
                     proxy_headers=False,
                     ws_ping_interval=None, ws_ping_timeout=None, timeout_graceful_shutdown=5)))
@@ -177,12 +214,12 @@ def cmd_serve(args: argparse.Namespace) -> None:
             """
             await srv.restart_requested.wait()
             print("update staged — stopping so the supervisor can restart us")
-            for s in servers:
+            for s in (*servers, *boards):
                 s.should_exit = True
 
         stop = asyncio.create_task(stopper())
         try:
-            await asyncio.gather(*(s.serve() for s in servers))
+            await asyncio.gather(*(s.serve() for s in servers), *(_serve_board(s) for s in boards))
         finally:
             linked.cancel()
             reaper.cancel()
@@ -222,6 +259,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             await screen.close_inputs()
             await srv.terms.close_all()
             await srv.talk.stop()
+            await srv.preview_close()
 
     asyncio.run(main())
 
@@ -491,6 +529,69 @@ def cmd_web(args: argparse.Namespace) -> None:
     if not args.no_open and not args.at:
         import webbrowser
         webbrowser.open(url)
+
+
+def cmd_preview(args: argparse.Namespace) -> None:
+    """Print a link that shows a dev server on this computer's loopback through
+    the daemon (`/preview/<port>/`, docs/PREVIEW.md), and the base path the dev
+    server has to be started with.
+
+    The link is good once and for ten minutes; opening it leaves a cookie for
+    twelve hours. It belongs to a device of its own, `Preview` (or `--name`),
+    made the first time and reused after, so `divan revoke` on it ends every
+    preview it opened. The link is always on `preview_host`, a hostname of its
+    own that the panel never uses, so a previewed page cannot read the panel's
+    tokens; without it previews are off. With `--at` the device is the
+    tunnel's and the link is https, as for `divan web --at`.
+    """
+    from . import preview as pv
+    cfg = Config.load()
+    port = args.port
+    rng = pv.allowed_range(cfg.preview_ports)
+    if pv.port_of(str(port), cfg.preview_ports) is None:
+        where = f"{rng[0]}-{rng[1]}" if rng else "none (set preview_ports in config.toml)"
+        print(f"Port {port} is not open to previews. This computer's preview ports: {where}",
+              file=sys.stderr)
+        sys.exit(2)
+    origin = pv.origin_for(cfg.preview_host, bool(args.at), cfg.port)
+    if origin is None:
+        print("Previews are off: set preview_host in config.toml to a hostname of their own,\n"
+              "a second name for this daemon that the panel never uses (docs/PREVIEW.md).",
+              file=sys.stderr)
+        sys.exit(2)
+    if not _already_serving(cfg.port):
+        print(f"Nothing answers on port {cfg.port}. Start it first: divan serve", file=sys.stderr)
+        sys.exit(2)
+    tunnel = bool(args.at)
+    dev = next((d for d in cfg.devices.values() if d.name == args.name and d.tunnel == tunnel), None)
+    if dev is None:
+        # Its token is never shown: the preview cookie names the device, and
+        # nothing else ever has to present it.
+        dev, _ = cfg.add_device(args.name, tunnel=tunnel)
+    ticket = pv.mint_ticket(pv.load_key(pv.key_path(CONFIG_DIR)), port, dev.id, keep=args.keep_prefix)
+    base = pv.prefix(port) + "/"
+    print(f"Device: {dev.name} ({dev.id})")
+    print(f"Link (good once, for {pv.TICKET_TTL_S // 60} minutes):")
+    print(f"{origin}{base}?{pv.TICKET_PARAM}={ticket}")
+    print(f"Base path: {base}")
+    if args.keep_prefix:
+        print(f"This link asks the dev server for {base}<path> as it is. Start it with that base")
+        print("path, so it serves there and its pages link to it:")
+        print(f"  vite --host 127.0.0.1 --port {port} --base {base}")
+        print(f"  next dev -H 127.0.0.1 -p {port}   with basePath: '{pv.prefix(port)}' in next.config.js")
+    else:
+        print(f"This link asks the dev server for {base}<path> as /<path>. Its pages must link")
+        print(f"under {base}: relative links, or absolute ones built from X-Forwarded-Prefix.")
+        print("A dev server started with the base path (vite --base, Next basePath) wants the")
+        print(f"path kept instead: divan preview {port} --keep-prefix" + (f" --at {args.at}" if args.at else ""))
+    if not pv.listening(port):
+        print(f"\nNote: nothing is listening on 127.0.0.1:{port} yet; the link answers 502 until it is.")
+    if args.at and not pv.is_host(args.at, cfg.preview_host):
+        print(f"\nNote: the link is on preview_host ({cfg.preview_host}), not on {args.at}: a preview"
+              "\nnever shares the panel's host. Route that name through the tunnel too (docs/PREVIEW.md).")
+    if args.at and not cfg.tunnel_allow_ips and cfg.tunnel_access() is None:
+        print("\nNote: tunnel_allow_ips is empty, so the tunnel will refuse this"
+              "\naddress along with every other. See docs/TUNNEL.md.")
 
 
 def _device_line(d) -> str:
@@ -1131,6 +1232,14 @@ def main() -> None:
     s.add_argument("--at", metavar="HOSTNAME",
                    help="a tunnel's hostname: print a link for a browser elsewhere (docs/TUNNEL.md)")
     s.set_defaults(fn=cmd_web)
+    s = sub.add_parser("preview", help="a link to a dev server on this computer's loopback (docs/PREVIEW.md)")
+    s.add_argument("port", type=int)
+    s.add_argument("--at", metavar="HOSTNAME",
+                   help="through the tunnel: an https link on preview_host, for a browser elsewhere (docs/PREVIEW.md)")
+    s.add_argument("--name", default="Preview", help="the device the link belongs to (default: Preview)")
+    s.add_argument("--keep-prefix", action="store_true",
+                   help="ask the dev server for /preview/PORT/<path> unchanged: one started with that base path")
+    s.set_defaults(fn=cmd_preview)
     _project_parser(sub)
     s = sub.add_parser("demo-seed", help="put a sample product, cards and chat on a demo machine")
     s.set_defaults(fn=cmd_demo_seed)

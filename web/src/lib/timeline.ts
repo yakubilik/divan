@@ -8,7 +8,7 @@ import type { ConnStatus } from './ws';
  *  which is the only description of a chat that exists: there is no message
  *  table, just `events` ordered by seq. */
 export type Item =
-  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean }
+  | { kind: 'user'; id: string; ts: number; text: string; attachments: any[]; queued: boolean; legacy?: 'active' | 'pending' | 'blocked' | 'done' }
   | { kind: 'assistant'; id: string; ts: number; segment: number; text: string; done: boolean; attachments?: any[];
       /** Set on what an agent's routine delivered on its own (docs/RESIDENTS.md). */
       origin?: { kind: string; title?: string; status?: string } }
@@ -74,11 +74,51 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
   const ts = ev.ts || Date.now() / 1000;
   const id = ev.seq != null ? `s${ev.seq}` : `l${ev.event}-${ts}-${items.length}`;
 
+  if (['message.delivery', 'turn.done', 'turn.error'].includes(ev.event) && Array.isArray(d.deliveries)) {
+    const states = new Map<number, string>(d.deliveries.map((row: any) => [row.seq, row.state]));
+    items = items.map((item) => {
+      if (item.kind !== 'user' || !states.has(Number(item.id.slice(1)))) return item;
+      const state = states.get(Number(item.id.slice(1)));
+      return { ...item, legacy: undefined, queued: state === 'pending' || state === 'held' };
+    });
+  }
+  // Old daemons only report arrival. Consume their FIFO at observed turn
+  // boundaries, never when the answer to an earlier message arrives.
+  if (ev.event === 'pool.exhausted' || ev.event === 'message.user' && d.delivery_state == null && !d.queued) {
+    items = items.map((item) => item.kind === 'user' && item.legacy &&
+      (ev.event === 'pool.exhausted' || item.legacy !== 'active')
+      ? { ...item, queued: false, legacy: 'done' } : item);
+  }
+  const active = items.some((item) => item.kind === 'user' && item.legacy === 'active');
+  const terminal = ev.event === 'turn.done' || ev.event === 'turn.error';
+  const pendingAt = items.findIndex((item) => item.kind === 'user' && item.legacy === 'pending');
+  const starts = ev.event === 'turn.started' ||
+    ((ev.event === 'message.assistant' || ev.event === 'text.delta') && !d.origin && pendingAt >= 0 &&
+      items.slice(pendingAt + 1).some((item) => item.kind === 'turn' || item.kind === 'error'));
+  if (terminal || (starts && !active)) {
+    let consumed = false;
+    items = items.map((item) => {
+      if (item.kind !== 'user' || !item.legacy || item.legacy === 'done') return item;
+      if (item.legacy === 'blocked' && d.stop_reason !== 'interrupted') {
+        consumed = true;
+        return terminal ? { ...item, legacy: 'pending' } : item;
+      }
+      if (terminal && d.stop_reason === 'interrupted' || terminal && item.legacy === 'active' ||
+          !active && !consumed && item.legacy === 'pending') {
+        consumed = true;
+        return { ...item, queued: false, legacy: terminal ? 'done' : 'active' };
+      }
+      return item;
+    });
+  }
   switch (ev.event) {
     case 'message.user':
       return [...items, {
         kind: 'user', id, ts, text: d.text ?? '',
-        attachments: d.attachments ?? [], queued: !!d.queued,
+        attachments: d.attachments ?? [],
+        legacy: d.delivery_state == null ? (!d.queued ? 'active' : d.held ||
+          items.some((item) => item.kind === 'user' && item.legacy && item.legacy !== 'done') ? 'pending' : 'blocked') : undefined,
+        queued: d.delivery_state == null ? !!d.queued : d.queued !== false && (d.delivery_state === 'pending' || d.delivery_state === 'held'),
       }];
 
     case 'text.delta': {
@@ -158,7 +198,7 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
       }];
 
     case 'turn.error':
-      return [...closeSegments(items), { kind: 'error', id, ts, message: String(d.message ?? 'Unknown error') }];
+      return [...closeSegments(items), { kind: 'error', id, ts, message: String(d.message ?? t('timelineUnknownError')) }];
 
     default:
       return items;
@@ -311,10 +351,12 @@ async function load(hostKey: string, chatId: string, older = false): Promise<voi
     } catch (e: any) {
       if (!current()) return;
       if (e?.code === 'no_chat') { useLogs.getState().forget(hostKey, chatId); return; }
-      // Keep the durable cursor and hold future events until a successful retry.
-      // Advancing it after a failed catch-up would hide the missing pages forever.
-      r.held = [];
+      // Only a failed forward catch-up leaves a gap after the durable cursor.
+      // Backward pagination must release live events even when the page fails.
+      const buffered = older ? r.held ?? [] : [];
+      r.held = older ? null : [];
       publish({ ...have, loading: false, loadingOlder: false, error: e?.message ?? t('couldNotLoadHistory') });
+      for (const ev of buffered) useLogs.getState().feed(hostKey, ev);
     } finally {
       if (current()) { r.request = undefined; cache(); }
     }

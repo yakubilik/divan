@@ -14,6 +14,7 @@ CLI has next run, and the last one a turn reported stays.
 from __future__ import annotations
 
 import json
+import hashlib
 import time
 import urllib.error
 import urllib.request
@@ -84,7 +85,10 @@ def read(a: acct.Account) -> list[dict]:
     if not token:
         return []
     now = time.time()
-    if _quiet_until.get(a.id, 0.0) > now:
+    # A replaced sign-in must not inherit the previous token's 429 backoff;
+    # a late response from that token must not restore it on the new login.
+    key = hashlib.sha256(token.encode()).hexdigest()
+    if _quiet_until.get(key, 0.0) > now:
         return []
     req = urllib.request.Request(URL, headers={
         "Authorization": "Bearer " + token, "anthropic-beta": "oauth-2025-04-20"})
@@ -97,7 +101,7 @@ def read(a: acct.Account) -> list[dict]:
                 wait = float(e.headers.get("retry-after") or 0)
             except ValueError:
                 wait = 0.0
-            _quiet_until[a.id] = now + max(wait, BACKOFF_S)
+            _quiet_until[key] = now + max(wait, BACKOFF_S)
         return []
     except Exception:
         return []

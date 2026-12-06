@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useStore, useT } from '../store';
 import { client } from '../ws';
 import { ARCHIVE_CHOICES, archiveLabel } from '../archive';
-import type { Key } from '../i18n';
+import { t, type Key } from '../i18n';
 import type { UpdateStatus } from '../protocol';
 import { Group, ListRow, RowButton } from './divan';
 import { Text } from './text';
@@ -24,7 +24,8 @@ const BLOCKER: Record<string, Key> = {
 
 function uptime(s: number): string {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
-  return d > 0 ? `${d}d ${h}h` : `${h}h ${m}m`;
+  const u = (n: number, k: Key) => `${n}${t(k)}`;
+  return d > 0 ? `${u(d, 'unitDay')} ${u(h, 'unitHour')}` : `${u(h, 'unitHour')} ${u(m, 'unitMin')}`;
 }
 
 /** What belongs to the computer this phone is holding, under its card on the

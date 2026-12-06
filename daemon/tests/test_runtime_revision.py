@@ -30,7 +30,7 @@ def multipart(data):
             b'Content-Type: text/plain\r\n\r\n' + data + b'\r\n--dummy--\r\n')
 
 
-async def upload(srv, chunks, length=None):
+async def upload(srv, chunks, length=None, pause=None):
     messages = []
     consumed = []
     headers = [(b"content-type", b"multipart/form-data; boundary=dummy")]
@@ -38,6 +38,10 @@ async def upload(srv, chunks, length=None):
         headers.append((b"content-length", str(length).encode()))
     parts = iter(chunks)
     async def receive():
+        if consumed and pause:
+            started, resume = pause
+            started.set()
+            await resume.wait()
         try:
             chunk = next(parts)
         except StopIteration:
@@ -88,15 +92,52 @@ def test_asgi_multipart_legitimate_file_and_per_file_limit(upload_server):
 
 def test_asgi_upload_admission_and_auth_precede_body_reads(upload_server):
     async def run():
-        await upload_server._uploads.acquire()
-        try:
-            status, _, consumed = await upload(upload_server, [multipart(b"dummy")])
-            assert status == 503 and not consumed
-        finally:
-            upload_server._uploads.release()
         upload_server._device.side_effect = server.HTTPException(401, "unknown")
         status, _, consumed = await upload(upload_server, [multipart(b"dummy")])
         assert status == 401 and not consumed
+    asyncio.run(run())
+
+
+def test_new_upload_waits_behind_a_slow_upload(upload_server):
+    async def run():
+        started, resume = asyncio.Event(), asyncio.Event()
+        data = multipart(b"slow")
+        slow = asyncio.create_task(upload(upload_server, [data[:90], data[90:]], pause=(started, resume)))
+        await asyncio.wait_for(started.wait(), 1)
+        second = asyncio.create_task(upload(upload_server, [multipart(b"next")]))
+        try:
+            await asyncio.sleep(0)
+            assert not second.done()
+        finally:
+            resume.set()
+        first_result, second_result = await asyncio.wait_for(asyncio.gather(slow, second), 1)
+        assert first_result[0] == second_result[0] == 200
+    asyncio.run(run())
+
+
+def test_overloaded_upload_is_rejected_before_body_reads(upload_server):
+    async def run():
+        upload_server._upload_admission = asyncio.Semaphore(1)
+        async with upload_server._upload_admission:
+            status, _, consumed = await upload(upload_server, [multipart(b"dummy")])
+            assert status == 503 and not consumed
+    asyncio.run(run())
+
+
+def test_idle_upload_releases_its_slot(upload_server, monkeypatch):
+    async def run():
+        monkeypatch.setattr(server, "UPLOAD_IDLE_SECONDS", 0.02, raising=False)
+
+        async def receive():
+            await asyncio.Event().wait()
+
+        request = server.Request({"type": "http", "headers": [
+            (b"content-type", b"multipart/form-data; boundary=dummy")]}, receive)
+        with pytest.raises(server.HTTPException) as exc:
+            await asyncio.wait_for(upload_server.upload_request(request, "dummy", None), 1)
+        assert exc.value.status_code == 408
+        status, _, _ = await upload(upload_server, [multipart(b"next")])
+        assert status == 200
     asyncio.run(run())
 
 
@@ -132,7 +173,7 @@ def test_cancelled_multipart_closes_spool_and_releases_admission(upload_server, 
 def test_engine_capability_checked_even_after_build_fallback(tmp_path, monkeypatch, compatible, mismatch):
     async def run():
         link = enginelink.EngineLink(tmp_path, shared="dummy.sock")
-        events = ([{"ev": "error", "message": "build"}] if mismatch else []) + [
+        events = ([{"ev": "error", "message": "build", "v": wire.ENGINE}] if mismatch else []) + [
             {"ev": "ready", **({"capabilities": [wire.CONFIRM_TIMELINE]} if compatible else {})}]
         calls = []
         async def connect():
@@ -252,12 +293,12 @@ def test_legacy_phone_can_confirm_after_capture_margin(tmp_path):
     from test_talk_policy import do, heard, make_call, read_back
     async def run():
         call, srv, _ = make_call(tmp_path)
-        await call._event(do("send", "c1", "Dummy message"))
+        await call._line(do("stop", "c1"))
         proposal = call.pending.id
         utt = await read_back(call, played=False)
         call.last_audio_t = 1000
         await call.from_phone_message({"t": "played", "utt": utt})
         assert call.pending.played_t == 1500
         await call._event(heard("Yes.", proposal=proposal, speech_t=1600))
-        assert len(srv.sent) == 1
+        assert srv.stopped == ["chat1"]
     asyncio.run(run())

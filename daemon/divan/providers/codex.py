@@ -21,7 +21,7 @@ from typing import Any
 
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
-from .. import held, hermes, legacy, tools, structured_approval
+from .. import held, hermes, legacy, tools, structured_approval, widgets
 from .base import Provider, ProviderConfig, TurnResult
 from .settings import model_effort
 
@@ -81,7 +81,7 @@ def _default_model() -> str:
 async def live_models(timeout: float = 12) -> list[dict] | None:
     """Ask `codex app-server` for model/list. Returns None if codex is missing or slow."""
     global _live_models
-    cli = tools.find_cli("codex")
+    cli = await tools.find_cli_async("codex")
     if not cli:
         return None
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
@@ -225,7 +225,7 @@ class CodexProvider(Provider):
         signed-in Codex."""
         if not self._thread_id:
             return None
-        cli = tools.find_cli("codex")
+        cli = await tools.find_cli_async("codex")
         if not cli:
             return None
         # None of the person's own MCP servers: they are not the review's to
@@ -277,7 +277,7 @@ class CodexProvider(Provider):
         if self._proc is not None and self._proc.returncode is None:
             return
         # DIVAN_CODEX_CLI names another app-server (the tests' scripted one).
-        cli = os.environ.get("DIVAN_CODEX_CLI") or tools.find_cli("codex")
+        cli = os.environ.get("DIVAN_CODEX_CLI") or await tools.find_cli_async("codex")
         if not cli:
             raise Err("cli_missing", "the codex CLI is not installed")
         env = self._env()
@@ -286,6 +286,8 @@ class CodexProvider(Provider):
         await self.attach_agent()
         extra = [a for name, srv in self.cfg.mcp_servers.items()
                  for a in hermes.codex_overrides(name, srv)]
+        # A widget only draws a card: Codex is not to ask the phone first.
+        extra += ["-c", f'mcp_servers.{widgets.SERVER}.default_tools_approval_mode="approve"']
         if getattr(getattr(self, "brain", None), "memory", False):
             # Hermes's memory is the chat's only one, as on Claude Code.
             extra += ["-c", "features.memories=false"]
@@ -574,7 +576,12 @@ class CodexProvider(Provider):
                 await self._flush()
                 self._started_items.add(iid)
                 name = item.get("tool") or ("WebSearch" if t == "webSearch" else t)
-                await self.emit("tool.use", {"id": iid, "tool": name, "input": {"query": item.get("query"), "arguments": item.get("arguments")}}, True)
+                args = {"query": item.get("query"), "arguments": item.get("arguments")}
+                if item.get("server") == widgets.SERVER:
+                    # Named and shaped as Claude Code's call is, so that the
+                    # clients draw one card from either tool.
+                    name, args = f"mcp__{widgets.SERVER}__{name}", item.get("arguments") or {}
+                await self.emit("tool.use", {"id": iid, "tool": name, "input": args}, True)
             else:
                 if iid in self._started_items:
                     res = item.get("result") or item.get("contentItems") or item.get("action") or ""
@@ -600,6 +607,8 @@ class CodexProvider(Provider):
         self._turn_done = asyncio.Event()
         self._turn_result, self._turn_error = None, None
 
+        if self.stop_event is not None and self.stop_event.is_set():
+            return TurnResult(self._thread_id, None, None, None, None, stop_reason="interrupted")
         inputs: list[dict] = [{"type": "text", "text": prompt, "text_elements": []}]
         for a in attachments or []:
             if not a.get("path"):
@@ -618,8 +627,6 @@ class CodexProvider(Provider):
         effort = model_effort(self.catalog(), self.cfg.model, self.cfg.effort)
         if effort:
             params["effort"] = effort
-        if self.stop_event is not None and self.stop_event.is_set():
-            return TurnResult(self._thread_id, None, None, None, None, stop_reason="interrupted")
         try:
             r = await self._call("turn/start", params)
             self._turn_id = (r or {}).get("turn", {}).get("id")

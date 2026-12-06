@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import faulthandler
 import os
 import shutil
 import sys
@@ -194,7 +195,7 @@ async def unarchive(srv: Server, dev, heard: list[dict]) -> None:
     await srv.archive_quiet()
     check(archived(srv, cid) == 1, "the filing chat starts archived")
     fake_session(srv, cid)
-    note = {"ticket": 220, "kind": "done", "title": "Auto-archive", "ask": "", "body": "merged",
+    note = {"id": 1, "ticket": 220, "kind": "done", "title": "Auto-archive", "ask": "", "body": "merged",
             "chat": cid}
     real = (ustabasimod.newest_notification, ustabasimod.followed, Server.FOLLOW_STATE,
             Server.FOLLOW_EVERY_S)
@@ -263,8 +264,26 @@ async def main() -> None:
     await srv.sessions.close_all()
 
 
+async def bounded() -> None:
+    """A hang is a failure that says where: every task's stack, then out."""
+    try:
+        await asyncio.wait_for(main(), WATCHDOG_S)
+    except asyncio.TimeoutError:
+        for task in asyncio.all_tasks():
+            task.print_stack(file=sys.stdout)
+        raise
+
+
+#: Far above the second this script takes; only a hang reaches it.
+WATCHDOG_S = 120
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    # Threads too: a blocked executor thread would hold up asyncio.run's exit.
+    sys.stdout.reconfigure(line_buffering=True)          # progress survives a kill
+    faulthandler.dump_traceback_later(WATCHDOG_S + 60, exit=True)
+    asyncio.run(bounded())
+    faulthandler.cancel_dump_traceback_later()
     print()
     if failures:
         print(f"{len(failures)} failed")

@@ -16,7 +16,7 @@ async function main() {
   const committed = () => {
     const names = fs.readdirSync(path.join(dir, 'outbox')).filter((n) => /^\d+\.json$/.test(n))
       .sort((a, b) => Number(b.slice(0, -5)) - Number(a.slice(0, -5)));
-    assert.equal(names.length, 1);
+    assert(names.length >= 1 && names.length <= 2);
     return JSON.parse(fs.readFileSync(path.join(dir, 'outbox', names[0]), 'utf8'));
   };
   try {

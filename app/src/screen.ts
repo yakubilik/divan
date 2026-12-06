@@ -2,6 +2,7 @@
  *  can read them without a phone. The same rules as the panel's
  *  (`web/src/lib/screen.ts`): which modifier the other computer copies with,
  *  and what to say when it will not take a tap. */
+import { t, type Key } from './i18n';
 
 export interface ScreenCaps {
   view: boolean; control: boolean; enabled: boolean;
@@ -25,10 +26,10 @@ export const clipboardMods = (os?: string): string[] => [remoteIsMac(os) ? 'cmd'
 /** Why a tap on the picture will not reach the computer, in words — or null
  *  when it will. Whatever the daemon said comes first: it knows (the
  *  Accessibility switch on a Mac is the usual one). */
-export function controlBlocker(caps: ScreenCaps | null): string | null {
-  if (!caps) return 'Still asking this computer what it allows…';
-  if (!caps.view) return caps.reason || 'There is no screen to show on this computer.';
-  if (!caps.control) return caps.reason || 'This computer cannot be controlled from here, only watched.';
-  if (!caps.enabled) return 'Remote control is off on this computer. Turn it on to tap, type and paste.';
+export function controlBlocker(caps: ScreenCaps | null, T: (key: Key) => string = t): string | null {
+  if (!caps) return T('scrStillAsking');
+  if (!caps.view) return caps.reason || T('scrNoScreen');
+  if (!caps.control) return caps.reason || T('scrOnlyWatched');
+  if (!caps.enabled) return T('scrControlOff');
   return null;
 }

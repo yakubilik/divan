@@ -32,6 +32,7 @@ import { executorWord } from './overview';
 import { executorFace } from './sessions';
 import type { Chat, CliAccount, DivanExecutor, LimitWindow, Provider } from './protocol';
 import { EXECUTORS, type State, type Tone } from './theme';
+import { locale as uiLocale, t as tl } from './i18n';
 
 /** How long ago, in whole words — the panel's own `uptime` where a duration is
  *  said out loud, and `ago` where a moment is. Passed in rather than chosen
@@ -43,7 +44,7 @@ export type Stamp = (at: number | null) => string;
  *  dash in a column of numbers is a number you cannot read, not an absence you
  *  can. */
 export function pct(share: number | null | undefined): string {
-  return share == null || !Number.isFinite(share) ? 'not measured' : `${Math.round(share * 100)}%`;
+  return share == null || !Number.isFinite(share) ? tl('machineNotMeasured') : `${Math.round(share * 100)}%`;
 }
 
 // ── 1 · the machines table (Web15 W12, Web14 W10) ───────────────────────────
@@ -56,8 +57,8 @@ export function pct(share: number | null | undefined): string {
 export type MachineAction = 'terminal' | 'screen' | 'folders' | 'retry' | 'remove';
 
 export const ACTION_LABEL: Record<MachineAction, string> = {
-  terminal: 'Terminal', screen: 'Screen', folders: 'Folders',
-  retry: 'Try again', remove: 'Remove',
+  get terminal() { return tl('shellTerminal'); }, get screen() { return tl('shellScreen'); }, get folders() { return tl('shellFolders'); },
+  get retry() { return tl('tryAgain'); }, get remove() { return tl('remove'); },
 };
 
 /** One machine, as the table reads it. */
@@ -98,13 +99,13 @@ export function machineLines(view: DivanView, ago: Ago, t: Thresholds): MachineL
       detail: [[h.os, h.osVersion].filter(Boolean).join(' '), h.error]
         .filter(Boolean).join(' · '),
       state,
-      says: h.reachable ? 'reachable' : never ? 'never answered' : 'unreachable',
+      says: h.reachable ? tl('wordReachable') : never ? tl('machineNeverAnswered') : tl('wordUnreachable'),
       tone: h.reachable ? 'run' : never ? 'ink3' : 'amber',
-      contact: h.age == null ? '' : `${ago(h.age)} ago`,
+      contact: h.age == null ? '' : tl('agoWords', { ago: ago(h.age) }),
       running: runningWords(h),
       // Spent is not 100% used: a machine with nothing left says so in words.
-      quota: outOfQuota(h) ? 'none left'
-        : h.quota?.left == null ? 'not measured' : pct(1 - h.quota.left),
+      quota: outOfQuota(h) ? tl('machineNoneLeft')
+        : h.quota?.left == null ? tl('machineNotMeasured') : pct(1 - h.quota.left),
       quotaTone: hostQuotaTone(h, t),
       // Remove on every card: the online one too, which is the one a person
       // most often means to unpair (it used to be a side menu away).
@@ -118,10 +119,10 @@ export function machineLines(view: DivanView, ago: Ago, t: Thresholds): MachineL
  *  has gone quiet was running something when it was last heard and nobody can
  *  say what it is doing now, which is the frame's `1 · unknown`. */
 function runningWords(h: HostView): string {
-  if (h.missing) return 'unknown';
-  if (!h.running) return h.reachable ? 'idle' : '0 · unknown';
-  const tasks = `${h.running} task${h.running === 1 ? '' : 's'}`;
-  return h.reachable ? tasks : `${h.running} · unknown`;
+  if (h.missing) return tl('wordUnknown');
+  if (!h.running) return h.reachable ? tl('wordIdle') : `0 · ${tl('wordUnknown')}`;
+  const tasks = h.running === 1 ? tl('oneTask') : tl('nTasks', { n: h.running });
+  return h.reachable ? tasks : `${h.running} · ${tl('wordUnknown')}`;
 }
 
 /** Which tone one machine's plan is read in — the thresholds applied to one
@@ -154,6 +155,8 @@ export interface ExecutorLine {
   /** What it is on right now. */
   doing: string;
   says: string;
+  /** What `says` says, as a word the code reads: it orders the rows. */
+  status: 'unavailable' | 'paused' | 'busy' | 'idle' | 'waiting';
   tone: Tone;
 }
 
@@ -162,12 +165,17 @@ export interface ExecutorLine {
  *  gone quiet is the one fact on this page that wants a person. */
 const EXEC_RANK: Record<string, number> = { unavailable: 0, waiting: 1, busy: 2, idle: 3 };
 
+const EXEC_SAYS = {
+  get unavailable() { return tl('wordUnavailable'); }, get paused() { return tl('wordPaused'); },
+  get busy() { return tl('wordBusy'); }, get idle() { return tl('wordIdle'); },
+};
+
 export function executorLines(view: DivanView): ExecutorLine[] {
   const stopped = spent(view);
   const out: ExecutorLine[] = [];
 
   for (const a of view.agents) {
-    const says = a.unknown ? 'unavailable' : stopped.has(a.host) ? 'paused' : 'busy';
+    const status = a.unknown ? 'unavailable' : stopped.has(a.host) ? 'paused' : 'busy';
     const branch = (a.branch || '').trim();
     out.push({
       key: `${a.host}:${a.card_id}`,
@@ -178,8 +186,9 @@ export function executorLines(view: DivanView): ExecutorLine[] {
       kind: kindOf(a.executor, branch),
       machine: a.machine,
       doing: [a.title, (a.detail || '').trim()].filter(Boolean).join(' · '),
-      says,
-      tone: says === 'unavailable' ? 'amber' : says === 'paused' ? 'red' : 'run',
+      says: EXEC_SAYS[status],
+      status,
+      tone: status === 'unavailable' ? 'amber' : status === 'paused' ? 'red' : 'run',
     });
   }
 
@@ -196,8 +205,9 @@ export function executorLines(view: DivanView): ExecutorLine[] {
       who: executorWord('coding_agent'),
       kind: kindOf('coding_agent'),
       machine: h.machine,
-      doing: free ? 'nothing assigned' : h.reachable ? 'no quota left' : 'machine silent',
-      says: free ? 'idle' : 'unavailable',
+      doing: free ? tl('machineNothingAssigned') : h.reachable ? tl('machineNoQuotaLeft') : tl('machineMachineSilent'),
+      says: free ? EXEC_SAYS.idle : EXEC_SAYS.unavailable,
+      status: free ? 'idle' : 'unavailable',
       tone: free ? 'ink3' : 'amber',
     });
   }
@@ -211,15 +221,16 @@ export function executorLines(view: DivanView): ExecutorLine[] {
     who: executorWord('human'),
     kind: kindOf('human'),
     machine: '',
-    doing: mine.length ? youDoing(mine) : 'nothing waiting',
-    says: mine.length ? `${mine.length} waiting` : 'idle',
+    doing: mine.length ? youDoing(mine) : tl('machineNothingWaiting'),
+    says: mine.length ? tl('nWaiting', { n: mine.length }) : EXEC_SAYS.idle,
+    status: mine.length ? 'waiting' : 'idle',
     tone: mine.length ? 'amber' : 'ink3',
   });
 
   return out.sort((a, b) => rank(a) - rank(b));
 }
 
-const rank = (l: ExecutorLine) => EXEC_RANK[l.says] ?? (l.says.endsWith('waiting') ? 1 : 2);
+const rank = (l: ExecutorLine) => EXEC_RANK[l.status] ?? 2;
 
 function youDoing(cards: MergedCard[]): string {
   return cards.slice(0, 2).map((c) => c.title).join(' · ')
@@ -231,7 +242,7 @@ function youDoing(cards: MergedCard[]): string {
  *  only thing that says what that one is for. */
 export function kindOf(e: DivanExecutor | null, branch = ''): string {
   const known = EXECUTORS[executorFace({ executor: e, branch })];
-  if (!known && e === 'branch_agent' && branch) return `branch agent · ${branch}`;
+  if (!known && e === 'branch_agent' && branch) return tl('machineBranchAgent', { branch });
   return (known ?? EXECUTORS.unassigned).kind;
 }
 
@@ -323,10 +334,10 @@ export function signInState(a: CliAccount, now: number, installed?: boolean): Si
  *  working, how long that is true for. */
 export function signInWords(a: CliAccount, now: number, ago: Ago, installed?: boolean): string {
   const state = signInState(a, now, installed);
-  if (state === 'missing') return 'the CLI is not installed';
-  if (state === 'signedOut') return 'signed out';
-  if (state === 'expired') return 'expired · sign in again';
-  if (state === 'expiring') return `expires in ${ago(Math.max(0, (expiresAt(a) as number) - now))}`;
+  if (state === 'missing') return tl('machineTheCliIsNot');
+  if (state === 'signedOut') return tl('machineSignedOut');
+  if (state === 'expired') return tl('machineExpiredSignInAgain');
+  if (state === 'expiring') return tl('machineExpiresIn', { ago: ago(Math.max(0, (expiresAt(a) as number) - now)) });
   return 'connected';
 }
 
@@ -335,10 +346,10 @@ const SIGN_IN_TONE: Record<SignInState, Tone> = {
 };
 
 const SIGN_IN_ACTION: Record<SignInState, string> = {
-  connected: 'Manage', expiring: 'Renew', expired: 'Renew', signedOut: 'Sign in',
+  get connected() { return tl('machineManage'); }, get expiring() { return tl('machineRenew'); }, get expired() { return tl('machineRenew'); }, get signedOut() { return tl('signIn'); },
   // A tool that is not on the computer is installed, not managed. It is the
   // one row on that page whose button does the job itself.
-  missing: 'Install',
+  get missing() { return tl('install'); },
 };
 
 /** Every sign-in on every paired computer, worst first: the ones that have
@@ -390,8 +401,8 @@ export function signIns(sources: SignInSource[], now: number, ago: Ago, stamp: S
 }
 
 function usedWords(chats: number, isDefault: boolean, machine: string): string {
-  if (chats) return `${chats} chat${chats === 1 ? '' : 's'} · ${machine}`;
-  return isDefault ? `new chats · ${machine}` : `nothing yet · ${machine}`;
+  if (chats) return `${chats === 1 ? tl('oneChat') : tl('nChats', { n: chats })} · ${machine}`;
+  return isDefault ? tl('machineNewChats', { machine }) : tl('machineNothingYet', { machine });
 }
 
 /** The newest moment any of an account's plan windows was measured at. The
@@ -492,27 +503,27 @@ export interface QuotaVerdict {
 export function quotaVerdict(q: MergedQuota, t: Thresholds): QuotaVerdict {
   if (q.unknown || (q.left == null && !q.spent)) {
     return {
-      state: 'unknown', says: 'not measured', tone: 'ink3',
-      body: 'No computer has measured a plan window yet. Nothing is being held back.',
+      state: 'unknown', says: tl('machineNotMeasured'), tone: 'ink3',
+      body: tl('machineNoComputerHasMeasured'),
     };
   }
   if (q.spent) {
     return {
-      state: 'spent', says: 'no quota left', tone: 'red',
-      body: 'Agents are stopped where they were. They pick up again on their own at reset.',
+      state: 'spent', says: tl('machineNoQuotaLeft'), tone: 'red',
+      body: tl('machineAgentsAreStoppedWhere'),
     };
   }
   const left = q.left ?? 0;
-  const says = `${pct(left)} left`;
+  const says = tl('pctLeft', { pct: pct(left) });
   if (left <= t.stop) {
     return { state: 'stop', says, tone: 'red',
-      body: `Under the ${pct(t.stop)} you set: new tickets will not be started.` };
+      body: tl('machineUnderTheYouSet', { pct: pct(t.stop) }) };
   }
   if (left <= t.warn) {
     return { state: 'warn', says, tone: 'amber',
-      body: `Under the ${pct(t.warn)} you set: work still starts, and this line is amber.` };
+      body: tl('machineUnderTheYouSet2', { pct: pct(t.warn) }) };
   }
-  return { state: 'ok', says, tone: 'run', body: 'Enough left to start work anywhere.' };
+  return { state: 'ok', says, tone: 'run', body: tl('machineEnoughLeftToStart') };
 }
 
 /** Would the panel start a ticket on this machine? The one place the `stop`
@@ -531,8 +542,8 @@ export function startsWork(h: HostView | null | undefined, t: Thresholds): boole
  *  you can undo. */
 export function refusedWords(h: HostView, t: Thresholds): string {
   return outOfQuota(h)
-    ? `${h.machine} has no quota left. Its agents pick up again at reset.`
-    : `${h.machine} is at ${pct(h.quota?.left ?? 0)}, under the ${pct(t.stop)} you set for starting new work.`;
+    ? tl('machineHasNoQuotaLeft', { machine: h.machine })
+    : tl('machineIsAtUnderThe', { machine: h.machine, pct: pct(h.quota?.left ?? 0), pct2: pct(t.stop) });
 }
 
 // ── 5 · admin (Web15 W17) ───────────────────────────────────────────────────
@@ -579,60 +590,60 @@ export function adminLines(s: AdminSource, cost: (n: number) => string): AdminLi
   return [
     {
       key: 'update',
-      title: 'Update',
-      note: 'the daemon on this computer and the panel it serves, from this repository',
-      says: !s.online ? 'offline'
-        : s.update ? (s.behind > 0 ? `${s.behind} behind` : 'panel behind the daemon')
-        : s.version || 'up to date',
+      title: tl('shellUpdate'),
+      note: tl('machineTheDaemonOnThis'),
+      says: !s.online ? tl('offline')
+        : s.update ? (s.behind > 0 ? tl('nBehind', { n: s.behind }) : tl('machinePanelBehindTheDaemon'))
+        : s.version || tl('machineUpToDate'),
       tone: s.update ? 'amber' : 'ink3',
-      action: 'Open',
+      action: tl('machineOpen'),
       goes: 'update',
     },
     {
       key: 'logs',
-      title: 'Agent logs',
-      note: 'every step every agent took, on the wall it took them on',
-      says: `${s.chats} session${s.chats === 1 ? '' : 's'}`,
+      title: tl('machineAgentLogs'),
+      note: tl('machineEveryStepEveryAgent'),
+      says: s.chats === 1 ? tl('oneSession') : tl('nSessions', { n: s.chats }),
       tone: 'ink3',
-      action: 'Open',
+      action: tl('machineOpen'),
       goes: 'terminal',
     },
     {
       key: 'keys',
-      title: 'Sign-ins and keys',
-      note: 'what the agents work through, and which of them is expiring',
-      says: s.signIns == null ? 'not read yet'
-        : s.wantingSignIns ? `${s.wantingSignIns} want you`
-        : `${s.signIns} connected`,
+      title: tl('machineSignInsAndKeys'),
+      note: tl('shellWhatTheAgentsWork'),
+      says: s.signIns == null ? tl('machineNotReadYet')
+        : s.wantingSignIns ? tl('machineWantYou', { wantingSignIns: s.wantingSignIns })
+        : tl('nConnected', { n: s.signIns }),
       tone: s.wantingSignIns ? 'amber' : 'ink3',
-      action: 'Manage',
+      action: tl('machineManage'),
       goes: 'accounts',
     },
     {
       key: 'folders',
-      title: 'Folders',
-      note: 'the repositories on this computer, and what git says about them',
-      says: `${s.folders} folder${s.folders === 1 ? '' : 's'}`,
+      title: tl('shellFolders'),
+      note: tl('machineTheRepositoriesOnThis'),
+      says: s.folders === 1 ? tl('oneFolder') : tl('nFolders', { n: s.folders }),
       tone: 'ink3',
-      action: 'Open',
+      action: tl('machineOpen'),
       goes: 'projects',
     },
     {
       key: 'roots',
-      title: 'What an agent may open',
-      note: 'the folders outside which nothing that runs here can read or write',
-      says: s.roots ? `${s.roots} root${s.roots === 1 ? '' : 's'}` : 'not reported',
+      title: tl('machineWhatAnAgentMay'),
+      note: tl('machineTheFoldersOutsideWhich'),
+      says: s.roots ? (s.roots === 1 ? tl('oneRoot') : tl('nRoots', { n: s.roots })) : tl('machineNotReported'),
       tone: s.roots ? 'ink3' : 'amber',
-      action: 'Change',
+      action: tl('machineChange'),
       goes: 'preferences',
     },
     {
       key: 'spend',
-      title: 'What this has cost',
-      note: 'every session this computer holds, added up — what was spent, not what is left',
+      title: tl('machineWhatThisHasCost'),
+      note: tl('machineEverySessionThisComputer'),
       says: cost(s.spend),
       tone: 'ink3',
-      action: 'Open',
+      action: tl('machineOpen'),
       goes: 'terminal',
     },
   ];
@@ -649,9 +660,9 @@ const WINDOW_ORDER = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_son
  *  window that reads `5-hour` on the phone and `Session` here is two things to
  *  anybody holding both. */
 export const WINDOW_NAME: Record<string, string> = {
-  five_hour: '5-hour', seven_day: 'Weekly', seven_day_opus: 'Weekly · Opus',
-  seven_day_sonnet: 'Weekly · Sonnet', overage: 'Extra usage',
-  seven_day_overage_included: 'Weekly · with extra usage',
+  five_hour: '5-hour', get seven_day() { return tl('machineWeekly'); }, get seven_day_opus() { return tl('limWeekOpus'); },
+  get seven_day_sonnet() { return tl('limWeekSonnet'); }, get overage() { return tl('limOverage'); },
+  get seven_day_overage_included() { return tl('machineWeeklyWithExtraUsage'); },
 };
 
 /** Amber from 60 %, red from 90 %, and the plain colour under that — the same
@@ -745,12 +756,12 @@ export function planUse(windows: LimitWindow[] | undefined, now: number): PlanUs
 export function resetsWords(at: number | null | undefined, now: number): string {
   if (!at) return '';
   const left = at - now;
-  if (left <= 0) return 'Resetting now';
+  if (left <= 0) return tl('machineResettingNow');
   const h = Math.floor(left / 3600);
-  if (h < 24) return `Resets in ${h}h ${Math.floor((left % 3600) / 60)}m`;
+  if (h < 24) return tl('machineResetsInHM', { h, floor: Math.floor((left % 3600) / 60) });
   const d = new Date(at * 1000);
-  return `Resets ${d.toLocaleDateString(undefined, { weekday: 'short' })} `
-    + `${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+  return tl('machineResets', { v1: d.toLocaleDateString(uiLocale(), { weekday: 'short' }) })
+    + `${d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit', hour12: false })}`;
 }
 
 /** How old a reading is. Said out loud because these numbers only move while a
@@ -758,9 +769,9 @@ export function resetsWords(at: number | null | undefined, now: number): string 
 export function measuredWords(at: number | null | undefined, now: number): string {
   if (!at) return '';
   const m = Math.floor((now - at) / 60);
-  if (m < 2) return 'measured just now';
-  if (m < 60) return `measured ${m} min ago`;
-  return `measured ${Math.floor(m / 60)} h ago`;
+  if (m < 2) return tl('machineMeasuredJustNow');
+  if (m < 60) return tl('machineMeasuredMinAgo', { m });
+  return tl('machineMeasuredHAgo', { floor: Math.floor(m / 60) });
 }
 
 // ── 7 · how full the conversation is ────────────────────────────────────────

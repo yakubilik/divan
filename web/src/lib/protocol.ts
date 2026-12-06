@@ -90,6 +90,12 @@ export interface HostInfo {
   default_cwd?: string;
   /** Whether somebody set that folder in settings; false is the first root. */
   default_cwd_chosen?: boolean;
+  /** What the person is called (config.toml `owner_name`), for the empty
+   *  chat's greeting. Empty or missing, it greets without a name. */
+  owner_name?: string;
+  /** The language a client opens in when its person picked none
+   *  (config.toml `default_lang`); null, it follows the device. */
+  default_lang?: 'en' | 'tr' | null;
   transcription?: boolean;
   /** Whether this computer answers `term.*` (`terminal` in its config.toml).
    *  Missing on a daemon from before the switch, which always did. */
@@ -736,6 +742,20 @@ export interface Presence {
   step?: string;
 }
 
+/** One look an agent can be drawn as (`agent.looks`, docs/AGENT-ART.md):
+ *  file names the daemon serves at `/agent-art`. */
+export interface AgentLook {
+  id: string;
+  label: string;
+  /** Drawn in a pose per state rather than in one picture. */
+  posed: boolean;
+  /** The face alone, for a line in a list. */
+  head: string;
+  /** `face` always; `front`, `back`, `walk-front` where a posed look has them. */
+  poses: Record<string, string>;
+}
+export interface AgentLooks { version: string; looks: AgentLook[] }
+
 /** A resident agent, as `resident.list` gives one. */
 export interface Resident {
   agent_id: string;
@@ -753,7 +773,7 @@ export interface Resident {
   routines: number;
   label?: string;
   description?: string;
-  /** `avatar-1`..`avatar-8`, `doctor` or `engineer`; absent draws the first avatar. */
+  /** The id of the look it is drawn as (`agent.looks`); absent draws the first. */
   character?: string | null;
   color?: string | null;
   /** The home chat's last line. */

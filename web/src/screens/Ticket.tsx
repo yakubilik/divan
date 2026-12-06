@@ -45,6 +45,8 @@ import { appendSpeech } from '../lib/dictate';
 import { useDivanStore, type MergedCard, type MergedProject } from '../lib/divan';
 import type { DivanCardFull, DivanExecutor } from '../lib/protocol';
 import type { Ticket as QueueTicket } from '../lib/ustabasi';
+import { statusWord } from '../lib/ustabasi';
+import { t } from '../lib/i18n';
 
 /** What came back from the machine that holds the card, and nothing invented
  *  while it is on its way. */
@@ -64,7 +66,7 @@ const RUNNING_POLL_MS = 15000;
 /** How much of the sentences under the title a page opens on. */
 const SUMMARY_LINES = 7;
 
-const FAILED = 'That did not reach the computer';
+const FAILED = () => t('ticketDidNotReach');
 
 export interface TicketProps {
   card: MergedCard;
@@ -140,7 +142,7 @@ export function TicketPage({
       void useDivanStore.getState().load(card.host);
     } catch (e: any) {
       setWrote({});
-      setFailed(e?.message ?? FAILED);
+      setFailed(e?.message ?? FAILED());
     }
   };
 
@@ -150,7 +152,7 @@ export function TicketPage({
       await setExecutor(card.host, card.id, executor);
       void useDivanStore.getState().load(card.host);
     } catch (e: any) {
-      setFailed(e?.message ?? FAILED);
+      setFailed(e?.message ?? FAILED());
     }
   };
 
@@ -162,7 +164,7 @@ export function TicketPage({
       await moveCard(card.host, card.id, 'queued');
       refresh();
     } catch (e: any) {
-      setFailed(e?.message ?? FAILED);
+      setFailed(e?.message ?? FAILED());
     }
   };
 
@@ -181,7 +183,7 @@ export function TicketPage({
       return true;
     } catch (e: any) {
       setSaid((list) => list.filter((s) => s.id !== mine.id));
-      setSayError(e?.message ?? FAILED);
+      setSayError(e?.message ?? FAILED());
       return false;
     } finally {
       setSending(false);
@@ -205,7 +207,7 @@ export function TicketPage({
             {/* An answer sent from here is the end of the asking, whatever the
                 board says until it is read again. */}
             {ask && !asking
-              ? <span className="dv-status dv-status--idle" data-status="answered"><i />answered</span>
+              ? <span className="dv-status dv-status--idle" data-status="answered"><i />{t('ticketAnswered')}</span>
               : !!st && <span className={`dv-status dv-status--${st.kind}`} data-status={st.word}><i />{st.word}</span>}
             <span className="dv-meta">
               <a href={project ? `/p/${encodeURIComponent(project.key)}` : '#'} className="dv-link"
@@ -215,30 +217,30 @@ export function TicketPage({
             </span>
           </div>
           <h1 className="dv-ticket-title">
-            <Writable value={wrote.title ?? face.title} label="the card's title"
+            <Writable value={wrote.title ?? face.title} label={t('ticketTheCardSTitle')}
               onSave={(text) => void write({ title: text })} />
           </h1>
           <div className="dv-ticket-body">
             <Writable
               value={wrote.summary ?? (face.bare ? '' : face.summary)}
-              placeholder="Nobody has written the sentences for this one yet."
-              label="what this card is about" multiline
+              placeholder={t('ticketNobodyHasWrittenThe')}
+              label={t('ticketWhatThisCardIs')} multiline
               onSave={(text) => void write({ summary: text })}
               clamp={whole ? null : SUMMARY_LINES} onOverflow={setLong}
             />
             {long && (
               <button type="button" className="dv-btn dv-btn--ghost dv-hit" style={{ marginTop: 4, paddingLeft: 0 }}
-                onClick={() => setWhole((w) => !w)}>{whole ? 'Show less' : 'Read all'}</button>
+                onClick={() => setWhole((w) => !w)}>{whole ? t('ticketShowLess') : t('ticketReadAll')}</button>
             )}
           </div>
-          {!!failed && <p className="dv-meta" style={{ margin: '8px 0 0', color: 'var(--red)' }}>not saved · {failed}</p>}
+          {!!failed && <p className="dv-meta" style={{ margin: '8px 0 0', color: 'var(--red)' }}>{t('ticketNotSaved', { failed })}</p>}
         </section>
 
         {asking && ask && (
           <article className={`dv-glass dv-wait dv-ask${ask.stuck ? ' dv-ask--stuck' : ''}`} data-asking="">
             <div className="dv-wait-head">
               <span style={{ fontSize: 12.5, fontWeight: 500, color: ask.stuck ? 'var(--red)' : 'var(--amber)' }}>
-                {ask.stuck ? 'The agent stopped' : 'The agent is asking'}
+                {ask.stuck ? t('ticketTheAgentStopped') : t('ticketTheAgentIsAsking')}
               </span>
               {card.agent_status_at != null && (
                 <span className="dv-meta" style={{ marginLeft: 'auto' }}>{short(now - card.agent_status_at)}</span>
@@ -253,7 +255,7 @@ export function TicketPage({
                     onClick={async () => { if (await tell(words)) setAnswered(askedAt); }}>{words}</button>
                 ))}
                 <button type="button" className={`dv-btn dv-hit${ask.answers.length ? ' dv-btn--ghost' : ''}`}
-                  onClick={() => say.current?.focus()}>Reply</button>
+                  onClick={() => say.current?.focus()}>{t('dashboarReply')}</button>
               </div>
             )}
           </article>
@@ -266,7 +268,7 @@ export function TicketPage({
 
         <section aria-labelledby="t-live" data-live="">
           <div className="dv-sec">
-            <h3 id="t-live">Live</h3>
+            <h3 id="t-live">{t('ticketLive')}</h3>
             <span className="dv-meta">{[executorWord(card.executor), card.machine].filter(Boolean).join(' · ')}</span>
           </div>
           <div className="dv-glass dv-livebox">
@@ -274,14 +276,14 @@ export function TicketPage({
               <div key={l.id} className="dv-live" data-step={l.mine ? 'mine' : l.now ? 'now' : ''}>
                 <span className="dv-meta dv-step-at">{l.at == null ? '' : clock(l.at)}</span>
                 <span className="t" style={{ color: l.now || l.mine ? 'var(--ink)' : 'var(--ink-2)' }}>
-                  {l.text}{l.now ? ' · now' : ''}
+                  {l.text}{l.now ? t('ticketNow') : ''}
                 </span>
               </div>
             )) : (
               <p className="dv-livebox-quiet">
                 {card.ustabasi_id == null
-                  ? 'Nothing runs on this card yet. Moving it into In Progress with a coding agent on it is what starts a worker.'
-                  : run.loading ? 'Reading the run…' : `Nothing has come back from ${card.machine} about this run yet.`}
+                  ? t('ticketNothingRunsOnThis')
+                  : run.loading ? t('ticketReadingTheRun') : t('ticketNothingHasComeBack', { machine: card.machine })}
               </p>
             )}
             {card.ustabasi_id != null ? (
@@ -289,14 +291,14 @@ export function TicketPage({
                 onSend={(text) => tell(text)} />
             ) : (
               <p className="dv-meta" style={{ margin: '10px 4px 0' }}>
-                no ticket behind this card, so there is nothing to send a sentence to
+                {t('ticketNoTicketBehindThis')}
               </p>
             )}
-            {!!sayError && <p className="dv-meta" style={{ margin: '8px 4px 0', color: 'var(--red)' }}>not sent · {sayError}</p>}
+            {!!sayError && <p className="dv-meta" style={{ margin: '8px 4px 0', color: 'var(--red)' }}>{t('ticketNotSent', { sayError })}</p>}
           </div>
           {card.ustabasi_id != null && run.turns.length > 0 && (
             <details className="dv-run" style={{ marginTop: 10 }}>
-              <summary className="dv-btn dv-btn--ghost dv-hit">The whole run</summary>
+              <summary className="dv-btn dv-btn--ghost dv-hit">{t('ticketTheWholeRun')}</summary>
               <div style={{ marginTop: 10 }}><RunLog run={run} hostKey={card.host} /></div>
             </details>
           )}
@@ -311,7 +313,7 @@ export function TicketPage({
           <Usage usage={got.usage} now={now} loading={!got.full && !got.error} />
         )}
         {(card.column === 'in_progress' || card.column === 'review') && (
-          <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={() => void requeue()}>Move back to Queued</button>
+          <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={() => void requeue()}>{t('ticketMoveBackToQueued')}</button>
         )}
         {card.ustabasi_id != null && (
           <Queue host={card.host} id={card.ustabasi_id} ticket={got.ticket} onChanged={refresh} />
@@ -344,12 +346,12 @@ function SayBox({ inputRef, hostKey, busy, onSend }: {
   return (
     <>
       <form className="dv-say" onSubmit={(e) => { e.preventDefault(); void send(); }}>
-        <label htmlFor="t-say" className="dv-hidden">Say one sentence to the agent</label>
+        <label htmlFor="t-say" className="dv-hidden">{t('ticketSayOneSentenceTo2')}</label>
         <input id="t-say" ref={inputRef} value={shown} autoComplete="off"
-          placeholder={mic.state === 'listening' ? 'Listening…' : 'Say one sentence to the agent'}
+          placeholder={mic.state === 'listening' ? t('micListening') : t('ticketSayOneSentenceTo2')}
           onChange={(e) => setWords(e.target.value)} />
         <MicButton mic={mic} size={34} />
-        <button type="submit" className="dv-send" aria-label="Send" disabled={busy || (!words.trim() && mic.state === 'idle')}
+        <button type="submit" className="dv-send" aria-label={t('divanSend')} disabled={busy || (!words.trim() && mic.state === 'idle')}
           style={{ width: 34, height: 34 }}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
         </button>
@@ -368,19 +370,19 @@ function AgentFace({ got, machine }: { got: Opened; machine: string }) {
   return (
     <details className="dv-glass dv-agent" data-agent-face="">
       <summary className="dv-hit">
-        <span>Agent face</span>
-        <span className="dv-meta" style={{ marginLeft: 'auto' }}>goal, done when, tests, files</span>
+        <span>{t('ticketAgentFace')}</span>
+        <span className="dv-meta" style={{ marginLeft: 'auto' }}>{t('ticketGoalDoneWhenTests')}</span>
       </summary>
       {got.error ? (
-        <p className="dv-agent-quiet">{machine} did not hand the agent face over: {got.error}</p>
+        <p className="dv-agent-quiet">{t('ticketDidNotHandThe', { machine, error: got.error })}</p>
       ) : loading ? (
-        <p className="dv-agent-quiet">Asking {machine} for it…</p>
+        <p className="dv-agent-quiet">{t('ticketAskingForIt', { machine })}</p>
       ) : said.empty ? (
-        <p className="dv-agent-quiet">Nobody has written an agent face for this one yet.</p>
+        <p className="dv-agent-quiet">{t('ticketNobodyHasWrittenAn')}</p>
       ) : (
         <dl>
-          <dt>Goal</dt><dd>{said.goal || '—'}</dd>
-          <dt>Done when{said.passed ? ` · ${said.passed}` : ''}</dt>
+          <dt>{t('ticketChGoal')}</dt><dd>{said.goal || '—'}</dd>
+          <dt>{t('ticketDoneWhen')}{said.passed ? ` · ${said.passed}` : ''}</dt>
           <dd>
             {said.criteria.length ? (
               <ul>
@@ -388,7 +390,7 @@ function AgentFace({ got, machine }: { got: Opened; machine: string }) {
                   <li key={i}>
                     {c.met != null && (
                       <span className="dv-meta" style={{ color: c.met ? 'var(--run)' : 'var(--red)', marginRight: 6 }}>
-                        {c.met ? 'met' : 'not met'}
+                        {c.met ? t('ticketMet') : t('ticketNotMet')}
                       </span>
                     )}
                     {c.text}
@@ -397,13 +399,13 @@ function AgentFace({ got, machine }: { got: Opened; machine: string }) {
               </ul>
             ) : '—'}
           </dd>
-          <dt>Test</dt><dd className="mono">{said.verify || '—'}</dd>
-          <dt>Files</dt>
+          <dt>{t('ticketTest')}</dt><dd className="mono">{said.verify || '—'}</dd>
+          <dt>{t('ticketFiles')}</dt>
           <dd className="mono">{said.paths.length ? said.paths.map((f) => <div key={f}>{f}</div>) : '—'}</dd>
           {!!said.constraints.length && (
-            <><dt>Constraints</dt><dd>{said.constraints.map((c, i) => <div key={i}>{c}</div>)}</dd></>
+            <><dt>{t('ticketConstraints')}</dt><dd>{said.constraints.map((c, i) => <div key={i}>{c}</div>)}</dd></>
           )}
-          {!!said.notes && <><dt>Notes</dt><dd>{said.notes}</dd></>}
+          {!!said.notes && <><dt>{t('ticketNotes')}</dt><dd>{said.notes}</dd></>}
         </dl>
       )}
     </details>
@@ -445,13 +447,13 @@ function Side({ card, rows, onHand }: {
             <div key={r.key} className="dv-side-row" style={{ position: 'relative' }}>
               <span className="l" id="t-executor">{r.label}</span>
               <button type="button" className="dv-side-press dv-hit" aria-haspopup="menu" aria-expanded={open}
-                aria-labelledby="t-executor t-executor-v" title="Hand this card to somebody else"
+                aria-labelledby="t-executor t-executor-v" title={t('ticketHandThisCardTo')}
                 onClick={() => setOpen((o) => !o)}>
                 <span id="t-executor-v" className="v">{r.value}</span>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
               </button>
               {open && (
-                <div className="dv-menu" role="menu" aria-label="Who does this one" style={{ left: 'auto', right: 0 }}>
+                <div className="dv-menu" role="menu" aria-label={t('ticketWhoDoesThisOne')} style={{ left: 'auto', right: 0 }}>
                   {HANDS.map((h) => (
                     <button key={h.executor ?? 'nobody'} type="button" role="menuitemradio"
                       aria-checked={h.executor === card.executor}
@@ -469,7 +471,7 @@ function Side({ card, rows, onHand }: {
             <div key={r.key} className="dv-side-row" data-row="alone">
               <span className="l">{r.label}</span>
               <span className="v">{r.value}</span>
-              <span className="dv-meta n">not settable yet</span>
+              <span className="dv-meta n">{t('ticketNotSettableYet')}</span>
             </div>
           );
         }
@@ -507,10 +509,10 @@ function Usage({ usage, now, loading }: {
   const face = usageFace(usage, useClock(now, going));
   return (
     <section aria-labelledby="t-usage" data-usage="" data-live={face?.live ? 'true' : undefined}>
-      <div className="dv-sec"><h3 id="t-usage">Time and usage</h3></div>
+      <div className="dv-sec"><h3 id="t-usage">{t('ticketTimeAndUsage')}</h3></div>
       {!face ? (
         <p className="dv-meta" data-usage-none="" style={{ margin: '0 4px' }}>
-          {loading ? 'Reading the runs…' : `Run time, tokens and cost are ${UNAVAILABLE} for this ticket.`}
+          {loading ? t('ticketReadingTheRuns') : t('ticketRunTimeTokensAnd', { UNAVAILABLE })}
         </p>
       ) : (
         <div className="dv-glass dv-side dv-usage">
@@ -527,12 +529,12 @@ function Usage({ usage, now, loading }: {
           {!!face.caveat && <p className="dv-meta f dv-usage-caveat" data-usage-caveat="">{face.caveat}</p>}
           {face.lines.length > 1 && (
             <details className="dv-usage-runs">
-              <summary className="dv-meta dv-hit">Run by run</summary>
+              <summary className="dv-meta dv-hit">{t('ticketRunByRun')}</summary>
               <table>
                 <tbody>
                   {face.lines.map((l) => (
                     <tr key={l.id} data-run={l.id}>
-                      <th scope="row">{l.what}{l.live ? ' · now' : ''}</th>
+                      <th scope="row">{l.what}{l.live ? t('ticketNow') : ''}</th>
                       <td>{l.time}</td><td>{l.tokens}</td><td>{l.cost}</td>
                     </tr>
                   ))}
@@ -572,7 +574,7 @@ function Queue({ host, id, ticket, onChanged }: {
       after?.();
       onChanged();
     } catch (e: any) {
-      setError(e?.message || `the queue refused to ${QUEUE_WORD[what].toLowerCase()}`);
+      setError(e?.message || t('ticketTheQueueRefusedTo', { v1: QUEUE_WORD[what].toLowerCase() }));
     } finally {
       setDoing(null);
     }
@@ -589,7 +591,7 @@ function Queue({ host, id, ticket, onChanged }: {
 
   return (
     <section aria-labelledby="t-queue" data-queue="">
-      <div className="dv-sec"><h3 id="t-queue">The queue's ticket</h3><span className="dv-meta">#{id} · {ticket.status}</span></div>
+      <div className="dv-sec"><h3 id="t-queue">{t('ticketTheQueueSTicket')}</h3><span className="dv-meta">#{id} · {statusWord(ticket.status)}</span></div>
       <div className="dv-wait-actions">
         {acts.map((a) => (
           <button key={a} type="button" disabled={!!doing}
@@ -603,13 +605,13 @@ function Queue({ host, id, ticket, onChanged }: {
           onSave={(card) => void act('edit', () => editTicket(host, id, card), () => setEditing(false))} />
       )}
       {deleting && (
-        <div className="dv-glass dv-confirm" role="group" aria-label={`Delete #${id}`}>
-          <p>Delete #{id} and everything the queue wrote down about it? A branch with work nobody merged is kept — the queue says so when it does.</p>
+        <div className="dv-glass dv-confirm" role="group" aria-label={t('ticketDelete', { id })}>
+          <p>{t('ticketChDeleteAndEverythingThe', { id })}</p>
           <div className="dv-wait-actions">
-            <button type="button" className="dv-btn dv-hit" onClick={() => setDeleting(false)}>Keep it</button>
+            <button type="button" className="dv-btn dv-hit" onClick={() => setDeleting(false)}>{t('ticketChKeepIt')}</button>
             <button type="button" className="dv-btn dv-btn--ghost dv-btn--danger dv-hit" disabled={!!doing}
               onClick={() => void act('delete', () => deleteTicket(host, id), () => setDeleting(false))}>
-              {doing === 'delete' ? 'Deleting…' : 'Delete it'}
+              {doing === 'delete' ? t('ticketChDeleting') : t('ticketChDeleteIt')}
             </button>
           </div>
         </div>
@@ -637,20 +639,20 @@ function Editor({ ticket, busy, onSave, onClose }: {
       e.preventDefault();
       onSave({ title: title.trim(), goal: goal.trim(), done_criteria: lines, verify_cmd: verify.trim() });
     }}>
-      <div className="dv-field"><label htmlFor="q-title">Ticket title</label>
+      <div className="dv-field"><label htmlFor="q-title">{t('ticketChTicketTitle')}</label>
         <input id="q-title" value={title} onChange={(e) => setTitle(e.target.value)} /></div>
-      <div className="dv-field"><label htmlFor="q-goal">Goal</label>
+      <div className="dv-field"><label htmlFor="q-goal">{t('ticketChGoal')}</label>
         <textarea id="q-goal" rows={3} value={goal} onChange={(e) => setGoal(e.target.value)} /></div>
-      <div className="dv-field"><label htmlFor="q-done">Done criteria, one a line</label>
+      <div className="dv-field"><label htmlFor="q-done">{t('ticketDoneCriteriaOneA')}</label>
         <textarea id="q-done" rows={4} value={criteria} onChange={(e) => setCriteria(e.target.value)} /></div>
-      <div className="dv-field"><label htmlFor="q-verify">Verify command</label>
+      <div className="dv-field"><label htmlFor="q-verify">{t('ticketChVerifyCommand')}</label>
         <input id="q-verify" value={verify} onChange={(e) => setVerify(e.target.value)} /></div>
       <div className="dv-wait-actions" style={{ alignItems: 'center' }}>
         <span className="dv-meta" style={{ marginRight: 'auto' }}>
-          {lines.length} {lines.length === 1 ? 'criterion' : 'criteria'}
+          {lines.length} {lines.length === 1 ? t('ticketChCriterion') : t('ticketChCriteria')}
         </span>
-        <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={onClose}>Cancel</button>
-        <button type="submit" className="dv-btn dv-btn--primary dv-hit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+        <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={onClose}>{t('cancel')}</button>
+        <button type="submit" className="dv-btn dv-btn--primary dv-hit" disabled={busy}>{busy ? t('ticketChSaving') : t('save')}</button>
       </div>
     </form>
   );
@@ -727,9 +729,9 @@ function Writable({ value, placeholder, label, multiline, onSave, clamp, onOverf
 
   return (
     <button
-      ref={view} type="button" className="dv-writable" onClick={() => setEditing(true)} title={`Write ${label}`}
+      ref={view} type="button" className="dv-writable" onClick={() => setEditing(true)} title={t('ticketWrite', { label })}
       data-empty={value ? undefined : 'true'}
       style={clamp ? { display: '-webkit-box', WebkitLineClamp: clamp, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : undefined}
-    >{value || placeholder || `Write ${label}`}</button>
+    >{value || placeholder || t('ticketWrite', { label })}</button>
   );
 }

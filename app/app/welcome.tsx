@@ -11,6 +11,8 @@ import { Button, Card, SectionHeader, Tap } from '../src/components/divan';
 import { PageHead } from '../src/components/machine';
 import { Icon } from '../src/components/icon';
 import { Text } from '../src/components/text';
+import { SvgXml } from 'react-native-svg';
+import { brandLogo, brandLogoSvg, brandName } from '../src/brand';
 
 const SEAL = require('../assets/divan-seal.png');
 
@@ -32,7 +34,9 @@ export default function Welcome() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const T = useT();
-  const t = useTokens();
+  const t = useTokens();      // also re-renders when a brand pack arrives
+  const logoSvg = brandLogoSvg();
+  const logo = brandLogo();
   const [step, setStep] = useState(0);
   const [copied, setCopied] = useState(false);
 
@@ -60,9 +64,16 @@ export default function Welcome() {
       </View>
       <ScrollView contentContainerStyle={{ flexGrow: 1, paddingBottom: 8 }}>
         <View style={{ paddingTop: 24, paddingHorizontal: 20, gap: 8 }}>
-          {/* The seal, once, where the app first says its name. */}
-          <Image source={SEAL} accessibilityLabel="Divan" testID="welcome-seal"
-            style={{ width: 96, height: 96, marginBottom: 10 }} />
+          {/* The seal, once, where the app first says its name: the brand
+              pack's logo and name in its place when the computer has one. */}
+          {logoSvg ? (
+            <View accessibilityLabel={brandName()} testID="welcome-seal" style={{ width: 96, height: 96, marginBottom: 10 }}>
+              <SvgXml xml={logoSvg} width={96} height={96} />
+            </View>
+          ) : (
+            <Image source={logo ? { uri: logo } : SEAL} accessibilityLabel={brandName()} testID="welcome-seal"
+              style={{ width: 96, height: 96, marginBottom: 10 }} />
+          )}
           <SectionHeader kind="mark" title={T(step === 0 ? 'welStep1' : 'welStep2')}
             style={{ paddingTop: 0, paddingHorizontal: 0 }} />
           <PageHead lines={3} title={T(step === 0 ? 'welTitle1' : 'welTitle2')} style={{ paddingHorizontal: 0 }} />

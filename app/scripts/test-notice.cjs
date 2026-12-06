@@ -22,7 +22,9 @@ const h = R.React.createElement;
 
 /** A web module, as CommonJS. */
 function esm(file) {
-  const js = transform(fs.readFileSync(file, 'utf8'), { transforms: ['typescript', 'imports'] }).code;
+  // Written elsewhere, so a sibling it imports (./i18n) is named by its own folder.
+  const js = transform(fs.readFileSync(file, 'utf8'), { transforms: ['typescript', 'imports'] }).code
+    .replace(/require\('\.\/([^']+)'\)/g, (_, m) => `require(${JSON.stringify(path.join(path.dirname(file), m))})`);
   const out = path.join(os.tmpdir(), 'rac-web-' + path.basename(file).replace(/\W/g, '-') + '.cjs');
   fs.writeFileSync(out, js);
   delete require.cache[out];
@@ -75,7 +77,7 @@ const HISTORY = [
   said(2, 'Filed it.'),
   ev(3, { text: F.DONE_157, attachments: [] }),
   ev(4, { text: F.BLOCKED_139, attachments: [] }),
-  ev(5, { text: F.FAILED, attachments: [], queued: true }),
+  ev(5, { text: F.FAILED, attachments: [], queued: true, delivery_state: 'pending' }),
   ev(6, { text: F.STEERED_152, attachments: [] }),
   ev(7, { text: F.QUOTED, attachments: [] }),
   ev(8, { text: F.DONE_157, attachments: [{ path: '/tmp/shot.png', name: 'shot.png', kind: 'image' }] }),
@@ -201,8 +203,8 @@ const ready = (async () => {
     await act(async () => { page.unmount(); });
     return { tapped, after, went };
   };
-  const q177 = await leave('Queued: Show pending agent questions as a floating chat on the dashboard', 177);
-  checks.push([`ticket link (phone): the first tap on Queued #177 opens its card in the chat and goes nowhere — ${JSON.stringify(q177.after)}`,
+  const q177 = await leave('Ticket #177: Show pending agent questions as a floating chat on the dashboard', 177);
+  checks.push([`ticket link (phone): the first tap on #177 opens its card in the chat and goes nowhere — ${JSON.stringify(q177.after)}`,
     q177.tapped && q177.after.pushed === 0 && q177.after.card === 1]);
   checks.push([`ticket link (phone): Go details on #177 opens that ticket — ${JSON.stringify(q177.went)}`,
     JSON.stringify(q177.went) === JSON.stringify(['/ticket/177?from=chat'])]);

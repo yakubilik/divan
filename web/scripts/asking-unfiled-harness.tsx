@@ -40,6 +40,6 @@ const view = merge([{ key: 'studio', name: 'studio', state: answered(SNAP as any
 createRoot(root).render(
   <Shell view="overview" onView={() => {}} fleet={view}>
     <Overview view={view} project={null} onProject={() => {}}
-      composer={<Composer view={view} onAsk={async () => {}} onOptions={() => {}} />} />
+      composer={<Composer view={view} onAsk={async () => {}} />} />
   </Shell>,
 );

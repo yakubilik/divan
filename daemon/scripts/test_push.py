@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A notification body is English for every phone. No model turns, no network.
+"""A notification body is English unless the phone's language has a pack. No model turns, no network.
 
     python scripts/test_push.py
 
@@ -11,6 +11,13 @@ the `PUSH_TEXT.get(d.lang, PUSH_TEXT["en"])` in `notify()`, and this is the
 script that watches it happen for `lang="tr"`, for a language nobody has ever
 sent, and for a device row old enough to carry no language at all.
 
+The words of another language come from the computer's language pack
+(`<lang>/daemon/server.json`, `push_text`, `link_push`, `captcha_push`,
+`tunnel_push`), read when the push goes out (`push_words`). The last part
+writes a made-up pack into a temporary folder and watches a Turkish phone get
+its words, key by key, and an English phone beside it keep English; and
+`device.prefs` changing a phone's language without a new `hello`.
+
 Driven through the unbound `Server.notify`, like `test_pool.py` drives the pool:
 constructing a real `Server` would open the daemon's own database. `send_push`
 is replaced by a recorder, so nothing reaches Expo.
@@ -18,14 +25,25 @@ is replaced by a recorder, so nothing reaches Expo.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
+
+# No pack at all, whatever this machine has installed: the English part below
+# is about a computer without one.
+_EMPTY = tempfile.mkdtemp(prefix="divan-push-lang-")
+os.environ["DIVAN_LANG_DIR"] = _EMPTY
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import divan.server as server_mod                      # noqa: E402
 from divan.config import Device                         # noqa: E402
-from divan.server import PUSH_TEXT, Server              # noqa: E402
+from divan import lang as langmod                       # noqa: E402
+from divan.server import (CAPTCHA_PUSH_TEXT, LINK_PUSH_TEXT, PUSH_TEXT,  # noqa: E402
+                          TUNNEL_PUSH_TEXT, Server, push_words)
 
 failures: list[str] = []
 
@@ -124,6 +142,55 @@ async def main() -> None:
     check(sorted((s["tokens"][0], s["data"]["device_id"]) for s in sent)
           == [("ExponentPushToken[d3]", "d3"), ("ExponentPushToken[same]", "new")],
           "one banner per token", repr(sent))
+
+    print("\na language with a pack: its words, key by key")
+    packs = Path(tempfile.mkdtemp(prefix="divan-push-pack-"))
+    (packs / "tr" / "daemon").mkdir(parents=True)
+    # Made-up words: the repository holds English only, and these only have to differ.
+    (packs / "tr" / "daemon" / "server.json").write_text(json.dumps({
+        "push_text": {"approval": "APPROVAL-x", "done": "DONE-x", "report": ""},
+        "link_push": "PAIRED-x {name}", "captcha_push": "CAPTCHA-x {where}",
+        "tunnel_push": {"locked": "LOCKED-x {addr} {n}", "unknown": "ignored"},
+    }))
+    os.environ["DIVAN_LANG_DIR"] = str(packs)
+    langmod.reset()
+    try:
+        sent = await bodies([device("d1", "tr"), device("d2", "en"), device("d3", None)], "approval")
+        check([s["body"] for s in sent] == ["APPROVAL-x", english["approval"], english["approval"]],
+              "a Turkish phone reads the pack; English and an old row stay English",
+              repr([s["body"] for s in sent]))
+        sent = await bodies([device("d1", "tr")], "report")
+        check(sent[0]["body"] == english["report"], "a message the pack carries empty is English",
+              repr(sent[0]["body"]))
+        check(push_words(LINK_PUSH_TEXT, "link_push", "tr").format(name="ipad") == "PAIRED-x ipad",
+              "a new pairing is told in the pack's words")
+        check(push_words(CAPTCHA_PUSH_TEXT, "captcha_push", "tr") == "CAPTCHA-x {where}"
+              and push_words(CAPTCHA_PUSH_TEXT, "captcha_push", "en") == CAPTCHA_PUSH_TEXT["en"],
+              "so is a captcha, and English stays English")
+        tunnel = push_words(TUNNEL_PUSH_TEXT, "tunnel_push", "tr")
+        check(tunnel["locked"] == "LOCKED-x {addr} {n}"
+              and tunnel["new_address"] == TUNNEL_PUSH_TEXT["en"]["new_address"]
+              and "unknown" not in tunnel,
+              "the tunnel's: the pack's where it has them, English for the rest", repr(tunnel))
+
+        print("\nSettings in the app changes the language without a new hello")
+        phone = device("d1", "en")
+
+        class Host:
+            pass
+        host = Host()
+        host.cfg = type("Cfg", (), {"save": lambda self: None})()
+        got = await Server.h_device_prefs(host, phone, {"lang": "tr"})
+        check(phone.lang == "tr" and "push_approval" in got, "device.prefs {lang: tr} is kept", repr(phone.lang))
+        await Server.h_device_prefs(host, phone, {"lang": "../etc"})
+        check(phone.lang == "tr", "a language it does not know is ignored", repr(phone.lang))
+        sent = await bodies([phone], "done")
+        check(sent[0]["body"] == "DONE-x", "and the next push is in it", repr(sent[0]["body"]))
+    finally:
+        os.environ["DIVAN_LANG_DIR"] = _EMPTY
+        langmod.reset()
+        shutil.rmtree(packs, ignore_errors=True)
+    shutil.rmtree(_EMPTY, ignore_errors=True)
 
     print(f"\n{'all good' if not failures else str(len(failures)) + ' failed'}")
     sys.exit(1 if failures else 0)

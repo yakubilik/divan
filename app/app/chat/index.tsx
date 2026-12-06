@@ -15,13 +15,15 @@ import { useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore, useT } from '../../src/store';
 import { useNavGuard } from '../../src/nav';
-import { LOCALE } from '../../src/i18n';
+import { locale as appLocale } from '../../src/i18n';
 import { em, useColors } from '../../src/theme';
 import { BreathingDot, Chip, Dot, EmptyState, Icon, ProviderBadge, SkeletonCard, SmallButton, Spinner, SwipeActions, SwipeScrollLock, Text, TextInput } from '../../src/components/ui';
 import { bgWhat, chatLight } from '../../src/light';
 import { alert, measure, openMenu, prompt, replaceMenu, type MenuItem } from '../../src/components/overlay';
 import { Shell } from '../../src/components/shell';
 import { HostCard } from '../../src/components/host-card';
+import { AgentStrip } from '../../src/components/agents';
+import { homeChats } from '../../src/roster';
 import { freshCwd } from '../../src/fresh-chat';
 import { FirstWord, useFreshChat } from '../../src/components/first-word';
 import type { Chat } from '../../src/protocol';
@@ -29,6 +31,7 @@ import { chatSections, FLAT, type Section } from '../../src/chat-sections';
 import { EVERYONE, filedProject, ownerOf } from '../../src/chat-list';
 
 const NO_ORDER: string[] = [];
+const NO_RESIDENTS: never[] = [];
 const NOBODY = { names: [] as string[], me: null };
 
 
@@ -54,7 +57,10 @@ export default function ChatPlace() {
   // work instead of opening a chat. Subscribe to what this screen actually
   // draws; the actions never change identity, so a shallow slice of them costs
   // nothing.
-  const chats = useStore((s) => s.chats);
+  const allChats = useStore((s) => s.chats);
+  // An agent's home chat is on the roster above, as the agent: not listed
+  // twice, as the panel's sidebar does it. A search still finds it.
+  const residents = useStore((s) => s.residents) ?? NO_RESIDENTS;
   const groups = useStore((s) => s.groups);
   const conn = useStore((s) => s.conn);
   const hostInfo = useStore((s) => s.hostInfo);
@@ -81,8 +87,13 @@ export default function ChatPlace() {
       setShowArchived: s.setShowArchived, setPrefs: s.setPrefs,
     })));
   const T = useT();
-  const locale = LOCALE;
+  const locale = appLocale();
   const [q, setQ] = useState('');
+  const chats = useMemo(() => {
+    const homes = homeChats(residents);
+    if (!homes.size || q.trim()) return allChats;
+    return Object.fromEntries(Object.entries(allChats).filter(([id]) => !homes.has(id)));
+  }, [allChats, residents, q]);
   // Off while a row is being swiped, so the list cannot take the gesture over.
   const [swiping, setSwiping] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -314,7 +325,7 @@ export default function ChatPlace() {
 
   const online = conn === 'online';
   const switching = useStore((st) => st.switching);
-  const empty = Object.keys(chats).length === 0;
+  const empty = Object.keys(allChats).length === 0;
   // The outgoing computer's list stays up, dimmed and inert, until the new
   // one's list lands — a blank screen mid-switch is what read as a stutter.
   const fade = useRef(new Animated.Value(1)).current;
@@ -360,6 +371,8 @@ export default function ChatPlace() {
       {/* Which computer this list is, and the way to another: the web
           sidebar's card, above everything that reads the list. */}
       <HostCard style={{ marginHorizontal: 16, marginBottom: 10 }} />
+      {/* The computer's agents, worst news first; a tap opens one's home chat. */}
+      <AgentStrip style={{ marginTop: 4, marginBottom: 12 }} />
       {(
         <View style={[{ marginHorizontal: 16, marginBottom: focused || q ? 10 : 8, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 999 },
           focused || q
@@ -374,7 +387,7 @@ export default function ChatPlace() {
       {/* Whose chats, on a computer more than one person uses: this phone's
           own person's by default, everyone's one tap away. */}
       {withControls && shared && (
-        <Pressable ref={personCard} accessibilityRole="button" accessibilityLabel="Whose chats"
+        <Pressable ref={personCard} accessibilityRole="button" accessibilityLabel={T('clWhoseChats')}
           onPress={() => void pickPerson()}
           style={({ pressed }) => [{ marginHorizontal: 16, marginBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 8,
             paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: c.line, backgroundColor: c.card },
@@ -495,6 +508,7 @@ function GroupHeader({ section, first, onPress, onLongPress, onPlus, dimmed }: {
   onLongPress: (id: string, name: string, count: number, ref: React.RefObject<View | null>) => void;
 }) {
   const c = useColors();
+  const T = useT();
   const ref = useRef<View>(null);
   const group = section.kind === 'group';
   return (
@@ -512,14 +526,14 @@ function GroupHeader({ section, first, onPress, onLongPress, onPlus, dimmed }: {
       {/* The ... opens the menu a long press on the heading opens. The + opens
           the New chat sheet already in this section. */}
       {group && (
-        <Pressable accessibilityRole="button" accessibilityLabel={`Group menu: ${section.title}`} hitSlop={6}
+        <Pressable accessibilityRole="button" accessibilityLabel={T('clGroupMenu', { title: section.title })} hitSlop={6}
           onPress={() => onLongPress(section.id, section.title, section.count, ref)}
           style={{ width: 26, height: 22, alignItems: 'center', justifyContent: 'center', marginLeft: 4 }}>
           <Icon name="more_horiz" size={16} color={c.muted} />
         </Pressable>
       )}
       {section.plus && (
-        <Pressable accessibilityRole="button" accessibilityLabel={`New chat in ${section.title}`} hitSlop={6} onPress={() => onPlus(section)}
+        <Pressable accessibilityRole="button" accessibilityLabel={T('clNewChatIn', { title: section.title })} hitSlop={6} onPress={() => onPlus(section)}
           style={{ width: 26, height: 22, alignItems: 'center', justifyContent: 'center', marginLeft: group ? 0 : 4 }}>
           <Icon name="add" size={17} color={c.muted} />
         </Pressable>

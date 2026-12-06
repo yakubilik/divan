@@ -10,6 +10,7 @@ class File {
   write(text) { files.set(this.uri, { text, at: Date.now() }); }
   async text() { if (!this.exists) throw Error('missing fixture'); return files.get(this.uri).text; }
   delete() { files.delete(this.uri); }
+  copy(destination) { files.set(destination.uri, { ...files.get(this.uri) }); }
   move(destination) {
     if (destination.exists) throw Error('fixture already exists');
     if (!this.exists) throw Error('missing fixture');

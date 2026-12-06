@@ -39,6 +39,7 @@ def test_a_setup_token_signs_in_as_an_oauth_token_not_a_key(tmp_path, monkeypatc
 
 def test_a_setup_token_is_checked_by_the_cli_and_kept(tmp_path, monkeypatch):
     seen = {}
+    monkeypatch.setattr(acct, "_keychain_delete", lambda service: None)
     monkeypatch.setattr(acct, "check_api_key", lambda *a, **k: (_ for _ in ()).throw(AssertionError))
     monkeypatch.setattr(acct, "verify_signed_in",
                         lambda acc, timeout=90: (seen.setdefault("env", acc.env()), (True, ""))[1])

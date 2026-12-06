@@ -7,6 +7,7 @@ import {
 import { TicketChat } from '../components/TicketChat';
 import { useFleet } from '../lib/fleet';
 import { duration } from '../lib/format';
+import { locale as uiLocale, t as tl } from '../lib/i18n';
 import {
   answerable, cardLine, commitCount, groupByProject, roundAge, stageLine, totalAge,
   type Group, type Status, type Ticket,
@@ -47,12 +48,12 @@ import {
  *  is the green, so that on a wall of twenty tiles the eye still goes to the
  *  two that need a person. */
 const STATUS: Record<Status, ToneFace> = {
-  running: toneFace('running', 'run'),
-  blocked: toneFace('needs an answer', 'amber'),
-  failed: toneFace('failed', 'red'),
-  done: toneFace('done', 'ink3'),
-  queued: toneFace('queued', 'ink3'),
-  cancelled: toneFace('cancelled', 'ink3'),
+  get running() { return toneFace(tl('toneRunning'), 'run'); },
+  get blocked() { return toneFace(tl('toneNeedsAnAnswer'), 'amber'); },
+  get failed() { return toneFace(tl('toneFailed'), 'red'); },
+  get done() { return toneFace(tl('toneDone'), 'ink3'); },
+  get queued() { return toneFace(tl('toneQueued'), 'ink3'); },
+  get cancelled() { return toneFace(tl('toneCancelled'), 'ink3'); },
 };
 
 /** …and the state each one is, in the six the design names: colour is never
@@ -69,12 +70,12 @@ const RING: Record<Status, 'line' | 'amber' | 'red' | 'run'> = {
 };
 
 const FILTERS: { key: Status | 'all'; label: string }[] = [
-  { key: 'all', label: 'All' },
-  { key: 'blocked', label: 'Needs an answer' },
-  { key: 'failed', label: 'Failed' },
-  { key: 'running', label: 'Running' },
-  { key: 'queued', label: 'Queued' },
-  { key: 'done', label: 'Done' },
+  { key: 'all', get label() { return tl('allSources'); } },
+  { key: 'blocked', get label() { return tl('noticeNeedsAnAnswer'); } },
+  { key: 'failed', get label() { return tl('noticeFailed'); } },
+  { key: 'running', get label() { return tl('overviewRunning'); } },
+  { key: 'queued', get label() { return tl('overviewQueued'); } },
+  { key: 'done', get label() { return tl('loginDone'); } },
 ];
 
 interface Snapshot {
@@ -134,7 +135,7 @@ function Tile({ t, now, onOpen }: { t: Ticket; now: number; onOpen: () => void }
         }}>
           {wants && (t.ask || t.escalation)
             ? first(t.ask || t.escalation, 260)
-            : first(cardLine(t), 200) || 'no events yet'}
+            : first(cardLine(t), 200) || tl('ustabasiNoEventsYet')}
         </div>
 
         {/* How long it has been a ticket, first and on its own: it is the
@@ -149,11 +150,11 @@ function Tile({ t, now, onOpen }: { t: Ticket; now: number; onOpen: () => void }
             <span>{stageLine(t)}</span>
             {round && <span>· {round}</span>}
             {commits && <span>· {commits}</span>}
-            {t.note_count > 0 && <span>· {t.note_count} {t.note_count === 1 ? 'note' : 'notes'}</span>}
+            {t.note_count > 0 && <span>· {t.note_count} {t.note_count === 1 ? tl('ustabasiNote') : tl('ustabasiNotes')}</span>}
           </div>
           {t.git?.subject && (
             <div style={{ display: 'flex', gap: 6, minWidth: 0, alignItems: 'baseline' }}>
-              <span style={{ ...mono, fontSize: 11, color: T.ink3, flexShrink: 0 }}>last</span>
+              <span style={{ ...mono, fontSize: 11, color: T.ink3, flexShrink: 0 }}>{tl('ustabasiLast')}</span>
               <span style={{
                 fontSize: 12, color: T.ink3, minWidth: 0,
                 overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -164,7 +165,7 @@ function Tile({ t, now, onOpen }: { t: Ticket; now: number; onOpen: () => void }
 
         {wants && (
           <span style={{ alignSelf: 'flex-start' }}>
-            <Tag mark={STATE_MARK[state]} label="answer it" tone={t.status === 'failed' ? 'red' : 'amber'} />
+            <Tag mark={STATE_MARK[state]} label={tl('ustabasiAnswerIt')} tone={t.status === 'failed' ? 'red' : 'amber'} />
           </span>
         )}
       </div>
@@ -244,7 +245,7 @@ export function Ustabasi({ header, open: asked = null, onOpen }: {
       setError(null);
     } catch (e: any) {
       // An older daemon has no such handler; say so once and stop guessing.
-      setError(e?.message || 'that computer did not answer');
+      setError(e?.message || tl('poolThatComputerDidNot'));
     } finally {
       loading.current = false;
     }
@@ -275,10 +276,10 @@ export function Ustabasi({ header, open: asked = null, onOpen }: {
     ? new Date(snap.queue.paused_until * 1000) : null;
 
   const sendNote = useCallback(async (id: number, text: string) => {
-    if (!focus) throw new Error('no computer');
+    if (!focus) throw new Error(tl('errNoComputer'));
     const r = await call(focus, 'ustabasi.note', { id, text }) as { message?: string };
     await load();
-    return r?.message || 'note added';
+    return r?.message || tl('ustabasiNoteAdded');
   }, [focus, call, load]);
 
   return (
@@ -294,21 +295,21 @@ export function Ustabasi({ header, open: asked = null, onOpen }: {
           {header}
           <SectionHeader
             kind="page" title="Ustabasi"
-            note={`${counts.running || 0} running · `
-              + `${(counts.blocked || 0) + (counts.failed || 0)} want a person`}
+            note={`${tl('nRunning', { n: counts.running || 0 })} · `
+              + tl('ustabasiWantAPerson', { v1: (counts.blocked || 0) + (counts.failed || 0) })}
           />
           {/* Whether the queue is alive at all. Tiles cannot tell you this:
               a supervisor that died leaves every tile exactly as it was. */}
           <Pill
             dot={tickAge == null ? 'quiet' : stale ? 'stuck' : 'running'}
-            label={tickAge == null ? 'never ticked'
-              : stale ? `silent for ${duration(tickAge * 1000)}`
-              : `ticked ${duration(tickAge * 1000)} ago`}
+            label={tickAge == null ? tl('ustabasiNeverTicked')
+              : stale ? tl('ustabasiSilentFor', { duration: duration(tickAge * 1000) })
+              : tl('ustabasiTickedAgo', { duration: duration(tickAge * 1000) })}
           />
           {paused && (
             <Tag
               mark={STATE_MARK.asking} tone="amber"
-              label={`paused until ${paused.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
+              label={tl('ustabasiPausedUntil', { v1: paused.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' }) })}
             />
           )}
         </div>
@@ -332,29 +333,27 @@ export function Ustabasi({ header, open: asked = null, onOpen }: {
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 24 }}>
         {!online ? (
           <EmptyState
-            title="That computer is not connected."
-            body="The queue lives on the Mac and not in this browser: the wall is a reading of
-                  its database, so it arrives when the computer does."
+            title={tl('ustabasiThatComputerIsNot')}
+            body={tl('ustabasiTheQueueLivesOn')}
           />
         ) : error ? (
-          <EmptyState title="The queue did not answer." body={error} />
+          <EmptyState title={tl('ustabasiTheQueueDidNot')} body={error} />
         ) : !snap ? (
           <div style={{
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10,
             paddingTop: 40, ...mono, fontSize: 12.5, color: T.ink3,
           }}>
-            <Spinner size={14} color={T.ink3} /> reading the queue…
+            <Spinner size={14} color={T.ink3} />{' '}{tl('ustabasiReadingTheQueue')}
           </div>
         ) : !snap.available ? (
           <EmptyState
-            title="No ticket queue on this computer."
-            body="Ustabasi is a queue that runs on the machine itself. This one does not run it,
-                  so there is nothing to watch."
+            title={tl('runLogNoTicketQueueOn')}
+            body={tl('ustabasiUstabasiIsAQueue')}
           />
         ) : shown === 0 ? (
           <EmptyState
-            title="Nothing has that state right now."
-            body="Every ticket in the queue is somewhere else on the filter above."
+            title={tl('ustabasiNothingHasThatState')}
+            body={tl('ustabasiEveryTicketInThe')}
           />
         ) : (
           <Wall groups={groups} now={now} onOpen={setOpenId} />

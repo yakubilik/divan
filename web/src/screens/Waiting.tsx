@@ -18,6 +18,7 @@ import { useDivanStore, type DivanView, type MergedCard } from '../lib/divan';
 import { chatOfTicket, useInbox } from '../lib/inbox';
 import type { Session } from '../lib/sessions';
 import { headline, waitingOn, type Plate } from '../lib/waiting';
+import { t } from '../lib/i18n';
 
 export function Waiting({ view, onCard, onChat }: {
   view: DivanView; onCard: (card: MergedCard) => void; onChat?: (host: string, chatId: string) => void;
@@ -42,11 +43,11 @@ export function Waiting({ view, onCard, onChat }: {
       <div className="dv-page dv-page--narrow" data-waiting="">
         <section style={{ marginTop: 40 }}>
           <h1 className="dv-waiting-title">{title}</h1>
-          {!empty && <p className="dv-summary" style={{ marginTop: 8 }}>Oldest first. Everything else is moving on its own.</p>}
+          {!empty && <p className="dv-summary" style={{ marginTop: 8 }}>{t('waitingOldestFirstEverythingElse')}</p>}
         </section>
 
         {!!asking.length && (
-          <Group id="w-asking" title="An agent is asking" count={String(asking.length)}>
+          <Group id="w-asking" title={t('waitingAnAgentIsAsking')} count={String(asking.length)}>
             {asking.map((s) => (
               <Ask key={s.id} session={s} view={view} onOpen={() => onCard(s.card)} onChat={onChat}
                 onGone={() => gone(stamp(s))} />
@@ -54,7 +55,7 @@ export function Waiting({ view, onCard, onChat }: {
           </Group>
         )}
         {!!decision.length && (
-          <Group id="w-decision" title="A decision" count={String(decision.length)}>
+          <Group id="w-decision" title={t('waitingADecision')} count={String(decision.length)}>
             {decision.map((s) => (
               <Ask key={s.id} session={s} view={view} onOpen={() => onCard(s.card)} onChat={onChat}
                 onGone={() => gone(stamp(s))} />
@@ -62,7 +63,7 @@ export function Waiting({ view, onCard, onChat }: {
           </Group>
         )}
         {!!plate.length && (
-          <Group id="w-plate" title="On your plate" count="only you can do these">
+          <Group id="w-plate" title={t('waitingOnYourPlate')} count={t('waitingOnlyYouCanDo')}>
             {plate.map((p) => (
               <PlateItem key={p.id} plate={p} view={view} onOpen={onCard} onChat={onChat}
                 onGone={() => gone(p.kind === 'card' ? stamp(p.session) : p.id)} />
@@ -94,7 +95,7 @@ function OpenChat({ host, ticket, onChat }: {
   if (!chat || !onChat) return null;
   return (
     <button type="button" className="dv-btn dv-btn--ghost dv-hit" data-open-chat={chat}
-      onClick={() => onChat(host, chat)}>Open chat</button>
+      onClick={() => onChat(host, chat)}>{t('rosterOpenChat')}</button>
   );
 }
 
@@ -112,7 +113,7 @@ function useSend(host: string, onGone: () => void) {
       if (leaves) onGone();
       return true;
     } catch (e: any) {
-      setError(e?.message ?? 'That did not reach the computer');
+      setError(e?.message ?? t('chatPaneThatDidNotReach'));
       return false;
     } finally {
       setBusy(false);
@@ -145,7 +146,7 @@ function Ask({ session: s, view, onOpen, onChat, onGone }: {
   return (
     <article className="dv-glass dv-wait" data-wait={s.id}>
       <Head letter={view.projects[s.index]?.name ?? s.project} where={`${s.project} · ${s.card.title}`} age={s.age}
-        status={s.kind === 'stuck' ? <span className="dv-status dv-status--stuck"><i />stuck</span> : undefined} />
+        status={s.kind === 'stuck' ? <span className="dv-status dv-status--stuck"><i />{t('waitingStuck')}</span> : undefined} />
       <p className="dv-wait-q">{s.said}</p>
       <div className="dv-wait-actions">
         {s.ticket != null && s.answers.map((words, i) => (
@@ -154,10 +155,10 @@ function Ask({ session: s, view, onOpen, onChat, onGone }: {
             onClick={() => void send(() => ticketNote(s.host, s.ticket!, words))}>{words}</button>
         ))}
         <a className="dv-btn dv-btn--ghost dv-hit" href={href} style={{ textDecoration: 'none' }}
-          onClick={(e) => { e.preventDefault(); onOpen(); }}>Open ticket</a>
+          onClick={(e) => { e.preventDefault(); onOpen(); }}>{t('waitingOpenTicket')}</a>
         <OpenChat host={s.host} ticket={s.ticket} onChat={onChat} />
       </div>
-      {!!error && <span className="dv-meta" style={{ color: 'var(--red)' }}>not sent · {error}</span>}
+      {!!error && <span className="dv-meta" style={{ color: 'var(--red)' }}>{t('askingNotSent', { error })}</span>}
     </article>
   );
 }
@@ -183,11 +184,11 @@ function PlateItem({ plate: p, view, onOpen, onChat, onGone }: {
         <p className="dv-wait-q">{s.card.title}</p>
         <div className="dv-wait-actions">
           <button type="button" className="dv-btn dv-btn--primary dv-hit" disabled={busy}
-            onClick={() => void send(() => moveCard(s.host, s.card.id, 'done'))}>Mark done</button>
-          <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={() => onOpen(s.card)}>Open</button>
+            onClick={() => void send(() => moveCard(s.host, s.card.id, 'done'))}>{t('dashboarMarkDone')}</button>
+          <button type="button" className="dv-btn dv-btn--ghost dv-hit" onClick={() => onOpen(s.card)}>{t('machineOpen')}</button>
           <OpenChat host={s.host} ticket={s.ticket} onChat={onChat} />
         </div>
-        {!!error && <span className="dv-meta" style={{ color: 'var(--red)' }}>not sent · {error}</span>}
+        {!!error && <span className="dv-meta" style={{ color: 'var(--red)' }}>{t('askingNotSent', { error })}</span>}
       </article>
     );
   }
@@ -195,15 +196,15 @@ function PlateItem({ plate: p, view, onOpen, onChat, onGone }: {
   const item = p.item;
   return (
     <article className="dv-glass dv-wait" data-plate={p.id}>
-      <Head letter={p.project.name} where={`${p.project.name} · Still open`} age={p.age} />
+      <Head letter={p.project.name} where={t('waitingStillOpen', { name: p.project.name })} age={p.age} />
       <p className="dv-wait-q">{item.title}</p>
       {!!item.body && <p style={{ margin: 0, fontSize: 13, lineHeight: '19px', color: 'var(--ink-2)' }}>{item.body}</p>}
       {!!pid && (
         <div className="dv-wait-actions">
           <button type="button" className="dv-btn dv-btn--primary dv-hit" disabled={busy}
-            onClick={() => void send(() => setOpenItem(host, pid, item.id, { state: 'done' }))}>Mark done</button>
+            onClick={() => void send(() => setOpenItem(host, pid, item.id, { state: 'done' }))}>{t('dashboarMarkDone')}</button>
           <button type="button" className="dv-btn dv-btn--ghost dv-hit" aria-expanded={writing}
-            onClick={() => setWriting((o) => !o)}>Comment</button>
+            onClick={() => setWriting((o) => !o)}>{t('waitingComment')}</button>
         </div>
       )}
       {writing && !!pid && (
@@ -217,17 +218,17 @@ function PlateItem({ plate: p, view, onOpen, onChat, onGone }: {
             setSaid(text);
           }
         }}>
-          <label htmlFor={`c-${p.id}`} className="dv-hidden">Comment on {item.title}</label>
-          <input id={`c-${p.id}`} value={words} autoFocus placeholder="Add a comment"
+          <label htmlFor={`c-${p.id}`} className="dv-hidden">{t('waitingCommentOn', { title: item.title })}</label>
+          <input id={`c-${p.id}`} value={words} autoFocus placeholder={t('waitingAddAComment')}
             onChange={(e) => setWords(e.target.value)} />
-          <button type="submit" className="dv-send" aria-label="Send comment" disabled={busy || !words.trim()}
+          <button type="submit" className="dv-send" aria-label={t('waitingSendComment')} disabled={busy || !words.trim()}
             style={{ width: 34, height: 34 }}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
           </button>
         </form>
       )}
-      {!!said && <span className="dv-meta">comment added · {said}</span>}
-      {!!error && <span className="dv-meta" style={{ color: 'var(--red)' }}>not sent · {error}</span>}
+      {!!said && <span className="dv-meta">{t('waitingCommentAdded', { said })}</span>}
+      {!!error && <span className="dv-meta" style={{ color: 'var(--red)' }}>{t('askingNotSent', { error })}</span>}
     </article>
   );
 }
