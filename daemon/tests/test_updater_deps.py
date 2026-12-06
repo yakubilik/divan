@@ -409,7 +409,9 @@ for line in sys.stdin:
         child = subprocess.Popen(
             [str(executable), str(worker), str(repos.work), str(executable),
              str(site), version, failure], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+            stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+                 # The fresh venv cannot see this checkout unless told where it is.
+                 "PYTHONPATH": str(Path(upd.__file__).resolve().parents[1])})
         children.append(child)
         return child, json.loads(child.stdout.readline())
 
