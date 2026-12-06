@@ -15,9 +15,16 @@ from outside and is handled as such:
     ops/people is imported here;
   * every field is checked against the same patterns the tool uses and kept
     as plain text; nothing in it is followed, opened or run;
-  * a ticket number it names is put on its card only when that ticket really
-    starts from the request's own branch: a person can write their own
-    status.json, and must not be able to claim somebody else's ticket.
+  * the ticket on its card is one that starts from exactly the request's own
+    branch, `<prefix><person>-<id>`, which only the admin's tool makes: a
+    person can write their own status.json, and must not be able to claim
+    somebody else's ticket. So the queue says which ticket is a request's, and
+    the number in status.json only chooses where there are several.
+
+Until a ticket is on its request's card it is on one the queue mirror made,
+which only the admin and the sender read (`divan.request_of_base`). Every read
+tries again, so a queue that could not be read once, or an approval that was
+cut off after it filed the ticket, costs a wait and nothing else.
 
 No site pack, no spool, no checkout of ops/people or a tool that fails: no
 request cards, one log line, and the board read that asked goes on as if
@@ -53,6 +60,12 @@ LIST_TIMEOUT_S = 15.0
 DECIDE_TIMEOUT_S = 120.0
 #: How much of the tool's own words a refusal carries.
 MAX_WORDS = 2000
+#: How much of a request's note the board takes and keeps: a comment's worth.
+#: The sender can write the file it is read from.
+MAX_NOTE = divanmod.MAX_COMMENT
+#: What a request's branch begins with where the tool does not say
+#: (`requests.branch_prefix` of the site pack, whose default this is).
+BRANCH_PREFIX = "request/"
 
 # The tool's own patterns (ops/people/requests_admin.py), said again here
 # because that module is not imported into the daemon.
@@ -78,8 +91,8 @@ def _text(value, limit: int) -> str:
 
 def parse(out: str) -> dict:
     """`requests list --json`'s answer, every field checked: `{projects,
-    requests}`. A request that does not hold up is left out, as the tool
-    itself leaves out one it cannot read."""
+    branch_prefix, requests}`. A request that does not hold up is left out, as
+    the tool itself leaves out one it cannot read."""
     try:
         raw = json.loads(out)
     except ValueError:
@@ -108,16 +121,10 @@ def parse(out: str) -> dict:
             "title": " ".join(_text(r.get("title"), 200).split()) or rid,
             "what_and_why": _text(r.get("what_and_why"), 20000),
             "preview_note": _text(r.get("preview_note"), 2000),
-            "state": state, "note": _text(r.get("note"), 4000), "ticket": ticket,
+            "state": state, "note": _text(r.get("note"), MAX_NOTE), "ticket": ticket,
         })
-    return {"projects": projects, "requests": requests}
-
-
-def _theirs(r: dict) -> bool:
-    """Whether the ticket a request names was filed for this request: an
-    approval files it from the request's own branch, `<prefix><person>-<id>`."""
-    base = ustabasimod.ticket_base(r["ticket"])
-    return bool(base) and base.endswith(f"{r['person']}-{r['id']}")
+    return {"projects": projects, "requests": requests,
+            "branch_prefix": _text(raw.get("branch_prefix"), 100) or BRANCH_PREFIX}
 
 
 def _file(board: divanmod.Board, r: dict, project: dict, clone: str) -> dict | None:
@@ -137,33 +144,63 @@ def _file(board: divanmod.Board, r: dict, project: dict, clone: str) -> dict | N
         return None
 
 
-def _follow(board: divanmod.Board, card: dict, r: dict, who: str) -> bool:
-    """The request's state onto its card: a `request` event whenever what it
-    says changed, and the card moved when the state did. A card somebody
-    dragged in between stays there until the state next changes, as a ticket's
-    card does."""
-    last = board.request_state(card["id"]) or {}
-    now = {"state": r["state"], "note": r["note"], "ticket": r["ticket"]}
-    if {"state": last.get("state"), "note": last.get("note") or "",
-            "ticket": last.get("ticket")} == now:
-        return False
-    board.add_event(card["id"], "request", who, now)
-    if last.get("state") == r["state"]:
-        return True
-    if (r["state"] in ("queued", "done") and r["ticket"]
-            and card["ustabasi_id"] != r["ticket"] and _theirs(r)):
-        # The approval's ticket is this card's ticket. Where the mirror saw the
-        # ticket first and made a card of its own, `attach_ustabasi` folds that
-        # one into this, so there is never a second card for one request.
-        board.set_executor(card["id"], "coding_agent")
-        card = board.attach_ustabasi(card["id"], r["ticket"])
-    if r["state"] == "queued" and card["ustabasi_id"]:
-        target = card["agent_column"] or "queued"
+def _attach(board: divanmod.Board, card: dict, r: dict, mine: list[int],
+            queue: set[int]) -> dict:
+    """The request's ticket onto its card, where it is not there yet.
+
+    `mine` is the tickets that start from the request's own branch, oldest
+    first. The one the request names is its ticket; a card with none takes the
+    newest, because an approval cut off after filing named nothing. Where the
+    mirror saw the ticket first and made a card of its own, `attach_ustabasi`
+    folds that one into this, so there is never a second card for one ticket.
+    """
+    had = card["ustabasi_id"]
+    if r["ticket"] in mine:
+        ticket = r["ticket"]
+    elif mine and not had:
+        ticket = mine[-1]
     else:
-        target = COLUMN_OF[r["state"]]
-    if card["column"] != target:
-        board.move(card["id"], target, who=who)
-    return True
+        return card
+    if ticket == had:
+        return card
+    try:
+        now = board.attach_ustabasi(card["id"], ticket)
+    except ValueError:                  # it is on another request's card
+        return card
+    if had in queue:
+        # The ticket it had was filed with the same person's words. It keeps a
+        # card, and that card is made here so that the mirror, which would see
+        # an ordinary ticket with none, does not make one everybody reads.
+        board.create_card(card["project_id"], title=card["title"], branch=card["branch"],
+                          column=card["column"], executor="coding_agent",
+                          machine=card["machine"], repo=card["repo"], ustabasi_id=had,
+                          request_of=r["ref"], position=None)
+    return now
+
+
+def _follow(board: divanmod.Board, card: dict, r: dict, who: str, mine: list[int],
+            queue: set[int]) -> bool:
+    """The request onto its card: its ticket, a `request` event when its state
+    or note changed, and the card moved when the state did or the ticket came.
+    A card somebody dragged in between stays there until the state next
+    changes, as a ticket's card does."""
+    had = card["ustabasi_id"]
+    card = _attach(board, card, r, mine, queue)
+    attached = card["ustabasi_id"] != had
+    last = board.request_state(card["id"]) or {}
+    changed = last.get("state") != r["state"]
+    said = changed or (last.get("note") or "")[:MAX_NOTE] != r["note"]
+    if said:
+        board.add_event(card["id"], "request", who,
+                        {"state": r["state"], "note": r["note"], "ticket": r["ticket"]})
+    if changed or attached:
+        if card["ustabasi_id"] and r["state"] not in ("rejected", "done"):
+            target = card["agent_column"] or "queued"
+        else:
+            target = COLUMN_OF[r["state"]]
+        if card["column"] != target:
+            board.move(card["id"], target, who=who)
+    return said or attached
 
 
 def sync(board: divanmod.Board, listing: dict, decided_by: dict | None = None) -> dict:
@@ -173,10 +210,20 @@ def sync(board: divanmod.Board, listing: dict, decided_by: dict | None = None) -
     else in the holding place until a product claims that folder. Held under
     the mirror's lock: a ticket being attached here is one the queue mirror
     may be importing at the same moment.
+
+    A queue that cannot be read now leaves every ticket where it is, says why
+    in `queue_error`, and keeps the rest going: the next read attaches them.
     """
     decided_by = decided_by or {}
     made = changed = 0
+    error = ""
+    tickets: dict[str, list[int]] = {}
     with board.mirror_lock:
+        try:
+            tickets = ustabasimod.tickets_by_base()
+        except (sqlite3.Error, OSError) as exc:
+            error = f"the queue could not be read: {exc}"
+        queue = {t for ids in tickets.values() for t in ids}
         holder = board.unfiled_project()
         for r in listing["requests"]:
             clone = os.path.join(listing["projects"], r["repo"])
@@ -190,9 +237,10 @@ def sync(board: divanmod.Board, listing: dict, decided_by: dict | None = None) -
             elif card["project_id"] == holder["id"] and home["id"] != holder["id"]:
                 board.rehome(card, home)
                 card = board.get_card(card["id"]) or card
-            if _follow(board, card, r, decided_by.get(r["ref"], "")):
+            mine = tickets.get(f"{listing['branch_prefix']}{r['person']}-{r['id']}") or []
+            if _follow(board, card, r, decided_by.get(r["ref"], ""), mine, queue):
                 changed += 1
-    return {"made": made, "changed": changed}
+    return {"made": made, "changed": changed, "queue_error": error}
 
 
 class GoLive:
@@ -256,11 +304,14 @@ class GoLive:
                 listing = parse(await self._run(["requests", "list", "--json"],
                                                 LIST_TIMEOUT_S))
                 self.requests = {r["ref"]: r for r in listing["requests"]}
-                await asyncio.to_thread(sync, self.board, listing, decided_by)
+                done = await asyncio.to_thread(sync, self.board, listing, decided_by)
             except Exception as exc:                       # noqa: BLE001 — never a failed read
                 self._say(str(exc) or exc.__class__.__name__)
                 return False
-            self._said = None
+            if done["queue_error"]:
+                self._say(done["queue_error"])
+            else:
+                self._said = None
             return True
 
     async def decide(self, ref: str, decision: str, note: str = "") -> str:
