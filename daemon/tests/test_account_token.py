@@ -147,7 +147,7 @@ def test_the_token_method_keeps_the_token_for_a_year_and_says_it_nowhere(
         assert piece not in said
 
 
-def share_host(tmp_path, monkeypatch, people=None, refuse=False):
+def share_host(tmp_path, monkeypatch, people=None, refuse=False, stopped=False):
     """A server on the admin's daemon of a shared Mac, with a stand-in
     divan-person that writes each call's arguments and stdin to a file."""
     calls = tmp_path / "calls"
@@ -157,6 +157,7 @@ def share_host(tmp_path, monkeypatch, people=None, refuse=False):
 printf '%s\\n' "$@" > "{calls}/$$.args"
 cat > "{calls}/$$.stdin"
 {"exit 1" if refuse else ""}
+{'[ "$1" = account ] && { echo "their daemon is stopped" >&2; exit 1; }' if stopped else ""}
 [ "$1" = list ] && printf 'ann 8801 running 127.0.0.1:8801\\nbob 8803 stopped\\n'
 exit 0
 """)
@@ -229,21 +230,26 @@ def test_only_the_admin_shares(tmp_path, monkeypatch, who):
     assert not [c for c in made() if c[0][0] == "account"] and token.shared_with == []
 
 
-@pytest.mark.parametrize("reached", [True, False])
-def test_a_shared_account_is_taken_back_before_it_is_deleted(tmp_path, monkeypatch, reached):
-    s, token, _, made = share_host(tmp_path, monkeypatch, refuse=not reached)
-    token.shared_with = ["ann", "bob"]
+@pytest.mark.parametrize("case", ["reached", "a daemon stopped", "no helper to run"])
+def test_a_shared_account_is_taken_back_before_it_is_deleted(tmp_path, monkeypatch, case):
+    s, token, _, made = share_host(tmp_path, monkeypatch, stopped=case == "a daemon stopped",
+                                   refuse=case == "no helper to run")
+    # "carl" has left the Mac: nothing to take back, nothing to wait on.
+    token.shared_with = ["ann", "bob", "carl"]
     s._release_chats = AsyncMock()                 # no chats on this stand-in host
-    if reached:
-        asyncio.run(s.h_account_delete(ADMIN, {"account_id": token.id}))
-        assert token.id not in s.accounts
-    else:
+    if case == "a daemon stopped":
         with pytest.raises(Err) as e:
             asyncio.run(s.h_account_delete(ADMIN, {"account_id": token.id}))
-        assert e.value.code == "still_shared" and "ann" in str(e.value)
+        assert e.value.code == "still_shared" and "ann (their daemon is stopped)" in str(e.value)
         assert s.accounts[token.id].shared_with == ["ann", "bob"]
-    assert [c[0] for c in made() if c[0][0] == "account"] == [
-        ["account", p, "--remove", token.id] for p in ("ann", "bob")]
+    else:
+        # Where the helper cannot be run, nothing can be taken back: the
+        # delete is not held up forever.
+        asyncio.run(s.h_account_delete(ADMIN, {"account_id": token.id}))
+        assert token.id not in s.accounts
+    removes = [c[0] for c in made() if c[0][0] == "account"]
+    assert removes == ([] if case == "no helper to run"
+                       else [["account", p, "--remove", token.id] for p in ("ann", "bob")])
 
 
 def test_a_shared_account_whose_name_is_taken_gets_a_number(tmp_path, monkeypatch):

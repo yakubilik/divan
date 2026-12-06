@@ -4792,10 +4792,14 @@ class Server:
             raise Err("account_gone", "that account was removed")
         if not a.home:
             raise Err("default_account", "this computer's own account cannot be removed")
-        if a.shared_with:
-            # Gone from here, it could no longer be taken back from them.
-            done, failed = await self._person_accounts(list(a.shared_with), "--remove", a.id)
-            a.shared_with = [p for p in a.shared_with if p not in done]
+        everyone = await self._mac_people(fresh=True) if a.shared_with else None
+        if everyone is not None:
+            # Gone from here, it could no longer be taken back from them. Who
+            # has left the Mac has nothing left to take back; where the helper
+            # cannot be run at all, nothing can be, and the delete goes on.
+            done, failed = await self._person_accounts(
+                [p for p in a.shared_with if p in everyone], "--remove", a.id)
+            a.shared_with = [p for p in a.shared_with if p in everyone and p not in done]
             if failed:
                 self._save_accounts()
                 raise Err("still_shared", "could not take it back from "
@@ -4892,7 +4896,9 @@ class Server:
         """Take this sign-in back from the people of this Mac."""
         a, people = await self._share_request(dev, d)
         done, failed = await self._person_accounts(people, "--remove", a.id)
-        a.shared_with = [p for p in a.shared_with if p not in done]
+        # Somebody who has left the Mac is not somebody it is shared with.
+        everyone = await self._mac_people() or []
+        a.shared_with = [p for p in a.shared_with if p in everyone and p not in done]
         self._save_accounts()
         log.warning("sign-in unshared: account=%s from=%s failed=%s device=%s",
                     a.id, done, sorted(failed), dev.name)
