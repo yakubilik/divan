@@ -17,7 +17,7 @@ import { OUTBOX_STORAGE } from './outbox-storage';
 import { clearExternalFiles } from './open-file';
 import { clearRenderCaches } from './render-cache';
 import { launchHostId } from './launch';
-import { widgetName } from './widgets';
+import { widgetOf } from './widgets';
 import { keepPacksIn, setPacks, type Pack } from './lang';
 import { brandVersion, keepBrandIn, setBrand, type BrandAnswer } from './brand';
 import { BACK_PAGE, CATCH_UP_PAGES, FIRST_PAGE, History, KEEP, MEMORY_CHATS, WINDOW, LEGACY_TAIL, prepend, snapshot, type HistoryStorage } from './history';
@@ -887,7 +887,9 @@ export const useStore = create<State>((set, get) => {
       const st = get();
       if (st.activeHostId !== host || !st.chatsLoaded) return null;
       return { v: 1, chats: Object.values(st.chats), groups: st.groups, people: st.people,
-               agentMarks: st.agentMarks, projectMarks: st.projectMarks, residents: st.residents, looks: st.looks, at: Date.now() };
+               agentMarks: st.agentMarks, projectMarks: st.projectMarks, at: Date.now(),
+               // What an agent is doing is news only while it is live: the copy keeps who they are.
+               residents: st.residents.map(({ presence, ...r }) => r), looks: st.looks };
     });
   }
 
@@ -937,6 +939,9 @@ export const useStore = create<State>((set, get) => {
   }
 
   let historyEpoch = 0;
+  /** The computer whose roster has answered: its answer, even an empty one,
+   *  is never replaced by the phone's older copy. */
+  let rosterFrom: string | null = null;
 
   /** Draw a computer's chat list from this phone's copy of it, until the
    *  computer answers with the real one: the chats are on screen the moment
@@ -952,7 +957,7 @@ export const useStore = create<State>((set, get) => {
     const list = { chats, groups: saved.groups as Group[], people: saved.people ?? NOBODY,
                    agentMarks: saved.agentMarks, projectMarks: saved.projectMarks,
                    // The roster may have answered already; a copy never replaces it.
-                   ...(st.residents.length ? {} : { residents: saved.residents as Resident[] }),
+                   ...(rosterFrom === hostId ? {} : { residents: saved.residents as Resident[] }),
                    ...(st.looks ? {} : { looks: saved.looks as AgentLooks | null }) };
     // Mid-switch this is the new computer's list arriving, from disk rather
     // than from the socket: the outgoing one's goes, as it would on refresh.
@@ -1074,6 +1079,7 @@ export const useStore = create<State>((set, get) => {
 
   function connectTo(h: StoredHost | null, keepList = false) {
     historyEpoch++;
+    rosterFrom = null;
     inFlightOpen.clear();
     client.disconnect();
     set({ loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false });
@@ -1789,6 +1795,7 @@ export const useStore = create<State>((set, get) => {
         client.call<AgentLooks>('agent.looks', {}),
       ]);
       if (get().activeHostId !== host) return;
+      if (list.status === 'fulfilled') rosterFrom = host;
       set({
         ...(list.status === 'fulfilled' ? { residents: list.value?.residents ?? [] } : {}),
         // The same version is the same pictures: keep the object, so nothing
@@ -2204,7 +2211,7 @@ function groupTools(items: TimelineItem[]): TimelineItem[] {
     run = [];
   };
   for (const it of items) {
-    if (it.kind === 'tool' && !widgetName(it.data.tool)) { run.push(it); continue; }
+    if (it.kind === 'tool' && !widgetOf(it.data.tool, it.data.input, !!it.result && !it.result.is_error)) { run.push(it); continue; }
     flush();
     out.push(it);
   }

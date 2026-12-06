@@ -127,6 +127,8 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
     return [...windows].sort((a, b) => (order.indexOf(a.window) + 1 || 99) - (order.indexOf(b.window) + 1 || 99));
   }, [windows]);
   const measured = windows.reduce((m, w) => Math.max(m, w.at ?? 0), 0);
+  // The ring alone, for a tool that reports no limits, would be an empty button.
+  if (compact && !reports) return null;
 
   return (
     <>

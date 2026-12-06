@@ -631,7 +631,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   const boardWords = useMemo(() => cardWords(view.cards), [view.cards]);
   const links = (results: any[]) => {
     const rows = results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
-      .filter((f): f is NonNullable<typeof f> => !!f)
+      // A folded run can file the same ticket twice: one card for it.
+      .filter((f, i, all): f is NonNullable<typeof f> => !!f && all.findIndex((x) => x?.id === f.id) === i)
       .map((f, i) => {
         const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
         return (
@@ -749,7 +750,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
           </Pressable>
         ) : (
         <View style={{ flex: 1, minWidth: 0, height: 40, alignItems: 'center', justifyContent: 'center' }}>
-          <Text numberOfLines={1} style={{ fontSize: 16, fontWeight: '600' }}>{chat?.title ?? ''}</Text>
+          <Text numberOfLines={1} style={{ fontSize: 16, fontWeight: '600' }}>{chat?.title || T('newChat')}</Text>
         </View>
         )}
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -912,8 +913,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
               </Pressable>
               {/* The model sits where it is picked, one tap from the message
                   being written with it. */}
-              <Pressable onPress={openModelSheet} disabled={!online}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: c.line, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 10, opacity: online ? 1 : 0.45 }}>
+              {/* Open offline too: it is where the chat's computer, folder and plan are read. */}
+              <Pressable onPress={openModelSheet}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: c.line, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 10 }}>
                 <Text mono numberOfLines={1} style={{ fontSize: 11.5, color: c.text2 }}>{[modelLabel || '…', effortLabel].filter(Boolean).join(' · ')}</Text>
                 <Icon name="expand_more" size={14} color={c.text2} />
               </Pressable>

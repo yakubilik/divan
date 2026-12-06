@@ -405,6 +405,7 @@ const en = {
   prefillsPage: 'Pre-fills the sign-in page.',
   ranCommands: 'Ran {n} commands',
   ranSearches: 'Ran {n} searches',
+  ranCommand: 'Ran 1 command', ranSearch: 'Ran 1 search', ranTool: 'Ran 1 tool',
   returning: 'Returning…',
   skillsWhere: "Skills are written to the account's folder.",
   toolInput: 'Input',

@@ -440,7 +440,8 @@ export function ToolGroup({ items }: { items: { key: string; data: any; result?:
   const running = items.some((i) => !i.result);
   const allBash = items.every((i) => i.data.tool === 'Bash');
   const allSearch = items.every((i) => SEARCH_TOOLS.has(i.data.tool));
-  const label = allBash ? T('ranCommands', { n: items.length }) : allSearch ? T('ranSearches', { n: items.length }) : T('ranTools', { n: items.length });
+  const one = items.length === 1;
+  const label = T(allBash ? (one ? 'ranCommand' : 'ranCommands') : allSearch ? (one ? 'ranSearch' : 'ranSearches') : one ? 'ranTool' : 'ranTools', { n: items.length });
   return (
     <View style={{ gap: 12 }}>
       <Pressable onPress={() => setOpen((o) => !o)} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 }}>
