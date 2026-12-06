@@ -318,7 +318,10 @@ group('behind the tunnel, the Access sign-in pairs an empty browser');
     signedIn.getState().order[0] === HOME && saved.length === 1 && saved[0].token === 'signed-in-token'
     && saved[0].device_id === 'dev9', JSON.stringify(saved));
   ok('and is dialled at once', sockets.some((s) => s.url.includes('token=signed-in-token')));
-  answer = { ok: false, status: 404, json: async () => ({ error: 'not_here' }) };
+  // Its greeting renames the computer and saves the list again; let that land
+  // before the store is cleared, or a slow machine writes it into the next case.
+  await until(() => signedIn.getState().hosts[HOME]?.cfg.name === 'Mac');
+  answer ={ ok: false, status: 404, json: async () => ({ error: 'not_here' }) };
   store.clear();
   const refused = await reload(7);
   refused.getState().boot();
