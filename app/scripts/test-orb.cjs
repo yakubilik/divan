@@ -157,7 +157,8 @@ const spinners = (markup) => (markup.match(/border-top-color|borderTopColor/g) |
 const src = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 const PLACES = [
   ['app/talk.tsx', /<AgentOrb state=\{orb\} size=\{64\}/, /const orb = orbOfTalk\(phase\)/],
-  ['app/chat/[id].tsx', /orb=\{item\.data\.orb\}/, /orbOfTool\(lastTool\.data\.tool\)/],
+  // A chat's turn at work is the agent's pulsing avatar, not an orb (test-working-avatar.cjs).
+  ['app/chat/[id].tsx', /case 'working': return <WorkingAvatar /],
   ['app/chat/index.tsx', /<AgentOrb state=\{orbOfCount\(bg\.count\)\}/, /<AgentOrb state="working" label=\{statusLine\(chat, T\)\}/],
   ['app/dashboard.tsx', /<AgentOrb state=\{orbOfCount\(rows\.length\)\} label=\{T\('cmWorkingNow'\)\}/],
   ['app/terminal.tsx', /<AgentOrb state=\{orbOfCount\(working\)\}/, /c\.status === 'running' \? <AgentOrb state="working"/],
