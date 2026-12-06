@@ -80,23 +80,31 @@ async def rpc(path, body, *, method="POST", at="/rpc"):
     return answer["data"] if answer["type"] == "ok" else {"error": answer["data"]["code"]}
 
 
-def persons_daemon(monkeypatch, tmp_path, home: Path):
+@pytest.fixture()
+def persons_daemon(monkeypatch, tmp_path):
     """A person's own daemon with `board_home` set, asked as a phone asks it."""
-    monkeypatch.setattr(servermod, "DB_PATH", tmp_path / "person.sqlite")
-    cfg = Config.load()
-    cfg.refresh_tunnel()
-    cfg.demo, cfg.board_home = True, str(home)
-    srv = Server(cfg)
+    made = []
 
-    async def ask(typ, data=None):
-        sent = []
+    def make(home: Path):
+        monkeypatch.setattr(servermod, "DB_PATH", tmp_path / "person.sqlite")
+        cfg = Config.load()
+        cfg.refresh_tunnel()
+        cfg.demo, cfg.board_home = True, str(home)
+        srv = Server(cfg)
+        made.append(srv)
 
-        async def send_to(ws, payload, **kw):
-            sent.append(payload)
-        srv.send_to = send_to
-        await srv._dispatch(None, None, {"id": 1, "type": typ, "data": data or {}})
-        return sent[0]["data"] if sent[0]["type"] == "ok" else {"error": sent[0]["data"]["code"]}
-    return srv, ask
+        async def ask(typ, data=None):
+            sent = []
+
+            async def send_to(ws, payload, **kw):
+                sent.append(payload)
+            srv.send_to = send_to
+            await srv._dispatch(None, None, {"id": 1, "type": typ, "data": data or {}})
+            return sent[0]["data"] if sent[0]["type"] == "ok" else {"error": sent[0]["data"]["code"]}
+        return srv, ask
+    yield make
+    for srv in made:
+        srv.db._c.close()               # as `world` closes its own
 
 
 # ── 1 ────────────────────────────────────────────────────────────────────────
@@ -162,11 +170,11 @@ def test_one_socket_per_member_that_names_only_them(door, people, monkeypatch, c
 # ── 2 ────────────────────────────────────────────────────────────────────────
 
 def test_a_persons_daemon_answers_from_the_admins_board_in_their_name(
-        world, door, monkeypatch, tmp_path):                     # noqa: F811
+        world, door, persons_daemon, monkeypatch, tmp_path):     # noqa: F811
     async def main():
         async with opened(door) as folder:
             product = world.board.create_project("Divan", repos=[str(world.root / "divan")])
-            srv, ask = persons_daemon(monkeypatch, tmp_path, folder / f"{ME}.sock")
+            srv, ask = persons_daemon(folder / f"{ME}.sock")
             assert srv.host_info()["board"] == "relay" and world.srv.cfg.board_home == ""
             # Whatever the request says about its sender is not read.
             liar = {"key": "yakup", "name": "Yakup", "admin": True, "created_by": "yakup", "who": "yakup",
@@ -253,7 +261,7 @@ def test_the_six_types_pass_and_every_other_is_refused_twice(world, door):   # n
 # ── 4 ────────────────────────────────────────────────────────────────────────
 
 @mac_only
-def test_the_system_refuses_a_socket_whose_acl_names_somebody_else(world, door, monkeypatch, tmp_path):  # noqa: F811
+def test_the_system_refuses_a_socket_whose_acl_names_somebody_else(door, persons_daemon):
     """This process owns both sockets, as the admin does, so it is first put
     where a person stands: the owner's bits are taken off, and what is left is
     the ACL the door set. Then it may use the one that names its user, and the
@@ -270,9 +278,9 @@ def test_the_system_refuses_a_socket_whose_acl_names_somebody_else(world, door, 
                 subprocess.run, [sys.executable, "-c", probe, str(folder / f"{name}.sock")],
                 capture_output=True, text=True)).stdout.strip() for name in (ME, OTHER)}
             assert got == {ME: "in", OTHER: "PermissionError"}
-            _, mine = persons_daemon(monkeypatch, tmp_path, folder / f"{ME}.sock")
+            _, mine = persons_daemon(folder / f"{ME}.sock")
             assert "items" in await mine("board.snapshot")
-            _, theirs = persons_daemon(monkeypatch, tmp_path, folder / f"{OTHER}.sock")
+            _, theirs = persons_daemon(folder / f"{OTHER}.sock")
             assert await theirs("board.snapshot") == {"error": "board_unreachable"}
     run(main())
 
@@ -280,10 +288,10 @@ def test_the_system_refuses_a_socket_whose_acl_names_somebody_else(world, door, 
 # ── 5 ────────────────────────────────────────────────────────────────────────
 
 def test_the_admins_daemon_stopped_is_board_unreachable_until_it_is_back(
-        door, monkeypatch, tmp_path):
+        door, persons_daemon):
     async def main():
         path = Path(door.srv.cfg.board_door) / f"{ME}.sock"
-        _, ask = persons_daemon(monkeypatch, tmp_path, path)
+        _, ask = persons_daemon(path)
 
         async def fails_in() -> float:
             t = time.monotonic()
