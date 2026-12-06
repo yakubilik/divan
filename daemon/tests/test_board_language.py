@@ -16,9 +16,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from board_world import run, world  # noqa: F401
 
 from divan import ustabasi as u
+from divan.divan import Err, file_with_ustabasi
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -74,6 +76,8 @@ def test_every_filing_path_files_under_the_ticket_title(world):
             item = await agent_item(world, ticket_title=ENGLISH)
             got = await world.call(typ, {key: item["id"], "column": "in_progress"})
             assert got["error"] is None, got
+            if typ == "divan.card.move":        # there, and empty, when all is well
+                assert got["code"] is None
             title, card = tickets(world)[-1]
             assert title == ENGLISH
             # The human face stands in for a missing goal and done criterion
@@ -102,6 +106,10 @@ def test_no_english_title_is_refused_and_nothing_is_filed(world):
         assert (got["code"], got["card"]["column"], got["card"]["ustabasi_id"]) == (
             "needs_english_title", "in_progress", None)
         assert got["error"] and tickets(world) == []
+        # The filer refuses by itself, whoever calls it.
+        with pytest.raises(Err) as refused:
+            await file_with_ustabasi(world.board, item["id"])
+        assert refused.value.code == "needs_english_title" and tickets(world) == []
         # Given one, the same move files it.
         await world.call("board.item.update", {"item_id": item["id"], "ticket_title": ENGLISH})
         assert (await world.call("board.item.move", move))["item"]["ticket"] == 1
