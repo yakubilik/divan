@@ -794,8 +794,10 @@ group('a sentence in the bar starts a chat on the page it was typed on');
       .every((word) => settled.includes(word)),
     ['this computer', 'Opus 5', 'high', 'default', 'projects/quire']
       .filter((w) => !settled.includes(w)).join(', '));
+  // Counted by the chips' own title: the box under them has a button that
+  // opens something too (its + menu).
   ok('…and every one of them can be pressed for the list behind it',
-    (settled.match(/aria-expanded="false"/g) ?? []).length === 5
+    (settled.match(/aria-expanded="false" title="[^"]* — press to change"/g) ?? []).length === 5
     && /Account — press to change/.test(settled) && /Model — press to change/.test(settled));
   ok('…while the question beside it is still open: one corner, both kinds',
     withChat.includes('Use the live ones now') && withChat.includes('asks you'));

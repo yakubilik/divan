@@ -76,7 +76,7 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
   const listeners = [];
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.method) { for (const l of listeners) l(msg); return; }
+    if (msg.method) { for (const l of [...listeners]) l(msg); return; }
     const w = waiting.get(msg.id);
     if (!w) return;
     waiting.delete(msg.id);
@@ -160,8 +160,16 @@ export async function launch(name, { harness = 'scripts/walk-harness.tsx', boot 
     if (tall > height) await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
   }
   const drain = () => { const p = problems; problems = []; return p; };
+  /** The page's next `method` event (`Page.fileChooserOpened`…), or null if
+   *  none comes within `ms`. Ask before doing what fires it. */
+  const next = (method, ms = 5000) => new Promise((done) => {
+    const heard = (msg) => { if (msg.sessionId === sessionId && msg.method === method) { stop(); done(msg.params); } };
+    const timer = setTimeout(() => { stop(); done(null); }, ms);
+    const stop = () => { clearTimeout(timer); listeners.splice(listeners.indexOf(heard), 1); };
+    listeners.push(heard);
+  });
   const close = () => { ws.close(); browser.kill(); server.close(); };
-  return { page, evaluate, settle, size, cold, reload, shot, drain, close, origin, build };
+  return { page, evaluate, settle, size, cold, reload, shot, drain, next, close, origin, build };
 }
 
 export function checker() {
