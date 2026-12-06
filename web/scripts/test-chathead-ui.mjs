@@ -65,7 +65,7 @@ try {
     ok('the head is the chat’s name (and its product’s), Details, the menu and the X — none of the chat’s settings',
       JSON.stringify(l.buttons) === JSON.stringify(['Webhook retry policy', 'Details', 'Chat menu', 'Close chat']) && !l.settings,
       JSON.stringify(l.buttons));
-    ok('…which are under the message box instead', l.below === 'account_id,model,effort,perm_mode,cwd,limits', l.below);
+    ok('…which are under the message box instead', l.below === 'model,limits', l.below);
     ok('an X labelled Close chat sits right after the menu, on its line, the same size, not overlapping it, inside the window',
       l.adjacent && l.title === 'Close chat' && l.x.l >= l.menu.r - 0.5 && Math.abs(l.x.h - l.menu.h) < 1 && Math.abs(l.x.t - l.menu.t) < 1
         && l.x.r <= l.width && l.page <= l.width,
