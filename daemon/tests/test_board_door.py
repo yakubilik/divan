@@ -654,3 +654,145 @@ def test_a_socket_answers_only_its_persons_own_processes(door, monkeypatch, capl
             assert b'"type": "ok"' in await ask(mine)
             assert not door.opened[OTHER].server.server_state.total_requests
     run(main())
+
+
+# ── 12: the company's products on a person's daemon ─────────────────────────
+
+def clone(path: Path, origin: str) -> None:
+    """A clone as far as `boarddoor.clones` looks: a git folder and its origin."""
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    subprocess.run(["git", "-C", str(path), "remote", "add", "origin", origin], check=True)
+
+
+@pytest.fixture()
+def products(world):                                                # noqa: F811
+    """The admin's two products, the way this Mac's are: one repository each
+    checked out in the projects folder, and Gri Koc with a second one."""
+    (world.root / "navi").mkdir()
+    divan = world.board.create_project("Divan", repos=[str(world.root / "divan")])
+    gri = world.board.create_project("Gri Koc Navigasyon", slug="grikoc",
+                                     repos=[str(world.root / "grikoc"), str(world.root / "navi")])
+    return divan, gri
+
+
+async def listed(ask) -> dict:
+    return {p["id"]: p for p in (await ask("divan.projects"))["projects"]}
+
+
+def test_a_persons_daemon_has_the_companys_products_and_files_chats_in_their_clones(
+        world, door, products, persons_daemon, tmp_path):            # noqa: F811
+    divan, gri = products
+
+    async def main():
+        async with opened(door) as folder:
+            srv, ask = persons_daemon(folder / f"{ME}.sock")
+            mine = tmp_path / "mine"
+            clone(mine / "grikoc-dark", "/opt/repos/grikoc.git")
+            clone(mine / "navi-login", "git@github.com:grikocnavigasyon/navi.git")
+            clone(mine / "theirs", "/opt/repos/theirs.git")
+            srv.cfg.allowed_roots = [str(mine)]
+            await srv.sync_company()
+            got = await listed(ask)
+            assert {(p["slug"], p["key"], p["name"], p["company"]) for p in got.values()} == {
+                ("divan", divan["key"], "Divan", True), ("grikoc", gri["key"], "Gri Koc Navigasyon", True)}
+            assert set(got) == {divan["id"], gri["id"]}, "the admin's ids, and no holding place"
+            assert sorted(got[gri["id"]]["repos"]) == [str(mine / "grikoc-dark"), str(mine / "navi-login")]
+            assert {p["id"] for p in (await ask("divan.snapshot"))["projects"]} == set(got)
+            db = srv.db
+            worked = db.create_chat(cwd=str(mine))
+            for _ in range(2):
+                db.append_event(worked["id"], "tool.use",
+                                {"tool": "Edit", "input": {"file_path": str(mine / "grikoc-dark" / "x.py")}})
+            db.file_chat(worked["id"])
+            assert db.get_chat(worked["id"])["project_id"] == gri["id"]
+            assert db.get_chat(db.create_chat(cwd=str(mine / "theirs"))["id"])["project_id"] == ""
+            # A chat filed before its clone was there is filed once it is.
+            late = db.create_chat(cwd=str(mine / "grikoc-late"))
+            assert db.get_chat(late["id"])["project_id"] == ""
+            clone(mine / "grikoc-late", "https://github.com/yakubilik/grikoc")
+            await srv.sync_company()
+            assert db.get_chat(late["id"])["project"] == "Gri Koc Navigasyon"
+            # Off: nothing is asked, and nothing more is written.
+            srv.cfg.board_home = ""
+            world.board.create_project("Later", repos=[])
+            await srv.sync_company()
+            assert set(await listed(ask)) == {divan["id"], gri["id"]}
+    run(main())
+
+
+def test_only_repository_names_cross_the_socket(world, door, products):     # noqa: F811
+    divan, gri = products
+    world.board.update_project(gri["id"], repos=[str(world.root / "grikoc"), str(world.root / "navi"),
+                                                 str(world.root / "grikoc" / "api")])
+
+    async def main():
+        async with opened(door) as folder:
+            answer = await rpc(folder / f"{ME}.sock", {"type": "board.snapshot", "data": {}})
+        said = json.dumps(answer)
+        assert str(world.root) not in said and str(world.tmp) not in said
+        repos = {p["slug"]: p["repos"] for p in answer["projects"]}
+        assert repos == {"divan": ["divan"], "grikoc": ["grikoc", "navi"], "unfiled": []}
+    run(main())
+
+
+def test_the_companys_products_are_read_only_on_a_persons_daemon(
+        world, door, products, persons_daemon, tmp_path):            # noqa: F811
+    divan, gri = products
+
+    async def main():
+        async with opened(door) as folder:
+            srv, ask = persons_daemon(folder / f"{ME}.sock")
+            srv.cfg.allowed_roots = [str(tmp_path)]
+            await srv.sync_company()
+            for change in ({"name": "Mine"}, {"repos": [str(tmp_path)]}, {"archived": True}):
+                assert await ask("divan.project.update", {"project": gri["id"], **change}) == {
+                    "error": "company_project"}
+            assert await ask("divan.project.create", {"name": "Gri Koc", "slug": "grikoc"}) == {
+                "error": "bad_project"}
+            assert world.board.get_project(gri["id"])["name"] == "Gri Koc Navigasyon"
+            assert (await listed(ask))[gri["id"]]["name"] == "Gri Koc Navigasyon"
+    run(main())
+
+
+def test_a_product_of_the_persons_own_keeps_its_slug_and_key(
+        world, door, products, persons_daemon, tmp_path):            # noqa: F811
+    divan, gri = products
+
+    async def main():
+        async with opened(door) as folder:
+            srv, ask = persons_daemon(folder / f"{ME}.sock")
+            srv.cfg.allowed_roots = [str(tmp_path)]
+            own = srv.db.divan.create_project("My grikoc", slug="grikoc")
+            await srv.sync_company()
+            got = await listed(ask)
+            assert set(got) == {own["id"], divan["id"]}
+            assert (got[own["id"]]["name"], got[own["id"]]["company"]) == ("My grikoc", False)
+    run(main())
+
+
+def test_the_last_seen_products_stay_while_the_socket_is_down(
+        world, door, products, persons_daemon, tmp_path, caplog):   # noqa: F811
+    divan, gri = products
+
+    async def main():
+        path = Path(door.srv.cfg.board_door) / f"{ME}.sock"
+        srv, ask = persons_daemon(path)
+        srv.cfg.allowed_roots = [str(tmp_path)]
+        await srv.sync_company()
+        assert not await listed(ask), "never answered: nothing to show"
+        async with opened(door):
+            await srv.sync_company()
+        caplog.clear()
+        await srv.sync_company()
+        await srv.sync_company()
+        assert set(await listed(ask)) == {divan["id"], gri["id"]}
+        assert caplog.text.count("the company's products: the company board") == 1, "once an outage"
+        world.board.update_project(gri["id"], name="Navi")
+        world.board.update_project(divan["id"], archived=True)
+        async with opened(door):
+            await srv.sync_company()
+        got = await listed(ask)
+        assert set(got) == {gri["id"]} and got[gri["id"]]["name"] == "Navi"
+        # Archived, not deleted: a chat filed under it keeps its name.
+        assert srv.db.divan.get_project(divan["id"])["archived"]
+    run(main())

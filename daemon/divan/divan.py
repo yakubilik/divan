@@ -319,7 +319,11 @@ CREATE TABLE IF NOT EXISTS projects (
   key TEXT DEFAULT '',
   -- the number the next card on this product gets. Only ever goes up: a
   -- number said out loud once is never somebody else's.
-  next_seq INTEGER DEFAULT 1
+  next_seq INTEGER DEFAULT 1,
+  -- 1 on a person's daemon of a shared Mac for the company's product, copied
+  -- from the admin's board (`Board.adopt_company`): read-only here, and kept
+  -- as the admin's says it is.
+  company INTEGER DEFAULT 0
 );
 -- A product may be several repositories, and a repository belongs to one
 -- product. Kept beside the project rather than on it so that "which project is
@@ -486,7 +490,7 @@ ADDED_COLUMNS = {
     "projects": (("summary", "TEXT DEFAULT ''"), ("kind", "TEXT DEFAULT ''"),
                  ("started_at", "REAL"), ("hidden", "INTEGER DEFAULT 0"),
                  ("stage", "TEXT DEFAULT ''"), ("key", "TEXT DEFAULT ''"),
-                 ("next_seq", "INTEGER DEFAULT 1")),
+                 ("next_seq", "INTEGER DEFAULT 1"), ("company", "INTEGER DEFAULT 0")),
 }
 
 
@@ -670,6 +674,25 @@ def key_for(slug: str, taken) -> str:
         if candidate not in taken:
             return candidate
     raise ValueError("no free key for this project")                # pragma: no cover
+
+
+#: A repository's name as the company's mirrors carry it (`/opt/repos/<name>.git`),
+#: and as a production request names it (`golive`).
+REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+def repo_names(paths: list[str], under: str) -> list[str]:
+    """The names of the repositories at `paths` that are checked out right in
+    `under`: `<under>/<name>` is `name`, the way a production request's
+    repository is found the other way round (`golive.sync`). Anything deeper
+    or elsewhere has no name a mirror could carry."""
+    under = repo_path(under)
+    out = []
+    for path in paths:
+        head, _, name = repo_path(path).rpartition("/")
+        if under and head == under and REPO_NAME.match(name) and name not in out:
+            out.append(name)
+    return out
 
 
 def project_key(value) -> str:
@@ -2197,6 +2220,7 @@ class Board:
                 "started_at": r["started_at"], "stage": r["stage"] or "",
                 "sort": r["sort"],
                 "archived": bool(r["archived"]), "hidden": bool(r["hidden"]),
+                "company": bool(r["company"]),
                 "repos": repos,
                 "created_at": r["created_at"], "updated_at": r["updated_at"]}
 
@@ -2367,7 +2391,7 @@ class Board:
             "pulls": pulls_of([path for p in projects for path in p["repos"]]),
         }
 
-    def company(self) -> tuple[list[dict], list[dict]]:
+    def company(self, under: str = "") -> tuple[list[dict], list[dict]]:
         """What the company board draws: every product, and the cards on them.
 
         The holding place comes last, flagged `hidden`: a production request
@@ -2375,6 +2399,11 @@ class Board:
         somewhere the admin can see it. Done reaches back as far as on
         `snapshot` (`DONE_WINDOW_S`): the column is this month's, and the
         rest of a product's finished work is history rather than a board.
+
+        Each product's `repos` are the names of its repositories, never their
+        paths (`repo_names`, with `under` the folder they are checked out in):
+        a person's daemon reads them to know which of its clones are the
+        product's (`adopt_company`).
         """
         shown = self.list_projects() + [self.unfiled_project()]
         ids = {p["id"] for p in shown}
@@ -2383,7 +2412,65 @@ class Board:
                  if c["project_id"] in ids
                  and (c["column"] != "done" or (c["moved_at"] or 0) >= recent)]
         return ([{"id": p["id"], "key": p["key"], "name": p["name"], "slug": p["slug"],
-                  "hidden": p["hidden"]} for p in shown], cards)
+                  "summary": p["summary"], "kind": p["kind"], "sort": p["sort"],
+                  "hidden": p["hidden"], "repos": repo_names(p["repos"], under)}
+                 for p in shown], cards)
+
+    def adopt_company(self, products: list[dict], clones: dict[str, list[str]]) -> bool:
+        """The company's products, as this board's read-only copies: what a
+        person's daemon on a shared Mac makes of what its board socket says
+        (`Server.sync_company`), so its home page lists them and its chats are
+        filed under them. True when anything changed.
+
+        Same id, slug and key as on the admin's board, so every screen and
+        every chat here names the product the company board does. Their
+        folders are this person's own clones of the product's repositories:
+        `clones` is repository name -> paths here. A product the admin no
+        longer has is archived rather than deleted, so a chat filed under it
+        keeps its name. One that would take the slug or key of a product of
+        this daemon's own is left out, and that product stays as it is.
+        """
+        changed, seen = False, set()
+        with self._lock:
+            for p in products:
+                seen.add(p["id"])
+                row = self._c.execute("SELECT * FROM projects WHERE id=?", (p["id"],)).fetchone()
+                if row is not None and not row["company"]:
+                    continue
+                said = {k: p[k] for k in ("name", "slug", "key", "summary", "kind", "sort")}
+                try:
+                    if row is None:
+                        now = time.time()
+                        self._c.execute(
+                            "INSERT INTO projects (id, name, slug, key, summary, kind, sort,"
+                            " archived, hidden, company, created_at, updated_at)"
+                            " VALUES (:id, :name, :slug, :key, :summary, :kind, :sort,"
+                            " 0, 0, 1, :now, :now)", {**said, "id": p["id"], "now": now})
+                        changed = True
+                    elif row["archived"] or any(row[k] != v for k, v in said.items()):
+                        sets = ",".join(f"{k}=:{k}" for k in said)
+                        self._c.execute(f"UPDATE projects SET {sets}, archived=0, updated_at=:now"
+                                        " WHERE id=:id", {**said, "id": p["id"], "now": time.time()})
+                        changed = True
+                except sqlite3.IntegrityError:
+                    continue
+                paths = sorted({repo_path(x) for name in p["repos"] for x in clones.get(name, ())} - {""})
+                have = sorted(r[0] for r in self._c.execute(
+                    "SELECT path FROM project_repos WHERE project_id=?", (p["id"],)))
+                if paths != have:
+                    self._c.execute("DELETE FROM project_repos WHERE project_id=?", (p["id"],))
+                    self._c.executemany("INSERT OR IGNORE INTO project_repos (project_id, path)"
+                                        " VALUES (?,?)", [(p["id"], x) for x in paths])
+                    changed = True
+            for row in self._c.execute(
+                    "SELECT id FROM projects WHERE company=1 AND archived=0").fetchall():
+                if row["id"] not in seen:
+                    self._c.execute("UPDATE projects SET archived=1, updated_at=? WHERE id=?",
+                                    (time.time(), row["id"]))
+                    changed = True
+            if changed:
+                self._commit()
+        return changed
 
     def _agent_view(self, card: dict, machine: str, project: str) -> dict:
         """An agent at work right now, as a line on a dashboard: who is doing

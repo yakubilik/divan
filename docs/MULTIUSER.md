@@ -263,6 +263,16 @@ board comes to them through a socket each, and nothing else of the admin's does.
 - **Behind a socket** are six requests: read the board, read an item, create,
   edit and move one, comment. Answering the agent and deciding production
   requests are refused there, and refused once more by the board's own rights.
+- **The company's products** come through the same socket. Every 30 seconds a
+  person's daemon reads the board and keeps each product as its own read-only
+  copy, with the admin's id, slug, key and name, so their home page lists it and
+  their chats are filed under it. What crosses for each product is the names of
+  its repositories (`<projects>/<name>` on the admin's side is `name`), never a
+  path; on the person's side the product's folders are their clones whose
+  `origin` ends in such a name, a clone of `/opt/repos/<name>.git` included. A
+  product changes only on the admin's daemon: a rename there reaches everybody
+  within the half minute, and while the admin's daemon is stopped the products
+  stay as last seen.
 
 A socket is served by the same process as the admin's phones and agents, so what
 one person can take of it is fixed, whatever their processes send. Every limit is
