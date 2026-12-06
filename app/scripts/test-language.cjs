@@ -111,6 +111,13 @@ async function main() {
   check('System on an English phone: English', I.activeLang() === 'en' && I.locale() === 'en-US');
   check('a setting resolves without the phone', I.resolveLang('system', 'tr') === 'tr' && I.resolveLang('en', 'tr-TR') === 'en'
     && I.resolveLang('tr', 'en-US') === 'tr' && I.resolveLang('system', 'trk') === 'en');
+  I.setComputerLang('tr');
+  check('System on an English phone follows the computer\'s default', I.activeLang() === 'tr');
+  I.setLangPref('en');
+  check('a person who chose English still sees English', I.activeLang() === 'en');
+  I.setLangPref('system');
+  I.setComputerLang('de');
+  check('a computer with no default (or one it cannot read) leaves the phone\'s language', I.activeLang() === 'en');
   check('a stored value that is not a setting is read as System',
     (I.setLangPref('xx'), I.langPref() === 'system') && !I.isLangPref('de') && I.isLangPref('tr'));
 

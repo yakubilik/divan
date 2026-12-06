@@ -34,7 +34,6 @@ const en = {
   deleteGroup: 'Delete group', deleteGroupBody: 'Chats are kept; they only leave the group.', couldNotOpen: "Couldn't open",
   // new chat / settings sheet
   newChat: 'New chat', tool: 'TOOL', model: 'MODEL', effort: 'EFFORT', permMode: 'PERMISSION MODE', folder: 'Folder', group: 'Group',
-  startChat: 'Start chat', couldNotStart: "Couldn't start", noFolders: 'No folders under the allowed roots.',
   bypassAuth: 'Authenticate for bypass mode',
   chatSettings: 'Chat settings', titleLabel: 'TITLE', limits: 'LIMITS', maxTurns: 'Max turns', maxBudget: 'Max $ / turn',
   budgetClaudeOnly: 'Budget is Claude-only', sessionInfo: 'Session: {id} · Total ${cost} · The session is kept when model/mode change.',
@@ -86,6 +85,10 @@ const en = {
   wgServings: 'Servings', wgIngredients: 'Ingredients', wgSteps: 'Steps',
   wgViewAll: 'View all {n} steps', wgShowLess: 'Show less',
   wgHighLow: 'H {h} · L {l}', wgFeels: 'Feels like {t}', wgPick: 'Pick', wgOther: 'Other',
+  wgTimerStart: 'Start a {t} timer', wgTimerPause: 'Pause the timer, {t} left', wgTimerResume: 'Resume the timer, {t} left',
+  wgTimerAgain: 'Timer done. Start it again', wgTimerDone: 'Done', wgTimerReset: 'Reset the timer', wgTimerFinishedStep: 'Step {n}: timer finished',
+  wgFewer: 'Fewer servings', wgMore: 'More servings', wgExitCooking: 'Leave cooking mode',
+  wgStartCooking: 'Start cooking', wgStepOf: 'Step {n} of {total}', wgDone: 'Done', wgChart: 'Chart',
   loginTypeThisCode: 'Type this code on the page',
   creatingAccount: 'Adding\u2026',
   pickMethod: 'Choose how this account signs in.', otherWay: 'Another way', continueBtn: 'Continue',
@@ -218,7 +221,7 @@ const en = {
   // audit: language-data — each language is named in its own words in the language picker
   langTr: 'Türkçe',
   // audit: end-language-data
-  langNote: 'System follows this browser. Words other than English come from the computer\'s language pack.',
+  langNote: 'System follows this browser, unless the computer names a language. Words other than English come from the computer\'s language pack.',
   langNoPack: 'No computer has given this browser a Turkish pack yet, so the panel stays in English.',
   // errors whose daemon text names the specific thing: English keeps the
   // daemon's own words, another language reads these (see ERR_GENERAL)
@@ -281,7 +284,6 @@ const en = {
   // ── the panel's own copy, by the file that shows it ──────────────────────
   // App.tsx
   appInTheComposer: 'in the Composer',
-  appNewChatWithEvery: 'New chat with every option',
   appEveryProduct: 'every product',
   appTheComputers: 'the computers',
   appTheButtonOnThe: 'the button on the line',
@@ -425,7 +427,6 @@ const en = {
   composerProjectFixedToThis: 'Project: {v1}, fixed to this project',
   composerNoProjectOnAny: 'No project on any machine yet.',
   composerLowQuota: 'low quota',
-  composerMoreOptions: 'More options',
   composerSearchChatsFoldersAnd: 'Search chats, folders and commands',
   composerStartingAChat: 'starting a chat…',
   composerBackToTheDefault: '{name} back to the default',
@@ -508,26 +509,10 @@ const en = {
   micDictate: 'Dictate',
   micFetchingTheSpeechModel: 'Fetching the {langName} speech model. This happens once, and then it runs on this computer.',
   micListening: 'Listening…',
-  // components/NewChat.tsx
-  newChatCouldNotOpenThe: 'Could not open the chat',
-  newChatChatWith: 'Chat with {v1}',
-  newChatWillOpenOnIt: '{v1} will open on it',
-  newChatCodexAppServer: 'codex app-server',
+  // the New chat keys still in use (Preferences, Projects)
   newChatNotInstalled: 'not installed',
-  newChatAPlainChatWith: 'a plain chat, with this computer\'s usual instructions',
-  newChatProject: 'project',
-  newChatReadingAgents: 'Reading agents…',
-  newChatCouldNotFetchThe: 'Could not fetch the model list — the computer may be offline',
-  newChatThisModelHasNo: 'this model has no effort setting',
-  newChatBypassSkipsThePermission: 'bypass skips the permission questions. The dangerous-command list still asks, even here.',
   newChatProjectFolder: 'Project folder',
   newChatSearchFolders: 'Search folders',
-  newChatFolders: 'folders',
-  newChatRecent: 'Recent',
-  newChatTheFolderListIs: 'The folder list is empty',
-  newChatAdvanced: 'Advanced',
-  newChatCapsApplyToEach: 'caps apply to each request',
-  newChatOpening: 'Opening…',
   // components/Palette.tsx
   paletteNewChatHere: 'new chat here',
   paletteCommands: 'Commands',
@@ -892,6 +877,9 @@ const en = {
   // lib/notice.ts
   noticeNeedsAnAnswer: 'Needs an answer',
   noticeFailed: 'Failed',
+  // lib/task-row.ts: the pill on a finished ticket's row in a chat; the row's
+  // other words are the notice's and the timeline's own keys.
+  trCompleted: 'Completed',
   // lib/overview.ts
   overviewHasBeenQuietFor: '{machine} has been quiet for {ago}.',
   overviewWhatItLastSaid: ' What it last said is still below.',
@@ -1018,8 +1006,6 @@ const en = {
   shellPanel: 'Panel',
   shellProjects: 'Projects',
   shellComputers: 'Computers',
-  shellSessions: 'Sessions',
-  shellGeneral: 'General',
   // lib/signin.ts
   signinTheSignInDid: 'The sign-in did not complete.',
   signinThatCodeDidNot: 'That code did not work. Check the newest email from Claude and try again.',
@@ -1674,6 +1660,7 @@ const en = {
   updateAnUpdateIsA: 'An update is a pull on a computer: the daemon it runs and the panel it serves,\n              moved together. Pair one under Machines and it appears here with what it is\n              running.',
   updateNothingUpdatesByItself: 'nothing updates by itself · the button on each card is the whole of it',
   updateComputer: '{length} computer{v1}',
+  machinesAll: 'All',
   updateWhatEachComputerIs: 'What each computer is running, and whether it matches origin/main. The daemon and the panel are updated together — the panel is build output and would otherwise sit behind the daemon serving it.',
   updateEachCardWasRead: 'each card was read from its own computer, one at a time',
   updateChatRunning: '{busy} chat{v1} running',
@@ -1893,6 +1880,8 @@ const en = {
   fleetApprovalResolved: 'approval {decision}',
   fleetTurnError: 'error · {message}',
   errNothingToSend: 'Nothing to send',
+  // Under the first message of a chat about a product with no repository (`lib/tell.ts`).
+  aboutProject: '(This is about {project}.)',
   errNoComputerPaired: 'No computer is paired',
   errNoChatDefaultsYet: '{name} has not said what it can open a chat on yet',
   decisionAllow: 'allow',
@@ -1960,7 +1949,6 @@ const en = {
   wordLocal: 'local',
   wordRunningEllipsis: 'running…',
   startNumber: 'start #{n}',
-  subSignIns: 'Sign-ins',
   stageIdea: 'idea',
   stageBuild: 'build',
   stageBeta: 'beta',
@@ -2002,15 +1990,18 @@ export type Key = keyof typeof en;
  *  one key at a time.
  *
  *  The setting is kept in this browser (`rac.lang`); `system` follows the
- *  browser's own language (`navigator.language`). */
+ *  computer's `default_lang` when it has one (`rac.langDefault`, kept so the
+ *  next load opens in it), else the browser's own language (`navigator.language`). */
 export type Lang = 'en' | 'tr';
 export type LangPref = 'system' | Lang;
 export const LANG_PREFS: LangPref[] = ['system', 'en', 'tr'];
 export const LANG_LABEL: Record<LangPref, Key> = { system: 'langSystem', en: 'langEn', tr: 'langTr' };
 const LANG_KEY = 'rac.lang';
+const DEFAULT_KEY = 'rac.langDefault';
 const PACK = 'web/i18n';
 
 let pref: LangPref = readPref();
+let computer: Lang | null = readDefault();
 // Only a browser's: Node has a `navigator` of its own, whose language is the
 // machine's, and a test run must not change language with the computer it is on.
 let browser: string = (typeof window !== 'undefined' && window.navigator?.language) || 'en';
@@ -2023,6 +2014,15 @@ function readPref(): LangPref {
     return isLangPref(v) ? v : 'system';
   } catch {
     return 'system';
+  }
+}
+
+function readDefault(): Lang | null {
+  try {
+    const v = typeof localStorage !== 'undefined' ? localStorage.getItem(DEFAULT_KEY) : null;
+    return v === 'en' || v === 'tr' ? v : null;
+  } catch {
+    return null;
   }
 }
 
@@ -2056,9 +2056,21 @@ export function setBrowserLocale(tag: string | null | undefined): void {
   langChanged();
 }
 
+/** The computer's `default_lang` (host_info), what `system` opens in when set. */
+export function setComputerLang(v: unknown): void {
+  const next: Lang | null = v === 'en' || v === 'tr' ? v : null;
+  if (next === computer) return;
+  try {
+    if (next) localStorage.setItem(DEFAULT_KEY, next); else localStorage.removeItem(DEFAULT_KEY);
+  } catch { /* private mode: this tab only */ }
+  computer = next;
+  langChanged();
+}
+
 /** The language a setting comes to in this browser. */
-export function resolveLang(p: LangPref = pref, tag: string = browser): Lang {
+export function resolveLang(p: LangPref = pref, tag: string = browser, home: Lang | null = computer): Lang {
   if (p !== 'system') return p;
+  if (home) return home;
   return /^tr(?:[-_]|$)/i.test(tag) ? 'tr' : 'en';
 }
 

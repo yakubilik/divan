@@ -23,6 +23,7 @@ const { R } = require('./render-chat.cjs');
 const root = path.join(__dirname, '..');
 const h = R.React.createElement;
 const W = require(path.join(root, 'src/widgets.ts'));
+const F = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/widgets.json'), 'utf8'));
 const { Widget } = require(path.join(root, 'src/components/widget.tsx'));
 const { buildTimeline } = require(path.join(root, 'src/store.ts'));
 
@@ -191,6 +192,120 @@ check('a long series is cut to what a card draws', cut.labels.length === W.CHART
 const pie = W.chartData({ type: 'pie', labels: 'abcdefghijkl'.split(''), series: [{ values: [9, 1, 8, 1, 7, 1, 6, 1, 5, 1, 4, 1] }] }, 'Rest');
 check('a pie keeps its biggest slices and sums the rest', pie.labels.length === W.PIE_SLICES && pie.labels.at(-1) === 'Rest'
   && pie.series[0].values.reduce((a, v) => a + v, 0) === 45);
+// ── a step timer is read off the clock ──────────────────────────────────────
+{
+  const t0 = 1_000_000;
+  let s = W.timerIdle(300);
+  check('an idle timer says its length', W.timerStatus(s, 300, t0) === 'idle' && W.timerLeft(s, t0) === 300);
+  s = W.timerPress(s, 300, t0);
+  // No ticks for two minutes (a background tab, a pocket): the clock still knows.
+  check('a running timer is where the clock says, ticks or not', W.timerStatus(s, 300, t0 + 125_000) === 'running'
+    && W.timerLeft(s, t0 + 125_000) === 175);
+  s = W.timerPress(s, 300, t0 + 125_000);
+  check('a paused one keeps what was left however long it waits', W.timerStatus(s, 300, t0 + 9e6) === 'paused'
+    && W.timerLeft(s, t0 + 9e6) === 175);
+  s = W.timerPress(s, 300, t0 + 200_000);
+  check('…and resumes from there', W.timerLeft(s, t0 + 200_000) === 175 && W.timerLeft(s, t0 + 300_000) === 75);
+  check('it is done when its end has passed', W.timerStatus(s, 300, t0 + 375_000) === 'done'
+    && JSON.stringify(W.timerSettle(s, t0 + 400_000)) === JSON.stringify({ leftMs: 0, endsAt: null }));
+  const again = W.timerPress(W.timerSettle(s, t0 + 400_000), 300, t0 + 400_000);
+  check('a press on a done one starts it again', W.timerStatus(again, 300, t0 + 400_000) === 'running' && W.timerLeft(again, t0 + 401_000) === 299);
+}
+
+{
+  // Paused and resumed every 400 ms for a minute: no second is gained or lost.
+  let s = W.timerPress(W.timerIdle(300), 300, 0);
+  let at = 0;
+  for (let k = 0; k < 150; k++) { at += 400; s = W.timerPress(s, 300, at); at += 1; s = W.timerPress(s, 300, at); }
+  // 60 s run, 150 ms stood still: 240 s left, not 240 minus up to 150 rounding seconds
+  check('pausing and resuming neither gains nor loses time', W.timerLeft(s, at) === 240 && W.timerLeft(s, at + 239_500) === 1
+    && W.timerStatus(s, 300, at + 240_000) === 'done', String(W.timerLeft(s, at)));
+}
+
+// ── figures and days in the person's language, and only real dates ──────────
+{
+  const compact = (v, loc) => new Intl.NumberFormat(loc, { notation: 'compact', maximumFractionDigits: 1 }).format(v);
+  check('a big figure is short the way the language shortens it',
+    W.shortNumber(12000, 'tr-TR') === compact(12000, 'tr-TR') && W.shortNumber(12000, 'en-GB') === compact(12000, 'en-GB')
+    && W.shortNumber(2500000, 'en-GB') === compact(2500000, 'en-GB') && W.shortNumber(950, 'en-GB') === '950',
+    `${W.shortNumber(12000, 'tr-TR')} ${W.shortNumber(12000, 'en-GB')}`);
+  check('a date with words after it is a label, kept whole', W.whenText('2026-12-05 · Arrive in Rome', 'en-GB', 'date') === '2026-12-05 · Arrive in Rome');
+  check('a date the calendar has not is not rolled over', W.whenText('2026-02-30', 'en-GB', 'day') === '2026-02-30'
+    && W.whenText('2026-12-05T25:00', 'en-GB', 'time') === '2026-12-05T25:00' && W.whenText('2026-13-01', 'en-GB', 'day') === '2026-13-01');
+  check('a real one is written out', W.whenText('2026-12-07', 'en-GB', 'day') === new Date(2026, 11, 7, 12).toLocaleDateString('en-GB', { weekday: 'short' })
+    && W.whenText('2026-12-07T14:00:00', 'en-GB', 'time') === new Date(2026, 11, 7, 14).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
+}
+
+// ── the recipe keeps its timers: the list and cooking mode share them ────────
+{
+  R.words.real();
+  const realNow = Date.now;
+  let NOW = 5_000_000;
+  Date.now = () => NOW;
+  const { RecipeCard } = require(path.join(root, 'src/components/widget-recipe.tsx'));
+  const TRr = require('react-test-renderer');
+  let tree;
+  const [q1, q2] = [console.error, console.warn]; console.error = console.warn = () => {};
+  R.React.act(() => { tree = TRr.create(h(RecipeCard, { input: { title: 'Soup', ingredients: [{ name: 'water' }],
+    steps: [{ text: 'Boil.', timer_seconds: 300 }, { text: 'Stir.', timer_seconds: 60 }] } })); });
+  const timers = () => tree.root.findAll((n) => n.props.testID === 'step-timer' && typeof n.props.onPress === 'function'
+    && typeof n.type !== 'string');
+  const label = (i = 0) => timers()[i].props.accessibilityLabel;
+  const tap = (node) => R.React.act(() => node.props.onPress());
+  const said = (n) => n.children.map((x) => (typeof x === 'string' ? x : said(x))).join('');
+  const byLabel = (text) => tree.root.findAll((n) => typeof n.props.onPress === 'function' && typeof n.type !== 'string'
+    && (n.props.accessibilityLabel === text || said(n) === text))[0];
+  tap(timers()[0]);
+  check('a recipe timer starts', label() === 'Pause the timer, 5:00 left', label());
+  tap(byLabel('Start cooking'));
+  check('cooking mode shows the running timer, not a fresh one', label() === 'Pause the timer, 5:00 left', label());
+  tap(byLabel('Next'));
+  check('…the next step its own', label() === 'Start a 1:00 timer', label());
+  tap(byLabel('Back'));
+  tap(byLabel('Leave cooking mode'));
+  // Two minutes away (a pocket): the next read of the clock, on its tick, is where it is.
+  NOW += 125_000;
+  R.React.act(() => { tap(timers()[0]); });
+  check('…and the list shows it, paused where the clock says', label() === 'Resume the timer, 2:55 left', label());
+  console.error = q1; console.warn = q2;
+  Date.now = realNow;
+}
+
+// ── in the person's language ────────────────────────────────────────────────
+// Every word through the app's table and its pack, English where the pack has
+// none; figures and days in the language. The pack is a stand-in (its words
+// are marked, not translated): what is checked is that the cards ask for them.
+{
+  const I18N = require(path.join(root, 'src/i18n.ts'));
+  const LANG = require(path.join(root, 'src/lang.ts'));
+  LANG.resetPacks({ tr: { 'app/i18n': { strings: {
+    wgServings: 'XX-Servings', wgIngredients: 'XX-Ingredients', wgStartCooking: 'XX-Start', wgTimerStart: 'XX-start {t}',
+    wgQuiz: 'XX-Quiz', wgFlashcards: 'XX-Cards', wgCopy: 'XX-Copy', wgOpenMail: 'XX-Mail',
+  } } } });
+  I18N.setLangPref('tr');
+  const recipe = R.render('light', h(Widget, { tool: P + 'recipe_display_v0', input: F.recipe_display_v0, shown: true }));
+  check('a recipe card speaks the person’s language', ['XX-Servings', 'XX-Start', 'XX-start 5:00'].every((w) => recipe.includes(w)),
+    recipe.slice(0, 300));
+  // Turkish capitals keep the dot on an i: not what `toUpperCase` does.
+  check('…in capitals as that language writes them', recipe.includes('XX-Ingredients'.toLocaleUpperCase('tr-TR'))
+    && !recipe.includes('XX-INGREDIENTS'));
+  check('…English where the pack has no word', recipe.includes('STEPS'));
+  const half = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 2 }).format(0.5);
+  check('…and its figures', recipe.includes(`${half} tsp`), half);
+  const quiz = R.render('light', h(Widget, { tool: P + 'quiz_display_v0', input: MINIMAL.quiz_display_v0[0], shown: true }));
+  check('a quiz card too', quiz.includes('XX-Quiz') && quiz.includes('XX-Cards'));
+  const mail = R.render('light', h(Widget, { tool: P + 'message_compose_v1', input: { body: 'hi', to: ['a@b.c'] }, shown: true }));
+  check('a draft too', mail.includes('XX-Copy') && mail.includes('XX-Mail'));
+  const weather = R.render('light', h(Widget, { tool: P + 'weather_display_v0', shown: true,
+    input: { location: 'Oslo', current: { temp: 3 }, hourly: [{ time: '2026-12-07T14:00', temp: 2 }], daily: [{ day: '2026-12-07' }] } }));
+  const wd = new Date(2026, 11, 7, 12).toLocaleDateString('tr-TR', { weekday: 'short' });
+  const hr = new Date(2026, 11, 7, 14).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  check('an ISO day and hour are written in the language', weather.includes(wd) && weather.includes(hr), `${wd} ${hr}`);
+  I18N.setLangPref('en');
+  LANG.resetPacks({});
+}
+check('a free-written day stays as written', W.whenText('Sat', 'en-GB', 'day') === 'Sat' && W.whenText(undefined, 'en-GB', 'time') === '');
+
 check('a weather code is a sky', W.skyOf(0) === 'clear' && W.skyOf(63) === 'rain' && W.skyOf(95) === 'storm' && W.skyOf(undefined) === null);
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nall widget checks passed');

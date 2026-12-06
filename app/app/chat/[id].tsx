@@ -24,11 +24,12 @@ import { tailCwd, tilde } from '../../src/components/pickers';
 import { CardBoundary, Widget } from '../../src/components/widget';
 import { widgetOf } from '../../src/widgets';
 import { chatOptionAnswers } from '../../src/option-answers';
-import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
+import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
 import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
 import { filedBy, filedLabel, filedUnder, ticketRoute } from '../../src/filed';
+import { cardWords, filedStatus } from '../../src/task-row';
 import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
 import { delivered } from '../../src/outbox';
@@ -617,17 +618,24 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   queueNow.current = queue;
   // The rows are drawn by a memoised renderItem; this changes only when some
   // ticket's status does, which is when a chip has a new word to show.
-  const queueWords = useMemo(() => (queue?.tickets ?? []).map((t) => `${t.id}:${t.status}`).join(','), [queue]);
-  const links = (results: any[]) => results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
-    .filter((f): f is NonNullable<typeof f> => !!f)
-    .map((f) => {
-      const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
-      return (
-        <CardLink key={f.id} ticket={f.id} column={filedLabel(f.id, cardsNow.current, queueNow.current, T)}
-          title={card?.title ?? f.title} detail={card?.agent_detail || card?.summary || undefined}
-          onPress={() => openTicket(f.id)} />
-      );
-    });
+  const queueWords = useMemo(() => (queue?.tickets ?? []).map((t) => `${t.id}:${t.status}:${t.round}`).join(','), [queue]);
+  // …and the same for a board card a ticket has: its column and its agent's
+  // status (the ring and pill), its title and its latest detail (the dropdown).
+  const boardWords = useMemo(() => cardWords(view.cards), [view.cards]);
+  const links = (results: any[]) => {
+    const rows = results.map((r) => (r && !r.is_error ? filedBy(r.output) : null))
+      .filter((f): f is NonNullable<typeof f> => !!f)
+      .map((f, i) => {
+        const card = cardsNow.current.find((c) => c.ustabasi_id === f.id);
+        return (
+          <CardLink key={f.id} index={i} ticket={f.id} column={filedLabel(f.id, cardsNow.current, queueNow.current, T)}
+            status={filedStatus(f.id, cardsNow.current, queueNow.current)}
+            title={card?.title ?? f.title} detail={card?.agent_detail || card?.summary || undefined}
+            onPress={() => openTicket(f.id)} />
+        );
+      });
+    return rows.length ? <TaskStack>{rows}</TaskStack> : null;
+  };
 
   const renderItem = useCallback(({ item }: { item: TimelineItem }) => {
     switch (item.kind as string) {
@@ -693,7 +701,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }
-  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, respond, T, accounts, limits, turnStart, progress, queueWords, boardWords, answers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agentMark = chat?.agent_id ? agentMarks?.[chat.agent_id] ?? null : null;
   const meta = !online ? (conn === 'connecting' ? T('connecting') : T('offline')) : chat?.perm_mode;

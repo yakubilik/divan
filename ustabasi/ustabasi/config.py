@@ -202,6 +202,10 @@ DEFAULTS = {
     # the verifier reads and judges against a fixed list; that is sonnet work, at a
     # fraction of the price of the session that wrote the code
     "models": {"worker": "opus", "verifier": "sonnet", "triage": "opus"},
+    # Claude Code's --effort for every run (low, medium, high, xhigh, max). Empty leaves the
+    # flag out and Claude Code's own default applies, which put every ticket on medium while
+    # the owner's chats ran xhigh (6 Dec 2026). A model without effort levels ignores it.
+    "effort": "",
     # a blocked worker goes through this agent before the owner does. It is loaded by name out of
     # the account's own agents/<name>.md, so its rules stay in one place; when the account does
     # not have it, the block is escalated the old way instead.

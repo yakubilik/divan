@@ -28,7 +28,7 @@ import { useFleet } from './fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from './prefs';
 import { PANELS, TABS } from './sessions';
 import { useLogs } from './timeline';
-import { t as tl } from './i18n';
+import { activeLang, packText, t as tl } from './i18n';
 
 /** A chat the bar started, as the Dashboard remembers it.
  *
@@ -193,6 +193,8 @@ export interface ToldPicks {
   effort?: string;
   perm_mode?: string;
   cwd?: string;
+  /** A group heading's + files the chat in that group. */
+  group_id?: string;
 }
 
 const sending = new Map<string, Promise<Told>>();
@@ -210,8 +212,9 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
   const previous = delivery(clientId);
   if (previous?.told) return deliver(previous.told, text, files, clientId, previous.project);
   // Files with nothing typed still say something: the line a chat's own box
-  // gives an attachment sent on its own.
-  const words = (text || '').trim() || (files.length ? 'Have a look at this.' : '');
+  // gives an attachment sent on its own, in the panel's language (the agent
+  // answers in the language it is written to).
+  const words = (text || '').trim() || (files.length ? tl('lookAtFile') : '');
   if (!words) throw new Error(tl('errNothingToSend'));
   const fleet = useFleet.getState();
   // A page about one product opens the chat in that product; anywhere else it
@@ -246,6 +249,7 @@ async function startTell(text: string, scope: Scoped | null | undefined, picks: 
     perm_mode: picks.perm_mode ?? open.perm_mode ?? undefined,
     account_id: account || undefined,
     cwd: cwd ?? undefined,
+    group_id: picks.group_id,
     title,
     ...(agent ? { agent_id: agent } : {}),
   });
@@ -282,11 +286,21 @@ async function deliver(told: Told, text: string, files: SendFile[], clientId: st
   // own box captions one (`ChatComposer`), and they exist only once it is up.
   const said = (text || '').trim()
     || attached.map((a) => a?.transcript).filter(Boolean).join('\n')
-    || 'Have a look at this.';
-  await send(host, chatId, project
-    ? `${said}\n\n(This is about ${project}.)`
-    : said, attached, clientId);
+    || tl('lookAtFile');
+  await send(host, chatId, project ? `${said}\n\n${projectHint(project)}` : said, attached, clientId);
   return told;
+}
+
+/** The line that tells a chat with no repository which product it is about.
+ *  It goes out under the person's own message, so it is in the panel's
+ *  language: English, the pack's words for another language, and where the
+ *  pack has none, only the product's name, so the agent is never handed an
+ *  English sentence to answer in. */
+export function projectHint(project: string): string {
+  const lang = activeLang();
+  return lang === 'en' || packText(lang, 'aboutProject')
+    ? tl('aboutProject', { project })
+    : `(${project})`;
 }
 
 /** The id of the agent a new chat opens with on that computer, under that

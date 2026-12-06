@@ -271,6 +271,9 @@ verifier (`config.json` → `models`); `opus` is `claude-opus-5-5`, `sonnet` is
 `model_aliases`; full model ids pass through. The chat skill picks the model: opus for
 anything that writes logic, sonnet for mechanical single-file work.
 
+`effort` in `config.json` (`"xhigh"`, say) is passed as `--effort` to every run, worker,
+triage and verifier alike; left empty, Claude Code's own default applies.
+
 ### Languages
 
 Two settings in `config.json`. `artifact_language` (default `en`) is everything that lands in
@@ -556,7 +559,8 @@ blocks a ticket for cost.
 
 `default_allowed` in the config is `["merge"]`: once the independent verifier passes, the
 supervisor itself (plain git, no model) merges the ticket branch into `base_branch` in the
-main checkout with `--no-ff`, and says so in the done notification. It refuses, and tells
+main checkout with `--no-ff` (a base that is a remote branch is pushed to instead, below),
+and says so in the done notification. It refuses, and tells
 you why, if the checkout is on another branch, is in the middle of a merge, rebase,
 cherry-pick or revert, has uncommitted changes in a file the merge would overwrite (git's
 own refusal; a dirty file the branch does not touch is merged around and left as it was),
@@ -574,6 +578,23 @@ same command, timeout and environment, tracked in the `base_check_round` column 
 anything goes into the base. Green, the merge goes ahead. Red, the base is left alone and
 the worker gets one more round with the failing output as its note; you are not asked.
 A branch already up to date with the base costs no extra run.
+
+A base that is a remote branch, such as `origin/main` (what `add` picks when the checkout's
+main follows one), is never merged into the main checkout: its updater moves the live
+checkout, and a merge into its local main would sit there unpushed and hold every later
+update. The supervisor fetches the remote branch, merges it into the ticket branch in the
+worktree when it has moved (the same step and the same re-check as above), and pushes the
+verified head to the remote as a fast-forward, `git push origin <sha>:refs/heads/main`.
+Nothing in the main checkout is looked at or written: whichever branch it is on and
+whatever is uncommitted there, the ticket lands, and no held-checkout push is ever about
+it. A push the remote refuses because someone pushed in between is never forced: the new
+remote head is merged into the branch, the check runs again, and only then is it pushed.
+A push refused for any other reason, or a fetch that fails, is an ordinary merge block,
+and the way out by hand it offers works in the worktree (pull the remote branch there,
+push `HEAD` to it). `push` in `allowed` adds nothing here, since landing is a push, and its
+CI is watched like that of any pushed merge. Until 6 Dec 2026 these tickets were refused
+with "is on 'main', not 'origin/main'" and #22 and #11 were landed by hand; one still held
+like that lands on the next tick by itself.
 
 A conflict is not a question, so it is no longer escalated on sight. When the base and the
 finished branch disagree about the same lines, the supervisor starts one **merge-only

@@ -155,10 +155,9 @@ class PlaneSync:
         return secret_share.read(KEY_SERVICE)
 
     # ── Plane ─────────────────────────────────────────────────────────────
-    def _client(self) -> httpx.AsyncClient | None:
+    def _client(self, key: str | None) -> httpx.AsyncClient | None:
         base = str(self.cfg.plane.get("url") or "").rstrip("/")
         ws = str(self.cfg.plane.get("workspace") or "").strip("/")
-        key = self._key()
         if not base or not ws or not key:
             return None
         from .plane_gateway import Via, via_of
@@ -232,7 +231,9 @@ class PlaneSync:
         # Loading belongs to the sync loop: a damaged checkpoint pauses Plane
         # without preventing the rest of the daemon from starting.
         self.state = self._load()
-        c = self._client()
+        # The key is in the keychain, and reading it is a `security` run: in a
+        # thread, so the event loop answers the phone's pings meanwhile.
+        c = self._client(await asyncio.to_thread(self._key))
         if c is None:
             return {"skipped": "no plane or no key"}
         done = {"filed": 0, "returned": 0, "closed": 0}

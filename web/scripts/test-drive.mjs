@@ -361,9 +361,9 @@ const nav = (label) => [...(doc.querySelector('header')?.querySelectorAll('butto
   .find((b) => (b.textContent ?? '').trim().startsWith(label)) ?? null;
 // …read off the row's own name and not its whole line, which also carries the
 // count of what is waiting under it.
-// A tab with one page under it has no row of links, and its page is the tab.
-const page = () => doc.querySelector('nav [aria-current="page"] span')?.textContent?.trim()
-  ?? doc.querySelector('[aria-label="Machine"] [aria-pressed="true"]')?.firstChild?.textContent?.trim() ?? null;
+// There is no row of sub-page links under the tabs (6 Dec 2026): the page is
+// the tab.
+const page = () => doc.querySelector('[aria-label="Machine"] [aria-pressed="true"]')?.firstChild?.textContent?.trim() ?? null;
 /** A tab of the Machine place, by its name. */
 const machineTab = (label) => [...doc.querySelectorAll('[aria-label="Machine"] button')]
   .find((b) => (b.firstChild?.textContent ?? '').trim() === label) ?? null;
@@ -408,19 +408,19 @@ const goHome = async () => {
   }
 };
 /** A page of the Machine place, by the name on its row: the place, the tab the
- *  page is under, and the page's own link where the tab has more than one. */
+ *  page is under, and — for a page that is not its tab's own — its address,
+ *  since the row of sub-page links went on 6 Dec 2026. */
 const goMachine = async (label) => {
   const view = MACHINE_ROWS.find((r) => r.label === label).view;
   const tab = MACHINE_TABS.find((t) => t.pages.includes(view));
   if (place() !== 'Machine') await toMachines();
   // A page no tab lists (Admin, since 7 Nov 2026) is still an address: it is
   // gone to the way a link kept to it would go there.
-  if (!tab) {
+  if (!tab || tab.pages[0] !== view) {
     await act(async () => { w.history.pushState(null, '', `/machine/${view}`); w.dispatchEvent(new w.PopStateEvent('popstate')); });
     return;
   }
   await click(machineTab(tab.label));
-  if (tab.pages[0] !== view) await click(doc.querySelector(`nav a[href="/machine/${view}"]`));
 };
 /** Typing, as a controlled field sees it. React listens for `input` and reads
  *  the value off the element, so the value goes in through the prototype's own
@@ -470,7 +470,7 @@ group('the keyboard');
   // never ran — which is exactly what a source-reading check cannot tell — the
   // page does not move and every line below fails.
   await press(',');
-  ok('⌘, opens Machine › Settings', place() === 'Machine' && page() === 'General', `${place()} › ${page()}`);
+  ok('⌘, opens Machine › Settings', place() === 'Machine' && page() === 'Settings', `${place()} › ${page()}`);
   await goHome();
   // ⌘ and Ctrl with a digit are the browser's — its tabs, and its zoom at 0.
   // The panel used to open a page on eight of them and cancel the browser's
@@ -520,7 +520,7 @@ group('the line: Settings, and the machines count');
   // General opens on what a new chat starts with.
   const shown = [...doc.querySelectorAll('header ~ * *')].some((e) => e.textContent?.trim() === 'New chat defaults' && e.tagName !== 'BUTTON' && e.tagName !== 'SPAN');
   ok('pressing it opens the Settings page, at its own path, and marks the button as the page you are on',
-    w.location.pathname === '/machine/settings' && page() === 'General' && shown
+    w.location.pathname === '/machine/settings' && page() === 'Settings' && shown
       && nav('Settings')?.getAttribute('aria-current') === 'page'
       && machinesBtn()?.getAttribute('aria-current') == null,
     `${w.location.pathname} · ${page()} · ${shown} · ${nav('Settings')?.getAttribute('aria-current')}`);
@@ -541,7 +541,7 @@ group('the line: Settings, and the machines count');
   await act(async () => { root.render(React.createElement(App)); });
   for (let i = 0; i < 3; i++) await act(async () => {});
   ok('…and a reload on it lands on Settings',
-    page() === 'General' && nav('Settings')?.getAttribute('aria-current') === 'page',
+    page() === 'Settings' && nav('Settings')?.getAttribute('aria-current') === 'page',
     `${w.location.pathname} · ${page()}`);
 
   const count = machinesBtn();
@@ -551,7 +551,7 @@ group('the line: Settings, and the machines count');
   await click(count);
   const box = doc.querySelector('header [role="dialog"][aria-label="Machines"]');
   ok('…and pressing it opens a box of the machines, and stays on the page',
-    !!box && w.location.pathname === at && page() === 'General'
+    !!box && w.location.pathname === at && page() === 'Settings'
       && box.querySelectorAll('[data-machine]').length === 1,
     `${!!box} · ${at} → ${w.location.pathname} · ${page()}`);
   await click(box.querySelector('button[data-all-machines]'));
@@ -631,9 +631,6 @@ group('the back button steps through the panel instead of out of it');
   await goMachine('Quota thresholds');
   ok('the drawer’s pages are in the address, one word each',
     w.location.pathname === '/machine/quota', w.location.pathname);
-  await back();
-  ok('…a tab and the page under it are a step each',
-    w.location.pathname === '/machine/accounts', w.location.pathname);
   await back();
   ok('…and Back walks them one at a time',
     w.location.pathname === '/machine/terminal' && page() === 'Terminal',
@@ -1073,9 +1070,6 @@ group('a product has one way to start anything: its Composer');
 group('the sign-in that is expiring is counted before that page is opened');
 {
   const header = doc.querySelector('header');
-  /** A row of the drawer, by the name on it. */
-  const row = (label) => [...doc.querySelectorAll('nav a')]
-    .find((b) => (b.querySelector('span')?.textContent ?? '').trim() === label) ?? null;
 
   await click(find('Dashboard', header));
   // A computer that has answered nothing about its sign-ins, which is every
@@ -1091,10 +1085,8 @@ group('the sign-in that is expiring is counted before that page is opened');
     JSON.stringify(asked.map((a) => a.type)));
   const marked = page() === 'Computers' && (machineTab('Accounts')?.textContent ?? '').includes('needs you');
   await click(machineTab('Accounts'));
-  ok('…and the tabs mark the ones that want a person: on Accounts, and on its Sign-ins link',
-    marked && (row('Sign-ins')?.textContent ?? '').includes('needs you')
-    && !!row('Sign-ins')?.querySelector('.dv-dot'),
-    `${marked} · ${row('Sign-ins')?.textContent}`);
+  ok('…and the tabs mark the ones that want a person: on Accounts',
+    marked && page() === 'Accounts', `${marked} · ${page()}`);
   // The Accounts page reads that computer's list once more when it opens, so
   // what it shows is the list now; that is all, however long it stays open.
   ok('…and opening the page asks once more, and no more than that',
@@ -1230,7 +1222,7 @@ group('chats are filed into groups from the panel');
   const host = fakeHost();
   await act(async () => {
     seed(useFleet, { hosts: { studio: { ...host, chats: [...host.chats,
-      fakeChat({ id: 'c4', title: 'Hush pricing', project_id: 'p-hush', project: 'Hush', updated_at: at - 90 }),
+      fakeChat({ id: 'c4', title: 'Hush pricing', project_id: 'p-hush', project: 'Hush', cwd: '/Users/x/projects/hush', updated_at: at - 90 }),
       fakeChat({ id: 'c5', title: 'Quire audit', project_id: 'p-quire', project: 'Quire', updated_at: at - 90 }),
       fakeChat({ id: 'c6', title: 'Old thread', project_id: 'p-hush', project: 'Hush', updated_at: at - 2 * 86400 }),
     ] } } });
@@ -1332,16 +1324,20 @@ group('chats are filed into groups from the panel');
       && [...doc.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Invoice PDF')),
     JSON.stringify(asked.map((a) => [a.type, a.data])));
 
-  // A heading's own + starts a chat in that folder, and the dialog opens on
-  // the agent — Hermes, until somebody has chosen otherwise.
+  // A heading's own + is the empty composer in that folder, no dialog; what
+  // is said there opens the chat on the agent — Hermes, until somebody has
+  // chosen otherwise.
   asked.length = 0;
   await click(doc.querySelector('button[aria-label="New chat in Hush"]'));
   await settle();
-  await click(find('Start chat'));
+  const firstWord = doc.querySelector('[data-first-word] textarea[name="composer"]');
+  ok('a heading’s + opens no dialog', !find('Start chat') && !!firstWord && asked.every((a) => a.type !== 'chat.create'));
+  await type(firstWord, 'look at the build');
+  await click(doc.querySelector('[data-first-word] button[aria-label="Send"]'));
   await settle();
   const started = asked.find((a) => a.type === 'chat.create')?.data;
   ok('a heading’s + opens a chat in that folder, already on Hermes',
-    started?.agent_id === 'hermes' && !!started?.cwd, JSON.stringify(started));
+    started?.agent_id === 'hermes' && started?.cwd === '/Users/x/projects/hush', JSON.stringify(started));
 
   // A chat's row has its own bin, and the bin asks before it deletes.
   asked.length = 0;
@@ -1717,7 +1713,7 @@ group('the four things the panel could not do to a computer');
   // the tool the fixture deliberately does not have installed.
   await act(async () => { seed(useFleet, { hosts: { studio: fakeHost() } }); });
   await goMachine('Accounts & sign-ins');
-  ok('Accounts is a page of the Machine place', page() === 'Sign-ins', `${page()}`);
+  ok('Accounts is a page of the Machine place', page() === 'Accounts', `${page()}`);
 
   // 1 · a tool that is not installed is installed from here, rather than being
   // a row that tells you to go and do it yourself.
@@ -2003,7 +1999,7 @@ group('the Dashboard and its Composer (HANDOVER §4.1, §5)');
     await act(async () => { root.render(React.createElement(App)); });
     await settle();
     reloads.push(path === '/p/quire' ? head() === 'Quire' : path === '/' ? home()
-      : path === '/chats' ? place() === 'Chat' : page() === 'Sign-ins');
+      : path === '/chats' ? place() === 'Chat' : page() === 'Accounts');
   }
   await press('k');
   const offered = [...doc.querySelectorAll('[data-i]')].map((e) => e.textContent ?? '').join(' | ');
@@ -2765,6 +2761,17 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   const entry = (id) => doc.querySelector(`.dv-cardlink[data-ticket="${id}"]`);
   const cardOf = (id) => doc.querySelector(`[data-ticket-card="${id}"]`);
   const linkText = entry(41)?.textContent ?? '';
+  // Each row says its real state: #41 from its board card, #177 (no card) from
+  // the queue, which the chat asks because it filed something.
+  for (let i = 0; i < 20 && doc.querySelector('[data-filed="177"]')?.getAttribute('data-state') !== 'queued'; i++) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 25)); });
+  }
+  const rowStates = { 41: doc.querySelector('[data-filed="41"]')?.getAttribute('data-state'),
+                      177: doc.querySelector('[data-filed="177"]')?.getAttribute('data-state'),
+                      word177: entry(177)?.textContent ?? '' };
+  ok('a filed ticket\'s row says its real state: #41 its board card\'s, #177 (no card) the queue\'s, never a Queued nobody read',
+    rowStates[41] === 'running' && rowStates[177] === 'queued' && rowStates.word177.startsWith('queued#177'),
+    JSON.stringify(rowStates));
   // #177, the shape the person pressed: queued, no card on any board.
   await click(entry(177));
   await settle();
@@ -2839,15 +2846,18 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
     await click(machineTab(label));
     paths.push(w.location.pathname);
   }
+  // No row of sub-page links under the tabs (6 Dec 2026): Computers opens its
+  // other pages from its own buttons, and Settings draws This computer and the
+  // update as sections of its one page.
   const under = {};
-  for (const [tab, pages] of [['Computers', ['screen', 'projects', 'fleet', 'update']],
-                              ['Accounts', ['quota']], ['Settings', ['about', 'executors']]]) {
-    await click(machineTab(tab));
-    for (const v of pages) {
-      await click(doc.querySelector(`nav a[href="/machine/${v}"]`));
-      under[v] = w.location.pathname === `/machine/${v}`;
-    }
+  for (const [label, v] of [['Screen', 'screen'], ['Folders', 'projects'], ['Plan limits', 'fleet'], ['Change', 'quota']]) {
+    await click(machineTab('Computers'));
+    await click([...doc.querySelectorAll('[data-machine-page] button')].find((b) => (b.textContent ?? '').trim() === label));
+    under[v] = w.location.pathname === `/machine/${v}`;
   }
+  await click(machineTab('Settings'));
+  const page = doc.querySelector('[data-machine-page]')?.textContent ?? '';
+  under.sections = /This computer/.test(page) && /Update/.test(page) && !doc.querySelector('nav[aria-label^="Under"]');
   // Terminal: a tile opened over the wall takes a command and shows what comes back.
   await click(machineTab('Terminal'));
   if (find('Chats')) await click(find('Chats'));
@@ -2885,9 +2895,9 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   if (confirmDel) await click(confirmDel);
   await settle();
   const deleted = sent('account.delete');
-  ok('Machine has four tabs at their own paths (Computers, Accounts, Terminal, Settings); Screen, Folders, Sessions, Update, Quota, Preferences and Executors sit under one; Terminal takes a command; account.login and account.delete still go out',
+  ok('Machine has four tabs at their own paths (Computers, Accounts, Terminal, Settings) and no sub-page row; Screen, Folders, Plan limits and Change open their pages from Computers; Settings holds This computer and Update; Terminal takes a command; account.login and account.delete still go out',
     JSON.stringify(paths) === JSON.stringify(['/machine/accounts', '/machine/terminal', '/machine/settings', '/machine/machines'])
-    && Object.values(under).every(Boolean) && Object.keys(under).length === 7
+    && Object.values(under).every(Boolean) && Object.keys(under).length === 5
     && command && login && deleted,
     JSON.stringify({ paths, under, command, login, deleted }));
 

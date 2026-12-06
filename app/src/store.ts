@@ -5,7 +5,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
 import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
-import { activeLang, langVersionNow, onLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
+import { activeLang, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
 import type { Agent, AgentLooks, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
 import { oldHost } from './tickets';
@@ -2058,6 +2058,16 @@ export const useStore = create<State>((set, get) => {
       await get().refresh();
     },
   };
+});
+
+// The language the computer in use names for a phone whose person picked none
+// follows the computer: another computer, or none, and it goes with it.
+// The push text follows what the phone then shows.
+useStore.subscribe((s, prev) => {
+  if (s.hostInfo === prev.hostInfo) return;
+  const shown = activeLang();
+  setComputerLang(s.hostInfo?.default_lang);
+  if (activeLang() !== shown && client.status === 'online') void client.call('device.prefs', { lang: activeLang() }).catch(() => {});
 });
 
 function guessMime(name: string) {

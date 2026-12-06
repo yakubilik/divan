@@ -390,6 +390,9 @@ const en = {
   wgStepOf: 'Step {n} of {total}', wgDone: 'Done',
   wgViewAll: 'View all {n} steps', wgShowLess: 'Show less',
   wgHighLow: 'H {h} · L {l}', wgFeels: 'Feels like {t}', wgPick: 'Pick', wgOther: 'Other',
+  wgTimerStart: 'Start a {t} timer', wgTimerPause: 'Pause the timer, {t} left', wgTimerResume: 'Resume the timer, {t} left',
+  wgTimerAgain: 'Timer done. Start it again', wgTimerDone: 'Done', wgTimerReset: 'Reset the timer', wgTimerFinishedStep: 'Step {n}: timer finished',
+  wgFewer: 'Fewer servings', wgMore: 'More servings', wgExitCooking: 'Leave cooking mode',
   outFailedTitle: 'Message not sent', outRetry: 'Try again', outDiscard: 'Delete message',
   online: 'online',
   openDevicePage: 'Open device page',
@@ -726,6 +729,9 @@ const en = {
   // A ticket filed from this chat ended (docs/ticket-notices.md); the words match the web.
   tnDone: 'Done', tnBlocked: 'Needs an answer', tnFailed: 'Failed', tnQueued: 'queued',
   tnNoReport: 'No report came with it.', tnReport: 'Ticket #{n} report',
+  // The pill on a finished ticket's row in a chat (src/task-row.ts); the others are the
+  // notice's two words above and the board's bdCancelled.
+  trCompleted: 'Completed',
   dayToday: 'today', dayYesterday: 'yesterday',
   // Machine › Machines (Mobile11 S15): one card per computer, and the quota
   // that belongs to the account rather than to any of them over the top.
@@ -931,7 +937,7 @@ const en = {
   // audit: language-data — each language is named in its own words in the language picker
   langTr: 'Türkçe',
   // audit: end-language-data
-  langNote: 'System follows the phone. Words other than English come from the computer\'s language pack.',
+  langNote: 'System follows the phone, unless the computer names a language. Words other than English come from the computer\'s language pack.',
   langNoPack: 'This computer has no Turkish pack yet, so the app stays in English.',
   // Composed lines: counts, ages and sentences built around a figure.
   scrCouldNotAsk: 'Could not ask the computer about its screen',
@@ -990,8 +996,9 @@ export type Key = keyof typeof en;
  *  pack does not carry, or carries empty, falls back to English one key at a
  *  time, so a pack that is behind the table still shows every screen.
  *
- *  `system` follows the phone's own language (`setDeviceLocale`, read once at
- *  launch by the root layout); before anything is set the app is English, which
+ *  `system` follows the computer's `default_lang` when it has one
+ *  (`setComputerLang`, from `hello`), else the phone's own language
+ *  (`setDeviceLocale`, read once at launch by the root layout); before anything is set the app is English, which
  *  is also what every test sees. */
 export type Lang = 'en' | 'tr';
 export type LangPref = 'system' | Lang;
@@ -1003,6 +1010,7 @@ const PACKS = ['app/i18n', 'app/i18n-talk'];
 
 let pref: LangPref = 'system';
 let device = 'en';
+let computer: Lang | null = null;
 let langVersion = 0;
 const langListeners = new Set<() => void>();
 
@@ -1036,9 +1044,18 @@ export function setDeviceLocale(tag: string | null | undefined): void {
   langChanged();
 }
 
+/** The connected computer's `default_lang` (host_info), what `system` opens in when set. */
+export function setComputerLang(v: unknown): void {
+  const next: Lang | null = v === 'en' || v === 'tr' ? v : null;
+  if (next === computer) return;
+  computer = next;
+  langChanged();
+}
+
 /** The language a setting comes to on this phone. */
-export function resolveLang(p: LangPref = pref, deviceTag: string = device): Lang {
+export function resolveLang(p: LangPref = pref, deviceTag: string = device, home: Lang | null = computer): Lang {
   if (p !== 'system') return p;
+  if (home) return home;
   return /^tr(?:[-_]|$)/i.test(deviceTag) ? 'tr' : 'en';
 }
 

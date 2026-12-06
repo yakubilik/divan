@@ -57,9 +57,6 @@ _cache: tuple[tuple, list[dict]] | None = None
 
 # The alias a chat opens on when nobody picks; it heads the list.
 DEFAULT = "opus"
-# Not offered at all: the owner wants no chat on Fable (2 Dec 2026). A client
-# that remembers it then falls back to the first row, as for any model gone.
-HIDDEN = {"fable"}
 
 
 def cli_path() -> str | None:
@@ -212,8 +209,6 @@ def _shape(cat: dict) -> list[dict] | None:
     best = cat.get("best")
     out: list[dict] = []
     for alias, spec in (cat.get("aliases") or {}).items():
-        if alias in HIDDEN:
-            continue
         model_id = (spec or {}).get("default")
         row = rows.get(model_id)
         if not row:
