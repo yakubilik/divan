@@ -8,6 +8,10 @@
  *  the stop button whatever the box holds, and a tap on it ends the
  *  dictation; the final words stay. Holding the mic still records a voice
  *  note, and a computer without calls gets the voice note on a tap, as before.
+ *  The box is locked while it dictates, and nothing heard leaves it alone; a
+ *  start given up while it opens (the screen left, the app backgrounded)
+ *  stops the line it gets; a linked computer is asked for its port again on
+ *  every return to the foreground and after a line that failed.
  *
  *  Run: node scripts/test-dictation-screen.cjs
  */
@@ -16,7 +20,7 @@ const Module = require('node:module');
 
 // The native module: what a phone has, and what it was asked. Installed
 // before the screen is loaded, so the screen's own import is this one.
-const NATIVE = { available: true, started: [], ended: [], stopped: [], cues: null, listeners: [] };
+const NATIVE = { available: true, started: [], ended: [], stopped: [], cues: null, listeners: [], gate: null, line: 7, port: 50001, opened: 0 };
 const beneath = Module._load;
 Module._load = function (request, parent, main) {
   if (request.endsWith('/modules/talk')) {
@@ -24,12 +28,15 @@ Module._load = function (request, parent, main) {
       talkAvailable: true,
       get dictationAvailable() { return NATIVE.available; },
       onTalk: (fn) => { NATIVE.listeners.push(fn); return { remove() { NATIVE.listeners = NATIVE.listeners.filter((f) => f !== fn); } }; },
-      startTalk: async (o) => { NATIVE.started.push(o); return 7; },
+      startTalk: async (o) => { NATIVE.started.push(o); if (NATIVE.gate) await NATIVE.gate; return NATIVE.line; },
       stopTalk: async (l) => { NATIVE.stopped.push(l); },
       endDictation: (l) => { NATIVE.ended.push(l); },
       setDictationCues: (a, b) => { NATIVE.cues = [a, b]; },
       setTalkStartAllowed() {}, setTalkMuted() {}, setTalkSpeaker() {}, setTalkUrl() {}, confirmTalk() {},
     };
+  }
+  if (request.endsWith('/modules/link')) {
+    return { linkAvailable: true, openLink: async () => { NATIVE.opened++; return NATIVE.port; }, forgetLink: async () => {}, pairLink: async () => ({}) };
   }
   if (request.endsWith('/modules/drop-target')) return { useFileDrop: () => {} };
   return beneath.call(this, request, parent, main);
@@ -40,6 +47,13 @@ const React = R.React, { act } = React, h = React.createElement;
 const TR = require('react-test-renderer');
 const RN = require('react-native');
 RN.Image.resolveAssetSource = () => ({ uri: 'file:///bundle/sound.mp3' });
+// The app's state, moved by the test: to the background and back.
+const APP = { listeners: [] };
+RN.AppState = {
+  currentState: 'active',
+  addEventListener: (_k, fn) => { APP.listeners.push(fn); return { remove() { APP.listeners = APP.listeners.filter((f) => f !== fn); } }; },
+};
+const appGoes = (s) => { RN.AppState.currentState = s; for (const f of [...APP.listeners]) f(s); };
 const { useStore } = require('../src/store.ts');
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 for (const k of ['error']) {
@@ -51,9 +65,9 @@ require('../src/components/overlay').alert = (...args) => alerts.push(args);
 const Conversation = require('../app/chat/[id].tsx').Conversation;
 
 const host = { id: 'h1', name: 'studio', token: 'tok', host: '100.64.0.1', port: 8790 };
-function stand(talk) {
+function stand(talk, at = host) {
   R.words.real(); R.store.reset();
-  R.store.set({ ...useStore.getState(), activeHostId: host.id, host, hosts: [host], ready: true, conn: 'online',
+  R.store.set({ ...useStore.getState(), activeHostId: at.id, host: at, hosts: [at], ready: true, conn: 'online',
     accountsLoaded: true, hostInfo: { name: 'studio', talk, os: 'Darwin', transcription: true },
     chats: { chat: { id: 'chat', title: 'Refunds', status: 'idle', provider: 'claude', cwd: '/dummy', updated_at: 1 } },
     loadedChats: { chat: true }, events: { chat: [] }, peekChat: async () => {}, loadDivan: async () => {},
@@ -61,7 +75,9 @@ function stand(talk) {
   });
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const emit = (e) => { for (const f of NATIVE.listeners) f({ line: 7, ...e }); };
+const emit = (e) => { for (const f of NATIVE.listeners) f({ line: NATIVE.line, ...e }); };
+const reset = () => { NATIVE.started.length = 0; NATIVE.ended.length = 0; NATIVE.stopped.length = 0; NATIVE.gate = null; };
+function gate() { let open; NATIVE.gate = new Promise((r) => { open = r; }); return () => { NATIVE.gate = null; open(); }; }
 let root;
 const field = () => root.root.findAll((n) => typeof n.props.onChangeText === 'function' && typeof n.props.value === 'string')[0];
 const button = (label) => root.root.findAll((n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function');
@@ -92,6 +108,7 @@ async function main() {
     await wait(300);
   });
   check('words appear in the box while they are being spoken', field().props.value === 'open the');
+  check('the box is locked while it dictates, so nothing typed is written over', field().props.editable === false);
   check('while dictating, the mic is the stop button though the box has words in it',
     button('Stop dictating').length === 1 && button('Send').length === 0);
   const seen = [];
@@ -118,7 +135,77 @@ async function main() {
   check('the last words land after the stop, whole', field().props.value === 'Open the payment page. And run the tests.');
   check('…the box is the person’s again, to send', button('Send').length === 1 && button('Stop dictating').length === 0);
   check('nothing was said to be wrong', alerts.length === 0);
+  check('…and the box opens again for typing', field().props.editable !== false);
+
+  // ── nothing heard: what the box holds stays as it is ──────────────────────
+  reset();
+  await act(async () => { field().props.onChangeText(''); });
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  await act(async () => { emit({ type: 'listening', ms: 90 }); await wait(10); });
+  // Text the screen itself puts in the box meanwhile (nothing is typed: it is locked).
+  await act(async () => { field().props.onChangeText('kept'); });
+  await act(async () => { button('Stop dictating')[0].props.onPress(); emit({ type: 'ended', reason: 'done', numbers: {} }); await wait(20); });
+  check('a dictation that heard nothing does not write over the box', field().props.value === 'kept');
+  await act(async () => { field().props.onChangeText(''); });
+
+  // ── the app goes to the background while the line is still opening ────────
+  reset();
+  let open = gate();
+  NATIVE.line = 8;
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  await act(async () => { appGoes('background'); await wait(10); });
+  check('backgrounded while it opens, the mic is a mic again', button('Dictate').length === 1);
+  await act(async () => { open(); await wait(10); });
+  check('…and the line it got afterwards is stopped, not left listening',
+    JSON.stringify(NATIVE.stopped) === '[8]' && NATIVE.ended.length === 0);
+  await act(async () => { emit({ type: 'listening', ms: 50 }); await wait(10); });
+  check('…and its late events change nothing', button('Dictate').length === 1);
+  await act(async () => { appGoes('active'); await wait(10); });
+
+  // ── the stop tap while the line is still opening ───────────────────────────
+  reset();
+  open = gate();
+  NATIVE.line = 9;
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  await act(async () => { button('Stop dictating')[0].props.onPress(); await wait(10); });
+  await act(async () => { open(); await wait(10); });
+  check('a stop tap while it opens ends the line the moment it has one', JSON.stringify(NATIVE.ended) === '[9]');
+  await act(async () => { emit({ type: 'ended', reason: 'done', numbers: {} }); await wait(10); });
   await act(async () => root.unmount());
+
+  // ── the screen is left while the line is still opening ─────────────────────
+  reset();
+  NATIVE.line = 10;
+  await act(async () => { root = TR.create(h(Conversation, { id: 'chat' })); });
+  open = gate();
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  await act(async () => root.unmount());
+  await act(async () => { open(); await wait(10); });
+  check('a screen left while the line opened stops that line once it comes', JSON.stringify(NATIVE.stopped) === '[10]');
+
+  // ── a linked computer whose port moves ─────────────────────────────────────
+  reset();
+  NATIVE.line = 11;
+  const linked = { ...host, id: 'h2', host: '', port: 0, link: { fp: 'fp1', addrs: ['10.0.0.2:8790'] } };
+  stand(true, linked);
+  await act(async () => { root = TR.create(h(Conversation, { id: 'chat' })); await wait(10); });
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  await act(async () => { emit({ type: 'ended', reason: 'done', numbers: {} }); await wait(10); });
+  NATIVE.port = 50002;
+  await act(async () => { appGoes('background'); appGoes('active'); await wait(10); });
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  check('a linked computer is dialled at the port it has after a return to the foreground',
+    NATIVE.started[0]?.url === 'ws://127.0.0.1:50001/talk?token=tok' && NATIVE.started[1]?.url === 'ws://127.0.0.1:50002/talk?token=tok');
+  // The port moves again with nobody leaving the app: the failed line asks anew.
+  NATIVE.port = 50003;
+  await act(async () => { emit({ type: 'ended', reason: 'lost', numbers: {} }); await wait(10); });
+  check('…a line that was lost says so', alerts.length === 1);
+  await act(async () => { button('Dictate')[0].props.onPress(); await wait(10); });
+  check('…and the next one after it dials the port the computer has now',
+    NATIVE.started[2]?.url === 'ws://127.0.0.1:50003/talk?token=tok');
+  await act(async () => { emit({ type: 'ended', reason: 'done', numbers: {} }); await wait(10); });
+  await act(async () => root.unmount());
+  NATIVE.line = 7;
 
   // ── a computer without calls: the mic is the voice note it always was ─────
   NATIVE.started.length = 0;

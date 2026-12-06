@@ -952,6 +952,9 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
             <TextInput
               ref={inputRef}
               value={text} onChangeText={setText} placeholder={online ? T('message') : T('noConnection')}
+              // The box is the dictation's while it runs (use-dictation.ts):
+              // a word typed now would be written over by the next one heard.
+              editable={!dictation.active}
               multiline numberOfLines={Platform.OS === 'web' ? 1 : undefined}
               style={{ fontSize: 15, paddingVertical: 4, paddingHorizontal: 8, minHeight: 26, maxHeight: 160 }}
             />

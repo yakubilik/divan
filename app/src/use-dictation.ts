@@ -8,7 +8,12 @@
  *
  *  The socket's address is worked out while the screen is open, not on the
  *  tap: finding the computer can take a round trip, and the microphone and
- *  its sound must not wait for one. */
+ *  its sound must not wait for one. It is worked out again on every return
+ *  to the foreground and after a line that failed, since a linked computer's
+ *  local port can change while the app is suspended (src/reach.ts).
+ *
+ *  The box is the dictation's while it runs: the screen locks it (`active`),
+ *  so nothing typed is overwritten by the words being written in. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Image } from 'react-native';
 import { dictationAvailable, endDictation, onTalk, setDictationCues, startTalk, stopTalk, type TalkEvent } from '../modules/talk';
@@ -55,6 +60,11 @@ export function useDictation(o: DictationOptions) {
   const target = useRef('');
   const heard = useRef(false);
   const tappedAt = useRef(0);
+  /** Bumped by every start and every cancel: a start whose number is no
+   *  longer this one was given up while it was still opening. */
+  const attempt = useRef(0);
+  /** The stop tap came while the line was still opening. */
+  const stopAsked = useRef(false);
   const textRef = useRef(o.text);
   textRef.current = o.text;
   const opts = useRef(o);
@@ -62,13 +72,19 @@ export function useDictation(o: DictationOptions) {
 
   useEffect(() => { if (available) loadCues(); }, [available]);
 
-  // The address, ahead of the tap, and again whenever the computer changes.
-  useEffect(() => {
+  // The address, ahead of the tap, again whenever the computer changes, on
+  // every return to the foreground, and after a line that failed.
+  const asking = useRef(0);
+  const resolve = useRef<() => void>(() => {});
+  resolve.current = () => {
+    const n = ++asking.current;
     url.current = null;
     if (!available || !host) return;
-    let live = true;
-    reach(host).then((at) => { if (live) url.current = talkUrl(wsUrl(at.host, at.port, host.token)); }).catch(() => {});
-    return () => { live = false; };
+    reach(host).then((at) => { if (n === asking.current) url.current = talkUrl(wsUrl(at.host, at.port, host.token)); }).catch(() => {});
+  };
+  useEffect(() => {
+    resolve.current();
+    return () => { asking.current++; };
   }, [available, host]);
 
   // The words on screen catch up with the words heard, a word at a time.
@@ -111,10 +127,13 @@ export function useDictation(o: DictationOptions) {
         // Whatever was heard is in the box, whole, the moment the line ends.
         const final = dictatedText(before.current, words.current).text;
         shown.current = target.current = final;
-        if (heard.current || final !== textRef.current) opts.current.setText(final);
+        // Nothing heard leaves the box as it is: it held `before` all along.
+        if (heard.current) opts.current.setText(final);
         line.current = null;
         setPhase('idle');
-        if (!heard.current && e.reason !== 'done' && e.reason !== 'hangup' && e.reason !== 'replaced') {
+        const failed = e.reason !== 'done' && e.reason !== 'hangup' && e.reason !== 'replaced';
+        if (failed) resolve.current();
+        if (!heard.current && failed) {
           opts.current.onProblem(e.reason === 'lost' ? 'lost' : e.message || e.reason);
         }
       }
@@ -128,42 +147,77 @@ export function useDictation(o: DictationOptions) {
     words.current = NOTHING_DICTATED;
     heard.current = false;
     waiting.current = [];
+    stopAsked.current = false;
+    const mine = ++attempt.current;
     setPhase('opening');
     try {
       let address = url.current;
       if (!address) {
         const at = await reach(host);
+        if (mine !== attempt.current) return;
         address = url.current = talkUrl(wsUrl(at.host, at.port, host.token));
       }
       const id = await startTalk({
         url: address, kind: 'chat', chatId: opts.current.chatId, mode: 'dictate',
         lang: hasLang('tr') ? 'tr' : 'en', audioFile: opts.current.audioFile ?? null,
       });
+      if (mine !== attempt.current) {
+        // Given up while it opened (the screen left, the app went to the
+        // background): the line has a microphone and nobody to stop it.
+        void stopTalk(id);
+        return;
+      }
       line.current = id;
       const early = waiting.current ?? [];
       waiting.current = null;
       for (const e of early) if (e.line === id && line.current === id) handle.current(e);
+      if (stopAsked.current && line.current === id) {
+        setPhase('finishing');
+        endDictation(id);
+      }
     } catch (err: any) {
+      if (mine !== attempt.current) return;
       line.current = null;
       waiting.current = null;
       setPhase('idle');
+      resolve.current();
       opts.current.onProblem(err?.code === 'microphone' ? 'microphone' : String(err?.message || err));
     }
   }, [available, phase, host]);
 
   const stop = useCallback(() => {
-    if (line.current === null) return;
+    if (line.current === null) {
+      // Still opening: it ends the moment it has a line.
+      if (attempt.current > 0 && waiting.current !== null) stopAsked.current = true;
+      return;
+    }
     setPhase('finishing');
     endDictation(line.current);
   }, []);
 
+  /** Ends whatever there is: the line, or the start still on its way to one. */
+  const abandon = useRef<(hangUp: boolean) => void>(() => {});
+  abandon.current = (hangUp: boolean) => {
+    if (line.current !== null) {
+      if (hangUp) void stopTalk(line.current); else endDictation(line.current);
+    } else if (waiting.current !== null) {
+      attempt.current++;
+      waiting.current = null;
+      setPhase('idle');
+    }
+  };
+
   // Leaving the app or the screen ends it: a microphone left open in a
-  // pocket is the one thing dictation must never do.
+  // pocket is the one thing dictation must never do. Coming back asks for
+  // the computer's address again.
   useEffect(() => {
-    const app = AppState.addEventListener('change', (s) => { if (s !== 'active' && line.current !== null) endDictation(line.current); });
+    const app = AppState.addEventListener('change', (s) => {
+      if (s === 'active') resolve.current();
+      else abandon.current(false);
+    });
     return () => {
       app.remove();
-      if (line.current !== null) void stopTalk(line.current);
+      abandon.current(true);
     };
   }, []);
 
