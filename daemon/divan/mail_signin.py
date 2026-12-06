@@ -8,9 +8,11 @@ WebView, so the next sign-in asked for all of it again.
 Here the computer does that part in a browser of its own, out of sight. It
 opens the link the CLI printed, fills in the address and asks for the e-mail.
 The phone shows one box: paste the code from the e-mail, or the link in it.
-A link opened in the same browser signs it straight in; a code is typed into
-the page. The browser then approves the sign-in and hands the authorization
-code to the CLI itself.
+claude.ai answers its mailed link, opened anywhere but the tab that asked,
+with a code to type where the sign-in began; a pasted link is opened in a tab
+of its own for that code. Either code is typed into the sign-in page. The
+browser then approves the sign-in and hands the authorization code to the CLI
+itself.
 
 The profile is kept per address, so the next sign-in for the same address finds
 the browser still signed in to claude.ai and needs no e-mail at all.
@@ -110,17 +112,22 @@ CLICK_CONTINUE_JS = r"""(() => {
   b.click(); return true;
 })()"""
 
-# The consent page's approve button, by its words. Only these, so a page that
-# merely has buttons is never clicked through.
+# The consent page's approve button: by its words, or, once the page has
+# switched to the account's own language (it overrides the browser's after the
+# sign-in), as the page's one primary button beside Decline. Asked only on the
+# consent page for the CLI's own sign-in. "" when there is none, "busy" while it
+# is disabled, "ready", or "clicked" when `click` was set.
 APPROVE_WORDS = ("authorize", "allow", "approve")
-CLICK_APPROVE_JS = r"""((words) => {
+APPROVE_JS = r"""((words, click) => {
   const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
-  const b = [...document.querySelectorAll('button')].filter(vis).find(b => {
-    const t = (b.innerText || '').trim().toLowerCase();
-    return words.some(w => t.startsWith(w));
-  });
-  if (!b || b.disabled) return false;
-  b.click(); return true;
+  const shown = [...document.querySelectorAll('button')].filter(vis);
+  const primary = shown.filter(b => b.dataset.variant === 'primary');
+  const b = shown.find(b => words.some(w => (b.innerText || '').trim().toLowerCase().startsWith(w)))
+    || (primary.length === 1 && shown.length === 2 ? primary[0] : null);
+  if (!b) return '';
+  if (b.disabled || b.getAttribute('aria-disabled') === 'true') return 'busy';
+  if (!click) return 'ready';
+  b.click(); return 'clicked';
 })"""
 
 
@@ -159,11 +166,52 @@ def same_client(page_url: str, authorize_url: str) -> bool:
     """Whether a consent page asks for the very sign-in the CLI started. The
     browser holds a claude.ai session, so a consent page reached any other way
     (a pasted link, say) is never approved."""
-    def ids(u: str) -> tuple[str, str]:
+    def ids(u: str) -> tuple[str, str, str]:
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)
-        return (q.get("client_id") or [""])[0], (q.get("state") or [""])[0]
+        return tuple((q.get(k) or [""])[0] for k in ("client_id", "state", "redirect_uri"))
     mine = ids(authorize_url)
     return bool(mine[0]) and ids(page_url) == mine
+
+
+def _claude_page(url: str, path: str) -> bool:
+    """An https address on claude.ai under `path`, read as strictly as
+    accounts.login_host reads one: no user, port or backslash in it."""
+    if "\\" in url:
+        return False
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname
+    except ValueError:
+        return False
+    return (u.scheme == "https" and host in LINK_HOSTS and u.netloc.lower() == host
+            and u.path.startswith(path))
+
+
+def authorize_request(url: str) -> str | None:
+    """The authorize address a claude.ai page stands for: the consent page
+    itself, or the sign-in page that returns to it. Claude Code 2.1.33x prints
+    a short link (`authorize?<handle>`) that claude.ai redirects to one of the
+    two, so the sign-in the CLI started shows only once its link has opened."""
+    if not _claude_page(url, "/"):
+        return None
+    if not _claude_page(url, "/oauth/authorize"):
+        back = (urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("returnTo") or [""])[0]
+        try:
+            url = urllib.parse.urljoin(url, back) if back else ""
+        except ValueError:
+            return None
+        if not _claude_page(url, "/oauth/authorize"):
+            return None
+    return url if same_client(url, url) else None
+
+
+def code_on_link_page(href: str, text: str) -> str | None:
+    """The code claude.ai's mailed link shows in place of signing in ("Enter
+    this verification code where you first tried to sign in")."""
+    if not _claude_page(href, "/magic-link"):
+        return None
+    m = re.search(r"verification code.*?(?<![\w@.])(\d{6})(?!\w|[@.]\w)", text or "", re.I | re.S)
+    return m.group(1) if m else None
 
 
 def classify_reply(text: str) -> tuple[str, str]:
@@ -323,6 +371,10 @@ class MailSignIn:
                  on_captcha: Callable[[int], Awaitable[None]] | None = None,
                  browser: str | None = None):
         self.url = url
+        # The sign-in the CLI started, the only one ever approved. A short
+        # link names it only once claude.ai has redirected it (_drive).
+        self.request = url if same_client(url, url) else authorize_request(url)
+        self.replied = False             # something pasted has been put to work
         self.email = email
         self.home = home
         self.on_waiting = on_waiting
@@ -460,6 +512,7 @@ class MailSignIn:
         deadline = time.time() + DEADLINE_S
         last_known = time.time()
         sent_email = 0.0
+        email_err = ""                       # what the address form already said at Continue
         approved = 0.0
         verifying = 0.0
         err_before = ""                      # what the page already said when the code went in
@@ -478,6 +531,10 @@ class MailSignIn:
                 return code
             host = urllib.parse.urlsplit(href).hostname or ""
             path = urllib.parse.urlsplit(href).path
+            if not self.request and not self.replied:
+                # Where the CLI's own link led, before anything pasted was put
+                # to work (a pasted link opens in a tab of its own anyway).
+                self.request = authorize_request(href)
 
             if page.get("captcha"):
                 # Waiting on a person: neither stuck nor a refused code.
@@ -497,12 +554,19 @@ class MailSignIn:
             if page.get("email") and not page.get("code"):
                 last_known = time.time()
                 if time.time() - sent_email > 15:
+                    if sent_email and page.get("err") and page.get("err") != email_err:
+                        # Refused ("Too many login attempts"): asking again
+                        # every few seconds only adds to it. The phone gets the page.
+                        raise Unsupported(f"the e-mail was refused: {page['err'][:120]}")
+                    if sent_email:
+                        log.info("mail sign-in: still asked for the address %.0fs after Continue",
+                                 time.time() - sent_email)
                     if (page.get("emailValue") or "").strip().lower() != self.email.lower():
                         await self.tab.eval(f"({FILL_JS})('input#email', {json.dumps(self.email)})")
                         await asyncio.sleep(0.4)
                     if await self.tab.eval(CLICK_CONTINUE_JS):
                         log.info("mail sign-in: e-mail requested")
-                        sent_email = time.time()
+                        sent_email, email_err = time.time(), page.get("err") or ""
             elif page.get("code"):
                 last_known = time.time()
                 new_err = page.get("err") if page.get("err") != err_before else ""
@@ -528,13 +592,17 @@ class MailSignIn:
                         verifying = time.time()
                     continue
             elif (host in ("claude.ai", "claude.com") and path.startswith("/oauth/authorize")
-                  and same_client(href, self.url)):
-                if any(b.lower().startswith(APPROVE_WORDS) for b in page.get("buttons") or []):
-                    last_known = time.time()
-                    if time.time() - approved > 8 and await self.tab.eval(
-                            f"({CLICK_APPROVE_JS})({json.dumps(list(APPROVE_WORDS))})"):
-                        log.info("mail sign-in: approved")
-                        approved = time.time()
+                  and same_client(href, self.request or "")):
+                try:
+                    state = await self.tab.eval(
+                        f"({APPROVE_JS})({json.dumps(list(APPROVE_WORDS))}, {json.dumps(time.time() - approved > 8)})")
+                except (RuntimeError, asyncio.TimeoutError):
+                    state = ""               # moving on to the callback after a click
+                if state in ("ready", "clicked"):
+                    last_known = time.time()     # a button stuck busy still gives up
+                if state == "clicked":
+                    log.info("mail sign-in: approved")
+                    approved = time.time()
             elif page.get("challenge") or not href or href == "about:blank":
                 pass                         # a Cloudflare check or a load in progress
             elif host == CALLBACK_HOST:
@@ -553,21 +621,71 @@ class MailSignIn:
 
     async def _use(self, reply: str) -> bool:
         """Put what the person pasted to work. True when a code was submitted
-        and is now being checked; a link is followed instead."""
+        and is now being checked; False when there was none to submit."""
         assert self.tab
+        self.replied = True
         kind, value = classify_reply(reply)
         if kind == "link":
-            log.info("mail sign-in: following the e-mailed link")
-            await self.tab.call("Page.navigate", url=value)
-            self.waiting = False
-            await asyncio.sleep(2)
+            code = await self._code_from_link(value)
+            if not code:
+                await self.on_waiting("that link showed no code; paste the code it shows instead")
+                return False
+            log.info("mail sign-in: code read off the e-mailed link")
+            value = code
+        if not await self.tab.eval(f"({FILL_JS})('input#code', {json.dumps(value)})"):
+            self.waiting = False             # the code box is gone; ask again when it is back
             return False
         log.info("mail sign-in: code entered")
-        await self.tab.eval(f"({FILL_JS})('input#code', {json.dumps(value)})")
         await asyncio.sleep(0.4)
         await self.tab.eval(CLICK_CONTINUE_JS)
         await asyncio.sleep(2)
         return True
+
+    async def _code_from_link(self, link: str) -> str | None:
+        """The code the mailed link shows, read in a tab of its own so the
+        sign-in tab keeps its code box. Nothing on that tab is clicked, and
+        anything that goes wrong there costs only this link, not the sign-in."""
+        try:
+            return await asyncio.wait_for(self._read_link(link), 30)
+        except Exception as exc:
+            log.info("mail sign-in: the e-mailed link could not be read: %s", str(exc)[:120] or type(exc).__name__)
+            return None
+
+    async def _read_link(self, link: str) -> str | None:
+        import websockets
+
+        def devtools(path: str, method: str = "GET") -> bytes:
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method)
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.read()
+        target: dict | None = None
+        tab: _Tab | None = None
+        try:
+            target = json.loads(await asyncio.to_thread(devtools, "/json/new?about:blank", "PUT"))
+            tab = _Tab(await websockets.connect(target["webSocketDebuggerUrl"],
+                                                max_size=16 * 1024 * 1024, open_timeout=5))
+            await tab.call("Page.navigate", url=link)
+            text, until = "", time.time() + 15
+            while time.time() < until:
+                await asyncio.sleep(0.5)
+                try:
+                    page = await tab.eval("JSON.stringify([location.href, document.body ? document.body.innerText : ''])")
+                except (RuntimeError, asyncio.TimeoutError):
+                    continue                 # mid-navigation
+                href, text = json.loads(page or '["", ""]')
+                code = code_on_link_page(href, text)
+                if code:
+                    return code
+            log.info("mail sign-in: the e-mailed link showed no code (%s)", " ".join(text.split())[:80])
+            return None
+        finally:
+            if tab:
+                await tab.close()
+            if target:
+                try:
+                    await asyncio.to_thread(devtools, f"/json/close/{target['id']}")
+                except Exception:
+                    pass
 
     async def _close(self) -> None:
         if self.tab:
