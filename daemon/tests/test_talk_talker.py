@@ -43,6 +43,10 @@ for line in sys.stdin:
     said = m["message"]["content"]
     if "crash" in said:
         sys.exit(3)
+    elif "hang up" in said:
+        # gone, but its exit is heard of late: its output ends now, the process only later
+        sys.stdout.flush(); os.close(1)
+        import time; time.sleep(20); sys.exit(3)
     elif "stuck" in said:
         pass          # never answers, and does not stop when asked
     elif "slow" in said:
@@ -147,6 +151,30 @@ def test_a_model_that_does_not_stop_is_stopped_and_one_that_died_is_started_agai
         later(t)
         assert (await t.ask("sleepy", timeout=ANSWER_S))[0] == "SAY awake"
         await t.close()
+    asyncio.run(go())
+
+
+def test_a_model_whose_output_has_ended_is_gone_before_its_exit_is_heard_of(fake):
+    """Its output ended, so its turn is over (exited), and so is the process,
+    even while its exit is still on the way: Python 3.11 hears of an exit
+    from a thread, some loop turns after the output ends, and a turn that
+    came meanwhile took it for alive, wrote to nobody and waited out its
+    whole time (GitHub's Linux runs). The fake that hangs up ends its output
+    at once and its process only seconds later, so that window is always open."""
+    async def go():
+        t = Talker("rules", dict(os.environ))
+        await t.start()
+        assert (await t.ask("hang up", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        assert not t.alive()
+        # two turns at once: the first starts it again, and both are answered
+        both = await asyncio.gather(t.ask("one", timeout=ANSWER_S), t.ask("two", timeout=ANSWER_S))
+        assert [a for a, _ in both] == ["SAY you said one", "SAY you said two"] and t.generation == 2
+        assert len(running(fake)) == 1, "the one that hung up was stopped when it was started again"
+        # within RESTART_EVERY_S: refused at once, not written to and waited out
+        assert (await t.ask("hang up", timeout=ANSWER_S))[0] is None and t.error == "exited"
+        assert (await t.ask("hello"))[0] is None and t.error == "exited", "not again at once"
+        await t.close()
+        assert not running(fake)
     asyncio.run(go())
 
 

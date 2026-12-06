@@ -104,7 +104,13 @@ class Talker:
         self._reader = asyncio.ensure_future(self._read(proc))
 
     def alive(self) -> bool:
-        return self.proc is not None and self.proc.returncode is None
+        """Running, and still heard. A process whose output has ended is
+        gone, though its exit may not have been heard of yet: Python 3.11
+        hears of it from a thread, some loop turns after the output ends,
+        and a turn that took it for alive meanwhile wrote to nobody and
+        waited out its whole time instead of starting it again."""
+        return (self.proc is not None and self.proc.returncode is None
+                and self._reader is not None and not self._reader.done())
 
     async def _revive(self) -> bool:
         """Start the process again: it died, and with it the conversation,
