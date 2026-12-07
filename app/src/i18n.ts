@@ -282,7 +282,7 @@ const en = {
   talkConnecting: 'Connecting', talkPreparing: 'Waking the voice on the computer', talkListening: 'Listening',
   talkHearing: 'Hearing you', talkThinking: 'Thinking', talkSpeaking: 'Speaking', talkReconnecting: 'Reconnecting',
   talkEnded: 'Call ended', talkEnd: 'End call', talkClose: 'Close', talkAgain: 'Call again',
-  talkMute: 'Mute', talkMuted: 'Muted', talkSpeaker: 'Speaker', talkEarpiece: 'Earpiece',
+  talkMute: 'Mute', talkSpeaker: 'Speaker',
   talkYes: 'Yes, do it', talkNo: 'Cancel',
   talkPendingSend: 'Send to {title}', talkPendingStart: 'New chat in {title}', talkPendingApprove: 'Allow in {title}',
   talkPendingDeny: 'Deny in {title}', talkPendingStop: 'Stop {title}',

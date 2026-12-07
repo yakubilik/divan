@@ -1,6 +1,6 @@
 import { useIsFocused } from '@react-navigation/native';
 import React from 'react';
-import { AppState, ScrollView, View } from 'react-native';
+import { AppState, Pressable, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../src/store';
@@ -8,7 +8,8 @@ import { reach } from '../src/reach';
 import { wsUrl } from '../src/ws';
 import { hasLang } from '../src/lang';
 import { useScheme, useTokens } from '../src/theme';
-import { Button, Pill } from '../src/components/divan';
+import { Button } from '../src/components/divan';
+import { Icon } from '../src/components/icon';
 import { AgentOrb } from '../src/components/orb';
 import { orbOfTalk } from '../src/orb';
 import { Text } from '../src/components/text';
@@ -233,16 +234,39 @@ export default function Talk() {
           <Button label={T('talkClose')} face="ink" tall onPress={close} style={{ flex: 1 }} />
         </View>
       ) : (
-        <View style={{ gap: 12, marginTop: 14 }}>
-          <View style={{ flexDirection: 'row', gap: 10, justifyContent: 'center' }}>
-            <Pill label={T(muted ? 'talkMuted' : 'talkMute')} face={muted ? 'ink' : 'surface'}
-              onPress={() => { setTalkMuted(!muted); setMuted(!muted); }} />
-            <Pill label={T(speaker ? 'talkSpeaker' : 'talkEarpiece')} face={speaker ? 'ink' : 'surface'}
-              onPress={() => { setTalkSpeaker(!speaker); setSpeaker(!speaker); }} />
-          </View>
-          <Button label={T('talkEnd')} face="ink" tall onPress={() => void stopTalk(lineRef.current)} />
+        <View style={{ flexDirection: 'row', justifyContent: 'space-evenly', marginTop: 18 }}>
+          <CallButton icon="volume_up" label={T('talkSpeaker')} on={speaker}
+            onPress={() => { setTalkSpeaker(!speaker); setSpeaker(!speaker); }} />
+          <CallButton icon="call_end" label={T('talkEnd')} end onPress={() => void stopTalk(lineRef.current)} />
+          <CallButton icon="mic_off" label={T('talkMute')} on={muted}
+            onPress={() => { setTalkMuted(!muted); setMuted(!muted); }} />
         </View>
       )}
     </View>
+  );
+}
+
+/** The red of a phone's hang-up button, the same in both themes. */
+const HANG_UP = '#eb4034';
+
+/** One of the call's three round buttons, as a phone's call screen draws
+ *  them: a frosted circle that fills when its switch is on, or the red
+ *  hang-up circle, with its name underneath. */
+function CallButton({ icon, label, on, end, onPress }: {
+  icon: string; label: string; on?: boolean; end?: boolean; onPress: () => void;
+}) {
+  const t = useTokens();
+  const dark = useScheme() === 'dark';
+  const fill = end ? HANG_UP : on ? t.ink : dark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.05)';
+  return (
+    <Pressable onPress={onPress} accessibilityRole={end ? 'button' : 'switch'} accessibilityLabel={label}
+      accessibilityState={end ? undefined : { checked: !!on }}
+      style={({ pressed }) => ({ alignItems: 'center', gap: 8, width: 88, opacity: pressed ? 0.7 : 1 })}>
+      <View style={{ width: 70, height: 70, borderRadius: 35, backgroundColor: fill, alignItems: 'center', justifyContent: 'center',
+                     borderWidth: end || on ? 0 : 1, borderColor: dark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.12)' }}>
+        <Icon name={icon} size={end ? 32 : 30} weight={400} color={end ? '#ffffff' : on ? t.bg : t.ink} />
+      </View>
+      <Text style={{ fontSize: 13, color: t.ink2 }}>{label}</Text>
+    </Pressable>
   );
 }
