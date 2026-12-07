@@ -35,6 +35,17 @@ def test_the_panels_names_stand_in_for_the_computers_own():
     assert hint().startswith("shop, ") and hint(prompt=7) == hint(prompt=" ") == hint()
 
 
+def test_a_busy_computer_keeps_the_chats_title_and_the_work_words():
+    projects = [{"name": f"project-number-{i}"} for i in range(40)]
+    server = SimpleNamespace(policy=SimpleNamespace(list_projects=lambda: projects),
+                             db=SimpleNamespace(get_chat=lambda cid: {"title": "Payment page bug"}))
+    hint = DictationCall(SimpleNamespace(server=server), SimpleNamespace(id="d"),
+                         {"lang": "tr", "codecs": ["pcm16"], "chat_id": "c1"})._hint()
+    assert len(hint) <= DictationCall.HINT_CHARS
+    assert hint.startswith("project-number-0, ")
+    assert hint.endswith("Payment page bug, " + ", ".join(DictationCall.TRADE))
+
+
 class Peer:
     """A computer's `/talk` on a port of its own: says `ready`, answers a frame
     with a word and `end` with `done`, and keeps what it was sent."""

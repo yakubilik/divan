@@ -92,6 +92,12 @@ group('the engine is told the names on the board');
   ok('a dashed name is offered whole and as it is said',
     ['isghocam', 'night-watch', 'night', 'watch', 'commit'].every((w) => words.includes(w)),
     words.join(' '));
+  const many = D.phrasesFor(Array.from({ length: 300 }, (_, i) => `project-number-${i}`));
+  const prompt = D.promptFor(many);
+  ok('the work words outlast a board with hundreds of names, within what the computer keeps',
+    ['commit', 'branch', 'pull request', 'rollback'].every((w) => many.includes(w))
+    && prompt.length <= D.PROMPT_CHARS && many.length <= 100 && many.includes('project-number-0'),
+    `${many.length} words, ${prompt.length} chars`);
 }
 
 group('speech is cut where the speaker pauses');

@@ -335,19 +335,31 @@ class DictationCall:
         paired with, and the box may be another computer's."""
         if self.prompt:
             return self.prompt[:self.PANEL_HINT_CHARS]
-        names: list[str] = []
+        projects: list[str] = []
         try:
-            names += [p["name"] for p in self.server.policy.list_projects()[: self.PROMPT_NAMES]]
+            projects += [p["name"] for p in self.server.policy.list_projects()[: self.PROMPT_NAMES]]
         except Exception:
             pass
+        tail: list[str] = []
         if self.chat_id:
             try:
                 chat = self.server.db.get_chat(self.chat_id)
                 if chat and chat.get("title"):
-                    names.append(str(chat["title"])[:60])
+                    tail.append(str(chat["title"])[:60])
             except Exception:
                 pass
-        return ", ".join(dict.fromkeys([*(n for n in names if n), *self.TRADE]))[:self.HINT_CHARS]
+        # The chat's title and the work's own words are always kept; the
+        # projects fill what room is left in front of them. Cut at the end, a
+        # computer with twenty projects lost "branch" said inside Turkish.
+        tail += self.TRADE
+        room = self.HINT_CHARS - len(", ".join(tail))
+        kept: list[str] = []
+        for name in (n for n in projects if n):
+            if len(name) + 2 > room:
+                break
+            kept.append(name)
+            room -= len(name) + 2
+        return ", ".join(dict.fromkeys([*kept, *tail]))
 
     async def tell(self, t: str, **data) -> None:
         import json

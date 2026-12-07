@@ -129,12 +129,16 @@ const TRADE = [
   'ticket', 'backlog', 'board', 'worktree', 'endpoint', 'migration', 'rollback',
 ];
 
+/** What the computer keeps of a prompt, `POST /dictate` and `/talk` alike
+ *  (server.py, talk/dictation.py): the rest is cut off its end. */
+export const PROMPT_CHARS = 600;
+
 export function phrasesFor(names: Iterable<string>, limit = 100): string[] {
-  const out: string[] = [];
   const seen = new Set<string>();
-  const add = (raw: string) => {
+  const words = (raw: string): string[] => {
     // A name is only worth biasing towards if it is a word. Ids with dashes
     // are split as well as kept whole, because that is how they are said.
+    const out: string[] = [];
     for (const w of [raw, ...raw.split(/[-_/\s]+/)]) {
       const t = w.trim();
       if (t.length < 3 || t.length > 40) continue;
@@ -143,10 +147,23 @@ export function phrasesFor(names: Iterable<string>, limit = 100): string[] {
       seen.add(k);
       out.push(t);
     }
+    return out;
   };
-  for (const n of names) add(n);
-  for (const t of TRADE) add(t);
-  return out.slice(0, limit);
+  // The work's own words are kept whatever the names: they go last, and every
+  // cut after this one (the count here, the computer's characters) falls on
+  // the end, so the names are what gives way. A panel paired with a few busy
+  // computers has hundreds of names, and "branch" said in Turkish was lost.
+  const trade = TRADE.flatMap(words);
+  const kept: string[] = [];
+  let room = PROMPT_CHARS - promptFor(trade).length;
+  for (const n of names) {
+    for (const t of words(n)) {
+      if (kept.length + trade.length >= limit || t.length + 2 > room) return [...kept, ...trade];
+      kept.push(t);
+      room -= t.length + 2;
+    }
+  }
+  return [...kept, ...trade];
 }
 
 /** The same vocabulary as one line of text, which is what whisper takes. */
