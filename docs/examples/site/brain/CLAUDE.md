@@ -14,9 +14,22 @@ person's own memory.
 
 ## Memory
 
-When you save something in a project's memory that everybody on that project
-would need (a decision, how a system works, a mistake not to repeat), write
+`/opt/brain/memory/<project>.md` is what everybody on a project knows about it.
+Every night the memory keeper works the notes in
+`/Users/Shared/saltmarsh/inbox/memory/<project>/` into it.
+
+Most notes are left by the review after a turn: when a chat on one of the
+studio's products is reviewed, the review has a `shared_note` tool for exactly
+this. If you have that tool, use it for what everybody on that project would
+need (a decision, how a system works, a mistake not to repeat), and write no
+file yourself.
+
+The rule below is the fallback, for what no review leaves: a chat no review
+runs for (a routine's run, a chat with no agent), and what you save in memory
+yourself during a chat. When you save something in a project's memory that
+everybody on that project would need, and you have no `shared_note` tool, write
 the same as a short note to
 `/Users/Shared/saltmarsh/inbox/memory/<project>/<user>-<date>-<topic>.md`.
-Every night the memory keeper works the notes into `/opt/brain/memory/<project>.md`.
-Write facts only: nothing personal, no passwords or keys, not who said what.
+
+Either way, write facts only: nothing personal, no passwords or keys, not who
+said what.
