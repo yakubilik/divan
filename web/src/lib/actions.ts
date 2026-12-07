@@ -2,7 +2,7 @@ import { delivery, saveDelivery, newDeliveryId } from './delivery';
 import { t } from './i18n';
 import { useLogs } from './timeline';
 import { directoryKey, hostKey, useFleet } from './fleet';
-import { httpBase } from './ws';
+import { httpBase, talkUrl } from './ws';
 import { noteRefusal, refusedFor, refusalText } from './refusal';
 import type {
   BoardAnswer, BoardChange, BoardDraft, BoardEvent, BoardItem, BoardItemDetail, Chat, DaemonStatus, DivanCard, DivanColumn, DivanCardGet, DivanExecutor, DivanOpenItem, HostConfig,
@@ -386,6 +386,14 @@ export async function dictate(key: string, pcm: Int16Array, prompt: string, lang
     }
     return String((await r.json()).text ?? '');
   }
+}
+
+/** Where a computer is dictated to live (`lib/talk.ts`): the voice call's
+ *  socket, on the computer itself or through the gateway it is reached by. */
+export function dictateTalk(key: string): string {
+  const { cfg } = slot(key);
+  stillWelcome(cfg);
+  return talkUrl(cfg.host, cfg.port, cfg.token, cfg.via);
 }
 
 /** Load the model while the microphone is still opening. Fire and forget: a

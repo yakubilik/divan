@@ -173,7 +173,8 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   const listening = mic.state === 'listening';
   // The words the engine has not committed yet are shown where they are going
   // to land rather than beside it, so there is one place to read. Typing takes
-  // them over: `onChange` writes whatever is in the box, interim included.
+  // them over: `onChange` writes whatever is in the box, interim included —
+  // where there is typing: over `/talk` the box is the dictation's (`locked`).
   const shown = mic.interim ? appendSpeech(text, mic.interim) : text;
 
   // Dictation appends, so the end of the box is the part worth looking at.
@@ -351,6 +352,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
         />
         <textarea
           ref={setRef} name="composer" aria-label={t('message')} value={shown} rows={1} autoFocus={autoFocus}
+          readOnly={mic.locked}
           onChange={(e) => setText(e.target.value)}
           onPaste={onPaste}
           onKeyDown={(e) => {
@@ -412,7 +414,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
                       place that says it still is, and for how long. */}
                   <span data-composer-recording="" style={{ color: C.accent }}>
                     {t('chatCompRecording', { clock: clock(mic.seconds) })}
-                    {mic.writing ? t('chatCompWriting') : mic.engine === 'whisper' ? t('chatCompOnTheComputer') : ''}
+                    {mic.writing ? t('chatCompWriting') : mic.engine === 'whisper' || mic.engine === 'talk' ? t('chatCompOnTheComputer') : ''}
                   </span>
                   <span>{t('chatCompOrSpaceToStop')}</span>
                   <span>{t('chatCompEscDiscards')}</span>

@@ -461,6 +461,10 @@ computers and relays to them (`daemon/divan/fleet.py`).
   `account.export` and `account.import` are refused there as well, answered
   `forbidden` by the gateway itself and never forwarded: a sign-in is moved
   from the phone over the tailnet, not by whoever holds the gateway.
+  `/peer/<id>/talk` relays a dictation (below, "Dictation") and nothing else:
+  its first frame must be a `hello` with `mode: "dictate"`, or the socket is
+  closed before anything the browser sent reaches the peer. A call is never relayed: it acts
+  on the computer, and the gateway's credential is shared.
 
 The peer Office frame uses `/peer/<id>/office/`. Its JS, WASM, font and
 `/peer/<id>/office-steps.js` are public build assets served by the gateway.
@@ -1017,15 +1021,25 @@ The same socket and the same audio carry dictation into a text box
 `mode: "dictate"` opens one instead of a call: nothing is said back, no
 answering model is started, and the computer only sends words.
 
-    {t: "hello", v: 1, mode: "dictate", lang, codecs, chat_id?}
+    {t: "hello", v: 1, mode: "dictate", lang, codecs, chat_id?, prompt?}
 
 `chat_id` is the chat the words are for; its title and the computer's projects
-are given to the recogniser as names to spell. A phone dictates into one box
-at a time: a second dictation from the same device ends the first
+are given to the recogniser as names to spell. `prompt` is a client's own list
+of those names, the one `POST /dictate` takes, and stands in for the
+computer's (its first 600 characters, as `POST /dictate` keeps them; the computer's own list is cut at 300): the web panel sends it, because it sees
+the projects of every computer it is paired with. A device dictates into one
+box at a time: a second dictation from the same device ends the first
 (`replaced`). A dictation is not taken up again after a lost socket; there is
 no `resume`. It needs `talk: true` in `host.status`, like a call.
 
-Phone to daemon: audio frames as in a call (up, 16 kHz), and
+The phone sends Opus; the web panel sends `pcm16` (a page has no Opus encoder
+every browser shares) and offers only that. Where the panel reaches the
+computer through another one, it opens `/peer/<id>/talk` on that one (see
+"the gateway"). A panel whose `/talk` never says `ready` (no engine, one still
+loading, a daemon from before dictation) writes the same audio down over
+`POST /dictate` instead.
+
+Phone or panel to daemon: audio frames as in a call (up, 16 kHz), and
 
 | `t` | fields | meaning |
 |---|---|---|
@@ -1033,7 +1047,7 @@ Phone to daemon: audio frames as in a call (up, 16 kHz), and
 | `ping` | `{n}` | answered with `pong {n}` |
 | `bye` | | stop now, without the last words |
 
-Daemon to phone:
+Daemon to phone or panel:
 
 | `t` | fields | meaning |
 |---|---|---|

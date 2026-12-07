@@ -575,6 +575,7 @@ class Server:
         # and the HTTP routes above, relayed with this daemon's credential on
         # that computer (fleet.py). Before the panel, which would take any path.
         self.app.websocket("/peer/{peer_id}/ws")(self.peer_ws)
+        self.app.websocket("/peer/{peer_id}/talk")(self.peer_talk)
         self.app.api_route("/peer/{peer_id}/{rest:path}", methods=["GET", "POST"])(self.peer_http)
         # A dev server on this computer's loopback, through this door
         # (preview.py, docs/PREVIEW.md). Before the panel, which would take any path.
@@ -3453,6 +3454,70 @@ class Server:
                 pass
             dev.last_seen = time.time()
             log.info("device %s (%s) left peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
+
+    async def peer_talk(self, ws: WebSocket, peer_id: str) -> None:
+        """A browser dictating to a registered peer, relayed: its sound up, the
+        peer's words back.
+
+        Let in and turned away as `peer_ws` is. Only a dictation is passed on:
+        it writes words into the browser's own box. A call acts on the
+        computer, and nothing a browser runs holds one.
+        """
+        dev, why = self._auth(ws)
+        if why == FORGED:
+            await ws.close(code=1008)
+            return
+        if dev is None:
+            await ws.accept()
+            await ws.close(code=4401, reason=why)
+            return
+        peer = self._peer_for(dev, peer_id)
+        if peer is None:
+            await ws.close(code=1008)
+            return
+        if self.peer_backoff.wait(peer.id) > 0 or (peer.link and not self.link_peers.listening(peer)):
+            await ws.close(code=1013)
+            return
+        try:
+            up = await fleetmod.dial_talk(peer)
+        except fleetmod.PeerError:
+            await ws.close(code=1013)
+            return
+
+        async def down() -> None:
+            async for msg in up:
+                await (ws.send_text(msg) if isinstance(msg, str) else ws.send_bytes(msg))
+
+        async def upward() -> None:
+            hello = await asyncio.wait_for(ws.receive_text(), 10)
+            asked = json.loads(hello)
+            if not isinstance(asked, dict) or asked.get("mode") != "dictate":
+                return
+            await up.send(hello)
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+                await up.send(msg["bytes"] if msg.get("bytes") is not None else msg.get("text") or "")
+
+        tasks: list[asyncio.Task] = []
+        try:
+            await ws.accept()
+            # Where `close_revoked` finds it, beside the browser's other sockets.
+            self.peer_socks[ws] = dev
+            tasks = [asyncio.create_task(down()), asyncio.create_task(upward())]
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.peer_socks.pop(ws, None)
+            await fleetmod._close(up)
+            try:
+                # The peer's end or the browser's, never this browser's token: not 4401.
+                await ws.close(code=1000)
+            except Exception:
+                pass
 
     async def peer_http(self, request: Request, peer_id: str, rest: str) -> Response:
         """Files, dictation, Office and a board pass on a peer, relayed.
