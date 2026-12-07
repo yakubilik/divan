@@ -51,12 +51,14 @@
 #                                   in any combination, or none
 #   divan-person board NAME [off]   the company board in that person's Divan:
 #                                   their daemon is told the path of their own
-#                                   socket on the admin's (board_home)
+#                                   socket on the admin's (board_home), and the
+#                                   memory inbox with it (memory_inbox); off
+#                                   takes both away
 #   divan-person inbox NAME [off]   shared project memory in that person's
-#                                   Divan: their daemon is told the memory
-#                                   inbox (memory_inbox), and the review after
-#                                   a turn leaves notes there for the
-#                                   company's products
+#                                   Divan, for a person who has the board: their
+#                                   daemon is told the memory inbox, and the
+#                                   review after a turn leaves notes there for
+#                                   the company's products
 #   divan-person door NAME TEAM AUD MAIL [TEAM:AUD...]
 #                                   let that person in from outside: their
 #                                   daemon then serves tunnelled requests that
@@ -456,13 +458,19 @@ print("asks before:", ", ".join(raw["ask_for"]) or "nothing")
 # here from site.conf and the name, never taken from the caller, and who may
 # use the socket is its ACL's to say, not this line's. Read again by the daemon
 # when the file changes, no restart.
+#
+# The memory inbox comes and goes with the board (cmd_inbox): only through the
+# board does a person's daemon tell the company's products from the person's
+# own, and a daemon with an inbox and no board would count them all.
 cmd_board() {
-  local name=${1:-} what=${2:-} home=""
+  local name=${1:-} what=${2:-} home="" inbox="" group=""
   need_person "$name"
   case "$what" in
     off) ;;
     "") [ -n "$BOARD_DOOR" ] || die "this site has no board door (paths.board_door)"
-        home="$BOARD_DOOR/$name.sock" ;;
+        home="$BOARD_DOOR/$name.sock"
+        inbox=${INBOX:-}
+        [ -z "$inbox" ] || [ "$GROUP" = divanpeople ] || group="$GROUP" ;;
     *) die "board NAME, or board NAME off" ;;
   esac
   as_person "$name" "$CODE/daemon/.venv/bin/python" -c '
@@ -471,14 +479,20 @@ from divan.config import CONFIG_PATH
 # The file itself, as for asks: a save keeps what it says for this key.
 raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
 raw.pop("board_home", None)
+raw.pop("memory_inbox", None)
 if sys.argv[1]:
     raw["board_home"] = sys.argv[1]
+    if sys.argv[2]:
+        raw["memory_inbox"] = sys.argv[2]
+    if sys.argv[3]:
+        raw["board_group"] = sys.argv[3]
 tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
 tmp.write_bytes(tomli_w.dumps(raw).encode())
 os.chmod(tmp, 0o600)
 os.replace(tmp, CONFIG_PATH)
 print("company board:", sys.argv[1] or "off")
-' "$home" || die "could not change it for $name"
+print("memory inbox:", raw.get("memory_inbox") or "off")
+' "$home" "$inbox" "$group" || die "could not change it for $name"
 }
 
 # Where a person's daemon leaves notes for the shared project memory: the
@@ -486,13 +500,22 @@ print("company board:", sys.argv[1] or "off")
 # works every night (docs/MULTIUSER.md, "Shared project memory"). The path is
 # site.conf's, never the caller's, and what a person may do in the inbox is its
 # ACL's to say. Read again by the daemon when the file changes, no restart.
+#
+# Only for a person who has the company board (cmd_board), and off with it: a
+# person's daemon tells the company's products from the person's own only
+# through the board, so without it their private products' notes would go to
+# the inbox everybody's memory is made from. The people's group goes with it
+# when the site's is not the default: a daemon in it never counts a product of
+# its own as the company's (`hermes.among_people`).
 cmd_inbox() {
-  local name=${1:-} what=${2:-} inbox=""
+  local name=${1:-} what=${2:-} inbox="" group=""
   need_person "$name"
   case "$what" in
     off) ;;
     "") [ -n "$INBOX" ] || die "this site has no memory inbox (paths.memory_inbox)"
-        inbox="$INBOX" ;;
+        [ -n "$BOARD_DOOR" ] || die "this site has no board door (paths.board_door): a person's notes go only with the company board"
+        inbox="$INBOX"
+        [ "$GROUP" = divanpeople ] || group="$GROUP" ;;
     *) die "inbox NAME, or inbox NAME off" ;;
   esac
   as_person "$name" "$CODE/daemon/.venv/bin/python" -c '
@@ -500,15 +523,19 @@ import os, sys, tomllib, tomli_w
 from divan.config import CONFIG_PATH
 # The file itself, as for board: a save keeps what it says for this key.
 raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+if sys.argv[1] and not raw.get("board_home"):
+    sys.exit("no company board in this config: divan-person board NAME gives the board and the inbox")
 raw.pop("memory_inbox", None)
 if sys.argv[1]:
     raw["memory_inbox"] = sys.argv[1]
+    if sys.argv[2]:
+        raw["board_group"] = sys.argv[2]
 tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
 tmp.write_bytes(tomli_w.dumps(raw).encode())
 os.chmod(tmp, 0o600)
 os.replace(tmp, CONFIG_PATH)
 print("memory inbox:", sys.argv[1] or "off")
-' "$inbox" || die "could not change it for $name"
+' "$inbox" "$group" || die "could not change it for $name"
 }
 
 cmd_door() {
@@ -644,8 +671,13 @@ asyncio.run(main())
 # What a new person's home starts with. Everything inside a home is written as
 # the person, and nothing that is already there is changed.
 home_files() {
-  local name=$1 port=$2 board="" inbox=${INBOX:-}
+  local name=$1 port=$2 board="" inbox="" group=""
   [ -z "$BOARD_DOOR" ] || board="$BOARD_DOOR/$name.sock"
+  # The memory inbox only with the board, as cmd_board gives it.
+  if [ -n "$board" ]; then
+    inbox=${INBOX:-}
+    [ -z "$inbox" ] || [ "$GROUP" = divanpeople ] || group="$GROUP"
+  fi
   as_person "$name" /bin/sh -c '
     set -e
     umask 077
@@ -665,6 +697,7 @@ CFG
       if [ -n "$4" ]; then printf "default_lang = \"%s\"\n" "$4" >> "$HOME/.divan/config.toml"; fi
       if [ -n "$5" ]; then printf "board_home = \"%s\"\n" "$5" >> "$HOME/.divan/config.toml"; fi
       if [ -n "$6" ]; then printf "memory_inbox = \"%s\"\n" "$6" >> "$HOME/.divan/config.toml"; fi
+      if [ -n "$7" ]; then printf "board_group = \"%s\"\n" "$7" >> "$HOME/.divan/config.toml"; fi
     fi
     if [ ! -e "$HOME/.claude/CLAUDE.md" ]; then
       printf "%s\n" "@$3/CLAUDE.md" > "$HOME/.claude/CLAUDE.md"
@@ -672,7 +705,7 @@ CFG
     if [ ! -e "$HOME/.claude/skills" ] && [ -d "$3/skills" ]; then
       ln -s "$3/skills" "$HOME/.claude/skills"
     fi
-  ' sh "$name" "$port" "$BRAIN" "$PEOPLE_DEFAULT_LANG" "$board" "$inbox"
+  ' sh "$name" "$port" "$BRAIN" "$PEOPLE_DEFAULT_LANG" "$board" "$inbox" "$group"
 }
 
 cmd_add() {

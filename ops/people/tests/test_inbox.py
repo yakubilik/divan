@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Shared project memory for people, the part outside the daemon: the
-`memory_inbox` line `divan-person add` and `inbox` write into a person's
-config.toml, from INBOX in site.conf (the site pack's paths.memory_inbox), and
-the daemon reading it back.
+`memory_inbox` line `divan-person add`, `board` and `inbox` write into a
+person's config.toml, from INBOX in site.conf (the site pack's
+paths.memory_inbox), only ever together with the company board, and the
+daemon reading it back.
 
 Run with the daemon's Python and PYTHONPATH naming the daemon folder (run.sh
 does); temp folders only, no sudo, no network."""
@@ -46,11 +47,11 @@ home = TMP / "home"; home.mkdir()
 toml = home / ".divan" / "config.toml"
 py = TMP / "code/daemon/.venv/bin/python"; py.parent.mkdir(parents=True)
 py.write_text(f"#!/bin/sh\nPYTHONPATH='{DAEMON}' exec '{sys.executable}' \"$@\"\n"); py.chmod(0o755)
-def person(line, inbox=INBOX, member=True):
+def person(line, inbox=INBOX, member=True, door=f"{TMP}/board", group="divanpeople"):
     """divan-person sourced, its functions run on a home in the temp folder."""
     return subprocess.run(["/bin/bash", "-c", f"""
 source "{HERE}/root/divan-person"; set +e
-CODE="{TMP}/code"; BRAIN="{TMP}/brain"; BOARD_DOOR="{TMP}/board"; INBOX="{inbox}"
+CODE="{TMP}/code"; BRAIN="{TMP}/brain"; BOARD_DOOR="{door}"; INBOX="{inbox}"; GROUP="{group}"
 is_person() {{ {"true" if member else "false"}; }}
 as_person() {{ shift; /usr/bin/env HOME="{home}" DIVAN_HOME="{home}/.divan" "$@"; }}
 {line}"""], capture_output=True, text=True)
@@ -89,6 +90,39 @@ person(f"home_files {ME} 8801", inbox="")
 check("memory_inbox" not in read(), "a site with no inbox writes no line for a new person")
 person(f"home_files {ME} 8805")
 check("memory_inbox" not in read() and "8805" not in toml.read_text(), "add again leaves a person's own file alone")
+# --- a person without the company board: never an inbox -----------------------------------------
+# Only the board tells a person's daemon the company's products from their own:
+# an inbox without it would put notes on their own products into everybody's memory.
+print("divan-person: the inbox goes with the board")
+toml.unlink()
+r = person(f"home_files {ME} 8801", door="")
+check("memory_inbox" not in read() and "board_home" not in read(),
+      "a new person on a site with no board door gets no inbox", r.stderr + toml.read_text())
+before = toml.read_text()
+for label, r in [("a person with no board yet", person(f"cmd_inbox {ME}")),
+                 ("a site with no board door", person(f"cmd_inbox {ME}", door=""))]:
+    check(r.returncode != 0 and toml.read_text() == before, f"inbox refused: {label}", r.stdout + r.stderr)
+check(daemon_reads() == "", "and their daemon has no inbox", daemon_reads())
+r = person(f"cmd_board {ME}")
+check(read().get("board_home") == f"{TMP}/board/{ME}.sock" and read().get("memory_inbox") == INBOX
+      and "memory inbox: " + INBOX in r.stdout, "board NAME gives the board and the inbox together", r.stdout + r.stderr)
+check(daemon_reads() == INBOX, "which the daemon reads", daemon_reads())
+r = person(f"cmd_board {ME} off")
+check(r.returncode == 0 and "board_home" not in read() and "memory_inbox" not in read()
+      and "memory inbox: off" in r.stdout, "board NAME off takes both away", r.stdout + r.stderr)
+check(daemon_reads() == "", "and the daemon offers no note tool then", daemon_reads())
+r = person(f"cmd_board {ME}", inbox="")
+check("board_home" in read() and "memory_inbox" not in read(), "a site with no inbox gives the board alone",
+      r.stdout + r.stderr)
+r = person(f"cmd_board {ME} off")
+toml.unlink()
+r = person(f"home_files {ME} 8801", group="studio")
+check(read().get("memory_inbox") == INBOX and read().get("board_group") == "studio",
+      "a site whose people's group is not divanpeople names it beside the inbox", r.stderr + toml.read_text())
+r = person(f"cmd_inbox {ME} off", group="studio")
+r = person(f"cmd_inbox {ME}", group="studio")
+check(read().get("memory_inbox") == INBOX and read().get("board_group") == "studio", "and so does inbox NAME",
+      r.stdout + r.stderr)
 check('  inbox)   shift; cmd_inbox "$@" ;;' in SRC and "inbox NAME [off]" in SRC.split("*) die \"usage:")[1],
       "divan-person inbox is a command, in the usage line")
 

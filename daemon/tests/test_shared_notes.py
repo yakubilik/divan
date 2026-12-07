@@ -52,6 +52,16 @@ def install(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture(autouse=True)
+def people(monkeypatch):
+    """Whether this daemon's user is one of the people of the shared Mac
+    (`hermes.among_people`): as each test says, never this computer's own
+    groups. Not, unless a test says so."""
+    member = {"yes": False}
+    monkeypatch.setattr(hermes, "among_people", lambda group: member["yes"])
+    return member
+
+
 async def _nothing(*a, **k):
     pass
 
@@ -195,20 +205,23 @@ def test_a_memory_review_of_a_company_chat_leaves_one_note_for_the_product(insta
 
 # ── 2. nowhere else ─────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("case", ["no product", "the person's own product", "no inbox in the config"])
-def test_no_note_tool_and_nothing_written_outside_the_companys_products(install, case):
-    """A chat on no product, a person's own product on their daemon, and a
-    daemon whose config names no inbox: the review is the one it was, and a
-    call of the tool anyway is refused where it is made."""
+@pytest.mark.parametrize("case", ["no product", "the person's own product", "the person's own product, no board",
+                                  "no inbox in the config"])
+def test_no_note_tool_and_nothing_written_outside_the_companys_products(install, people, case):
+    """A chat on no product, a person's own product on their daemon (with the
+    company board, and with an inbox but no board: a site with no board door,
+    or a config the board was taken out of by hand), and a daemon whose config
+    names no inbox: the review is the one it was, and a call of the tool
+    anyway is refused where it is made."""
     tmp = install
+    people["yes"] = case.startswith("the person's")
     w = World(tmp, inbox=case != "no inbox in the config", relayed=case == "the person's own product")
     clone = tmp / "projects" / "shop"
     clone.mkdir(parents=True)
     _company(w.db, clone)                                   # there is a company product, elsewhere
     own = w.db.divan.create_project("Garden")["id"]         # the person's own, or the admin's
     script = [("shared_note", {"topic": "Anything", "text": TEXT})]
-    s = w.chat(script, product={"no product": None, "the person's own product": own,
-                                "no inbox in the config": own}[case])
+    s = w.chat(script, product=None if case == "no product" else own)
     w.review(s)
 
     prompt, server = s.provider.asked
@@ -217,6 +230,25 @@ def test_no_note_tool_and_nothing_written_outside_the_companys_products(install,
     assert s.provider.results[0]["success"] is False
     assert w.notes() == [] and list(w.inbox.iterdir()) == []
     assert w.shown(s)["actions"] == []
+
+
+def test_the_claude_review_gate_lets_the_note_tool_through(tmp_path):
+    """The real gate of a review on Claude Code (`_review_options`), in every
+    permission mode: the note tool is one of the review's server's, and
+    writing a file any other way is still refused."""
+    from divan.providers.claude import ClaudeProvider
+
+    srv = {"command": "hermes-python", "args": ["host.py", "serve"],
+           "env": {"DIVAN_HERMES_REVIEW": "memory", hermes.NOTES_ENV: "{}"}}
+    for mode in ("bypass", "ask"):
+        p = ClaudeProvider(ProviderConfig(model="sonnet", effort=None, perm_mode=mode, cwd=str(tmp_path),
+                                          session_id=None, chat_id="chat-1"), _nothing, None)
+        p._session_id = "sess-1"
+        gate = p._review_options(srv).hooks["PreToolUse"][0].hooks[0]
+        said = lambda tool: asyncio.run(gate({"tool_name": tool}, None, None))  # noqa: E731
+        assert said(f"mcp__{hermes.SERVER}__shared_note") == {}
+        for tool in ("Write", "Edit", "Bash"):
+            assert said(tool)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_a_skills_review_and_a_chat_never_get_the_tool(install, monkeypatch):
@@ -249,6 +281,27 @@ def test_which_chats_may_leave_a_note():
                                   ("a slug that is a path", "/srv/inbox", {**shop, "slug": "../shop"}),
                                   ("a slug with a capital", "/srv/inbox", {**shop, "slug": "Shop"})]:
         assert hermes.shared_notes(inbox, False, product) is None, label
+
+
+def test_a_person_is_known_by_the_peoples_group_board_or_no_board(monkeypatch):
+    """The admin is never in the people's group and every person is
+    (`divan-person add`): a daemon whose user is in it counts only the
+    company's products, whatever its config says about the board."""
+    import grp
+    import pwd
+    from types import SimpleNamespace
+
+    monkeypatch.undo()                                     # the real `among_people`, on stand-in groups
+    me = pwd.getpwuid(os.getuid()).pw_name
+    groups = {"divanpeople": [me, "mira"], "studio": ["mira"]}
+
+    def getgrnam(name):
+        if name not in groups:
+            raise KeyError(name)
+        return SimpleNamespace(gr_mem=groups[name])
+    monkeypatch.setattr(grp, "getgrnam", getgrnam)
+    assert hermes.among_people("divanpeople") is True
+    assert hermes.among_people("studio") is False and hermes.among_people("nobody-here") is False
 
 
 def test_the_inbox_is_read_from_the_config_and_kept_by_a_save(tmp_path, monkeypatch):

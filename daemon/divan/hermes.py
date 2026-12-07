@@ -500,14 +500,29 @@ not call it."""
 NOTE_LEFT = "Shared note left for everyone on {PRODUCT}"
 
 
+def among_people(group: str) -> bool:
+    """Whether the user this daemon runs as is one of the people of a shared
+    Mac: a member of the people's macOS group (`board_group`, the site pack's
+    `people.group`), which `divan-person` puts every person in and the admin
+    is never in. Such a daemon is a person's, whether it has the company
+    board or not."""
+    try:
+        import grp
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name in grp.getgrnam(group).gr_mem
+    except (ImportError, AttributeError, KeyError, OSError):
+        return False
+
+
 def shared_notes(inbox: str, relayed: bool, product: dict | None) -> dict | None:
     """Where the memory review of a chat filed under `product` may leave a
     note for everybody on that product (`hermes_host.shared_note`), or None
     when it may not. `inbox` is the daemon's `memory_inbox`; `relayed` says
-    the daemon is a person's on a shared Mac (`board_home`), where only the
-    company's products count (`Board.adopt_company`), not the person's own.
-    On the admin's daemon every product is the company's. Never the holding
-    place, an archived product, or one whose slug is no plain folder name."""
+    the daemon is a person's on a shared Mac (`board_home` set, or its user
+    `among_people`), where only the company's products count
+    (`Board.adopt_company`), never the person's own. On the admin's daemon
+    every product is the company's. Never the holding place, an archived
+    product, or one whose slug is no plain folder name."""
     if not isinstance(inbox, str) or not os.path.isabs(inbox.strip()) or not product:
         return None
     if product.get("archived") or product.get("hidden") or (relayed and not product.get("company")):

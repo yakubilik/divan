@@ -1228,14 +1228,18 @@ class ChatSession:
         """Where this chat's memory review may leave a note for everybody on
         the product it is filed under (`hermes.shared_notes`): only on a
         shared Mac whose daemon names the inbox (`memory_inbox`), and only for
-        one of the company's products."""
+        one of the company's products. A person's daemon is known by its
+        board (`board_home`) or, without one, by its user being one of the
+        people: a config that lost its board never makes a person's own
+        products the company's."""
         inbox = self.cfg.memory_inbox
         if not inbox:
             return None
         chat = self.db.get_chat(self.chat_id)
         pid = (chat or {}).get("project_id")
         product = self.db.divan.get_project(pid) if pid else None
-        return hermes.shared_notes(inbox, bool(self.cfg.board_home), product)
+        person = bool(self.cfg.board_home) or hermes.among_people(self.cfg.board_group)
+        return hermes.shared_notes(inbox, person, product)
 
     def _note_skills(self) -> None:
         """Ask Hermes, off the turn's path, whether the chat's skills changed

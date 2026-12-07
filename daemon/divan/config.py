@@ -367,8 +367,9 @@ class Config:
     # works every night into the brain. Set, a memory review of a chat on one
     # of the company's products may leave a note there for everybody on that
     # product (`hermes.shared_notes`); empty, it is never offered. Written by
-    # hand on the admin's daemon, by `divan-person add` and `divan-person
-    # inbox` on a person's, and re-read like the board's settings.
+    # hand on the admin's daemon; on a person's by `divan-person add`, `board`
+    # and `inbox`, only ever together with `board_home`. Re-read like the
+    # board's settings.
     memory_inbox: str = ""
     # What the person this daemon answers is called, for the empty chat's
     # greeting. Set by hand; empty, the greeting goes without a name.

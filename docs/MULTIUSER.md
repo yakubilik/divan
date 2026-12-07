@@ -307,7 +307,7 @@ constants in `daemon/divan/boarddoor.py`, not settings.
 |---|---|---|
 | `board_door` | the admin's | the folder of sockets, the same path as `paths.board_door`; absent, there is no door |
 | `board_group` | the admin's | the macOS group that gets sockets, the same as `people.group`; `divanpeople` when absent |
-| `board_home` | a person's | `<paths.board_door>/NAME.sock`, written by `divan-person board NAME` and by `divan-person add`; absent, `board.*` is that daemon's own board |
+| `board_home` | a person's | `<paths.board_door>/NAME.sock`, written by `divan-person board NAME` and by `divan-person add`; absent, `board.*` is that daemon's own board. The memory inbox comes and goes with it ([below](#shared-project-memory)) |
 
 All three are read again when the file changes; no daemon has to be restarted. A
 person's key on the board is their macOS user name, so that is the name to use
@@ -361,7 +361,12 @@ instruction to an agent. What only the person needs stays in their own memory.
   the read-only copies its board door keeps (`company = 1`,
   [above](#the-company-board)), under which a chat is filed by working in a
   clone of `/opt/repos/<name>.git`. A chat on no product, or on a person's own
-  product, gets no such tool, and neither does a skill review.
+  product, gets no such tool, and neither does a skill review. A daemon is a
+  person's when it has `board_home`, and also without it when its user is in
+  the people's group (`board_group`: `divanpeople`, or the site's
+  `people.group`, which `divan-person` writes beside the inbox when it is
+  another); the admin never is. So a person's config that lost its board does
+  not make their own products the company's.
 - **What it writes.** One new file for the chat's own product, the folder named
   by the product's slug: `<user>` is the macOS user the daemon runs as, the
   topic is made a file name (lowercase letters, digits and `-`), and a second
@@ -376,16 +381,19 @@ instruction to an agent. What only the person needs stays in their own memory.
 
 | Key in `config.toml` | Whose | Meaning |
 |---|---|---|
-| `memory_inbox` | the admin's and a person's | the inbox, the same path as `paths.memory_inbox`; absent, the review is never given the tool |
+| `memory_inbox` | the admin's and a person's | the inbox, the same path as `paths.memory_inbox`; absent, the review is never given the tool. A person has it only together with `board_home`: `divan-person board NAME` writes both, `board NAME off` takes both away, `add` writes it only on a site with a board door, and `inbox NAME` refuses a person who has no board |
 
-It is read again when the file changes, like the board's keys. To turn it on:
+It is read again when the file changes, like the board's keys. The inbox goes
+with the board because only the board tells a person's daemon the company's
+products from the person's own. To turn it on:
 
 ```bash
 # 1. in the admin's ~/.divan/config.toml, above the first [section]:
 #      memory_inbox = "/Users/Shared/divan/inbox/memory"
 # 2. the new divan-person, from the admin's checkout
 sudo python3 ops/people/divan-people install
-# 3. every person already there (a new person gets it from `add`)
+# 3. every person already there who has the board (a new person gets it from
+#    `add`; `divan-person board NAME` gives the board and the inbox together)
 sudo divan-person inbox NAME                      # `inbox NAME off` takes it away
 ```
 
