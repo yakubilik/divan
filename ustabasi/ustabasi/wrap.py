@@ -158,7 +158,7 @@ def is_own_result(line: bytes) -> bool:
     return bool(obj.get("num_turns") or obj.get("duration_api_ms"))
 
 
-def _end_on_result(stdout_path: Path, wfd: int, proc: subprocess.Popen, state: dict) -> None:
+def _end_on_result(stdout_path: Path, wfd: int | None, proc: subprocess.Popen, state: dict) -> None:
     """End the run once it has reported: close the input, then make sure it really stops.
 
     A stream input has no end of its own, so the session would otherwise sit waiting for
@@ -187,7 +187,8 @@ def _end_on_result(stdout_path: Path, wfd: int, proc: subprocess.Popen, state: d
             time.sleep(1.0)          # let the result line be flushed in full
             state["reported"] = True
             try:
-                os.close(wfd)
+                if wfd is not None:
+                    os.close(wfd)
             except OSError:
                 pass
             for _ in range(EXIT_GRACE_SECONDS):
@@ -315,6 +316,9 @@ def main() -> int:
                     os.close(rfd)    # the child has its own copy; ours would delay EOF
                 for text in spec.get("stdin_messages") or []:
                     os.write(wfd, user_message(text).encode())
+            if wfd is not None or spec.get("stdin_file"):
+                # a run fed from a file (Gemini CLI) ends by itself, unless something it
+                # started keeps it alive after it has reported: the same watch ends it then
                 threading.Thread(target=_end_on_result, args=(run_dir / "stdout.log", wfd, proc, state),
                                  daemon=True).start()
             if spec.get("watch_browsers"):

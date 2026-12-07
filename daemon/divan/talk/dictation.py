@@ -61,13 +61,19 @@ def _norm(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text).split())
 
 
+def _words(h: models.Heard) -> str:
+    """What is written down of a phrase: none of it in a script its language
+    is not written in."""
+    return models.own_script(h.text, h.lang).strip()
+
+
 def screen(h: models.Heard, speech_ms: int, noise: set[str]) -> str | None:
     """Why a recognised phrase is not words the person said, or None.
 
     Looser than a call's screen: nothing is done with dictated words but
     reading them, and a word that is dropped is a word the person has to say
     again. What is dropped is what Whisper is known to write over silence."""
-    text = _norm(h.text)
+    text = _norm(_words(h))
     if not text:
         return "empty"
     if speech_ms < MIN_SPEECH_MS:
@@ -199,7 +205,7 @@ class Dictation:
         if screen(h, self.speech_windows * WIN_MS, self.noise):
             return
         self.shown = upto
-        self.emit("interim", n=self.n + 1, text=h.text.strip())
+        self.emit("interim", n=self.n + 1, text=_words(h))
 
     def _preview(self) -> None:
         self.previewing, self.since_preview = True, 0
@@ -256,7 +262,7 @@ class Dictation:
             except Exception:
                 pass
         drop = "lost" if h is None else screen(h, speech_ms, self.noise)
-        text = "" if drop else h.text.strip()
+        text = "" if drop else _words(h)
         if text:
             self.said.append(text)
             if h.lang in self.langs:

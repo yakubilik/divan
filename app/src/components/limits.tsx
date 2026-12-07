@@ -7,6 +7,7 @@ import { em, useColors, type Palette } from '../theme';
 import { Dot, Icon, Text } from './ui';
 import { alert, Layer, measure, noteClosed, type Rect } from './overlay';
 import type { CliAccount, LimitWindow } from '../protocol';
+import { TOOL_NAMES, type Provider } from '../protocol';
 
 const NAME: Record<string, Key> = {
   five_hour: 'limFiveHour', seven_day: 'limWeekAll', seven_day_opus: 'limWeekOpus',
@@ -26,7 +27,7 @@ export function planName(account: CliAccount | undefined, provider: string | und
   // No tier from the tool — the account's own name still answers "which
   // sign-in is this", which is more than the vendor's name ever does.
   if (account && !account.is_default && account.label.trim()) return account.label.trim();
-  return provider === 'codex' ? 'Codex' : 'Claude';
+  return TOOL_NAMES[provider as Provider] ?? 'Claude';
 }
 
 /** Amber from 60 %, red from 90 %; below that the plain text colour. */

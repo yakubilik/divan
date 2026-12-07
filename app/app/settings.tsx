@@ -9,6 +9,7 @@ import { Shell } from '../src/components/shell';
 import { composerProvider, withDefault, workingAccount } from '../src/compose';
 import { launchHostId } from '../src/launch';
 import { permissionFor } from '../src/permissions';
+import { TOOL_NAMES } from '../src/protocol';
 import { Text } from '../src/components/text';
 import { alert, measure, openMenu } from '../src/components/overlay';
 import { activeLang, LANG_PREFS, type Key, type LangPref } from '../src/i18n';
@@ -104,7 +105,7 @@ export default function Settings() {
                 (v) => void setDefaults(withDefault(defaults, chipTool, { model: v })))} />
           </View>
           <ListRow boxed title={T('stToolPerm')} monoMeta={false}
-            meta={`${defaults.provider === 'codex' ? 'Codex' : 'Claude'} · ${permissionFor(defaults.provider, catalog?.[defaults.provider], defaults)}`}
+            meta={`${TOOL_NAMES[defaults.provider] ?? 'Claude'} · ${permissionFor(defaults.provider, catalog?.[defaults.provider], defaults)}`}
             onPress={openDefaults} />
         </Group>
 

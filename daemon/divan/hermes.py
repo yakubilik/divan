@@ -622,9 +622,16 @@ def sessions_file() -> Path:
 
 def session_file(chat: dict, sid: str, home: str | None) -> Path | None:
     """The tool's own record of one of a chat's sessions, as Hermes's
-    importer reads it: Claude Code's transcript, or Codex's rollout."""
+    importer reads it: Claude Code's transcript, or Codex's rollout; and
+    Gemini CLI's, which only a chat moving between tools reads
+    (`session.handoff_note`)."""
     if not sid:
         return None
+    if chat.get("provider") == "gemini":
+        from .config import machine_home
+        root = (Path(home) / ".gemini" if home else machine_home("gemini")) / "tmp"
+        found = sorted(root.glob(f"*/chats/session-*-{sid[:8]}.jsonl")) if root.is_dir() else []
+        return found[-1] if found else None
     if chat.get("provider") == "codex":
         from .config import machine_home
         root = Path(home or machine_home("codex")) / "sessions"
@@ -654,7 +661,7 @@ def chat_sessions(chat: dict) -> dict[str, tuple[str, str | None]]:
         provider, _, account = str(owner).partition(":")
         if sid and provider in ("claude", "codex"):
             out[str(sid)] = (provider, account if account and not account.startswith("default-") else None)
-    if chat.get("provider_session_id"):
+    if chat.get("provider_session_id") and (chat.get("provider") or "claude") in ("claude", "codex"):
         out.setdefault(chat["provider_session_id"], (chat.get("provider") or "claude", chat.get("account_id")))
     return out
 

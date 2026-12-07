@@ -13,6 +13,7 @@ import { alert } from '../src/components/overlay';
 import { cliVersion, tilde } from '../src/components/pickers';
 import { planName } from '../src/components/limits';
 import type { Provider, ProviderDefaults } from '../src/protocol';
+import { PROVIDERS, TOOL_NAMES } from '../src/protocol';
 
 /** Which tool runs a turn, under which model, at what effort and with what it
  *  is allowed to do. With `id` it edits that chat and applies immediately;
@@ -177,8 +178,7 @@ function Body() {
       )}
       <View pointerEvents={online ? 'auto' : 'none'} style={{ gap: 14, opacity: online ? 1 : 0.45 }}>
       <Segments value={provider} onChange={(v) => onProvider(v as Provider)}
-        segments={[{ key: 'claude', label: 'Claude', mark: cliVersion(hostInfo?.versions.claude) },
-                   { key: 'codex', label: 'Codex', mark: cliVersion(hostInfo?.versions.codex) }]} />
+        segments={PROVIDERS.map((p) => ({ key: p, label: TOOL_NAMES[p], mark: cliVersion(hostInfo?.versions[p]) }))} />
       {cat && (
         <>
           <Group label={T('model')}>

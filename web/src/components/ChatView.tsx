@@ -347,15 +347,12 @@ function ChatControls({ chat, hostKey, accountLabel, accountLimits, context, now
 /** What is attached but not sent yet. A picture is shown as the picture, at the
  *  size a thumbnail wants to be — a file name is not a preview, and the whole
  *  point of attaching a screenshot is to see that it is the right one. */
-export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, accountUsage, accountLimits, now, liveTokens, liveContext, onSend, onInterrupt, onRespond, onEdit, onUpdate, onNewGroup, onDelete, onUpload, onPopOut, sending, filedUnder, project, onDashboard, tickets, onCloseView, waitForAccounts }: {
+export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, accountUsage, accountLimits, now, liveTokens, liveContext, onSend, onInterrupt, onRespond, onEdit, onUpdate, onNewGroup, onDelete, onUpload, onPopOut, sending, project, onDashboard, tickets, onCloseView, waitForAccounts }: {
   chat: Chat | null;
   /** The sign-ins are being asked for (the Chat place asks on the way in):
    *  the settings under the box wait for them, since they name the one this
    *  chat spends. Elsewhere nobody asks, and they wait only for the limits. */
   waitForAccounts?: boolean;
-  /** The product Hermes filed this conversation under, as the thin rule over it
-   *  (HANDOVER §4.8). Null where nothing claims it. */
-  filedUnder?: string | null;
   /** The product the chat is filed under, for the middle of the head, and
    *  what its Dashboard row does. */
   project?: ChatProject | null;
@@ -507,11 +504,6 @@ export function ChatView({ chat, hostKey, log, groupName, groups, accountLabel, 
         )}
         <div ref={column} style={{ maxWidth: 760, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
           <OlderHistory hostKey={hostKey ?? ''} chatId={chat.id} log={log} />
-          {!!filedUnder && (
-            <div className="dv-filed" data-filed-under={filedUnder}>
-              <span className="dv-meta">{t('chatViewFiledUnder', { filedUnder })}</span>
-            </div>
-          )}
           {resident && !log.loading && !log.items.length && (
             // An agent's home on its first day: what it is for, and the first
             // thing worth asking it.

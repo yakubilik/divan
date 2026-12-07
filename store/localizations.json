@@ -5,6 +5,6 @@
     "promotionalText": "Approve the command from the bus. The turn keeps running at home.",
     "marketingURL": "https://github.com/yakubilik/divan",
     "supportURL": "https://github.com/yakubilik/divan/issues",
-    "whatsNew": "• Chats open at once from the phone's own copy and load only what is new; long messages arrive in parts.\n• The app locks behind Face ID by default once a computer is paired.\n• Voice calls were rebuilt: steadier audio, clean hang-up and resume.\n• Drafts, queued messages and pairing survive restarts and switching computers.\n• Many smaller fixes across chats, sign-in and notifications."
+    "whatsNew": "• Dictate straight from the phone's microphone, live.\n• Answers can arrive as cards: recipes with timers, quizzes, charts, places and more.\n• The app speaks your language: choose it in Settings or follow your computer's.\n• Gemini sits beside Claude and Codex.\n• A Passwords screen for your computer's vault.\n• Chats show the agent at work, fold long runs of tool calls, and open wide diagrams full screen.\n• Chats open at once and load only what is new; drafts, queued messages and pairing survive restarts.\n• The app locks behind Face ID once a computer is paired.\n• Many smaller fixes across chats, sign-in and notifications."
   }
 }
