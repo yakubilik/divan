@@ -4459,11 +4459,12 @@ class Server:
             except ValueError:
                 raise Err("no_project", "no such project") from None
         chat = self.db.update_chat(cid, **fields)
-        if handoff:
-            self.sessions.get(cid).hand_off(handoff)
-        elif switching_provider and self.sessions.peek(cid):
-            # A note still waiting from the tool before is about another move.
-            self.sessions.peek(cid).hand_off(None)
+        if switching_provider and "gemini" in (provider, prev["provider"]):
+            # Also with no note: one still waiting from the move before is
+            # about another tool (Claude to Gemini, and back before it ran).
+            live = self.sessions.get(cid) if handoff else self.sessions.peek(cid)
+            if live:
+                live.hand_off(handoff)
         s = self.sessions.peek(cid)
         if s and PROVIDER_FIELDS & fields.keys():
             await s.reconfigure()
