@@ -1265,10 +1265,13 @@ async def scenario_gemini_when_spent(db) -> None:
     print("\na chat with a conversation goes to Gemini when Claude is spent")
     import divan.server as server_mod
     from divan import claude_memory
-    real_refresh = server_mod.acct.refresh
+    real_refresh, real_scratch = server_mod.acct.refresh, server_mod.chat_scratch
     server_mod.acct.refresh = lambda a: (setattr(a, "logged_in", True), a)[1]
     try:
         with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp) / "scratch"
+            scratch.mkdir()
+            server_mod.chat_scratch = lambda _cid: scratch
             accounts = {
                 "acct-2": Account(id="acct-2", provider="claude", label="second", home=f"{tmp}/a2", created_at=2),
                 "acct-3": Account(id="acct-3", provider="claude", label="third", home=f"{tmp}/a3", created_at=3),
@@ -1276,7 +1279,7 @@ async def scenario_gemini_when_spent(db) -> None:
             }
             transcript = Path(tmp) / "a2" / "projects" / claude_memory.sanitize("/tmp") / "sess-1.jsonl"
             transcript.parent.mkdir(parents=True)
-            transcript.write_text("{}\n")
+            transcript.write_text('{"said": "before"}\n')
             spent = {"five_hour": {"window": "five_hour", "status": "rejected", "utilization": 1.0,
                                    "resets_at": time.time() + 4 * HOUR, "at": time.time()}}
             chat = db.create_chat(title="t", provider="claude", model="opus", effort="high",
@@ -1296,10 +1299,12 @@ async def scenario_gemini_when_spent(db) -> None:
             check(any(e == "account.switched" and d.get("provider") == "gemini" for e, d in events),
                   "and says so on the timeline")
             prompt = built[-1].prompts[0] if built and built[-1].prompts else ""
-            check(str(transcript) in prompt and prompt.endswith("hello"),
-                  "its first prompt points at the Claude transcript, then the message", prompt[:200])
+            copy = scratch / "handoff-claude-sess-1.jsonl"
+            check(str(copy) in prompt and prompt.endswith("hello") and copy.read_text() == transcript.read_text(),
+                  "its first prompt points at a copy of the Claude transcript in the chat's own folder, "
+                  "then the message", prompt[:200])
     finally:
-        server_mod.acct.refresh = real_refresh
+        server_mod.acct.refresh, server_mod.chat_scratch = real_refresh, real_scratch
 
 
 async def scenario_codex_edges(db) -> None:

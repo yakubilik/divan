@@ -232,6 +232,12 @@ class GeminiProvider(Provider):
         argv = [cli, "--acp", "--approval-mode", PERM_MODES.get(self.cfg.perm_mode, "default")]
         if self.cfg.model:
             argv += ["-m", self.cfg.model]
+        if self.cfg.chat_id:
+            # The CLI's file tools see only the workspace. The chat's own
+            # TMPDIR is where it puts a file to show the person (preamble), and
+            # where a move from another tool leaves that tool's transcript
+            # (`session.handoff_note`).
+            argv += ["--include-directories", self.scratch_dir()]
         self._proc = await asyncio.create_subprocess_exec(
             *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, env=env, cwd=self.cfg.cwd,

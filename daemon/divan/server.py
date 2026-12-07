@@ -39,7 +39,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from . import __version__
 from .supervisor import supervisor
 from .updater import Updater
-from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
+from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
 from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod
 from .talk.service import TalkService, can_run as talk_can_run
@@ -1206,7 +1206,11 @@ class Server:
 
     def _handoff_note(self, chat: dict) -> str | None:
         """`handoff_note` for the transcript of the session the chat is on now,
-        or None where it has none on disk (the recap is used then)."""
+        or None where it has none on disk (the recap is used then).
+
+        A copy in the chat's own scratch folder is what the note names: the
+        transcript sits in the old account's folder, where Gemini's file tools
+        cannot reach, and the scratch folder is in its workspace."""
         provider = chat.get("provider") or "claude"
         account = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
         try:
@@ -1216,7 +1220,15 @@ class Server:
             sid = None
         a = self.accounts.get(account)
         path = hermes.session_file(chat, sid, a.home if a else None) if sid else None
-        return handoff_note(str(path), provider) if path else None
+        if path is None:
+            return None
+        copy = chat_scratch(chat["id"]) / f"handoff-{provider}-{path.name}"
+        try:
+            shutil.copyfile(path, copy)
+        except OSError as exc:
+            log.warning("chat %s: could not copy its %s transcript: %s", chat["id"], provider, exc)
+            return None
+        return handoff_note(str(copy), provider)
 
     async def _recheck_blocked(self, provider: str, keys: list[str]) -> None:
         """Ask the service again about every one of these sign-ins whose stored
