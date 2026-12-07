@@ -52,7 +52,9 @@ the burn.
 [Gemini CLI](https://github.com/google-gemini/gemini-cli) instead of the queue pausing: list
 Google sign-ins in `gemini_accounts` (an account Divan added has its home in
 `~/.divan/accounts/gemini-<hex>`). Only a Google sign-in is used, the quota a Google AI
-subscription pays for, never an API key. The worker and the verifier run there; triage stays on
+subscription pays for, never an API key: each run is pinned to its home's Google sign-in, and
+keys, Vertex and other credentials from the environment, a `.env` file or the repository's own
+`.gemini/settings.json` are kept out. The worker and the verifier run there; triage stays on
 Claude, so a blocked question goes straight to you meanwhile. The first run after a Claude
 account is free again goes back to Claude. On each move the run starts by reading the
 transcript of the session the ticket leaves (a copy in the ticket's scratch folder), and the

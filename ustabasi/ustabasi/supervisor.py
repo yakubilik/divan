@@ -27,7 +27,7 @@ LIMIT_RE = re.compile(
     r"|too many requests|\b429\b|overloaded|resets? at|limit resets|hit your (monthly )?(spend |usage )?limit"
     # Gemini CLI's spent plan: "[API Error: You have exhausted your capacity on this model. Your
     # quota will reset after ... (Status: RESOURCE_EXHAUSTED)]", after its own retries
-    r"|resource.?exhausted|exhausted your capacity|quota)",
+    r"|resource.?exhausted|exhausted your capacity|quota exceeded)",
     re.I,
 )
 
@@ -170,8 +170,11 @@ def _fits(value, schema: dict) -> bool:
     --json-schema guarantees that; with Gemini, nothing but this does."""
     kind = schema.get("type")
     if kind == "object":
-        return (isinstance(value, dict) and all(k in value for k in schema.get("required", []))
-                and all(_fits(value[k], s) for k, s in schema.get("properties", {}).items() if k in value))
+        need = schema.get("required", [])
+        # an optional key may be null, which every reader of it takes for "not given"
+        return (isinstance(value, dict) and all(k in value for k in need)
+                and all(_fits(value[k], s) for k, s in schema.get("properties", {}).items()
+                        if k in value and (value[k] is not None or k in need)))
     if kind == "array":
         return isinstance(value, list) and all(_fits(v, schema.get("items", {})) for v in value)
     if kind == "string":
@@ -1402,12 +1405,16 @@ def _resolve(cfg: dict, listed: list[dict]) -> list[dict]:
     return out
 
 
+def gemini_homes(cfg: dict) -> list[dict]:
+    """Every Gemini CLI account of config `gemini_accounts`, in order, each marked
+    {"provider": "gemini"}: where their sessions are, signed in or not."""
+    return [{**a, "provider": "gemini"} for a in _resolve(cfg, list(cfg.get("gemini_accounts") or []))]
+
+
 def gemini_accounts(cfg: dict) -> list[dict]:
-    """The Gemini CLI accounts of config `gemini_accounts` that are signed in with Google, in
-    order, each marked {"provider": "gemini"}. An API key is left out: it bills per call. So is
-    a home with no Google token: the CLI would stop there for a sign-in nobody can finish."""
-    return [{**a, "provider": "gemini"} for a in _resolve(cfg, list(cfg.get("gemini_accounts") or []))
-            if _google_signed_in(Path(a["dir"]))]
+    """The Gemini accounts a run may use: those signed in with Google. An API key is left out:
+    it bills per call. So is a home with no Google token: the CLI would refuse to start there."""
+    return [a for a in gemini_homes(cfg) if _google_signed_in(Path(a["dir"]))]
 
 
 def _google_signed_in(home: Path) -> bool:
@@ -1479,7 +1486,7 @@ def pick_account(conn, cfg: dict, card: dict | None = None, gemini: bool = True)
         a = next((a for a in accounts(cfg) if a["name"] == want), None)
         return a if a and limits.get(a["name"]) is None else None
     for a in accounts(cfg) + (gemini_accounts(cfg) if gemini else []):
-        if limits[a["name"]] is None and not a.get("pinned_only"):
+        if limits.get(a["name"]) is None and not a.get("pinned_only"):
             return a
     return None
 
@@ -1495,7 +1502,7 @@ def triage_account(conn, cfg: dict) -> dict | None:
     7-12 Nov 2026 the first account was re-added without agents/hermes.md and every block
     went straight to the phone ten times, while two other accounts had the agent."""
     limits = account_limits(conn, cfg)
-    return next((a for a in accounts(cfg) if limits[a["name"]] is None and not a.get("pinned_only")
+    return next((a for a in accounts(cfg) if limits.get(a["name"]) is None and not a.get("pinned_only")
                  and triage_agent_file(cfg, a).exists()), None)
 
 
@@ -1618,16 +1625,15 @@ def _carry_session(t, account: dict, cfg: dict) -> bool:
         # found: another Gemini account starts anew and reads this one (`_handoff`)
         return False
     # the account that recorded it first, then anywhere else it may have been left
-    order = sorted(accounts(cfg), key=lambda a: a["name"] != held)
-    for a in order:
-        src = _transcript(a, sid)
-        if src:
-            dst = Path(account["dir"]) / "projects" / src.parent.name / src.name
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            log(f"#{t['id']} session {sid[:8]} copied {a['name']} -> {account['name']}")
-            return True
-    return False
+    found = _session_file(cfg, sid, held)
+    if not found or found[1].get("provider") == "gemini":
+        return False
+    src, a = found
+    dst = Path(account["dir"]) / "projects" / src.parent.name / src.name
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    log(f"#{t['id']} session {sid[:8]} copied {a['name']} -> {account['name']}")
+    return True
 
 
 def _spawn_fresh(conn, t, argv: list[str], wt: str, env: dict, prompt: str, account: dict, what: str,
@@ -1760,8 +1766,9 @@ def _trim_diff(d: str, limit: int) -> str:
 
 
 def _session_file(cfg: dict, sid: str | None, held: str | None) -> tuple[Path, dict] | None:
-    """The transcript of session `sid` and the account it was found in, on whichever tool."""
-    for a in sorted(accounts(cfg) + gemini_accounts(cfg), key=lambda a: a["name"] != held):
+    """The transcript of session `sid` and the account it was found in, on whichever tool:
+    the account that recorded it first, then anywhere else it may have been left."""
+    for a in sorted(accounts(cfg) + gemini_homes(cfg), key=lambda a: a["name"] != held):
         src = _transcript(a, sid) if sid else None
         if src:
             return src, a
@@ -1778,8 +1785,12 @@ def _handoff(t, cfg: dict, sid: str | None, held: str | None) -> str:
     src, a = found
     tool = "Gemini CLI" if a.get("provider") == "gemini" else "Claude Code"
     dst = scratch_dir(t) / f"handoff-{tool.split()[0].lower()}-{src.name}"
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    except OSError as e:     # a run without the transcript beats a ticket that cannot start
+        log(f"#{t['id']} could not copy the transcript {src} for the next run: {e!r}")
+        return ""
     return prompts.handoff_note(str(dst), tool)
 
 
@@ -1804,17 +1815,19 @@ def _session_args(conn, t, account: dict, cfg: dict) -> tuple[list[str], str, st
         db.update(conn, t["id"], session_id=back[0], session_account=back[1], other_session=json.dumps(leaving))
         t = db.get(conn, t["id"])
     if _carry_session(t, account, cfg):
-        flags = ["--resume", t["session_id"]]
+        flags, tried = ["--resume", t["session_id"]], [leaving]
     else:
-        if not leaving and t["session_id"]:
-            leaving = [t["session_id"], t["session_account"]]
+        # a session that never wrote a transcript (its first run could not sign in, or was
+        # refused for quota) hands on the one before it, kept in `other_session`
+        tried = [leaving or [t["session_id"], t["session_account"]], json.loads(t["other_session"] or "null")]
         flags = ["--session-id", str(uuid.uuid4())]
         db.update(conn, t["id"], session_id=flags[1], session_account=account["name"])
-    note = _handoff(t, cfg, *leaving) if leaving else ""
-    if note:
-        db.event(conn, t["id"], "session", f"{account['name']} is pointed at the transcript of session "
-                                           f"{leaving[0][:8]} ({leaving[1]}) first")
-    return flags, flags[1], note
+    found = next(((s, n) for s in tried if s and s[0] and (n := _handoff(t, cfg, *s))), None)
+    if not found:
+        return flags, flags[1], ""
+    db.event(conn, t["id"], "session", f"{account['name']} is pointed at the transcript of session "
+                                       f"{found[0][0][:8]} ({found[0][1]}) first")
+    return flags, flags[1], found[1]
 
 
 def _claude_argv(cfg: dict, role: str, schema: dict, card: dict, account: dict) -> tuple[list[str], dict]:
@@ -1860,6 +1873,28 @@ def _with_extra_path(cfg: dict, env: dict) -> dict:
     return env
 
 
+#: What could sign a Gemini run in as anything but its home's Google sign-in: an API key, Vertex
+#: AI, a gateway, an access token, other Google credentials or another token store. Each is set
+#: empty in the run's environment, because the CLI fills a variable from a `.env` file (the
+#: project's, its `.gemini/.env`, ~/.env) only while the variable is absent.
+GEMINI_FOREIGN_AUTH = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_GCA", "GOOGLE_GENAI_USE_VERTEXAI",
+                       "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "GOOGLE_CLOUD_ACCESS_TOKEN",
+                       "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID",
+                       "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GEMINI_CLI_USE_COMPUTE_ADC",
+                       "CLOUD_SHELL", "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE")
+
+
+def _gemini_pin() -> Path:
+    """The system settings of every Gemini run: the Google sign-in and nothing else. They
+    outrank the user's and the workspace's, so a repository's own .gemini/settings.json cannot
+    switch a run to a key or to Vertex, and the home's own settings (its GEMINI.md, its
+    context.fileName) stand."""
+    path = config.paths()["state"] / "gemini-system-settings.json"
+    path.write_text(json.dumps({"security": {"auth": {"selectedType": "oauth-personal",
+                                                      "enforcedType": "oauth-personal", "useExternal": False}}}))
+    return path
+
+
 def _gemini_argv(cfg: dict, role: str, schema: dict, account: dict) -> tuple[list[str], dict]:
     """A headless Gemini CLI run. The prompt comes on stdin (`_spawn`) and `-p` carries the
     report instruction, which the CLI puts after it: there is no --json-schema."""
@@ -1873,7 +1908,8 @@ def _gemini_argv(cfg: dict, role: str, schema: dict, account: dict) -> tuple[lis
             "-p", prompts.report_instruction(schema)]
     # NO_BROWSER: a sign-in that is gone ends the run (exit 41) instead of opening a browser on
     # this computer for nobody to see
-    env = {"GEMINI_CLI_HOME": account["dir"], "NO_BROWSER": "true", "USTABASI_ROLE": role,
+    env = {**{name: "" for name in GEMINI_FOREIGN_AUTH}, "GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(_gemini_pin()),
+           "GEMINI_CLI_HOME": account["dir"], "NO_BROWSER": "true", "USTABASI_ROLE": role,
            "USTABASI_ACCOUNT": account["name"], "USTABASI_PROVIDER": "gemini"}
     return argv, _with_extra_path(cfg, env)
 
@@ -3912,7 +3948,7 @@ def _account_signed_out(conn, t, cfg: dict, used: str, stage: str) -> None:
         db.meta_set(conn, f"auth_lost:{used}", db.now())
     db.update(conn, t["id"], status="queued", pid=None)
     fix = "a new Google sign-in in Divan" if is_gemini(cfg, used) else "`claude /login`"
-    nxt = pick_account(conn, cfg, json.loads(t["card"]))
+    nxt = pick_account(conn, cfg, json.loads(t["card"]), gemini=stage != "triage")
     if nxt:
         db.event(conn, t["id"], "auth", f"account {used} cannot sign in; switching to {nxt['name']}")
         log(f"#{t['id']} account {used} cannot sign in; next runs use {nxt['name']}")
@@ -4028,9 +4064,17 @@ def handle_finished(conn, t, cfg: dict) -> None:
         what, what_phone = LIMIT_KINDS.get(kind or "", LIMIT_KIND_UNKNOWN)
         db.meta_set(conn, f"limit_until:{used}", until)
         db.update(conn, t["id"], status="queued", pid=None)
+        # A limit read only off the run's words has no reset time and is waited out for
+        # `limit_pause_minutes`. Refused the same way right after that wait, the window is a
+        # long one: the second in a row moves on (to Gemini when no Claude account is free)
+        # instead of waiting again, for ever.
+        blind = None if reset else db.meta_get(conn, f"limit_blind:{used}")
+        again = bool(blind) and db.now() < float(blind) + cfg["limit_pause_minutes"] * 60
+        if not reset:
+            db.meta_set(conn, f"limit_blind:{used}", until)
         # a window that reopens in a few minutes is worth waiting for: switching accounts
         # means moving the session across, and waiting costs nothing but the wait.
-        if until - db.now() <= cfg["limit_wait_minutes"] * 60:
+        if until - db.now() <= cfg["limit_wait_minutes"] * 60 and not again:
             db.meta_set(conn, "paused_until", until)
             db.event(conn, t["id"], "limit", f"account {used} {what} until {hhmm}; waiting it out")
             log(f"#{t['id']} {what} on {used} until {hhmm}; waiting rather than switching")
@@ -4038,9 +4082,8 @@ def handle_finished(conn, t, cfg: dict) -> None:
                         f"so the queue waits instead of switching accounts ({stage} carries on in the same session).",
                         conn=conn, ticket_id=t["id"], kind="limit", title=t["title"])
             return
-        nxt = pick_account(conn, cfg, json.loads(t["card"]))
-        if stage == "worker" and t["worktree"] and not (nxt and (
-                _carry_session(t, nxt, cfg) or _session_file(cfg, t["session_id"], t["session_account"]))):
+        nxt = pick_account(conn, cfg, json.loads(t["card"]), gemini=stage != "triage")
+        if stage == "worker" and t["worktree"] and not (nxt and _session_file(cfg, t["session_id"], t["session_account"])):
             # neither the session nor its transcript (`_handoff`) can travel to the next
             # account, so the next worker is a stranger: what this note says is the only thing
             # it will know
@@ -4085,6 +4128,7 @@ def handle_finished(conn, t, cfg: dict) -> None:
         return
     if stage != "check" and result and not result.get("is_error"):
         used = _run_account(run_dir, cfg)
+        db.meta_set(conn, f"limit_blind:{used}", None)
         if db.meta_get(conn, f"auth_soft:{used}"):
             db.meta_set(conn, f"auth_soft:{used}", None)
         if db.meta_get(conn, f"auth_lost:{used}"):

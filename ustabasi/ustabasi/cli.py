@@ -872,7 +872,7 @@ def cmd_attach(a) -> None:
     sid = t["session_id"]
     if not sid:
         sys.exit(f"#{a.id} has no session yet (it has not run since sessions were kept)")
-    acct = next((x for x in supervisor.accounts(cfg) + supervisor.gemini_accounts(cfg)
+    acct = next((x for x in supervisor.accounts(cfg) + supervisor.gemini_homes(cfg)
                  if x["name"] == t["session_account"]), supervisor.accounts(cfg)[0])
     where = t["worktree"] or t["repo"]
     print(f"#{t['id']} {t['title']}")
