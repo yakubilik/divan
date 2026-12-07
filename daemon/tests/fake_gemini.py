@@ -46,12 +46,15 @@ def chunk(sid: str, text: str) -> None:
 OTHER_CALLS = {
     "write": {"name": "write_file", "kind": "edit", "title": "File notes/x.txt",
               "args": {"Path": "notes/x.txt", "Content": "hi", "Overwrite": True}},
+    "edit": {"name": "edit_file", "kind": "edit", "title": "Edit notes/y.txt", "args": {"Path": "notes/y.txt"}},
     "nopath": {"name": "replace_file_content", "kind": "edit", "title": "Editing the config", "args": {}},
     "browser": {"name": "browser_input", "kind": "other", "title": "Type into the page",
                 "args": {"Text": "hello"}},
     "read": {"name": "view_file", "kind": "read", "title": "View x.txt", "args": {"AbsolutePath": "x.txt"}},
     "agyhook": {"name": "write_file", "kind": "edit", "title": "File .agents/hooks.json",
                 "args": {"Path": ".agents/hooks.json", "Content": "{}"}},
+    "agycmd": {"name": "run_command", "kind": "execute", "title": "cat ~/.gemini/config/hooks.json",
+               "args": {"CommandLine": "cat ~/.gemini/config/hooks.json"}},
 }
 
 
@@ -106,7 +109,8 @@ def prompt(rid, sid: str, text: str) -> None:
                                "usage": {"inputTokens": 7, "outputTokens": 3, "totalTokens": 10}}})
 
 
-log({"argv": sys.argv[1:], "home": os.environ.get("HOME")})
+log({"argv": sys.argv[1:], "home": os.environ.get("HOME"),
+     "ustabasi": sorted(k for k in os.environ if k.startswith("USTABASI_"))})
 for raw in sys.stdin:
     try:
         m = json.loads(raw)

@@ -1209,7 +1209,16 @@ agy set, at every start, to ask before every edit and command
 `agentMode: ""`), with no allow rules of its own and no telemetry; project
 permission rules live in that folder too, not in a repository. The computer's
 own agy is the person's and only read: a chat refuses to start it when it
-approves tool calls itself (`toolPermission: always-proceed`).
+approves tool calls itself (`toolPermission: always-proceed`, allow rules).
+Nor is agy started on an account whose own agy folder would run code or
+approve a call in every session on it: a hook in `config/hooks.json` other
+than Ustabasi's guard (taken as Ustabasi's only in the form Ustabasi writes,
+run by a root-owned interpreter from this repository's own
+`ustabasi/ustabasi/agy_guard.py`), `antigravity-cli/hooks.json`,
+`config/plugins.json` or `config/plugins/`, MCP servers in
+`config/mcp_config.json`, or allow rules in its settings, `config/config.json`
+or `config/projects/`. A chat's writes into that folder, and its commands that
+name it, are refused.
 
 So every command and file change comes to the daemon, which answers only ever
 "allow once" (agy offers no other); "allow for this session" is kept by the
@@ -1231,8 +1240,9 @@ instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` of the folder and the
 folders above it) in `_meta.antigravity.systemPrompt.append`.
 
 agy is not started, and a running session is not given another turn, while
-the chat's folder or any folder above it up to the repository's root (or the
-chat's scratch folder) has agy customizations that run code: `hooks.json`,
+the chat's folder or any folder above it up to the repository's root (the
+folder alone outside a repository; the chat's scratch folder too) has agy
+customizations that run code: `hooks.json`,
 `plugins.json`, `plugins/`, `mcp_config.json` or `mcp.json` in `.agents/`,
 `.agent/`, `_agents/` or `_agent/`. agy loads those as a session starts, in a
 folder nobody trusted as well, and a hook may answer a tool call itself. A

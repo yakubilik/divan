@@ -54,7 +54,7 @@ GEMINI_READ_ONLY = {"agentMode": "", "toolPermission": "strict", "permissions": 
 GEMINI_GUARD = "ustabasi-guard"
 GEMINI_GUARD_TIMEOUT_S = 300
 GEMINI_GUARD_MATCHER = ("run_command|send_command_input|run_workflow|notebook_execution|notebook_edit"
-                        "|write_to_file|write_file|replace_file_content|multi_replace_file_content|sed_file"
+                        "|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content|sed_file"
                         "|generate_image|delete_knowledge|execute_browser_javascript|call_mcp_tool"
                         "|browser_.*|click_browser_pixel|open_browser_url|define_subagent|invoke_subagent"
                         "|manage_subagents|manage_task|schedule|send_message|manage_inbox")
@@ -1328,10 +1328,12 @@ def _spawn(conn, t, stage: str, argv: list[str], cwd: str, env: dict | None = No
         # says what this stage was actually asked, and it is read back by the tests
         (p["runs"] / f"{t['id']}-r{t['round']}-{stage}.prompt").write_text(prompt)
         if spec["env"].get("USTABASI_PROVIDER") == "gemini":
-            found = _agy_customizations(cwd, str(p["scratch"]))
+            found = _agy_customizations(cwd, str(p["scratch"])) + _agy_account_risks(
+                {"dir": spec["env"]["HOME"]})
             if found:
-                raise RuntimeError("not started on Gemini: agy would run this repository's own hooks, plugins "
-                                   "or MCP servers, and a hook can approve a tool call itself: " + ", ".join(found[:3]))
+                raise RuntimeError("not started on Gemini: agy would run hooks, plugins or MCP servers of this "
+                                   "repository or of the account's own folder, and a hook can approve a tool call "
+                                   "itself: " + ", ".join(found[:3]))
             # agy reads its prompt as one stream-json message from a file, and nothing after it:
             # `ustabasi say` becomes a note for the next run, and the ceiling stops it without a
             # wrap-up. A run that would wait for a sign-in is ended (`stop_on`).
@@ -1517,22 +1519,94 @@ def gemini_spent_until(cfg: dict, account: dict) -> float | None:
 
 
 def _agy_customizations(*folders: str) -> list[str]:
-    """The files in and above `folders` (each up to its repository's root) through which agy
-    would run a workspace's own code in a run: hooks, plugins, MCP servers."""
+    """The files in and above `folders` through which agy would run a workspace's own code in
+    a run (hooks, plugins, MCP servers): each folder and those above it up to its repository's
+    root, or the folder alone outside a repository, as agy reads them."""
     found: list[str] = []
     for folder in folders:
         if not folder:
             continue
         here = Path(folder).expanduser().resolve()
-        for d in [here, *here.parents]:
+        chain = [here, *here.parents]
+        root = next((i for i, d in enumerate(chain) if (d / ".git").exists()), 0)
+        for d in chain[:root + 1]:
             for sub in AGY_CUSTOM_DIRS:
                 for name in AGY_CODE_FILES:
                     f = d / sub / name
                     if (f.exists() or f.is_symlink()) and str(f) not in found:
                         found.append(str(f))
-            if (d / ".git").exists():
-                break
     return found
+
+
+def _agy_account_risks(account: dict) -> list[str]:
+    """What in the account's own agy folder would run code in a run or approve a call past the
+    guard: a hook but Ustabasi's guard, MCP servers, plugins, allow rules. agy loads them in
+    every session on the account, a worker could have written one, and Divan's chats on the
+    account refuse the same (accounts.agy_account_risks)."""
+    root, out = Path(account["dir"]) / ".gemini", []
+
+    def parsed(f: Path):
+        try:
+            text = f.read_text(encoding="utf-8-sig").strip()
+            return json.loads(text) if text else {}
+        except (OSError, ValueError):
+            return None
+
+    def approving(data, where: str) -> None:
+        if isinstance(data, dict):
+            for k, v in data.items():
+                if (k == "allow" and v) or (k == "toolPermission" and v not in ("strict", "request-review")):
+                    out.append(f"{where}: {k}")
+                else:
+                    approving(v, where)
+        elif isinstance(data, list):
+            for v in data:
+                approving(v, where)
+    hooks = root / "config" / "hooks.json"
+    if hooks.exists():
+        data = parsed(hooks)
+        foreign = ["unreadable"] if not isinstance(data, dict) else [k for k in data if k != GEMINI_GUARD]
+        if foreign:
+            out.append(f"{hooks} ({', '.join(foreign)})")
+    for f in (root / "antigravity-cli" / "hooks.json", root / "config" / "plugins.json"):
+        if f.exists():
+            out.append(str(f))
+    if (root / "config" / "plugins").is_dir() and any((root / "config" / "plugins").iterdir()):
+        out.append(str(root / "config" / "plugins"))
+    mcp = root / "config" / "mcp_config.json"
+    if mcp.exists():
+        data = parsed(mcp)
+        if not isinstance(data, dict) or data.get("mcpServers"):
+            out.append(f"{mcp} (MCP servers)")
+    for f in [root / "antigravity-cli" / "settings.json", root / "config" / "config.json",
+              *sorted((root / "config" / "projects").glob("*.json"))]:
+        if f.is_file():
+            data = parsed(f)
+            if data is None:
+                out.append(f"{f} (unreadable)")
+            approving(data, str(f))
+    return out
+
+
+_guard_python_seen: list[str] = []
+
+
+def _guard_python() -> str:
+    """The interpreter the guard runs with: root's own Python where it works, which no run can
+    replace, so that Divan's chats on the account take the entry as Ustabasi's
+    (accounts._ustabasi_guard); this process's own otherwise."""
+    if not _guard_python_seen:
+        system = Path("/usr/bin/python3")
+        ok = False
+        try:
+            st = system.resolve().stat()
+            ok = st.st_uid == 0 and not st.st_mode & 0o022 and subprocess.run(
+                [str(system), "-I", "-c", "import json, subprocess, shlex"], capture_output=True,
+                timeout=30, stdin=subprocess.DEVNULL).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        _guard_python_seen.append(str(system) if ok else sys.executable)
+    return _guard_python_seen[0]
 
 
 def _install_gemini_guard(account: dict) -> None:
@@ -1549,7 +1623,7 @@ def _install_gemini_guard(account: dict) -> None:
         raise RuntimeError(f"the agy hooks of {account['name']} ({path}) are not a JSON object")
     real = Path(os.path.expanduser("~"))
     command = " ".join(shlex.quote(a) for a in (
-        sys.executable, "-I", str(Path(__file__).with_name("agy_guard.py")),
+        _guard_python(), "-I", str(Path(__file__).with_name("agy_guard.py")),
         "--claude-dir", str(real / ".claude"), "--home", str(real)))
     want = {"PreToolUse": [{"matcher": GEMINI_GUARD_MATCHER, "hooks": [
         {"type": "command", "command": command, "timeout": GEMINI_GUARD_TIMEOUT_S}]}]}
@@ -1629,6 +1703,12 @@ def pick_account(conn, cfg: dict, card: dict | None = None, gemini: bool = True,
             return a
     free = [a for a in (gemini_accounts(cfg) if gemini else [])
             if limits.get(a["name"]) is None and not a.get("pinned_only")]
+    for a in list(free):
+        risks = _agy_account_risks(a)
+        if risks:
+            log(f"Gemini account {a['name']} not used: its agy folder would run or approve calls itself "
+                f"({'; '.join(risks[:3])})")
+            free.remove(a)
     found = _agy_customizations(folder) if free and folder else []
     if found:
         log(f"Gemini not used in {folder}: agy would run its own hooks, plugins or MCP servers "

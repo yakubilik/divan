@@ -164,8 +164,8 @@ MCP_KEYS = (("ServerName", "server_name", "Server", "server"), ("ToolName", "too
 # call whose kind does not say so.
 COMMAND_TOOLS = frozenset({"run_command", "send_command_input", "run_workflow", "notebook_execution",
                            "execute_browser_javascript"})
-FILE_TOOLS = frozenset({"write_to_file", "write_file", "replace_file_content", "multi_replace_file_content",
-                        "sed_file", "notebook_edit"})
+FILE_TOOLS = frozenset({"write_to_file", "write_file", "edit_file", "replace_file_content",
+                        "multi_replace_file_content", "sed_file", "notebook_edit"})
 WRITE_TOOLS = frozenset({"write_to_file", "write_file"})
 # The kinds of call that only look. They pass without the hooks, which guard
 # what acts; everything else is judged by them, with what it acts on.
@@ -177,22 +177,27 @@ LOOK_KINDS = ("read", "search", "fetch", "think")
 # servers), and a hook may answer a tool call itself, past Divan.
 AGY_CUSTOM_DIRS = (".agents", ".agent", "_agents", "_agent")
 AGY_CODE_FILES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json", "mcp.json")
+# A command that names an agy account's own folder: a hook or MCP server
+# written there would run in every later session on the account.
+AGY_DIR_RE = re.compile(r"\.gemini\b|antigravity-cli|accounts/gemini-")
 
 
 def agy_customizations(*folders: str) -> list[str]:
-    """The files in and above `folders` (each up to its repository's root)
-    through which agy would run a workspace's own code in a session."""
+    """The files in and above `folders` through which agy would run a
+    workspace's own code in a session: each folder and those above it up to
+    its repository's root, or the folder alone outside a repository (as agy
+    reads them)."""
     found: list[str] = []
     for folder in folders:
         here = Path(folder).expanduser().resolve()
-        for d in [here, *here.parents]:
+        chain = [here, *here.parents]
+        root = next((i for i, d in enumerate(chain) if (d / ".git").exists()), 0)
+        for d in chain[:root + 1]:
             for sub in AGY_CUSTOM_DIRS:
                 for name in AGY_CODE_FILES:
                     f = d / sub / name
                     if (f.exists() or f.is_symlink()) and str(f) not in found:
                         found.append(str(f))
-            if (d / ".git").exists():
-                break
     return found
 
 
@@ -416,6 +421,8 @@ class GeminiProvider(Provider):
         # Tools the person allowed for the rest of this session, by the name
         # they were asked about: kept here, never handed to the CLI (`_answer`).
         self._session_allowed: set[str] = set()
+        # The account's own agy folder (`_ensure`): nothing in a chat writes there.
+        self._agy_dir: str | None = None
         # Updates outside a turn are of no turn: the mode a session was set to,
         # the commands it offers.
         self._in_turn = False
@@ -439,7 +446,9 @@ class GeminiProvider(Provider):
         # agy is pointed at the account by `--gemini-dir`, and the commands it
         # runs keep the person's git, ssh and gh.
         base = self.cfg.account_env or os.environ
-        env = {k: v for k, v in base.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+        # Nor Ustabasi's: its guard in the account's agy hooks acts for a run
+        # it started only, and a chat is never one (ustabasi/agy_guard.py).
+        env = {k: v for k, v in base.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "USTABASI_"))}
         acct.scrub_gemini_env(env, added=bool(self.cfg.account_home))
         if self.cfg.chat_id:
             env["DIVAN_CHAT_ID"] = self.cfg.chat_id
@@ -469,6 +478,12 @@ class GeminiProvider(Provider):
                 raise RuntimeError(f"this computer's own agy answers tool calls itself ({allows}), so Divan would "
                                    "never be asked about them. Set its Tool Permission to strict in agy's /config, "
                                    "or add the Google account to Divan as an account of its own.")
+        risks = acct.agy_account_risks(mine)
+        if risks:
+            raise RuntimeError("Gemini (Antigravity) was not started: this account's own agy folder has hooks, "
+                               "plugins, MCP servers or allow rules that would run or approve tool calls past "
+                               "Divan in every session: " + "; ".join(risks[:4]) + ". Remove them first.")
+        self._agy_dir = str(acct.gemini_dir(mine).resolve())
         pending = acct.gemini_verify_pending(mine)
         if pending:
             raise RuntimeError(f"Google wants this Gemini account verified before it serves it: {pending}")
@@ -687,16 +702,22 @@ class GeminiProvider(Provider):
                         call.get("name") or call.get("kind"), str(call.get("title") or "")[:200])
             return "deny"
         what, calls = judged
-        for tool, args, at in calls:
-            refused = await _claude_hook_refusal(tool, args, at, self.cfg.cwd)
-            if refused:
-                log.warning("gemini %s refused by a Claude Code hook: %s", tool, refused[:300])
-                return "deny"
         tool, args, at = calls[0]
-        if what == "file" and any(set(Path(a["file_path"]).parts) & set(AGY_CUSTOM_DIRS) for _, a, _ in calls):
+        if what == "file" and any(set(Path(a["file_path"]).parts) & set(AGY_CUSTOM_DIRS)
+                                  or (self._agy_dir and _inside(a["file_path"], [self._agy_dir]))
+                                  for _, a, _ in calls):
             # A hook or MCP server written there would run with the next session.
-            log.warning("gemini: a write into agy's customization folders refused: %s", args["file_path"])
+            log.warning("gemini: a write into agy's own folders refused: %s", args["file_path"])
             return "deny"
+        if what == "command" and (AGY_DIR_RE.search(args["command"])
+                                  or (self._agy_dir and self._agy_dir in args["command"])):
+            log.warning("gemini: a command at the account's agy folder refused: %s", args["command"][:200])
+            return "deny"
+        for tool_, args_, at_ in calls:
+            refused = await _claude_hook_refusal(tool_, args_, at_, self.cfg.cwd)
+            if refused:
+                log.warning("gemini %s refused by a Claude Code hook: %s", tool_, refused[:300])
+                return "deny"
         if what == "command":
             cmd = args["command"]
             hazard = destructive_reason(cmd, self.cfg.cwd, at, self.scratch_dir())

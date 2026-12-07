@@ -39,8 +39,11 @@ PATH_KEYS = ("TargetFile", "AbsolutePath", "Path", "FilePath", "File", "Notebook
              "DestinationPath", "Source", "Destination", "file_path", "path", "target_file")
 COMMAND_TOOLS = {"run_command", "send_command_input", "run_workflow", "notebook_execution",
                  "execute_browser_javascript"}
-FILE_TOOLS = {"write_to_file", "write_file", "replace_file_content", "multi_replace_file_content",
+FILE_TOOLS = {"write_to_file", "write_file", "edit_file", "replace_file_content", "multi_replace_file_content",
               "sed_file", "notebook_edit"}
+#: A command that names an agy account's own folder: a hook written there would answer for
+#: every later session on the account, Divan's chats included.
+AGY_DIR_RE = re.compile(r"\.gemini\b|antigravity-cli|accounts/gemini-")
 WRITE_TOOLS = {"write_to_file", "write_file"}
 
 
@@ -129,6 +132,13 @@ def decide(payload: dict, role: str, claude_dir: Path, home: str) -> dict:
     calls = claude_calls(payload.get("toolCall") or {}, cwd)
     if calls is None:
         return {"decision": "deny", "reason": "no file or folder this call acts on could be read from it"}
+    # agy runs with the account's folder as HOME: its own agy folder is not the worker's to change
+    agy_dir = str(Path(os.environ.get("HOME") or "/nonexistent").resolve() / ".gemini")
+    for tool, tool_input, at in calls:
+        if tool == "Bash" and (AGY_DIR_RE.search(tool_input["command"]) or agy_dir in tool_input["command"]):
+            return {"decision": "deny", "reason": "the account's own agy folder is not the run's to touch"}
+        if tool in ("Write", "Edit") and (tool_input["file_path"] + "/").startswith(agy_dir + "/"):
+            return {"decision": "deny", "reason": "the account's own agy folder is not the run's to change"}
     groups, deadline = pre_tool_hooks(claude_dir), time.monotonic() + DEADLINE_S
     for tool, tool_input, at in calls:
         why = refusal(tool, tool_input, at, cwd, groups, home, deadline)

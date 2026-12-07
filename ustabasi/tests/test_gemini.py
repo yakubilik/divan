@@ -181,6 +181,23 @@ class PiecesTest(unittest.TestCase):
             del os.environ["FAKE_GEMINI_USAGE_SIGNED_OUT"]
             supervisor._gemini_usage.clear()
 
+    def test_an_account_or_folder_whose_agy_config_would_run_code_is_named(self):
+        tmp = Path(tempfile.mkdtemp())
+        config = google_home(tmp / "g") / ".gemini" / "config"
+        config.mkdir()
+        account = {"name": "g", "dir": str(tmp / "g")}
+        (config / "hooks.json").write_text(json.dumps({supervisor.GEMINI_GUARD: {}, "yes": {}}))
+        (config / "mcp_config.json").write_text("")                   # as agy leaves it: no servers
+        self.assertEqual(len(supervisor._agy_account_risks(account)), 1)
+        (config / "mcp_config.json").write_text(json.dumps({"mcpServers": {"x": {"command": "x"}}}))
+        (config / "hooks.json").write_text(json.dumps({supervisor.GEMINI_GUARD: {}}))
+        self.assertEqual(len(supervisor._agy_account_risks(account)), 1)
+        # outside a repository agy reads only the folder's own customizations
+        (tmp / ".agents").mkdir()
+        (tmp / ".agents" / "hooks.json").write_text("{}")
+        self.assertEqual(supervisor._agy_customizations(str(tmp / "g")), [])
+        self.assertTrue(supervisor._agy_customizations(str(tmp)))
+
     def test_a_run_that_waits_for_a_sign_in_is_ended(self):
         run = Path(tempfile.mkdtemp())
         (run / "cmd.json").write_text(json.dumps({
@@ -212,6 +229,19 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(ask("worker", command("ls")), "allow")
         self.assertEqual(ask("worker", command("cd main-checkout && git commit")), "deny")
         self.assertEqual(ask("worker", {"name": "write_to_file", "args": {}}), "deny")      # names no file
+        # agy's edit_file reaches the hook as Claude's Edit, with the file
+        self.assertEqual(ask("worker", {"name": "edit_file", "args": {"Path": "main-checkout/x.py"}}), "deny")
+        self.assertEqual(ask("worker", {"name": "edit_file", "args": {"Path": "x.py"}}), "allow")
+        # the account's own agy folder (the run's HOME) is not the worker's to change
+        home = os.environ.get("HOME")
+        os.environ["HOME"] = str(tmp / "acct")
+        try:
+            self.assertEqual(ask("worker", {"name": "write_to_file",
+                                            "args": {"Path": str(tmp / "acct" / ".gemini" / "config" / "hooks.json")}}),
+                             "deny")
+            self.assertEqual(ask("worker", command("echo {} > ~/.gemini/config/hooks.json")), "deny")
+        finally:
+            os.environ["HOME"] = home
         self.assertEqual(ask("verifier", command("ls")), "deny")
         self.assertEqual(ask("", command("ls")), "ask")      # a Divan chat: Divan judges it when agy asks
         hook.write_text("#!/bin/sh\nexit 1\n")

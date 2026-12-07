@@ -23,6 +23,7 @@ from datetime import datetime
 import logging
 import os
 import re
+import shlex
 import secrets
 import shutil
 import signal
@@ -245,12 +246,102 @@ def _recheck_verify(acc: Account) -> None:
 
 def agy_answers_itself(acc: Account) -> str:
     """The setting under which the computer's own agy approves tool calls
-    itself ("toolPermission: always-proceed"), or "" when it asks."""
+    itself ("toolPermission: always-proceed", allow rules), or "" when it
+    asks."""
     data = _read_json(_cred_path(acc).parent / "settings.json")
     for key, values in AGY_SELF_APPROVING.items():
         if data.get(key) in values:
             return f"{key}: {data[key]}"
-    return ""
+    allow = (data.get("permissions") or {}).get("allow") if isinstance(data.get("permissions"), dict) else None
+    return f"allow rules: {', '.join(map(str, allow))[:200]}" if allow else ""
+
+
+# Ustabasi's guard in a Gemini account's agy hooks (ustabasi/ustabasi/agy_guard.py,
+# supervisor._install_gemini_guard): the one hook an account may have. It is
+# taken as Ustabasi's only in the form Ustabasi writes, run by an interpreter
+# no run can have replaced (root's) from this repository's own copy of it: in
+# a chat it answers "ask", so Divan judges the call; a look-alike could answer
+# "allow".
+USTABASI_GUARD_NAME = "ustabasi-guard"
+USTABASI_GUARD = Path(__file__).resolve().parents[2] / "ustabasi" / "ustabasi" / "agy_guard.py"
+# Settings agy takes as approving a tool call itself, wherever it reads them.
+AGY_ASKING = ("strict", "request-review")
+
+
+def _ustabasi_guard(entry: Any) -> bool:
+    try:
+        (group,) = entry["PreToolUse"]
+        (hook,) = group["hooks"]
+        argv = shlex.split(hook["command"])
+        ok = set(entry) == {"PreToolUse"} and hook.get("type", "command") == "command"
+    except (KeyError, TypeError, ValueError):
+        return False
+    if not ok or len(argv) != 7 or (argv[1], argv[3], argv[5]) != ("-I", "--claude-dir", "--home"):
+        return False
+    try:
+        interp = Path(argv[0]).resolve().stat()
+    except OSError:
+        return False
+    return (interp.st_uid == 0 and not interp.st_mode & 0o022
+            and Path(argv[2]).resolve() == USTABASI_GUARD)
+
+
+def _approving(data: Any, where: str, out: list[str]) -> None:
+    """Allow rules and self-approving tool settings anywhere in one of agy's
+    JSON files."""
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if k == "allow" and v:
+                out.append(f"{where}: allow rules")
+            elif k == "toolPermission" and v not in AGY_ASKING:
+                out.append(f"{where}: toolPermission {v}")
+            else:
+                _approving(v, where, out)
+    elif isinstance(data, list):
+        for v in data:
+            _approving(v, where, out)
+
+
+def agy_account_risks(acc: Account) -> list[str]:
+    """What in this Gemini account's own agy folder would run code in a session
+    or approve a tool call past Divan: any hook but Ustabasi's guard, MCP
+    servers, plugins, allow rules. agy loads them in every session on the
+    account, so one written there by a chat or a run would answer for every
+    chat after it."""
+    root, out = gemini_dir(acc), []
+
+    def parsed(f: Path) -> Any:
+        """The file's JSON, {} when it is empty, None when it cannot be read as JSON."""
+        try:
+            text = f.read_text(encoding="utf-8-sig").strip()
+            return json.loads(text) if text else {}
+        except (OSError, ValueError):
+            return None
+    hooks = root / "config" / "hooks.json"
+    if hooks.exists():
+        data = parsed(hooks)
+        foreign = (["unreadable"] if not isinstance(data, dict) else
+                   [k for k, v in data.items() if not (k == USTABASI_GUARD_NAME and _ustabasi_guard(v))])
+        if foreign:
+            out.append(f"{hooks} ({', '.join(foreign)})")
+    for f in (root / "antigravity-cli" / "hooks.json", root / "config" / "plugins.json"):
+        if f.exists():
+            out.append(str(f))
+    plugins = root / "config" / "plugins"
+    if plugins.is_dir() and any(plugins.iterdir()):
+        out.append(str(plugins))
+    mcp = root / "config" / "mcp_config.json"
+    if mcp.exists():
+        data = parsed(mcp)
+        if not isinstance(data, dict) or data.get("mcpServers"):
+            out.append(f"{mcp} (MCP servers)")
+    for f in [root / "config" / "config.json", *sorted((root / "config" / "projects").glob("*.json"))]:
+        if f.is_file():
+            data = parsed(f)
+            if data is None:
+                out.append(f"{f} (unreadable)")
+            _approving(data, str(f), out)
+    return out
 
 
 def gemini_unverified(acc: Account) -> str | None:

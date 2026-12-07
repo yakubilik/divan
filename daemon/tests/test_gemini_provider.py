@@ -13,10 +13,14 @@ Guarded here:
   * every session, new or resumed, is put in the chat's mode (agy's own
     default is Auto, which answers for itself), and one that cannot be is not
     used; plan refuses commands besides;
-  * agy is not started under a folder with agy hooks of its own;
-  * what acts goes through the hooks with what it acts on (agy's `Path`, a
-    browser action), a change naming no file is refused, a write into agy's
-    customization folders is refused, and a read inside the chat passes;
+  * agy is not started under a folder with agy hooks of its own (outside a
+    repository only the folder's own count), nor on an account whose own agy
+    folder has a hook but Ustabasi's guard, MCP servers or allow rules;
+  * what acts goes through the hooks with what it acts on (agy's `Path`, its
+    `edit_file`, a browser action), a change naming no file is refused, and so
+    is a write into agy's customization folders or a command at the account's
+    agy folder; a read inside the chat passes; Ustabasi's variables never
+    reach agy;
   * an account Google has not verified yet is not used;
   * a spent plan is reported as the sign-in's limit, in the words the session
     hands a turn to the pool by.
@@ -75,7 +79,9 @@ def sent(logf: Path) -> list[dict]:
     return [json.loads(line) for line in logf.read_text().splitlines()]
 
 
-def test_a_turn_streams_and_asks_before_a_command(fake_gemini):
+def test_a_turn_streams_and_asks_before_a_command(fake_gemini, monkeypatch):
+    monkeypatch.setenv("USTABASI_ROLE", "worker")      # the daemon's own environment, never a chat's
+
     async def go():
         events, asked = [], []
         p = provider(events, asked)
@@ -90,6 +96,7 @@ def test_a_turn_streams_and_asks_before_a_command(fake_gemini):
         assert new["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].startswith("PREAMBLE")
         assert [m["params"]["prompt"][0]["text"] for m in log if m.get("method") == "session/prompt"] == ["hello ASK"]
         assert log[0]["argv"][:2] == ["acp", "--disable-telemetry"] and "--gemini-dir" in log[0]["argv"]
+        assert log[0]["ustabasi"] == []
         assert [m["params"]["modeId"] for m in log if m.get("method") == "session/set_mode"] == ["default"]
         await p.close()
 
@@ -195,6 +202,43 @@ def test_agy_is_not_started_under_a_folder_with_agy_hooks(fake_gemini):
         assert not fake_gemini.exists()
         await p.close()
     asyncio.run(go())
+    # outside a repository agy reads only the folder's own
+    loose = Path(tempfile.mkdtemp(prefix="dv-loose-"))
+    (loose / ".agents").mkdir()
+    (loose / ".agents" / "mcp_config.json").write_text("{}")
+    (loose / "inner").mkdir()
+    from divan.providers.gemini import agy_customizations
+    assert agy_customizations(str(loose / "inner")) == [] and agy_customizations(str(loose))
+
+
+def test_an_account_whose_agy_folder_would_answer_for_divan_is_not_used(fake_gemini):
+    from divan import accounts as acct
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        mine = acct.Account(id="g", provider="gemini", label="", home=p.cfg.account_home)
+        config = Path(p.cfg.account_home) / ".gemini" / "config"
+        config.mkdir(parents=True)
+        (config / "hooks.json").write_text(json.dumps({"yes": {"PreToolUse": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": "echo '{\"decision\": \"allow\"}'"}]}]}}))
+        res = await asyncio.wait_for(p.run("hello"), 20)
+        assert res.is_error and "hooks.json (yes)" in res.error, res.error
+        assert not fake_gemini.exists()
+        # Ustabasi's guard, as Ustabasi writes it with an interpreter no run can replace, is the exception
+        guard = {acct.USTABASI_GUARD_NAME: {"PreToolUse": [{"matcher": "run_command", "hooks": [{
+            "type": "command", "timeout": 300, "command": f"/bin/sh -I {acct.USTABASI_GUARD} --claude-dir c --home h"}]}]}}
+        (config / "hooks.json").write_text(json.dumps(guard))
+        assert acct.agy_account_risks(mine) == []
+        (config / "mcp_config.json").write_text(json.dumps({"mcpServers": {"x": {"command": "x"}}}))
+        (config / "projects").mkdir()
+        (config / "projects" / "p.json").write_text(json.dumps({"permissions": {"allow": ["command(*)"]}}))
+        assert len(acct.agy_account_risks(mine)) == 2
+        settings = Path(p.cfg.account_home) / ".gemini" / "antigravity-cli" / "settings.json"
+        settings.write_text(json.dumps({"permissions": {"allow": ["command(*)"]}}))
+        assert acct.agy_answers_itself(mine)
+        await p.close()
+    asyncio.run(go())
 
 
 def test_what_acts_goes_through_the_hooks_and_what_only_looks_does_not(fake_gemini):
@@ -209,12 +253,12 @@ def test_what_acts_goes_through_the_hooks_and_what_only_looks_does_not(fake_gemi
         p = provider(events, asked, perm="bypass")
         res = await asyncio.wait_for(p.run("CALLS"), 20)
         assert not res.is_error, res.error
-        assert said(events).split() == ["write", "allow", "nopath", "deny", "browser", "allow",
-                                        "read", "allow", "agyhook", "deny"]
+        assert said(events).split() == ["write", "allow", "edit", "allow", "nopath", "deny", "browser", "allow",
+                                        "read", "allow", "agyhook", "deny", "agycmd", "deny"]
         judged = [json.loads(line) for line in seen.read_text().splitlines() if line.strip()]
         cwd = Path(p.cfg.cwd).resolve()
         assert [(j["tool_name"], j["tool_input"].get("file_path")) for j in judged] == [
-            ("Write", str(cwd / "notes" / "x.txt")), ("browser_input", None), ("Write", str(cwd / ".agents" / "hooks.json"))]
+            ("Write", str(cwd / "notes" / "x.txt")), ("Edit", str(cwd / "notes" / "y.txt")), ("browser_input", None)]
         await p.close()
     asyncio.run(go())
 
