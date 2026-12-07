@@ -12,7 +12,7 @@
  *  rules without a browser.
  */
 import type { DivanView, MergedProject } from './divan';
-import type { CliAccount, LimitWindow, Provider, ProviderCatalog } from './protocol';
+import { PROVIDERS, type CliAccount, type LimitWindow, type Provider, type ProviderCatalog } from './protocol';
 import { accountName } from './fields';
 import { t } from './i18n';
 
@@ -134,11 +134,11 @@ export function readModel(value: string | undefined): { provider: Provider; mode
   return { provider: value.slice(0, at) as Provider, model: value.slice(at + 1) };
 }
 
-/** Every model the computer offers, both tools, as menu options. */
+/** Every model the computer offers, every tool, as menu options. */
 export function modelOptions(catalog: Partial<Record<Provider, ProviderCatalog>> | null | undefined):
   { value: string; label: string; note: string }[] {
   const out: { value: string; label: string; note: string }[] = [];
-  for (const provider of ['claude', 'codex'] as Provider[]) {
+  for (const provider of PROVIDERS) {
     for (const m of catalog?.[provider]?.models ?? []) {
       out.push({ value: modelValue(provider, m.id), label: m.label || m.id, note: provider });
     }

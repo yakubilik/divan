@@ -39,16 +39,19 @@ import {
   setDictateEngine, setDictateLang, support, type Availability, type EnginePref,
 } from '../lib/dictate';
 import { errText, LANG_LABEL, LANG_PREFS, langPref, packText, setLangPref, t } from '../lib/i18n';
+import { talkLang } from '../lib/talk';
 import { useLang } from '../lib/use-lang';
 import { ago, tilde, until, uptime, windowName } from '../lib/format';
 import { copyText } from '../lib/clipboard';
-import type {
-  Agent, CliAccount, HostConfig, LoginMethod, LoginPrompt, Provider, ToolStatus,
+import {
+  PROVIDERS, TOOL_NAMES,
+  type Agent, type CliAccount, type HostConfig, type LoginMethod, type LoginPrompt, type Provider, type ShareResult,
+  type ToolStatus,
 } from '../lib/protocol';
 import { refusalText } from '../lib/refusal';
 import { signInState, signInWords } from '../lib/machine';
 import { START, inFlight, looksLikeEmailCode, sameSignIn, step } from '../lib/signin';
-import { left as leftWords } from '../lib/account-display';
+import { left as leftWords, sharedWith } from '../lib/account-display';
 
 /** The daemon labels the machine's own account in English ("This computer's
  *  account") because it has no idea who is asking. i18n already carries the
@@ -72,11 +75,13 @@ const SECTIONS: { id: SectionId; label: string; icon: string }[] = [
 /** The daemon's own words for a sign-in route. Which of these are on offer is
  *  the computer's answer (tool.status), not a guess made here. */
 const METHOD: Record<string, { label: string; body: string }> = {
+  token: { get label() { return t('mToken'); }, get body() { return t('mTokenBody'); } },
   subscription: { get label() { return t('mSubscription'); }, get body() { return t('preferenSignInOnA'); } },
   console: { get label() { return t('mConsole'); }, get body() { return t('preferenPayAsYouGo'); } },
   sso: { get label() { return t('mSso'); }, get body() { return t('mSsoBody'); } },
   api_key: { get label() { return t('mApiKey'); }, get body() { return t('preferenPasteTheKeyNo'); } },
   device: { get label() { return t('mDevice'); }, get body() { return t('mDeviceBodyPanel'); } },
+  google: { get label() { return t('mGoogle'); }, get body() { return t('mGoogleBody'); } },
   browser_here: { get label() { return t('preferenThatComputerSBrowser'); }, get body() { return t('preferenCompletesOnItsOwn'); } },
 };
 
@@ -206,11 +211,12 @@ function Pick({ label, hint, right, on, first, onPick }: {
 
 /** Something a row can do that is not what the row is for: a word, not a
  *  button, so the one filled button beside it is the one that reads. */
-function Quiet({ label, onClick }: { label: string; onClick: () => void }) {
+function Quiet({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) {
   return (
-    <button type="button" className="dv-hit" onClick={onClick} style={{
+    <button type="button" className="dv-hit" onClick={onClick} disabled={disabled} style={{
       background: 'transparent', border: 'none', padding: '4px 0', font: 'inherit',
-      fontSize: 13, fontWeight: 500, color: T.ink2, cursor: 'pointer', whiteSpace: 'nowrap',
+      fontSize: 13, fontWeight: 500, color: disabled ? T.ink3 : T.ink2, cursor: disabled ? 'default' : 'pointer',
+      whiteSpace: 'nowrap',
     }}>{label}</button>
   );
 }
@@ -222,7 +228,9 @@ const limitTone = (u: number): Tone => (u >= 0.9 ? 'red' : u >= 0.6 ? 'amber' : 
 
 /* ── login ────────────────────────────────────────────────────────────── */
 
-const TOOL: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
+/** The way a tool signs in when the computer has not yet said which it offers:
+ *  the one it would pick itself. */
+const FIRST_METHOD: Record<Provider, string> = { claude: 'subscription', codex: 'device', gemini: 'google' };
 
 /** A numbered step of the sheet: what to do, said once, over the thing that
  *  does it. */
@@ -278,7 +286,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   const call = useFleet((s) => s.call);
   // Before the computer has said which ways it offers, the one it would pick
   // itself.
-  const options = methods.length ? methods : [{ id: account.provider === 'codex' ? 'device' : 'subscription' }];
+  const options = methods.length ? methods : [{ id: FIRST_METHOD[account.provider] ?? 'subscription' }];
   const [method, setMethod] = useState<LoginMethod>(options[0]);
   // The first way is the one nearly everybody wants; the rest are a press away
   // rather than a list to read before starting.
@@ -399,7 +407,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   return (
     <Modal onClose={onClose} width={520} pinned={inFlight(state)}>
       <ModalHead
-        title={t('preferenSignInTo', { v1: TOOL[account.provider] ?? account.provider })}
+        title={t('preferenSignInTo', { v1: TOOL_NAMES[account.provider] ?? account.provider })}
         subtitle={accountName(account)}
         onClose={onClose}
       />
@@ -701,15 +709,19 @@ function HostsSection() {
   );
 }
 
-function AccountCard({ slot, account, now, onLogin, onLogout, onRename, onDelete }: {
+function AccountCard({ slot, account, now, busy, onLogin, onLogout, onRename, onDelete, onShare, onUnshare }: {
   slot: HostSlot;
   /** The moment the panel is drawn at, in seconds. */
   now: number;
   account: CliAccount;
+  /** A share or unshare of this account is under way. */
+  busy?: boolean;
   onLogin: () => void;
   onLogout: () => void;
   onRename: () => void;
   onDelete: () => void;
+  onShare: () => void;
+  onUnshare: () => void;
 }) {
   // Only a window the tool reported: an empty figure would be a claim the
   // daemon never made.
@@ -721,6 +733,14 @@ function AccountCard({ slot, account, now, onLogin, onLogout, onRename, onDelete
   const state = signInState(account, now);
   const ending = state === 'expiring' || state === 'expired';
   const tone: Tone = state === 'expired' ? 'red' : ending ? 'amber' : account.logged_in ? 'run' : 'ink3';
+  // Who else has it is said to anybody; giving it or taking it back is the
+  // admin's, and only the admin's list says whom to (`accountSharing`).
+  const shared = sharedWith(account.shared_with, slot.accountSharing?.people);
+  const sharing = slot.accountSharing;
+  // Google's refresh token survives being copied, so any Gemini sign-in can
+  // go; a Claude one only as a token (the daemon says so if it is not).
+  const canShare = !!sharing && (account.provider === 'claude' || account.provider === 'gemini')
+    && !account.is_default && account.logged_in;
   return (
     <Card inset={false}>
       {/* W16's row, laid out by the stylesheet (`.dv-acct`) so that what can be
@@ -736,6 +756,7 @@ function AccountCard({ slot, account, now, onLogin, onLogout, onRename, onDelete
                 {accountName(account)}
               </span>
               {account.has_key && <Tag label={t('preferenApiKey')} />}
+              {!!shared && <Tag label={shared} />}
             </span>
             <span style={{
               display: 'block', fontSize: 12, color: T.ink3, marginTop: 2,
@@ -749,6 +770,10 @@ function AccountCard({ slot, account, now, onLogin, onLogout, onRename, onDelete
           <span style={{ ...mono, fontSize: 12.5, fontWeight: 500, color: toneColours(tone).fg, whiteSpace: 'nowrap' }}>
             {ending ? signInWords(account, now, leftWords) : account.logged_in ? t('preferenSignedIn') : t('machineSignedOut')}
           </span>
+          {canShare && <Quiet label={t('accountShare')} onClick={onShare} disabled={busy} />}
+          {!!sharing && !!account.shared_with?.length && (
+            <Quiet label={t('accountUnshare')} onClick={onUnshare} disabled={busy} />
+          )}
           {!account.is_default && <Quiet label={t('rename')} onClick={onRename} />}
           {account.logged_in && <Quiet label={t('signOut')} onClick={onLogout} />}
           {!account.is_default && <Quiet label={t('delete')} onClick={onDelete} />}
@@ -797,6 +822,11 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
   const [renameText, setRenameText] = useState('');
   const [doomed, setDoomed] = useState<CliAccount | null>(null);
   const [signingOut, setSigningOut] = useState<CliAccount | null>(null);
+  /** The account whose sharing is being confirmed, and the one whose share
+   *  or unshare is under way: each person's Divan checks the token for real,
+   *  which takes a few seconds. */
+  const [toShare, setToShare] = useState<CliAccount | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
   const [newProvider, setNewProvider] = useState<Provider>('claude');
   const [newLabel, setNewLabel] = useState('');
   const [adding, setAdding] = useState(false);
@@ -822,8 +852,22 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
     catch (e) { setProblem(err(e)); }
   };
 
+  /** Share a sign-in with everyone on that Mac, or take it back. Each person's
+   *  Divan is asked on its own, so some may have worked and some not: those
+   *  that did not are said, with why. */
+  const share = (a: CliAccount, type: 'account.share' | 'account.unshare') => {
+    setSharingId(a.id);
+    void run(async () => {
+      const r = await call<ShareResult>(hostKey, type, { account_id: a.id });
+      const failed = Object.entries(r?.failed ?? {});
+      if (failed.length) {
+        setProblem(t('accountShareFailed', { list: failed.map(([who, why]) => `${who} (${why})`).join(', ') }));
+      }
+    }).finally(() => setSharingId(null));
+  };
+
   const byProvider = useMemo(() => {
-    const out: Record<Provider, CliAccount[]> = { claude: [], codex: [] };
+    const out = Object.fromEntries(PROVIDERS.map((p) => [p, [] as CliAccount[]])) as Record<Provider, CliAccount[]>;
     for (const a of slot.accounts) out[a.provider]?.push(a);
     return out;
   }, [slot.accounts]);
@@ -833,15 +877,17 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
 
   // Which tool is not on the computer: its own tool report where that has been
   // read, otherwise the versions it reports with its info.
-  const missing = (['claude', 'codex'] as Provider[]).filter((p) => {
+  const missing = PROVIDERS.filter((p) => {
     const tool = tools.find((x) => x.provider === p);
     if (tool) return !tool.version;
     const v = slot.info?.versions as Record<string, string | null> | undefined;
-    return !!v && !v[p];
+    // A daemon from before a tool does not name it: that is not a tool to
+    // install from here, it is one that computer cannot run yet.
+    return !!v && v[p] === null;
   });
   // An account can only be added to a tool that is there.
-  const addable = (['claude', 'codex'] as Provider[]).filter((p) => !missing.includes(p));
-  const adds = addable.length ? addable : (['claude', 'codex'] as Provider[]);
+  const addable = PROVIDERS.filter((p) => !missing.includes(p));
+  const adds = addable.length ? addable : PROVIDERS;
   const addTo: Provider = adds.includes(newProvider) ? newProvider : adds[0];
 
   /** Adding an account is only ever the first half of signing one in, so the
@@ -889,11 +935,11 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
           One line: which tool, what to call it, and the sign-in follows. */}
       <Card>
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-          {/* A choice only where there are two tools to add one to. */}
+          {/* A choice only where there is more than one tool to add one to. */}
           {adds.length > 1 && (
             <Choice
               label={t('toolRow')} value={addTo}
-              options={adds.map((x) => ({ key: x, label: TOOL[x] ?? x }))}
+              options={adds.map((x) => ({ key: x, label: TOOL_NAMES[x] ?? x }))}
               onChange={setNewProvider}
             />
           )}
@@ -912,17 +958,19 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
         </div>
       </Card>
 
-      {(['claude', 'codex'] as Provider[]).map((p) => (
+      {PROVIDERS.map((p) => (
         byProvider[p].length ? (
           <div key={p} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Mark>{p}</Mark>
             {byProvider[p].map((a) => (
               <AccountCard
-                key={a.id} slot={slot} account={a} now={now}
+                key={a.id} slot={slot} account={a} now={now} busy={sharingId === a.id}
                 onLogin={() => setLogin(a)}
                 onLogout={() => setSigningOut(a)}
                 onRename={() => { setRenaming(a); setRenameText(a.label); }}
                 onDelete={() => setDoomed(a)}
+                onShare={() => setToShare(a)}
+                onUnshare={() => share(a, 'account.unshare')}
               />
             ))}
           </div>
@@ -934,7 +982,7 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
       )}
 
       {/* A tool that is not on the computer is not something wrong with it —
-          plenty of computers run one of the two — so it is a quiet row under
+          plenty of computers run only some of them — so it is a quiet row under
           the sign-ins with the one button that changes it, not a warning over
           them (26 Nov 2026). */}
       {!!installed && <Aside>{installed}</Aside>}
@@ -942,7 +990,7 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
         <Card key={`missing-${p}`} inset={false}>
           <Row
             first lead={<ProviderMark provider={p} dim />}
-            title={TOOL[p] ?? p} note={t('preferenNotInstalledOnThis')}
+            title={TOOL_NAMES[p] ?? p} note={t('preferenNotInstalledOnThis')}
             right={<Button small face="outline" label={installing === p ? t('installing') : t('install')}
               disabled={!!installing || !online}
               onClick={() => {
@@ -1016,6 +1064,18 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
         />
       )}
 
+      {/* A Google sign-in carries the account's Cloud access, and a copy cannot be taken back from here. */}
+      {toShare && (
+        <Confirm
+          title={t('accountShareTitle', { name: accountName(toShare) })}
+          body={t(toShare.provider === 'gemini' ? 'accountShareGeminiBody' : 'accountShareBody',
+                  { names: (slot.accountSharing?.people ?? []).join(', ') })}
+          action={t('accountShare')}
+          onConfirm={() => share(toShare, 'account.share')}
+          onClose={() => setToShare(null)}
+        />
+      )}
+
       {doomed && (
         <Confirm
           title={t('preferenDeleteThisAccount')}
@@ -1051,7 +1111,7 @@ function ToolsSection({ tools, npm, loading, problem, onReload, under }: {
             <Row
               key={tool.provider} first={i === 0}
               lead={<ProviderMark provider={tool.provider} dim={!tool.version} />}
-              title={TOOL[tool.provider] ?? tool.provider}
+              title={TOOL_NAMES[tool.provider] ?? tool.provider}
               note={tool.version ? (tool.path ? tilde(tool.path) : undefined) : t('preferenInstallItFromAccounts')}
               meta={tool.version ? t('preferenVersion', { version: tool.version }) : t('newChatNotInstalled')}
               tone={tool.version ? undefined : 'ink3'}
@@ -1189,7 +1249,7 @@ function DefaultsSection({ hostKey, slot }: { hostKey: string; slot: HostSlot })
   );
   // What New chat would open with right now, stored answers and all.
   const now = resolveDefaults(providerDefaults(defaults, provider), pc, accounts);
-  const installed = (['claude', 'codex'] as Provider[]).filter((p) => slot.catalog?.[p]);
+  const installed = PROVIDERS.filter((p) => slot.catalog?.[p]);
   const models = pc?.models ?? [];
   const absent = online ? t('preferenNoneOnThisComputer') : t('preferenTheComputerIsOffline');
   // Which agents exist is a question for that computer and that sign-in — an
@@ -1223,12 +1283,12 @@ function DefaultsSection({ hostKey, slot }: { hostKey: string; slot: HostSlot })
       />
 
       <Card inset={false} style={{ padding: '4px 0' }}>
-        {/* A choice only where there are two tools to choose between. */}
+        {/* A choice only where there is more than one tool to choose between. */}
         {installed.length > 1 && (
           <Setting first title={t('toolRow')} note={t('preferenTheRowsUnderIt')}>
             <Choice
               label={t('toolRow')} value={provider}
-              options={installed.map((x) => ({ key: x, label: TOOL[x] ?? x }))}
+              options={installed.map((x) => ({ key: x, label: TOOL_NAMES[x] ?? x }))}
               onChange={(x) => setDefaults(hostKey, { provider: x })}
             />
           </Setting>
@@ -1371,6 +1431,7 @@ function AboutSection({ slot, whole }: {
         <KV k={t('preferenAddress')} v={addrText(slot.cfg)} code />
         {!whole && <KV k={t('preferenClaude')} v={info?.versions?.claude ?? t('newChatNotInstalled')} code />}
         {!whole && <KV k={t('preferenCodex')} v={info?.versions?.codex ?? t('newChatNotInstalled')} code />}
+        {!whole && <KV k={t('preferenGemini')} v={info?.versions?.gemini ?? t('newChatNotInstalled')} code />}
         {info?.transcription != null && (
           <KV k={t('preferenTranscription')} v={info.transcription ? t('chatPaneOn') : t('preferenOff')} code />
         )}
@@ -1395,8 +1456,9 @@ function AboutSection({ slot, whole }: {
  *
  *  The line under it is the honest state of the engines (`lib/dictate.ts`),
  *  because they are not interchangeable: the computer's whisper gets the words
- *  right and hands them over a phrase at a time, the browser's own model shows
- *  them as they are spoken, and the browser's cloud service sends the audio to
+ *  right and hands them over as they are spoken where it takes `/talk` and a
+ *  phrase at a time where it does not, the browser's own model shows them as
+ *  they are spoken, and the browser's cloud service sends the audio to
  *  its maker. Which one you get is worth being told before you talk, not
  *  after — and where there is a choice between the first and the rest, it is
  *  offered.
@@ -1408,6 +1470,7 @@ function DictationRows() {
   const [state, setState] = useState<Availability | null>(null);
   const [busy, setBusy] = useState(false);
   const canWhisper = useFleet((s) => Object.values(s.hosts).some((h) => h.info?.transcription));
+  const talks = useFleet((s) => Object.values(s.hosts).some((h) => h.info?.transcription && h.info.talk));
   const s = support();
 
   const read = useCallback(() => {
@@ -1433,7 +1496,7 @@ function DictationRows() {
         : state === 'cloud'
           ? t('preferenThisBrowserHasNo', { langName: langName(lang) })
           : state === 'whisper'
-            ? t('preferenWhisperRunsOnThe')
+            ? t(talks && talkLang(lang) ? 'preferenTheComputerHearsYou' : 'preferenWhisperRunsOnThe')
             : t('preferenNothingHereCanTurn');
 
   return (

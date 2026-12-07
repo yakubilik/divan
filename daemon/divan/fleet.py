@@ -230,6 +230,22 @@ async def dial(host: str, port: int, token: str, once: bool = False):
     return ws, first
 
 
+async def dial_talk(peer: Peer):
+    """An open socket to a peer's `/talk` (docs/PROTOCOL.md), or PeerError. The
+    peer says nothing on it before its `hello`, so a credential it refuses is
+    a socket that closes, not an error here."""
+    uri = _base(peer.host, peer.port, "wss", "ws") + "/talk"
+    direct = {"proxy": None} if _loopback(peer.host) and _PROXY_ARG else {}
+    try:
+        return await asyncio.wait_for(
+            # Audio a frame at a time: compressing it costs more than it saves.
+            websockets.connect(uri, additional_headers=auth_headers(peer.token), compression=None,
+                               max_size=1 << 20, open_timeout=CONNECT_TIMEOUT_S, **direct),
+            CONNECT_TIMEOUT_S + 1)
+    except Exception as exc:
+        raise PeerError("peer_unreachable", f"{peer.host}:{peer.port} did not answer") from exc
+
+
 class Backoff:
     """When each peer may be dialled again, after the dials it did not answer.
 

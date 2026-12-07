@@ -1,18 +1,21 @@
-"""Multiple Claude / Codex logins on one computer.
+"""Multiple Claude / Codex / Gemini logins on one computer.
 
 Each account is a separate CLI configuration home:
-  Claude → CLAUDE_CONFIG_DIR, Codex → CODEX_HOME.
+  Claude → CLAUDE_CONFIG_DIR, Codex → CODEX_HOME, Gemini → GEMINI_CLI_HOME
+  (the folder above its own `.gemini`).
 The machine's own existing login is exposed as the built-in "default" account,
 which uses the CLI's normal home (no env override).
 
 Logging in works from the phone: the CLI is run on a pty, the login URL (and,
 for Codex, the one-time code) is streamed to the app, and for Claude the code
-the user pastes back is written into the pty.
+the user pastes back is written into the pty (Gemini works the same way).
 """
 from __future__ import annotations
 
 import asyncio
 import calendar
+import codecs
+import getpass
 import hashlib
 import json
 from datetime import datetime
@@ -26,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import tempfile
 from contextlib import contextmanager
 
@@ -46,13 +50,25 @@ log = logging.getLogger("rac.accounts")
 ACCOUNTS_DIR = CONFIG_DIR / "accounts"
 DEFAULT_ID = "default"
 
-URL_RE = re.compile(r"https://[^\s\x1b\]]+")
+# BEL ends an OSC 8 hyperlink's target, which `setup-token` prints right
+# before the same link as text: without it in the set the two ran together.
+URL_RE = re.compile(r"https://[^\s\x1b\]\x07]+")
 CODE_RE = re.compile(r"\b([A-Z0-9]{4}-[A-Z0-9]{4,6})\b")
+# What `claude setup-token` prints around the token, wrapped over as many lines
+# as the terminal is narrow. Matched with any spacing: an Ink screen places its
+# words with cursor moves, which become spaces here (CURSOR_RE).
+TOKEN_START = re.compile(r"\(valid\s+for\s+1\s+year\):")
+TOKEN_END = re.compile(r"Store\s+this\s+token")
+TOKEN_RE = re.compile(r"sk-ant-[A-Za-z0-9_-]*")
+#: How long a `claude setup-token` token works, as the CLI says when it prints one.
+TOKEN_LIFE_S = 365 * 24 * 3600
 # Only these hosts may be shown to the phone as a login destination.
 LOGIN_HOSTS = {"claude.ai", "claude.com", "www.claude.com", "platform.claude.com",
                "console.anthropic.com", "auth.anthropic.com",
-               "auth.openai.com", "chatgpt.com", "platform.openai.com"}
+               "auth.openai.com", "chatgpt.com", "platform.openai.com",
+               "accounts.google.com"}
 MAX_LOGINS = 3            # concurrent login sessions per daemon
+TYPE_ENTER_AFTER_S = 0.4  # between a code typed into `setup-token` and its Enter
 
 
 def clean_key(key: str | None) -> str:
@@ -86,6 +102,13 @@ def login_host(url: str) -> str | None:
 # the computer itself and the phone only waits.
 LOGIN_METHODS: dict[str, list[dict]] = {
     "claude": [
+        # `claude setup-token`: the same page and code as a subscription
+        # sign-in, but what comes back is a token that works for a year where
+        # a sign-in ends after 30 days (is_oauth_token). First, so the default.
+        # No address: the link goes to the phone or panel, whose browser a
+        # person approves in. The consent page now waits on an invisible
+        # hCaptcha check that the computer's own browser does not clear.
+        {"id": "token", "needs_code": True},
         {"id": "subscription", "wants_email": True, "needs_code": True},
         {"id": "console", "wants_email": True, "needs_code": True},
         {"id": "sso", "wants_email": True, "needs_code": True},
@@ -96,7 +119,48 @@ LOGIN_METHODS: dict[str, list[dict]] = {
         {"id": "browser_here", "needs_code": False, "here": True},
         {"id": "api_key", "needs_key": True},
     ],
+    # The Gemini CLI's own "Login with Google" with NO_BROWSER: it prints a
+    # Google page, whose last step shows a code to paste back. That is the
+    # sign-in a Google AI subscription's quota comes with; a key has none.
+    "gemini": [
+        {"id": "google", "needs_code": True},
+    ],
 }
+
+# What a Gemini account's settings say it signs in with when it is the Google
+# sign-in (the CLI's `security.auth.selectedType`).
+GOOGLE_LOGIN = "oauth-personal"
+# What every Gemini account Divan made is set to, whatever was there: the
+# Google sign-in; no usage statistics or telemetry sent to Google; never AI
+# credits bought when the plan runs out (API usage is never automatic, Yakup,
+# 5 Dec 2026); and the instruction files Claude and Codex read as well.
+GEMINI_SETTINGS = {"security": {"auth": {"selectedType": GOOGLE_LOGIN}},
+                   "privacy": {"usageStatisticsEnabled": False},
+                   "telemetry": {"enabled": False},
+                   "billing": {"overageStrategy": "never"},
+                   "context": {"fileName": ["GEMINI.md", "CLAUDE.md", "AGENTS.md"]}}
+# What the daemon's environment must not hand a Gemini CLI. Its keychain store
+# is one item for every home, so only the file keeps two sign-ins apart; and a
+# key, Vertex AI or credentials file named here would sign an account Divan
+# added in as somebody else (the computer's own may use them).
+GEMINI_ALWAYS_SCRUB = ("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE",)
+GEMINI_ADDED_SCRUB = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
+                      "GOOGLE_GENAI_USE_GCA", "GOOGLE_CLOUD_ACCESS_TOKEN",
+                      "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
+                      "GOOGLE_CLOUD_PROJECT_ID", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GEMINI_BASE_URL")
+
+
+def scrub_gemini_env(env: dict[str, str], added: bool) -> dict[str, str]:
+    """`env` without what would sign a Gemini CLI in as anybody else, and set
+    so that a sign-in that is gone fails instead of opening a browser on the
+    computer for nobody to see. `added`: an account Divan made, not the
+    computer's own."""
+    for k in GEMINI_ALWAYS_SCRUB + (GEMINI_ADDED_SCRUB if added else ()):
+        env.pop(k, None)
+    env["NO_BROWSER"] = "true"
+    return env
+# The config folder variable each tool reads.
+HOME_VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "gemini": "GEMINI_CLI_HOME"}
 
 
 def methods_for(provider: str) -> list[dict]:
@@ -112,7 +176,10 @@ def method_spec(provider: str, method: str) -> dict:
         if m["id"] == method:
             return m
     raise Err("unknown_method", "that sign-in method is not available")
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\]8;;[^\x07\x1b]*(\x07|\x1b\\)?")
+# An OSC 8 hyperlink may carry parameters before its target (`8;id=x;https://…`).
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\]8;[^;\x07\x1b]*;[^\x07\x1b]*(\x07|\x1b\\)?")
+# Cursor moves to a column, or forward: how an Ink screen spaces its words.
+CURSOR_RE = re.compile(r"\x1b\[[0-9]*[GC]")
 
 
 class _PosixPty:
@@ -212,7 +279,7 @@ def _spawn_pty(cmd: list[str], env: dict[str, str]):
 @dataclass
 class Account:
     id: str
-    provider: str                 # claude | codex
+    provider: str                 # claude | codex | gemini
     label: str
     created_at: float = field(default_factory=time.time)
     # None for the built-in account: it uses the CLI's own home
@@ -223,6 +290,13 @@ class Account:
     # signed in with a key rather than an account: the tool reads it from the
     # environment, so it is kept here rather than in the tool's own store
     api_key: str | None = None
+    # When that key stops working, where it is known: a year after a
+    # `claude setup-token` run here made it (the token method). A pasted key
+    # says nothing about its own age, so None there.
+    key_expires_at: float | None = None
+    # The people of a shared Mac whose own daemons were given this sign-in
+    # (`account.share`), so the admin's list can say who has it.
+    shared_with: list[str] = field(default_factory=list)
     # A rejected browser login must stay rejected across refreshes and restarts.
     expected_email: str | None = None
     # filled in by refresh()
@@ -251,17 +325,16 @@ class Account:
         """Environment for running this account's CLI."""
         e = dict(os.environ)
         e.pop("CLAUDE_CODE_ENTRYPOINT", None)
-        if self.provider == "codex":
-            e.pop("CODEX_HOME", None)
+        if self.provider != "claude":
+            e.pop(HOME_VARS[self.provider], None)
         # The built-in account uses the tool's own folder, which the tool finds
         # by itself — unless this daemon was pointed at another (`machine_home`).
         home = self.home or machine_home_moved(self.provider)
         if home:
             Path(home).mkdir(parents=True, exist_ok=True)
-            if self.provider == "claude":
-                e["CLAUDE_CONFIG_DIR"] = home
-            else:
-                e["CODEX_HOME"] = home
+            e[HOME_VARS[self.provider]] = home
+        if self.provider == "gemini":
+            scrub_gemini_env(e, added=bool(self.home))
         if self.provider == "claude":
             # an inherited key or token would silently sign in an account that is not
             e.pop("ANTHROPIC_API_KEY", None)
@@ -275,7 +348,7 @@ class Account:
         return {"id": self.id, "provider": self.provider, "label": self.label,
                 "logged_in": self.logged_in, "detail": self.detail, "plan": self.plan,
                 "imported": self.imported, "has_key": bool(self.api_key),
-                "expires_at": self.expires_at,
+                "expires_at": self.expires_at, "shared_with": list(self.shared_with),
                 "is_default": self.home is None}
 
 
@@ -283,6 +356,7 @@ def default_accounts() -> list[Account]:
     return [
         Account(id=DEFAULT_ID + "-claude", provider="claude", label="This computer's account"),
         Account(id=DEFAULT_ID + "-codex", provider="codex", label="This computer's account"),
+        Account(id=DEFAULT_ID + "-gemini", provider="gemini", label="This computer's account"),
     ]
 
 
@@ -298,11 +372,14 @@ def sign_in_expiry(acc: Account) -> float | None:
     Claude writes that date next to the tokens; Codex keeps its own inside the
     token, and a token is not a thing this opens. Never raises, and never reads
     anything but that one number: what is beside it is not touched, logged or
-    sent anywhere. A key has no end, a sign-in kept in a keychain cannot be read
+    sent anywhere. A key has no end unless a token method run here gave it one
+    (`key_expires_at`), a sign-in kept in a keychain cannot be read
     from here, and a tool that says nothing gets None — which is not the same
     as a sign-in that never expires, so the panel then says nothing about one.
     """
-    if acc.api_key or acc.provider != "claude":
+    if acc.api_key:
+        return getattr(acc, "key_expires_at", None)
+    if acc.provider != "claude":
         return None
     try:
         data = json.loads(_cred_path(acc).read_text())
@@ -367,6 +444,11 @@ def refresh(acc: Account) -> Account:
             if not acc.plan and acc.logged_in:
                 acc.plan = "api" if (acc.api_key or data.get("apiProvider") not in (None, "firstParty")
                                      or data.get("authMethod") not in (None, "claude.ai")) else ""
+        elif acc.provider == "gemini":
+            if not tools.find_cli("gemini"):
+                acc.detail = "the gemini CLI is not installed"
+                return acc
+            acc.logged_in, acc.detail, acc.plan = _gemini_status(acc)
         else:
             cli = tools.find_cli("codex")
             if not cli:
@@ -400,6 +482,115 @@ def refresh(acc: Account) -> Account:
             # 30-day sign-in ran out with no warning).
             acc.expires_at = _iso_epoch(data.get("loginExpiresAt"))
     return acc
+
+
+def _gemini_status(acc: Account) -> tuple[bool, str, str]:
+    """(signed in, whose, plan) of a Gemini account. The CLI has no status
+    command, so what it keeps in its folder is the answer: the sign-in it is
+    set to, the Google token it stored and the address it noted beside it.
+    Like `claude auth status`, this cannot tell a revoked token from a good
+    one; a turn refused for it is (`auth_broken`)."""
+    folder = _cred_path(acc).parent
+    kind = (_read_json(folder / "settings.json").get("security") or {}).get("auth") or {}
+    kind = kind.get("selectedType") if isinstance(kind, dict) else None
+    if kind == GOOGLE_LOGIN:
+        if not _read_json(_cred_path(acc)).get("refresh_token"):
+            return False, "", ""
+        return True, str(_read_json(folder / "google_accounts.json").get("active") or "Google account"), ""
+    # A key or Vertex AI, billed per call. With no type at all the CLI opens a
+    # session as an API key's, whatever Google token lies beside it. An
+    # account Divan made always has one (`write_gemini_settings`).
+    keyed = kind is not None or (not acc.home and bool(os.environ.get("GEMINI_API_KEY")))
+    return keyed, str(kind or "API key") if keyed else "", "api" if keyed else ""
+
+
+def write_gemini_settings(acc: Account) -> None:
+    """Pin `GEMINI_SETTINGS` in the settings of a Gemini account Divan made.
+    The CLI reads which sign-in to use from here and never from the
+    environment. The computer's own account is the person's: it is only set to
+    the Google sign-in, once one was installed into it here."""
+    path = _cred_path(acc).parent / "settings.json"
+    data = _read_json(path)
+    pinned = GEMINI_SETTINGS if acc.home else {"security": {"auth": {"selectedType": GOOGLE_LOGIN}}}
+    merged = _deep_set(json.loads(json.dumps(data)), pinned)
+    if merged == data and path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+
+
+def _deep_set(data: dict, pinned: dict) -> dict:
+    for k, v in pinned.items():
+        if isinstance(v, dict):
+            data[k] = _deep_set(data[k] if isinstance(data.get(k), dict) else {}, v)
+        else:
+            data[k] = v
+    return data
+
+
+IMPORT_RE = re.compile(r"^@(\S+)\s*$")
+
+
+def write_gemini_instructions(acc: Account) -> None:
+    """The computer's own instructions for Claude (machine CLAUDE.md) as the
+    GEMINI.md of a Gemini account Divan made, read again at every start. Its
+    whole-line `@path` imports are written out in place: Gemini resolves an
+    import only inside the importing file's own folder tree, and the rules
+    these files import live elsewhere (/opt/brain)."""
+    if not acc.home:
+        return
+    text = machine_instructions()
+    dst = _cred_path(acc).parent / "GEMINI.md"
+    try:
+        if dst.is_symlink() or not dst.is_file() or dst.read_text(encoding="utf-8") != text:
+            dst.unlink(missing_ok=True)
+            dst.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        log.warning("could not write the instructions of %s: %s", acc.id, exc)
+
+
+def machine_instructions() -> str:
+    """The computer's own CLAUDE.md with its whole-line `@path` imports written
+    out in place; empty where there is none."""
+    src = machine_home("claude") / "CLAUDE.md"
+    return _expand_imports(src, 0, set()) if src.is_file() else ""
+
+
+def _expand_imports(path: Path, depth: int, seen: set) -> str:
+    try:
+        real = path.resolve()
+        text = real.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    if real in seen or depth > 5:
+        return ""
+    seen.add(real)
+    out = []
+    for line in text.splitlines():
+        m = IMPORT_RE.match(line.strip())
+        if m:
+            target = Path(m.group(1)).expanduser()
+            out.append(_expand_imports(target if target.is_absolute() else real.parent / target, depth + 1, seen))
+        else:
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def google_refresh_token(acc: Account) -> str | None:
+    """The Google token a Gemini sign-in renews itself with. Google keeps one
+    valid across renewals (the CLI writes the new access token beside it), so
+    copies of it work side by side: this is what sharing a Gemini sign-in hands
+    to a person's daemon."""
+    token = _read_json(_cred_path(acc)).get("refresh_token")
+    return token if isinstance(token, str) and token else None
 
 
 def _iso_epoch(value) -> float | None:
@@ -444,9 +635,17 @@ class LoginSession:
 
     def __init__(self, account: Account, emit: Callable[[str, dict], Awaitable[None]],
                  email: str | None = None, method: str | None = None,
-                 api_key: str | None = None, captchas=None, install=None):
+                 api_key: str | None = None, captchas=None, install=None, keep_key=None):
         self.account = account
         self.install = install
+        # The token method's store: (token, expires_at) -> (account, ok, why),
+        # the server's own path for a pasted key.
+        self.keep_key = keep_key
+        # The token `claude setup-token` printed, once whole; and the lines of
+        # it while they arrive, which never reach `lines` (or any log).
+        self._token: str | None = None
+        self._token_buf: list[str] | None = None
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._candidate: Account | None = None
         self._keep_candidate = False
         # The daemon's captcha desk (captcha.py): a check claude.ai puts up in
@@ -456,7 +655,12 @@ class LoginSession:
         self._captcha_tried = 0.0
         self._mail_prompt: dict | None = None
         self.emit = emit
-        self.method = method or default_method(account.provider)
+        # The token method needs somewhere to keep what it makes (`keep_key`);
+        # a session given none can only be one where the CLI keeps its own.
+        ways = [m["id"] for m in LOGIN_METHODS.get(account.provider, []) if keep_key or m["id"] != "token"]
+        self.method = method or (ways[0] if ways else "")
+        if self.method not in ways:
+            raise Err("unknown_method", "that sign-in method is not available")
         self.spec = method_spec(account.provider, self.method)
         self.api_key = clean_key(api_key) or None
         if self.spec.get("needs_key") and not self.api_key:
@@ -512,6 +716,12 @@ class LoginSession:
         home.mkdir(parents=True, mode=0o700)
         env = self._candidate.env()
         env.update({"TERM": "xterm-256color", "FORCE_COLOR": "0", "NO_COLOR": "1"})
+        if self.account.provider == "gemini":
+            # Set to the Google sign-in, the CLI asks for it as it starts
+            # instead of showing its menu of ways; and the daemon's own folder
+            # is not trusted with settings of its own (restricted mode).
+            write_gemini_settings(self._candidate)
+            env["GEMINI_CLI_TRUST_WORKSPACE"] = "false"
         if self.spec.get("here"):
             # the point of this method is the browser opening on the computer
             env.pop("BROWSER", None)
@@ -538,7 +748,13 @@ class LoginSession:
 
     def _command(self, cli: str) -> list[str]:
         p = self.account.provider
+        if p == "gemini":
+            # Interactive: with NO_BROWSER it prints the page and asks for the code.
+            return [cli]
         if p == "claude":
+            if self.method == "token":
+                # It takes no address; the link goes to the phone or panel.
+                return [cli, "setup-token"]
             flag = {"subscription": "--claudeai", "console": "--console", "sso": "--sso"}.get(self.method)
             if flag is None:
                 # a key is not a browser flow; the server stores it instead
@@ -566,6 +782,9 @@ class LoginSession:
     async def _pump(self) -> None:
         try:
             while True:
+                if self._gemini_done():
+                    await self._finish(force=True)
+                    return
                 if self.pty and not self.pty.alive():
                     await asyncio.sleep(0.2)          # let the last output arrive
                     await self._drain_nowait()
@@ -590,6 +809,19 @@ class LoginSession:
             self.error = str(exc)[:200]
             await self._finish(force=True)
 
+    def _gemini_done(self) -> bool:
+        """Gemini's CLI does not end after signing in: it goes on into its own
+        screen. Its sign-in is done once it has written the token and, a moment
+        later, whose it is."""
+        if self.account.provider != "gemini" or self._candidate is None or self.done:
+            return False
+        creds = _cred_path(self._candidate)
+        try:
+            age = time.time() - creds.stat().st_mtime
+        except OSError:
+            return False
+        return (creds.parent / "google_accounts.json").exists() or age > 5
+
     async def _drain_nowait(self) -> None:
         while not self._queue.empty():
             c = self._queue.get_nowait()
@@ -598,10 +830,45 @@ class LoginSession:
         await self._scan()
 
     def _feed(self, chunk: bytes) -> None:
-        text = ANSI_RE.sub("", chunk.decode(errors="replace"))
-        self._partial += text.replace("\r\n", "\n").replace("\r", "\n")
-        *complete, self._partial = self._partial.split("\n")
-        self.lines.extend(l for l in complete if l.strip())
+        # Cut into lines before the escapes are read: a read can end inside an
+        # escape or a character, and half of either inside the token is a
+        # wrong token.
+        self._partial += self._decoder.decode(chunk)
+        *complete, self._partial = re.split(r"\r\n?|\n", self._partial)
+        for raw in complete:
+            # Whatever the markers missed (a redraw, a second token after the
+            # end marker) is masked all the same.
+            line = TOKEN_RE.sub("[token]", self._divert(ANSI_RE.sub("", CURSOR_RE.sub(" ", raw))))
+            if line.strip():
+                self.lines.append(line)
+
+    def _divert(self, line: str) -> str:
+        """`line` with the token `claude setup-token` prints taken out of it.
+
+        The token arrives wrapped, so a pattern finds only its first piece;
+        everything from the line that announces it (or that starts it) to the
+        line after it is kept aside here instead. What would reach a log or the
+        phone — `lines`, the error made of the last one — never holds it. Lines
+        after a token with no end to it stay aside too: losing those is better
+        than showing it."""
+        head = ""
+        if self._token_buf is None:
+            m = TOKEN_START.search(line) or TOKEN_RE.search(line)
+            if not m:
+                return line
+            cut = m.end() if m.re is TOKEN_START else m.start()
+            head, line = line[:cut], line[cut:]
+            self._token_buf = []
+        end = TOKEN_END.search(line)
+        if not end:
+            self._token_buf.append(line)
+            return head
+        self._token_buf.append(line[:end.start()])
+        token = "".join("".join(self._token_buf).split())
+        self._token_buf = None
+        if re.fullmatch(r"sk-ant-oat[A-Za-z0-9_-]+", token):
+            self._token = token
+        return head + " [token] " + line[end.start():]
 
     # ── parsing ────────────────────────────────────────────────────────────
     async def _scan(self) -> None:
@@ -677,7 +944,18 @@ class LoginSession:
             return
         log.info("login account=%s: authorization code from the computer's browser", self.account.id)
         await self._mail_emit(finishing=True)
-        self.pty.write((code.strip() + "\n").encode())
+        await self._type_code(code)
+
+    async def _type_code(self, code: str) -> None:
+        if self.method != "token":
+            self.pty.write((code.strip() + "\n").encode())
+            return
+        # `setup-token`'s paste box keeps an Enter that arrives with the code
+        # as part of the paste; only one on its own submits it.
+        self.pty.write(code.strip().encode())
+        await asyncio.sleep(TYPE_ENTER_AFTER_S)
+        if self.pty is not None and not self.done:
+            self.pty.write(b"\r")
 
     async def _mail_captcha(self, port: int) -> None:
         """claude.ai put a captcha up in the computer's browser: the phone gets
@@ -733,7 +1011,7 @@ class LoginSession:
             raise Err("no_login_session", "no sign-in is in progress")
         if not self.needs_code:
             raise Err("no_code_needed", "this tool does not ask for a code")
-        self.pty.write((code.strip() + "\n").encode())
+        await self._type_code(code)
 
     # ── finish ─────────────────────────────────────────────────────────────
     async def _finish(self, force: bool = False) -> None:
@@ -743,6 +1021,35 @@ class LoginSession:
         await self._stop_mail()
         if force:
             await complete_on_cancel(asyncio.to_thread(self._kill))
+        if self.method == "token":
+            await self._keep_token()
+        else:
+            await self._keep_signin()
+        if not self.ok and not self.error:
+            self.error = (self.lines[-1][:200] if self.lines else "")
+            if not self.error:
+                self.error, self.error_code = "the sign-in did not complete", "login_incomplete"
+        if self.ok:
+            log.info("login ok account=%s detail=%s", self.account.id, self.account.detail)
+        else:
+            # Without the CLI's own words a failed sign-in is undiagnosable.
+            log.warning("login failed account=%s code=%s error=%s", self.account.id,
+                        self.error_code, (self.error or "")[:200])
+            for line in self.lines[-12:]:
+                log.warning("  cli| %s", line[:200])
+        await self.emit("account.login.done", {
+            "account_id": self.account.id, "ok": self.ok,
+            "detail": self.account.detail,
+            "error": None if self.ok else self.error,
+            "error_code": None if self.ok else self.error_code,
+            # a failed CLI login exits for good; the app must start a fresh session
+            "retryable": not self.ok,
+        })
+        self._close()
+
+    async def _keep_signin(self) -> None:
+        """Install what the CLI's browser sign-in wrote, once it proves to be
+        the account asked for."""
         # refresh() shells out; keep it off the event loop.
         candidate = self._candidate or replace(self.account, expected_email=None)
         await complete_on_cancel(asyncio.to_thread(refresh, candidate))
@@ -792,27 +1099,27 @@ class LoginSession:
             # A genuine sign-in on this machine can be revoked here again.
             self.account.imported = False
         await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
-        if not self.ok and not self.error:
-            self.error = (self.lines[-1][:200] if self.lines else "")
-            if not self.error:
-                self.error, self.error_code = "the sign-in did not complete", "login_incomplete"
-        if self.ok:
-            log.info("login ok account=%s detail=%s", self.account.id, self.account.detail)
+
+    async def _keep_token(self) -> None:
+        """`claude setup-token` stores nothing itself: the token it printed
+        is the sign-in, kept the way a pasted one is, with the year it
+        has to run."""
+        self._feed(b"\n")                 # a last line the CLI left unended
+        await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
+        token, self._token = self._token, None
+        if not token:
+            return
+        try:
+            account, self.ok, why = await complete_on_cancel(
+                self.keep_key(token, time.time() + TOKEN_LIFE_S))
+        except (Err, OSError) as exc:
+            self.ok, self.error_code, why = False, getattr(exc, "code", "bad_key"), str(exc)
         else:
-            # Without the CLI's own words a failed sign-in is undiagnosable.
-            log.warning("login failed account=%s code=%s error=%s", self.account.id,
-                        self.error_code, (self.error or "")[:200])
-            for line in self.lines[-12:]:
-                log.warning("  cli| %s", line[:200])
-        await self.emit("account.login.done", {
-            "account_id": self.account.id, "ok": self.ok,
-            "detail": self.account.detail,
-            "error": None if self.ok else self.error,
-            "error_code": None if self.ok else self.error_code,
-            # a failed CLI login exits for good; the app must start a fresh session
-            "retryable": not self.ok,
-        })
-        self._close()
+            self.error_code = None if self.ok else "bad_key"
+        if self.ok:
+            self.account = account
+        else:
+            self.error = (why or "the service did not accept that token").replace(token, "[token]")
 
     def _signin_request(self) -> dict:
         return {"provider": self.account.provider, "method": self.method,
@@ -860,11 +1167,18 @@ class LoginSession:
 # subscription sees the same instructions, skills and MCP servers as the first.
 SHARED_CLAUDE = ["CLAUDE.md", "settings.json", "skills", "agents", "commands", "plugins"]
 SHARED_CODEX = ["config.toml", "AGENTS.md", "prompts", "skills"]
+# Not settings.json (an account's is Divan's, `GEMINI_SETTINGS`), not
+# GEMINI.md (`write_gemini_instructions`), and not extensions, which bring MCP
+# servers, hooks and policies of their own past Divan's approvals.
+SHARED_GEMINI = ["commands", "skills"]
 
 
 def _link_shared(provider: str, home: Path) -> None:
     src_root = machine_home(provider)
-    names = SHARED_CLAUDE if provider == "claude" else SHARED_CODEX
+    names = {"claude": SHARED_CLAUDE, "codex": SHARED_CODEX, "gemini": SHARED_GEMINI}[provider]
+    if provider == "gemini":
+        home = home / ".gemini"
+        home.mkdir(exist_ok=True)
     for name in names:
         src, dst = src_root / name, home / name
         if src.exists() and not dst.exists():
@@ -895,14 +1209,22 @@ def share_memory(home: str | None, cwd: str) -> None:
         log.warning("could not share memory for %s in %s: %s", cwd, home, e)
 
 
-def new_account(provider: str, label: str) -> Account:
-    if provider not in ("claude", "codex"):
+def new_account(provider: str, label: str, aid: str | None = None) -> Account:
+    """A new account. `aid` is the id it has on the admin's daemon when it is a
+    sign-in shared from there (`divan-person account NAME --add`), so taking
+    it back finds it; it is a path below, so only that one shape is taken."""
+    if provider not in LOGIN_METHODS:
         raise Err("unknown_provider", "unknown tool")
-    aid = f"{provider}-{secrets.token_hex(3)}"
+    if aid is not None and not re.fullmatch(rf"{provider}-[0-9a-f]{{6,16}}", aid):
+        raise Err("bad_request", "not an account id")
+    aid = aid or f"{provider}-{secrets.token_hex(3)}"
     home = (ACCOUNTS_DIR / aid).resolve()          # absolute, no "~": the keychain
     home.mkdir(parents=True, exist_ok=True)        # item name hashes this string
     _link_shared(provider, home)
-    return Account(id=aid, provider=provider, label=label or provider.capitalize(), home=str(home))
+    acc = Account(id=aid, provider=provider, label=label or provider.capitalize(), home=str(home))
+    if provider == "gemini":
+        write_gemini_settings(acc)
+    return acc
 
 
 def logout(acc: Account) -> None:
@@ -919,10 +1241,12 @@ def logout(acc: Account) -> None:
     computer's own login."""
     discard_staged_signins(acc)
     if acc.api_key:
-        acc.api_key = None
+        acc.api_key = acc.key_expires_at = None
         refresh(acc)
         return
-    if acc.imported:
+    if acc.imported or acc.provider == "gemini":
+        # Gemini's CLI has no sign-out command, and revoking its token at
+        # Google would sign out every daemon it was shared with as well.
         forget_credentials(acc)
         return
     try:
@@ -996,6 +1320,9 @@ def _cred_written_at(acc: Account) -> float | None:
 
 
 def _cred_path(acc: Account) -> Path:
+    if acc.provider == "gemini":
+        root = Path(acc.home) / ".gemini" if acc.home else machine_home("gemini")
+        return root / "oauth_creds.json"
     if acc.provider == "claude":
         root = Path(acc.home) if acc.home else machine_home("claude")
         return root / ".credentials.json"
@@ -1274,6 +1601,8 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         raise Err("wrong_provider", "that sign-in is not a Claude sign-in")
     if acc.provider == "codex" and "tokens" not in blob and "OPENAI_API_KEY" not in blob:
         raise Err("wrong_provider", "that sign-in is not a Codex sign-in")
+    if acc.provider == "gemini" and not isinstance(blob.get("refresh_token"), str):
+        raise Err("wrong_provider", "that sign-in is not a Gemini sign-in")
     _install_credentials(acc, blob)
     acc.api_key = None
     acc.expected_email = None
@@ -1309,6 +1638,8 @@ def _install_credentials(acc: Account, blob: dict) -> None:
     # The CLI prefers Keychain to the file, even when it names another login.
     # Install the file before removing that item; a failed write must leave
     # the active login alone. If removal fails, restore the previous file too.
+    if acc.provider == "gemini":
+        write_gemini_settings(acc)
     service = keychain_service(acc)
     if acc.provider != "claude" or not _keychain_exists(service):
         _write_credentials(acc, blob)
@@ -1428,10 +1759,11 @@ def check_api_key(key: str, provider: str = "claude") -> tuple[bool, str]:
         return False, str(exc)[:120]
 
 
-def login_with_key(acc: Account, key: str) -> tuple[Account, bool, str]:
+def login_with_key(acc: Account, key: str, expires_at: float | None = None) -> tuple[Account, bool, str]:
     """Sign in with a key. Claude reads it from the environment, so it is kept
     with the account; Codex has a command that stores it itself — and that
-    command wants the key piped in, not typed at a terminal."""
+    command wants the key piped in, not typed at a terminal. `expires_at` is
+    when a token made here stops working; a pasted one has none."""
     key = clean_key(key)
     if not key:
         raise Err("key_required", "paste the key for that sign-in method")
@@ -1441,7 +1773,8 @@ def login_with_key(acc: Account, key: str) -> tuple[Account, bool, str]:
         # This token is supplied through CLAUDE_CODE_OAUTH_TOKEN, not saved
         # as a native OAuth login. No Keychain item belongs to this attempt.
         with tempfile.TemporaryDirectory(prefix="divan-signin-") as home:
-            candidate = replace(acc, home=home, api_key=key, auth_failed_at=None, expected_email=None)
+            candidate = replace(acc, home=home, api_key=key, key_expires_at=expires_at,
+                                auth_failed_at=None, expected_email=None)
             ok, why = verify_signed_in(candidate)
             if not ok:
                 return acc, False, why or "the service did not accept that token"
@@ -1452,7 +1785,7 @@ def login_with_key(acc: Account, key: str) -> tuple[Account, bool, str]:
     if not ok:
         return acc, False, why
     if acc.provider == "claude":
-        return set_api_key(replace(acc, auth_failed_at=None, expected_email=None), key), True, ""
+        return set_api_key(replace(acc, key_expires_at=None, auth_failed_at=None, expected_email=None), key), True, ""
     cli = tools.find_cli("codex")
     if not cli:
         return acc, False, "the codex CLI is not installed"
@@ -1485,10 +1818,19 @@ def set_api_key(acc: Account, key: str) -> Account:
     return refresh(acc)
 
 
+#: What the CLI says when the account is signed in but out of usage: "You've
+#: hit your 5-hour limit · resets 2:10am", "… monthly spend limit …".
+USAGE_LIMIT_RE = re.compile(r"hit your [\w -]*limit|usage limit|spend limit", re.I)
+
+
 def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
     """Ask the CLI to actually talk to the service. `auth status` only reads a
     local file, so it reports a revoked or rotated token as a healthy login;
     only a real round-trip proves a copied sign-in works."""
+    if acc.provider == "gemini":
+        # Nothing short of a model turn tells a revoked Google token from a
+        # good one, and that spends the plan; the first turn is the check.
+        return (True, "") if refresh(acc).logged_in else (False, "no Google sign-in was found")
     try:
         cli = tools.find_cli(acc.provider)
         if not cli:
@@ -1499,8 +1841,77 @@ def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
         if r.returncode == 0:
             return True, ""
         out = ((r.stderr or "") + (r.stdout or "")).strip()
+        # A usage limit is the service answering a signed-in account: refusing
+        # it would throw away a token `setup-token` printed once.
+        if USAGE_LIMIT_RE.search(out):
+            return True, ""
         return False, out.splitlines()[-1][:160] if out else "the tool refused the sign-in"
     except subprocess.TimeoutExpired:
         return False, "the tool did not answer in time"
     except Exception as exc:
         return False, str(exc)[:160]
+
+
+# ── a token for the people of a shared Mac ────────────────────────────────
+#
+# On a Mac where everybody has a daemon of their own (ops/people), the admin's
+# daemon hands a token sign-in to theirs through the root helper the admin may
+# run without a password. Only a token or key Divan keeps can go: a browser
+# sign-in's refresh token is single-use, and two daemons holding copies of one
+# sign each other out (see "moving a sign-in" above). Gemini's Google sign-in
+# is the exception: Google's refresh token stays valid across renewals, so its
+# copies work side by side (`google_refresh_token`).
+
+#: The helper, through a sudo that may not ask for a password: a person's
+#: daemon has no such rule, so there it fails, and that is the whole test of
+#: being the admin's daemon. A tuple, so a test can put a stand-in in its place.
+PERSON_TOOL: tuple[str, ...] = ("/usr/bin/sudo", "-n", "/usr/local/sbin/divan-person")
+PERSON_NAME_RE = re.compile(r"[a-z][a-z0-9]{1,14}")     # divan-person's valid_name
+
+
+async def person_tool(*args: str, stdin: str | None = None,
+                      timeout: float = 180) -> tuple[int, str, str]:
+    """Run the helper without holding up the loop: (status, stdout, stderr).
+    A secret goes on stdin, never on its command line, which every user of
+    the Mac can read."""
+    proc = await asyncio.create_subprocess_exec(
+        *PERSON_TOOL, *args,
+        stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(
+            proc.communicate(None if stdin is None else stdin.encode()), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return 124, "", "divan-person did not answer in time"
+    return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
+
+
+async def mac_people() -> list[str] | None:
+    """Everyone with a daemon of their own on this Mac, by `divan-person
+    list`; None where this daemon may not run it — a person's, or a Mac that
+    is not shared at all, where nothing is run. A person whose user may sudo
+    without a password can run it too, so a daemon whose user is on the list
+    is a person's all the same."""
+    if not Path(PERSON_TOOL[-1]).exists():
+        return None
+    try:
+        status, out, _ = await person_tool("list", timeout=30)
+    except OSError:
+        return None
+    if status != 0:
+        return None
+    names = [line.split()[0] for line in out.splitlines() if line.split()]
+    names = [n for n in names if PERSON_NAME_RE.fullmatch(n)]
+    return None if getpass.getuser() in names else names
+
+
+def person_label(label: str, fallback: str) -> str:
+    """An account's name as divan-person takes it (a letter or digit, then
+    letters, digits, space, `.`, `_` and `-`): a letter loses its accent,
+    anything else is a space."""
+    folded = unicodedata.normalize("NFKD", label.translate({0x131: "i"}))
+    folded = folded.encode("ascii", "ignore").decode()
+    words = " ".join(re.sub(r"[^A-Za-z0-9 ._-]", " ", folded).split())
+    return re.sub(r"^[^A-Za-z0-9]+", "", words)[:40].strip() or fallback

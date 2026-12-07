@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -280,13 +281,40 @@ class DefaultReplacesWholeSuiteTest(LoopCase):
 
 
 class CheckCeilingTest(LoopCase):
-    """A fake slow check: prints something, then sleeps far past a zero-minute ceiling."""
+    """A fake slow check: prints something, then sleeps far past a zero-minute ceiling.
+
+    With that ceiling the first tick after the one that started the check kills it, so that
+    tick waits until the check has printed everything. It used to follow at once, some 15 ms
+    behind the check's output on an idle Mac; on a busy CI runner (6 Dec 2026) it won, the
+    check died with an empty log and was rightly retried as a timeout with no failing test.
+    """
+
+    SLEEP = "sleep 60"
+    #: left in the check's run directory between its last line of output and its sleep
+    PRINTED = "printed"
 
     def setUp(self):
         super().setUp()
         # max_crashes 1: without the uncounted retry, the second kill would fail the ticket
         self._cfg(grace_minutes=0, max_crashes=1, stale_minutes=600,
                   max_runtime_minutes={"worker": 60, "check": 0, "verifier": 60})
+
+    def ticket(self, **card) -> int:
+        says, sleep, rest = card["verify_cmd"].rpartition(self.SLEEP)
+        self.assertEqual((sleep, rest), (self.SLEEP, ""), "a check here prints, then sleeps past its ceiling")
+        return super().ticket(**{**card, "verify_cmd": f'{says}touch "$USTABASI_RUN_DIR/{self.PRINTED}"; {sleep}'})
+
+    def wait_until_printed(self, tid: int, timeout: float = 30) -> None:
+        """If the ticket's check is running, block until all its output is in its log."""
+        row = self.ticket_row(tid)
+        if (row["stage"], row["status"]) != ("check", "running"):
+            return
+        run_dir = Path(row["run_dir"])
+        deadline = time.time() + timeout
+        while not (run_dir / self.PRINTED).exists():
+            if time.time() > deadline:
+                self.fail(f"the check never got to its sleep\n{supervisor._check_output(run_dir)}")
+            time.sleep(0.02)
 
     def stuck_events(self, tid: int) -> int:
         conn = sqlite3.connect(self.state / "ustabasi.db")
@@ -298,6 +326,7 @@ class CheckCeilingTest(LoopCase):
         for _ in range(ticks):
             if self.stuck_events(tid) >= n:
                 return
+            self.wait_until_printed(tid)
             self.cli("tick")
         self.fail(f"the check was never killed {n}x\n{self.cli('show', str(tid), '--events', '60')}")
 
@@ -332,6 +361,15 @@ class CheckCeilingTest(LoopCase):
         self.assertNotIn("retried once", events)
         return row
 
+    def noted_output(self, row: dict) -> str:
+        """The check's output in the worker's note, without the words before it: those quote
+        the command, and the commands here spell out every line they echo."""
+        notes = "\n".join(n["text"] for n in json.loads(row["notes"] or "[]"))
+        self.assertIn("ceiling", notes)
+        _, label, output = notes.partition("Output tail:\n")
+        self.assertTrue(label, notes)
+        return output
+
     def test_a_timeout_whose_output_shows_a_failing_test_goes_back_to_the_worker(self):
         """Night watch A23, 19 Oct 2026: #375's check, killed at the ceiling with `FAIL
         test_clean_mac.py` already printed, was re-run as stuck instead of handed back."""
@@ -340,10 +378,9 @@ class CheckCeilingTest(LoopCase):
         round_before = self.ticket_row(tid)["round"]
         self.tick_until_stuck(tid, 1)
         row = self.back_to_the_worker(tid, round_before)
-        notes = "\n".join(n["text"] for n in json.loads(row["notes"] or "[]"))
-        self.assertIn("FAIL test_x.py", notes, "the failing output is not in the worker's note")
-        self.assertIn("the-reason-it-broke", notes)
-        self.assertIn("ceiling", notes)
+        output = self.noted_output(row)
+        self.assertIn("FAIL test_x.py", output, "the failing output is not in the worker's note")
+        self.assertIn("the-reason-it-broke", output)
 
     def test_unittest_failure_on_stderr_counts_too(self):
         tid = self.ticket(verify_cmd="echo 'FAIL: test_x (test_m.T.test_x)' >&2; sleep 60")
@@ -357,9 +394,9 @@ class CheckCeilingTest(LoopCase):
         round_before = self.ticket_row(tid)["round"]
         self.tick_until_stuck(tid, 1)
         row = self.back_to_the_worker(tid, round_before)
-        notes = "\n".join(n["text"] for n in json.loads(row["notes"] or "[]"))
-        self.assertIn("FAIL test_x.py", notes)
-        self.assertIn("buried-reason", notes)
+        output = self.noted_output(row)
+        self.assertIn("FAIL test_x.py", output)
+        self.assertIn("buried-reason", output)
 
 
 class FailingExcerptTest(unittest.TestCase):

@@ -3,7 +3,12 @@
 import type { Ticket } from './ustabasi';
 import type { TicketUsage } from './usage';
 
-export type Provider = 'claude' | 'codex';
+export type Provider = 'claude' | 'codex' | 'gemini';
+/** Every tool, in the order the panel lists them. One list, so a tool added
+ *  to the union is not left out of the menus that walk it. */
+export const PROVIDERS: Provider[] = ['claude', 'codex', 'gemini'];
+/** A tool's name as a person reads it. */
+export const TOOL_NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 export type ChatStatus = 'idle' | 'running' | 'awaiting_approval';
 
 /** The glyph and colour a chat that runs as an agent wears instead of its
@@ -82,7 +87,8 @@ export interface Group { id: string; name: string; sort: number; created_at: num
 export interface HostInfo {
   name: string; os: string; os_version: string; daemon_version: string;
   uptime_s: number; active_sessions: number; connected_devices: number;
-  versions: { claude: string | null; codex: string | null };
+  /** A computer from before a tool existed does not name it at all. */
+  versions: { claude: string | null; codex: string | null; gemini?: string | null };
   roots: string[];
   /** The folder a new chat opens in when nothing more specific was chosen —
    *  the computer's one answer, the same the phone reads (`newChatCwd`).
@@ -101,6 +107,10 @@ export interface HostInfo {
    *  (config.toml `default_lang`); null, it follows the device. */
   default_lang?: 'en' | 'tr' | null;
   transcription?: boolean;
+  /** True when the computer takes `/talk` (docs/TALK.md): the panel dictates
+   *  to it over that. Missing on a daemon from before it, false where it is
+   *  switched off (`talk = false`). */
+  talk?: boolean;
   /** Whether this computer answers `term.*` (`terminal` in its config.toml).
    *  Missing on a daemon from before the switch, which always did. */
   terminal?: boolean;
@@ -357,6 +367,27 @@ export interface CliAccount {
    *  that never expires: `lib/machine.ts` says nothing about a sign-in with no
    *  date rather than guessing at one. */
   expires_at?: number | null;
+  /** The people of a shared Mac whose own Divan was given this sign-in
+   *  (`account.share`). Empty, or absent from an older daemon: nobody's. */
+  shared_with?: string[];
+}
+
+/** Whom a sign-in can be shared with: everyone with a Divan of their own on
+ *  that Mac. Only in the admin's own `account.list`, on the admin's daemon. */
+export interface AccountSharing {
+  people: string[];
+}
+
+export interface AccountList {
+  accounts?: CliAccount[];
+  sharing?: AccountSharing | null;
+}
+
+/** What `account.share` and `account.unshare` answer: the account as it is
+ *  now, and why it did not work for anybody it did not. */
+export interface ShareResult {
+  account?: CliAccount;
+  failed?: Record<string, string>;
 }
 
 /** One way a tool can be signed in. The computer decides what is on offer;
@@ -767,6 +798,9 @@ export interface Resident {
   proactivity: 'off' | 'low' | 'normal' | 'high';
   quiet_hours: string | null;
   paused: boolean;
+  /** What its routines run on when they name none; null is the tool's default. */
+  model?: string | null;
+  effort?: string | null;
   /** Deciding on its own routines, in the first run of its life. */
   settling?: boolean;
   routines: number;

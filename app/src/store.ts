@@ -7,7 +7,7 @@ import { callOnce, client, httpBase, type ConnStatus } from './ws';
 import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
 import { activeLang, errText, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
-import type { Agent, AgentLooks, BoardItem, BoardItemDetail, BoardSame, BoardSnapshot, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
+import type { AccountSharing, Agent, AgentLooks, BoardItem, BoardItemDetail, BoardSame, BoardSnapshot, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
 import { oldHost } from './tickets';
 import { answered, DIVAN_TIMEOUT_MS, Polls, silent, type HostDivan } from './divan';
 import { doorOf, NO_BOARD, tookBoard, withItem, type Doors, type HostBoard, type OpenBoardItem } from './board';
@@ -154,6 +154,9 @@ interface State {
   device: DeviceInfo | null;
   projects: Project[];
   accounts: CliAccount[];
+  /** Present only for the admin of a shared Mac: the sign-ins can be shared
+   *  with these people (`account.share`). */
+  accountSharing: AccountSharing | null;
   tools: ToolStatus[];
   npmAvailable: boolean;
   loginPrompt: LoginPrompt | null;
@@ -430,6 +433,10 @@ interface State {
   renameAccount: (accountId: string, label: string) => Promise<void>;
   logoutAccount: (accountId: string) => Promise<void>;
   deleteAccount: (accountId: string) => Promise<void>;
+  /** Give a sign-in to everyone on this Mac, or take it back. Answers who it
+   *  did not work for, and why. */
+  shareAccount: (accountId: string) => Promise<Record<string, string>>;
+  unshareAccount: (accountId: string) => Promise<Record<string, string>>;
   loadTools: () => Promise<void>;
   installTool: (provider: Provider) => Promise<void>;
   createGroup: (name: string) => Promise<Group>;
@@ -1044,7 +1051,7 @@ export const useStore = create<State>((set, get) => {
     historyLives.clear();
     return {
       chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, events: {}, live: {}, busy: {}, loadedChats: {}, later: {}, truncated: {}, earlier: {}, hostInfo: null, catalog: null, device: null, projects: [],
-      chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [],
+      chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [], accountSharing: null,
       progress: {}, thinking: {}, loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false,
       agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
       ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
@@ -1148,7 +1155,7 @@ export const useStore = create<State>((set, get) => {
     if (keepList) {
       // Hold on to `chats`/`groups` — they are what is on screen — and drop
       // everything else now, since no screen draws it without a live computer.
-      set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [],
+      set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [], accountSharing: null,
             agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
             ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
             chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, switching: true });
@@ -1237,7 +1244,7 @@ export const useStore = create<State>((set, get) => {
 
   return {
     ready: false, hosts: [], activeHostId: null, host: null, conn: 'idle', linkGen: 0, switching: false, hostInfo: null, catalog: null, device: null,
-    projects: [], accounts: [], tools: [], npmAvailable: true, loginPrompt: null, loginDone: null,
+    projects: [], accounts: [], accountSharing: null, tools: [], npmAvailable: true, loginPrompt: null, loginDone: null,
     loginBusy: false, loginSubmitting: false, installLog: '',
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, authAvailable: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
@@ -2105,7 +2112,7 @@ export const useStore = create<State>((set, get) => {
 
     loadAccounts: async () => {
       const r = await client.call('account.list', {});
-      set({ accounts: r.accounts, accountsLoaded: true });
+      set({ accounts: r.accounts, accountSharing: r.sharing ?? null, accountsLoaded: true });
     },
 
     importSignIn: async (accountId, credentials) => {
@@ -2171,6 +2178,18 @@ export const useStore = create<State>((set, get) => {
       clearRenderCaches();
       await get().loadAccounts();
       await get().refresh().catch(() => {});
+    },
+
+    shareAccount: async (accountId) => {
+      const r = await client.call<{ failed?: Record<string, string> }>('account.share', { account_id: accountId });
+      await get().loadAccounts().catch(() => {});
+      return r?.failed ?? {};
+    },
+
+    unshareAccount: async (accountId) => {
+      const r = await client.call<{ failed?: Record<string, string> }>('account.unshare', { account_id: accountId });
+      await get().loadAccounts().catch(() => {});
+      return r?.failed ?? {};
     },
 
     loadTools: async () => {

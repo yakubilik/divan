@@ -260,7 +260,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
         id="composer-in" ref={field} rows={2}
         placeholder={mic.state === 'listening' ? t('micListening')
           : lock ? t('composerTellDivanWhatTo', { v1: project?.name ?? lock }) : t('composerTellDivanWhatTo2')}
-        value={shown}
+        value={shown} readOnly={mic.locked}
         onChange={(e) => change(e.target.value)}
         onPaste={onPaste}
         onKeyDown={(e) => {

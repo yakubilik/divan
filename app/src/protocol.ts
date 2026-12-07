@@ -1,6 +1,9 @@
 // Mirrors docs/PROTOCOL.md
 
-export type Provider = 'claude' | 'codex';
+export type Provider = 'claude' | 'codex' | 'gemini';
+/** Every tool, in the order the daemon lists them. */
+export const PROVIDERS: Provider[] = ['claude', 'codex', 'gemini'];
+export const TOOL_NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 export type ChatStatus = 'idle' | 'running' | 'awaiting_approval';
 
 export interface Chat {
@@ -63,7 +66,7 @@ export interface Group { id: string; name: string; sort: number; created_at: num
 export interface HostInfo {
   name: string; os: string; os_version: string; daemon_version: string;
   uptime_s: number; active_sessions: number; connected_devices: number;
-  versions: { claude: string | null; codex: string | null };
+  versions: { claude: string | null; codex: string | null; gemini?: string | null };
   roots: string[];
   /** The folder a new chat opens in when nothing more specific was chosen —
    *  the computer's one answer, the same the panel reads (`freshCwd`).
@@ -293,6 +296,15 @@ export interface CliAccount {
    *  does not say; the app falls back to the provider's name. */
   plan?: string;
   is_default: boolean;
+  /** The people of a shared Mac whose own daemons were given this sign-in
+   *  (`account.share`). */
+  shared_with?: string[];
+}
+
+/** Said with `account.list` only to the admin, on the admin's daemon of a
+ *  shared Mac: who `account.share` gives a sign-in to by default. */
+export interface AccountSharing {
+  people: string[];
 }
 
 /** One way a tool can be signed in. The computer decides what is on offer;

@@ -7,18 +7,18 @@ import { em, useColors } from '../src/theme';
 import { BackBar, Button, Card, Eyebrow, Icon, Text, WaitBars } from '../src/components/ui';
 import type { Key } from '../src/i18n';
 import type { Provider } from '../src/protocol';
+import { TOOL_NAMES } from '../src/protocol';
 
-const NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 
 /** Every method the computer offers has a name and a sentence here. An id the
  *  app has never heard of still shows, under its own id, rather than vanishing. */
 const TITLE: Record<string, Key> = {
-  subscription: 'mSubscription', console: 'mConsole', sso: 'mSso',
-  api_key: 'mApiKey', device: 'mDevice', browser_here: 'mBrowserHere',
+  token: 'mToken', subscription: 'mSubscription', console: 'mConsole', sso: 'mSso',
+  api_key: 'mApiKey', device: 'mDevice', browser_here: 'mBrowserHere', google: 'mGoogle',
 };
 const BODY: Record<string, Key> = {
-  subscription: 'mSubscriptionBody', console: 'mConsoleBody', sso: 'mSsoBody',
-  api_key: 'mApiKeyBody', device: 'mDeviceBody', browser_here: 'mBrowserHereBody',
+  token: 'mTokenBody', subscription: 'mSubscriptionBody', console: 'mConsoleBody', sso: 'mSsoBody',
+  api_key: 'mApiKeyBody', device: 'mDeviceBody', browser_here: 'mBrowserHereBody', google: 'mGoogleBody',
 };
 
 export default function LoginMethod() {
@@ -58,7 +58,7 @@ export default function LoginMethod() {
       <BackBar icon="close" onPress={() => router.back()} />
       <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
         <View style={{ paddingTop: 6, paddingHorizontal: 20, paddingBottom: 16, gap: 6 }}>
-          <Eyebrow>{[NAMES[prov], who].filter(Boolean).join(' · ')}</Eyebrow>
+          <Eyebrow>{[TOOL_NAMES[prov as Provider], who].filter(Boolean).join(' · ')}</Eyebrow>
           <Text style={{ fontSize: 28, fontWeight: '600', letterSpacing: em(28, -0.02) }}>{T('pickMethodTitle')}</Text>
         </View>
         <Card style={{ marginHorizontal: 16 }}>

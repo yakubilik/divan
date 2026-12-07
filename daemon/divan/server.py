@@ -39,7 +39,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from . import __version__
 from .supervisor import supervisor
 from .updater import Updater
-from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
+from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
 from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod
 from .talk.service import TalkService, can_run as talk_can_run
@@ -72,10 +72,11 @@ from . import divan as divanmod
 from . import golive as golivemod
 from . import boarddoor
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
-                      approval_gone, plain,
+                      approval_gone, handoff_note, plain,
                       with_project)
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
+from .providers import gemini as geminimod
 from .providers.demo import DemoProvider
 from .providers.settings import model_effort, validate_limits
 
@@ -202,6 +203,9 @@ BOARD_WRITES_PER_MIN = 60
 #: company's products (`sync_company`). With the revision it last had, so a
 #: board nobody changed costs a few bytes; a new clone is seen within this.
 COMPANY_EVERY_S = 30.0
+#: How long the account list believes the answer to whether this daemon may
+#: share a sign-in with the people of its Mac (`Server._mac_people`).
+SHARE_RECHECK_S = 10 * 60
 #: Every method a dev server may be asked with through /preview/<port>/.
 PREVIEW_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -572,6 +576,7 @@ class Server:
         # and the HTTP routes above, relayed with this daemon's credential on
         # that computer (fleet.py). Before the panel, which would take any path.
         self.app.websocket("/peer/{peer_id}/ws")(self.peer_ws)
+        self.app.websocket("/peer/{peer_id}/talk")(self.peer_talk)
         self.app.api_route("/peer/{peer_id}/{rest:path}", methods=["GET", "POST"])(self.peer_http)
         # A dev server on this computer's loopback, through this door
         # (preview.py, docs/PREVIEW.md). Before the panel, which would take any path.
@@ -735,7 +740,7 @@ class Server:
         tools.forget()
         return {"tools": [{"provider": p, "version": await tools.version_async(p),
                            "path": await tools.find_cli_async(p),
-                           "login_methods": acct.methods_for(p)} for p in ("claude", "codex")],
+                           "login_methods": acct.methods_for(p)} for p in PROVIDERS],
                 "npm": tools.npm_available()}
 
     async def h_tool_install(self, dev: Device, d: dict, ws: WebSocket) -> dict:
@@ -781,7 +786,10 @@ class Server:
             a.id: {k: v for k, v in
                    {"provider": a.provider, "label": a.label, "home": a.home,
                     "created_at": a.created_at, "imported": a.imported,
-                    "api_key": a.api_key, "expected_email": a.expected_email}.items() if v is not None}
+                    "api_key": a.api_key, "expected_email": a.expected_email,
+                    # the end of that key, which is nothing without it
+                    "key_expires_at": a.key_expires_at if a.api_key else None,
+                    "shared_with": a.shared_with or None}.items() if v is not None}
             # The built-in account has no folder of its own, but its key or
             # rejected login identity must outlive a restart all the same.
             for a in self.accounts.values() if a.home or a.api_key or a.expected_email
@@ -1142,12 +1150,7 @@ class Server:
         if not self.pool.state(current, provider, seen).blocked:
             return None
         plan = await self._pool_plan(provider, current, blocked_at=seen)
-        # A wait no longer than the one the person accepts on a sign-in
-        # (`wait_under_s`) is waited out: moving to another tool is for good.
-        if (isinstance(plan, poolmod.Wait) and not plan.stay
-                and plan.until - time.time() > self.pool.settings.wait_under_s):
-            return await self._pool_codex(chat) or plan
-        return plan
+        return await self._pool_other_tool(chat, plan)
 
     # A Claude permission mode, as the nearest Codex one that allows no more.
     CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
@@ -1155,30 +1158,81 @@ class Server:
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
 
-    async def _pool_codex(self, chat: dict) -> dict | None:
-        """A Claude chat that has never run opens on Codex when every Claude
-        sign-in is spent (Yakup, 4 Dec 2026). It has no conversation a move
-        could lose; waiting hours for a reset is what lost the 3 Dec posts.
+    async def _pool_other_tool(self, chat: dict, plan):
+        """`plan`, or another tool for a Claude chat whose every sign-in is
+        spent for longer than the person waits on one (`wait_under_s`), or
+        with no reset in sight: moving to another tool is for good.
 
-        "Never run" is read off the log, not off `turn.done` alone: a first
-        turn that ended in an error, or was taken off its sign-in mid-way,
-        has a conversation all the same. A chat of an agent the Codex sign-in
-        cannot find stays, or it would quietly stop being that agent; and only
-        a Codex subscription is moved to, never a key that bills per call
-        (Yakup, 5 Dec 2026)."""
-        if (chat.get("provider") or "claude") != "claude" or self.db.tail_events(chat["id"], self.SPOKEN, 1):
-            return None
-        aid = await self._pool_next("codex", set())
-        if not aid:
-            return None
+        A chat that has never run opens on Codex (Yakup, 4 Dec 2026). It has
+        no conversation a move could lose; waiting hours for a reset is what
+        lost the 3 Dec posts. "Never run" is read off the log, not off
+        `turn.done` alone: a first turn that ended in an error, or was taken
+        off its sign-in mid-way, has a conversation all the same.
+
+        One that has a conversation, or finds no Codex, carries on on Gemini
+        (owner, 7 Dec 2026), told to read the chat's Claude transcript first
+        (`handoff_note`), so nothing it did or read is lost.
+
+        A chat of an agent the Codex sign-in cannot find stays, or it would
+        quietly stop being that agent; Gemini has none of those agents. Only
+        a subscription is moved to, never a key that bills per call (Yakup,
+        5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
+        nothing on record backs ("usage limit" text and no window behind it)
+        stops where it is, as it did before."""
+        if not (isinstance(plan, poolmod.Stop) or (
+                isinstance(plan, poolmod.Wait) and not plan.stay
+                and plan.until - time.time() > self.pool.settings.wait_under_s)):
+            return plan
+        provider = chat.get("provider") or "claude"
+        current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        if provider != "claude" or not self.pool.state(current, provider).blocked:
+            return plan
         agent_id = chat.get("agent_id")
-        if agent_id and (agent_id == agents.CREATOR_ID
-                         or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
+        spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
+        for tool in ("gemini",) if spoken else ("codex", "gemini"):
+            if tool == "gemini" and agent_id:
+                continue
+            aid = await self._pool_next(tool, set())
+            if not aid:
+                continue
+            if tool == "gemini":
+                return {"account_id": aid, "provider": "gemini", "model": geminimod._default_model(),
+                        "effort": None, "handoff": self._handoff_note(chat),
+                        "perm_mode": chat.get("perm_mode") if chat.get("perm_mode") in geminimod.PERM_MODES else "ask"}
+            if agent_id and (agent_id == agents.CREATOR_ID
+                             or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
+                return plan
+            from .providers import codex
+            return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
+                    "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
+                    "perm_mode": self.CODEX_PERM.get(chat.get("perm_mode"), "suggest")}
+        return plan
+
+    def _handoff_note(self, chat: dict) -> str | None:
+        """`handoff_note` for the transcript of the session the chat is on now,
+        or None where it has none on disk (the recap is used then).
+
+        A copy in the chat's own scratch folder is what the note names: the
+        transcript sits in the old account's folder, where Gemini's file tools
+        cannot reach, and the scratch folder is in its workspace."""
+        provider = chat.get("provider") or "claude"
+        account = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        try:
+            sid = chat.get("provider_session_id") or json.loads(
+                chat.get("session_ids") or "{}").get(f"{provider}:{account}")
+        except ValueError:
+            sid = None
+        a = self.accounts.get(account)
+        path = hermes.session_file(chat, sid, a.home if a else None) if sid else None
+        if path is None:
             return None
-        from .providers import codex
-        return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
-                "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
-                "perm_mode": self.CODEX_PERM.get(chat.get("perm_mode"), "suggest")}
+        copy = chat_scratch(chat["id"]) / f"handoff-{provider}-{path.name}"
+        try:
+            shutil.copyfile(path, copy)
+        except OSError as exc:
+            log.warning("chat %s: could not copy its %s transcript: %s", chat["id"], provider, exc)
+            return None
+        return handoff_note(str(copy), provider)
 
     async def _recheck_blocked(self, provider: str, keys: list[str]) -> None:
         """Ask the service again about every one of these sign-ins whose stored
@@ -1320,7 +1374,7 @@ class Server:
             # The refusal belongs to the provider that was stopped, not
             # necessarily to the newly verified sign-in now in its slot.
             return await self._pool_pick(chat) or current
-        return await self._pool_plan(provider, current)
+        return await self._pool_other_tool(chat, await self._pool_plan(provider, current))
 
     async def _pool_next(self, provider: str, exclude: set[str]) -> str | None:
         """The next sign-in worth moving to, confirmed to still be signed in.
@@ -3448,6 +3502,70 @@ class Server:
             dev.last_seen = time.time()
             log.info("device %s (%s) left peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
 
+    async def peer_talk(self, ws: WebSocket, peer_id: str) -> None:
+        """A browser dictating to a registered peer, relayed: its sound up, the
+        peer's words back.
+
+        Let in and turned away as `peer_ws` is. Only a dictation is passed on:
+        it writes words into the browser's own box. A call acts on the
+        computer, and nothing a browser runs holds one.
+        """
+        dev, why = self._auth(ws)
+        if why == FORGED:
+            await ws.close(code=1008)
+            return
+        if dev is None:
+            await ws.accept()
+            await ws.close(code=4401, reason=why)
+            return
+        peer = self._peer_for(dev, peer_id)
+        if peer is None:
+            await ws.close(code=1008)
+            return
+        if self.peer_backoff.wait(peer.id) > 0 or (peer.link and not self.link_peers.listening(peer)):
+            await ws.close(code=1013)
+            return
+        try:
+            up = await fleetmod.dial_talk(peer)
+        except fleetmod.PeerError:
+            await ws.close(code=1013)
+            return
+
+        async def down() -> None:
+            async for msg in up:
+                await (ws.send_text(msg) if isinstance(msg, str) else ws.send_bytes(msg))
+
+        async def upward() -> None:
+            hello = await asyncio.wait_for(ws.receive_text(), 10)
+            asked = json.loads(hello)
+            if not isinstance(asked, dict) or asked.get("mode") != "dictate":
+                return
+            await up.send(hello)
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+                await up.send(msg["bytes"] if msg.get("bytes") is not None else msg.get("text") or "")
+
+        tasks: list[asyncio.Task] = []
+        try:
+            await ws.accept()
+            # Where `close_revoked` finds it, beside the browser's other sockets.
+            self.peer_socks[ws] = dev
+            tasks = [asyncio.create_task(down()), asyncio.create_task(upward())]
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.peer_socks.pop(ws, None)
+            await fleetmod._close(up)
+            try:
+                # The peer's end or the browser's, never this browser's token: not 4401.
+                await ws.close(code=1000)
+            except Exception:
+                pass
+
     async def peer_http(self, request: Request, peer_id: str, rest: str) -> Response:
         """Files, dictation, Office and a board pass on a peer, relayed.
 
@@ -4328,6 +4446,12 @@ class Server:
             new_key = f"{provider}:{fields['account_id']}"
             fields["provider_session_id"] = ids.get(new_key) if switching_provider else None
             fields["session_ids"] = json.dumps(ids)
+        # To or from Gemini, the next prompt points at the old tool's whole
+        # transcript (`handoff_note`), even on a session restored above, which
+        # has not seen what happened meanwhile. Claude and Codex between them
+        # keep the recap they had.
+        handoff = (self._handoff_note(prev) if switching_provider
+                   and "gemini" in (provider, prev["provider"]) else None)
         if "project_id" in fields:
             # A person filing the chat by hand; the computer never refiles it after.
             try:
@@ -4335,6 +4459,12 @@ class Server:
             except ValueError:
                 raise Err("no_project", "no such project") from None
         chat = self.db.update_chat(cid, **fields)
+        if switching_provider and "gemini" in (provider, prev["provider"]):
+            # Also with no note: one still waiting from the move before is
+            # about another tool (Claude to Gemini, and back before it ran).
+            live = self.sessions.get(cid) if handoff else self.sessions.peek(cid)
+            if live:
+                live.hand_off(handoff)
         s = self.sessions.peek(cid)
         if s and PROVIDER_FIELDS & fields.keys():
             await s.reconfigure()
@@ -4543,9 +4673,15 @@ class Server:
         # Each refresh shells out to a CLI, so asking them one after another
         # made the list take as long as the slowest tool times the account count.
         await asyncio.gather(*(asyncio.to_thread(acct.refresh, a) for a in self.accounts.values()))
-        order = {"claude": 0, "codex": 1}
+        order = {p: i for i, p in enumerate(PROVIDERS)}
         items = sorted(self.accounts.values(), key=lambda a: (order.get(a.provider, 9), a.home is not None, a.created_at))
-        return {"accounts": [a.public() for a in items]}
+        out: dict = {"accounts": [a.public() for a in items]}
+        # Said only where `account.share` would be answered: the admin's own
+        # device, on the admin's daemon of a shared Mac.
+        people = await self._mac_people()
+        if people is not None and self._admin_device(dev):
+            out["sharing"] = {"people": people}
+        return out
 
     def _check_label(self, provider: str, label: str, skip: str = "") -> None:
         """Two accounts with the same name on one tool are indistinguishable in
@@ -4574,8 +4710,18 @@ class Server:
 
     async def h_account_create(self, dev: Device, d: dict) -> dict:
         label = str(d.get("label") or "").strip()[:40]
+        aid = d.get("account_id")
+        if aid is not None and (not isinstance(aid, str) or aid in self.accounts):
+            raise Err("bad_request", "that account id is taken")
+        if aid is not None:
+            # A sign-in the admin shares is nobody's choice of name here: one
+            # already taken gets a number rather than refusing the share.
+            base, n = label[:37], 2
+            while any(a.provider == d.get("provider") and a.label.strip().casefold() == label.casefold()
+                      for a in self.accounts.values()):
+                label, n = f"{base} {n}", n + 1
         self._check_label(d.get("provider", ""), label)
-        a = acct.new_account(d.get("provider", ""), label)
+        a = acct.new_account(d.get("provider", ""), label, aid)
         self.accounts[a.id] = a
         self._save_accounts()
         return a.public()
@@ -4608,14 +4754,7 @@ class Server:
         if method == "api_key":
             if not key:
                 raise Err("key_required", "paste the key for that sign-in method")
-            async with self._credential_write(a):
-                a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key)
-                if ok:
-                    self.accounts[a.id] = a
-                    self._replace_account_quota(a.id, previous_identity)
-                    self._save_accounts()
-                    await self._refresh_account_chats(a.id)
-                    await self._discard_staged_signins(a)
+            a, ok, why = await self._keep_key(a, key, previous_identity)
             log.info("key sign-in account=%s ok=%s", a.id, ok)
             await emit("account.login.done", {
                 "account_id": a.id, "ok": ok, "detail": a.detail,
@@ -4633,11 +4772,29 @@ class Server:
                 await self._refresh_account_chats(a.id)
                 await self._discard_staged_signins(self.accounts[a.id])
 
+        async def keep_key(token, expires_at):
+            # Minutes later: the account as it is now, renamed or not.
+            return await self._keep_key(self.accounts.get(a.id, a), token, previous_identity, expires_at)
+
         s = acct.LoginSession(a, emit, email=email, method=method, api_key=key,
-                              captchas=self.captchas, install=install)
+                              captchas=self.captchas, install=install, keep_key=keep_key)
         self.logins[a.id] = s
         await s.start()
         return {"started": True, "provider": a.provider, "needs_code": s.needs_code}
+
+    async def _keep_key(self, a: acct.Account, key: str, previous_identity: str | None,
+                        expires_at: float | None = None) -> tuple[acct.Account, bool, str]:
+        """Sign `a` in with a key, or with the token the token method made,
+        and keep it if the service takes it."""
+        async with self._credential_write(a):
+            a, ok, why = await asyncio.to_thread(acct.login_with_key, a, key, expires_at)
+            if ok:
+                self.accounts[a.id] = a
+                self._replace_account_quota(a.id, previous_identity)
+                self._save_accounts()
+                await self._refresh_account_chats(a.id)
+                await self._discard_staged_signins(a)
+        return a, ok, why
 
     @account_operation
     async def h_account_login_submit(self, dev: Device, d: dict) -> dict:
@@ -4759,6 +4916,18 @@ class Server:
             raise Err("account_gone", "that account was removed")
         if not a.home:
             raise Err("default_account", "this computer's own account cannot be removed")
+        everyone = await self._mac_people(fresh=True) if a.shared_with else None
+        if everyone is not None:
+            # Gone from here, it could no longer be taken back from them. Who
+            # has left the Mac has nothing left to take back; where the helper
+            # cannot be run at all, nothing can be, and the delete goes on.
+            done, failed = await self._person_accounts(
+                [p for p in a.shared_with if p in everyone], "--remove", a.id)
+            a.shared_with = [p for p in a.shared_with if p in everyone and p not in done]
+            if failed:
+                self._save_accounts()
+                raise Err("still_shared", "could not take it back from "
+                          + ", ".join(f"{p} ({why})" for p, why in failed.items()))
         await asyncio.to_thread(acct.invalidate_transfers, a)
         await self._cancel_account_login(a.id)
         await self._release_chats(a.id)
@@ -4766,6 +4935,101 @@ class Server:
         self.accounts.pop(a.id, None)
         self._save_accounts()
         return {}
+
+    # ── a sign-in for everyone on a shared Mac ─────────────────────────────
+    def _admin_device(self, dev: Device) -> bool:
+        """Whether `dev` is the admin's: config.people's first name, and with
+        nobody listed every device is the owner's (`cfg.person_of`)."""
+        names = self.cfg.person_names()
+        return not names or self.cfg.person_of(dev.id) == names[0]
+
+    async def _mac_people(self, fresh: bool = False) -> list[str] | None:
+        """`acct.mac_people`, asked again only now and then: the account list
+        asks on every reconnect, and on a person's daemon each answer is a
+        sudo refusal written to the system's log. Being able to share comes
+        and goes with the admin installing the helper, so a no is believed
+        for longer than a yes."""
+        now = time.monotonic()
+        at, people = self.__dict__.get("_mac_people_seen", (None, None))
+        if fresh or at is None or now - at > (SHARE_RECHECK_S if people is not None else SHARE_RECHECK_S * 6):
+            people = await acct.mac_people()
+            self._mac_people_seen = (now, people)
+        return people
+
+    async def _share_request(self, dev: Device, d: dict) -> tuple[acct.Account, list[str]]:
+        """The account and the people an `account.share`/`unshare` is about,
+        once the asker is the admin and this daemon may run the helper."""
+        if not self._admin_device(dev):
+            raise Err("not_allowed", "only the admin shares a sign-in")
+        people = await self._mac_people(fresh=True)
+        if people is None:
+            raise Err("not_allowed", "only the admin's daemon on a shared Mac shares a sign-in")
+        a = self.accounts.get(d.get("account_id", ""))
+        if a is None:
+            raise Err("account_gone", "that account was removed")
+        asked = d.get("people")
+        if asked is not None:
+            if not isinstance(asked, list) or any(p not in people for p in asked):
+                raise Err("no_person", "nobody by that name has a Divan on this Mac")
+            people = list(dict.fromkeys(asked))
+        return a, people
+
+    async def _person_accounts(self, people: list[str], *args: str,
+                               stdin: str | None = None) -> tuple[list[str], dict[str, str]]:
+        """`divan-person account NAME <args>` for each person at once: who it
+        worked for, and why not for the others."""
+        results = await asyncio.gather(*(acct.person_tool("account", p, *args, stdin=stdin)
+                                         for p in people), return_exceptions=True)
+        done, failed = [], {}
+        for person, r in zip(people, results):
+            if isinstance(r, BaseException):
+                failed[person] = str(r)[:200]
+            elif r[0] != 0:
+                # The helper's own last line only says it failed; the line
+                # before it, from that person's daemon, says why.
+                said = (r[2].strip() or r[1].strip()).splitlines()
+                why = [s for s in said if not s.startswith("divan-person:")] or said
+                failed[person] = (why[-1] if why else f"divan-person exited {r[0]}")[:200]
+            else:
+                done.append(person)
+        if stdin:
+            failed = {p: why.replace(stdin.strip(), "[token]") for p, why in failed.items()}
+        return done, failed
+
+    @account_operation
+    async def h_account_share(self, dev: Device, d: dict) -> dict:
+        """Give this sign-in to the people of this Mac: each one's own daemon
+        gets an account by the same id, signed in with its token."""
+        a, people = await self._share_request(dev, d)
+        if not a.home:
+            raise Err("default_account", "share an account you added, not this computer's own")
+        # Copies of a browser sign-in log each other out: its refresh token is
+        # good for one use (see "moving a sign-in" in accounts). Google's is
+        # not, so a Gemini sign-in goes as its refresh token.
+        secret = (acct.google_refresh_token(a) if a.provider == "gemini"
+                  else a.api_key if a.provider == "claude" else None)
+        if not secret:
+            raise Err("needs_token", "only a token sign-in can be shared; sign this account in with a token first")
+        done, failed = await self._person_accounts(
+            people, "--add", a.id, acct.person_label(a.label, a.id), stdin=secret + "\n")
+        a.shared_with = sorted({*a.shared_with, *done})
+        self._save_accounts()
+        log.warning("sign-in shared: account=%s with=%s failed=%s device=%s",
+                    a.id, done, sorted(failed), dev.name)
+        return {"account": a.public(), "failed": failed}
+
+    @account_operation
+    async def h_account_unshare(self, dev: Device, d: dict) -> dict:
+        """Take this sign-in back from the people of this Mac."""
+        a, people = await self._share_request(dev, d)
+        done, failed = await self._person_accounts(people, "--remove", a.id)
+        # Somebody who has left the Mac is not somebody it is shared with.
+        everyone = await self._mac_people() or []
+        a.shared_with = [p for p in a.shared_with if p in everyone and p not in done]
+        self._save_accounts()
+        log.warning("sign-in unshared: account=%s from=%s failed=%s device=%s",
+                    a.id, done, sorted(failed), dev.name)
+        return {"account": a.public(), "failed": failed}
 
     # ── the ustabasi wall ──────────────────────────────────────────────────
     async def h_ustabasi_list(self, dev: Device, d: dict) -> dict:
@@ -5767,8 +6031,11 @@ class Server:
         its model the way the picker would have shown it."""
         if self.cfg.demo:
             return          # no CLI to ask, and none in the catalog
+        # Gemini's list is a signed-in plan's (preview models) when there is one.
+        signed = next((a for a in self.accounts.values() if a.provider == "gemini" and a.logged_in), None)
         await asyncio.gather(self._warm_models("codex", codex_live_models),
-                             self._warm_models("claude", claude_live_models))
+                             self._warm_models("claude", claude_live_models),
+                             self._warm_models("gemini", lambda: geminimod.live_models(signed and signed.env())))
 
     async def _warm_models(self, name: str, fetch) -> None:
         """One provider's model fetch: at most one in flight, waited on only
@@ -5805,7 +6072,7 @@ class Server:
         install asks each CLI its version, a subprocess apiece: that runs in a
         thread, so the event loop answers the phone's pings meanwhile."""
         if self._versions is None and not self.cfg.demo:
-            versions = {p: await tools.version_async(p) for p in ("claude", "codex")}
+            versions = {p: await tools.version_async(p) for p in PROVIDERS}
             if self._versions is None:
                 self._versions = versions
         return self.host_info()
@@ -5816,8 +6083,8 @@ class Server:
         if self._versions is None:
             # A demo machine starts no CLI, not even to ask its version — the
             # SDK carries a claude binary of its own that would answer.
-            self._versions = ({p: None for p in ("claude", "codex")} if self.cfg.demo
-                              else {p: tools.version(p) for p in ("claude", "codex")})
+            self._versions = ({p: None for p in PROVIDERS} if self.cfg.demo
+                              else {p: tools.version(p) for p in PROVIDERS})
         return {
             "name": self.cfg.host_name, "os": platform.system(), "os_version": _os_version(),
             "daemon_version": __version__, "uptime_s": int(time.time() - self.started),
@@ -6121,8 +6388,11 @@ class Server:
         # Named after its agent for good: the chat is the agent's, whatever it talks about.
         if not _agentless(key):
             self.db.update_chat(chat["id"], pinned=1, title_by="user")
+        # The resident's own model and effort stay; the chat's only fill a gap.
         self.db.residents.put_resident(key, home_chat_id=chat["id"], provider=chat["provider"],
-                                       account_id=chat.get("account_id"), model=chat.get("model"),
+                                       account_id=chat.get("account_id"),
+                                       model=res.get("model") or chat.get("model"),
+                                       effort=res.get("effort") or chat.get("effort"),
                                        cwd=chat.get("cwd"))
         log.info("opened home chat %s for agent %s", chat["id"], key)
         return chat["id"]
@@ -6402,7 +6672,7 @@ class Server:
         return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"])), "chat_id": cid}
 
     async def h_resident_set(self, dev: Device, d: dict) -> dict:
-        """`{agent_id | chat_id, proactivity?, quiet_hours?, paused?}`."""
+        """`{agent_id | chat_id, proactivity?, quiet_hours?, paused?, model?, effort?}`."""
         self._not_from_a_run(d)
         res = await self._resident_for(d, create=True)
         fields: dict = {}
@@ -6417,9 +6687,36 @@ class Server:
                 raise self._resident_err(exc)
         if d.get("paused") is not None:
             fields["paused"] = 1 if d["paused"] else 0
+        if "model" in d or "effort" in d:
+            fields.update(self._resident_model(res, d))
         res = self.db.residents.put_resident(res["agent_id"], **fields)
         self.resident_changed(res["agent_id"])
         return {"resident": self._resident_row(res)}
+
+    def _resident_model(self, res: dict, d: dict) -> dict:
+        """The model and effort a resident's runs open with, checked against
+        the catalog `chat.create` uses. An empty value clears it: the run then
+        opens on the tool's default."""
+        cat = self.catalog().get(res.get("provider") or "claude")
+        if cat is None:
+            raise Err("unknown_provider", "unknown tool")
+        out: dict = {}
+        model = res.get("model")
+        if "model" in d:
+            model = d["model"] or None
+            if model:
+                model_effort(cat, model, None, strict=True)
+            out["model"] = model
+        effort = res.get("effort")
+        if "effort" in d:
+            effort = d["effort"] or None
+            if effort:
+                model_effort(cat, model or cat["models"][0]["id"], effort, strict=True)
+            out["effort"] = effort
+        elif model and effort and model_effort(cat, model, effort) != effort:
+            # A new model that has no such effort would refuse every run.
+            out["effort"] = None
+        return out
 
     async def h_routine_list(self, dev: Device, d: dict) -> dict:
         """`{agent_id? | chat_id?}` -> `{routines, runs}`: every routine (of one
