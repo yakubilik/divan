@@ -129,12 +129,21 @@ const TRADE = [
   'ticket', 'backlog', 'board', 'worktree', 'endpoint', 'migration', 'rollback',
 ];
 
-export function phrasesFor(names: Iterable<string>, limit = 100): string[] {
-  const out: string[] = [];
+/** What the computer keeps of a prompt, `POST /dictate` and `/talk` alike
+ *  (server.py, talk/dictation.py): the rest is cut off its end. */
+export const PROMPT_CHARS = 600;
+
+/** The names first, then `keep` (the chat's own folder), then the work's own
+ *  words. The last two are kept whatever the names: the count here gives way
+ *  on the names, and `promptFor` drops words off the front. A panel paired
+ *  with a few busy computers has hundreds of names, and "branch" said in
+ *  Turkish was lost when the work words came last and the cut fell on them. */
+export function phrasesFor(names: Iterable<string>, limit = 100, keep: Iterable<string> = []): string[] {
   const seen = new Set<string>();
-  const add = (raw: string) => {
+  const words = (raw: string): string[] => {
     // A name is only worth biasing towards if it is a word. Ids with dashes
     // are split as well as kept whole, because that is how they are said.
+    const out: string[] = [];
     for (const w of [raw, ...raw.split(/[-_/\s]+/)]) {
       const t = w.trim();
       if (t.length < 3 || t.length > 40) continue;
@@ -143,15 +152,22 @@ export function phrasesFor(names: Iterable<string>, limit = 100): string[] {
       seen.add(k);
       out.push(t);
     }
+    return out;
   };
-  for (const n of names) add(n);
-  for (const t of TRADE) add(t);
-  return out.slice(0, limit);
+  const kept = [...[...keep].flatMap(words), ...TRADE.flatMap(words)];
+  const rest = [...names].flatMap(words).slice(0, Math.max(0, limit - kept.length));
+  return [...rest, ...kept];
 }
 
-/** The same vocabulary as one line of text, which is what whisper takes. */
-export function promptFor(phrases: string[]): string {
-  return phrases.length ? `${phrases.join(', ')}.` : '';
+/** The same vocabulary as one line of text, which is what whisper takes. Only
+ *  as much as the computer keeps, taken from the end: the words there are the
+ *  ones `phrasesFor` keeps, and they sit next to the audio, which is the end
+ *  whisper keeps of a prompt too long for it. The browser's engine takes the
+ *  whole list. */
+export function promptFor(phrases: string[], chars = PROMPT_CHARS): string {
+  let from = 0;
+  while (from < phrases.length && phrases.slice(from).join(', ').length + 1 > chars) from++;
+  return from < phrases.length ? `${phrases.slice(from).join(', ')}.` : '';
 }
 
 /** What went wrong, as a sentence rather than a code.
@@ -611,6 +627,8 @@ export interface DictationOptions {
   onCommit: (chunk: string) => void;
   /** The names to bias towards: this person's products and machines. */
   names?: Iterable<string>;
+  /** Names never dropped for room: the chat's own folder. */
+  keep?: Iterable<string>;
   /** Whether the computer the chat is on can run whisper, and how to ask it.
    *  Absent means the browser is the only engine. */
   whisper?: {
@@ -627,7 +645,7 @@ export interface DictationOptions {
 /** A dictation over `/talk` while it runs. */
 interface Live { stop: () => void; cancel: () => void }
 
-export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: DictationOptions): Dictation {
+export function useDictation({ onCommit, names = [], keep = [], whisper, scopeKey = '' }: DictationOptions): Dictation {
   const [needsConsent, setNeedsConsent] = useState(false);
   const [state, setState] = useState<DictateState>('idle');
   const [engine, setEngine] = useState<Engine | null>(null);
@@ -638,7 +656,7 @@ export function useDictation({ onCommit, names = [], whisper, scopeKey = '' }: D
   const [avail, setAvail] = useState<Availability | null>(null);
 
   const lang = dictateLang();
-  const phrases = phrasesFor(names);
+  const phrases = phrasesFor(names, 100, keep);
   // The handler reads these on an event, long after the render that made them.
   const latest = useRef({ onCommit, phrases, whisper, scopeKey });
   latest.current = { onCommit, phrases, whisper, scopeKey };

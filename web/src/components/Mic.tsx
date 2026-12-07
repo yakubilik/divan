@@ -38,15 +38,15 @@ export function useMic({ hostKey, folder, onCommit, scopeKey }: {
       out.add(slot.cfg.name);
       for (const pr of slot.projects) out.add(pr.name);
     }
-    if (folder) out.add(folder);
     return [...out];
-  }, [hosts, folder]);
+  }, [hosts]);
 
   const ear = hostKey ? listener(hosts, hostKey) : null;
   // …and over which of its two doors it hears.
   const talks = !!ear && hosts[ear]?.info?.talk === true;
   const mic = useDictation({
     names,
+    keep: folder ? [folder] : [],
     scopeKey: `${hostKey ?? ''}/${scopeKey ?? ''}`,
     onCommit,
     whisper: ear
