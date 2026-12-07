@@ -344,6 +344,12 @@ class ChatSession:
                 self._job = False
                 if payload.get("phone"):
                     self._asked_at = time.time()
+                elif payload.get("from_chat") and not payload.get("queued"):
+                    # A note from another agent starts a turn of its own; an
+                    # earlier phone message already answered is not owed a
+                    # push at its end. Queued behind the person's turn, the
+                    # push the person is owed still comes when the chat idles.
+                    self._asked_at = None
             if type_ in WAKES_ARCHIVED or not (self._archived_mid_turn or self._job):
                 self._archived_mid_turn = False
                 chat = self.db.unarchive(self.chat_id)
@@ -946,7 +952,8 @@ class ChatSession:
         return self.running is not None and not self.running.done()
 
     async def send(self, text: str, attachments: list[dict] | None,
-                   client_id: str | None = None, silent: bool = False, phone: bool = False) -> bool:
+                   client_id: str | None = None, silent: bool = False, phone: bool = False,
+                   sender: dict | None = None) -> bool:
         """Start a turn, or queue the message behind the one already running.
 
         Returns True when the message went to the back of the queue. Waiting for
@@ -965,8 +972,11 @@ class ChatSession:
 
         `phone`: sent from a phone that takes pushes, which makes the answer
         worth one (`DONE_PUSH_AFTER_S`).
+
+        `sender`: the mark of a note from another agent's chat (`from_chat`,
+        `from_name`), kept on the message; the turn it starts is not pushed.
         """
-        said = {"client_id": client_id} if client_id else {}
+        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
         if phone:
             said["phone"] = True
         text = await self._capture_secrets(text)
@@ -1083,9 +1093,10 @@ class ChatSession:
         return True
 
     async def hold(self, text: str, attachments: list[dict] | None,
-                   client_id: str | None = None, phone: bool = False) -> tuple[str, list[dict]]:
+                   client_id: str | None = None, phone: bool = False,
+                   sender: dict | None = None) -> tuple[str, list[dict]]:
         """Accept durably during a restart without opening a provider turn."""
-        said = {"client_id": client_id} if client_id else {}
+        said = {**({"client_id": client_id} if client_id else {}), **(sender or {})}
         if phone:
             said["phone"] = True
         text = await self._capture_secrets(text)

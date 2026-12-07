@@ -233,6 +233,18 @@ const en = {
   errVaultCrypto: 'This item could not be opened with this account.',
   wsNotConnected: 'not connected to the computer', wsDropped: 'connection lost', wsTimeout: 'timed out',
   errStaleFrame: 'That frame has expired. Wait for a fresh frame.',
+  // an agent's browser waiting on the person's hands: a captcha, a site's
+  // sign-in or a code (components/Handover.tsx; the phone's words where the
+  // phone has them, app/src/i18n.ts)
+  hoCaptcha: 'A captcha for you to solve', hoLogin: 'A sign-in for you', hoCode: 'A code for you to enter',
+  capHint: 'Click and drag on the box as you would on the page.',
+  hoLoginHint: 'Click a field and type: your keys go to the page as you press them, and only there. The agent never sees them.',
+  hoCodeHint: 'Click the code field and type the code. The agent never sees it.',
+  hoTyping: 'Your keys go to the page', hoTab: 'Next field', hoKeyboard: 'Keyboard', hoPaste: 'Paste',
+  hoExpand: 'Full screen', capDone: 'Done', capGiveUp: 'Give up', capWaiting: 'Waiting for the page…',
+  capSolved: 'Done. The agent carries on.', capClosed: 'This is no longer waiting.',
+  hoSolved: 'Captcha solved', hoSignedIn: 'Signed in', hoCodeIn: 'Code entered',
+  hoGaveUp: 'Given up', hoTimedOut: 'Nobody came in time', hoDropped: 'Ended when the computer restarted',
   couldNotSendRetry: 'Could not send. Please try again.',
   errBadTicket: 'That ticket is not in the queue any more',
   errRestarting: 'The computer is restarting. Your message was not sent — try again in a moment.',
@@ -1412,7 +1424,7 @@ const en = {
   preferenPasteTheCodeClaude: 'Paste the code Claude emailed to',
   preferen123456OrTheLink: '123456, or the link from the email',
   preferenClaudeWantsACheck: 'Claude wants a check solved',
-  preferenItWentToYour: 'It went to your phone as a notification. Solve it there and this carries on.',
+  preferenSolveItHere: 'Solve it here or on your phone, and this carries on.',
   preferenOpenTheSignIn: 'Open the sign-in page and approve',
   preferenPasteTheCodeThe: 'Paste the code the page shows at the end',
   preferenTheCodeFromThe: 'the code from the page',
