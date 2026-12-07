@@ -257,7 +257,9 @@ class TalkCall:
         # own Claude sign-in, and is asked a first question while the greeting
         # plays: the caller's first words do not wait for a program to start.
         # Where that sign-in is a key that bills per call, a subscription
-        # answers instead: calls never spend on their own.
+        # answers instead: calls never spend on their own. Where its plan is
+        # spent, another sign-in with room answers: a call has no turn the
+        # pool could move, so it is moved here or says "limit" all call long.
         try:
             account = self.server._account(None, "claude")
             # Only the CLI knows a Console login bills per call; ask it first.
@@ -265,7 +267,9 @@ class TalkCall:
             signed_in = getattr(self.server, "_signed_in", None)
             ok = await signed_in(account) if signed_in else True
             metered = getattr(self.server, "_default_metered", None)
-            if not ok or (metered and metered("claude")):
+            pool = getattr(self.server, "pool", None)
+            spent = bool(pool and pool.state(account.id, "claude").blocked)
+            if not ok or spent or (metered and metered("claude")):
                 aid = await self.server._unmetered_account("claude")
                 account = self.server._account(aid, "claude") if aid else None
             env = account.env()
