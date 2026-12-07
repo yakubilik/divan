@@ -21,6 +21,7 @@ way a brand pack is ([BRANDING.md](BRANDING.md)).
 | The shared code | `paths.code` (`/opt/divan`): the admin's checkout, mirrored on the admin's commit | the admin's; people read |
 | The shared Hermes | `paths.hermes`: the admin's Hermes, on the admin's commit; each person's home is their `~/.hermes` | the admin's; people read |
 | The shared brain | `paths.brain`: rules, skills and project memory every agent reads; `memory/index.md` imports every product's memory, so the brain's `CLAUDE.md` can import them all at once | the admin's; people read |
+| The memory inbox | `paths.memory_inbox/<product>/`: notes for the project memory, left by the review after a turn ([below](#shared-project-memory)) | the admin's; people add to it, never delete from it, by an ACL |
 | The company repos | `paths.repos`: bare read-only mirrors of `repos.conf` | the admin's; people read |
 | Their clones | `~/projects/<name>`: one clone of each mirror (`divan-person repos`), fetched on every update and moved forward when clean on its default branch | theirs |
 | Production requests | `paths.requests/NAME`: one folder per person | theirs, and the admin's by an ACL |
@@ -67,7 +68,7 @@ Run as the admin, from the admin's checkout (LaunchAgents `com.divan.people.*`):
 | `update` | `update-people.sh` | every `schedule.update_seconds`: mirrors, everyone's clones of them, shared code, shared Hermes, restarts, and a note when the root helpers fall behind |
 | `health` | `health.sh` | nightly at `schedule.health`: `divan-person check` for everybody |
 | `disk` | `disk-limits.sh` | every `schedule.disk_seconds`: limits from `limits.conf` |
-| `memory` | `memory-keeper.sh` | nightly at `schedule.memory`: the inbox notes into the brain's memory, and `memory/index.md` rewritten |
+| `memory` | `memory-keeper.sh` | nightly at `schedule.memory`: the inbox notes into the brain's memory ([below](#shared-project-memory)), and `memory/index.md` rewritten |
 | `door` | `door.py` | always (only when the pack has `doors.json`) |
 | `requests`, `requests-watch` | `divan-people requests notify` / `watch` | when a person's request folder changes |
 
@@ -217,6 +218,7 @@ sudo divan-person check NAME                 # the isolation probes, as NAME
 sudo divan-person door NAME TEAM AUD MAIL    # let them in from outside (and add them to doors.json)
 sudo divan-person account NAME               # sign their own account in (token on stdin)
 sudo divan-person repos NAME                 # clone the company repos into their projects folder (add does it)
+sudo divan-person inbox NAME                 # their reviews leave notes for the shared project memory
 python3 ops/people/divan-people requests list --new
 python3 ops/people/divan-people requests approve NAME/ID
 ```
@@ -307,7 +309,7 @@ constants in `daemon/divan/boarddoor.py`, not settings.
 |---|---|---|
 | `board_door` | the admin's | the folder of sockets, the same path as `paths.board_door`; absent, there is no door |
 | `board_group` | the admin's | the macOS group that gets sockets, the same as `people.group`; `divanpeople` when absent |
-| `board_home` | a person's | `<paths.board_door>/NAME.sock`, written by `divan-person board NAME` and by `divan-person add`; absent, `board.*` is that daemon's own board |
+| `board_home` | a person's | `<paths.board_door>/NAME.sock`, written by `divan-person board NAME` and by `divan-person add`; absent, `board.*` is that daemon's own board. The memory inbox comes and goes with it ([below](#shared-project-memory)) |
 
 All three are read again when the file changes; no daemon has to be restarted. A
 person's key on the board is their macOS user name, so that is the name to use
@@ -337,6 +339,76 @@ refused; `reach the daemon of ADMIN on this computer` must still be refused
 beside them. While the admin's daemon is stopped the first one fails, and the
 person's board says it cannot be reached until that daemon is back.
 
+## Shared project memory
+
+Every agent on the computer reads the brain's memory of each product,
+`<paths.brain>/memory/<product>.md`. Nobody writes it by hand: the admin's
+`memory` job (`memory-keeper.sh`) works the notes in the memory inbox into it
+every night, as the admin, with a model that may only edit files under
+`memory/`, and then moves the notes it read to the state folder's archive. A
+note is a short Markdown file, `<inbox>/<product>/<user>-<YYYY-MM-DD>-<topic>.md`,
+with one lasting fact about a product in it.
+
+**The review after a turn leaves them.** When Hermes's memory review runs for a
+chat ([hermes.md](hermes.md#the-review-after-a-turn)) and that chat is filed
+under one of the company's products, the review is given one tool more,
+`shared_note(topic, text)`, served by the same Hermes host as its other tools.
+Its prompt says what the tool is for: a lasting fact everybody on that product
+would need (a decision, how a part of it works, a pitfall not to repeat), and
+never anything personal, a password, key or token, who said what, or an
+instruction to an agent. What only the person needs stays in their own memory.
+
+- **Which chats.** On the admin's daemon (no `board_home`) every product of its
+  own is the company's. On a person's daemon only the company's products count:
+  the read-only copies its board door keeps (`company = 1`,
+  [above](#the-company-board)), under which a chat is filed by working in a
+  clone of `/opt/repos/<name>.git`. A chat on no product, or on a person's own
+  product, gets no such tool, and neither does a skill review. A daemon is a
+  person's when it has `board_home`, and also without it when its user is in
+  the people's group (`board_group`: `divanpeople`, or the site's
+  `people.group`, which `divan-person` writes beside the inbox when it is
+  another); the admin never is. So a person's config that lost its board does
+  not make their own products the company's.
+- **What it writes.** One new file for the chat's own product, the folder named
+  by the product's slug: `<user>` is the macOS user the daemon runs as, the
+  topic is made a file name (lowercase letters, digits and `-`), and a second
+  note on the same topic the same day is `-2`. Plain text, at most 4000 bytes,
+  mode 0644 whatever the daemon's umask, so the keeper can read it; a product
+  folder it makes is 0755 and inherits the inbox's ACL. It never overwrites a
+  file and follows no link: it refuses a topic with `/`, `\` or `..`, a note over
+  the limit or with a key in it, and a product folder that is a link or not a
+  folder, and then writes nothing.
+- **What shows.** "Shared note left for everyone on PRODUCT" on the chat's
+  timeline, beside Hermes's own lines for the review.
+
+| Key in `config.toml` | Whose | Meaning |
+|---|---|---|
+| `memory_inbox` | the admin's and a person's | the inbox, the same path as `paths.memory_inbox`; absent, the review is never given the tool. A person has it only together with `board_home`: `divan-person board NAME` writes both, `board NAME off` takes both away, `add` writes it only on a site with a board door, and `inbox NAME` refuses a person who has no board |
+
+It is read again when the file changes, like the board's keys. The inbox goes
+with the board because only the board tells a person's daemon the company's
+products from the person's own. To turn it on:
+
+```bash
+# 1. in the admin's ~/.divan/config.toml, above the first [section]:
+#      memory_inbox = "/Users/Shared/divan/inbox/memory"
+# 2. the new divan-person, from the admin's checkout
+sudo python3 ops/people/divan-people install
+# 3. every person already there who has the board (a new person gets it from
+#    `add`; `divan-person board NAME` gives the board and the inbox together)
+sudo divan-person inbox NAME                      # `inbox NAME off` takes it away
+```
+
+**The rule in the brain is the fallback.** Some notes no review leaves: a chat
+that is never reviewed (one with no agent, one on Gemini, which has no review,
+a routine's run, every chat on a computer without Hermes Agent), and
+what an agent saves in memory itself during a chat, which also starts Hermes's
+count again. For those the brain keeps its rule that an agent who saves such a
+fact writes the note file itself, and uses `shared_note` instead whenever it
+has it. The example brain
+([examples/site/brain/CLAUDE.md](examples/site/brain/CLAUDE.md)) says both; a
+fact noted twice is folded into one by the keeper.
+
 ## Testing
 
 `sh scripts/check.sh people` runs `ops/people/tests/run.sh`: port allocation
@@ -344,6 +416,6 @@ and firewall rules (a daemon's port and port + 1), `DIVAN_KEYCHAIN`, the
 browser wrapper, the site pack's checks, the whole request flow against a
 `file://` remote, a new request's notice against a real daemon of its own, the
 team door against stand-in daemons and Access keys, the board door's probes
-against real sockets, and `install` under a
+against real sockets, the `memory_inbox` line `divan-person` writes, and `install` under a
 prefix, twice. No sudo, no launchctl, no network. It needs
 macOS, so it runs here and not on CI.

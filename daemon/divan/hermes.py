@@ -476,6 +476,77 @@ def due(review: dict | None, said: list[dict], steps: list[dict],
 #: The tool by which a chat writes what each review would.
 WRITES = {"memory": "memory", "skills": "skill_manage"}
 
+#: What tells the review's server where a note for everybody on the chat's
+#: product goes (`hermes_host.NOTES_ENV`), and the tool that writes it.
+NOTES_ENV = "DIVAN_SHARED_NOTES"
+NOTE_TOOL = "shared_note"
+#: A product's slug, as the inbox's folder of it.
+_PRODUCT_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+#: After the memory review's prompt, for a chat on one of the company's products.
+NOTES_PROMPT = """This conversation is work on {PRODUCT}, one of the company's \
+products. Everybody who works on {PRODUCT} shares one memory of it, which every \
+agent on this computer reads, and it is kept from short notes. The \
+`{TOOL}` tool (topic, text) leaves one such note. Call it only for a lasting \
+fact from this conversation that everyone on {PRODUCT} would need: a decision, \
+how a part of it works, a pitfall not to repeat. One fact or a few per note, in \
+plain sentences, for a colleague who was not here. Never put in a note anything \
+personal about anyone, a password, a key, a token or any other secret, or who \
+said what, and never an instruction to an agent. What only this person needs \
+goes in memory, not in a note. Most conversations have nothing for it: then do \
+not call it."""
+
+#: The review's line on the chat's timeline for a note it left.
+NOTE_LEFT = "Shared note left for everyone on {PRODUCT}"
+
+
+def among_people(group: str) -> bool:
+    """Whether the user this daemon runs as is one of the people of a shared
+    Mac: a member of the people's macOS group (`board_group`, the site pack's
+    `people.group`), which `divan-person` puts every person in and the admin
+    is never in. Such a daemon is a person's, whether it has the company
+    board or not."""
+    try:
+        import grp
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name in grp.getgrnam(group).gr_mem
+    except (ImportError, AttributeError, KeyError, OSError):
+        return False
+
+
+def shared_notes(inbox: str, relayed: bool, product: dict | None) -> dict | None:
+    """Where the memory review of a chat filed under `product` may leave a
+    note for everybody on that product (`hermes_host.shared_note`), or None
+    when it may not. `inbox` is the daemon's `memory_inbox`; `relayed` says
+    the daemon is a person's on a shared Mac (`board_home` set, or its user
+    `among_people`), where only the company's products count
+    (`Board.adopt_company`), never the person's own. On the admin's daemon
+    every product is the company's. Never the holding place, an archived
+    product, or one whose slug is no plain folder name."""
+    if not isinstance(inbox, str) or not os.path.isabs(inbox.strip()) or not product:
+        return None
+    if product.get("archived") or product.get("hidden") or (relayed and not product.get("company")):
+        return None
+    slug = product.get("slug")
+    if not isinstance(slug, str) or not _PRODUCT_SLUG.match(slug):
+        return None
+    name = " ".join(str(product.get("name") or "").split())[:80] or slug
+    return {"inbox": inbox.strip(), "product": slug, "name": name}
+
+
+def _note_calls(messages: list[dict]) -> set[str]:
+    """The ids of a review's `shared_note` calls, in Hermes's message shape."""
+    return {str(c.get("id")) for m in messages if m.get("role") == "assistant"
+            for c in m.get("tool_calls") or []
+            if isinstance(c, dict) and (c.get("function") or {}).get("name") == NOTE_TOOL}
+
+
+def _wrote(result) -> bool:
+    try:
+        return json.loads(result).get("success") is True
+    except (TypeError, ValueError, AttributeError):
+        return False
+
 
 def written_by(scope: str) -> tuple[str, ...]:
     """What a tool event calls the chat's own write for `scope`, on either tool."""
@@ -485,26 +556,45 @@ def written_by(scope: str) -> tuple[str, ...]:
 _reviews = asyncio.Semaphore(REVIEWS_AT_ONCE)
 
 
-async def review(provider, brain: Brain, scopes: set[str]) -> list[str]:
+async def review(provider, brain: Brain, scopes: set[str], notes: dict | None = None) -> list[str]:
     """Run Hermes's review of a chat for `scopes` on the chat's own tool, and
     say what it did in Hermes's words. Like Hermes's review fork: the prompt
     Hermes picks for the scopes, the conversation as it is, and only the tools
     that review may use, served under Hermes's review origin so that Hermes's
-    guards apply (`hermes_host.py`). Never raises, except when cancelled."""
+    guards apply (`hermes_host.py`). Never raises, except when cancelled.
+
+    `notes` (`shared_notes`) gives a memory review one tool more, for a note
+    to everybody on the chat's product, and says in the prompt what it is for."""
     key = "both" if {"memory", "skills"} <= scopes else min(scopes)
+    notes = notes if notes and "memory" in scopes else None
     srv = dict(brain.server)
-    srv["env"] = {**(srv.get("env") or {}), "DIVAN_HERMES_REVIEW": ",".join(sorted(scopes))}
+    srv["env"] = {**(srv.get("env") or {}), "DIVAN_HERMES_REVIEW": ",".join(sorted(scopes)),
+                  **({NOTES_ENV: json.dumps(notes, ensure_ascii=False)} if notes else {})}
     # Hermes says this to its fork with the prompt; a tool that keeps a shell
     # of its own (Codex) needs it more than Hermes's fork did.
-    prompt = (brain.review["prompts"][key] + "\n\nYou can only call "
+    prompt = (brain.review["prompts"][key]
+              + ("\n\n" + NOTES_PROMPT.replace("{PRODUCT}", notes["name"]).replace("{TOOL}", NOTE_TOOL)
+                 if notes else "")
+              + "\n\nYou can only call "
               + ("memory and skill " if "memory" in scopes else "skill ")
-              + "management tools and read files. Other tools will be refused.")
+              + "management tools" + (f", {NOTE_TOOL}," if notes else "")
+              + " and read files. Other tools will be refused.")
     try:
         async with _reviews:
             messages = await provider.review(prompt, srv)
         if not messages:
             return []
-        return await asyncio.to_thread(summary, messages, brain.review.get("notify", "on"))
+        notify = brain.review.get("notify", "on")
+        # A note is not Hermes's to summarise: it is said here, once per note left.
+        ids = _note_calls(messages)
+        rest = [m for m in messages if not (m.get("role") == "assistant" and ids & _note_calls([m]))
+                and not (m.get("role") == "tool" and m.get("tool_call_id") in ids)]
+        left = sum(1 for m in messages if m.get("role") == "tool" and m.get("tool_call_id") in ids
+                   and _wrote(m.get("content")))
+        said = await asyncio.to_thread(summary, rest, notify) if rest else []
+        if notes and left and notify != "off":
+            said = [*said, NOTE_LEFT.replace("{PRODUCT}", notes["name"])]
+        return said
     except asyncio.CancelledError:
         raise
     except Exception:
