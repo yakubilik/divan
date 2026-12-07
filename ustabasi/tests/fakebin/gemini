@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Stand-in for a headless `gemini -p ... --output-format stream-json` run, so a ticket's move to
-Gemini CLI can be tested without a Google sign-in or a model turn.
+"""Stand-in for Google's Antigravity CLI (`agy`) in print mode and `agy usage --json`, so a
+ticket's move to Gemini can be tested without a Google sign-in or a model turn.
 
-The shapes are @google/gemini-cli 0.72.1's own: the prompt is stdin with the -p text put after
-it, the stream is `init`, the assistant's text as `message` events in pieces, and a closing
-`result` {status, error}; the session is recorded in
-$GEMINI_CLI_HOME/.gemini/tmp/<project>/chats/session-<time>-<id[:8]>.jsonl.
+The shapes are agy 1.5.25's own: `-p` carries the prompt; HOME is the account's folder, whose
+sign-in is .gemini/antigravity-cli/antigravity-oauth-token; the stream ends in
+{"event": "result", "result": {conversation_id, status, response, error, finished_reason}};
+`--conversation <id>` resumes a conversation the account has; `usage --json` answers
+command.data.groups of buckets.
 
 Role comes from USTABASI_ROLE. Knobs:
   FAKE_GEMINI_MODE    = ok | quota (the plan is spent: an error result, exit 1)   (default ok)
-  FAKE_GEMINI_SIGNED_OUT = the account (USTABASI_ACCOUNT) whose Google token is gone: like the
-                       real CLI with NO_BROWSER and no terminal, it exits 41 before any session
+  FAKE_GEMINI_SIGNED_OUT = the account (USTABASI_ACCOUNT) whose Google sign-in Google refuses
+  FAKE_GEMINI_SPENT   = the account whose Gemini models' 5-hour bucket `usage` reports spent
   FAKE_GEMINI_PROMPTS = append {"role", "argv", "prompt"} as one JSON line to this file
 Worker: writes feature.txt, and test_feature.txt too when the prompt carries verifier
 findings; commits; reports done. Verifier: pass iff test_feature.txt exists.
@@ -21,29 +22,10 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 
-role = os.environ.get("USTABASI_ROLE", "worker")
 argv = sys.argv[1:]
-prompt = sys.stdin.read() + "\n\n" + argv[argv.index("-p") + 1]
-
-if os.environ.get("USTABASI_ACCOUNT") == os.environ.get("FAKE_GEMINI_SIGNED_OUT", "-"):
-    sys.stderr.write("Manual authorization is required but the current session is non-interactive. "
-                     "Please run the Gemini CLI in an interactive terminal to log in.\n")
-    sys.exit(41)
-if os.environ.get("FAKE_GEMINI_PROMPTS"):
-    with open(os.environ["FAKE_GEMINI_PROMPTS"], "a") as f:
-        f.write(json.dumps({"role": role, "argv": argv, "prompt": prompt}) + "\n")
-
-sid = next((argv[argv.index(flag) + 1] for flag in ("--session-id", "--resume") if flag in argv), "random00")
-chats = os.path.join(os.environ["GEMINI_CLI_HOME"], ".gemini", "tmp", os.path.basename(os.getcwd()), "chats")
-os.makedirs(chats, exist_ok=True)
-found = [n for n in os.listdir(chats) if n.endswith(f"-{sid[:8]}.jsonl")]
-if "--resume" in argv and not found:
-    sys.stderr.write(f'Invalid session identifier "{sid}".\n')
-    sys.exit(42)
-name = found[0] if found else f"session-{time.strftime('%Y-%m-%dT%H-%M')}-{sid[:8]}.jsonl"
-with open(os.path.join(chats, name), "a") as f:
-    f.write(json.dumps({"type": "user", "content": prompt[:300]}) + "\n")
+account = os.environ.get("USTABASI_ACCOUNT", "")
 
 
 def emit(obj):
@@ -51,12 +33,43 @@ def emit(obj):
     sys.stdout.flush()
 
 
-emit({"type": "init", "session_id": sid, "model": "auto"})
+if argv[:1] == ["usage"]:
+    spent = os.path.basename(os.environ["HOME"]) == os.environ.get("FAKE_GEMINI_SPENT", "-")
+    reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+    emit({"conversation_id": "", "status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0 if spent else 1, "reset_time": reset},
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.5, "reset_time": reset}]}]}}})
+    sys.exit(0)
+
+role = os.environ.get("USTABASI_ROLE", "worker")
+prompt = argv[argv.index("-p") + 1]
+
+
+def result(status, response="", error="", conversation=""):
+    emit({"event": "result", "result": {"conversation_id": conversation, "status": status, "response": response,
+                                        "error": error, "num_turns": 1,
+                                        "finished_reason": "error" if error else "stop"}})
+
+
+if account == os.environ.get("FAKE_GEMINI_SIGNED_OUT", "-"):
+    sys.stderr.write("Error: authentication required. Run 'antigravity' to log in, then retry.\n")
+    result("ERROR", error="authentication failed or timed out")
+    sys.exit(1)
+if os.environ.get("FAKE_GEMINI_PROMPTS"):
+    with open(os.environ["FAKE_GEMINI_PROMPTS"], "a") as f:
+        f.write(json.dumps({"role": role, "argv": argv, "prompt": prompt}) + "\n")
+
+conversations = os.path.join(os.environ["HOME"], ".gemini", "antigravity-cli", "conversations")
+os.makedirs(conversations, exist_ok=True)
+cid = argv[argv.index("--conversation") + 1] if "--conversation" in argv else str(uuid.uuid4())
+if "--conversation" in argv and not os.path.exists(os.path.join(conversations, f"{cid}.db")):
+    result("ERROR", error=f"conversation {cid} not found")
+    sys.exit(1)
+open(os.path.join(conversations, f"{cid}.db"), "a").close()
+
 if os.environ.get("FAKE_GEMINI_MODE") == "quota":
-    emit({"type": "result", "status": "error", "error": {
-        "type": "TerminalQuotaError",
-        "message": "[API Error: You have exhausted your capacity on this model. Your quota will reset "
-                   "after 3h20m. (Status: RESOURCE_EXHAUSTED)]"}, "stats": {}})
+    result("ERROR", error="RESOURCE_EXHAUSTED: quota exceeded for the Gemini models", conversation=cid)
     sys.exit(1)
 
 
@@ -83,8 +96,5 @@ else:
               "summary": "all good" if ok else "feature present but untested",
               "findings": [{"criterion": c, "status": "met" if ok or i == 0 else "untested",
                             "detail": "checked"} for i, c in enumerate(criteria())]}
-# prose first, then the report, as the instruction asks; in pieces, as the CLI streams it
-text = f"Done looking.\n\n```json\n{json.dumps(report, indent=2)}\n```\n"
-for i in range(0, len(text), 40):
-    emit({"type": "message", "role": "assistant", "content": text[i:i + 40], "delta": True})
-emit({"type": "result", "status": "success", "stats": {}})
+emit({"event": "step", "text": "Done looking."})
+result("SUCCESS", response=json.dumps(report), conversation=cid)

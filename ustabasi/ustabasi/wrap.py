@@ -151,6 +151,8 @@ def is_own_result(line: bytes) -> bool:
         obj = json.loads(line)
     except ValueError:
         return b'"type":"result"' in line or b'"type": "result"' in line
+    if isinstance(obj, dict) and obj.get("event") == "result":
+        return True          # agy's closing event: it reprints nothing on a resume
     if not isinstance(obj, dict) or obj.get("type") != "result":
         return False
     if "num_turns" not in obj and "duration_api_ms" not in obj:
@@ -317,7 +319,7 @@ def main() -> int:
                 for text in spec.get("stdin_messages") or []:
                     os.write(wfd, user_message(text).encode())
             if wfd is not None or spec.get("stdin_file"):
-                # a run fed from a file (Gemini CLI) ends by itself, unless something it
+                # a run fed from a file (agy) ends by itself, unless something it
                 # started keeps it alive after it has reported: the same watch ends it then
                 threading.Thread(target=_end_on_result, args=(run_dir / "stdout.log", wfd, proc, state),
                                  daemon=True).start()
