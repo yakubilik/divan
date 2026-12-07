@@ -77,34 +77,30 @@ export function dictatedText(d: Dictated): string {
     .reduce((s, n) => appendSpeech(s, d.interim[n]), stable);
 }
 
-/** One step of the word-by-word reveal, from what is shown towards `target`.
- *  Where the two agree, what is shown stays; where they part (a preview that
- *  the next one or the final worded differently), what is shown goes back to
- *  the start of that word; then `words` more words of the target appear. Since
- *  every target starts with everything final, a cut only ever reaches into a
- *  preview. */
+/** One step of the word-by-word reveal, from what is shown towards `target`:
+ *  as many words of the target as are shown now, and `words` more. A word the
+ *  next preview or the final worded differently changes where it stands, and
+ *  nothing after it is taken back. Going back to where the two parted typed a
+ *  whole sentence out again each time Whisper wrote its first letter as a
+ *  capital and then not, seven or eight times a sentence (7 Dec 2026). Since
+ *  every target starts with everything final, only a preview ever changes. */
 export function revealStep(shown: string, target: string, words = 1): string {
   if (shown === target) return shown;
-  let i = 0;
-  const max = Math.min(shown.length, target.length);
-  while (i < max && shown[i] === target[i]) i++;
-  if (i < shown.length) {
-    // They part inside a word: that word is redrawn from its start.
-    while (i > 0 && !/\s/.test(target[i - 1])) i--;
-  }
-  let k = i;
-  for (let w = 0; w < Math.max(1, words) && k < target.length; w++) {
+  let k = 0;
+  for (let w = wordCount(shown) + Math.max(1, words); w > 0 && k < target.length; w--) {
     while (k < target.length && /\s/.test(target[k])) k++;
     while (k < target.length && !/\s/.test(target[k])) k++;
   }
   return target.slice(0, k);
 }
 
+const wordCount = (text: string): number => text.split(/\s+/).filter(Boolean).length;
+
 /** How many words a reveal step adds: one when it is keeping up, more when a
  *  long final landed at once, so the box is never more than about half a
  *  second behind what was heard. */
 export function revealPace(shown: string, target: string): number {
-  const behind = target.slice(Math.min(shown.length, target.length)).split(/\s+/).filter(Boolean).length;
+  const behind = Math.max(0, wordCount(target) - wordCount(shown));
   return 1 + Math.floor(behind / 8);
 }
 
