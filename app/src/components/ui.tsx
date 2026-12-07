@@ -224,6 +224,7 @@ export function Radio({ on }: { on: boolean }) {
 const PROVIDER_ICONS: Record<string, any> = {
   claude: require('../../assets/provider-claude.png'),
   codex: require('../../assets/provider-codex.png'),
+  gemini: require('../../assets/provider-gemini.png'),
 };
 
 /** The mark a chat, an account or a tool is drawn with: the tool's own icon,

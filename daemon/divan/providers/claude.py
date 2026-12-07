@@ -176,6 +176,9 @@ class ClaudeProvider(Provider):
             # here. Only the cached read is consulted: warming it is the server's
             # job (catalog_async), and a picker is not worth blocking a turn for.
             "models": claude_models.cached() or ClaudeProvider.FALLBACK_MODELS,
+            # Older versions, shown under a picker's More; only a client that
+            # draws More reads them, so an older one's list stays as it was.
+            "older_models": claude_models.older(),
             # Kept for a phone older than this daemon, which reads only this one.
             "efforts": EFFORTS,
             "perm_modes": list(PERM_MODES.keys()),
@@ -185,6 +188,8 @@ class ClaudeProvider(Provider):
             # Both clients read this before any remembered word of their own.
             "default_perm_mode": "bypass",
         }
+
+    strength = staticmethod(claude_models.strength)
 
     # ── permission plumbing ────────────────────────────────────────────────
     async def _pre_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
@@ -1091,6 +1096,12 @@ class ClaudeProvider(Provider):
                         # turn again on a fresh process or another sign-in, and
                         # only says so if none of that works.
                         auth_failed = True
+                        continue
+                    if not parent and getattr(msg, "error", None) == "rate_limit":
+                        # "You've hit your weekly limit", written as a reply.
+                        # Kept off the timeline for the same reason: the pool
+                        # hands the turn to another sign-in, and when nothing
+                        # takes it the session shows the result's own error.
                         continue
                     if parent:
                         for block in msg.content or []:

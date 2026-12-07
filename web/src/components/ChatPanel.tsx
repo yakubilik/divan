@@ -17,7 +17,7 @@ import { interrupt, respond, send, updateChat, upload } from '../lib/actions';
 import { useFleet } from '../lib/fleet';
 import { clock } from '../lib/format';
 import {
-  FIELDS, FIELD_LABEL, fieldChip, fieldRows, fieldValue, type Field, type FieldRow,
+  FIELDS, FIELD_LABEL, fieldChip, fieldRows, fieldValue, type Field, type FieldRow, type FieldSource,
 } from '../lib/fields';
 import { RADIUS, SHADOW, T, type Tone } from '../lib/theme';
 import { inView, type Place, type Told } from '../lib/tell';
@@ -25,6 +25,7 @@ import { emptyLog, logKey, useLogs } from '../lib/timeline';
 import { ExecutorBadge, HeadGlyph, Panel, PanelHead } from '../ui/divan';
 import { mono } from '../ui/kit';
 import { ChatComposer } from './ChatComposer';
+import { ModelGroups } from './ModelGroups';
 import { OlderHistory } from './OlderHistory';
 import { Timeline } from './Timeline';
 import { t } from '../lib/i18n';
@@ -321,7 +322,7 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
           {!!picking && (
             <Options
               field={picking} rows={rows} current={chat ? fieldValue(picking, chat) : ''}
-              loading={!!slot?.loading.accounts}
+              loading={!!slot?.loading.accounts} source={source}
               onPick={(value) => { void move(picking, value); }}
             />
           )}
@@ -377,13 +378,51 @@ export function ChatPanel({ told, place, onPlace, big, onBig, onMinimise, onClos
  *  the agent starts a fresh session on the other sign-in, and what has been said
  *  is handed over as a recap. A sentence somebody can read before pressing is
  *  worth more than a confirm nobody reads. */
-function Options({ field, rows, current, loading, onPick }: {
+function Options({ field, rows, current, loading, source, onPick }: {
   field: Field;
   rows: FieldRow[];
   current: string;
   loading: boolean;
+  /** The models are drawn as their tool's group, top first and the rest under More. */
+  source: FieldSource | null;
   onPick: (value: string) => void;
 }) {
+  const option = (r: FieldRow) => {
+    const on = r.value === current;
+    return (
+      <button
+        key={r.value} type="button" role="option" aria-selected={on}
+        onClick={() => onPick(r.value)}
+        style={{
+          display: 'flex', alignItems: 'baseline', gap: 8, width: '100%',
+          padding: '7px 8px', borderRadius: RADIUS.mark, border: 'none', font: 'inherit',
+          textAlign: 'left', cursor: 'pointer',
+          background: on ? T.s1 : 'transparent', color: T.ink,
+        }}
+      >
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{
+            display: 'block', fontSize: 13, fontWeight: on ? 600 : 500,
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          }}>{r.label}</span>
+          {!!r.hint && (
+            <span style={{
+              display: 'block', fontSize: 11, lineHeight: 1.35,
+              color: r.warn ? T.amber : T.ink3,
+            }}>{r.hint}</span>
+          )}
+        </span>
+        {!!r.right && (
+          <span style={{
+            ...mono, flex: 'none', maxWidth: 130, fontSize: 10.5,
+            color: r.warn ? T.red : T.ink3,
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          }}>{r.right}</span>
+        )}
+        {on && <span style={{ ...mono, flex: 'none', fontSize: 11, color: T.ink3 }}>{t('chatPaneOn')}</span>}
+      </button>
+    );
+  };
   return (
     <div
       role="listbox" aria-label={FIELD_LABEL[field]}
@@ -399,42 +438,11 @@ function Options({ field, rows, current, loading, onPick }: {
           {loading ? t('chatPaneAskingTheComputer') : t('chatPaneNothingToChoose', { v1: FIELD_LABEL[field].toLowerCase() })}
         </div>
       )}
-      {rows.map((r) => {
-        const on = r.value === current;
-        return (
-          <button
-            key={r.value} type="button" role="option" aria-selected={on}
-            onClick={() => onPick(r.value)}
-            style={{
-              display: 'flex', alignItems: 'baseline', gap: 8, width: '100%',
-              padding: '7px 8px', borderRadius: RADIUS.mark, border: 'none', font: 'inherit',
-              textAlign: 'left', cursor: 'pointer',
-              background: on ? T.s1 : 'transparent', color: T.ink,
-            }}
-          >
-            <span style={{ flex: 1, minWidth: 0 }}>
-              <span style={{
-                display: 'block', fontSize: 13, fontWeight: on ? 600 : 500,
-                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-              }}>{r.label}</span>
-              {!!r.hint && (
-                <span style={{
-                  display: 'block', fontSize: 11, lineHeight: 1.35,
-                  color: r.warn ? T.amber : T.ink3,
-                }}>{r.hint}</span>
-              )}
-            </span>
-            {!!r.right && (
-              <span style={{
-                ...mono, flex: 'none', maxWidth: 130, fontSize: 10.5,
-                color: r.warn ? T.red : T.ink3,
-                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-              }}>{r.right}</span>
-            )}
-            {on && <span style={{ ...mono, flex: 'none', fontSize: 11, color: T.ink3 }}>{t('chatPaneOn')}</span>}
-          </button>
-        );
-      })}
+      {field === 'model' && source && rows.length ? (
+        <ModelGroups catalog={source.catalog} only={source.chat.provider}
+          chosen={{ provider: source.chat.provider, model: source.chat.model }}
+          row={(_, m) => option({ value: m.id, label: m.label || m.id, hint: m.hint, right: m.id })} />
+      ) : rows.map(option)}
       {field === 'account_id' && rows.length > 1 && (
         <div style={{ ...mono, fontSize: 10.5, lineHeight: 1.45, color: T.ink3, padding: '4px 8px 2px' }}>
           {t('chatPaneMovingStartsAFresh')}
