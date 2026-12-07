@@ -16,6 +16,7 @@ import { DraftHead } from './components/DraftHead';
 import { Palette, type Command } from './components/Palette';
 import { FieldSheet, accountName, type Field } from './components/FieldSheet';
 import { ApprovalModal, isGone, type Pending } from './components/ApprovalModal';
+import { CallWindow } from './components/Call';
 import { ComputerPicker, Machine } from './screens/Machine';
 import { Panes } from './screens/Panes';
 import { usePanes } from './lib/panes';
@@ -1222,6 +1223,13 @@ export function App() {
           onClose={() => setPalette(false)}
         />
       )}
+
+      {/* A voice call, over every page; an approval it cannot take by voice
+          opens its chat, and the dialog again if it was put away. */}
+      <CallWindow onOpenChat={(hostKey, chatId, requestId) => {
+        if (requestId) dismissed.current.delete(requestId);
+        open(hostKey, chatId);
+      }} />
 
       {blocking && (
         <ApprovalModal
