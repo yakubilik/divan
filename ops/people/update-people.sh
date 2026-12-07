@@ -106,11 +106,19 @@ mirrors() (
 )
 mirrors || say "mirrors: the step did not finish"
 # Everyone's clones of them (divan-person repos), so a product is in their
-# projects folder from the day it is mirrored, and stays current.
-if [ "${1:-}" != mirrors ]; then
-  for name in $(sudo -n "$HELPER" list | awk '{print $1}'); do
-    sudo -n "$HELPER" repos "$name" >>"$LOG" 2>&1 || say "repos of $name not refreshed"
-  done
+# projects folder from the day it is mirrored, and stays current. A person's
+# clone runs their own git configuration, so this goes on beside
+# the update rather than in its way, each person gets two minutes and a few
+# lines of the log, and nothing is asked of a helper installed before it knew
+# the command (root_drift says when to install).
+helper_usage=$(sudo -n "$HELPER" 2>&1 || true)
+if [ "${1:-}" != mirrors ] && [[ "$helper_usage" == *"repos NAME"* ]]; then
+  (
+    for name in $(sudo -n "$HELPER" list | awk '{print $1}'); do
+      { /usr/bin/perl -e 'alarm shift; exec @ARGV or die' 120 sudo -n "$HELPER" repos "$name" 2>&1 \
+          || echo "repos of $name not refreshed"; } | head -c 2000 | sed "s/^/$(stamp) /" >>"$LOG" || true
+    done
+  ) </dev/null >/dev/null 2>&1 &
 fi
 [ "${1:-}" = mirrors ] && exit 0
 

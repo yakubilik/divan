@@ -350,15 +350,17 @@ cmd_repos() {
     repo=$(basename "$m" .git)
     [[ "$repo" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || continue
     as_person "$name" /bin/sh -c '
+      g() { /usr/bin/git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dst" "$@"; }
       dst=$HOME/projects/$1
-      if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then git clone -q "$2" "$dst" && echo "$1: cloned"; exit; fi
+      if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then /usr/bin/git clone -q "$2" "$dst" && echo "$1: cloned"; exit; fi
       [ -d "$dst" ] && [ ! -L "$dst" ] || exit 0
-      [ "$(git -C "$dst" config --get remote.origin.url 2>/dev/null)" = "$2" ] || exit 0
-      git -C "$dst" fetch -q origin || exit 1
-      [ -z "$(git -C "$dst" status --porcelain)" ] || exit 0
-      def=$(git -C "$dst" symbolic-ref -q --short refs/remotes/origin/HEAD) || exit 0
-      [ "$(git -C "$dst" symbolic-ref -q --short HEAD)" = "${def#origin/}" ] || exit 0
-      git -C "$dst" merge -q --ff-only "$def" >/dev/null 2>&1 || true
+      [ "$(g config --get remote.origin.url 2>/dev/null)" = "$2" ] || exit 0
+      g fetch -q --upload-pack=/usr/bin/git-upload-pack origin || exit 1
+      g remote set-head origin -a >/dev/null 2>&1 || true
+      [ -z "$(g status --porcelain)" ] || exit 0
+      def=$(g symbolic-ref -q --short refs/remotes/origin/HEAD) || exit 0
+      [ "$(g symbolic-ref -q --short HEAD)" = "${def#origin/}" ] || exit 0
+      g merge -q --ff-only "$def" >/dev/null 2>&1 || true
     ' sh "$repo" "$m" || echo "divan-person: $repo is not up to date for $name" >&2
   done
 }
