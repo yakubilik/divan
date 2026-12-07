@@ -26,7 +26,29 @@ say() { echo "$(stamp) $*" >> "$LOG"; }
 NOTES=()
 while IFS= read -r -d '' f; do NOTES+=("$f"); done \
   < <(find "$INBOX" -mindepth 2 -maxdepth 2 -type f -name '*.md' -size -200 -print0 2>/dev/null)
-if [ "${#NOTES[@]}" -eq 0 ]; then say "nothing in the inbox"; exit 0; fi
+# One import line per product's memory, which the brain's CLAUDE.md imports in
+# turn: every agent starts each chat knowing every company product, without
+# having to remember to look. Written here, never by the model.
+index_memory() {
+  local f out="$BRAIN/memory/index.md" tmp
+  tmp=$(mktemp)
+  {
+    echo "# Shared project memory"
+    echo
+    echo "<!-- Written by the memory keeper: one import per product. -->"
+    for f in "$BRAIN"/memory/*.md; do
+      [ -f "$f" ] && [ ! -L "$f" ] && [ "${f##*/}" != index.md ] && echo "@$f"
+    done
+  } > "$tmp"
+  if cmp -s "$tmp" "$out"; then rm -f "$tmp"; return 0; fi
+  mv "$tmp" "$out" && chmod 644 "$out"
+  git -C "$BRAIN" add memory/index.md
+  git -C "$BRAIN" -c user.name="$MEMORY_AUTHOR" -c user.email="$MEMORY_EMAIL" \
+    commit -q -m "Index the shared project memory" -- memory/index.md
+  say "index: $(grep -c '^@' "$out") product(s)"
+}
+
+if [ "${#NOTES[@]}" -eq 0 ]; then index_memory || say "index: not written"; say "nothing in the inbox"; exit 0; fi
 
 cd "$BRAIN"
 if [ -n "$(git status --porcelain)" ]; then say "brain has uncommitted changes; not touching it"; exit 1; fi
@@ -59,7 +81,7 @@ it does not exist):
   'ignore'); write facts about the project only;
 - do not duplicate what is already there.
 
-Touch nothing except files under $BRAIN/memory/. When done, reply with one line
+Touch nothing except files under $BRAIN/memory/, and not memory/index.md. When done, reply with one line
 per project saying what you added."
 
 say "working ${#NOTES[@]} note(s)"
@@ -86,6 +108,7 @@ if [ -n "$(git status --porcelain)" ]; then
 else
   say "nothing worth adding"
 fi
+index_memory || say "index: not written"
 
 mkdir -p "$ARCHIVE"
 for f in "${NOTES[@]}"; do

@@ -105,6 +105,13 @@ mirrors() (
   done 3< "$REPOS_CONF"
 )
 mirrors || say "mirrors: the step did not finish"
+# Everyone's clones of them (divan-person repos), so a product is in their
+# projects folder from the day it is mirrored, and stays current.
+if [ "${1:-}" != mirrors ]; then
+  for name in $(sudo -n "$HELPER" list | awk '{print $1}'); do
+    sudo -n "$HELPER" repos "$name" >>"$LOG" 2>&1 || say "repos of $name not refreshed"
+  done
+fi
 [ "${1:-}" = mirrors ] && exit 0
 
 # The panel is build output, not in git: always the one the admin's daemon built.

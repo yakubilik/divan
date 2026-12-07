@@ -336,6 +336,33 @@ requests_spool() {
     chmod +a "user:$admin allow list,search,add_file,delete_child,readattr,readextattr,readsecurity,file_inherit,directory_inherit" "$d"
 }
 
+# The company's repos in their projects folder, as them, so their agent and
+# their chats know the products from the first day (a chat in a clone is
+# filed under its product). A clone is made once; after that it is fetched,
+# and moved forward only when it is on its default branch with nothing
+# changed. A folder of that name that is not a clone of the mirror is theirs
+# and left alone. Needs the mirrors trusted first (cmd_requests).
+cmd_repos() {
+  local name=${1:-} m repo
+  need_person "$name"
+  for m in "$REPOS"/*.git; do
+    [ -d "$m" ] && [ ! -L "$m" ] || continue
+    repo=$(basename "$m" .git)
+    [[ "$repo" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || continue
+    as_person "$name" /bin/sh -c '
+      dst=$HOME/projects/$1
+      if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then git clone -q "$2" "$dst" && echo "$1: cloned"; exit; fi
+      [ -d "$dst" ] && [ ! -L "$dst" ] || exit 0
+      [ "$(git -C "$dst" config --get remote.origin.url 2>/dev/null)" = "$2" ] || exit 0
+      git -C "$dst" fetch -q origin || exit 1
+      [ -z "$(git -C "$dst" status --porcelain)" ] || exit 0
+      def=$(git -C "$dst" symbolic-ref -q --short refs/remotes/origin/HEAD) || exit 0
+      [ "$(git -C "$dst" symbolic-ref -q --short HEAD)" = "${def#origin/}" ] || exit 0
+      git -C "$dst" merge -q --ff-only "$def" >/dev/null 2>&1 || true
+    ' sh "$repo" "$m" || echo "divan-person: $repo is not up to date for $name" >&2
+  done
+}
+
 # Their folder, then, as them: git may read the mirrors (divan-request setup).
 cmd_requests() {
   local name=${1:-}
@@ -681,6 +708,7 @@ cmd_add() {
   if [ -x "$REQUEST_TOOL" ]; then
     ( cmd_requests "$name" ) || echo "divan-person: requests are not set up for $name yet (divan-person requests $name)" >&2
   fi
+  ( cmd_repos "$name" ) || echo "divan-person: the company repos are not in $name's projects yet (divan-person repos $name)" >&2
   echo "$name: user ready, daemon on port $port"
 }
 
@@ -959,6 +987,7 @@ case "${1:-}" in
   web)     shift; cmd_web "$@" ;;
   hermes)  shift; cmd_hermes "$@" ;;
   requests) shift; cmd_requests "$@" ;;
+  repos)   shift; cmd_repos "$@" ;;
   tell)    shift; cmd_tell "$@" ;;
-  *) die "usage: divan-person add NAME [PORT] | pair NAME [LABEL] | restart NAME | stop NAME | start NAME | logs NAME | check NAME | share NAME SECRET | unshare NAME SECRET | secrets NAME | asks NAME LIST | board NAME [off] | account NAME [--add ID LABEL | --remove ID] | door NAME TEAM AUD MAIL [TEAM:AUD...] | web NAME HOST [LABEL] | hermes NAME | requests NAME | tell NAME | usage | clean NAME | clean-ask NAME GB LIMIT | list" ;;
+  *) die "usage: divan-person add NAME [PORT] | pair NAME [LABEL] | restart NAME | stop NAME | start NAME | logs NAME | check NAME | share NAME SECRET | unshare NAME SECRET | secrets NAME | asks NAME LIST | board NAME [off] | account NAME [--add ID LABEL | --remove ID] | door NAME TEAM AUD MAIL [TEAM:AUD...] | web NAME HOST [LABEL] | hermes NAME | requests NAME | repos NAME | tell NAME | usage | clean NAME | clean-ask NAME GB LIMIT | list" ;;
 esac
