@@ -1,13 +1,14 @@
-"""Multiple Claude / Codex logins on one computer.
+"""Multiple Claude / Codex / Gemini logins on one computer.
 
 Each account is a separate CLI configuration home:
-  Claude → CLAUDE_CONFIG_DIR, Codex → CODEX_HOME.
+  Claude → CLAUDE_CONFIG_DIR, Codex → CODEX_HOME, Gemini → GEMINI_CLI_HOME
+  (the folder above its own `.gemini`).
 The machine's own existing login is exposed as the built-in "default" account,
 which uses the CLI's normal home (no env override).
 
 Logging in works from the phone: the CLI is run on a pty, the login URL (and,
 for Codex, the one-time code) is streamed to the app, and for Claude the code
-the user pastes back is written into the pty.
+the user pastes back is written into the pty (Gemini works the same way).
 """
 from __future__ import annotations
 
@@ -64,7 +65,8 @@ TOKEN_LIFE_S = 365 * 24 * 3600
 # Only these hosts may be shown to the phone as a login destination.
 LOGIN_HOSTS = {"claude.ai", "claude.com", "www.claude.com", "platform.claude.com",
                "console.anthropic.com", "auth.anthropic.com",
-               "auth.openai.com", "chatgpt.com", "platform.openai.com"}
+               "auth.openai.com", "chatgpt.com", "platform.openai.com",
+               "accounts.google.com"}
 MAX_LOGINS = 3            # concurrent login sessions per daemon
 TYPE_ENTER_AFTER_S = 0.4  # between a code typed into `setup-token` and its Enter
 
@@ -117,7 +119,19 @@ LOGIN_METHODS: dict[str, list[dict]] = {
         {"id": "browser_here", "needs_code": False, "here": True},
         {"id": "api_key", "needs_key": True},
     ],
+    # The Gemini CLI's own "Login with Google" with NO_BROWSER: it prints a
+    # Google page, whose last step shows a code to paste back. That is the
+    # sign-in a Google AI subscription's quota comes with; a key has none.
+    "gemini": [
+        {"id": "google", "needs_code": True},
+    ],
 }
+
+# What a Gemini account's settings say it signs in with when it is the Google
+# sign-in (the CLI's `security.auth.selectedType`).
+GOOGLE_LOGIN = "oauth-personal"
+# The config folder variable each tool reads.
+HOME_VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "gemini": "GEMINI_CLI_HOME"}
 
 
 def methods_for(provider: str) -> list[dict]:
@@ -236,7 +250,7 @@ def _spawn_pty(cmd: list[str], env: dict[str, str]):
 @dataclass
 class Account:
     id: str
-    provider: str                 # claude | codex
+    provider: str                 # claude | codex | gemini
     label: str
     created_at: float = field(default_factory=time.time)
     # None for the built-in account: it uses the CLI's own home
@@ -282,17 +296,26 @@ class Account:
         """Environment for running this account's CLI."""
         e = dict(os.environ)
         e.pop("CLAUDE_CODE_ENTRYPOINT", None)
-        if self.provider == "codex":
-            e.pop("CODEX_HOME", None)
+        if self.provider != "claude":
+            e.pop(HOME_VARS[self.provider], None)
         # The built-in account uses the tool's own folder, which the tool finds
         # by itself — unless this daemon was pointed at another (`machine_home`).
         home = self.home or machine_home_moved(self.provider)
         if home:
             Path(home).mkdir(parents=True, exist_ok=True)
-            if self.provider == "claude":
-                e["CLAUDE_CONFIG_DIR"] = home
-            else:
-                e["CODEX_HOME"] = home
+            e[HOME_VARS[self.provider]] = home
+        if self.provider == "gemini":
+            # Its keychain store is one item for every home: the file is what
+            # keeps two sign-ins apart. A key or Vertex setting inherited from
+            # the daemon's shell would sign an added account in as somebody else.
+            e.pop("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE", None)
+            if self.home:
+                for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
+                          "GOOGLE_GENAI_USE_GCA", "GOOGLE_CLOUD_ACCESS_TOKEN"):
+                    e.pop(k, None)
+            # A sign-in that is gone fails, instead of opening a browser on
+            # the computer for nobody to see.
+            e["NO_BROWSER"] = "true"
         if self.provider == "claude":
             # an inherited key or token would silently sign in an account that is not
             e.pop("ANTHROPIC_API_KEY", None)
@@ -314,6 +337,7 @@ def default_accounts() -> list[Account]:
     return [
         Account(id=DEFAULT_ID + "-claude", provider="claude", label="This computer's account"),
         Account(id=DEFAULT_ID + "-codex", provider="codex", label="This computer's account"),
+        Account(id=DEFAULT_ID + "-gemini", provider="gemini", label="This computer's account"),
     ]
 
 
@@ -401,6 +425,11 @@ def refresh(acc: Account) -> Account:
             if not acc.plan and acc.logged_in:
                 acc.plan = "api" if (acc.api_key or data.get("apiProvider") not in (None, "firstParty")
                                      or data.get("authMethod") not in (None, "claude.ai")) else ""
+        elif acc.provider == "gemini":
+            if not tools.find_cli("gemini"):
+                acc.detail = "the gemini CLI is not installed"
+                return acc
+            acc.logged_in, acc.detail, acc.plan = _gemini_status(acc)
         else:
             cli = tools.find_cli("codex")
             if not cli:
@@ -434,6 +463,54 @@ def refresh(acc: Account) -> Account:
             # 30-day sign-in ran out with no warning).
             acc.expires_at = _iso_epoch(data.get("loginExpiresAt"))
     return acc
+
+
+def _gemini_status(acc: Account) -> tuple[bool, str, str]:
+    """(signed in, whose, plan) of a Gemini account. The CLI has no status
+    command, so what it keeps in its folder is the answer: the sign-in it is
+    set to, the Google token it stored and the address it noted beside it.
+    Like `claude auth status`, this cannot tell a revoked token from a good
+    one; a turn refused for it is (`auth_broken`)."""
+    folder = _cred_path(acc).parent
+    kind = (_read_json(folder / "settings.json").get("security") or {}).get("auth") or {}
+    kind = kind.get("selectedType") if isinstance(kind, dict) else None
+    if kind not in (None, GOOGLE_LOGIN):
+        # A key or Vertex AI, set up on the computer by hand: billed per call.
+        return True, str(kind), "api"
+    if not _read_json(_cred_path(acc)).get("refresh_token"):
+        return False, "", ""
+    return True, str(_read_json(folder / "google_accounts.json").get("active") or "Google account"), ""
+
+
+def _write_gemini_settings(acc: Account) -> None:
+    """Set a Gemini account's CLI to the Google sign-in, where nothing else was
+    chosen. The CLI reads which sign-in to use from here and never from the
+    environment: without it a session is opened as an API key's, and fails."""
+    path = _cred_path(acc).parent / "settings.json"
+    data = _read_json(path)
+    auth = data.setdefault("security", {}).setdefault("auth", {})
+    if auth.get("selectedType"):
+        return
+    auth["selectedType"] = GOOGLE_LOGIN
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def google_refresh_token(acc: Account) -> str | None:
+    """The Google token a Gemini sign-in renews itself with. Google keeps one
+    valid across renewals (the CLI writes the new access token beside it), so
+    copies of it work side by side: this is what sharing a Gemini sign-in hands
+    to a person's daemon."""
+    token = _read_json(_cred_path(acc)).get("refresh_token")
+    return token if isinstance(token, str) and token else None
 
 
 def _iso_epoch(value) -> float | None:
@@ -559,6 +636,12 @@ class LoginSession:
         home.mkdir(parents=True, mode=0o700)
         env = self._candidate.env()
         env.update({"TERM": "xterm-256color", "FORCE_COLOR": "0", "NO_COLOR": "1"})
+        if self.account.provider == "gemini":
+            # Set to the Google sign-in, the CLI asks for it as it starts
+            # instead of showing its menu of ways; and it is not to stop at
+            # whether the daemon's own folder is trusted.
+            _write_gemini_settings(self._candidate)
+            env["GEMINI_CLI_TRUST_WORKSPACE"] = "true"
         if self.spec.get("here"):
             # the point of this method is the browser opening on the computer
             env.pop("BROWSER", None)
@@ -585,6 +668,9 @@ class LoginSession:
 
     def _command(self, cli: str) -> list[str]:
         p = self.account.provider
+        if p == "gemini":
+            # Interactive: with NO_BROWSER it prints the page and asks for the code.
+            return [cli]
         if p == "claude":
             if self.method == "token":
                 # It takes no address; the link goes to the phone or panel.
@@ -616,6 +702,9 @@ class LoginSession:
     async def _pump(self) -> None:
         try:
             while True:
+                if self._gemini_done():
+                    await self._finish(force=True)
+                    return
                 if self.pty and not self.pty.alive():
                     await asyncio.sleep(0.2)          # let the last output arrive
                     await self._drain_nowait()
@@ -639,6 +728,19 @@ class LoginSession:
         except Exception as exc:
             self.error = str(exc)[:200]
             await self._finish(force=True)
+
+    def _gemini_done(self) -> bool:
+        """Gemini's CLI does not end after signing in: it goes on into its own
+        screen. Its sign-in is done once it has written the token and, a moment
+        later, whose it is."""
+        if self.account.provider != "gemini" or self._candidate is None or self.done:
+            return False
+        creds = _cred_path(self._candidate)
+        try:
+            age = time.time() - creds.stat().st_mtime
+        except OSError:
+            return False
+        return (creds.parent / "google_accounts.json").exists() or age > 5
 
     async def _drain_nowait(self) -> None:
         while not self._queue.empty():
@@ -985,11 +1087,16 @@ class LoginSession:
 # subscription sees the same instructions, skills and MCP servers as the first.
 SHARED_CLAUDE = ["CLAUDE.md", "settings.json", "skills", "agents", "commands", "plugins"]
 SHARED_CODEX = ["config.toml", "AGENTS.md", "prompts", "skills"]
+# Not settings.json: an account's says which sign-in it uses.
+SHARED_GEMINI = ["GEMINI.md", "commands", "skills", "extensions"]
 
 
 def _link_shared(provider: str, home: Path) -> None:
     src_root = machine_home(provider)
-    names = SHARED_CLAUDE if provider == "claude" else SHARED_CODEX
+    names = {"claude": SHARED_CLAUDE, "codex": SHARED_CODEX, "gemini": SHARED_GEMINI}[provider]
+    if provider == "gemini":
+        home = home / ".gemini"
+        home.mkdir(exist_ok=True)
     for name in names:
         src, dst = src_root / name, home / name
         if src.exists() and not dst.exists():
@@ -1024,7 +1131,7 @@ def new_account(provider: str, label: str, aid: str | None = None) -> Account:
     """A new account. `aid` is the id it has on the admin's daemon when it is a
     sign-in shared from there (`divan-person account NAME --add`), so taking
     it back finds it; it is a path below, so only that one shape is taken."""
-    if provider not in ("claude", "codex"):
+    if provider not in LOGIN_METHODS:
         raise Err("unknown_provider", "unknown tool")
     if aid is not None and not re.fullmatch(rf"{provider}-[0-9a-f]{{6,16}}", aid):
         raise Err("bad_request", "not an account id")
@@ -1052,7 +1159,9 @@ def logout(acc: Account) -> None:
         acc.api_key = acc.key_expires_at = None
         refresh(acc)
         return
-    if acc.imported:
+    if acc.imported or acc.provider == "gemini":
+        # Gemini's CLI has no sign-out command, and revoking its token at
+        # Google would sign out every daemon it was shared with as well.
         forget_credentials(acc)
         return
     try:
@@ -1126,6 +1235,9 @@ def _cred_written_at(acc: Account) -> float | None:
 
 
 def _cred_path(acc: Account) -> Path:
+    if acc.provider == "gemini":
+        root = Path(acc.home) / ".gemini" if acc.home else machine_home("gemini")
+        return root / "oauth_creds.json"
     if acc.provider == "claude":
         root = Path(acc.home) if acc.home else machine_home("claude")
         return root / ".credentials.json"
@@ -1404,6 +1516,8 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         raise Err("wrong_provider", "that sign-in is not a Claude sign-in")
     if acc.provider == "codex" and "tokens" not in blob and "OPENAI_API_KEY" not in blob:
         raise Err("wrong_provider", "that sign-in is not a Codex sign-in")
+    if acc.provider == "gemini" and not isinstance(blob.get("refresh_token"), str):
+        raise Err("wrong_provider", "that sign-in is not a Gemini sign-in")
     _install_credentials(acc, blob)
     acc.api_key = None
     acc.expected_email = None
@@ -1439,6 +1553,8 @@ def _install_credentials(acc: Account, blob: dict) -> None:
     # The CLI prefers Keychain to the file, even when it names another login.
     # Install the file before removing that item; a failed write must leave
     # the active login alone. If removal fails, restore the previous file too.
+    if acc.provider == "gemini":
+        _write_gemini_settings(acc)
     service = keychain_service(acc)
     if acc.provider != "claude" or not _keychain_exists(service):
         _write_credentials(acc, blob)
@@ -1626,6 +1742,10 @@ def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
     """Ask the CLI to actually talk to the service. `auth status` only reads a
     local file, so it reports a revoked or rotated token as a healthy login;
     only a real round-trip proves a copied sign-in works."""
+    if acc.provider == "gemini":
+        # Nothing short of a model turn tells a revoked Google token from a
+        # good one, and that spends the plan; the first turn is the check.
+        return (True, "") if refresh(acc).logged_in else (False, "no Google sign-in was found")
     try:
         cli = tools.find_cli(acc.provider)
         if not cli:
@@ -1653,7 +1773,9 @@ def verify_signed_in(acc: Account, timeout: int = 90) -> tuple[bool, str]:
 # daemon hands a token sign-in to theirs through the root helper the admin may
 # run without a password. Only a token or key Divan keeps can go: a browser
 # sign-in's refresh token is single-use, and two daemons holding copies of one
-# sign each other out (see "moving a sign-in" above).
+# sign each other out (see "moving a sign-in" above). Gemini's Google sign-in
+# is the exception: Google's refresh token stays valid across renewals, so its
+# copies work side by side (`google_refresh_token`).
 
 #: The helper, through a sudo that may not ask for a password: a person's
 #: daemon has no such rule, so there it fails, and that is the whole test of
