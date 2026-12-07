@@ -672,7 +672,7 @@ def test_a_call_never_runs_on_a_key_that_bills_per_call(tmp_path, monkeypatch):
         server._account = lambda account_id, provider: SimpleNamespace(env=lambda: {"ACCOUNT": account_id})
         server._default_metered = lambda provider: True
 
-        async def unmetered(provider):
+        async def unmetered(provider, exclude=frozenset()):
             return subscription
         server._unmetered_account = unmetered
 
