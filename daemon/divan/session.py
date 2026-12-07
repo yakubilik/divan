@@ -1221,7 +1221,21 @@ class ChatSession:
                             {scope: self.db.last_tool_use(self.chat_id, hermes.written_by(scope))
                              for scope in hermes.WRITES})
         if scopes:
-            self._reviewing = asyncio.create_task(self._review(self.provider, brain, scopes))
+            notes = self._shared_notes() if "memory" in scopes else None
+            self._reviewing = asyncio.create_task(self._review(self.provider, brain, scopes, notes))
+
+    def _shared_notes(self) -> dict | None:
+        """Where this chat's memory review may leave a note for everybody on
+        the product it is filed under (`hermes.shared_notes`): only on a
+        shared Mac whose daemon names the inbox (`memory_inbox`), and only for
+        one of the company's products."""
+        inbox = self.cfg.memory_inbox
+        if not inbox:
+            return None
+        chat = self.db.get_chat(self.chat_id)
+        pid = (chat or {}).get("project_id")
+        product = self.db.divan.get_project(pid) if pid else None
+        return hermes.shared_notes(inbox, bool(self.cfg.board_home), product)
 
     def _note_skills(self) -> None:
         """Ask Hermes, off the turn's path, whether the chat's skills changed
@@ -1254,12 +1268,12 @@ class ChatSession:
         except Exception:
             log.exception("skills note of chat %s failed", self.chat_id)
 
-    async def _review(self, provider, brain, scopes: set[str]) -> None:
+    async def _review(self, provider, brain, scopes: set[str], notes: dict | None = None) -> None:
         try:
             if self.naming_env is not None and self.naming_env({
                     "provider": provider.name, "account_id": provider.cfg.account_id}) is None:
                 return
-            actions = await hermes.review(provider, brain, scopes)
+            actions = await hermes.review(provider, brain, scopes, notes)
             # Not through `emit`: a note about the chat is not something
             # happening in it, and does not bring an archived chat back.
             if self.db.get_chat(self.chat_id) is not None:
