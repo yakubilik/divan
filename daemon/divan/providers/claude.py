@@ -1092,6 +1092,12 @@ class ClaudeProvider(Provider):
                         # only says so if none of that works.
                         auth_failed = True
                         continue
+                    if not parent and getattr(msg, "error", None) == "rate_limit":
+                        # "You've hit your weekly limit", written as a reply.
+                        # Kept off the timeline for the same reason: the pool
+                        # hands the turn to another sign-in, and when nothing
+                        # takes it the session shows the result's own error.
+                        continue
                     if parent:
                         for block in msg.content or []:
                             if isinstance(block, TextBlock) and block.text.strip():
