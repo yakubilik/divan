@@ -1,11 +1,12 @@
-import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, View, useWindowDimensions } from 'react-native';
+import React, { useCallback } from 'react';
+import { ActivityIndicator, Image, Pressable, TextInput, View, useWindowDimensions } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../src/store';
 import { useColors } from '../src/theme';
 import { errText, type Key } from '../src/i18n';
-import { Icon, Text, TextInput } from '../src/components/ui';
+import { Icon, Text } from '../src/components/ui';
+import { HIDDEN } from '../src/components/handover';
 import { useHandover } from '../src/use-handover';
 
 /** A handover full screen: the captcha box alone, or a sign-in or code page,
@@ -13,9 +14,11 @@ import { useHandover } from '../src/use-handover';
  *  chat's card, and for a check the computer's own sign-in hit (no chat), a
  *  login or a code page included: titled for it, a password hidden as typed.
  *
- *  The frames and the touches are the card's own (src/use-handover.ts):
- *  the daemon (captcha.py) sends the region a few times a second, and a touch
- *  here goes back as the same touch at the same spot of it.
+ *  The frames, the touches and the keys are the card's own
+ *  (src/use-handover.ts): the daemon (captcha.py) sends the region a few
+ *  times a second, a touch here goes back as the same touch at the same spot
+ *  of it, and a tap on a field opens the keyboard, whose keys go to the page
+ *  as they are pressed.
  *
  *  The screen closes itself when the daemon says it is over; Done and Give up
  *  are for when the page does not say so on its own. */
@@ -29,7 +32,6 @@ export default function CaptchaScreen() {
   const t = useT();
   const conn = useStore((s) => s.conn);
   const win = useWindowDimensions();
-  const [text, setText] = useState('');
 
   const end = useCallback(() => {
     setTimeout(() => { if (router.canGoBack()) router.back(); }, 1400);
@@ -55,9 +57,8 @@ export default function CaptchaScreen() {
   let dh = frame ? (maxW * frame.h) / frame.w : 0;
   if (frame && dh > maxH) { dh = maxH; dw = (maxH * frame.w) / frame.h; }
 
-  const key = (k: string) => v.send([{ type: 'key', key: k }]);
-  const keyChip = (label: string, k: string) => (
-    <Pressable key={k} onPress={() => key(k)}
+  const keyChip = (label: string, onPress: () => void) => (
+    <Pressable key={label} onPress={onPress}
       style={({ pressed }) => [{ paddingHorizontal: 12, height: 32, borderRadius: 16, justifyContent: 'center', backgroundColor: '#2c2c2e' },
                                pressed && { opacity: 0.5 }]}>
       <Text style={{ color: '#fff', fontSize: 13, fontWeight: '600' }}>{label}</Text>
@@ -97,6 +98,10 @@ export default function CaptchaScreen() {
               <View pointerEvents="none" style={{ position: 'absolute', left: frame.focus.x * dw - 3, top: frame.focus.y * dh - 3,
                 width: frame.focus.w * dw + 6, height: frame.focus.h * dh + 6, borderRadius: 6, borderWidth: 2, borderColor: c.accent }} />
             )}
+            <TextInput {...v.keys} secureTextEntry={secret} accessibilityLabel={t('hoKeyboard')}
+              textContentType={reason === 'code' ? 'oneTimeCode' : secret ? 'password' : reason === 'login' ? 'username' : 'none'}
+              autoComplete={reason === 'code' ? 'one-time-code' : secret ? 'current-password' : 'off'}
+              pointerEvents="none" style={HIDDEN} />
           </View>
         ) : (
           <View style={{ alignItems: 'center', gap: 10 }}>
@@ -111,21 +116,9 @@ export default function CaptchaScreen() {
           {!!v.error && <Text style={{ color: '#f88', fontSize: 12 }}>{v.error}</Text>}
           <Text style={{ color: '#999', fontSize: 12, textAlign: 'center' }}>{t(hint)}</Text>
           <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'center' }}>
-            {page && keyChip(t('hoTab'), 'Tab')}
-            {keyChip(t('hoEnter'), 'Enter')}
-            {keyChip(t('hoErase'), 'Backspace')}
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-            <TextInput value={text} onChangeText={setText} autoCapitalize="none" autoCorrect={false} spellCheck={false}
-              placeholder={t(reason === 'code' ? 'hoCodeField' : secret ? 'hoPassword' : 'capType')}
-              secureTextEntry={secret} maxLength={1024} placeholderTextColor="#777"
-              textContentType={reason === 'code' ? 'oneTimeCode' : secret ? 'password' : reason === 'login' ? 'username' : 'none'}
-              style={{ flex: 1, height: 40, borderRadius: 10, paddingHorizontal: 12, color: '#fff', backgroundColor: '#1c1c1e' }} />
-            <Pressable disabled={!text} onPress={() => { v.send([{ type: 'text', text }]); setText(''); }}
-              style={({ pressed }) => [{ paddingHorizontal: 14, height: 40, borderRadius: 10, justifyContent: 'center',
-                                         backgroundColor: '#2c2c2e' }, (pressed || !text) && { opacity: 0.5 }]}>
-              <Text style={{ color: '#fff', fontSize: 14, fontWeight: '600' }}>{t('capSend')}</Text>
-            </Pressable>
+            {page && keyChip(t('hoTab'), () => v.send([{ type: 'key', key: 'Tab' }]))}
+            {keyChip(t('hoKeyboard'), v.type)}
+            {keyChip(t('hoPaste'), v.paste)}
           </View>
         </View>
       )}

@@ -1,0 +1,421 @@
+/** A handover: an agent's browser stopped at a captcha, a site's sign-in page
+ *  or a page asking for a code, and the person does that part by hand, here
+ *  (daemon captcha.py, `divan handover`; docs/PROTOCOL.md *Handovers*).
+ *
+ *  The phone's card and full screen (`app/src/components/handover.tsx`,
+ *  `app/app/captcha.tsx`, `app/src/use-handover.ts`) at the panel's size, on
+ *  the same calls: frames are asked for one at a time, each view under a
+ *  `viewer` key of its own, and what the person does goes back as the
+ *  daemon's actions, in 0..1 across the region the frame showed.
+ *
+ *   - a click (or a tap) is a tap, a drag keeps its timing (a slider reads how
+ *     the hand moved);
+ *   - the wheel scrolls the page, and so does a finger swiped over a sign-in
+ *     or a code page; over a captcha a finger drags, as on the phone;
+ *   - the keys go to the page as they are pressed, through a field of our own
+ *     that nobody sees (`typedActions`): a click on the picture gives it the
+ *     keyboard, on a phone too for a sign-in or a code page, where a tap is
+ *     for a field. Paste goes the same way.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { clientFor, onAnyEvent, useFleet } from '../lib/fleet';
+import { capPoints, inputQueue, typedActions, type CapPoint } from '../lib/captcha';
+import type { Item } from '../lib/timeline';
+import { errText, t, type Key } from '../lib/i18n';
+import { C, R } from '../lib/theme';
+import { Btn, Chip, Icon, P, Spinner, mono } from '../ui/kit';
+import { Modal, ModalHead } from './Modal';
+
+const TAP_SLOP = 6;
+
+export type HandoverReason = 'captcha' | 'login' | 'code';
+export const reasonOf = (raw?: string | null): HandoverReason => (raw === 'login' || raw === 'code' ? raw : 'captcha');
+
+export const HO_TITLE: Record<HandoverReason, Key> = { captcha: 'hoCaptcha', login: 'hoLogin', code: 'hoCode' };
+const HINT: Record<HandoverReason, Key> = { captcha: 'capHint', login: 'hoLoginHint', code: 'hoCodeHint' };
+const ICON: Record<HandoverReason, string> = { captcha: P.shield, login: P.key, code: P.key };
+
+/** Where the page is, said short: its host, else its title. */
+export function where(url?: string, title?: string): string {
+  const m = /^[a-z]+:\/\/([^/:?#]+)/i.exec(url ?? '');
+  return m?.[1] ?? (title ?? '');
+}
+
+interface Frame {
+  uri: string; w: number; h: number; frame: number;
+  /** login or code; absent for a captcha. */
+  reason?: string;
+  /** The field with the focus, 0..1 across the frame, and whether it takes a
+   *  password. Never what is in it. */
+  focus?: { x: number; y: number; w: number; h: number; secret: boolean } | null;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The live half: frames in, actions out, and how it ended. */
+function useHandover(hostKey: string, id: string, rpc: 'handover' | 'captcha', width: number,
+                     onEnd?: (state: string) => void) {
+  const online = useFleet((s) => s.hosts[hostKey]?.status === 'online');
+  const [frame, setFrame] = useState<Frame | null>(null);
+  const [ended, setEnded] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const endedRef = useRef(false);
+  const frameRef = useRef<Frame | null>(null);
+  const onEndRef = useRef(onEnd);
+  onEndRef.current = onEnd;
+
+  const end = useCallback((state: string) => {
+    if (endedRef.current) return;
+    endedRef.current = true;
+    setEnded(state);
+    onEndRef.current?.(state);
+  }, []);
+
+  useEffect(() => {
+    if (!online || !id || !width || endedRef.current) return undefined;
+    let gone = false;
+    const px = Math.min(1100, Math.round(width * (window.devicePixelRatio || 1)));
+    // A name for this run of asking, new every time it starts: a view that
+    // has just appeared has no picture, even of a page that sits still.
+    const viewer = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    void (async () => {
+      while (!gone && !endedRef.current) {
+        // A tab nobody is looking at asks for nothing.
+        if (document.hidden) { await sleep(1000); continue; }
+        try {
+          const r: any = await clientFor(hostKey)?.call(`${rpc}.frame`, { id, width: px, viewer });
+          if (gone) return;
+          if (r?.state && r.state !== 'open') { end(r.state); return; }
+          if (r?.jpeg) {
+            const f: Frame = { uri: `data:image/jpeg;base64,${r.jpeg}`, w: r.w, h: r.h, frame: r.frame,
+                               focus: r.focus ?? null, ...(r.reason ? { reason: String(r.reason) } : {}) };
+            frameRef.current = f;
+            setFrame(f);
+            setError(null);
+          }
+        } catch (e: any) {
+          if (gone) return;
+          if (e?.code === 'no_captcha') { end('gone'); return; }
+          setError(errText(e?.code, e?.message));
+          await sleep(1000);
+        }
+        await sleep(120);
+      }
+    })();
+    return () => { gone = true; };
+  }, [online, hostKey, id, rpc, width, end]);
+
+  // The daemon says when it is over; the older event is the one both kinds of
+  // daemon send.
+  useEffect(() => onAnyEvent((k, ev) => {
+    const d: any = ev.data;
+    if (k === hostKey && ev.event === 'captcha' && d?.id === id && d?.what === 'closed') end(d.state);
+  }), [hostKey, id, end]);
+
+  const queue = useMemo(() => inputQueue(
+    (actions, f) => clientFor(hostKey)?.call(`${rpc}.input`, { id, actions, frame: f }) ?? Promise.reject({ code: 'offline' }),
+    (e: any) => setError(errText(e?.code, e?.message))), [hostKey, id, rpc]);
+  const send = useCallback((actions: any[]) => queue(actions, frameRef.current?.frame), [queue]);
+
+  const finish = useCallback((cancel: boolean) => {
+    clientFor(hostKey)?.call(`${rpc}.finish`, { id, cancel }).catch(() => {});
+    end(cancel ? 'cancelled' : 'solved');
+  }, [hostKey, id, rpc, end]);
+
+  return { frame, ended, error, send, finish };
+}
+
+/** The page, live, with the way out under it. */
+export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, full = false, onEnd, onExpand, onOpenChat }: {
+  hostKey: string; id: string;
+  /** `handover` in a chat; `captcha` for a check the computer's own sign-in hit. */
+  rpc?: 'handover' | 'captcha';
+  reason?: string;
+  /** The larger view: as tall as the window allows, and the wheel is the
+   *  page's without a click first. */
+  full?: boolean;
+  onEnd?: (state: string) => void;
+  onExpand?: () => void;
+  /** The chat it is in, from over the screen. */
+  onOpenChat?: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const pic = useRef<HTMLDivElement>(null);
+  const keys = useRef<HTMLInputElement>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return undefined;
+    const size = () => setWidth(el.clientWidth);
+    size();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(size);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // Frames are asked for at a width rounded up, so a window being dragged
+  // wider does not start a new view for every pixel.
+  const v = useHandover(hostKey, id, rpc, Math.ceil(width / 160) * 160, onEnd);
+  const f = v.frame;
+  const reason = reasonOf(given || f?.reason);
+  const secret = reason === 'login' && !!f?.focus?.secret;
+  const sendRef = useRef(v.send);
+  sendRef.current = v.send;
+
+  // The keys: what the hidden field holds since the page's field was clicked,
+  // so the next change can be told apart from it (captcha.ts `typedActions`).
+  const typed = useRef('');
+  const [typing, setTyping] = useState(false);
+  const clearKeys = () => {
+    typed.current = '';
+    if (keys.current) keys.current.value = '';
+  };
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // Keys belong to the page, not to the panel's own shortcuts.
+    e.stopPropagation();
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      // The page is told Tab, never Shift+Tab: going back is a click.
+      if (!e.shiftKey) v.send([{ type: 'key', key: e.key }]);
+      clearKeys();
+    } else if (e.key === 'Backspace' && !e.currentTarget.value) {
+      // Nothing typed here yet, so no change will tell of it: it deletes
+      // what the page's field held before.
+      v.send([{ type: 'key', key: 'Backspace' }]);
+    } else if (e.key === 'Escape') {
+      e.currentTarget.blur();
+    } else if (/^(Arrow|Home$|End$|Page)/.test(e.key)) {
+      // The caret stays at the end, where every change is read.
+      e.preventDefault();
+    }
+  };
+  const paste = () => {
+    navigator.clipboard?.readText?.().then((text) => v.send(typedActions('', text))).catch(() => {});
+  };
+
+  // The wheel over the page scrolls it, gathered for a tenth of a second so a
+  // trackpad's stream is a few calls. In the chat only once the page has
+  // been clicked: until then the wheel is the chat's.
+  const wheelOwned = useRef(full);
+  wheelOwned.current = full || typing;
+  const hasFrame = !!f;
+  useEffect(() => {
+    const el = pic.current;
+    if (!el) return undefined;
+    let acc = { dx: 0, dy: 0, x: 0.5, y: 0.5 };
+    let timer = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (!wheelOwned.current) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? r.height : 1;
+      acc = { dx: acc.dx + e.deltaX * k, dy: acc.dy + e.deltaY * k,
+              x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+      if (timer) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        const a = acc;
+        acc = { dx: 0, dy: 0, x: a.x, y: a.y };
+        sendRef.current([{ type: 'scroll', x: a.x, y: a.y, dx: Math.round(a.dx), dy: Math.round(a.dy) }]);
+      }, 100);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => { el.removeEventListener('wheel', onWheel); clearTimeout(timer); };
+  }, [hasFrame]);
+
+  const pts = useRef<CapPoint[] | null>(null);
+  const at = (e: React.PointerEvent<HTMLDivElement>): CapPoint => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, Date.now()];
+  };
+  const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    // No text selection, no picture dragged out, and a finger held by the
+    // picture rather than scrolling what is around it (`touchAction`).
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pts.current = [at(e)];
+  };
+  const onUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const got = pts.current;
+    pts.current = null;
+    if (!got || !f) return;
+    got.push(at(e));
+    const r = e.currentTarget.getBoundingClientRect();
+    let out = capPoints(got, r.width, r.height, TAP_SLOP);
+    if (!out) return;
+    // A finger swiped over a page is a scroll there, as in a phone's own
+    // browser; over a captcha it stays a drag, for a slider.
+    if (out.type === 'drag' && e.pointerType !== 'mouse' && reason !== 'captcha') {
+      const [x0, y0] = got[0];
+      const [x1, y1] = got[got.length - 1];
+      out = { type: 'scroll', x: x0, y: y0, dx: Math.round((x0 - x1) * f.w), dy: Math.round((y0 - y1) * f.h) };
+    }
+    v.send([out]);
+    if (out.type !== 'tap') return;
+    // A click is a new place to type. A mouse has a keyboard beside it; on a
+    // touch screen the keyboard comes up for a page's field, while a
+    // captcha's taps are mostly on pictures and Keyboard brings it.
+    clearKeys();
+    if (e.pointerType === 'mouse' || reason !== 'captcha') keys.current?.focus({ preventScroll: true });
+  };
+
+  if (v.ended) {
+    return (
+      <div role="status" style={{ padding: '18px 0', textAlign: 'center', fontSize: 14, color: C.mute }}>
+        {v.ended === 'solved' ? t('capSolved') : t('capClosed')}
+      </div>
+    );
+  }
+
+  // The picture as large as it may be, at the region's own shape: in the
+  // chat, short enough that the card's buttons are on screen with it.
+  const maxH = Math.max(240, full ? window.innerHeight - 320 : Math.min(460, window.innerHeight * 0.45));
+  let dw = width;
+  let dh = f ? (width * f.h) / Math.max(1, f.w) : 160;
+  if (f && dh > maxH) { dh = maxH; dw = (maxH * f.w) / f.h; }
+
+  return (
+    <div data-handover={id} style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+      <div ref={box} style={{
+        borderRadius: R.btn, overflow: 'hidden', background: '#000', minHeight: 120,
+        display: 'flex', justifyContent: 'center',
+        outline: typing ? `2px solid ${C.accent}` : 'none', outlineOffset: 2,
+      }}>
+        {f ? (
+          <div ref={pic} data-handover-page="" aria-label={t(HO_TITLE[reason])}
+            onPointerDown={onDown} onPointerMove={(e) => { if (pts.current) pts.current.push(at(e)); }}
+            onPointerUp={onUp} onPointerCancel={() => { pts.current = null; }}
+            style={{ position: 'relative', width: dw, height: dh, cursor: 'pointer', touchAction: 'none',
+                     userSelect: 'none', WebkitUserSelect: 'none' }}>
+            <img src={f.uri} alt="" draggable={false}
+              style={{ display: 'block', width: dw, height: dh, pointerEvents: 'none' }} />
+            {!!f.focus && (
+              <div aria-hidden="true" style={{
+                position: 'absolute', left: f.focus.x * dw - 3, top: f.focus.y * dh - 3,
+                width: f.focus.w * dw + 6, height: f.focus.h * dh + 6, borderRadius: 6,
+                border: `2px solid ${C.accent}`, pointerEvents: 'none',
+              }} />
+            )}
+            {/* What the keyboard types into: there, focusable, never seen.
+                16px, or a phone zooms the page in when it takes the focus. */}
+            <input ref={keys} data-handover-keys="" aria-label={t('hoKeyboard')}
+              type={secret ? 'password' : 'text'} defaultValue=""
+              autoComplete={reason === 'code' ? 'one-time-code' : secret ? 'current-password' : 'off'}
+              autoCapitalize="off" autoCorrect="off" spellCheck={false} enterKeyHint="enter"
+              onFocus={() => { clearKeys(); setTyping(true); }} onBlur={() => setTyping(false)}
+              onChange={(e) => {
+                const now = e.currentTarget.value;
+                const acts = typedActions(typed.current, now);
+                typed.current = now;
+                v.send(acts);
+              }}
+              onKeyDown={onKey}
+              style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, padding: 0, border: 0,
+                       opacity: 0, fontSize: 16, pointerEvents: 'none' }} />
+          </div>
+        ) : (
+          <div style={{ height: 160, display: 'flex', flexDirection: 'column', alignItems: 'center',
+                        justifyContent: 'center', gap: 8 }}>
+            <Spinner size={16} color="#FFFFFF" />
+            <span style={{ fontSize: 12, color: '#BBBBBB' }}>{t('capWaiting')}</span>
+          </div>
+        )}
+      </div>
+
+      {!!v.error && <div role="alert" style={{ fontSize: 12, color: C.danger }}>{v.error}</div>}
+      <div aria-live="polite" style={{ fontSize: 12, lineHeight: '17px', color: typing ? C.accent : C.mute }}>
+        {typing ? t('hoTyping') : t(HINT[reason])}
+      </div>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+        {reason !== 'captcha' && <Chip onClick={() => v.send([{ type: 'key', key: 'Tab' }])}>{t('hoTab')}</Chip>}
+        <Chip onClick={() => { clearKeys(); keys.current?.focus({ preventScroll: true }); }}>{t('hoKeyboard')}</Chip>
+        <Chip onClick={paste}>{t('hoPaste')}</Chip>
+        {!!onExpand && (
+          <Chip onClick={onExpand}><Icon path={P.expand} size={12} color={C.mute} />{t('hoExpand')}</Chip>
+        )}
+        <span style={{ flex: 1 }} />
+        {!!onOpenChat && <Btn kind="quiet" onClick={onOpenChat}>{t('approvalGoToTheChat')}</Btn>}
+        <Btn onClick={() => v.finish(true)}>{t('capGiveUp')}</Btn>
+        <Btn kind="primary" onClick={() => v.finish(false)}>{t('capDone')}</Btn>
+      </div>
+    </div>
+  );
+}
+
+/** The larger view, over the screen: Full screen from a card, and a handover
+ *  in a chat nobody has open (App.tsx), where `onOpenChat` goes to it. */
+export function HandoverSheet({ hostKey, id, reason, subtitle, onClose, onOpenChat }: {
+  hostKey: string; id: string; reason?: string; subtitle?: string;
+  onClose: () => void; onOpenChat?: () => void;
+}) {
+  const done = useRef(onClose);
+  done.current = onClose;
+  return (
+    <Modal width={980} onClose={onClose}>
+      <ModalHead title={t(HO_TITLE[reasonOf(reason)])} subtitle={subtitle} onClose={onClose} />
+      <div style={{ padding: '14px 20px 18px', overflowY: 'auto' }}>
+        <HandoverView hostKey={hostKey} id={id} reason={reason} full onOpenChat={onOpenChat}
+          onEnd={() => setTimeout(() => done.current(), 1400)} />
+      </div>
+    </Modal>
+  );
+}
+
+/** The one line a closed handover collapses to. */
+function closedLine(reason: HandoverReason, state: string): { key: Key; ok: boolean } {
+  if (state === 'done') return { key: reason === 'login' ? 'hoSignedIn' : reason === 'code' ? 'hoCodeIn' : 'hoSolved', ok: true };
+  if (state === 'timeout') return { key: 'hoTimedOut', ok: false };
+  if (state === 'dropped') return { key: 'hoDropped', ok: false };
+  return { key: 'hoGaveUp', ok: false };
+}
+
+/** The card in the chat, where the agent asked: the page while it waits, one
+ *  line once it is over. */
+export function HandoverCard({ hostKey, item }: { hostKey: string; item: Extract<Item, { kind: 'handover' }> }) {
+  const [over, setOver] = useState<string | null>(null);
+  const [full, setFull] = useState(false);
+  const reason = reasonOf(item.reason);
+  const place = where(item.url, item.title);
+  const done = item.closed ?? over;
+  const ended = (state: string) => setOver(state === 'solved' ? 'done' : state === 'timeout' ? 'timeout' : 'cancelled');
+
+  if (done) {
+    const line = closedLine(reason, done);
+    return (
+      <div data-handover-closed={done} style={{
+        marginRight: 32, display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px',
+        borderRadius: R.card, border: `1px solid ${C.border}`, background: C.surface,
+      }}>
+        <Icon path={line.ok ? P.check : P.x} size={14} color={line.ok ? C.ok : C.faint} />
+        <span style={{ fontSize: 13, fontWeight: 600, color: line.ok ? C.ok : C.mute }}>{t(line.key)}</span>
+        <span style={{ ...mono, fontSize: 11, color: C.faint, marginLeft: 'auto', overflow: 'hidden',
+                       textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{place}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div data-handover-card={item.handoverId} style={{
+      marginRight: 32, borderRadius: R.card, background: C.surface, border: `1px solid ${C.accentRing}`,
+      padding: 12, display: 'flex', flexDirection: 'column', gap: 10,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <Icon path={ICON[reason]} size={14} color={C.accent} />
+        <span style={{ fontSize: 13, fontWeight: 600, color: C.accent }}>{t(HO_TITLE[reason])}</span>
+        <span style={{ ...mono, fontSize: 12, color: C.mute, marginLeft: 'auto', overflow: 'hidden',
+                       textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{place}</span>
+      </div>
+      {/* One view at a time asks for frames: the larger one takes over. */}
+      {full ? (
+        <HandoverSheet hostKey={hostKey} id={item.handoverId} reason={reason} subtitle={place}
+          onClose={() => setFull(false)} />
+      ) : (
+        <HandoverView hostKey={hostKey} id={item.handoverId} reason={reason} onEnd={ended}
+          onExpand={() => setFull(true)} />
+      )}
+    </div>
+  );
+}

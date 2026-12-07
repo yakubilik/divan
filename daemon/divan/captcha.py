@@ -97,6 +97,8 @@ VIEWER_IDLE_S = 3.0
 #: The most text one input action may carry. A password manager's generated
 #: passwords run to 64 characters and more, a passphrase longer still.
 TEXT_MAX = 1024
+#: The most one scroll moves the page, in CSS pixels each way: a few screens.
+SCROLL_MAX = 3000
 
 #: What a person can be handed. A captcha is the box alone; the other two are
 #: the page, for the person's own sign-in details or a one-time code.
@@ -701,6 +703,12 @@ class Desk:
                              button="left", buttons=1)
                 await pg("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y,
                          button="left", buttons=0, clickCount=1)
+            elif kind == "scroll":
+                # The wheel, over the spot it was turned at: a consent page
+                # whose button is below the fold, from a desktop panel.
+                x, y = at((a.get("x", 0.5), a.get("y", 0.5)))
+                dx, dy = (max(-SCROLL_MAX, min(SCROLL_MAX, float(a.get(k) or 0))) for k in ("dx", "dy"))
+                await pg("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=dx, deltaY=dy)
             elif kind == "text":
                 text = str(a.get("text") or "")[:TEXT_MAX]
                 if text:

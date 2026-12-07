@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { PanResponder, PixelRatio, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { PanResponder, PixelRatio, type GestureResponderEvent, type LayoutChangeEvent,
+         type TextInput, type TextInputProps } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { client } from './ws';
-import { capPoints, type CapPoint } from './captcha';
+import { capPoints, inputQueue, typedActions, type CapPoint } from './captcha';
 
 /** The live half of a handover (daemon captcha.py, docs/PROTOCOL.md
  *  *Handovers*), shared by the card in the chat (components/handover.tsx)
@@ -21,7 +23,13 @@ import { capPoints, type CapPoint } from './captcha';
  *  on a phone that was sent that very picture a moment ago.
  *
  *  `rpc` is the request family: `handover` for a card (only a daemon that
- *  writes handover events has one), `captcha` for the older full screen. */
+ *  writes handover events has one), `captcha` for the older full screen.
+ *
+ *  Typing is live: the keyboard types into a field nobody sees (`keys`, drawn
+ *  by the view), and each key goes to the page as it is pressed, Backspace and
+ *  Enter included, with no box and no Send in between (captcha.ts
+ *  `typedActions`). A tap on a sign-in or a code page opens the keyboard by
+ *  itself; on a captcha, where most taps are on pictures, `type()` does. */
 
 const TAP_SLOP = 8;
 
@@ -51,6 +59,12 @@ export interface HandoverView {
   onLayout: (e: LayoutChangeEvent) => void;
   send: (actions: any[]) => void;
   finish: (cancel: boolean) => void;
+  /** Spread on a hidden TextInput inside the view: what the keyboard types. */
+  keys: TextInputProps & { ref: RefObject<TextInput | null> };
+  /** Opens the keyboard. */
+  type: () => void;
+  /** Types what is on the clipboard: a hidden field has no menu to paste from. */
+  paste: () => void;
 }
 
 export function useHandover(o: {
@@ -121,10 +135,10 @@ export function useHandover(o: {
     if (ev.event === 'captcha' && ev.data?.id === id && ev.data?.what === 'closed') end(ev.data.state);
   }), [id, end]);
 
-  const send = useCallback((actions: any[]) => {
-    client.call(`${rpc}.input`, { id, actions, frame: frameRef.current?.frame })
-      .catch((e: any) => setError(errorText.current(e)));
-  }, [id, rpc]);
+  const queue = useMemo(() => inputQueue(
+    (actions, frame) => client.call(`${rpc}.input`, { id, actions, frame }),
+    (e: any) => setError(errorText.current(e))), [id, rpc]);
+  const send = useCallback((actions: any[]) => queue(actions, frameRef.current?.frame), [queue]);
 
   const finish = useCallback((cancel: boolean) => {
     client.call(`${rpc}.finish`, { id, cancel }).catch(() => {});
@@ -141,6 +155,40 @@ export function useHandover(o: {
 
   const sendRef = useRef(send);
   sendRef.current = send;
+
+  // What the hidden field holds: the keys typed since the field on the page
+  // was tapped, so the next change can be told apart from them. Emptied with
+  // the field, on every tap, on Enter and whenever it gains the focus (iOS
+  // empties a password field that is typed into again after a pause, and
+  // that must not read as Backspaces).
+  const keysRef = useRef<TextInput | null>(null);
+  const typed = useRef('');
+  const clearKeys = useCallback(() => { typed.current = ''; keysRef.current?.clear(); }, []);
+  const type = useCallback(() => { clearKeys(); keysRef.current?.focus(); }, [clearKeys]);
+  const keys = useMemo(() => ({
+    ref: keysRef,
+    onFocus: clearKeys,
+    onChangeText: (v: string) => {
+      const acts = typedActions(typed.current, v);
+      typed.current = v;
+      sendRef.current(acts);
+    },
+    // A Backspace with nothing typed yet changes no text, so it is only seen
+    // here: it deletes what was in the page's field before.
+    onKeyPress: (e: any) => {
+      if (e.nativeEvent.key === 'Backspace' && !typed.current) sendRef.current([{ type: 'key', key: 'Backspace' }]);
+    },
+    onSubmitEditing: () => { sendRef.current([{ type: 'key', key: 'Enter' }]); clearKeys(); },
+    submitBehavior: 'submit' as const,
+    autoCapitalize: 'none' as const, autoCorrect: false, spellCheck: false, caretHidden: true,
+  }), [clearKeys]);
+  const paste = useCallback(() => {
+    Clipboard.getStringAsync().then((text) => sendRef.current(typedActions('', text))).catch(() => {});
+  }, []);
+  const typeRef = useRef(type);
+  typeRef.current = type;
+  const clearRef = useRef(clearKeys);
+  clearRef.current = clearKeys;
   const pts = useRef<CapPoint[]>([]);
   const pan = useRef<any>(null);
   if (!pan.current) {
@@ -171,10 +219,14 @@ export function useHandover(o: {
         if (!out) return;
         Haptics.selectionAsync().catch(() => {});
         sendRef.current([out]);
+        // A tap is a new place to type. On a sign-in or a code page (a frame
+        // the daemon names a reason for) the keyboard opens for it; on a
+        // captcha most taps are on pictures, and `type()` opens it.
+        if (out.type === 'tap') (frameRef.current?.reason ? typeRef.current : clearRef.current)();
       },
       onPanResponderTerminate: () => { pts.current = []; },
     });
   }
 
-  return { frame, ended, error, panHandlers: pan.current.panHandlers, onLayout, send, finish };
+  return { frame, ended, error, panHandlers: pan.current.panHandlers, onLayout, send, finish, keys, type, paste };
 }

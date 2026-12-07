@@ -4,8 +4,10 @@
  *   · the card is built from the chat's `handover.open` / `handover.closed`
  *     events and placed where the agent asked; once closed it is one line
  *     (solved / signed in / given up / dropped);
- *   · open, it shows the live frame, passes taps and typing to the page with
- *     `handover.frame` / `handover.input`, and hides a password as it is typed;
+ *   · open, it shows the live frame, passes taps to the page with
+ *     `handover.frame` / `handover.input`, and the keyboard's keys as they
+ *     are pressed, through a hidden field (no box, no Send) that is a
+ *     password field when the page's is;
  *   · while a finger is on the picture the chat list does not scroll;
  *   · the old bar over the chat is gone (no `captcha.list`, no banner);
  *   · a handover push opens the chat scrolled to the card, also when that
@@ -180,6 +182,9 @@ const checks = [];
 const ready = (async () => {
   R.words.real();
   const T = require(path.join(root, 'src/i18n.ts')).t;
+  // The field the keyboard types into, which nobody sees.
+  const keysOf = (node) => node.findAll((n) => typeof n.props?.onChangeText === 'function'
+    && n.props.accessibilityLabel === T('hoKeyboard'))[0];
 
   // ── 1 · the timeline ─────────────────────────────────────────────────────
   {
@@ -201,9 +206,9 @@ const ready = (async () => {
   {
     stand();
     const page = R.render('dark', h(Conversation, { id: 'c1' }));
-    checks.push(['chat: an open login handover is a card in the thread, with its title, its site and a field to type in',
-      page.includes(T('hoLogin').toUpperCase()) && page.includes('shop.example')
-      && page.includes(`data-placeholder="${T('capType')}"`) && page.includes(T('hoTab')) && page.includes(T('hoExpand'))]);
+    checks.push(['chat: an open login handover is a card in the thread, with its title, its site and keys, not a box to type in',
+      page.includes(T('hoLogin').toUpperCase()) && page.includes('shop.example') && page.includes(T('hoKeyboard'))
+      && page.includes(T('hoPaste')) && page.includes(T('hoTab')) && page.includes(T('hoExpand')) && !page.includes('Type the text')]);
     checks.push(['chat: a closed one is a single line saying how it ended',
       page.includes('Captcha solved') && !page.includes(T('hoCaptcha').toUpperCase())]);
     checks.push(['chat: a turn waiting on a handover does not also say it is working',
@@ -234,21 +239,26 @@ const ready = (async () => {
     checks.push([`live: the open card asks handover.frame for its own handover only and draws the picture (${asked.length} asks)`,
       asked.length >= 1 && !WS.calls.some(([t, d]) => t.endsWith('.frame') && d.id === 'hc')
       && pics.includes('data:image/jpeg;base64,AAAA')]);
-    const field = card().findAll((n) => typeof n.props?.onChangeText === 'function' && n.props.maxLength)[0];
-    checks.push(['live: a password field focused on the page makes the card\'s field secure, autofill-able and long enough for a paste',
-      field.props.secureTextEntry === true && field.props.textContentType === 'password' && field.props.maxLength >= 1000
-      && field.props.placeholder === T('hoPassword')]);
-    await act(async () => { field.props.onChangeText('hunter2-long-password'); });
-    const fieldNow = card().findAll((n) => typeof n.props?.onChangeText === 'function' && n.props.maxLength)[0];
-    await act(async () => { fieldNow.props.onSubmitEditing(); });
+    const field = keysOf(card());
+    checks.push(['live: a password field focused on the page makes the hidden field secure and autofill-able, unseen, and whole for a paste',
+      !!field && field.props.secureTextEntry === true && field.props.textContentType === 'password' && !field.props.maxLength
+      && !field.props.placeholder && field.props.style?.opacity === 0]);
+    // As a phone sends them: a key press first, then the change it made.
+    const press = async (key, text) => {
+      await act(async () => { keysOf(card()).props.onKeyPress({ nativeEvent: { key } }); });
+      if (text != null) await act(async () => { keysOf(card()).props.onChangeText(text); });
+    };
+    await press('h', 'h');
+    await press('2', 'h2');
+    await press('Backspace', 'h');
+    await act(async () => { keysOf(card()).props.onSubmitEditing(); });
+    await press('Backspace');
     await act(async () => { byLabel({ root: card() }, T('hoTab'))[0].props.onPress(); });
+    await flush();
     const inputs = WS.calls.filter(([t]) => t === 'handover.input');
-    checks.push(['live: what is typed in the card goes to the page as text on the frame it was typed over, and Tab as a key',
-      inputs.length === 2 && inputs[0][1].id === 'hl' && inputs[0][1].frame === 7
-      && JSON.stringify(inputs[0][1].actions) === JSON.stringify([{ type: 'text', text: 'hunter2-long-password' }])
-      && inputs[1][1].actions[0].key === 'Tab']);
-    const after = card().findAll((n) => typeof n.props?.onChangeText === 'function' && n.props.maxLength)[0];
-    checks.push(['live: the field is emptied once sent', after.props.value === '']);
+    const typed = inputs.flatMap(([, d]) => d.actions.map((a) => a.text ?? a.key));
+    checks.push([`live: each key reaches the page as it is pressed, a Backspace with nothing typed too, on the frame it was typed over (${typed.join(',')})`,
+      typed.join(',') === 'h,2,Backspace,Enter,Backspace,Tab' && inputs.every(([, d]) => d.id === 'hl' && d.frame === 7)]);
 
     // A finger on the picture: the list stops scrolling until it lifts.
     const pic = card().findAll((n) => typeof n.props?.onTouchStart === 'function')[0];
@@ -330,7 +340,7 @@ const ready = (async () => {
     await flush();
     await wait(300);
     const fullWords = strings(full.toJSON()).join(' ');
-    const fullField = full.root.findAll((n) => typeof n.props?.onChangeText === 'function' && n.props.maxLength)[0];
+    const fullField = keysOf(full.root);
     checks.push([`views: Full screen over the card draws the same still page, not "${T('capWaiting')}"`,
       picsOf(full.root).includes('data:image/jpeg;base64,AAAA') && !fullWords.includes(T('capWaiting'))]);
     checks.push(['views: …titled for a sign-in, the password field masked, with the next-field key',
@@ -379,7 +389,7 @@ const ready = (async () => {
       await flush();
       await wait(300);
       const w = strings(scr.toJSON()).join(' ');
-      const f = scr.root.findAll((n) => typeof n.props?.onChangeText === 'function' && n.props.maxLength)[0];
+      const f = keysOf(scr.root);
       checks.push([`full screen, no chat, reason ${label}: titled "${T('hoLoginTitle')}", password masked, next-field key`,
         w.includes(T('hoLoginTitle')) && !w.includes(T('capTitle')) && f?.props.secureTextEntry === true
         && f.props.textContentType === 'password' && w.includes(T('hoTab'))]);

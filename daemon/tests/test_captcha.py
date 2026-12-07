@@ -63,6 +63,17 @@ def test_a_drag_is_pressed_moved_and_released():
     asyncio.run(run())
 
 
+
+def test_a_scroll_turns_the_wheel_inside_the_box_and_no_further():
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 100, "w": 800, "h": 600})
+        await desk.input("c1", [{"type": "scroll", "x": 0.5, "y": 2, "dx": 0, "dy": 99999}], 1)
+        (m, p), = c.page.sent
+        assert (m, p["type"], p["x"], p["y"]) == ("Input.dispatchMouseEvent", "mouseWheel", 400, 700)
+        assert (p["deltaX"], p["deltaY"]) == (0, captcha.SCROLL_MAX)
+    asyncio.run(run())
+
 def test_finish_tells_once_and_input_is_refused_after():
     async def run():
         told = []
