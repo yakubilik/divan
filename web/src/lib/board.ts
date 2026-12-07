@@ -28,16 +28,17 @@
  *  Held without a browser by `scripts/test-board.mjs`.
  */
 import type {
-  BoardItem, BoardPriority, BoardProject, BoardSnapshot, BoardYou, DivanColumn,
+  BoardEvent, BoardItem, BoardItemDetail, BoardPriority, BoardProject, BoardSnapshot, BoardYou, DivanColumn,
 } from './protocol';
 import type { MergedCard, MergedProject } from './divan';
 import { stuck, waiting } from './divan';
-import { executorWord, type Ago } from './overview';
+import { clock, executorWord, type Ago } from './overview';
 import { executorFace, idOf } from './sessions';
-import { EXECUTORS, STATE_TONE, type State, type Tone } from './theme';
+import { EXECUTORS, STATE_MARK, STATE_TONE, type State, type Tone } from './theme';
 import { short } from './compose';
 import { day } from './project';
-import { t as tl, type Key } from './i18n';
+import { question } from './ticket';
+import { locale, t as tl, type Key } from './i18n';
 
 /** Where a card has been put but the machine has not said so yet, by card id. */
 export type Moves = Record<string, DivanColumn>;
@@ -368,6 +369,40 @@ export function mayMove(you: BoardYou, item: BoardItem): boolean {
  *  Done whatever column it is in, so there is nowhere to drop it. */
 export const mayLift = (you: BoardYou, item: BoardItem): boolean => !item.cancelled && mayMove(you, item);
 
+/** What an open item offers this caller: the daemon's rules again, so that
+ *  nothing is drawn that would only be refused. */
+export interface BoardControls {
+  /** The state is a choice. */
+  move: boolean;
+  /** Priority and labels are… */
+  edit: boolean;
+  /** …and who has it: an item with a ticket in the queue stays the agent's. */
+  assign: boolean;
+  /** The answers and the reply box. */
+  answer: boolean;
+  /** Approve and Reject, on a request nobody has decided. */
+  decide: boolean;
+  /** The ticket's own page, which is the admin's. */
+  expand: boolean;
+  /** Whose turn it is, for everybody whose turn it is not. */
+  waitingFor: string | null;
+}
+
+export function controls(board: Pick<BoardSnapshot, 'you' | 'admin' | 'projects'>, item: BoardItem): BoardControls {
+  const { you, admin, projects } = board;
+  const edit = mayMove(you, item);
+  const agent = item.assignee?.kind === 'agent';
+  return {
+    move: mayLift(you, item), edit, assign: edit && item.ticket == null,
+    answer: you.admin && item.asking,
+    decide: you.admin && item.request_state === 'new',
+    // What has no ticket yet is read on its product's page, and the holding
+    // place has none.
+    expand: you.admin && agent && (item.ticket != null || projects.some((p) => p.id === item.project_id && !p.hidden)),
+    waitingFor: !you.admin && needsSomebody(item) ? admin.name : null,
+  };
+}
+
 /** Where an item this caller writes down lands: the daemon puts anybody's but
  *  the admin's in the Backlog. */
 export const landsIn = (you: BoardYou, wanted: BoardState): BoardState => (you.admin ? wanted : 'ice_box');
@@ -377,6 +412,157 @@ export const landsIn = (you: BoardYou, wanted: BoardState): BoardState => (you.a
  *  this file carries none of them. */
 export const isEnglish = (title: string): boolean => (
   !/[\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc]/.test(title));
+
+// ── an open item ────────────────────────────────────────────────────────────
+
+/** What the agent is asking on an item and the answers its words offer, read as
+ *  every other page reads them. Null while it is not asking. */
+export function asked(item: BoardItem, detail: BoardItemDetail | null): { text: string; answers: string[] } | null {
+  if (!item.asking || !detail?.question) return null;
+  return question({ agent_status: 'asking', agent_detail: detail.question.text, title: item.title, ustabasi_id: item.ticket }, null);
+}
+
+/** The question that is drawn. One that was answered from somewhere else stays
+ *  while there is a reply half written under it: taking it away would take the
+ *  words with it. */
+export const askedNow = <Q,>(now: Q | null, had: Q | null, reply: string): Q | null => now ?? (reply.trim() ? had : null);
+
+/** A person's words with the https addresses in them apart. Nothing else is
+ *  read out of them, and an address is drawn exactly as it is followed. */
+export function linked(text: string): { text: string; href?: string }[] {
+  const out: { text: string; href?: string }[] = [];
+  let at = 0;
+  for (const m of text.matchAll(/https:\/\/[^\s<>"'`\p{C}]+/gu)) {
+    // What ends a sentence or closes a bracket around it is not the address's.
+    const href = m[0].replace(/[.,;:!?)\]}]+$/, '');
+    try { new URL(href); } catch { continue; }
+    if (m.index > at) out.push({ text: text.slice(at, m.index) });
+    out.push({ text: href, href });
+    at = m.index + href.length;
+  }
+  if (at < text.length) out.push({ text: text.slice(at) });
+  return out;
+}
+
+/** The daemon's own limit: more of a comment is cut. */
+export const MAX_COMMENT = 600;
+
+/** One line of what happened. An event is a name and a phrase; a comment and an
+ *  answer are somebody's own words. */
+export type ActivityRow = { id: string; at: number; who: string } & (
+  | { kind: 'event'; what: string; mark: string; tone: Tone; note: string }
+  | { kind: 'said'; mine: boolean; text: string });
+
+type Phrase = [key: Key, mark: string, tone: Tone];
+const PLAIN = STATE_MARK.quiet;
+
+const REQUEST_PHRASE: Record<string, Phrase> = {
+  new: ['boardDidRequest', STATE_MARK.asking, 'amber'],
+  approved: ['boardDidApprove', STATE_MARK.done, 'run'],
+  rejected: ['boardDidReject', STATE_MARK.stuck, 'red'],
+  queued: ['boardDidQueue', PLAIN, 'ink3'],
+  done: ['boardDidGoLive', STATE_MARK.done, 'run'],
+};
+
+/** A finished step of the agent's ticket, as the Coder or the Verifier did it.
+ *  Null is a step nobody reads about: one still going, which would move when it
+ *  ends, and the queue's own sorting. */
+function stepPhrase(d: Record<string, any>): { who: Key; phrase: Phrase } | null {
+  if (!d.outcome || d.ended_at == null) return null;
+  // Whichever of them stopped to ask, the question is the Coder's.
+  if (d.outcome === 'blocked') return { who: 'overviewCoder', phrase: ['boardDidAsk', STATE_MARK.asking, 'amber'] };
+  const built = d.stage === 'worker';
+  if (!built && d.stage !== 'check' && d.stage !== 'verifier') return null;
+  const who: Key = built ? 'overviewCoder' : 'ustabasiVerifier';
+  const tests = d.stage === 'check';
+  if (d.outcome === 'ok') {
+    return { who, phrase: built ? ['boardDidBuild', PLAIN, 'ink3'] : [tests ? 'boardDidPassTests' : 'boardDidPass', STATE_MARK.done, 'run'] };
+  }
+  if (d.outcome === 'rejected') return { who, phrase: ['boardDidSendBack', STATE_MARK.stuck, 'red'] };
+  if (d.outcome === 'failed' && (built || tests)) {
+    return { who, phrase: [built ? 'boardDidNotBuild' : 'boardDidFailTests', STATE_MARK.stuck, 'red'] };
+  }
+  return { who, phrase: ['stopped', PLAIN, 'ink3'] };
+}
+
+/** What happened to an item, oldest first, as lines that are only ever added
+ *  to: a step is said once it has ended and at the time it ended, so nothing
+ *  that has been read changes its place. */
+export function activity(board: Pick<BoardSnapshot, 'you' | 'admin' | 'people'>,
+                         detail: Pick<BoardItemDetail, 'activity' | 'request'>): ActivityRow[] {
+  const nameOf = (key: string) => [board.you, board.admin, ...board.people].find((p) => p.key === key)?.name || key;
+  const holder = (a: { kind: string; key?: string } | null) => (a?.kind === 'agent' ? tl('overviewCoder') : a?.key ? nameOf(a.key) : '');
+  const line = (e: BoardEvent): Omit<Extract<ActivityRow, { kind: 'event' }>, 'id' | 'at' | 'kind'> | null => {
+    const d = e.data ?? {};
+    const who = e.who ? nameOf(e.who) : tl('overviewCoder');
+    const plain = { who, mark: PLAIN, tone: 'ink3' as Tone, note: '' };
+    switch (e.kind) {
+      case 'created': return { ...plain, what: tl('boardDidCreate') };
+      case 'moved': {
+        // Being checked is In progress to a person, so going there is no move.
+        const [from, to] = [shown(d.from), shown(d.to)] as BoardState[];
+        if (from === to || !STATE_NAME[to]) return null;
+        const what = tl('boardDidMove', { column: stateName(to) });
+        return to === 'in_progress' ? { ...plain, what, mark: STATE_MARK.running, tone: 'run' } : { ...plain, what };
+      }
+      case 'assignee': {
+        const name = holder(d.to);
+        return { ...plain, what: name ? tl('boardDidAssign', { name }) : tl('boardDidUnassign') };
+      }
+      case 'priority': return { ...plain, what: tl('boardDidPriority', { priority: tl(PRIORITY_NAME[d.to as BoardPriority] ?? 'none') }) };
+      case 'labels': return { ...plain, what: d.to?.length ? tl('boardDidLabel', { labels: d.to.join(', ') }) : tl('boardDidUnlabel') };
+      case 'request': {
+        const phrase = REQUEST_PHRASE[d.state];
+        if (!phrase) return null;
+        // The requests' own tool does not always say who: asking is the
+        // person's who sent it, and deciding is the admin's.
+        const by = e.who || (d.state === 'new' ? detail.request?.person : d.state === 'queued' ? '' : board.admin.key);
+        return { who: by ? nameOf(by) : tl('overviewCoder'), what: tl(phrase[0]), mark: phrase[1], tone: phrase[2],
+                 note: d.state === 'rejected' ? String(d.note ?? '').trim() : '' };
+      }
+      case 'step': {
+        const step = stepPhrase(d);
+        return step && { who: tl(step.who), what: tl(step.phrase[0]), mark: step.phrase[1], tone: step.phrase[2], note: '' };
+      }
+      // A kind this build has never heard of says nothing it could put in words.
+      default: return null;
+    }
+  };
+  const rows: ActivityRow[] = [];
+  for (const e of detail.activity) {
+    const d = e.data ?? {};
+    const id = e.id != null ? `e${e.id}` : `s${d.stage}-${d.round}-${d.at ?? e.at}`;
+    const at = (e.kind === 'step' ? d.ended_at : null) ?? e.at ?? 0;
+    if (e.kind === 'comment' || e.kind === 'answer') {
+      rows.push({ id, at, kind: 'said', who: nameOf(e.who), mine: e.who === board.you.key, text: String(d.text ?? '') });
+      continue;
+    }
+    const said = line(e);
+    if (said) rows.push({ id, at, kind: 'event', ...said });
+  }
+  return rows.sort((a, b) => a.at - b.at);
+}
+
+/** When a line happened, in as few characters as still say which day: the clock
+ *  today, the weekday this week, the date before that. */
+export function when(at: number, now: number): string {
+  const d = new Date(at * 1000);
+  if (d.toDateString() === new Date(now * 1000).toDateString()) return clock(at);
+  return d.toLocaleDateString(locale(), now - at < 6 * 86400 ? { weekday: 'short' } : { day: 'numeric', month: 'short' });
+}
+
+/** Whether the list goes to its newest line: when it is first drawn, and when
+ *  the newest is what this person has just said. What a poll brings from
+ *  anybody else goes under the last line and moves nobody. */
+export function toNewest(had: string | null, rows: readonly ActivityRow[], sent: boolean): boolean {
+  const last = rows.at(-1);
+  if (!last) return false;
+  return had == null || (sent && last.id !== had && last.kind === 'said' && last.mine);
+}
+
+/** An assignee as a filter or a chip names one, as the daemon takes it. */
+export const assignTo = (value: string): { kind: 'agent' } | { kind: 'person'; key?: string } => (
+  value === AGENT ? { kind: 'agent' } : { kind: 'person', ...(value === NOBODY ? {} : { key: value }) });
 
 // ── filters, order, groups ──────────────────────────────────────────────────
 
@@ -511,11 +697,13 @@ export function withItem(items: readonly BoardItem[], item: BoardItem): BoardIte
     && i.position >= item.position ? { ...i, position: i.position + 1 } : i)), item];
 }
 
+/** What was there, where the new one says the same. */
+export const keep = <V,>(was: V | null, now: V): V => (was != null && JSON.stringify(was) === JSON.stringify(now) ? was : now);
+
 /** A poll's answer over the one before it: whatever did not change is the same
  *  object it was, so what is drawn from it is not drawn again. */
 export function fold(was: BoardSnapshot | null, now: BoardSnapshot): BoardSnapshot {
   if (!was) return now;
-  const keep = <V,>(a: V, b: V): V => (JSON.stringify(a) === JSON.stringify(b) ? a : b);
   const before = new Map(was.items.map((i) => [i.id, i]));
   return {
     ...now,

@@ -201,6 +201,9 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # while config.toml names a folder for them (`board_door`).
         from .boarddoor import BoardDoor
         people_door = asyncio.create_task(BoardDoor(srv).run())
+        # …and on a person's daemon (`board_home`), the company's products as
+        # its own read-only copies, for its home page and its chats.
+        company = asyncio.create_task(srv.company_loop())
         warmer = asyncio.create_task(srv.warm_models())
         # A loop that wakes seconds late is a phone that gives up on its ping.
         watch = asyncio.create_task(LoopWatch().run())
@@ -240,6 +243,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
             if planer is not None:
                 planer.cancel()
             people_door.cancel()
+            company.cancel()
             warmer.cancel()
             watch.cancel()
             learner.cancel()
@@ -381,6 +385,31 @@ def cmd_secret(args: argparse.Namespace) -> None:
         print(f"not kept: {exc if isinstance(exc, ValueError) else type(exc).__name__}", file=sys.stderr)
         raise SystemExit(1)
     print(secret_share.token(service, args.label))
+
+
+def cmd_vault(args: argparse.Namespace) -> None:
+    """`divan vault list` / `divan vault get NAME`: an agent's way to the
+    person's passwords, through this computer's daemon (vault.py). `list`
+    never prints a password. `get` prints one item's password alone, without
+    a newline, for a pipe or `$(...)`; `--notes` prints its notes instead."""
+    cfg = Config.load()
+    listing = asyncio.run(_protocol(cfg, "vault.list", {}))
+    items = listing.get("items") or []
+    if args.what == "list":
+        for i in items:
+            where = ", ".join(i.get("collections") or []) or ("shared" if i.get("shared") else "own")
+            print(f"{i['id']}  {i['name']}  {i.get('username') or '-'}  {i.get('uri') or '-'}  [{where}]")
+        return
+    if not args.name:
+        raise SystemExit("name the item: divan vault get NAME (or its id from `divan vault list`)")
+    hits = [i for i in items if i["id"] == args.name] or [
+        i for i in items if i["name"].casefold() == args.name.casefold()]
+    if not hits:
+        raise SystemExit(f"no item is named {args.name!r}; see `divan vault list`")
+    if len(hits) > 1:
+        raise SystemExit(f"{len(hits)} items are named {args.name!r}; give the id from `divan vault list`")
+    answer = asyncio.run(_protocol(cfg, "vault.reveal", {"id": hits[0]["id"]}))
+    sys.stdout.write(str(answer.get("notes" if args.notes else "password") or ""))
 
 
 def cmd_handover(args: argparse.Namespace) -> None:
@@ -1309,6 +1338,11 @@ def main() -> None:
     s.add_argument("name", help="a-z, 0-9 and '-': the item becomes rac-secret-<name>")
     s.add_argument("--label", default="", help="what the chip in the chat says, e.g. 'OpenAI key'")
     s.set_defaults(fn=cmd_secret)
+    s = sub.add_parser("vault", help="the person's passwords: list the items, or print one item's password")
+    s.add_argument("what", choices=["list", "get"])
+    s.add_argument("name", nargs="?", default="", help="for get: the item's name or id")
+    s.add_argument("--notes", action="store_true", help="for get: print the item's notes instead")
+    s.set_defaults(fn=cmd_vault)
     s = sub.add_parser("captcha", help="hand a captcha in a browser to the phone and wait until it is solved")
     s.add_argument("--port", type=int, help="the browser's DevTools port (default: every one found)")
     s.add_argument("--url", help="only a tab whose address contains this")

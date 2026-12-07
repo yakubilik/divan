@@ -7,28 +7,36 @@ made by the admin's daemon:
 
     <board_door>/<name>.sock      mode 0600, one ACL entry: <name> may use it
 
-The operating system says who is calling: whoever is on mira's socket is mira
-(or the admin, whose socket it is), and nothing a request says about its sender
-is read. Behind each socket is one small app that answers `POST /rpc` with a
-body `{type, data}` and only the types in `TYPES`. What it lets through goes to
-the very handlers the admin's devices use, with that person as the actor, and
-those ask the rights function (`divan.may`) again. Either refuses an admin's
-action on its own.
+The operating system says who is calling: a connection to mira's socket is
+answered when the process at its other end is mira's, and nothing a request says
+about its sender is read. Behind each socket is one small app that answers `POST
+/rpc` with a body `{type, data}` and only the types in `TYPES`. What it lets
+through goes to the very handlers the admin's devices use, with that person as
+the actor, and those ask the rights function (`divan.may`) again. Either refuses
+an admin's action on its own.
+
+All of it happens in the admin's daemon, beside their phones and agents, so
+nothing a person sends may cost it more than a fixed amount: `Wire` holds every
+connection to the limits below, and each person's are counted on their own.
 
 `forward` is the other end: a daemon with `board_home` set sends every
-`board.*` request it gets through that person's socket.
+`board.*` request it gets through that person's socket. It also keeps the
+company's products as its own read-only copies (`products`, `clones`,
+`Board.adopt_company`), so its home page and its chats know them too.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import errno
+import functools
 import json
 import logging
 import os
 import re
 import socket
 import stat
+import struct
 import subprocess
 import time
 from dataclasses import dataclass
@@ -36,7 +44,9 @@ from pathlib import Path
 
 import httpx
 import uvicorn
+from uvicorn.protocols.http.h11_impl import H11Protocol
 
+from . import divan as divanmod
 from . import lang, secret_values
 from .errors import Err
 from .security import safe_socket
@@ -50,7 +60,18 @@ WRITES = frozenset({"board.item.create", "board.item.update", "board.item.move",
 #: the board's.
 TYPES = READS | WRITES
 MAX_BODY = 64 * 1024
+#: The request line and the headers together.
+MAX_HEAD = 16 * 1024
 WRITES_PER_MIN = 30
+#: A client with the board open asks every four seconds, and as often again for
+#: the item it has open: four of those at once.
+READS_PER_MIN = 120
+#: Connections one person's socket holds. Their daemon makes one per request.
+MAX_OPEN = 32
+#: How long a connection has to say what it wants, and how long it lasts in all,
+#: reading the answer included. A person's daemon has given up long before.
+HEAD_S = 5.0
+WHOLE_S = 30.0
 #: How often the group is read again: a little under a minute, so that somebody
 #: taken out of it has lost their socket within one.
 EVERY_S = 50.0
@@ -189,6 +210,28 @@ def acl(path: Path) -> list[str]:
     return _ACE.findall(out)
 
 
+def uid_of(name: str) -> int:
+    import pwd
+    try:
+        return pwd.getpwnam(name).pw_uid
+    except KeyError:
+        raise OSError(f"{name} is not a user of this computer") from None
+
+
+def peer_uid(sock) -> int | None:
+    """The user whose process made this connection, as the system has it, or
+    None where it does not say."""
+    try:
+        if hasattr(socket, "SO_PEERCRED"):              # Linux: pid, uid, gid
+            return struct.unpack("iII", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        # macOS: LOCAL_PEERCRED of SOL_LOCAL, which Python has no names for. A
+        # `struct xucred` of 76 bytes: its version, the uid, the groups.
+        version, uid = struct.unpack_from("II", sock.getsockopt(0, 1, 76))
+        return uid if version == 0 else None
+    except (OSError, struct.error):
+        return None
+
+
 # ── the admin's side ────────────────────────────────────────────────────────
 
 class Listener(uvicorn.Server):
@@ -201,11 +244,63 @@ class Listener(uvicorn.Server):
         yield
 
 
+class Wire(H11Protocol):
+    """One connection to a person's socket: theirs, for one request, and held to
+    the limits. uvicorn has none for a connection that says nothing, and its
+    other parser (httptools) none for the size of the headers."""
+
+    def __init__(self, rpc: "Rpc", **kw):
+        super().__init__(**kw)
+        self.rpc = rpc
+
+    @property
+    def idle(self) -> bool:
+        """Whether its request line and headers are still not here."""
+        return self.cycle is None
+
+    def connection_made(self, transport) -> None:
+        super().connection_made(transport)
+        self.since = self.loop.time()
+        self.timer = self.loop.call_later(HEAD_S, self._overdue)
+        uid = peer_uid(transport.get_extra_info("socket"))
+        if uid != self.rpc.uid:
+            self.rpc.door.stranger(self.rpc.caller.key, uid)
+            self._drop()
+        elif len(self.connections) > MAX_OPEN:
+            # The one that has said nothing for the longest makes room. That is
+            # this one, when all the others are being answered.
+            min((c for c in self.connections if c.idle), key=lambda c: c.since)._drop()
+
+    def data_received(self, data: bytes) -> None:
+        # In small pieces: h11 measures the headers only while their end is
+        # missing, and would take any size that is here whole in one read.
+        for at in range(0, len(data), 1024):
+            if self.transport.is_closing():
+                return
+            super().data_received(data[at:at + 1024])
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self.timer.cancel()                 # it would keep all of this until it ran
+        super().connection_lost(exc)
+
+    def _overdue(self) -> None:
+        if self.idle:
+            self._drop()
+        else:
+            self.timer = self.loop.call_later(WHOLE_S - HEAD_S, self._drop)
+
+    def _drop(self) -> None:
+        """Closed now, and what was not sent yet with it: whoever does not read
+        their answer would otherwise keep it, and the connection, here."""
+        self.connections.discard(self)
+        self.transport.abort()
+
+
 class Rpc:
     """What is behind one person's socket (ASGI)."""
 
-    def __init__(self, door: "BoardDoor", name: str):
-        self.door, self.caller = door, Caller(name)
+    def __init__(self, door: "BoardDoor", name: str, uid: int):
+        self.door, self.caller, self.uid = door, Caller(name), uid
         self.shut = False       # no longer theirs, whatever is still connected
 
     async def __call__(self, scope, receive, send) -> None:
@@ -221,14 +316,19 @@ class Rpc:
             answer = {"type": "error", "data": {"message": "the board could not do that", "code": None}}
         # Known keychain values are blanked, as in everything the daemon sends.
         body = json.dumps(secret_values.scrub_obj(answer), default=str).encode()
+        # One request and the connection is done: a person's daemon makes a new
+        # one for each, and one kept open is one more to set limits for.
         await send({"type": "http.response.start", "status": 200, "headers": [
-            (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+            (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+            (b"connection", b"close")]})
         await send({"type": "http.response.body", "body": body})
 
     async def _answer(self, scope, receive) -> dict:
+        # The body first, whatever is asked: closed on a client that is still
+        # sending, the answer could be lost with the connection.
+        body = await self._body(receive)
         if scope["method"] != "POST" or scope["path"] != "/rpc":
             raise Err("not_allowed", "only POST /rpc is answered here")
-        body = await self._body(receive)
         # Asked once the request is here: it may have been on its way since
         # before its sender was taken out of the group.
         if self.shut:
@@ -245,8 +345,7 @@ class Rpc:
         data = req.get("data") or {}
         if not isinstance(data, dict):
             raise Err("bad_request", "a request's data is an object")
-        if typ in WRITES:
-            self.door.count_write(self.caller.key)
+        self.door.count(self.caller.key, typ)
         return await getattr(self.door.srv, "h_" + typ.replace(".", "_"))(self.caller, data)
 
     @staticmethod
@@ -293,7 +392,7 @@ class BoardDoor:
         self.folder: Path | None = None
         self.opened: dict[str, Opened] = {}
         self._swept = False
-        self._writes: dict[str, list[float]] = {}
+        self._asked: dict[tuple[str, bool], list[float]] = {}
         self._said: dict[str, str] = {}
 
     async def run(self) -> None:
@@ -343,15 +442,21 @@ class BoardDoor:
             if name not in self.opened:
                 await self._open(folder, name)
 
-    def count_write(self, key: str) -> None:
-        """One more write by `key`, or the refusal of one too many. Kept here,
-        not behind the socket, so a socket made again starts no new count."""
-        now = time.monotonic()
-        recent = [t for t in self._writes.get(key, []) if now - t < 60]
-        self._writes[key] = recent
-        if len(recent) >= WRITES_PER_MIN:
-            raise Err("rate_limited", f"at most {WRITES_PER_MIN} changes a minute; try again shortly")
+    def count(self, key: str, typ: str) -> None:
+        """One more request by `key`, or the refusal of one too many: changes
+        and reads each have a count of their own. Kept here, not behind the
+        socket, so a socket made again starts no new count."""
+        write, now = typ in WRITES, time.monotonic()
+        most, what = (WRITES_PER_MIN, "changes") if write else (READS_PER_MIN, "reads")
+        recent = [t for t in self._asked.get((key, write), []) if now - t < 60]
+        self._asked[key, write] = recent
+        if len(recent) >= most:
+            raise Err("rate_limited", f"at most {most} {what} a minute; try again shortly")
         recent.append(now)
+
+    def stranger(self, name: str, uid: int | None) -> None:
+        self._say(f"{name}.sock", f"board door: {name}'s socket is theirs alone, and a process of"
+                                  f" {'an unknown user' if uid is None else f'user {uid}'} was refused on it")
 
     async def close(self, names: list[str]) -> None:
         going = [self.opened.pop(n) for n in names]
@@ -370,18 +475,22 @@ class BoardDoor:
             sock = bind(path)
             st = path.lstat()
             await asyncio.to_thread(grant, path, name)
+            app = Rpc(self, name, await asyncio.to_thread(uid_of, name))
             # Listening from here on, not from when uvicorn gets round to it: a
             # socket in `opened` is one whose person is answered, if only after
             # a moment in the queue, and never refused.
-            sock.listen()
-            app = Rpc(self, name)
+            sock.listen(MAX_OPEN)
             # Never `uds=`: uvicorn makes that socket itself and opens it to
-            # everybody (0666). A few connections at a time is all one
-            # person's daemon needs.
+            # everybody (0666). `backlog` is also how many connections are
+            # taken before anything else of the daemon has its turn, and before
+            # `Wire` has seen them. `limit_concurrency` (503) is for requests
+            # whose connection is gone; one more than `Wire` holds, or idle
+            # connections would count against the person's next request.
             server = Listener(uvicorn.Config(
-                app, interface="asgi3", lifespan="off", ws="none", proxy_headers=False, server_header=False,
+                app, http=functools.partial(Wire, app), h11_max_incomplete_event_size=MAX_HEAD,
+                interface="asgi3", lifespan="off", ws="none", proxy_headers=False, server_header=False,
                 log_config=None, log_level="warning", access_log=False,
-                limit_concurrency=32, timeout_graceful_shutdown=2))
+                backlog=MAX_OPEN, limit_concurrency=MAX_OPEN + 1, timeout_graceful_shutdown=2))
             task = asyncio.create_task(server.serve(sockets=[sock]))
         except BaseException as exc:
             if sock is not None:
@@ -438,3 +547,62 @@ async def forward(path: str, typ: str, data: dict) -> dict:
         log.info("%s: %s: %s", typ, type(exc).__name__, exc)
         raise Err("board_unreachable", "the company board cannot be reached") from None
     raise Err(code, message)                # the board's own refusal, as it was said
+
+
+#: A product's id as the admin's board makes them (`divan.new_id`), and the
+#: holding place's.
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def products(answer: dict) -> list[dict]:
+    """The company's products out of a `board.snapshot` answer, every field
+    checked as a product of this board's own would be, and the holding place
+    left out: this daemon has its own."""
+    out = []
+    for p in answer.get("projects") or []:
+        if not isinstance(p, dict) or p.get("hidden") or not _ID.fullmatch(str(p.get("id") or "")):
+            continue
+        name = " ".join(str(p.get("name") or "").split())[:divanmod.MAX_TITLE]
+        slug = divanmod.slugify(str(p.get("slug") or ""))
+        if not name or slug == divanmod.UNFILED:
+            continue
+        try:
+            key = divanmod.project_key(p.get("key"))
+        except ValueError:
+            key = ""
+        try:
+            sort = int(p.get("sort") or 0)
+        except (TypeError, ValueError):
+            sort = 0
+        repos = p.get("repos") if isinstance(p.get("repos"), list) else []
+        out.append({"id": p["id"], "name": name, "slug": slug, "key": key,
+                    "summary": str(p.get("summary") or "")[:divanmod.MAX_SUMMARY],
+                    "kind": divanmod.project_kind(p.get("kind")), "sort": sort,
+                    "repos": [r for r in repos if isinstance(r, str) and divanmod.REPO_NAME.match(r)]})
+    return out
+
+
+def clones(roots: list[str]) -> dict[str, list[str]]:
+    """This person's clones of the company's repositories: repository name ->
+    the folders right inside `roots` whose `origin` ends in that name (a
+    mirror's `/opt/repos/<name>.git`, or the code host's). Where a person
+    starts work on a company repository (docs/MULTIUSER.md, "Prototypes on
+    company repos"); a folder that is a link is not followed."""
+    out: dict[str, list[str]] = {}
+    for root in roots:
+        try:
+            folders = sorted(Path(root).expanduser().iterdir())
+        except OSError:
+            continue
+        for folder in folders:
+            try:
+                if folder.is_symlink() or not (folder / ".git").exists():
+                    continue
+                r = subprocess.run(["git", "-C", str(folder), "config", "--get", "remote.origin.url"],
+                                   capture_output=True, text=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            name = re.sub(r"\.git$", "", re.split(r"[/:]", r.stdout.strip().rstrip("/"))[-1])
+            if divanmod.REPO_NAME.match(name):
+                out.setdefault(name, []).append(str(folder))
+    return out
