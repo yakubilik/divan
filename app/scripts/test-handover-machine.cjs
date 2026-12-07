@@ -173,11 +173,10 @@ const ready = (async () => {
         && sent.some(([t, d]) => t === 'chat.interrupt' && d.id === 'c1')]);
     }
 
-    // 2 · filed under, and the card links
+    // 2 · the card links
     {
       stand();
       const page = R.render('dark', h(Conversation, { id: 'c1' }));
-      const rule = page.includes('filed under Quire');
       R.nav.reset();
       one((p) => p.label === 'In Progress: Webhook retry policy').press();
       R.render('dark', h(Conversation, { id: 'c1' }));
@@ -186,8 +185,8 @@ const ready = (async () => {
       // pressed in test-notice.cjs, is what leaves for the ticket.
       // #99 has no board card and no queue snapshot is loaded: its chip names
       // the ticket rather than claiming it is queued (test-filed.cjs).
-      checks.push(['phone: a chat filed under a project shows the thin rule, and tapping a card it filed stays in the chat',
-        rule && page.includes('Ticket #99: Refund policy page') && R.nav.pushed().length === 0]);
+      checks.push(['phone: a chat filed under a project carries no "filed under" line, and tapping a card it filed stays in the chat',
+        !page.includes('filed under') && page.includes('Ticket #99: Refund policy page') && R.nav.pushed().length === 0]);
     }
 
     // 3 · the Chat place is the list; a chat's back comes back to it

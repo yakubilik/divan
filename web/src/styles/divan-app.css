@@ -379,9 +379,7 @@
 .dv-quota{border-radius:var(--radius-lg);padding:18px;display:flex;align-items:center;gap:14px}
 .dv-quota .dv-ring{width:40px;height:40px;-webkit-mask:radial-gradient(circle 14px,transparent 98%,#000 100%);mask:radial-gradient(circle 14px,transparent 98%,#000 100%)}
 
-/* §4.8 Chat: the rule a conversation is filed under, and the card it filed. */
-.dv-filed{display:flex;align-items:center;gap:10px}
-.dv-filed::before,.dv-filed::after{content:"";flex:1;height:1px;background:var(--hairline)}
+/* §4.8 Chat: the card a conversation filed. */
 /* A ticket in a chat, as a capsule task row (components/TaskRow.tsx): 44px
    closed with round ends, 14px corners open, the details dropping out under a
    thin rail. Every movement here stops under prefers-reduced-motion. */

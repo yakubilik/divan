@@ -23,11 +23,11 @@ import { CardBoundary, Widget } from '../../src/components/widget';
 import { widgetOf } from '../../src/widgets';
 import { chatOptionAnswers } from '../../src/option-answers';
 import { orbOfTool, orbOfTurn } from '../../src/orb';
-import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, FiledRule, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
+import { ApprovalCard, AssistantText, CardLink, ConnectionBanner, LearnedNote, SwitchNote, ThinkingRow, ToolCard, ToolGroup, TaskStack, TranscriptSkeleton, TurnFooter, UserBubble, WorkingRow } from '../../src/components/chat';
 import { useDivanView, useQueueWhile } from '../../src/queue';
 import { client } from '../../src/ws';
 import { PressWatch } from '../../src/press';
-import { filedBy, filedLabel, filedUnder, ticketRoute } from '../../src/filed';
+import { filedBy, filedLabel, ticketRoute } from '../../src/filed';
 import { cardWords, filedStatus } from '../../src/task-row';
 import { errText, type Key } from '../../src/i18n';
 import { unseen } from '../../src/light';
@@ -617,9 +617,8 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     return w && WINDOW_WORDS[w.window] ? T(WINDOW_WORDS[w.window]) : undefined;
   };
 
-  // HANDOVER §4.8: where Hermes filed this conversation, and the cards it filed.
+  // HANDOVER §4.8: the cards this conversation filed.
   const view = useDivanView();
-  const filed = filedUnder(view.projects, host?.id, chat?.project_id);
   const cardsNow = useRef(view.cards);
   cardsNow.current = view.cards;
   const openTicket = (n: number) => go(() => router.push(ticketRoute(cardsNow.current, n)));
@@ -778,13 +777,6 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
         <View accessibilityRole="alert" style={{ padding: 14, gap: 8, backgroundColor: c.card }}>
           <Text style={{ fontSize: 13, color: c.muted }}>{outboxError ? T('outStorageError', { error: outboxError }) : T('outRecovered')}</Text>
           <SmallButton title={T('close')} onPress={() => { void useStore.getState().dismissOutboxWarning().catch(err); }} />
-        </View>
-      )}
-
-      {/* The rule says where Hermes filed this one. */}
-      {!!filed && (
-        <View style={{ paddingHorizontal: 14, paddingTop: 4 }}>
-          <FiledRule project={filed} />
         </View>
       )}
 

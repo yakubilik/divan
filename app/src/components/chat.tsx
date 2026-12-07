@@ -750,21 +750,6 @@ export function TranscriptSkeleton() {
   );
 }
 
-
-/** The thin rule a conversation is filed under (HANDOVER §4.8): Hermes files it,
- *  the view only says where. */
-export function FiledRule({ project }: { project: string }) {
-  const c = useColors();
-  const T = useT();
-  return (
-    <View accessibilityRole="text" style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }}>
-      <View style={{ flex: 1, height: 1, backgroundColor: c.line }} />
-      <Text mono style={{ fontSize: 11.5, color: c.muted }}>{T('chFiled', { project })}</Text>
-      <View style={{ flex: 1, height: 1, backgroundColor: c.line }} />
-    </View>
-  );
-}
-
 /** A card this conversation filed, as a capsule row under the message: its
  *  real status, its title and its number. A tap drops the card open in the
  *  chat; only its Go details button leaves for the ticket. Several filed in one
