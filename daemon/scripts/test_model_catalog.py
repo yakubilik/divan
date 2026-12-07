@@ -93,10 +93,12 @@ def shaping() -> None:
             {"id": "claude-mythos-5", "family": "mythos", "display_name": "Mythos 5", "advisor_rank": 9},
         ],
     }
-    rows = cm._shape(cat)
-    check([r["id"] for r in rows] == ["opus", "haiku", "claude-opus-4-8"],
-          "a ranked older version of an aliased family follows the aliases, by its dated id; "
-          "an unranked one and a family no alias names are not offered", repr([r["id"] for r in rows]))
+    shaped, older = cm._shape(cat), cm._older(cat)
+    check([r["id"] for r in shaped] == ["opus", "haiku"],
+          "the list every client reads holds the aliases alone, as before", repr(shaped))
+    check([(r["id"], r["model_id"]) for r in older] == [("claude-opus-4-8", "claude-opus-4-8")],
+          "a ranked older version of an aliased family is offered apart, by its dated id; "
+          "an unranked one and a family no alias names are not offered", repr(older))
     check(cm._families(cat) == ("opus", "haiku"),
           "families are ordered by the rank of the model each alias points at", repr(cm._families(cat)))
 

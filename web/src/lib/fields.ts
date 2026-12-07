@@ -13,7 +13,7 @@
  *  are its accounts, and the figure beside an account is the window it last
  *  reported. A plan nobody has run anything on says nothing rather than `0%`.
  */
-import { modelEfforts } from './model-settings';
+import { modelEfforts, modelRows } from './model-settings';
 import { tilde } from './format';
 import type { Catalog, Chat, CliAccount, LimitWindow, Project } from './protocol';
 import { t } from './i18n';
@@ -104,7 +104,7 @@ export function fieldRows(field: Field, src: FieldSource): FieldRow[] {
       });
   }
   if (field === 'model') {
-    return (pc?.models ?? []).map((m) => ({
+    return modelRows(pc).map((m) => ({
       value: m.id, label: m.label || m.id, hint: m.hint, right: m.id,
     }));
   }
@@ -149,7 +149,7 @@ export function fieldChip(field: Field, src: FieldSource): string {
     return a ? shortAccount(a) : (value || t('fieldsThisComputer'));
   }
   if (field === 'model') {
-    const m = (src.catalog?.[chat.provider]?.models ?? []).find((x) => x.id === value);
+    const m = modelRows(src.catalog?.[chat.provider]).find((x) => x.id === value);
     return m?.label || value;
   }
   if (field === 'cwd') {

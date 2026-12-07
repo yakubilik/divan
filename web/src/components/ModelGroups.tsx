@@ -30,18 +30,18 @@ export function ModelGroups({ catalog, chosen, only, row }: {
   return (
     <>
       {modelGroups(catalog, chosen, open, only).map((g, i) => (
-        <div key={g.provider} role="group" aria-label={TOOL_NAMES[g.provider]} data-model-group={g.provider}
+        <div key={g.provider} role="group" aria-label={TOOL_NAMES[g.provider] ?? g.provider} data-model-group={g.provider}
           style={{ display: 'flex', flexDirection: 'column', borderTop: i ? `1px solid ${T.line}` : undefined,
                    marginTop: i ? 4 : 0, paddingTop: i ? 4 : 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px 4px',
                         fontSize: 12, fontWeight: 600, color: T.ink2 }}>
             <ProviderMark provider={g.provider} size={18} />
-            <span>{TOOL_NAMES[g.provider]}</span>
+            <span>{TOOL_NAMES[g.provider] ?? g.provider}</span>
           </div>
           {g.shown.map((m) => row(g.provider, m))}
           {g.more > 0 && (
             <button type="button" data-model-more={g.provider}
-              aria-label={`${t('modelsMore')}: ${TOOL_NAMES[g.provider]}`}
+              aria-label={`${t('modelsMore')}: ${TOOL_NAMES[g.provider] ?? g.provider}`}
               onClick={() => setOpen((o) => [...o, g.provider])}
               style={{ appearance: 'none', border: 0, background: 'transparent', font: 'inherit', fontSize: 13,
                        color: T.ink3, textAlign: 'left', width: '100%', minHeight: 34, padding: '7px 10px',

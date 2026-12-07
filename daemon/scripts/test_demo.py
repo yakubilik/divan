@@ -221,8 +221,10 @@ def demo_off_unchanged() -> None:
     check(PROVIDERS == {"claude": ClaudeProvider, "codex": CodexProvider, "gemini": GeminiProvider},
           "with demo off, PROVIDERS is the real tools as before", str(PROVIDERS))
     off = Server.catalog(SimpleNamespace(cfg=Config(), _models={}))
-    theirs = {name: {**cls.catalog(), **strength.rank(cls.catalog()["models"], cls.strength)}
-              for name, cls in PROVIDERS.items()}
+    theirs = {}
+    for name, cls in PROVIDERS.items():
+        c = cls.catalog()
+        theirs[name] = {**c, **strength.rank(c["models"] + c.get("older_models", []), cls.strength)}
     check(off == theirs, "and the catalog is theirs, as before, ranked for the pickers", str(list(off)))
     on = Server.catalog(SimpleNamespace(cfg=Config(demo=True), _models={}))
     check(on == {"demo": DemoProvider.catalog()}, "with demo on, only the demo provider", str(list(on)))

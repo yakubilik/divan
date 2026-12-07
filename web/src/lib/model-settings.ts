@@ -1,7 +1,13 @@
 import { PROVIDERS, type Provider, type ProviderCatalog } from './protocol';
 
+/** Every model a chat can be on: the list every client reads, and the older
+ *  versions only a picker's More offers (`older_models`). */
+export function modelRows(cat: ProviderCatalog | null | undefined): ProviderCatalog['models'] {
+  return [...(cat?.models ?? []), ...(cat?.older_models ?? [])];
+}
+
 export function modelEfforts(cat: ProviderCatalog | null | undefined, model: string | null): string[] {
-  return cat?.models.find((m) => m.id === model || m.model_id === model)?.efforts ?? cat?.efforts ?? [];
+  return modelRows(cat).find((m) => m.id === model || m.model_id === model)?.efforts ?? cat?.efforts ?? [];
 }
 
 export function modelEffort(cat: ProviderCatalog | null | undefined, model: string | null,
@@ -9,7 +15,7 @@ export function modelEffort(cat: ProviderCatalog | null | undefined, model: stri
   if (!cat) return selected ?? null;
   const efforts = modelEfforts(cat, model);
   if (selected && efforts.includes(selected)) return selected;
-  const fallback = cat?.models.find((m) => m.id === model || m.model_id === model)?.default_effort;
+  const fallback = modelRows(cat).find((m) => m.id === model || m.model_id === model)?.default_effort;
   return fallback && efforts.includes(fallback) ? fallback
     : efforts.includes('high') ? 'high' : efforts[0] ?? null;
 }
@@ -47,14 +53,15 @@ export function modelGroups(catalog: Partial<Record<Provider, ProviderCatalog>> 
   for (const provider of only ? [only] : PROVIDERS) {
     const pc = catalog?.[provider];
     if (!pc?.models.length) continue;
+    const rows = modelRows(pc);
     const byId = (ids: string[] | undefined) =>
-      (ids ?? []).map((id) => pc.models.find((m) => m.id === id)).filter((m): m is Model => !!m);
+      (ids ?? []).map((id) => rows.find((m) => m.id === id)).filter((m): m is Model => !!m);
     const ranked = byId(pc.ranked);
-    const all = [...ranked, ...pc.models.filter((m) => !ranked.includes(m))];
+    const all = [...ranked, ...rows.filter((m) => !ranked.includes(m))];
     let top = byId(pc.top);
     if (!top.length) top = pc.models.slice(0, 4);
     const mine = chosen?.provider === provider
-      ? pc.models.find((m) => m.id === chosen.model || m.model_id === chosen.model) : undefined;
+      ? rows.find((m) => m.id === chosen.model || m.model_id === chosen.model) : undefined;
     if (mine && !top.includes(mine)) top = [...top, mine];
     const shown = open.includes(provider) ? all : top;
     out.push({ provider, shown, more: all.length - shown.length });

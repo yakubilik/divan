@@ -13,6 +13,7 @@ import { alert } from '../src/components/overlay';
 import { ModelGroups, tilde } from '../src/components/pickers';
 import { planName } from '../src/components/limits';
 import type { Provider, ProviderDefaults } from '../src/protocol';
+import { PROVIDERS } from '../src/protocol';
 
 /** Which tool runs a turn, under which model, at what effort and with what it
  *  is allowed to do. With `id` it edits that chat and applies immediately;
@@ -179,7 +180,9 @@ function Body() {
           the chat (or the defaults) to that tool. */}
       <View style={{ gap: 6 }}>
         <SectionHeader kind="mark" title={T('model')} style={{ paddingHorizontal: 4 }} />
+        {/* A tool none of the groups is for (the demo's) is drawn on its own. */}
         <ModelGroups catalog={catalog} chosen={{ provider, model }}
+          only={PROVIDERS.includes(provider) ? undefined : provider}
           onPick={(pv, m) => (pv === provider ? onModel(m) : onProvider(pv, m))} />
       </View>
       {cat && (

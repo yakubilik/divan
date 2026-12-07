@@ -134,6 +134,8 @@ export interface ProviderCatalog {
    *  four strongest families. Absent from a daemon older than this app. */
   ranked?: string[];
   top?: string[];
+  /** Older versions, offered only under a picker's More; Claude's dated ids. */
+  older_models?: ProviderCatalog['models'];
 }
 export type Catalog = Record<Provider, ProviderCatalog>;
 

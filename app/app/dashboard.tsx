@@ -41,6 +41,7 @@ import {
 } from '../src/components/dashboard';
 import { Composer } from '../src/components/compose';
 import { modelMenuItems } from '../src/components/pickers';
+import { modelEffort, modelRows } from '../src/model-settings';
 import { BoardSummary, ProjectHead, QuietNote, StateLines } from '../src/components/project';
 import { statusDot } from '../src/components/board';
 import { Text } from '../src/components/text';
@@ -378,8 +379,8 @@ function DashComposer({ view, lock = null }: {
   const pc = catalog?.[provider] ?? null;
   const pd = defaults?.byProvider?.[provider];
   const models = modelOptions(catalog);
-  const baseModel = pd?.model && pc?.models.some((m) => m.id === pd.model) ? pd.model
-    : defaults?.model && pc?.models.some((m) => m.id === defaults.model) ? defaults.model : pc?.models[0]?.id ?? null;
+  const offered = (m: string | null | undefined) => !!m && modelRows(pc).some((x) => x.id === m);
+  const baseModel = offered(pd?.model) ? pd!.model : offered(defaults?.model) ? defaults!.model : pc?.models[0]?.id ?? null;
   const model = picks.model ?? (baseModel ? modelValue(provider, baseModel) : undefined);
   const signIns = accountValues(accounts, provider);
   const stored = pd?.account_id ?? '';
@@ -438,7 +439,9 @@ function DashComposer({ view, lock = null }: {
               .find((a) => a.installed && (a.name === 'hermes' || a.id === 'hermes'))?.id ?? null;
         const pcm = catalog?.[mm.provider] ?? null;
         const pdm = defaults?.byProvider?.[mm.provider];
-        const effort = [pdm?.effort, defaults?.effort].find((e) => e && pcm?.efforts.includes(e)) ?? pcm?.efforts[0] ?? null;
+        // The model's own efforts, as a fresh chat picks them: an older version
+        // takes fewer than the tool's list, and one it lacks would be refused.
+        const effort = modelEffort(pcm, mm.model, pdm?.effort ?? defaults?.effort);
         const perm = permissionFor(mm.provider, pcm, defaults);
         const title = cardOf(words).title;
         const chat = await createChat({

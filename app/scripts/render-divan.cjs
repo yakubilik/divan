@@ -375,7 +375,9 @@ Module._load = function (request, parent, isMain) {
       OVERLAY_LOADING = true;
       try {
         const real = realLoad.call(this, request, parent, isMain);
+        // A submenu swaps the open menu's items in place: recorded as the next menu.
         OVERLAY = { ...real, openMenu: (spec) => { MENUS.push(spec); },
+                    replaceMenu: (items) => { MENUS.push({ ...MENUS[MENUS.length - 1], items }); },
                     measure: () => Promise.resolve({ x: 0, y: 0, width: 0, height: 0 }) };
       } finally { OVERLAY_LOADING = false; }
     }

@@ -63,7 +63,7 @@ socket, not as the device connecting and disconnecting.
 | `ping` | – | `{ts}` — the client's heartbeat. A socket can die without either end being told (the computer slept, a NAT dropped an idle flow) and the client goes on reporting it open while the turn it is watching silently stops arriving. Both clients ask every 15 s and give up on the socket after 10 s of silence (the phone after two such misses). The phone also pings with a 2 s limit before sending a request on a socket that has said nothing for longer than a heartbeat, and on a foreground return; a socket that has been silent that long on a foreground return is replaced without asking |
 | `host.info` | – | host information |
 | `client.note` | `{kind, data?}` | `{logged}` — something a client saw that only it could see, written into the daemon's log and nowhere else: `kind` is a short name (`send.lost`: a tap on the send button that no press followed, with where the finger was and how far the press got), `data` a small JSON of numbers and flags, never message text. Capped at 600 characters and twenty a minute per device (`logged: false` past that). Not an event, and nothing acts on it; a daemon from before this answers `unknown type`, which the client ignores |
-| `host.models` | – | `{claude: {models, efforts, perm_modes, default_perm_mode, ranked, top}, codex: {...}, gemini: {...}}` — `ranked` and `top` are what a picker shows first (below); `default_perm_mode` is what a chat opens in when `chat.create` names none, and what both clients offer first; it is `bypass` for every tool |
+| `host.models` | – | `{claude: {models, older_models, efforts, perm_modes, default_perm_mode, ranked, top}, codex: {...}, gemini: {...}}` — `older_models`, `ranked` and `top` are what a picker shows first and under More (below); `default_perm_mode` is what a chat opens in when `chat.create` names none, and what both clients offer first; it is `bypass` for every tool |
 | `host.projects` | – | `{projects: [{path,name,is_git}], roots}` |
 | `host.default_cwd` | `{cwd?}` | `{cwd, chosen}` — the folder a new chat opens in when nothing more specific was chosen (no product page, no folder picked): the one answer both clients use, and what `chat.create` without a `cwd` opens in. With `cwd`, sets it (written to config.toml as `default_cwd`, told to every client as `host.status`); an empty or null `cwd` goes back to the first root. A folder outside the roots or not there is refused. `chosen` is whether one was set; `host.info` carries the same pair as `default_cwd` and `default_cwd_chosen`. A chosen folder that later disappears falls back to the first root |
 | `host.git` | `{paths?}` | `{repos: {<path>: {is_git, branch, dirty, staged, untracked, subject, author, committed_at}}}` — read-only git status, for the desktop panel's project grid. Without `paths`, every allowed project. Runs in a thread pool behind a 20 s cache. `host.projects` does not carry this: the phone's folder picker would have to wait on dozens of git calls every time it opened. |
@@ -198,7 +198,9 @@ Changing provider, model or effort validates the resulting selection against
 the current catalog before saving any fields.
 
 `ranked` and `top` order a tool's models for a picker, so that every client
-draws the same one. `ranked` holds model ids strongest first: the tool's
+draws the same one; `older_models`, rows shaped like `models`, are older
+versions offered only under More. `ranked` holds model ids strongest first,
+over `models` and `older_models` together: the tool's
 families in strength order, and within a family the newest first (for Gemini,
 then the deeper thinking level). `top` holds the first of each of the four
 strongest families. A picker shows a tool as one group: `top` (plus the chat's
@@ -206,8 +208,10 @@ own model when it is not among them), then a More row opening every model in
 `ranked` order, followed by any model `ranked` leaves out in `models` order.
 `models` itself keeps its order: its first row is what a new chat opens on.
 A catalog without `top`, or with an empty one, is shown from its first four
-models. Claude's list holds the aliases first, then older versions of those
-families by their dated id (`claude-opus-4-8`), which a chat can be pinned to.
+models. Claude's `older_models` are the older versions of its aliased
+families its CLI still ranks, by their dated id (`claude-opus-4-8`); a chat
+can be pinned to one, and `chat.create` and `chat.update` accept them like any
+model. A client that does not read the field sees `models` as it always was.
 
 `max_turns` and `max_budget_usd` are Claude-only limits for each provider
 request, not cumulative chat limits. Turns must be a positive integer and the

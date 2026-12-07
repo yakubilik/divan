@@ -1,4 +1,4 @@
-import { modelEfforts } from '../lib/model-settings';
+import { modelEfforts, modelRows } from '../lib/model-settings';
 /** This computer: everything one paired machine keeps, and the one setting
  *  that is this browser's.
  *
@@ -1259,7 +1259,7 @@ function DefaultsSection({ hostKey, slot }: { hostKey: string; slot: HostSlot })
   // What New chat would open with right now, stored answers and all.
   const now = resolveDefaults(providerDefaults(defaults, provider), pc, accounts);
   const installed = PROVIDERS.filter((p) => slot.catalog?.[p]);
-  const models = pc?.models ?? [];
+  const models = modelRows(pc);
   const absent = online ? t('preferenNoneOnThisComputer') : t('preferenTheComputerIsOffline');
   // Which agents exist is a question for that computer and that sign-in — an
   // account's folder holds the ones installed under it — so the list is read

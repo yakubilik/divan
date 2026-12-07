@@ -24,6 +24,7 @@
 import type { DivanView, HostDivan, MergedProject } from './divan';
 import type { CliAccount, Defaults, DivanCard, DivanColumn, LimitWindow, Provider, ProviderCatalog } from './protocol';
 import { PROVIDERS } from './protocol';
+import { modelRows } from './model-settings';
 import { t, type Key } from './i18n';
 
 /** How long the card's own sentences are allowed to be. S9 counts `108 / 220`
@@ -266,7 +267,7 @@ export function modelOptions(catalog: Partial<Record<Provider, ProviderCatalog>>
   { value: string; label: string }[] {
   const out: { value: string; label: string }[] = [];
   for (const provider of PROVIDERS) {
-    for (const m of catalog?.[provider]?.models ?? []) out.push({ value: modelValue(provider, m.id), label: m.label || m.id });
+    for (const m of modelRows(catalog?.[provider])) out.push({ value: modelValue(provider, m.id), label: m.label || m.id });
   }
   return out;
 }

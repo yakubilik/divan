@@ -13,6 +13,7 @@ import { TOOL_NAMES } from '../src/protocol';
 import { Text } from '../src/components/text';
 import { alert, measure, openMenu } from '../src/components/overlay';
 import { modelMenuItems } from '../src/components/pickers';
+import { modelRows } from '../src/model-settings';
 import { activeLang, LANG_PREFS, type Key, type LangPref } from '../src/i18n';
 import { hasLang } from '../src/lang';
 
@@ -61,7 +62,7 @@ export default function Settings() {
   // What the Composer's chips open with (HANDOVER §5), and where that lasting
   // answer is changed: the sign-in and the model of the tool it opens chats on.
   const chipTool = composerProvider(catalog, defaults);
-  const chipModels = catalog?.[chipTool]?.models ?? [];
+  const chipModels = modelRows(catalog?.[chipTool]);
   const chipPd = defaults.byProvider?.[chipTool];
   const chipModel = [chipPd?.model, defaults.model].find((m) => m && chipModels.some((x) => x.id === m)) ?? chipModels[0]?.id ?? null;
   const chipAccounts = accounts.filter((a) => a.provider === chipTool && a.logged_in)

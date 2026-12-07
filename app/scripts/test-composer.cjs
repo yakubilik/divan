@@ -154,6 +154,27 @@ const checks = [];
     && made.model === 'sonnet' && made.account_id === 'a2' && made.agent_id === 'hermes'
     && after.includes('data-label="cmModel: Opus 5"')]);
 
+  // 3b · an older version, opened under More, takes an effort of its own: the
+  // remembered `high` is one it lacks, and the tool's list would send it anyway.
+  stand();
+  R.store.set({ catalog: { claude: {
+    models: [{ id: 'opus', label: 'Opus 5', hint: '' }, { id: 'sonnet', label: 'Sonnet 5', hint: '' }],
+    older_models: [{ id: 'opus-4', label: 'Opus 4', hint: '', efforts: ['low', 'medium'], default_effort: 'medium' }],
+    efforts: ['low', 'high'], perm_modes: ['default', 'bypass'] } } });
+  draw();
+  press(chip('cmModel'));
+  await flush();
+  R.menus.last().items.find((i) => i.submenu).onPress();
+  R.menus.last().items.find((i) => i.label === 'Opus 4').onPress();
+  draw();
+  R.typeInto('cmLabel', 'pin it');
+  draw();
+  press(label('cmSend'));
+  await flush();
+  const pinned = calls.find((c) => c[0] === 'chat.create')?.[1] ?? {};
+  checks.push(['an older version under the Model chip\'s More opens the chat on it with an effort it takes',
+    pinned.model === 'opus-4' && pinned.effort === 'medium']);
+
   // 4 · @project is the scope chip
   stand();
   R.typeInto('cmLabel', '@quire why is the retry policy like this ');

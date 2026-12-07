@@ -6095,7 +6095,7 @@ class Server:
         # that is actually sent; `models` keeps its own order, because its
         # first row is what a new chat opens on.
         for name, c in cat.items():
-            c.update(strength.rank(c["models"], PROVIDERS[name].strength))
+            c.update(strength.rank(c["models"] + c.get("older_models", []), PROVIDERS[name].strength))
         return cat
 
     async def catalog_async(self) -> dict:

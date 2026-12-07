@@ -81,7 +81,7 @@ export function ModelGroups({ catalog, chosen, only, onPick }: {
           <View accessibilityRole="header"
             style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 12, paddingHorizontal: 20, paddingBottom: 6 }}>
             <ProviderBadge provider={g.provider} size={20} />
-            <Text style={{ fontSize: 13, fontWeight: '600', color: t.ink2 }}>{TOOL_NAMES[g.provider]}</Text>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: t.ink2 }}>{TOOL_NAMES[g.provider] ?? g.provider}</Text>
           </View>
           {g.shown.map((m, i) => (
             <ListRow key={m.id} first={i === 0} boxed chevron={false} title={m.label || m.id}
@@ -106,7 +106,7 @@ export function modelMenuItems(catalog: Partial<Record<Provider, ProviderCatalog
                                more: string, only?: Provider, open: Provider[] = []): MenuItem[] {
   const items: MenuItem[] = [];
   for (const g of modelGroups(catalog, chosen, open, only)) {
-    items.push({ kind: 'heading', label: TOOL_NAMES[g.provider], lead: <ProviderBadge provider={g.provider} size={18} /> });
+    items.push({ kind: 'heading', label: TOOL_NAMES[g.provider] ?? g.provider, lead: <ProviderBadge provider={g.provider} size={18} /> });
     for (const m of g.shown) {
       items.push({ label: m.label || m.id, checked: isChosen(chosen, g.provider, m), onPress: () => onPick(g.provider, m.id) });
     }

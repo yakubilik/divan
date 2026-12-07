@@ -1,6 +1,7 @@
 /** The model pickers' groups (`modelGroups`), which the panel and the phone
  *  both draw: each tool's first rows are the daemon's `top`, More opens the
- *  rest in `ranked` order with what it left unranked last, the chat's own
+ *  rest in `ranked` order (the older versions only a picker reads among them)
+ *  with what it left unranked last, the chat's own
  *  model stays in sight, and a daemon that ranked nothing still shows rows.
  *  The panel keeps its own copy of the file; the two must be the same code, or
  *  the two clients would put different models first. */
@@ -13,7 +14,7 @@ const { modelGroups } = require('../src/model-settings.ts');
 const row = (id) => ({ id, label: id, hint: '' });
 const catalog = {
   codex: {
-    models: ['sol-2', 'astra-2', 'luna-1', 'sol-1', 'odd'].map(row), efforts: [], perm_modes: [],
+    models: ['sol-2', 'astra-2', 'luna-1', 'odd'].map(row), older_models: [row('sol-1')], efforts: [], perm_modes: [],
     ranked: ['astra-2', 'sol-2', 'sol-1', 'luna-1'], top: ['astra-2', 'sol-2', 'luna-1'],
   },
   claude: { models: ['a', 'b', 'c', 'd', 'e'].map(row), efforts: [], perm_modes: [] },
@@ -31,7 +32,8 @@ assert.deepEqual(ids(mine), ['astra-2', 'sol-2', 'luna-1', 'sol-1'], 'the chosen
 assert.equal(mine.more, 1);
 
 const [all] = modelGroups(catalog, null, ['codex'], 'codex');
-assert.deepEqual(ids(all), ['astra-2', 'sol-2', 'sol-1', 'luna-1', 'odd'], 'More opens every model, unranked last');
+assert.deepEqual(ids(all), ['astra-2', 'sol-2', 'sol-1', 'luna-1', 'odd'],
+  'More opens every model, an older version in its place and the unranked last');
 assert.equal(all.more, 0, '…and leaves no More');
 
 const root = path.join(__dirname, '..', '..');

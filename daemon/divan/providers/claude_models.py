@@ -53,9 +53,10 @@ _IDENT = re.compile(r"[A-Za-z_$][A-Za-z_$0-9]*")
 # `e6` looking like an identifier.
 _NUM = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
-# (path, size, mtime) → shaped models and their families' order. Keyed on the
-# file so a CLI updated under a running daemon is picked up without a restart.
-_cache: tuple[tuple, list[dict], tuple[str, ...]] | None = None
+# (path, size, mtime) → shaped models, the older versions and the families'
+# order. Keyed on the file so a CLI updated under a running daemon is picked up
+# without a restart.
+_cache: tuple[tuple, list[dict], list[dict], tuple[str, ...]] | None = None
 
 # The families' order when the binary's catalog cannot be read, strongest
 # first, for the hand-written list in claude.py.
@@ -224,15 +225,12 @@ def _row(choice: str, row: dict, tiers: dict, is_best: bool) -> dict:
 
 
 def _shape(cat: dict) -> list[dict] | None:
-    """Catalog → the picker rows: one per alias the CLI resolves, then the older
-    versions of those families the CLI still ranks.
+    """Catalog → the picker rows, one per alias the CLI resolves.
 
-    The aliases are the choice worth offering first: they are the families this
-    CLI still points somewhere, and each one follows its family forward on its
-    own as the CLI updates. A picker shows them and keeps the rest under More,
-    where a chat can be pinned to the version before. The catalog's long tail —
-    versions without an `advisor_rank`, families no alias names — is not
-    offered: nothing says this CLI still runs them.
+    The aliases are the choice worth offering: they are the families this CLI
+    still points somewhere, and each one follows its family forward on its own
+    as the CLI updates. Dated ids in the catalog's long tail are not offered
+    here (`_older` is where the recent ones go).
     """
     tiers = cat.get("pricing_tiers") or {}
     rows = {m["id"]: m for m in cat.get("models") or [] if m.get("id")}
@@ -248,14 +246,24 @@ def _shape(cat: dict) -> list[dict] | None:
     # The first row is what a chat opens on when nobody picks, on the daemon and
     # on every client: the latest Opus (owner, 2 Dec 2026).
     out.sort(key=lambda pair: (pair[1]["id"] != DEFAULT, -pair[0]))
-    shaped = [m for _, m in out]
-    aliased = {m["model_id"] for m in shaped}
-    families = {rows[m]["family"] for m in aliased if rows[m].get("family")}
+    return [m for _, m in out] or None
+
+
+def _older(cat: dict) -> list[dict]:
+    """The older versions of the families the aliases follow, by their dated
+    ids, for a picker's More, where a chat can be pinned to the version before.
+    Only the ones the CLI still ranks (`advisor_rank`): nothing says it still
+    runs the rest of the catalog's long tail. They are sent apart from the
+    aliases (`older_models`) because a client older than the More row draws
+    every model it is given in one list."""
+    tiers = cat.get("pricing_tiers") or {}
+    rows = {m["id"]: m for m in cat.get("models") or [] if m.get("id")}
+    aliased = {(spec or {}).get("default") for spec in (cat.get("aliases") or {}).values()}
+    families = {rows[m]["family"] for m in aliased if m in rows and rows[m].get("family")}
     older = [r for r in rows.values() if r["id"] not in aliased
              and r.get("family") in families and r.get("advisor_rank")]
     older.sort(key=lambda r: -r["advisor_rank"])
-    shaped += [_row(r["id"], r, tiers, False) for r in older]
-    return shaped or None
+    return [_row(r["id"], r, tiers, False) for r in older]
 
 
 def _families(cat: dict) -> tuple[str, ...]:
@@ -292,12 +300,13 @@ def models() -> list[dict] | None:
             return None
         cat = json.loads(_to_json(src))
         shaped = _shape(cat)
+        older = _older(cat)
         families = _families(cat)
     except Exception as exc:
         log.warning("model catalog in %s unreadable: %s", path, exc)
         return None
     if shaped:
-        _cache = (key, shaped, families)
+        _cache = (key, shaped, older, families)
     return shaped
 
 
@@ -307,11 +316,16 @@ def cached() -> list[dict] | None:
     return _cache[1] if _cache else None
 
 
+def older() -> list[dict]:
+    """The older versions that read found (`_older`), from the cache only."""
+    return _cache[2] if _cache else []
+
+
 def strength(model: dict) -> tuple | None:
     """Where a picker row stands (`strength.py`): its family by the order the
     CLI ranks them in, and its version out of the id it runs, `claude-opus-4-8`."""
     hit = _ID.fullmatch(str(model.get("model_id") or model.get("id")))
-    families = (_cache[2] if _cache else None) or FAMILIES
+    families = (_cache[3] if _cache else None) or FAMILIES
     if not hit or hit[1] not in families:
         return None
     return families.index(hit[1]), version(hit[2])
