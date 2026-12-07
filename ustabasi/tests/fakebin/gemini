@@ -8,7 +8,8 @@ account's folder, whose sign-in is .gemini/antigravity-cli/antigravity-oauth-tok
 hooks (.gemini/config/hooks.json) are logged with the prompt; the stream ends in
 {"event": "result", "result": {conversation_id, status, response, error, finished_reason}};
 `--conversation <id>` resumes a conversation the account has; `usage --json` answers
-command.data.groups of buckets.
+command.data.groups of buckets; `models` lists one `<id>\t<label>` line a model, Gemini's
+with their thinking level and the Claude models agy also has.
 
 Role comes from USTABASI_ROLE. Knobs:
   FAKE_GEMINI_MODE    = ok | quota (the plan is spent: an error result, exit 1)   (default ok)
@@ -16,6 +17,8 @@ Role comes from USTABASI_ROLE. Knobs:
   FAKE_GEMINI_SPENT   = the account whose Gemini models' 5-hour bucket `usage` reports spent
   FAKE_GEMINI_USAGE_SIGNED_OUT = the account (its folder's name) whose sign-in `usage` refuses
   FAKE_GEMINI_PROMPTS = append {"role", "argv", "prompt", "hooks"} as one JSON line to this file
+  FAKE_GEMINI_MODELS  = the Gemini model ids `models` lists, comma separated (default: the
+                        Neon, Carbon and Hydrogen ids agy listed on the owner's Mac, Dec 2026)
 Worker: writes feature.txt, and test_feature.txt too when the prompt carries verifier
 findings; commits; reports done. Verifier: pass iff test_feature.txt exists.
 """
@@ -46,6 +49,16 @@ if argv[:1] == ["usage"]:
         {"name": "Gemini Models", "buckets": [
             {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0 if spent else 1, "reset_time": reset},
             {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.5, "reset_time": reset}]}]}}})
+    sys.exit(0)
+
+if argv[:1] == ["models"]:
+    listed = os.environ.get("FAKE_GEMINI_MODELS")
+    ids = [m for m in listed.split(",") if m] if listed is not None else (
+        [f"gemini-4-neon-{t}" for t in ("low", "medium", "high", "xhigh")]
+        + [f"gemini-4-carbon-{t}" for t in ("low", "medium", "high")]
+        + [f"gemini-4-hydrogen-{t}" for t in ("low", "medium", "high", "xhigh")])
+    for m in ids + ["claude-opus-5-5-thinking"]:
+        sys.stdout.write(f"{m}\t{m.replace('-', ' ').title()}\n")
     sys.exit(0)
 
 role = os.environ.get("USTABASI_ROLE", "worker")
