@@ -235,6 +235,22 @@ export default function AccountLogin() {
         {foot({ primary: T('loginSubmit'), disabled: busy || !code.trim(), onPrimary: () => { void submit().then(() => setCode('')); } })}
       </>
     );
+  } else if (prompt?.verify) {
+    // Signed in, and Google wants the account confirmed before Gemini serves
+    // it; the computer notices when it is and ends the sign-in by itself.
+    body = (
+      <>
+        {title(T('loginVerifyTitle'))}
+        <Text style={{ paddingTop: 10, paddingHorizontal: 20, fontSize: 14, color: c.muted, lineHeight: 21 }}>
+          {T('loginVerifyBody')}
+        </Text>
+        <View style={{ marginTop: 28, marginHorizontal: 20, alignItems: 'center', gap: 12 }}>
+          <WaitBars />
+          <Text style={{ fontSize: 14, color: c.text2 }}>{T('loginWaiting')}</Text>
+        </View>
+        {foot({ primary: T('loginVerifyOpen'), onPrimary: openPage, other: false })}
+      </>
+    );
   } else if (!prompt || submitting || prompt.finishing) {
     body = (
       <>

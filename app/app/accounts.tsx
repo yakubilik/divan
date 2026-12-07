@@ -34,6 +34,7 @@ export default function Accounts() {
   const accounts = useStore((s) => s.accounts);
   const tools = useStore((s) => s.tools);
   const npmAvailable = useStore((s) => s.npmAvailable);
+  const brewAvailable = useStore((s) => s.brewAvailable);
   const defaults = useStore((s) => s.defaults);
   const conn = useStore((s) => s.conn);
   const hostInfo = useStore((s) => s.hostInfo);
@@ -227,9 +228,11 @@ export default function Accounts() {
                 // saying why nothing here can help.
                 <ListRow first boxed chevron={false} wash="amber" icon="warning"
                   title={T('cliMissing', { p: TOOL_NAMES[p] })}
-                  note={npmAvailable ? T('cliInstallHint', { host: hostName, p: TOOL_NAMES[p] }) : T('needNode')}
+                  note={p === 'gemini'
+                    ? (brewAvailable ? T('cliInstallBrewHint', { host: hostName }) : T('needBrew'))
+                    : npmAvailable ? T('cliInstallHint', { host: hostName, p: TOOL_NAMES[p] }) : T('needNode')}
                   noteLines={3}
-                  right={npmAvailable
+                  right={(p === 'gemini' ? brewAvailable : npmAvailable)
                     ? <RowButton label={installing === p ? T('installing') : T('install')} face="ink"
                         busy={!!installing} onPress={() => void install(p)} />
                     : undefined} />

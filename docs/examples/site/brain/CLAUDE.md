@@ -20,3 +20,9 @@ the same as a short note to
 `/Users/Shared/saltmarsh/inbox/memory/<project>/<user>-<date>-<topic>.md`.
 Every night the memory keeper works the notes into `/opt/brain/memory/<project>.md`.
 Write facts only: nothing personal, no passwords or keys, not who said what.
+
+What the studio knows about each of its products, kept by the memory keeper.
+Asked about a product, answer from this, the product's clone in
+`~/projects/<repo>` and past chats before saying you do not know it:
+
+@/opt/brain/memory/index.md
