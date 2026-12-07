@@ -656,6 +656,9 @@ office = false
 CFG
       if [ -n "$4" ]; then printf "default_lang = \"%s\"\n" "$4" >> "$HOME/.divan/config.toml"; fi
       if [ -n "$5" ]; then printf "board_home = \"%s\"\n" "$5" >> "$HOME/.divan/config.toml"; fi
+      # People share the company sign-ins: when one runs out, a chat moves on
+      # to the next instead of stopping (pool.py).
+      printf "\n[pool]\nenabled = true\n" >> "$HOME/.divan/config.toml"
     fi
     if [ ! -e "$HOME/.claude/CLAUDE.md" ]; then
       printf "%s\n" "@$3/CLAUDE.md" > "$HOME/.claude/CLAUDE.md"
