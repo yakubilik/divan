@@ -27,7 +27,7 @@ from typing import Any
 
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
-from .. import legacy, tools, widgets
+from .. import accounts as acct, legacy, tools, widgets
 from .base import Provider, ProviderConfig, TurnResult
 
 log = logging.getLogger("rac.gemini")
@@ -72,6 +72,12 @@ class GeminiError(RuntimeError):
         self.auth_failed = self.code in (-32000, 401, 403)
         message = str(error.get("message") or "").lower()
         self.quota = self.code == 429 or "quota" in message or "resource_exhausted" in message
+
+
+# The CLI's answer when it has no Google token it can use: it stops to ask for
+# a sign-in code, on its input, which is the protocol's.
+SIGNIN_WALL = b"authorize the application"
+SIGNED_OUT = {"code": -32000, "message": "this Gemini account's Google sign-in is gone; sign it in again"}
 
 
 def _auth_failed(error) -> bool:
@@ -223,6 +229,12 @@ class GeminiProvider(Provider):
         if not cli:
             raise Err("cli_missing", "the gemini CLI is not installed")
         env = self._env()
+        folder = Path(env.get("GEMINI_CLI_HOME") or Path.home()) / ".gemini"
+        auth = (acct._read_json(folder / "settings.json").get("security") or {}).get("auth") or {}
+        if (isinstance(auth, dict) and auth.get("selectedType") == acct.GOOGLE_LOGIN
+                and not acct._read_json(folder / "oauth_creds.json").get("refresh_token")):
+            # Started like this, the CLI would read the first request as that code.
+            raise GeminiError(SIGNED_OUT)
         self._unasked = set(await self.attach_agent())
         # Not the widgets: the protocol shows a tool's title and never its
         # arguments, and a card is drawn from its arguments.
@@ -293,12 +305,17 @@ class GeminiProvider(Provider):
 
     async def _read_loop(self) -> None:
         assert self._proc and self._proc.stdout
-        error = "gemini exited"
+        error: str | Exception = "gemini exited"
         try:
             while line := await self._proc.stdout.readline():
                 try:
                     m = json.loads(line)
                 except json.JSONDecodeError:
+                    if SIGNIN_WALL in line:
+                        # A token Google no longer takes: the CLI would wait
+                        # there for minutes, on a code nobody can type.
+                        error = GeminiError(SIGNED_OUT)
+                        break
                     continue
                 try:
                     await self._handle(m)
@@ -310,7 +327,7 @@ class GeminiProvider(Provider):
         finally:
             for fut in self._pending.values():
                 if not fut.done():
-                    fut.set_exception(RuntimeError(error))
+                    fut.set_exception(error if isinstance(error, Exception) else RuntimeError(error))
 
     async def _handle(self, m: dict) -> None:
         if "id" in m and "method" not in m:
