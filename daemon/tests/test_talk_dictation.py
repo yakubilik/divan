@@ -212,7 +212,7 @@ def test_silence_and_noise_phrases_write_nothing(monkeypatch):
 def test_an_unsure_recogniser_keeps_its_likeliest_guess_in_the_languages_letters():
     """Unsure at every temperature, the warmest guess used to be the one kept,
     and Turkish dictation showed Chinese (7 Dec 2026)."""
-    guesses = iter([("the weather 很好 is fine", -1.2), ("the weather is fine", -1.3), ("the whether is fun", -1.6)])
+    guesses = iter([("the weather \u5f88\u597d is fine", -1.2), ("the weather is fine", -1.3), ("the whether is fun", -1.6)])
 
     class Mel:
         def astype(self, _):
@@ -227,9 +227,11 @@ def test_an_unsure_recogniser_keeps_its_likeliest_guess_in_the_languages_letters
     stt._dec = SimpleNamespace(DecodingOptions=lambda **k: k, decode=lambda *a: [
         SimpleNamespace(text=t, avg_logprob=lp, no_speech_prob=0.0, compression_ratio=1.2) for t, lp in [next(guesses)]])
     stt.model = SimpleNamespace(dims=SimpleNamespace(n_mels=128), embed_audio=lambda mel: mel)
-    assert stt.hear(np.zeros(16000, np.float32), ("en",), "en", None).text == "the weather is fine"
-    assert models.own_script("the weather 很好 is fine", "en") == "the weather is fine"
-    assert models.own_script("привет commit", "ru") == "привет commit"
+    h = stt.hear(np.zeros(16000, np.float32), ("en",), "en", None)
+    assert h.text == "the weather \u5f88\u597d is fine", "the likeliest guess, not the last"
+    assert dict_mod._words(h) == "the weather is fine", "and dictation writes down none of the Chinese"
+    russian, bengali = "\u043f\u0440\u0438\u0432\u0435\u0442 commit", "\u0986\u099b\u09bf\u0964 \u09a4\u09c1\u09ae\u09bf"
+    assert models.own_script(russian, "ru") == russian and models.own_script(bengali, "bn") == bengali
 
 
 # ── the daemon's side ──────────────────────────────────────────────────────

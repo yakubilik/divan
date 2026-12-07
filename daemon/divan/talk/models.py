@@ -107,8 +107,10 @@ _NON_LATIN = {s for scripts in _SCRIPTS.values() for s in scripts}
 
 
 def _foreign(word: str, lang: str) -> bool:
+    # Letters only: Bengali ends a sentence with the Devanagari danda.
     own = _SCRIPTS.get(lang, ())
-    return any((s := unicodedata.name(ch, "").split(" ")[0]) in _NON_LATIN and s not in own for ch in word)
+    return any(ch.isalpha() and (s := unicodedata.name(ch, "").split(" ")[0]) in _NON_LATIN and s not in own
+               for ch in word)
 
 
 def own_script(text: str, lang: str) -> str:
@@ -116,7 +118,8 @@ def own_script(text: str, lang: str) -> str:
 
     Turkish dictation came back with Chinese and Japanese in it (7 Dec 2026):
     told the language, Whisper still writes what it likes when it is unsure,
-    and nobody can read it, let alone send it."""
+    and nobody can read it, let alone send it. Dictation drops them; a call
+    hears the text as it came, since what it may do rests on the whole of it."""
     words = text.split()
     if not any(_foreign(w, lang) for w in words):
         return text
@@ -170,14 +173,15 @@ class Stt:
                                             without_timestamps=True, prompt=(hints or {}).get(lang) or None, fp16=True,
                                             sample_len=120)
             res = self._dec.decode(self.model, feats, opt)[0]
-            tries.append(res)
-            if res.compression_ratio <= 2.4 and res.avg_logprob >= -1.0 and own_script(res.text, lang) == res.text:
+            # Words left in the language's own letters, or nothing was said.
+            readable = bool(own_script(res.text, lang).strip()) or not res.text.strip()
+            tries.append((readable, res.compression_ratio <= 2.4, res.avg_logprob, res))
+            if readable and res.compression_ratio <= 2.4 and res.avg_logprob >= -1.0:
                 break
         # A guess sampled warmer is another guess, not a better one: when none
-        # was sure, the likeliest of them is kept, one in the language's own
-        # letters and not looping before any other.
-        res = max(tries, key=lambda r: (own_script(r.text, lang) == r.text, r.compression_ratio <= 2.4, r.avg_logprob))
-        return Heard(own_script(res.text, lang).strip(), lang, float(res.avg_logprob), float(res.no_speech_prob),
+        # was sure, the likeliest of them is kept, not the last.
+        res = max(tries, key=lambda t: t[:3])[3]
+        return Heard(res.text.strip(), lang, float(res.avg_logprob), float(res.no_speech_prob),
                      float(res.compression_ratio), int((time.perf_counter() - t0) * 1000))
 
 
