@@ -745,7 +745,7 @@ class Server:
 
     async def h_tool_install(self, dev: Device, d: dict, ws: WebSocket) -> dict:
         provider = d.get("provider", "")
-        if provider not in tools.PACKAGES:
+        if provider not in tools.PACKAGES and provider not in tools.CASKS:
             raise Err("unknown_tool", "unknown tool")
         if self._installing:
             raise Err("install_running", "an installation is already running")
@@ -977,7 +977,7 @@ class Server:
         generation = self.db.quota_generation(key)
         self._usage_asked[key] = now
         try:
-            rows = await asyncio.wait_for(asyncio.to_thread(usagemod.read, a), usagemod.TIMEOUT_S + 1)
+            rows = await asyncio.wait_for(asyncio.to_thread(usagemod.read, a), usagemod.wait_s(a))
         except Exception:
             return
         if (not rows or generation != self.db.quota_generation(key)
@@ -1077,7 +1077,7 @@ class Server:
                 continue
             try:
                 before = marks()
-                keys = [k for k, a in self.accounts.items() if a.provider == "claude"]
+                keys = [k for k, a in self.accounts.items() if a.provider in ("claude", "gemini")]
                 await asyncio.gather(*(self._fresh_usage(k) for k in keys), return_exceptions=True)
                 if marks() != before:
                     await self.broadcast({"seq": None, "chat_id": None, "event": "limits.changed",
@@ -1091,7 +1091,7 @@ class Server:
         turn that ran on that sign-in, and the account picker showed a
         five-hour window from the day before as `104% used`."""
         if d.get("fresh"):
-            keys = [k for k, a in self.accounts.items() if a.provider == "claude"]
+            keys = [k for k, a in self.accounts.items() if a.provider in ("claude", "gemini")]
             await asyncio.gather(*(self._fresh_usage(k) for k in keys), return_exceptions=True)
         return {"accounts": {k: sorted(v.values(), key=lambda x: str(x.get("window")))
                              for k, v in self.limits.items()}}
@@ -1223,6 +1223,11 @@ class Server:
         except ValueError:
             sid = None
         a = self.accounts.get(account)
+        if provider == "gemini":
+            # agy keeps a conversation as protobuf rows in SQLite, nothing a
+            # model reads: the chat's own log, tool calls and results included,
+            # is what is handed on instead.
+            return self._log_transcript(chat) if sid else None
         path = hermes.session_file(chat, sid, a.home if a else None) if sid else None
         if path is None:
             return None
@@ -1233,6 +1238,34 @@ class Server:
             log.warning("chat %s: could not copy its %s transcript: %s", chat["id"], provider, exc)
             return None
         return handoff_note(str(copy), provider)
+
+    #: How much of a chat's own log is written out for the tool it moves to.
+    LOG_TRANSCRIPT_EVENTS = 2000
+
+    def _log_transcript(self, chat: dict) -> str | None:
+        """`handoff_note` for the chat's own log written out as a transcript in
+        its scratch folder: what was said, and every tool call with its result
+        as far as the log keeps it."""
+        lines = []
+        for e in self.db.recent_events(chat["id"], self.LOG_TRANSCRIPT_EVENTS):
+            d = e.get("data") or {}
+            if e["event"] == "message.user":
+                lines.append(f"## User\n{d.get('text') or ''}")
+            elif e["event"] == "message.assistant":
+                lines.append(f"## Assistant\n{d.get('text') or ''}")
+            elif e["event"] == "tool.use":
+                lines.append(f"### Tool call {d.get('tool')}\n{json.dumps(d.get('input'), ensure_ascii=False)}")
+            elif e["event"] == "tool.result":
+                lines.append(f"### Result{' (error)' if d.get('is_error') else ''}\n{d.get('output') or ''}")
+        if not lines:
+            return None
+        copy = chat_scratch(chat["id"]) / f"handoff-gemini-{chat['id']}.md"
+        try:
+            copy.write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+        except OSError as exc:
+            log.warning("chat %s: could not write its transcript: %s", chat["id"], exc)
+            return None
+        return handoff_note(str(copy), "gemini")
 
     async def _recheck_blocked(self, provider: str, keys: list[str]) -> None:
         """Ask the service again about every one of these sign-ins whose stored
@@ -6063,11 +6096,11 @@ class Server:
         its model the way the picker would have shown it."""
         if self.cfg.demo:
             return          # no CLI to ask, and none in the catalog
-        # Gemini's list is a signed-in plan's (preview models) when there is one.
+        # agy lists models only for a signed-in account.
         signed = next((a for a in self.accounts.values() if a.provider == "gemini" and a.logged_in), None)
         await asyncio.gather(self._warm_models("codex", codex_live_models),
                              self._warm_models("claude", claude_live_models),
-                             self._warm_models("gemini", lambda: geminimod.live_models(signed and signed.env())))
+                             self._warm_models("gemini", lambda: geminimod.live_models(signed)))
 
     async def _warm_models(self, name: str, fetch) -> None:
         """One provider's model fetch: at most one in flight, waited on only

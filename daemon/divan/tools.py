@@ -1,4 +1,4 @@
-"""Finding and installing the `claude`, `codex` and `gemini` CLIs.
+"""Finding and installing the `claude`, `codex` and `agy` (Gemini) CLIs.
 
 Two problems this solves on a fresh machine (Windows especially):
 
@@ -6,8 +6,9 @@ Two problems this solves on a fresh machine (Windows especially):
   installed by npm into %APPDATA%\\npm or ~/.npm-global is invisible to it;
 * the user wants to install a missing CLI from the phone.
 
-Installs go through npm with a fixed package name. Nothing here ever downloads
-a script and pipes it into a shell.
+Installs go through npm, or for Gemini through Homebrew's cask of Google's own
+binary, with a fixed package name. Nothing here ever downloads a script and
+pipes it into a shell.
 """
 from __future__ import annotations
 
@@ -23,9 +24,13 @@ from typing import Awaitable, Callable
 from .errors import Err
 from .processes import owned
 
-PACKAGES = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex",
-            "gemini": "@google/gemini-cli"}
-BIN_NAMES = {"claude": "claude", "codex": "codex", "gemini": "gemini"}
+PACKAGES = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex"}
+# Gemini is Google's Antigravity CLI (`agy`): a signed binary, not an npm
+# package. Homebrew's cask puts it where every person's daemon on a shared Mac
+# finds it (/opt/homebrew/bin) and turns its self-update off; `brew upgrade`
+# updates it.
+CASKS = {"gemini": "antigravity-cli"}
+BIN_NAMES = {"claude": "claude", "codex": "codex", "gemini": "agy"}
 INSTALL_TIMEOUT = 15 * 60
 
 _cache: dict[str, str] = {}
@@ -149,21 +154,49 @@ async def version_async(provider: str) -> str | None:
     return await asyncio.to_thread(version, provider)
 
 
+async def _unquarantine(brew: str, cask: str) -> None:
+    """A cask's binary arrives marked as downloaded from the internet, and its
+    first run waits on the computer's screen for somebody to say it may open;
+    every chat waits behind it. Homebrew has no switch against that any more,
+    so the mark is taken off its folder."""
+    if sys.platform != "darwin":
+        return
+    # brew is <prefix>/bin/brew (a link, so not resolved): /opt/homebrew, or /usr/local
+    folder = Path(brew).parent.parent / "Caskroom" / cask
+    if folder.is_dir():
+        proc = await asyncio.create_subprocess_exec("/usr/bin/xattr", "-dr", "com.apple.quarantine", str(folder),
+                                                    stdout=asyncio.subprocess.DEVNULL,
+                                                    stderr=asyncio.subprocess.DEVNULL)
+        await proc.wait()
+
+
 def npm_available() -> bool:
     return shutil.which("npm") is not None
 
 
+def _brew() -> str | None:
+    return shutil.which("brew") or next(
+        (p for p in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew") if Path(p).exists()), None)
+
+
 async def install(provider: str, on_output: Callable[[str], Awaitable[None]]) -> dict:
-    """`npm install -g <package>`, streaming its output. Returns the new version."""
-    if provider not in PACKAGES:
+    """`npm install -g <package>`, or `brew install --cask <cask>`, streaming
+    its output. Returns the new version."""
+    if provider in CASKS:
+        brew = _brew()
+        if not brew:
+            raise Err("brew_missing", "Homebrew was not found — install it on the computer first (brew.sh)")
+        argv = [brew, "install", "--cask", CASKS[provider]]
+    elif provider in PACKAGES:
+        npm = shutil.which("npm")
+        if not npm:
+            raise Err("npm_missing", "npm was not found — install Node.js on the computer first (nodejs.org)")
+        argv = [npm, "install", "-g", PACKAGES[provider]]
+    else:
         raise Err("unknown_tool", "unknown tool")
-    npm = shutil.which("npm")
-    if not npm:
-        raise Err("npm_missing", "npm was not found — install Node.js on the computer first (nodejs.org)")
-    pkg = PACKAGES[provider]
-    await on_output(f"$ npm install -g {pkg}\n")
+    await on_output(f"$ {Path(argv[0]).name} {' '.join(argv[1:])}\n")
     async with owned(
-        npm, "install", "-g", pkg,
+        *argv,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     ) as proc:
         assert proc.stdout is not None
@@ -178,7 +211,9 @@ async def install(provider: str, on_output: Callable[[str], Awaitable[None]]) ->
         except asyncio.TimeoutError:
             raise Err("install_timeout", "the installation timed out")
         if proc.returncode != 0:
-            raise Err("install_failed", f"npm exited with code {proc.returncode}")
+            raise Err("install_failed", f"{Path(argv[0]).name} exited with code {proc.returncode}")
+    if provider in CASKS:
+        await _unquarantine(argv[0], CASKS[provider])
     forget(provider)
     ver = await version_async(provider)
     if not ver:

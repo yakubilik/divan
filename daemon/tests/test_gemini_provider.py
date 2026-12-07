@@ -1,10 +1,11 @@
-"""The Gemini provider against a scripted `gemini --acp` (fake_gemini.py).
+"""The Gemini provider against a scripted `agy acp` (fake_gemini.py).
 
 Guarded here:
-  * a turn streams its answer, the preamble rides on a new session's first
-    prompt only, and a shell command in "ask" mode goes to the phone and the
-    phone's answer reaches the CLI as the option it offered;
-  * a resumed session's replayed history is not shown as a new answer;
+  * a turn streams its answer, the preamble rides in the session's system
+    prompt and not in what the person said, agy is pointed at the account's
+    folder, and a shell command in "ask" mode goes to the phone and the phone's
+    answer reaches the CLI as the option it offered;
+  * a session is resumed, and the chat's model set on it;
   * the CLI is only ever told "allow once": what a person allows for the
     session stays with Divan, and the computer's Claude Code hooks (the
     main-checkout guard) refuse a command before anybody is asked, told the
@@ -52,9 +53,10 @@ def provider(events: list, asked: list, perm: str = "ask", session_id=None,
         asked.append((tool, inp))
         return answer
     home = Path(tempfile.mkdtemp(prefix="dv-gemhome-"))
-    (home / ".gemini").mkdir()
-    (home / ".gemini" / "oauth_creds.json").write_text(json.dumps({"refresh_token": "1//test"}))
-    pc = ProviderConfig(model="auto", effort=None, perm_mode=perm, cwd=tempfile.mkdtemp(prefix="dv-cwd-"),
+    (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    (home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text(
+        json.dumps({"token": {"refresh_token": "1//test"}}))
+    pc = ProviderConfig(model="gemini-4-neon-low", effort=None, perm_mode=perm, cwd=tempfile.mkdtemp(prefix="dv-cwd-"),
                         session_id=session_id, preamble="PREAMBLE", account_home=str(home))
     return GeminiProvider(pc, emit, approval)
 
@@ -75,19 +77,21 @@ def test_a_turn_streams_and_asks_before_a_command(fake_gemini):
         assert not res.is_error, res.error
         assert res.session_id == "gs1" and res.usage["total_tokens"] == 10
         assert asked == [("Bash", {"command": "touch /tmp/fake-gemini", "cwd": str(Path(p.cfg.cwd).resolve())})]
-        assert "decision proceed_once" in said(events)
+        assert "decision allow" in said(events)
         assert ("tool.use", {"id": "run-1", "tool": "Bash", "input": {"command": "touch /tmp/fake-gemini"}}) in events
-        await asyncio.wait_for(p.run("again"), 20)
-        prompts = [m["params"]["prompt"][0]["text"] for m in sent(fake_gemini) if m.get("method") == "session/prompt"]
-        assert prompts[0].startswith("PREAMBLE") and prompts[1] == "again"
-        assert "--approval-mode" in sent(fake_gemini)[0]["argv"]
+        log = sent(fake_gemini)
+        new = next(m for m in log if m.get("method") == "session/new")
+        assert new["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].startswith("PREAMBLE")
+        assert [m["params"]["prompt"][0]["text"] for m in log if m.get("method") == "session/prompt"] == ["hello ASK"]
+        assert log[0]["argv"][:2] == ["acp", "--disable-telemetry"] and "--gemini-dir" in log[0]["argv"]
         await p.close()
 
         events2: list = []
         p2 = provider(events2, asked, session_id="gs1")
         res = await asyncio.wait_for(p2.run("next"), 20)
-        assert not res.is_error and "OLD ANSWER" not in said(events2), said(events2)
-        assert not sent(fake_gemini)[-1]["params"]["prompt"][0]["text"].startswith("PREAMBLE")
+        assert not res.is_error, res.error
+        methods = [m.get("method") for m in sent(fake_gemini)[len(log):]]
+        assert "session/resume" in methods and "session/new" not in methods and "session/set_model" in methods
         await p2.close()
     asyncio.run(go())
 
@@ -97,7 +101,7 @@ def test_the_cli_is_only_told_allow_once_and_claude_hooks_guard_it(fake_gemini):
         events, asked = [], []
         p = provider(events, asked, answer="allow_session")
         await asyncio.wait_for(p.run("ASK"), 20)
-        assert "decision proceed_once" in said(events) and "Bash" not in p._session_allowed
+        assert "decision allow" in said(events) and "Bash" not in p._session_allowed
         assert p._session_allow_cmds and len(asked) == 1
         await p.close()
 
@@ -110,7 +114,7 @@ def test_the_cli_is_only_told_allow_once_and_claude_hooks_guard_it(fake_gemini):
         events, asked = [], []
         p = provider(events, asked, perm="bypass")
         await asyncio.wait_for(p.run("ASK"), 20)
-        assert "decision cancel" in said(events) and not asked
+        assert "decision deny" in said(events) and not asked
         await p.close()
     asyncio.run(go())
 
@@ -127,7 +131,7 @@ def test_a_hook_is_told_where_a_command_runs_and_one_that_fails_refuses(fake_gem
         p = provider(events, asked, perm="bypass")
         await asyncio.wait_for(p.run("ASKIN"), 20)
         assert json.loads(seen.read_text())["cwd"] == str((Path(p.cfg.cwd) / "sub").resolve())
-        assert "decision cancel" in said(events) and not asked
+        assert "decision deny" in said(events) and not asked
         await p.close()
     asyncio.run(go())
 
@@ -138,7 +142,7 @@ def test_plan_is_set_on_the_session_and_refuses_commands(fake_gemini):
         p = provider(events, asked, perm="plan")
         await asyncio.wait_for(p.run("ASK"), 20)
         modes = [m["params"]["modeId"] for m in sent(fake_gemini) if m.get("method") == "session/set_mode"]
-        assert modes == ["plan"] and "decision cancel" in said(events) and not asked
+        assert modes == ["plan"] and "decision deny" in said(events) and not asked
         await p.close()
     asyncio.run(go())
 

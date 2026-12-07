@@ -1,8 +1,9 @@
 """Multiple Claude / Codex / Gemini logins on one computer.
 
 Each account is a separate CLI configuration home:
-  Claude → CLAUDE_CONFIG_DIR, Codex → CODEX_HOME, Gemini → GEMINI_CLI_HOME
-  (the folder above its own `.gemini`).
+  Claude → CLAUDE_CONFIG_DIR, Codex → CODEX_HOME, Gemini (Google's Antigravity
+  CLI, `agy`) → the `.gemini` folder of the account's own folder, which agy is
+  given as `--gemini-dir`, or as HOME where a command takes no such flag.
 The machine's own existing login is exposed as the built-in "default" account,
 which uses the CLI's normal home (no env override).
 
@@ -68,6 +69,7 @@ LOGIN_HOSTS = {"claude.ai", "claude.com", "www.claude.com", "platform.claude.com
                "auth.openai.com", "chatgpt.com", "platform.openai.com",
                "accounts.google.com"}
 MAX_LOGINS = 3            # concurrent login sessions per daemon
+VERIFY_POLL_S = 10        # between two asks whether Google has verified a new Gemini account
 TYPE_ENTER_AFTER_S = 0.4  # between a code typed into `setup-token` and its Enter
 
 
@@ -119,7 +121,7 @@ LOGIN_METHODS: dict[str, list[dict]] = {
         {"id": "browser_here", "needs_code": False, "here": True},
         {"id": "api_key", "needs_key": True},
     ],
-    # The Gemini CLI's own "Login with Google" with NO_BROWSER: it prints a
+    # Antigravity CLI's own Google sign-in (`agy acp --login`): it prints a
     # Google page, whose last step shows a code to paste back. That is the
     # sign-in a Google AI subscription's quota comes with; a key has none.
     "gemini": [
@@ -127,38 +129,85 @@ LOGIN_METHODS: dict[str, list[dict]] = {
     ],
 }
 
-# What a Gemini account's settings say it signs in with when it is the Google
-# sign-in (the CLI's `security.auth.selectedType`).
-GOOGLE_LOGIN = "oauth-personal"
-# What every Gemini account Divan made is set to, whatever was there: the
-# Google sign-in; no usage statistics or telemetry sent to Google; never AI
-# credits bought when the plan runs out (API usage is never automatic, Yakup,
-# 5 Dec 2026); and the instruction files Claude and Codex read as well.
-GEMINI_SETTINGS = {"security": {"auth": {"selectedType": GOOGLE_LOGIN}},
-                   "privacy": {"usageStatisticsEnabled": False},
-                   "telemetry": {"enabled": False},
-                   "billing": {"overageStrategy": "never"},
-                   "context": {"fileName": ["GEMINI.md", "CLAUDE.md", "AGENTS.md"]}}
-# What the daemon's environment must not hand a Gemini CLI. Its keychain store
-# is one item for every home, so only the file keeps two sign-ins apart; and a
-# key, Vertex AI or credentials file named here would sign an account Divan
-# added in as somebody else (the computer's own may use them).
-GEMINI_ALWAYS_SCRUB = ("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE",)
-GEMINI_ADDED_SCRUB = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
-                      "GOOGLE_GENAI_USE_GCA", "GOOGLE_CLOUD_ACCESS_TOKEN",
-                      "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
-                      "GOOGLE_CLOUD_PROJECT_ID", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GEMINI_BASE_URL")
+# What every Gemini account Divan made has in its agy settings, whatever was
+# there: ask before every tool, so each one comes to Divan to answer
+# (providers/gemini.py); no allow rules of its own past that; no telemetry.
+AGY_SETTINGS = {"toolPermission": "request-review", "permissions": {}, "enableTelemetry": False}
+# What the daemon's environment must not hand agy for an account Divan made: a
+# key, Application Default Credentials, Vertex AI or a gateway would sign it in
+# as something other than its own Google sign-in (the computer's own account
+# may use them).
+GEMINI_ADDED_SCRUB = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "AGY_ACCOUNT",
+                      "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA", "GOOGLE_CLOUD_ACCESS_TOKEN",
+                      "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID",
+                      "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GEMINI_BASE_URL")
+# How long `agy usage` may take: it asks Google, and a binary macOS holds at a
+# "downloaded from the internet" prompt never answers at all.
+AGY_TIMEOUT_S = 45
 
 
 def scrub_gemini_env(env: dict[str, str], added: bool) -> dict[str, str]:
-    """`env` without what would sign a Gemini CLI in as anybody else, and set
-    so that a sign-in that is gone fails instead of opening a browser on the
-    computer for nobody to see. `added`: an account Divan made, not the
-    computer's own."""
-    for k in GEMINI_ALWAYS_SCRUB + (GEMINI_ADDED_SCRUB if added else ()):
+    """`env` without what would sign agy in as anybody else, and with agy's own
+    updater off: it is Homebrew's to update (`tools.CASKS`), and a binary that
+    replaces itself under a running chat is not one to run. `added`: an account
+    Divan made, not the computer's own."""
+    for k in GEMINI_ADDED_SCRUB if added else ():
         env.pop(k, None)
-    env["NO_BROWSER"] = "true"
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     return env
+
+
+def gemini_dir(acc: Account) -> Path:
+    """The `.gemini` folder agy keeps an account's sign-in, settings and
+    conversations in."""
+    return Path(acc.home) / ".gemini" if acc.home else machine_home("gemini")
+
+
+def agy_env(acc: Account) -> dict[str, str]:
+    """The environment for an agy command that takes no `--gemini-dir`
+    (`usage`, `models`, `-p`): HOME is the account's folder, so its `.gemini` is
+    the account's."""
+    env = acc.env()
+    if acc.home:
+        env["HOME"] = acc.home
+    return env
+
+
+def agy_usage(acc: Account) -> tuple[dict | None, str]:
+    """`agy usage --json` for this account: (the answer, or None where there
+    was none, and what it printed). It costs no model turn."""
+    cli = tools.find_cli("gemini")
+    if not cli:
+        return None, "the agy CLI is not installed"
+    try:
+        r = subprocess.run([cli, "usage", "--json"], capture_output=True, text=True, timeout=AGY_TIMEOUT_S,
+                           env=agy_env(acc), cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None, "agy did not answer in time"
+    except OSError as exc:
+        return None, str(exc)
+    said = (r.stdout or "") + (r.stderr or "")
+    try:
+        data = json.loads(r.stdout or "")
+    except ValueError:
+        return None, said
+    groups = ((data.get("command") or {}).get("data") or {}).get("groups") if isinstance(data, dict) else None
+    return (data, said) if r.returncode == 0 and isinstance(groups, list) else (None, said)
+
+
+VERIFY_RE = re.compile(r"eligib|verify", re.I)
+GOOGLE_LINK_RE = re.compile(r"https://accounts\.google\.com/[^\s\"'<>]+")
+
+
+def gemini_unverified(acc: Account) -> str | None:
+    """The Google page a newly signed-in account has to verify itself at (a
+    phone number) before Antigravity serves it, or None when it is served, or
+    when what stands in the way is something else."""
+    data, said = agy_usage(acc)
+    if data is not None or not VERIFY_RE.search(said):
+        return None
+    m = GOOGLE_LINK_RE.search(said)
+    return m.group(0).rstrip(").,") if m else None
 # The config folder variable each tool reads.
 HOME_VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "gemini": "GEMINI_CLI_HOME"}
 
@@ -332,7 +381,10 @@ class Account:
         home = self.home or machine_home_moved(self.provider)
         if home:
             Path(home).mkdir(parents=True, exist_ok=True)
-            e[HOME_VARS[self.provider]] = home
+            # agy has no variable for its folder: it is given `--gemini-dir`,
+            # or HOME where a command takes no flag (`agy_env`)
+            if self.provider != "gemini":
+                e[HOME_VARS[self.provider]] = home
         if self.provider == "gemini":
             scrub_gemini_env(e, added=bool(self.home))
         if self.provider == "claude":
@@ -446,7 +498,7 @@ def refresh(acc: Account) -> Account:
                                      or data.get("authMethod") not in (None, "claude.ai")) else ""
         elif acc.provider == "gemini":
             if not tools.find_cli("gemini"):
-                acc.detail = "the gemini CLI is not installed"
+                acc.detail = "the agy CLI (Gemini) is not installed"
                 return acc
             acc.logged_in, acc.detail, acc.plan = _gemini_status(acc)
         else:
@@ -485,68 +537,38 @@ def refresh(acc: Account) -> Account:
 
 
 def _gemini_status(acc: Account) -> tuple[bool, str, str]:
-    """(signed in, whose, plan) of a Gemini account. The CLI has no status
-    command, so what it keeps in its folder is the answer: the sign-in it is
-    set to, the Google token it stored and the address it noted beside it.
-    Like `claude auth status`, this cannot tell a revoked token from a good
-    one; a turn refused for it is (`auth_broken`)."""
-    folder = _cred_path(acc).parent
-    kind = (_read_json(folder / "settings.json").get("security") or {}).get("auth") or {}
-    kind = kind.get("selectedType") if isinstance(kind, dict) else None
-    if kind == GOOGLE_LOGIN:
-        if not _read_json(_cred_path(acc)).get("refresh_token"):
-            return False, "", ""
-        return True, str(_read_json(folder / "google_accounts.json").get("active") or "Google account"), ""
-    # A key or Vertex AI, billed per call. With no type at all the CLI opens a
-    # session as an API key's, whatever Google token lies beside it. An
-    # account Divan made always has one (`write_gemini_settings`).
-    keyed = kind is not None or (not acc.home and bool(os.environ.get("GEMINI_API_KEY")))
-    return keyed, str(kind or "API key") if keyed else "", "api" if keyed else ""
+    """(signed in, whose, plan) of a Gemini account. agy keeps its Google
+    sign-in in one file (`_cred_path`), the address it is for beside the token,
+    so that file is the answer. Like `claude auth status`, this cannot tell a
+    revoked token from a good one; a turn refused for it is (`auth_broken`).
+    The computer's own agy may be set to a key instead ("modelProvider":
+    "gemini"), which bills per call."""
+    data = _read_json(_cred_path(acc))
+    token = data.get("token") if isinstance(data.get("token"), dict) else {}
+    if token.get("refresh_token"):
+        return True, str(data.get("id_token_email") or "Google account"), ""
+    keyed = (not acc.home and bool(os.environ.get("GEMINI_API_KEY"))
+             and _read_json(_cred_path(acc).parent / "settings.json").get("modelProvider") == "gemini")
+    return (True, "API key", "api") if keyed else (False, "", "")
 
 
 def write_gemini_settings(acc: Account) -> None:
-    """Pin `GEMINI_SETTINGS` in the settings of a Gemini account Divan made.
-    The CLI reads which sign-in to use from here and never from the
-    environment. The computer's own account is the person's: it is only set to
-    the Google sign-in, once one was installed into it here."""
+    """Pin `AGY_SETTINGS` in the agy settings of a Gemini account Divan made,
+    and take a key out of them: such an account is its Google sign-in. The
+    computer's own account is the person's, and left as it is."""
+    if not acc.home:
+        return
     path = _cred_path(acc).parent / "settings.json"
     data = _read_json(path)
-    pinned = GEMINI_SETTINGS if acc.home else {"security": {"auth": {"selectedType": GOOGLE_LOGIN}}}
-    merged = _deep_set(json.loads(json.dumps(data)), pinned)
+    merged = {**data, **AGY_SETTINGS}
+    merged.pop("modelProvider", None)
     if merged == data and path.exists():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
 
 
-def _deep_set(data: dict, pinned: dict) -> dict:
-    for k, v in pinned.items():
-        if isinstance(v, dict):
-            data[k] = _deep_set(data[k] if isinstance(data.get(k), dict) else {}, v)
-        else:
-            data[k] = v
-    return data
-
-
 IMPORT_RE = re.compile(r"^@(\S+)\s*$")
-
-
-def write_gemini_instructions(acc: Account) -> None:
-    """The computer's own instructions for Claude (machine CLAUDE.md) as the
-    GEMINI.md of a Gemini account Divan made, read again at every start. Its
-    whole-line `@path` imports are written out in place: Gemini resolves an
-    import only inside the importing file's own folder tree, and the rules
-    these files import live elsewhere (/opt/brain)."""
-    if not acc.home:
-        return
-    text = machine_instructions()
-    dst = _cred_path(acc).parent / "GEMINI.md"
-    try:
-        if dst.is_symlink() or not dst.is_file() or dst.read_text(encoding="utf-8") != text:
-            dst.unlink(missing_ok=True)
-            dst.write_text(text, encoding="utf-8")
-    except OSError as exc:
-        log.warning("could not write the instructions of %s: %s", acc.id, exc)
 
 
 def machine_instructions() -> str:
@@ -586,11 +608,26 @@ def _read_json(path: Path) -> dict:
 
 def google_refresh_token(acc: Account) -> str | None:
     """The Google token a Gemini sign-in renews itself with. Google keeps one
-    valid across renewals (the CLI writes the new access token beside it), so
+    valid across renewals (agy writes only a new access token beside it), so
     copies of it work side by side: this is what sharing a Gemini sign-in hands
-    to a person's daemon."""
-    token = _read_json(_cred_path(acc)).get("refresh_token")
+    to a person's daemon (`agy_token`)."""
+    token = (_read_json(_cred_path(acc)).get("token") or {}).get("refresh_token")
     return token if isinstance(token, str) and token else None
+
+
+def agy_token(blob: dict) -> dict | None:
+    """A Gemini sign-in as agy's token file holds it, from that file as it is
+    or from a refresh token alone (`google_refresh_token`, what a person's
+    daemon is given when one is shared); None when it is neither. An access
+    token that has already expired is renewed on first use."""
+    token = blob.get("token")
+    if isinstance(token, dict) and isinstance(token.get("refresh_token"), str) and token["refresh_token"]:
+        return blob
+    rt = blob.get("refresh_token")
+    if not isinstance(rt, str) or not rt:
+        return None
+    return {"token": {"access_token": "", "token_type": "Bearer", "refresh_token": rt,
+                      "expiry": "1970-01-01T00:00:00Z"}, "auth_method": "consumer"}
 
 
 def _iso_epoch(value) -> float | None:
@@ -717,11 +754,9 @@ class LoginSession:
         env = self._candidate.env()
         env.update({"TERM": "xterm-256color", "FORCE_COLOR": "0", "NO_COLOR": "1"})
         if self.account.provider == "gemini":
-            # Set to the Google sign-in, the CLI asks for it as it starts
-            # instead of showing its menu of ways; and the daemon's own folder
-            # is not trusted with settings of its own (restricted mode).
+            # agy's sign-in takes no folder flag: the staged home is its HOME
             write_gemini_settings(self._candidate)
-            env["GEMINI_CLI_TRUST_WORKSPACE"] = "false"
+            env["HOME"] = str(home)
         if self.spec.get("here"):
             # the point of this method is the browser opening on the computer
             env.pop("BROWSER", None)
@@ -749,8 +784,9 @@ class LoginSession:
     def _command(self, cli: str) -> list[str]:
         p = self.account.provider
         if p == "gemini":
-            # Interactive: with NO_BROWSER it prints the page and asks for the code.
-            return [cli]
+            # It prints Google's page, takes the code (or the page's whole
+            # address) on its input, says whose sign-in it is and ends.
+            return [cli, "acp", "--login", "--disable-telemetry"]
         if p == "claude":
             if self.method == "token":
                 # It takes no address; the link goes to the phone or panel.
@@ -782,12 +818,10 @@ class LoginSession:
     async def _pump(self) -> None:
         try:
             while True:
-                if self._gemini_done():
-                    await self._finish(force=True)
-                    return
                 if self.pty and not self.pty.alive():
                     await asyncio.sleep(0.2)          # let the last output arrive
                     await self._drain_nowait()
+                    await self._gemini_verified()
                     await self._finish()
                     return
                 try:
@@ -809,18 +843,28 @@ class LoginSession:
             self.error = str(exc)[:200]
             await self._finish(force=True)
 
-    def _gemini_done(self) -> bool:
-        """Gemini's CLI does not end after signing in: it goes on into its own
-        screen. Its sign-in is done once it has written the token and, a moment
-        later, whose it is."""
-        if self.account.provider != "gemini" or self._candidate is None or self.done:
-            return False
-        creds = _cred_path(self._candidate)
-        try:
-            age = time.time() - creds.stat().st_mtime
-        except OSError:
-            return False
-        return (creds.parent / "google_accounts.json").exists() or age > 5
+    async def _gemini_verified(self) -> None:
+        """Signed in is not yet served: Google has a new account verify itself
+        (a phone number) before Antigravity serves it, at a page `agy usage`
+        names. That page is the sign-in's next step on the phone, as its own
+        prompt, and the sign-in ends once Google says yes, or at the session's
+        own end, still signed in (a turn then says why it is refused)."""
+        if (self.account.provider != "gemini" or self._candidate is None or self.done
+                or not _cred_path(self._candidate).exists()):
+            return
+        shown = None
+        while not self.done and time.time() < self.expires_at:
+            link = await asyncio.to_thread(gemini_unverified, self._candidate)
+            if link is None:
+                return
+            if link != shown:
+                shown = link
+                log.info("login account=%s: Google asks the account to verify itself", self.account.id)
+                await self.emit("account.login.prompt", {
+                    "account_id": self.account.id, "provider": self.account.provider,
+                    "url": link, "url_host": login_host(link), "code": None, "needs_code": False,
+                    "verify": True, "expires_at": self.expires_at})
+            await asyncio.sleep(VERIFY_POLL_S)
 
     async def _drain_nowait(self) -> None:
         while not self._queue.empty():
@@ -1167,10 +1211,11 @@ class LoginSession:
 # subscription sees the same instructions, skills and MCP servers as the first.
 SHARED_CLAUDE = ["CLAUDE.md", "settings.json", "skills", "agents", "commands", "plugins"]
 SHARED_CODEX = ["config.toml", "AGENTS.md", "prompts", "skills"]
-# Not settings.json (an account's is Divan's, `GEMINI_SETTINGS`), not
-# GEMINI.md (`write_gemini_instructions`), and not extensions, which bring MCP
-# servers, hooks and policies of their own past Divan's approvals.
-SHARED_GEMINI = ["commands", "skills"]
+# Nothing: agy's settings in an account are Divan's (`AGY_SETTINGS`), the
+# computer's instructions reach a session with its system prompt
+# (providers/gemini.py), and its plugins, hooks and MCP servers would bring
+# their own past Divan's approvals.
+SHARED_GEMINI: list[str] = []
 
 
 def _link_shared(provider: str, home: Path) -> None:
@@ -1321,8 +1366,7 @@ def _cred_written_at(acc: Account) -> float | None:
 
 def _cred_path(acc: Account) -> Path:
     if acc.provider == "gemini":
-        root = Path(acc.home) / ".gemini" if acc.home else machine_home("gemini")
-        return root / "oauth_creds.json"
+        return gemini_dir(acc) / "antigravity-cli" / "antigravity-oauth-token"
     if acc.provider == "claude":
         root = Path(acc.home) if acc.home else machine_home("claude")
         return root / ".credentials.json"
@@ -1601,8 +1645,10 @@ def import_credentials(acc: Account, blob: dict) -> Account:
         raise Err("wrong_provider", "that sign-in is not a Claude sign-in")
     if acc.provider == "codex" and "tokens" not in blob and "OPENAI_API_KEY" not in blob:
         raise Err("wrong_provider", "that sign-in is not a Codex sign-in")
-    if acc.provider == "gemini" and not isinstance(blob.get("refresh_token"), str):
-        raise Err("wrong_provider", "that sign-in is not a Gemini sign-in")
+    if acc.provider == "gemini":
+        blob = agy_token(blob)
+        if blob is None:
+            raise Err("wrong_provider", "that sign-in is not a Gemini sign-in")
     _install_credentials(acc, blob)
     acc.api_key = None
     acc.expected_email = None

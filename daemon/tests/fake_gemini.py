@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""A scripted `gemini --acp` (the Agent Client Protocol over stdio), for the tests.
+"""A scripted `agy acp` (the Agent Client Protocol over stdio), for the tests.
 
-Answers initialize, session/new and session/load (which first replays an old
-answer as an update, as the real one streams the history back), and plays a
-prompt as updates: an answer in a few chunks, a shell command it asks about
-when the prompt says ASK (and says which option it got; ASKIN runs it in a
-`dir_path` of `sub`), or, when the prompt says QUOTA, the error the CLI gives
-for a spent plan. session/set_mode is answered and only logged. Every line it reads goes
+Answers initialize, session/new, session/resume, session/set_model and
+session/set_mode (logged), and plays a prompt as updates: an answer in a few
+chunks, a shell command it asks about when the prompt says ASK, in agy 1.5.25's
+own shape (`run_command` with `CommandLine`, and a `Cwd` of `sub` when the
+prompt says ASKIN; options `allow` and `deny`), saying which option it got; or,
+when the prompt says QUOTA, the error a spent plan is answered with. Every line it reads goes
 to $FAKE_LOG; its arguments are the first line.
 """
 import json
@@ -47,16 +47,17 @@ def prompt(rid, sid: str, text: str) -> None:
     for w in ("g1 ", "g2 ", "g3"):
         chunk(sid, w)
     if "ASK" in text:
-        where = "[in sub] (make a file)" if "ASKIN" in text else f"[current working directory {os.getcwd()}]"
-        call = {"toolCallId": "run-1", "status": "pending", "title": "touch /tmp/fake-gemini", "kind": "execute",
-                "content": [{"type": "content", "content": {"type": "text", "text": where}}], "locations": []}
+        args = {"CommandLine": "touch /tmp/fake-gemini", "toolSummary": "make a file"}
+        if "ASKIN" in text:
+            args["Cwd"] = "sub"
+        call = {"toolCallId": "run-1", "status": "pending", "title": args["CommandLine"], "kind": "execute",
+                "rawInput": args, "locations": None}
         update(sid, {"sessionUpdate": "tool_call", **call})
-        ask = "srv-ask-1"
+        ask = "1"
         say({"id": ask, "method": "session/request_permission", "params": {
-            "sessionId": sid, "toolCall": call,
-            "options": [{"optionId": "proceed_always", "name": "Allow for this session", "kind": "allow_always"},
-                        {"optionId": "proceed_once", "name": "Allow", "kind": "allow_once"},
-                        {"optionId": "cancel", "name": "Reject", "kind": "reject_once"}]}})
+            "sessionId": sid, "toolCall": {"sessionUpdate": "tool_call", "name": "run_command", "args": args, **call},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}})
         with cv:
             while ask not in answers:
                 cv.wait(1)
@@ -68,7 +69,7 @@ def prompt(rid, sid: str, text: str) -> None:
                                "usage": {"inputTokens": 7, "outputTokens": 3, "totalTokens": 10}}})
 
 
-log({"argv": sys.argv[1:], "home": os.environ.get("GEMINI_CLI_HOME")})
+log({"argv": sys.argv[1:], "home": os.environ.get("HOME")})
 for raw in sys.stdin:
     try:
         m = json.loads(raw)
@@ -81,11 +82,8 @@ for raw in sys.stdin:
             say({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
         elif meth == "session/new":
             say({"id": rid, "result": {"sessionId": "gs1"}})
-        elif meth == "session/load":
-            chunk(p["sessionId"], "OLD ANSWER")
-            say({"id": rid, "result": {}})
-        elif meth == "session/set_mode":
-            say({"id": rid, "result": {}})
+        elif meth in ("session/resume", "session/set_model", "session/set_mode"):
+            say({"id": rid, "result": None})
         elif meth == "session/prompt":
             text = " ".join(b.get("text", "") for b in p.get("prompt") or [])
             threading.Thread(target=prompt, args=(rid, p["sessionId"], text), daemon=True).start()
