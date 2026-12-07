@@ -82,6 +82,7 @@ class Talker:
         self.last_uuid: str | None = None
         self.rewinds = 0
         self.sent: list = []                 # keys of the turns written to this process
+        self.on_limits = None                # called with each plan report the process sends
 
     async def start(self) -> None:
         cli = await tools.find_cli_async("claude")
@@ -167,6 +168,13 @@ class Talker:
                     self._text += delta.get("text") or ""
                     if self._on_text:
                         self._on_text(self._text)
+            elif kind == "rate_limit_event" and self.on_limits:
+                from claude_agent_sdk._internal.message_parser import parse_message
+                from ..providers.claude import ClaudeProvider
+                try:
+                    self.on_limits(ClaudeProvider._limits(parse_message(ev).rate_limit_info))
+                except Exception as exc:
+                    log.warning("could not read the plan report: %s", exc)
             elif kind == "result" and self._done and not self._done.done():
                 if not ev.get("is_error") and ev.get("subtype") == "success":
                     self._done.set_result(str(ev.get("result") or self._text))

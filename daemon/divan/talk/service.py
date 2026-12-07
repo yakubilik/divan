@@ -266,6 +266,7 @@ class TalkCall:
             raise RuntimeError("calls are answered by Claude, and this computer has no Claude subscription sign-in") from exc
         log.info("call %s: answered on %s", self.id, getattr(self.account, "id", "?"))
         self.talker = Talker(RULES, env)
+        self.talker.on_limits = self._limits
         opening = asyncio.ensure_future(self.svc.link.open(cfg))
         try:
             await self.talker.start()
@@ -310,24 +311,27 @@ class TalkCall:
             account = srv._account(nxt, "claude") if nxt else None
         return account
 
+    def _limits(self, report: dict) -> None:
+        """A plan report of the call's process, filed under its sign-in as a
+        chat turn's is: a limit hit in a call is known to the pool."""
+        if (aid := getattr(self.account, "id", None)) and (keep := getattr(self.server, "_remember_limits", None)):
+            keep({"data": report}, key=aid)
+
     async def _move(self) -> bool:
         """The answering sign-in's limit ran out mid-call: go on on another
-        with room. The service is asked where the spent one stands first, so
-        the pool knows it too and the next call or chat does not open on it."""
-        spent = getattr(self.account, "id", None)
-        if not spent:
+        with room, where the pool is on (with it off, a chat stays too)."""
+        spent, srv = getattr(self.account, "id", None), self.server
+        if not spent or getattr(srv, "pool", None) is None or not srv._pool_on({}):
             return False
         self.spent.add(spent)
-        if fresh := getattr(self.server, "_fresh_usage", None):
-            await fresh(spent)
         try:
             account = await self._sign_in(self.spent)
-            env = account.env()
-            await self.talker.switch(env)
+            self.account = account           # its process's reports are filed under it
+            await self.talker.switch(account.env())
         except Exception as exc:
+            self.account = srv._account(spent, "claude")
             log.warning("call %s: %s is spent and no other Claude subscription can answer (%s)", self.id, spent, exc)
             return False
-        self.account = account
         log.info("call %s: %s is spent; answered on %s from now on", self.id, spent, account.id)
         return self.talker.alive()
 
@@ -731,8 +735,11 @@ class TalkCall:
                 streamed[0] = True
         # Made when the turn's time comes: by then the caller may have spoken,
         # and an answer nobody wants any more is not asked for at all.
+        on = self.account
         line, first = await self.talker.ask(lambda: self._message(body, lang, n) if self.asking == n else None, on_text,
-                                            key=n, replaces=replaces)
+                                            key=n, replaces=replaces,
+                                            # the first question to a process just started on another sign-in
+                                            timeout=talker_mod.WARM_S if moved else None)
         self.llm[n] = {"llm_first_ms": first, "llm_ms": int((time.monotonic() - t0) * 1000)}
         if n in self.by_n:
             self.by_n[n].update(self.llm[n])
@@ -759,8 +766,12 @@ class TalkCall:
                 log.info("call %s: the answering model wrote DO %s %s", self.id, ev["verb"], ev["target"])
             elif not line:
                 log.warning("call %s: no answer from the answering model (%s)", self.id, self.talker.error)
-                if self.talker.error == "limit" and not moved and await self._move():
-                    # The same turn, once, on the new sign-in: its process knows nothing to replace.
+                # A turn refused on a sign-in another turn already moved off goes straight to the new one.
+                if self.talker.error == "limit" and not moved and (self.account is not on or await self._move()):
+                    # The same turn, once, on the new sign-in: its process knows nothing to replace,
+                    # and the notes the refused message carried go again.
+                    if self.carried and self.carried[0] == n:
+                        self.notes = self.carried[2] + self.notes
                     return await self._ask(n, asked, lang, said, event, conf, None, held, moved=True)
                 self._retell(n)
                 return self.say("limit" if self.talker.error == "limit" else "no_answer")

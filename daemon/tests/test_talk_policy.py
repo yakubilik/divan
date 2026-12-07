@@ -544,7 +544,6 @@ def pooled(server: FakeServer, spent: set[str]) -> None:
     server._pool_on = lambda chat: True
     server._account = lambda aid, provider: SimpleNamespace(id=aid or "default-claude", env=lambda: {"AS": aid or "default-claude"})
     server._default_metered = lambda provider: False
-    server.refreshed = []
 
     async def signed_in(a):
         return True
@@ -552,13 +551,9 @@ def pooled(server: FakeServer, spent: set[str]) -> None:
     async def recheck(provider, keys):
         pass
 
-    async def fresh(key):
-        server.refreshed.append(key)
-        spent.add(key)
-
     async def unmetered(provider, exclude=frozenset()):
         return next((a for a in ("default-claude", "other") if a not in exclude and a not in spent), None)
-    server._signed_in, server._recheck_blocked, server._fresh_usage = signed_in, recheck, fresh
+    server._signed_in, server._recheck_blocked = signed_in, recheck
     server._unmetered_account = unmetered
 
 
@@ -604,7 +599,7 @@ def test_a_limit_mid_call_moves_to_another_sign_in_and_the_same_turn_is_answered
         talker.switch = switch
         await ask(call, "what is going on")
         await asyncio.sleep(0.01)
-        assert talker.env == {"AS": "other"} and server.refreshed == ["default-claude"]
+        assert talker.env == {"AS": "other"} and call.spent == {"default-claude"}
         assert [a.splitlines()[-1] for a in talker.asked][-2:] == [talker.asked[0].splitlines()[-1]] * 2
         assert "limit" not in engine.said()
         assert any(o["op"] == "reply" and o.get("text") == "Nothing is running." for o in engine.ops)
