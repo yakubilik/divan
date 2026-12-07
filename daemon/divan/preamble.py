@@ -169,7 +169,8 @@ def build(cfg, pc, tool: str = "claude") -> str:
         "  text. This is the way to send a screenshot, a rendered slide, a PDF — not",
         "  e-mail, not base64.",
         f"- {DIAGRAM_LINE}",
-        f"- {WIDGETS_LINE}",
+        # Gemini is not given the widgets (providers/gemini.py).
+        *([f"- {WIDGETS_LINE}"] if tool != "gemini" else []),
         f"- {secret_line()}",
         *([f"- {askpass.guidance(cfg)}"] if askpass.guidance(cfg) else []),
         f"- {captcha_line()}",

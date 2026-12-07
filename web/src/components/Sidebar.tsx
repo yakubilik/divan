@@ -11,7 +11,7 @@ import { createGroup, deleteChat, deleteGroup, renameGroup, updateChat } from '.
 import { hasChatDrag, hasSectionDrag, readChatDrag, readSectionDrag, setChatDrag, setSectionDrag } from '../lib/dnd';
 import { DeleteChatDialog } from './ChatMenu';
 import { DeleteGroupDialog, GroupNameDialog } from './GroupDialogs';
-import type { AgentMark, Chat, ProjectMark } from '../lib/protocol';
+import { TOOL_NAMES, type AgentMark, type Chat, type ProjectMark, type Provider } from '../lib/protocol';
 import { bgWhat, chatLight, type Light } from '../lib/light';
 import {
   filedProject, fleetSections, hostSections, needle, newChatIn, personCounts, projectSections, reorder, whoseChats, type Section,
@@ -31,7 +31,8 @@ const NOBODY: string[] = [];
 
 /** The tools' own app icons — the same files the phone draws its rows with
  *  (`app/assets/`), so a chat says at a glance which tool it talks to. (Their
- *  trademarks; used to identify them.) */
+ *  trademarks; used to identify them.) A tool with no file here, Gemini for
+ *  now, wears its first two letters instead. */
 const PROVIDER_ICONS: Record<string, string> = { claude: claudeIcon, codex: codexIcon };
 
 export function ProviderMark({ provider, dim, size = 30, agent, project }: {
@@ -70,7 +71,6 @@ export function ProviderMark({ provider, dim, size = 30, agent, project }: {
       </div>
     );
   }
-  const claude = provider === 'claude';
   // `dim` is "this one is not there": an account not signed in, a tool not
   // installed. The icon loses its colour and some contrast rather than fading
   // toward the page: Codex's has no colour to lose, and a fade is what put
@@ -81,7 +81,7 @@ export function ProviderMark({ provider, dim, size = 30, agent, project }: {
   if (icon) {
     return (
       <img
-        src={icon} alt={claude ? 'Claude' : 'Codex'} draggable={false}
+        src={icon} alt={TOOL_NAMES[provider as Provider] ?? provider} draggable={false}
         data-provider-icon={provider}
         style={{
           width: size, height: size, borderRadius: R.btn, flexShrink: 0, display: 'block',

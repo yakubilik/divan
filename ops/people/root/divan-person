@@ -42,7 +42,8 @@
 #   divan-person account NAME --add ID LABEL
 #                                   the same, into an account ID called LABEL
 #                                   of its own (made if it is not there): an
-#                                   account the admin's daemon shares
+#                                   account the admin's daemon shares; for a
+#                                   gemini- ID, its Google refresh token
 #   divan-person account NAME --remove ID
 #                                   take that account away again
 #   divan-person asks NAME LIST     what that daemon still asks the phone
@@ -518,9 +519,10 @@ cmd_web() {
   as_person "$name" /usr/bin/env DIVAN_PORT="$port" "$BIN" web --at "$host" --name "$label"
 }
 
-# An account the admin's daemon made: `claude-` and the hex new_account gives
-# it. And what it is called there, in the characters a label may have here.
-valid_account_id() { [[ "$1" =~ ^claude-[0-9a-f]{6,16}$ ]]; }
+# An account the admin's daemon made: its tool (`claude-` or `gemini-`) and the
+# hex new_account gives it. And what it is called there, in the characters a
+# label may have here.
+valid_account_id() { [[ "$1" =~ ^(claude|gemini)-[0-9a-f]{6,16}$ ]]; }
 valid_account_label() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,39}$ ]]; }
 
 # The sign-in every chat on that daemon runs on, or (--add) one account more
@@ -557,7 +559,7 @@ asyncio.run(main())
 cmd_account_shared() {
   local name=${1:-} what=${2:-} id=${3:-} label=${4:-}
   need_person "$name"
-  valid_account_id "$id" || die "an account id is claude- and hex digits"
+  valid_account_id "$id" || die "an account id is claude- or gemini- and hex digits"
   case "$what" in
     --add) [ $# -eq 4 ] && valid_account_label "$label" \
              || die "a label is up to 40 letters, digits, spaces, . _ and -" ;;
@@ -579,14 +581,21 @@ async def main():
             await _protocol(cfg, "account.delete", {"account_id": aid})
         print(aid, "removed")
         return
+    tool = aid.split("-", 1)[0]
     if aid not in have:
-        await _protocol(cfg, "account.create", {"provider": "claude", "label": label, "account_id": aid})
+        await _protocol(cfg, "account.create", {"provider": tool, "label": label, "account_id": aid})
     elif have[aid].get("label") != label:
         try:
             await _protocol(cfg, "account.rename", {"account_id": aid, "label": label})
         except SystemExit:
             pass                      # a name taken there: it keeps the one it has
-    await _protocol(cfg, "account.login", {"account_id": aid, "method": "api_key", "api_key": key})
+    if tool == "gemini":
+        # Google keeps a refresh token valid across renewals, so the copy is
+        # the sign-in, written where the Gemini CLI of that person keeps its own.
+        await _protocol(cfg, "account.import", {"account_id": aid, "credentials": {
+            "refresh_token": key, "token_type": "Bearer"}})
+    else:
+        await _protocol(cfg, "account.login", {"account_id": aid, "method": "api_key", "api_key": key})
     for a in (await _protocol(cfg, "account.list", {})).get("accounts", []):
         if a.get("id") == aid and a.get("logged_in"):
             print(aid, "signed in:", a.get("plan") or "", a.get("detail") or "")

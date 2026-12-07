@@ -13,6 +13,7 @@ import { alert, measure, openMenu, prompt } from '../src/components/overlay';
 import { shortCwd, tilde } from '../src/components/pickers';
 import { Sheet, SheetBar, useSheet } from '../src/components/sheet';
 import type { Provider } from '../src/protocol';
+import { PROVIDERS, TOOL_NAMES } from '../src/protocol';
 
 export default function ChatSettings() {
   const router = useRouter();
@@ -130,7 +131,7 @@ function Body() {
         </View>
         <View style={{ gap: 6 }}>
           <Label>{T('tool')}</Label>
-          <Segmented options={['claude', 'codex'] as Provider[]} value={provider} onChange={setProvider} labels={{ claude: 'Claude', codex: 'Codex' }} />
+          <Segmented options={PROVIDERS} value={provider} onChange={setProvider} labels={TOOL_NAMES} />
         </View>
         {cat && (
           <>

@@ -7,6 +7,7 @@ import { tilde } from '../lib/format';
 import { useFleet } from '../lib/fleet';
 import { ProviderMark } from './Sidebar';
 import { t } from '../lib/i18n';
+import type { Provider } from '../lib/protocol';
 
 export interface Command {
   id: string;
@@ -24,7 +25,7 @@ interface Row {
   hint?: string;
   shortcut?: string;
   danger?: boolean;
-  mark?: 'chat-claude' | 'chat-codex' | 'folder' | 'command';
+  mark?: `chat-${Provider}` | 'folder' | 'command';
   running?: boolean;
   run: () => void;
 }
@@ -57,7 +58,7 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
           group: t('chats'),
           label: c.title || t('newChat'),
           hint: [many ? (slot.info?.name ?? slot.cfg.name) : null, c.cwd.split(/[/\\]/).pop()].filter(Boolean).join(' · '),
-          mark: c.provider === 'claude' ? 'chat-claude' : 'chat-codex',
+          mark: `chat-${c.provider}`,
           running: c.status !== 'idle',
           run: () => { onOpenChat(key, c.id); onClose(); },
         });
@@ -155,8 +156,8 @@ export function Palette({ commands, onOpenChat, onNewChatIn, onClose }: {
                     mark={r.mark === 'folder'}
                     tone={on ? 'ink2' : undefined} wash={on}
                     meta={r.hint ?? null}
-                    lead={r.mark === 'chat-claude' || r.mark === 'chat-codex'
-                      ? <ProviderMark provider={r.mark === 'chat-claude' ? 'claude' : 'codex'} />
+                    lead={r.mark?.startsWith('chat-')
+                      ? <ProviderMark provider={r.mark.slice('chat-'.length)} />
                       : <Icon
                           path={r.mark === 'folder' ? P.folder : r.danger ? P.stop : P.bolt}
                           size={17} color={r.danger ? T.red : T.ink3}

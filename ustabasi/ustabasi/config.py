@@ -305,6 +305,16 @@ DEFAULTS = {
     # Empty by default: the one account Claude Code itself uses (claude_config_dir).
     # For example [{"name": "main", "dir": "~/.claude"}, {"name": "second", "label": "Work"}].
     "claude_accounts": [],
+    # Gemini CLI accounts in priority order, named the same way ({name, dir} or {name, label}; a
+    # name no Claude account has). They are used only while every Claude account is limited or
+    # signed out, and only those signed in with Google, whose quota a Google AI subscription
+    # pays for: never an API key. The worker and the verifier run there instead of the queue
+    # pausing, and the first run after a Claude account is free again goes back to Claude; on
+    # each move the run reads the transcript of the session the ticket leaves (the owner, 7 Dec
+    # 2026). Triage stays on Claude: it runs as a Claude agent. An account Divan added has its
+    # home in ~/.divan/accounts/gemini-<hex>, the CLI's GEMINI_CLI_HOME.
+    "gemini_accounts": [],
+    "gemini_bin": "gemini",
     "divan_accounts_py": "",
     "divan_config": str(DIVAN_HOME / "config.toml"),
     # single-account setting; used only when claude_accounts is empty. Claude Code's default.

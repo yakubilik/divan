@@ -36,6 +36,7 @@ import { anchorKey, nameOf, stateOf } from '../../src/roster';
 import { useDictation } from '../../src/use-dictation';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
 import { HandoverCard } from '../../src/components/handover';
+import { TOOL_NAMES, type Provider } from '../../src/protocol';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
@@ -605,6 +606,12 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
     const a = accounts.find((x) => x.id === accId);
     return a ? (a.is_default ? T('ownShort') : a.label) : accId ?? undefined;
   };
+  // A move can be to another tool (all of Claude spent, on to Gemini): the
+  // note names it, unless the sign-in's own name already does.
+  const toolLabel = (provider: Provider | undefined, label?: string) => {
+    const tool = provider ? TOOL_NAMES[provider] : undefined;
+    return tool && label && !label.toLowerCase().includes(tool.toLowerCase()) ? `${tool} · ${label}` : label;
+  };
   const fullest = (accId?: string | null) => {
     const w = [...(limits[accId || ''] ?? [])].sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0))[0];
     return w && WINDOW_WORDS[w.window] ? T(WINDOW_WORDS[w.window]) : undefined;
@@ -705,7 +712,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       case 'done': return <TurnFooter cost={item.data.cost_usd} duration={item.data.duration_ms} usage={item.data.usage} stopReason={item.data.stop_reason} />;
       case 'error': return <TurnFooter error={item.data.message} />;
       case 'learned': return <LearnedNote actions={item.data.actions} />;
-      case 'switch': return <SwitchNote to={item.data.to} until={item.data.until} label={accountLabel(item.data.to)}
+      case 'switch': return <SwitchNote to={item.data.to} until={item.data.until} label={toolLabel(item.data.provider, accountLabel(item.data.to))}
                               from={accountLabel(item.data.from)} window={fullest(item.data.from)} reason={item.data.reason} />;
       default: return null;
     }

@@ -39,7 +39,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from . import __version__
 from .supervisor import supervisor
 from .updater import Updater
-from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device
+from .config import CONFIG_DIR, Config, DB_PATH, SEEN_ADDRS_MAX, UPLOAD_DIR, Device, chat_scratch
 from .db import DB
 from . import agent_memory, askpass, hermes, secret_share, secret_values, vault as vaultmod
 from .talk.service import TalkService, can_run as talk_can_run
@@ -72,10 +72,11 @@ from . import divan as divanmod
 from . import golive as golivemod
 from . import boarddoor
 from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TITLE_SEP, SessionManager,
-                      approval_gone, plain,
+                      approval_gone, handoff_note, plain,
                       with_project)
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
+from .providers import gemini as geminimod
 from .providers.demo import DemoProvider
 from .providers.settings import model_effort, validate_limits
 
@@ -739,7 +740,7 @@ class Server:
         tools.forget()
         return {"tools": [{"provider": p, "version": await tools.version_async(p),
                            "path": await tools.find_cli_async(p),
-                           "login_methods": acct.methods_for(p)} for p in ("claude", "codex")],
+                           "login_methods": acct.methods_for(p)} for p in PROVIDERS],
                 "npm": tools.npm_available()}
 
     async def h_tool_install(self, dev: Device, d: dict, ws: WebSocket) -> dict:
@@ -1149,12 +1150,7 @@ class Server:
         if not self.pool.state(current, provider, seen).blocked:
             return None
         plan = await self._pool_plan(provider, current, blocked_at=seen)
-        # A wait no longer than the one the person accepts on a sign-in
-        # (`wait_under_s`) is waited out: moving to another tool is for good.
-        if (isinstance(plan, poolmod.Wait) and not plan.stay
-                and plan.until - time.time() > self.pool.settings.wait_under_s):
-            return await self._pool_codex(chat) or plan
-        return plan
+        return await self._pool_other_tool(chat, plan)
 
     # A Claude permission mode, as the nearest Codex one that allows no more.
     CODEX_PERM = {"ask": "suggest", "plan": "suggest", "accept-edits": "auto-edit",
@@ -1162,30 +1158,81 @@ class Server:
     # Anything in the log that says the model already answered or acted here.
     SPOKEN = ("turn.done", "message.assistant", "tool.use")
 
-    async def _pool_codex(self, chat: dict) -> dict | None:
-        """A Claude chat that has never run opens on Codex when every Claude
-        sign-in is spent (Yakup, 4 Dec 2026). It has no conversation a move
-        could lose; waiting hours for a reset is what lost the 3 Dec posts.
+    async def _pool_other_tool(self, chat: dict, plan):
+        """`plan`, or another tool for a Claude chat whose every sign-in is
+        spent for longer than the person waits on one (`wait_under_s`), or
+        with no reset in sight: moving to another tool is for good.
 
-        "Never run" is read off the log, not off `turn.done` alone: a first
-        turn that ended in an error, or was taken off its sign-in mid-way,
-        has a conversation all the same. A chat of an agent the Codex sign-in
-        cannot find stays, or it would quietly stop being that agent; and only
-        a Codex subscription is moved to, never a key that bills per call
-        (Yakup, 5 Dec 2026)."""
-        if (chat.get("provider") or "claude") != "claude" or self.db.tail_events(chat["id"], self.SPOKEN, 1):
-            return None
-        aid = await self._pool_next("codex", set())
-        if not aid:
-            return None
+        A chat that has never run opens on Codex (Yakup, 4 Dec 2026). It has
+        no conversation a move could lose; waiting hours for a reset is what
+        lost the 3 Dec posts. "Never run" is read off the log, not off
+        `turn.done` alone: a first turn that ended in an error, or was taken
+        off its sign-in mid-way, has a conversation all the same.
+
+        One that has a conversation, or finds no Codex, carries on on Gemini
+        (owner, 7 Dec 2026), told to read the chat's Claude transcript first
+        (`handoff_note`), so nothing it did or read is lost.
+
+        A chat of an agent the Codex sign-in cannot find stays, or it would
+        quietly stop being that agent; Gemini has none of those agents. Only
+        a subscription is moved to, never a key that bills per call (Yakup,
+        5 Dec 2026). And only off a sign-in recorded as spent: a refusal that
+        nothing on record backs ("usage limit" text and no window behind it)
+        stops where it is, as it did before."""
+        if not (isinstance(plan, poolmod.Stop) or (
+                isinstance(plan, poolmod.Wait) and not plan.stay
+                and plan.until - time.time() > self.pool.settings.wait_under_s)):
+            return plan
+        provider = chat.get("provider") or "claude"
+        current = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        if provider != "claude" or not self.pool.state(current, provider).blocked:
+            return plan
         agent_id = chat.get("agent_id")
-        if agent_id and (agent_id == agents.CREATOR_ID
-                         or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
+        spoken = self.db.tail_events(chat["id"], self.SPOKEN, 1)
+        for tool in ("gemini",) if spoken else ("codex", "gemini"):
+            if tool == "gemini" and agent_id:
+                continue
+            aid = await self._pool_next(tool, set())
+            if not aid:
+                continue
+            if tool == "gemini":
+                return {"account_id": aid, "provider": "gemini", "model": geminimod._default_model(),
+                        "effort": None, "handoff": self._handoff_note(chat),
+                        "perm_mode": chat.get("perm_mode") if chat.get("perm_mode") in geminimod.PERM_MODES else "ask"}
+            if agent_id and (agent_id == agents.CREATOR_ID
+                             or not agents.find(agent_id, self.accounts[aid].home, chat.get("cwd"))):
+                return plan
+            from .providers import codex
+            return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
+                    "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
+                    "perm_mode": self.CODEX_PERM.get(chat.get("perm_mode"), "suggest")}
+        return plan
+
+    def _handoff_note(self, chat: dict) -> str | None:
+        """`handoff_note` for the transcript of the session the chat is on now,
+        or None where it has none on disk (the recap is used then).
+
+        A copy in the chat's own scratch folder is what the note names: the
+        transcript sits in the old account's folder, where Gemini's file tools
+        cannot reach, and the scratch folder is in its workspace."""
+        provider = chat.get("provider") or "claude"
+        account = chat.get("account_id") or acct.DEFAULT_ID + "-" + provider
+        try:
+            sid = chat.get("provider_session_id") or json.loads(
+                chat.get("session_ids") or "{}").get(f"{provider}:{account}")
+        except ValueError:
+            sid = None
+        a = self.accounts.get(account)
+        path = hermes.session_file(chat, sid, a.home if a else None) if sid else None
+        if path is None:
             return None
-        from .providers import codex
-        return {"account_id": aid, "provider": "codex", "model": codex._default_model(),
-                "effort": chat.get("effort") if chat.get("effort") in codex.EFFORTS else None,
-                "perm_mode": self.CODEX_PERM.get(chat.get("perm_mode"), "suggest")}
+        copy = chat_scratch(chat["id"]) / f"handoff-{provider}-{path.name}"
+        try:
+            shutil.copyfile(path, copy)
+        except OSError as exc:
+            log.warning("chat %s: could not copy its %s transcript: %s", chat["id"], provider, exc)
+            return None
+        return handoff_note(str(copy), provider)
 
     async def _recheck_blocked(self, provider: str, keys: list[str]) -> None:
         """Ask the service again about every one of these sign-ins whose stored
@@ -1327,7 +1374,7 @@ class Server:
             # The refusal belongs to the provider that was stopped, not
             # necessarily to the newly verified sign-in now in its slot.
             return await self._pool_pick(chat) or current
-        return await self._pool_plan(provider, current)
+        return await self._pool_other_tool(chat, await self._pool_plan(provider, current))
 
     async def _pool_next(self, provider: str, exclude: set[str]) -> str | None:
         """The next sign-in worth moving to, confirmed to still be signed in.
@@ -4399,6 +4446,12 @@ class Server:
             new_key = f"{provider}:{fields['account_id']}"
             fields["provider_session_id"] = ids.get(new_key) if switching_provider else None
             fields["session_ids"] = json.dumps(ids)
+        # To or from Gemini, the next prompt points at the old tool's whole
+        # transcript (`handoff_note`), even on a session restored above, which
+        # has not seen what happened meanwhile. Claude and Codex between them
+        # keep the recap they had.
+        handoff = (self._handoff_note(prev) if switching_provider
+                   and "gemini" in (provider, prev["provider"]) else None)
         if "project_id" in fields:
             # A person filing the chat by hand; the computer never refiles it after.
             try:
@@ -4406,6 +4459,12 @@ class Server:
             except ValueError:
                 raise Err("no_project", "no such project") from None
         chat = self.db.update_chat(cid, **fields)
+        if switching_provider and "gemini" in (provider, prev["provider"]):
+            # Also with no note: one still waiting from the move before is
+            # about another tool (Claude to Gemini, and back before it ran).
+            live = self.sessions.get(cid) if handoff else self.sessions.peek(cid)
+            if live:
+                live.hand_off(handoff)
         s = self.sessions.peek(cid)
         if s and PROVIDER_FIELDS & fields.keys():
             await s.reconfigure()
@@ -4614,7 +4673,7 @@ class Server:
         # Each refresh shells out to a CLI, so asking them one after another
         # made the list take as long as the slowest tool times the account count.
         await asyncio.gather(*(asyncio.to_thread(acct.refresh, a) for a in self.accounts.values()))
-        order = {"claude": 0, "codex": 1}
+        order = {p: i for i, p in enumerate(PROVIDERS)}
         items = sorted(self.accounts.values(), key=lambda a: (order.get(a.provider, 9), a.home is not None, a.created_at))
         out: dict = {"accounts": [a.public() for a in items]}
         # Said only where `account.share` would be answered: the admin's own
@@ -4944,12 +5003,15 @@ class Server:
         a, people = await self._share_request(dev, d)
         if not a.home:
             raise Err("default_account", "share an account you added, not this computer's own")
-        if a.provider != "claude" or not a.api_key:
-            # Copies of a browser sign-in log each other out: its refresh
-            # token is good for one use (see "moving a sign-in" in accounts).
+        # Copies of a browser sign-in log each other out: its refresh token is
+        # good for one use (see "moving a sign-in" in accounts). Google's is
+        # not, so a Gemini sign-in goes as its refresh token.
+        secret = (acct.google_refresh_token(a) if a.provider == "gemini"
+                  else a.api_key if a.provider == "claude" else None)
+        if not secret:
             raise Err("needs_token", "only a token sign-in can be shared; sign this account in with a token first")
         done, failed = await self._person_accounts(
-            people, "--add", a.id, acct.person_label(a.label, a.id), stdin=a.api_key + "\n")
+            people, "--add", a.id, acct.person_label(a.label, a.id), stdin=secret + "\n")
         a.shared_with = sorted({*a.shared_with, *done})
         self._save_accounts()
         log.warning("sign-in shared: account=%s with=%s failed=%s device=%s",
@@ -5969,8 +6031,11 @@ class Server:
         its model the way the picker would have shown it."""
         if self.cfg.demo:
             return          # no CLI to ask, and none in the catalog
+        # Gemini's list is a signed-in plan's (preview models) when there is one.
+        signed = next((a for a in self.accounts.values() if a.provider == "gemini" and a.logged_in), None)
         await asyncio.gather(self._warm_models("codex", codex_live_models),
-                             self._warm_models("claude", claude_live_models))
+                             self._warm_models("claude", claude_live_models),
+                             self._warm_models("gemini", lambda: geminimod.live_models(signed and signed.env())))
 
     async def _warm_models(self, name: str, fetch) -> None:
         """One provider's model fetch: at most one in flight, waited on only
@@ -6007,7 +6072,7 @@ class Server:
         install asks each CLI its version, a subprocess apiece: that runs in a
         thread, so the event loop answers the phone's pings meanwhile."""
         if self._versions is None and not self.cfg.demo:
-            versions = {p: await tools.version_async(p) for p in ("claude", "codex")}
+            versions = {p: await tools.version_async(p) for p in PROVIDERS}
             if self._versions is None:
                 self._versions = versions
         return self.host_info()
@@ -6018,8 +6083,8 @@ class Server:
         if self._versions is None:
             # A demo machine starts no CLI, not even to ask its version — the
             # SDK carries a claude binary of its own that would answer.
-            self._versions = ({p: None for p in ("claude", "codex")} if self.cfg.demo
-                              else {p: tools.version(p) for p in ("claude", "codex")})
+            self._versions = ({p: None for p in PROVIDERS} if self.cfg.demo
+                              else {p: tools.version(p) for p in PROVIDERS})
         return {
             "name": self.cfg.host_name, "os": platform.system(), "os_version": _os_version(),
             "daemon_version": __version__, "uptime_s": int(time.time() - self.started),
