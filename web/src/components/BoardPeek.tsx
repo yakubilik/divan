@@ -5,6 +5,11 @@
  *  properties in a narrow column beside them. The board stays where it is
  *  underneath, so closing this is the board exactly as it was left.
  *
+ *  Every block of text says what it is, the way Jira's item page does: the
+ *  words under Description (or a quiet line saying there are none), the
+ *  properties as label and value rows in a box headed Details, and what
+ *  happened under Activity.
+ *
  *  Three things are kept still. The comment box is pinned to the foot. The
  *  activity has the height that is left and scrolls inside itself, however many
  *  lines it has (REVISION-3, 4). And what a poll brings goes under the last
@@ -14,7 +19,7 @@
  *  decides, and a button that is not here is no guard. A person's request and
  *  the agent's question are drawn as the plain text they are.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import {
   AGENT, BOARD_STATES, COLUMN_ICON, MAX_COMMENT, NOBODY, PRIORITIES, activity, asked, askedNow, assignTo, assigneeOf,
   controls, isEnglish, labelsOn, linked, priorityName, stateIcon, stateName, stateOf, toNewest, when,
@@ -178,22 +183,29 @@ function Main({ hostKey, item, detail, board, live, may }: {
   // In the reader's language, so made again when that changes.
   const rows = useMemo(() => (detail ? activity(board, detail) : null),
     [detail?.activity, detail?.request, board.you, board.admin, board.people, activeLang()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const preview = request?.preview_note?.trim() ?? '';
+  const heading = useId();
   return (
     <div className="main">
       <div className="top">
         <h1>{item.title}</h1>
-        <div className="words">
-          {!!words && <p className="said">{words}</p>}
-          {!!request?.preview_note?.trim() && <p className="said" data-preview="">{linked(request.preview_note.trim()).map((part, i) => (
-            part.href ? <a key={i} href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a> : part.text))}</p>}
-          {!!agent && (!!agent.goal.trim() || !!criteria.length) && (
-            <details className="agent">
-              <summary><Line path={LINE.right} size={12} />{t('ticketAgentFace')}</summary>
-              {!!agent.goal.trim() && <><h2>{t('ticketChGoal')}</h2><p className="said">{agent.goal.trim()}</p></>}
-              {!!criteria.length && <><h2>{t('ticketDoneWhen')}</h2><ol>{criteria.map((c, i) => <li key={i}>{c}</li>)}</ol></>}
-            </details>
-          )}
-        </div>
+        <section className="description" aria-labelledby={heading}>
+          <h2 id={heading}>{t('boardDescription')}</h2>
+          <div className="words">
+            {!!words && <p className="said">{words}</p>}
+            {!!preview && <p className="said" data-preview="">{linked(preview).map((part, i) => (
+              part.href ? <a key={i} href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a> : part.text))}</p>}
+            {/* Until the item's words have come, nothing is said about them. */}
+            {!words && !preview && !!detail && <p className="none" data-none="">{t('boardNoDescription')}</p>}
+            {!!agent && (!!agent.goal.trim() || !!criteria.length) && (
+              <details className="agent">
+                <summary><Line path={LINE.right} size={12} />{t('ticketAgentFace')}</summary>
+                {!!agent.goal.trim() && <><h3>{t('ticketChGoal')}</h3><p className="said">{agent.goal.trim()}</p></>}
+                {!!criteria.length && <><h3>{t('ticketDoneWhen')}</h3><ol>{criteria.map((c, i) => <li key={i}>{c}</li>)}</ol></>}
+              </details>
+            )}
+          </div>
+        </section>
         <Question hostKey={hostKey} id={id} now={asked(item, detail)} may={may}
           onAnswer={(text) => say(() => live.answer(id, text))} />
         {may.decide ? (
@@ -479,51 +491,55 @@ function Properties({ item, detail, board, live, may, why, onNaming }: {
   const bars = <PriorityGlyph priority={item.priority} />;
   const labels = picked ?? item.labels;
   const tags = labels.map((l) => <span key={l} className="label" title={l}>{l}</span>);
+  const heading = useId();
   return (
     <div className="side">
-      <dl aria-label={t('boardProperties')}>
-        <Property label={t('boardState')}>
-          {may.move ? (
-            <Chip name={t('boardState')} text={state} lead={glyph} value={stateOf(item)}
-              onPick={(v) => { if (v !== stateOf(item)) void live.move({ id: item.id, column: v as BoardState }); }}
-              choices={BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))} />
-          ) : <Said lead={glyph} text={state} />}
-          <Needs item={item} admin={board.admin.name} />
-        </Property>
-        <Property label={t('boardAssignee')}>
-          {may.assign ? (
-            <Chip name={t('boardAssignee')} text={name} lead={mark} value={who}
-              onPick={(v) => {
-                if (v === who) return;
-                // The queue files a ticket under an English title, and once it
-                // is the agent's only the admin could still write one.
-                if (v === AGENT && !isEnglish(item.title) && !detail?.ticket_title) onNaming();
-                else void change({ assignee: assignTo(v) });
-              }}
-              choices={[...board.people.map((p) => ({ value: p.key, label: p.name })), { value: AGENT, label: t('overviewCoder') },
-                { value: NOBODY, label: t('overviewNobody') }]
-                .map((c) => ({ ...c, lead: <WhoMark value={c.value} name={c.label} size={20} /> }))} />
-          ) : <Said lead={item.assignee && mark} text={name} quiet={!item.assignee} />}
-        </Property>
-        <Property label={t('boardPriority')}>
-          {may.edit ? (
-            <Chip name={t('boardPriority')} text={priorityName(item.priority)} lead={bars} value={item.priority}
-              onPick={(v) => { if (v !== item.priority) void change({ priority: v as BoardPriority }); }}
-              choices={PRIORITIES.map((p) => ({ value: p, label: priorityName(p), lead: <PriorityGlyph priority={p} /> }))} />
-          ) : <Said lead={bars} text={priorityName(item.priority)} quiet={item.priority === 'none'} />}
-        </Property>
-        <Property label={t('boardLabels')}>
-          {may.edit ? (
-            <LabelsChip labels={labels} known={labelsOn(board.items.filter((i) => i.project_id === item.project_id), labels)}
-              empty={t('none')} onChange={(next) => void label(next)}>{tags}</LabelsChip>
-          ) : labels.length ? <span className="tags">{tags}</span> : <Said text={t('none')} quiet />}
-        </Property>
-        <Property label={t('workProject')}>
-          <Said lead={!!project && <Monogram name={project.name} size={20} style={{ fontSize: 11 }} />} text={project?.name ?? ''} />
-        </Property>
-        {!!request?.repo && <Property label={t('ticketRepository')}><Said text={request.repo} code /></Property>}
-        {!!request?.branch && <Property label={t('overviewBranch')}><Said text={request.branch} code /></Property>}
-      </dl>
+      <section className="details" aria-labelledby={heading}>
+        <h2 id={heading}>{t('boardDetails')}</h2>
+        <dl>
+          <Property label={t('boardState')}>
+            {may.move ? (
+              <Chip name={t('boardState')} text={state} lead={glyph} value={stateOf(item)}
+                onPick={(v) => { if (v !== stateOf(item)) void live.move({ id: item.id, column: v as BoardState }); }}
+                choices={BOARD_STATES.map((s) => ({ value: s, label: stateName(s), lead: <StateGlyph icon={COLUMN_ICON[s]} /> }))} />
+            ) : <Said lead={glyph} text={state} />}
+            <Needs item={item} admin={board.admin.name} />
+          </Property>
+          <Property label={t('boardAssignee')}>
+            {may.assign ? (
+              <Chip name={t('boardAssignee')} text={name} lead={mark} value={who}
+                onPick={(v) => {
+                  if (v === who) return;
+                  // The queue files a ticket under an English title, and once it
+                  // is the agent's only the admin could still write one.
+                  if (v === AGENT && !isEnglish(item.title) && !detail?.ticket_title) onNaming();
+                  else void change({ assignee: assignTo(v) });
+                }}
+                choices={[...board.people.map((p) => ({ value: p.key, label: p.name })), { value: AGENT, label: t('overviewCoder') },
+                  { value: NOBODY, label: t('overviewNobody') }]
+                  .map((c) => ({ ...c, lead: <WhoMark value={c.value} name={c.label} size={20} /> }))} />
+            ) : <Said lead={item.assignee && mark} text={name} quiet={!item.assignee} />}
+          </Property>
+          <Property label={t('boardPriority')}>
+            {may.edit ? (
+              <Chip name={t('boardPriority')} text={priorityName(item.priority)} lead={bars} value={item.priority}
+                onPick={(v) => { if (v !== item.priority) void change({ priority: v as BoardPriority }); }}
+                choices={PRIORITIES.map((p) => ({ value: p, label: priorityName(p), lead: <PriorityGlyph priority={p} /> }))} />
+            ) : <Said lead={bars} text={priorityName(item.priority)} quiet={item.priority === 'none'} />}
+          </Property>
+          <Property label={t('boardLabels')}>
+            {may.edit ? (
+              <LabelsChip labels={labels} known={labelsOn(board.items.filter((i) => i.project_id === item.project_id), labels)}
+                empty={t('none')} onChange={(next) => void label(next)}>{tags}</LabelsChip>
+            ) : labels.length ? <span className="tags">{tags}</span> : <Said text={t('none')} quiet />}
+          </Property>
+          <Property label={t('workProject')}>
+            <Said lead={!!project && <Monogram name={project.name} size={20} style={{ fontSize: 11 }} />} text={project?.name ?? ''} />
+          </Property>
+          {!!request?.repo && <Property label={t('ticketRepository')}><Said text={request.repo} code /></Property>}
+          {!!request?.branch && <Property label={t('overviewBranch')}><Said text={request.branch} code /></Property>}
+        </dl>
+      </section>
       {!!(refused || why) && <p role="alert" className="refused">{refused || why}</p>}
     </div>
   );

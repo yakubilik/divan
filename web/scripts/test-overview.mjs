@@ -1057,6 +1057,12 @@ group('Web14 W6 and W8, with no branch on either');
     && page.includes('Live') && page.includes('Executor')
     && page.includes('Agent face') && !!shut && !/\sopen(=|\s|>)/.test(shut)
     && !above.includes(AGENT.goal) && !above.includes(AGENT.verify_cmd));
+  // Every block says what it is, as on the item over the board: the words under
+  // Description, and the side column a box headed Details.
+  ok('the ticket page heads its words Description and its side column Details',
+    /id="t-description"[^>]*>Description<\/h3>/.test(page) && page.indexOf('id="t-description"') < page.indexOf(card.summary)
+    && /<section[^>]*data-side=""[^>]*aria-labelledby="t-details"><h3[^>]*id="t-details"[^>]*>Details<\/h3>/.test(page),
+    page.slice(page.indexOf('dv-ticket-title'), page.indexOf('dv-ticket-title') + 400));
   // The one failure this page could have that nobody would notice: the box
   // reads perfectly well with the agent's goal in it, and it is the wrong text.
   ok('nothing an agent wrote is on the human face',

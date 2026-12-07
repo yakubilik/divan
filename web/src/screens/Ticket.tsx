@@ -220,6 +220,7 @@ export function TicketPage({
             <Writable value={wrote.title ?? face.title} label={t('ticketTheCardSTitle')}
               onSave={(text) => void write({ title: text })} />
           </h1>
+          <h3 className="dv-ticket-head" id="t-description">{t('boardDescription')}</h3>
           <div className="dv-ticket-body">
             <Writable
               value={wrote.summary ?? (face.bare ? '' : face.summary)}
@@ -419,8 +420,9 @@ const HANDS: { executor: DivanExecutor | null }[] = [
   { executor: 'coding_agent' }, { executor: 'assistant' }, { executor: 'human' }, { executor: null },
 ];
 
-/** The side column: six rows, and Executor can be pressed. Branch is the
- *  card's own label and nothing more — a branch has no page to open. */
+/** The side column: a box headed Details with six rows, and Executor can be
+ *  pressed. Branch is the card's own label and nothing more — a branch has no
+ *  page to open. */
 function Side({ card, rows, onHand }: {
   card: MergedCard;
   rows: ReturnType<typeof side>;
@@ -434,7 +436,8 @@ function Side({ card, rows, onHand }: {
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
   return (
-    <div className="dv-glass dv-side" data-side="">
+    <section className="dv-glass dv-side" data-side="" aria-labelledby="t-details">
+      <h3 className="dv-side-head" id="t-details">{t('boardDetails')}</h3>
       {rows.map((r) => {
         const value = (
           <>
@@ -482,7 +485,7 @@ function Side({ card, rows, onHand }: {
           </div>
         );
       })}
-    </div>
+    </section>
   );
 }
 

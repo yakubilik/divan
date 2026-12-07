@@ -93,13 +93,29 @@ try {
       return { box: [r.left, r.top, r.right, r.bottom], lift: s.backgroundColor === token('--glass-strong'), round: s.borderRadius,
         amber: getComputedStyle(el.querySelector('.ask')).boxShadow.includes(token('--amber')), face: el.querySelector('.agent').open,
         tools: [...el.querySelectorAll('header button')].map((x) => x.getAttribute('aria-label')),
-        properties: [...el.querySelectorAll('.property')].map((x) => x.textContent) };`);
+        properties: [...el.querySelectorAll('.property')].map((x) => x.textContent),
+        // The words under a Description heading; the properties in a bordered
+        // box headed Details, each a label on the left and its value on the right.
+        description: [...el.querySelectorAll('.description > h2')].map((x) => x.textContent), said: !!el.querySelector('.description .words .said'),
+        details: (() => {
+          const d = el.querySelector('.side > .details'), s = getComputedStyle(d), b = d.getBoundingClientRect();
+          const rows = [...d.querySelectorAll('.property')].map((p) => [p.querySelector('dt').getBoundingClientRect(), p.querySelector('dd').getBoundingClientRect()]);
+          return { head: d.firstElementChild.tagName + ' ' + d.firstElementChild.textContent,
+            border: [s.borderTopWidth, s.borderTopStyle, s.borderBottomWidth, s.borderLeftWidth, s.borderRightWidth, s.borderTopColor !== 'rgba(0, 0, 0, 0)'].join(' '),
+            named: d.getAttribute('aria-labelledby') === d.firstElementChild.id,
+            all: rows.length === el.querySelectorAll('.property').length,
+            sides: rows.every(([l, v]) => l.left > b.left && l.right <= v.left && v.right < b.right && Math.abs(l.top - v.top) < 1) };
+        })() };`);
     if (!same(drawn, { box: [532, 8, 1432, 892], lift: true, round: '22px', amber: true, face: false,
       tools: ['Copy link', 'Open full page', 'More', 'Close'],
-      properties: ['StateIn progress', 'Assignee</>Coder', 'PriorityHigh', 'Labelsidentity', 'ProjectQQuire'] }) || (await reads())?.ref !== 'QUI-66') wrong.push(say(drawn));
+      properties: ['StateIn progress', 'Assignee</>Coder', 'PriorityHigh', 'Labelsidentity', 'ProjectQQuire'],
+      description: ['Description'], said: true,
+      details: { head: 'H2 Details', border: '1px solid 1px 1px 1px true', named: true, all: true, sides: true } }) || (await reads())?.ref !== 'QUI-66') wrong.push(say(drawn));
     await picture(`peek-asking-${theme}`);
   }
-  ok('a press opens it over the board in both themes; Esc, close and a press beside it give the board back as it was; a reload opens it again', !wrong.length, wrong.join('\n    '));
+  ok('a press opens it over the board in both themes; Esc, close and a press beside it give the board back as it was; a reload opens it again;'
+    + ' its words are under Description and its properties in a bordered box headed Details, labels left and values right', !wrong.length, wrong.join('\n    '));
+
   await b.cold('/board');
   await click('.dv-cb-tab:last-child');
   await click('[data-item="i64"] .ref');
@@ -110,6 +126,24 @@ try {
   const gone = await b.evaluate(`return document.querySelector('${peek}')?.textContent ?? null;`);
   ok('a list row opens it too; a link to another product’s item comes with that product’s board; one to nothing says so',
     row?.ref === 'QUI-64' && same(other, ['HUS-7', 'Hush']) && !!gone, say({ row, other, gone }));
+
+  console.log('── every block says what it is');
+  const blocks = {};
+  for (const [theme, id] of [['dark', 'i67'], ['light', 'i67'], ['dark', 'i69']]) {
+    await b.cold(`/board/${id}`, { theme });
+    await until(`document.querySelector('${peek} .description .words > *')`);
+    blocks[`${theme} ${id}`] = await b.evaluate(`
+      const el = document.querySelector('${peek}'), d = el.querySelector('.description'), none = d.querySelector('.none');
+      const token = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; el.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+      return { headings: [...el.querySelectorAll('h2')].map((h) => h.textContent), none: none?.textContent ?? null,
+        quiet: none ? getComputedStyle(none).color === token('--ink-3') : null, said: d.querySelector('.said')?.textContent.slice(0, 24) ?? null };`);
+    if (id === 'i67') await picture(`peek-no-description-${theme}`);
+  }
+  const headings = ['Description', 'Activity', 'Details'];
+  ok('with no words, a quiet “No description” stands under the heading instead of nothing; a request’s words stand under it',
+    same(blocks, { 'dark i67': { headings, none: 'No description', quiet: true, said: null },
+      'light i67': { headings, none: 'No description', quiet: true, said: null },
+      'dark i69': { headings, none: null, quiet: null, said: 'Reading at night is hard' } }), say(blocks));
 
   console.log('── the agent asks');
   const Q = 'This is finished and passed its check, but it could not be merged: another ticket touched the same lines. Merge it by hand, or run it again?';
@@ -274,6 +308,10 @@ try {
   await b.size(390, true);
   await b.cold('/board/i66');
   await picture('peek-asking-phone-dark');
+  const phone = await b.evaluate(`
+    const el = document.querySelector('${peek}'), d = el.querySelector('.details').getBoundingClientRect(), m = el.querySelector('.main').getBoundingClientRect();
+    return { headings: [...el.querySelectorAll('h2')].map((h) => h.textContent), under: d.top >= m.bottom - 1, wide: Math.round(d.left - el.getBoundingClientRect().left) };`);
+  ok('at a phone’s width the Details box goes under the activity, as wide as the words', same(phone, { headings: ['Description', 'Activity', 'Details'], under: true, wide: 16 }), say(phone));
   const problems = b.drain();
   ok('no console errors on the way', !problems.length, problems.join('\n    '));
 } finally { b.close(); }

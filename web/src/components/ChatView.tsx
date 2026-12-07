@@ -7,6 +7,7 @@ import { Timeline, type TicketLink } from './Timeline';
 import { ChatComposer } from './ChatComposer';
 import { ChatMenu } from './ChatMenu';
 import { ChatDetails } from './ChatDetails';
+import { CallButton } from './Call';
 import { LimitsRing } from './LimitsRing';
 import { contextUse, type ContextUse } from '../lib/machine';
 import { bareTitle, shortPath } from '../lib/format';
@@ -215,6 +216,8 @@ function Header({ chat, hostKey, agent, resident, groupName, project, onDashboar
             <span style={{ whiteSpace: 'nowrap' }}>{agent.label}</span>
           </Chip>
         )}
+        {/* A call about this chat, to the computer that holds it. */}
+        {hostKey && <CallButton hostKey={hostKey} chatId={chat.id} title={chat.title} compact />}
         {/* The numbers nobody needs open all the time live behind this: cost, tokens,
             ids, the last few tools. `data-chat-details-toggle` is how the popover tells
             this click apart from a click outside it. */}
