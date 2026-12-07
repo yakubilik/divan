@@ -149,3 +149,20 @@ def test_single_agent_install_replaces_the_link_not_the_shared_file(monkeypatch,
     assert shared.read_text() == "Shared agent"
     assert not (home / "agents/x.md").is_symlink()
     assert (home / "agents/x.md").read_text().endswith("body\n")
+
+
+def test_a_sign_in_added_later_finds_the_computers_hermes(monkeypatch, tmp_path):
+    """An account added after Hermes was installed for the computer's own has
+    no Hermes of its own; its chats must still be Hermes chats, which the
+    daemon recognises as the store's definition."""
+    _own_account(monkeypatch, tmp_path)
+    monkeypatch.setattr(agents, "ACCOUNTS_DIR", tmp_path)
+    agents.install_bundle(SRC, None)
+    later = tmp_path / "claude-aa11bb"
+    later.mkdir()
+    found = agents.find("hermes", str(later))
+    assert found and found["path"] == str(tmp_path / "default" / "agents" / "hermes.md")
+    assert agents.is_store_bundle(found)
+    # its own Hermes, when it has one, comes first
+    agents.install_bundle(SRC, str(later))
+    assert agents.find("hermes", str(later))["path"] == str(later / "agents" / "hermes.md")

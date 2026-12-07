@@ -416,6 +416,9 @@ export interface LoginPrompt {
   code: string | null;
   needs_code: boolean;
   expires_at: number;
+  /** Signed in, but Google wants the account verified (a phone number) before Gemini
+   *  serves it: `url` is that page, and the sign-in ends by itself once it is done. */
+  verify?: boolean;
   /** The computer runs the sign-in page itself and wants only the code (or
    *  the link) Claude e-mailed to `email`. */
   mail?: boolean;

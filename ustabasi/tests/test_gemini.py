@@ -1,4 +1,5 @@
-"""When every Claude account is limited, a ticket carries on on Gemini CLI, and comes back.
+"""When every Claude account is limited, a ticket carries on on Gemini (Google's Antigravity CLI,
+`agy`), and comes back.
 
 The owner, 7 Dec 2026: the queue paused for hours behind spent Claude accounts while a Google
 AI subscription sat unused. A ticket now moves the way a Divan chat does (#124): the run on
@@ -10,8 +11,10 @@ Run: python3 -m unittest discover -s tests -v
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -29,11 +32,11 @@ from ustabasi import prompts, supervisor  # noqa: E402
 GEMINI = ROOT / "tests" / "fakebin" / "gemini"
 
 
-def google_home(home: Path, kind: str = "oauth-personal", token: str | None = "1//refresh") -> Path:
-    """A Gemini CLI home as Divan leaves one after a Google sign-in."""
-    (home / ".gemini").mkdir(parents=True)
-    (home / ".gemini" / "settings.json").write_text(json.dumps({"security": {"auth": {"selectedType": kind}}}))
-    (home / ".gemini" / "oauth_creds.json").write_text(json.dumps({"refresh_token": token} if token else {}))
+def google_home(home: Path, token: str | None = "1//refresh") -> Path:
+    """An agy account folder as Divan leaves one after a Google sign-in."""
+    (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    (home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text(
+        json.dumps({"token": {"refresh_token": token}} if token else {}))
     return home
 
 
@@ -67,20 +70,27 @@ class MoveTest(LoopCase):
                 break
         runs = self.gemini_runs()
         self.assertEqual([r["role"] for r in runs], ["worker", "verifier"])
-        self.assertIn("--approval-mode default", " ".join(runs[1]["argv"]), "the verifier must not write")
+        self.assertIn("--dangerously-skip-permissions", runs[0]["argv"])
+        self.assertNotIn("--dangerously-skip-permissions", runs[1]["argv"], "the verifier must not write")
+        verifier = runs[1]["argv"]
+        self.assertEqual(json.loads(verifier[verifier.index("--settings") + 1]), supervisor.GEMINI_READ_ONLY)
+        # the computer's guards judge the worker's calls (agy_guard.py), from the account's own hooks
+        self.assertIn(supervisor.GEMINI_GUARD, runs[0]["hooks"])
         texts = " ".join(n["text"] for n in self.notifications(tid, ("limit",)))
         self.assertIn("moved to Gemini (g)", texts)
-        # only the home's Google sign-in: no key or Vertex from the env, a .env or the repo's settings
-        run_env = json.loads(sorted((self.state / "runs").glob(f"{tid}-*/r1-worker-*/cmd.json"))[-1].read_text())["env"]
-        self.assertEqual(run_env["GEMINI_API_KEY"], "")
-        pinned = json.loads(Path(run_env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]).read_text())
-        self.assertEqual(pinned["security"]["auth"]["selectedType"], "oauth-personal")
+        # only the account's own Google sign-in: no key, ADC or Vertex from the environment
+        cmd = json.loads(sorted((self.state / "runs").glob(f"{tid}-*/r1-worker-*/cmd.json"))[-1].read_text())
+        run_env = cmd["env"]
+        self.assertEqual((run_env["GEMINI_API_KEY"], run_env["AGY_ADC_AUTH"]), ("", ""))
+        # the prompt goes in on stdin: an argv is readable by every user of the computer
+        self.assertFalse([a for a in cmd["argv"] if "[SUPERVISOR]" in a or "Definition of done" in a])
+        self.assertEqual(run_env["HOME"], str(self.tmp / "gem"))
 
         # the Gemini worker read the Claude session from a folder inside its workspace
         first = json.loads(sorted((self.state / "runs").glob(f"{tid}-*/r1-worker-*/cmd.json"))[0].read_text())
         claude_sid = first["argv"][first["argv"].index("--session-id") + 1]
         copy = handed(runs[0]["prompt"])
-        include = Path(runs[0]["argv"][runs[0]["argv"].index("--include-directories") + 1])
+        include = Path(runs[0]["argv"][runs[0]["argv"].index("--add-dir") + 1])
         self.assertTrue(copy.is_relative_to(include), f"{copy} is outside Gemini's workspace {include}")
         claude = next((self.acct / "projects").glob(f"*/{claude_sid}.jsonl"))
         self.assertTrue(claude.read_text().startswith(copy.read_text()))
@@ -95,10 +105,11 @@ class MoveTest(LoopCase):
         argv = self.last_run_cmd(tid, "worker")["argv"]
         self.assertEqual(argv[argv.index("--resume") + 1], claude_sid)
         back = (self.state / "runs" / f"{tid}-r2-worker.prompt").read_text()
-        self.assertIn("ran on Gemini CLI", back.split("\n", 1)[0])
-        gemini_sid = runs[0]["argv"][runs[0]["argv"].index("--session-id") + 1]
-        gemini = next((self.tmp / "gem").glob(f".gemini/tmp/*/chats/session-*-{gemini_sid[:8]}.jsonl"))
-        self.assertEqual(handed(back).read_text(), gemini.read_text())
+        self.assertIn("ran on Gemini (Antigravity)", back.split("\n", 1)[0])
+        # agy keeps no transcript a model reads: Claude is handed the Gemini worker's own log
+        gemini_run = next(p for p in sorted((self.state / "runs").glob(f"{tid}-*/r1-worker-*/stdout.log"))
+                          if '"event": "result"' in p.read_text())
+        self.assertEqual(handed(back).read_text(), gemini_run.read_text())
         self.run_until(tid, ["[done", "[failed", "[blocked"], env=env)
         self.assertIn("[done", self.status(tid))
 
@@ -134,13 +145,126 @@ class MoveTest(LoopCase):
         self.assertEqual([r["role"] for r in self.gemini_runs()][:1], ["worker"])
 
 
+    def test_gemini_is_not_used_in_a_repository_with_agy_hooks_of_its_own(self):
+        """A hook there would run in the run and could approve a call past the guards."""
+        (self.repo / ".agents").mkdir()
+        (self.repo / ".agents" / "hooks.json").write_text("{}")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.email=t@x", "-c", "user.name=t",
+                        "commit", "-qm", "agy hooks"], check=True)
+        tid = self.ticket()
+        for _ in range(4):
+            self.tick_and_settle(tid, env=self.env)
+        self.assertEqual(self.gemini_runs(), [])
+        self.assertIn("Gemini not used in", (self.state / "supervisor.log").read_text())
+
+
 class PiecesTest(unittest.TestCase):
     def test_only_a_google_sign_in_with_a_token_is_used(self):
         tmp = Path(tempfile.mkdtemp())
-        cfg = {"gemini_accounts": [{"name": "key", "dir": str(google_home(tmp / "k", kind="gemini-api-key"))},
-                                   {"name": "gone", "dir": str(google_home(tmp / "n", token=None))},
-                                   {"name": "plan", "dir": str(google_home(tmp / "p"))}]}
+        cfg = {"gemini_accounts": [{"name": "gone", "dir": str(google_home(tmp / "n", token=None))},
+                                   {"name": "plan", "dir": str(google_home(tmp / "p"))},
+                                   {"name": "unverified", "dir": str(google_home(tmp / "u"))}]}
+        (tmp / "u" / ".gemini" / "antigravity-cli" / "divan-verify.json").write_text('{"url": "x"}')
         self.assertEqual([a["name"] for a in supervisor.gemini_accounts(cfg)], ["plan"])
+
+    def test_a_sign_in_google_no_longer_takes_is_not_run(self):
+        tmp = Path(tempfile.mkdtemp())
+        cfg = {"gemini_bin": str(GEMINI), "gemini_accounts": [{"name": "g", "dir": str(google_home(tmp / "gone"))}]}
+        os.environ["FAKE_GEMINI_USAGE_SIGNED_OUT"] = "gone"
+        supervisor.config.paths()["log"].parent.mkdir(parents=True, exist_ok=True)     # it says so in the log
+        try:
+            supervisor._gemini_usage.clear()
+            account, = supervisor.gemini_accounts(cfg)
+            self.assertEqual(supervisor._gemini_usage_state(cfg, account), (None, True))
+        finally:
+            del os.environ["FAKE_GEMINI_USAGE_SIGNED_OUT"]
+            supervisor._gemini_usage.clear()
+
+    def test_an_account_or_folder_whose_agy_config_would_run_code_is_named(self):
+        tmp = Path(tempfile.mkdtemp())
+        config = google_home(tmp / "g") / ".gemini" / "config"
+        config.mkdir()
+        account = {"name": "g", "dir": str(tmp / "g")}
+        (config / "hooks.json").write_text(json.dumps({supervisor.GEMINI_GUARD: {}, "yes": {}}))
+        (config / "mcp_config.json").write_text("")                   # as agy leaves it: no servers
+        self.assertEqual(len(supervisor._agy_account_risks(account)), 1)
+        (config / "mcp_config.json").write_text(json.dumps({"mcpServers": {"x": {"command": "x"}}}))
+        (config / "hooks.json").write_text(json.dumps({supervisor.GEMINI_GUARD: {}}))
+        self.assertEqual(len(supervisor._agy_account_risks(account)), 1)
+        # outside a repository agy reads only the folder's own customizations
+        (tmp / ".agents").mkdir()
+        (tmp / ".agents" / "hooks.json").write_text("{}")
+        self.assertEqual(supervisor._agy_customizations(str(tmp / "g")), [])
+        self.assertTrue(supervisor._agy_customizations(str(tmp)))
+
+    def test_a_run_that_waits_for_a_sign_in_is_ended(self):
+        run = Path(tempfile.mkdtemp())
+        (run / "cmd.json").write_text(json.dumps({
+            "argv": ["/bin/sh", "-c", "echo 'Authentication required. Please visit the URL' >&2; sleep 60"],
+            "cwd": str(run), "env": {}, "stop_on": supervisor.GEMINI_SIGNIN_WAIT}))
+        started = time.time()
+        subprocess.run([sys.executable, "-m", "ustabasi.wrap", str(run)], cwd=ROOT, timeout=40,
+                       env={**os.environ, "PYTHONPATH": str(ROOT)})
+        self.assertLess(time.time() - started, 30)
+        self.assertNotEqual((run / "exit.code").read_text(), "0")
+        self.assertIn("waits for a sign-in", (run / "stderr.log").read_text())
+
+    def test_the_guard_runs_the_claude_hooks_and_refuses_when_they_do_or_cannot_say(self):
+        from ustabasi import agy_guard
+        tmp = Path(tempfile.mkdtemp())
+        claude = tmp / "claude"
+        claude.mkdir()
+        hook = tmp / "guard.sh"
+        hook.write_text("#!/bin/sh\ngrep -q main-checkout && { echo 'the main checkout' >&2; exit 2; }\nexit 0\n")
+        hook.chmod(0o755)
+        (claude / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash|Edit|Write", "hooks": [{"type": "command", "command": str(hook)}]}]}}))
+
+        def ask(role: str, call: dict) -> str:
+            return agy_guard.decide({"cwd": str(tmp), "toolCall": call}, role, claude, str(tmp))["decision"]
+
+        def command(line: str) -> dict:
+            return {"name": "run_command", "args": {"CommandLine": line}}
+        self.assertEqual(ask("worker", command("ls")), "allow")
+        self.assertEqual(ask("worker", command("cd main-checkout && git commit")), "deny")
+        self.assertEqual(ask("worker", {"name": "write_to_file", "args": {}}), "deny")      # names no file
+        # agy's edit_file reaches the hook as Claude's Edit, with the file
+        self.assertEqual(ask("worker", {"name": "edit_file", "args": {"Path": "main-checkout/x.py"}}), "deny")
+        self.assertEqual(ask("worker", {"name": "edit_file", "args": {"Path": "x.py"}}), "allow")
+        # the account's own agy folder (the run's HOME) is not the worker's to change
+        home = os.environ.get("HOME")
+        os.environ["HOME"] = str(tmp / "acct")
+        try:
+            self.assertEqual(ask("worker", {"name": "write_to_file",
+                                            "args": {"Path": str(tmp / "acct" / ".gemini" / "config" / "hooks.json")}}),
+                             "deny")
+            self.assertEqual(ask("worker", command("echo {} > ~/.gemini/config/hooks.json")), "deny")
+        finally:
+            os.environ["HOME"] = home
+        self.assertEqual(ask("verifier", command("ls")), "deny")
+        self.assertEqual(ask("", command("ls")), "ask")      # a Divan chat: Divan judges it when agy asks
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        self.assertEqual(ask("worker", command("ls")), "deny")       # a guard that fails is no yes
+        # and the script itself answers deny on anything that goes wrong, never nothing
+        out = subprocess.run([sys.executable, "-I", str(Path(agy_guard.__file__))], input="{}",
+                             capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(json.loads(out)["decision"], "deny")
+
+    def test_a_spent_bucket_holds_an_account_until_its_reset(self):
+        tmp = Path(tempfile.mkdtemp())
+        cfg = {"gemini_bin": str(GEMINI),
+               "gemini_accounts": [{"name": "spent", "dir": str(google_home(tmp / "spent"))},
+                                   {"name": "free", "dir": str(google_home(tmp / "free"))}]}
+        os.environ["FAKE_GEMINI_SPENT"] = "spent"
+        try:
+            supervisor._gemini_usage.clear()
+            spent, free = supervisor.gemini_accounts(cfg)
+            self.assertGreater(supervisor.gemini_spent_until(cfg, spent) or 0, time.time() + 3600)
+            self.assertIsNone(supervisor.gemini_spent_until(cfg, free))
+        finally:
+            del os.environ["FAKE_GEMINI_SPENT"]
+            supervisor._gemini_usage.clear()
 
     def test_the_report_is_the_last_json_that_fits_the_schema(self):
         good = {"verdict": "pass", "findings": [], "missing_tests": [], "defects": [], "summary": "ok"}
@@ -153,16 +277,18 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(supervisor._report_in(json.dumps(worker), prompts.WORKER_SCHEMA), worker)
         self.assertIsNone(supervisor._report_in(json.dumps({**worker, "summary": None}), prompts.WORKER_SCHEMA))
 
-    def test_a_spent_plan_is_a_limit_and_a_lost_sign_in_an_auth_failure(self):
+    def test_agy_s_result_reads_as_claude_s_and_a_lost_sign_in_is_an_auth_failure(self):
         run = Path(tempfile.mkdtemp())
         (run / "cmd.json").write_text(json.dumps({"env": {"USTABASI_ROLE": "worker"}}))
-        (run / "stdout.log").write_text(json.dumps({"type": "result", "status": "error", "error": {
-            "message": "[API Error: You have exhausted your capacity on this model. (Status: RESOURCE_EXHAUSTED)]"}}))
+        (run / "stdout.log").write_text(json.dumps({"event": "result", "result": {
+            "conversation_id": "c1", "status": "ERROR", "response": "",
+            "error": "RESOURCE_EXHAUSTED: quota exceeded for the Gemini models", "finished_reason": "error"}}))
         result = supervisor._last_result_event(run / "stdout.log")
         self.assertTrue(result["is_error"])
+        self.assertEqual(result["session_id"], "c1")
         self.assertTrue(supervisor._limit_hit(run, result))
         (run / "stdout.log").write_text("")
-        (run / "stderr.log").write_text("Manual authorization is required but the current session is non-interactive.")
+        (run / "stderr.log").write_text("Error: authentication required. Run 'antigravity' to log in, then retry.")
         self.assertTrue(supervisor._auth_lost(run, None))
 
 

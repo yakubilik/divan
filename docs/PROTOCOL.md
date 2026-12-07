@@ -807,7 +807,7 @@ than on the list.
 | `approval.resolved` | ✓ | `{request_id, decision, why?, note?}` — `decision: "expired"` carries `why` (`timeout`, or `restart` when a daemon restart dropped it) and a plain-words `note` |
 | `turn.done` | ✓ | `{cost_usd, usage, duration_ms, num_turns, stop_reason}` |
 | `turn.error` | ✓ | `{message, code?}` — `code: "daemon_stopped"` is written on the way *back up*, for a turn that was running when the process ended. Nothing else could write it: `text.delta` is not durable and the answer only lands as `message.assistant` once it is whole, so without this line an interrupted turn is a question with silence after it and a chat that reads as idle |
-| `limits` | – | `{account_id, provider, window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Claude sends it while a turn is running; Gemini sends one `daily` window as `rejected` when a turn is refused for its quota (held for an hour, or to midnight Pacific time if sooner, since the CLI says the same for a minute's limit and a day's). Only while a turn is running, and the account it describes is the provider's fixed `account_id`, even if the chat settings changed during the turn. Older daemons omit that identity; clients then fall back to the chat row. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
+| `limits` | – | `{account_id, provider, window, status, utilization, resets_at, overage_status, overage_resets_at, overage_disabled_reason, is_using_overage, windows: [...], windows_complete}` — what is left of the plan. Claude sends it while a turn is running; Gemini sends its `five_hour` window as `rejected` when a turn is refused for its quota, held for an hour until `agy usage` (asked every three minutes while a device is connected) gives the real figures and reset times. Only while a turn is running, and the account it describes is the provider's fixed `account_id`, even if the chat settings changed during the turn. Older daemons omit that identity; clients then fall back to the chat row. `windows` is every window; the fields beside it describe only the one the tool singled out. **`windows_complete` says whether `windows` is the whole plan.** It matters because a one-window list cannot be told from a complete list of one: where it is true, a window missing from the list is a window the plan no longer has and the stored copy must be dropped — an overage allowance that was spent stops being reported at all, and a client that merges instead of replacing draws a full ring from it for days. Where it is false or absent, the report adds to what is known and says nothing about what it omits |
 | `limits.changed` | – | `{accounts: {<account_id>: [window, …]}}` — every plan as `limits.get` gives it, sent when the daemon's own poll of the service (every three minutes while a device is connected) found one that moved. Replaces the client's copy |
 | `account.switched` | ✓ | `{from, to, reason, provider}` — the pool moved this chat to another sign-in; `provider` is the tool it is on now, which may be another tool (see *The account pool*) |
 | `pool.exhausted` | ✓ | `{account_id, window, until}` — the plan is spent and there was nowhere to move to |
@@ -1181,38 +1181,87 @@ is a peer's, relayed.
 
 ## Gemini mapping
 
-Gemini CLI runs as `gemini --acp` (the Agent Client Protocol), one process per
-chat, in the account's `GEMINI_CLI_HOME`. Its permission modes are Claude's
-names, so the clients label them the same way; it has no effort levels.
+The Gemini tool is Google's Antigravity CLI, `agy` (Google stopped serving
+Gemini CLI to individual accounts, Google AI Ultra included, on 18 June 2026).
+It runs as `agy acp --disable-telemetry` (the Agent Client Protocol), one
+process per chat, pointed at the account's folder with `--gemini-dir`; HOME
+stays the person's, so the commands it runs keep their git, ssh and gh. It is
+installed with Homebrew's `antigravity-cli` cask (`tool.install`, which also
+clears the binary's "downloaded from the internet" mark: a first run that
+waits for that prompt on the computer's screen holds every call, and a chat
+whose agy does not answer `initialize` in 30 s says so). Its permission modes
+are Claude's names, so the clients label them the same way; each model id
+carries its thinking level, so there are no effort levels.
 
-| perm_mode | --approval-mode | who answers |
+| perm_mode | agy session mode | who answers |
 |---|---|---|
-| ask | default | the phone, for every command, file write and fetch |
+| ask | default | the phone, for every command and file write |
 | accept-edits | default | the daemon allows file writes; the phone the rest |
-| plan | default, then `session/set_mode` plan | the CLI keeps it read-only, and the daemon refuses every command and write |
+| plan | plan | the daemon refuses everything but looking |
 | bypass | default | the daemon, except the destructive list (as on Codex) |
 
-In `default` the CLI asks before every command, file write and fetch, so each
-one comes to the daemon, which answers only ever "allow once": "allow for this
-session" is kept by the daemon, never handed to the CLI (whose own would allow
-every later command with the same first word). Before that, the computer's own
-Claude Code `PreToolUse` hooks (from its `settings.json` and
-`settings.local.json`) are run on each command and file write as Claude Code
-would run them, with the folder the command runs in as `cwd` (the CLI says it
-beside the command; a command whose folder cannot be read is refused). One
-that refuses, fails or does not answer in time refuses the call. No folder is trusted (`GEMINI_CLI_TRUST_WORKSPACE=false`, the CLI's
-restricted mode), so a project's own `.gemini/settings.json`, policies, hooks
-and MCP servers never load; the project's instruction files (`CLAUDE.md`,
-`AGENTS.md`, `GEMINI.md` of the folder and the folders above it) are handed over
-by the daemon with the preamble instead. An account Divan made is set, at every
-start, to the Google sign-in, no usage statistics or telemetry, and never
-buying AI credits when the plan runs out; its `GEMINI.md` is the computer's
-own `CLAUDE.md` with its `@` imports written out. The computer's own Gemini
-account keeps its own settings and `GEMINI.md`; that `CLAUDE.md` comes with a
-new session's first prompt instead.
+Every session, new or resumed, is put in that mode with `session/set_mode` as
+it opens, and one that cannot be is not used: agy starts a session in its own
+"Auto" mode where Google offers it (which approves edits and commands itself),
+and a resumed one keeps the mode it was saved with. An account Divan made has
+agy set, at every start, to ask before every edit and command
+(`toolPermission: strict`, the one setting Auto does not overrule, and
+`agentMode: ""`), with no allow rules of its own and no telemetry; project
+permission rules live in that folder too, not in a repository. The computer's
+own agy is the person's and only read: a chat refuses to start it when it
+approves tool calls itself (`toolPermission: always-proceed`, allow rules).
+Nor is agy started on an account whose own agy folder would run code or
+approve a call in every session on it: a hook in `config/hooks.json` other
+than Ustabasi's guard (taken as Ustabasi's only in the form Ustabasi writes,
+run by a root-owned interpreter from this repository's own
+`ustabasi/ustabasi/agy_guard.py`), `antigravity-cli/hooks.json`,
+`config/plugins.json` or `config/plugins/`, MCP servers in
+`config/mcp_config.json`, or allow rules in its settings, `config/config.json`
+or `config/projects/`. A chat's writes into that folder, and its commands that
+name it, are refused.
 
-The preamble and an agent's definition ride on a new session's first prompt:
-the protocol has no system prompt.
+So every command and file change comes to the daemon, which answers only ever
+"allow once" (agy offers no other); "allow for this session" is kept by the
+daemon. A call that only looks (agy's kinds `read`, `search`, `fetch`, `think`)
+passes inside the chat's folder and its scratch folder and is asked about
+elsewhere as the mode says. Every other call is first handed to the computer's
+own Claude Code `PreToolUse` hooks (from its `settings.json` and
+`settings.local.json`) as Claude Code would hand it: a command as `Bash` with
+the folder it runs in as `cwd` (`run_command`'s `Cwd`, else the chat's
+folder), a file change as `Write` or `Edit` once for each file it names (its
+arguments' paths, its locations, its diffs' paths, a `file://` URI read as the
+file; a change that names none is refused, as is one into agy's customization
+folders), anything else under agy's own tool name. One that refuses, fails or
+does not answer in time refuses the call. A session is opened with
+`session/new` or reopened with `session/resume`, given the chat's model with
+`session/set_model`, and handed the preamble, the chat's agent, the
+computer's own `CLAUDE.md` (its `@` imports written out) and the project's
+instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` of the folder and the
+folders above it) in `_meta.antigravity.systemPrompt.append`.
+
+agy is not started, and a running session is not given another turn, while
+the chat's folder or any folder above it up to the repository's root (the
+folder alone outside a repository; the chat's scratch folder too) has agy
+customizations that run code: `hooks.json`,
+`plugins.json`, `plugins/`, `mcp_config.json` or `mcp.json` in `.agents/`,
+`.agent/`, `_agents/` or `_agent/`. agy loads those as a session starts, in a
+folder nobody trusted as well, and a hook may answer a tool call itself. A
+chat moved to another folder starts a new agy session there (a session keeps
+the folder it was opened in), handed the chat's own log as on a move between
+tools.
+
+A Gemini sign-in is agy's `acp --login` on a pty: it prints Google's page,
+takes the code its last page shows, and keeps the token in
+`<folder>/.gemini/antigravity-cli/antigravity-oauth-token` (an account Divan
+made is told to keep it there, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, never in
+the login keychain). When Google wants a new account verified (a phone number)
+before Antigravity serves it, the sign-in sends a second
+`account.login.prompt` with `verify: true` and that page as `url`, and ends
+once `agy usage` answers; an account still waiting on that when the sign-in
+ends reads as signed out (`logged_in: false`, the page beside its token) until
+`agy usage` answers for it. Its plan is read with `agy usage --json` (no model
+turn): the Gemini models' 5-hour and weekly buckets are the `five_hour` and
+`seven_day` windows of `limits.get` and the pool.
 
 ## Accounts and tools
 
@@ -1237,7 +1286,7 @@ has no date says nothing about one rather than guessing.
 | `account.forget` | legacy | Always `cleanup_failed` with an update/manual-review instruction; never deletes credentials |
 | `account.share` | `{account_id, people?}` | `{account, failed: {name: why}}` — gives a token sign-in to the people of a shared Mac; see *Sharing a sign-in* |
 | `account.unshare` | `{account_id, people?}` | `{account, failed: {name: why}}` — takes it back from them |
-| `tool.status` | – | `{tools: [{provider, version, path, login_methods}], npm}` — one row per provider in `host.models` |
+| `tool.status` | – | `{tools: [{provider, version, path, login_methods}], npm, brew}` — one row per provider in `host.models`; `brew`: Homebrew, which installs Gemini's agy |
 | `tool.install` | `{provider, force?}` | `{provider, version, path}` — output streams |
 
 ## The account pool
@@ -1341,8 +1390,9 @@ has never run to a Codex subscription, and one with a conversation (or with no
 Codex to go to) to a Gemini subscription. The move is an `account.switched`
 whose `provider` names the new tool. A chat that moves to Gemini, or that a
 person switches to or from Gemini in its settings, is told on its next prompt
-where the old tool's own transcript is (Claude Code's session JSONL, Gemini
-CLI's session file) and to read it before anything else, in place of the short
+where the old tool's own transcript is (Claude Code's session JSONL; for a
+chat leaving Gemini, whose agy keeps no transcript a model reads, the chat's
+own log written out) and to read it before anything else, in place of the short
 recap a dropped session gets. A chat of an agent does not move to Gemini.
 
 ### Moving a sign-in to another computer
@@ -1466,10 +1516,11 @@ daemon gets an account with the same id and label, signed in with the token
 (`divan-person account NAME --add ID LABEL`, the token on its stdin). A Gemini
 sign-in is shared too: what goes is its Google refresh token, which Google keeps
 valid across renewals, so the copies work side by side; the person's daemon takes
-it with `account.import` (`{credentials: {refresh_token, token_type}}`). Every
+it with `account.import` (`{credentials: {refresh_token, token_type}}`), which
+writes it out as agy's token file. Every
 copy spends the same Google plan, and also carries the Google account's Cloud
 access (the CLI's sign-in has the `cloud-platform` scope): `account.unshare`
-deletes the copies Divan knows of, but only removing Gemini CLI's access in the
+deletes the copies Divan knows of, but only removing the CLI's access in the
 Google account revokes the token. Both clients say so before sharing one.
 `account.unshare` deletes that account from theirs (`--remove ID`). `people`
 defaults to everyone `divan-person list` names; a name not among them is
