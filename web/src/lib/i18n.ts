@@ -437,7 +437,6 @@ const en = {
   chatViewCloseChat: 'Close chat',
   chatViewPickAChatOr: 'Pick a chat, or open a new one',
   chatViewClickAChatIn: 'Click a chat in the list, or press ⌘N to start one. The panel is connected to every paired computer at once.',
-  chatViewFiledUnder: 'filed under {filedUnder}',
   chatViewThisChatNeverResets: 'This chat never resets; what {label} finds on its own arrives here.',
   chatViewTryEveryMorningAt: 'Try: “every morning at 8, tell me what changed in my projects” or “keep an eye on my CI and tell me only if it breaks”.',
   chatViewMessage: 'Message {label}…',
