@@ -85,7 +85,10 @@ globalThis.AudioContext = class {
 let tap = null;
 let micAt = 0;                  // 48 kHz samples the microphone has handed over
 let denied = false;
+/** Set, the browser is still asking the person for the microphone, until it resolves. */
+let asking = null;
 w.navigator.mediaDevices = { getUserMedia: async (asked) => {
+  if (asking) await asking.promise;
   if (denied) { const e = new Error('no'); e.name = 'NotAllowedError'; throw e; }
   log.push('mic open');
   assert.deepEqual(asked, { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } },
@@ -541,6 +544,31 @@ try {
   assert.equal(phase(), 'ended');
   assert.match(windowText(), /calls are switched off on this computer/);
   await press(button($('[data-call-window]'), 'Close'));
+
+  for (const how of ['Hang up', 'Close']) {
+    console.log(`── ${how} while the browser still asks for the microphone: let go once given, no sound, no call`);
+    log = [];
+    asking = Promise.withResolvers();
+    await press($$('[data-page="machines"] [data-call-button="general"]')[0]);
+    await wait(20);
+    assert.equal(phase(), 'connecting');
+    if (how === 'Hang up') {
+      await press(button($('[data-call-window]'), 'Hang up'));
+      assert.equal(phase(), 'ended');
+    } else {
+      await press(button($('[data-call-window]'), 'Hang up'));
+      await press(button($('[data-call-window]'), 'Close'));
+      assert.equal($('[data-call-window]'), null);
+    }
+    await act(async () => { asking.resolve(); asking = null; });
+    await pass(100);
+    assert.deepEqual(log, ['mic open', 'worklet', 'mic closed', 'audio closed'],
+      'the microphone, given after the hang-up, is closed at once: no start sound, no stop sound, no socket');
+    assert.equal(lines.length, 5, 'not dialled');
+    assert.equal(tap, null, 'nothing listens to the microphone');
+    if (how === 'Hang up') await press(button($('[data-call-window]'), 'Close'));
+    assert.equal(useCall.getState().call, null);
+  }
 
   console.log('── a microphone that is not allowed places no call');
   denied = true;

@@ -169,10 +169,11 @@ def test_a_dictation_and_a_call_reach_a_peer_through_the_gateway_for_a_browser_a
                     ws.receive_json()
             assert len(far.got) == 6
 
+            dialled = len(far.auth)
             with client.websocket_connect(f"/peer/{peer.id}/talk?token=wrong") as ws:
                 with pytest.raises(WebSocketDisconnect) as refused:
                     ws.receive_json()
-            assert refused.value.code == 4401
+            assert refused.value.code == 4401 and len(far.auth) == dialled, "a wrong token never dials the peer"
 
             # Revoked in the middle of a sentence: closed like its other sockets.
             with client.websocket_connect(f"/peer/{peer.id}/talk?token={token}") as ws:

@@ -376,13 +376,19 @@ export class CallLine {
 
   constructor(private opts: LineOptions) {}
 
-  /** The audio, open: answers are played from here on. */
+  /** Hung up, ended by the computer, lost or closed: nothing opens it again. */
+  get done(): boolean { return this.over; }
+
+  /** The audio, open: answers are played from here on. A line already over
+   *  lets it go at once, so a microphone given after a hang-up is not kept. */
   attach(audio: CallAudio): void {
+    if (this.over) { audio.close(); return; }
     this.audio = audio;
     this.speaker = new Speaker(audio, (what, utt, at) => this.told(what, utt, at));
   }
 
   start(): void {
+    if (this.over) return;
     this.dial();
     this.timer = setInterval(() => this.tick(), 20);
   }
@@ -734,6 +740,9 @@ export async function startCall(target: CallTarget): Promise<void> {
   if (had.call && had.call.phase !== 'ended') return;
   had.line?.close();
   const chatId = target.chatId ?? null;
+  /** The start sound was played: the stop sound marks the end of that call
+   *  only, not of one hung up before it opened. */
+  let cued = false;
   const line = new CallLine({
     url: target.url,
     kind: chatId ? 'chat' : 'general',
@@ -746,7 +755,7 @@ export async function startCall(target: CallTarget): Promise<void> {
       open: (chatId, requestId) => update(line, (s) => ({ opened: { chatId, requestId, n: (s.opened?.n ?? 0) + 1 } })),
       numbers: (numbers) => update(line, () => ({ numbers })),
       ended: (reason, message) => {
-        playCue('stop');
+        if (cued) playCue('stop');
         update(line, () => ({ pending: null, numbers: line.numbers(), problem: problemOf(reason, message) }));
       },
     },
@@ -770,8 +779,11 @@ export async function startCall(target: CallTarget): Promise<void> {
     }));
     return;
   }
-  if (useCall.getState().line !== line) { audio.close(); return; }
+  // Hung up, put away or replaced while the browser asked for the microphone:
+  // it is let go at once, with no sound and no call.
+  if (useCall.getState().line !== line || line.done) { audio.close(); return; }
   line.attach(audio);
+  cued = true;
   playCue('start');
   line.start();
 }
