@@ -57,7 +57,7 @@ try {
   const shown = (s) => `${s.card || '(no name)'}: ${s.empty ? 'No chats yet' : s.chats.join(', ') || '(nothing)'}${s.agent ? ' + agent' : ''}`;
   const trail = seen.map(shown).join('\n    ');
 
-  ok('the card names the computer picked last time, and no other', seen.every((s) => !s.card || s.card === 'far'), trail);
+  ok('the card names the computer picked last time, and no other', last.card === 'far' && seen.every((s) => !s.card || s.card === 'far'), trail);
   ok('its list is drawn once, whole, with its agent', last.chats.length === 4 && last.agent
     && seen.every((s) => (!s.chats.length && !s.empty) || (s.chats.join() === last.chats.join() && s.agent)), trail);
   ok('no console errors on the way in', !b.drain().length);
