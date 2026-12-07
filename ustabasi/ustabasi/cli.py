@@ -298,7 +298,7 @@ def cmd_ls(a) -> None:
     cfg = config.load()
     with db.tx() as conn:
         limits = supervisor.account_limits(conn, cfg)
-        names = [a["name"] for a in supervisor.accounts(cfg)]
+        names = [a["name"] for a in supervisor.accounts(cfg) + supervisor.gemini_accounts(cfg)]
         signed_out = {n for n in names if db.meta_get(conn, f"auth_lost:{n}")}
         net_down = db.meta_get(conn, "net_down_since")
 
@@ -872,8 +872,8 @@ def cmd_attach(a) -> None:
     sid = t["session_id"]
     if not sid:
         sys.exit(f"#{a.id} has no session yet (it has not run since sessions were kept)")
-    acct = next((x for x in supervisor.accounts(cfg) if x["name"] == t["session_account"]),
-                supervisor.accounts(cfg)[0])
+    acct = next((x for x in supervisor.accounts(cfg) + supervisor.gemini_accounts(cfg)
+                 if x["name"] == t["session_account"]), supervisor.accounts(cfg)[0])
     where = t["worktree"] or t["repo"]
     print(f"#{t['id']} {t['title']}")
     print(f"session {sid} · account {t['session_account']} · {t['status']} ({t['stage']})")
@@ -884,6 +884,9 @@ def cmd_attach(a) -> None:
         print("\nto sit in the conversation yourself, stop the run first, then:")
     else:
         print("\nopen the conversation with:")
+    if acct.get("provider") == "gemini":
+        print(f"  cd {where} && GEMINI_CLI_HOME={acct['dir']} {cfg['gemini_bin']} --resume {sid}")
+        return
     cfg_dir = supervisor.config_dir_env(acct["dir"])
     prefix = f"CLAUDE_CONFIG_DIR={cfg_dir} " if cfg_dir else ""
     print(f"  cd {where} && {prefix}claude --resume {sid}")
