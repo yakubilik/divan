@@ -52,6 +52,11 @@
 #   divan-person board NAME [off]   the company board in that person's Divan:
 #                                   their daemon is told the path of their own
 #                                   socket on the admin's (board_home)
+#   divan-person inbox NAME [off]   shared project memory in that person's
+#                                   Divan: their daemon is told the memory
+#                                   inbox (memory_inbox), and the review after
+#                                   a turn leaves notes there for the
+#                                   company's products
 #   divan-person door NAME TEAM AUD MAIL [TEAM:AUD...]
 #                                   let that person in from outside: their
 #                                   daemon then serves tunnelled requests that
@@ -88,6 +93,7 @@ HERMES=/opt/hermes
 REPOS=/opt/repos
 SPOOL=/opt/divan-requests
 BOARD_DOOR=/Users/Shared/divan/board
+INBOX=/Users/Shared/divan/inbox/memory
 REQUEST_TOOL=/usr/local/bin/divan-request
 FIRST_PORT=8801
 LAST_PORT=8899
@@ -475,6 +481,36 @@ print("company board:", sys.argv[1] or "off")
 ' "$home" || die "could not change it for $name"
 }
 
+# Where a person's daemon leaves notes for the shared project memory: the
+# inbox of the site (paths.memory_inbox), which the admin's memory keeper
+# works every night (docs/MULTIUSER.md, "Shared project memory"). The path is
+# site.conf's, never the caller's, and what a person may do in the inbox is its
+# ACL's to say. Read again by the daemon when the file changes, no restart.
+cmd_inbox() {
+  local name=${1:-} what=${2:-} inbox=""
+  need_person "$name"
+  case "$what" in
+    off) ;;
+    "") [ -n "$INBOX" ] || die "this site has no memory inbox (paths.memory_inbox)"
+        inbox="$INBOX" ;;
+    *) die "inbox NAME, or inbox NAME off" ;;
+  esac
+  as_person "$name" "$CODE/daemon/.venv/bin/python" -c '
+import os, sys, tomllib, tomli_w
+from divan.config import CONFIG_PATH
+# The file itself, as for board: a save keeps what it says for this key.
+raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+raw.pop("memory_inbox", None)
+if sys.argv[1]:
+    raw["memory_inbox"] = sys.argv[1]
+tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+tmp.write_bytes(tomli_w.dumps(raw).encode())
+os.chmod(tmp, 0o600)
+os.replace(tmp, CONFIG_PATH)
+print("memory inbox:", sys.argv[1] or "off")
+' "$inbox" || die "could not change it for $name"
+}
+
 cmd_door() {
   local name=${1:-} team=${2:-} aud=${3:-} mail=${4:-} door
   need_person "$name"
@@ -608,7 +644,7 @@ asyncio.run(main())
 # What a new person's home starts with. Everything inside a home is written as
 # the person, and nothing that is already there is changed.
 home_files() {
-  local name=$1 port=$2 board=""
+  local name=$1 port=$2 board="" inbox=${INBOX:-}
   [ -z "$BOARD_DOOR" ] || board="$BOARD_DOOR/$name.sock"
   as_person "$name" /bin/sh -c '
     set -e
@@ -628,6 +664,7 @@ office = false
 CFG
       if [ -n "$4" ]; then printf "default_lang = \"%s\"\n" "$4" >> "$HOME/.divan/config.toml"; fi
       if [ -n "$5" ]; then printf "board_home = \"%s\"\n" "$5" >> "$HOME/.divan/config.toml"; fi
+      if [ -n "$6" ]; then printf "memory_inbox = \"%s\"\n" "$6" >> "$HOME/.divan/config.toml"; fi
     fi
     if [ ! -e "$HOME/.claude/CLAUDE.md" ]; then
       printf "%s\n" "@$3/CLAUDE.md" > "$HOME/.claude/CLAUDE.md"
@@ -635,7 +672,7 @@ CFG
     if [ ! -e "$HOME/.claude/skills" ] && [ -d "$3/skills" ]; then
       ln -s "$3/skills" "$HOME/.claude/skills"
     fi
-  ' sh "$name" "$port" "$BRAIN" "$PEOPLE_DEFAULT_LANG" "$board"
+  ' sh "$name" "$port" "$BRAIN" "$PEOPLE_DEFAULT_LANG" "$board" "$inbox"
 }
 
 cmd_add() {
@@ -954,11 +991,12 @@ case "${1:-}" in
   secrets) shift; cmd_secrets "$@" ;;
   asks)    shift; cmd_asks "$@" ;;
   board)   shift; cmd_board "$@" ;;
+  inbox)   shift; cmd_inbox "$@" ;;
   account) shift; cmd_account "$@" ;;
   door)    shift; cmd_door "$@" ;;
   web)     shift; cmd_web "$@" ;;
   hermes)  shift; cmd_hermes "$@" ;;
   requests) shift; cmd_requests "$@" ;;
   tell)    shift; cmd_tell "$@" ;;
-  *) die "usage: divan-person add NAME [PORT] | pair NAME [LABEL] | restart NAME | stop NAME | start NAME | logs NAME | check NAME | share NAME SECRET | unshare NAME SECRET | secrets NAME | asks NAME LIST | board NAME [off] | account NAME [--add ID LABEL | --remove ID] | door NAME TEAM AUD MAIL [TEAM:AUD...] | web NAME HOST [LABEL] | hermes NAME | requests NAME | tell NAME | usage | clean NAME | clean-ask NAME GB LIMIT | list" ;;
+  *) die "usage: divan-person add NAME [PORT] | pair NAME [LABEL] | restart NAME | stop NAME | start NAME | logs NAME | check NAME | share NAME SECRET | unshare NAME SECRET | secrets NAME | asks NAME LIST | board NAME [off] | inbox NAME [off] | account NAME [--add ID LABEL | --remove ID] | door NAME TEAM AUD MAIL [TEAM:AUD...] | web NAME HOST [LABEL] | hermes NAME | requests NAME | tell NAME | usage | clean NAME | clean-ask NAME GB LIMIT | list" ;;
 esac
