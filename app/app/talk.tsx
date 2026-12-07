@@ -7,7 +7,7 @@ import { useStore, useT } from '../src/store';
 import { reach } from '../src/reach';
 import { wsUrl } from '../src/ws';
 import { hasLang } from '../src/lang';
-import { useTokens } from '../src/theme';
+import { useScheme, useTokens } from '../src/theme';
 import { Button, Pill } from '../src/components/divan';
 import { AgentOrb } from '../src/components/orb';
 import { orbOfTalk } from '../src/orb';
@@ -15,7 +15,7 @@ import { Text } from '../src/components/text';
 import type { Key } from '../src/i18n';
 import { talkClock, talkMs, talkUrl, withCaption, type TalkLineOfText } from '../src/talk';
 import {
-  confirmTalk, onTalk, setTalkStartAllowed, setTalkMuted, setTalkSpeaker, setTalkUrl, startTalk, stopTalk, talkAvailable,
+  confirmTalk, onTalk, setTalkStartAllowed, setTalkMuted, setTalkSpeaker, setTalkUrl, startTalk, stopTalk, talkAvailable, TalkRing,
   type TalkNumbers, type TalkPhase,
 } from '../modules/talk';
 
@@ -59,7 +59,6 @@ export default function Talk() {
   const [appChat, setAppChat] = React.useState<string | null>(null);
   const [muted, setMuted] = React.useState(false);
   const [speaker, setSpeaker] = React.useState(true);
-  const [level, setLevel] = React.useState({ mic: 0, out: 0 });
   const [numbers, setNumbers] = React.useState<TalkNumbers | null>(null);
   const [problem, setProblem] = React.useState<string | null>(null);
   const [seconds, setSeconds] = React.useState(0);
@@ -94,7 +93,6 @@ export default function Talk() {
         setPending(e.verb ? { verb: e.verb, title: e.title || '', text: e.text || '', id: e.id || '' } : null);
       }
       else if (e.type === 'open') setAppChat(e.chatId);
-      else if (e.type === 'level') setLevel({ mic: e.mic, out: e.out });
       else if (e.type === 'numbers') setNumbers(e.numbers);
       else if (e.type === 'ended') {
         setPhase('ended'); setPending(null); setNumbers(e.numbers); clearInterval(clock);
@@ -158,10 +156,10 @@ export default function Talk() {
   const ended = phase === 'ended';
   /** A problem is one of this screen's own strings, or the computer's words as they came. */
   const say = (k: string) => (/^talk[A-Z]\w+$/.test(k) ? T(k as Key) : k);
-  const big = 96 + 56 * Math.max(level.mic, level.out);
-  const ring = phase === 'speaking' ? t.amber : phase === 'hearing' ? t.run : t.ink3;
-  // What the call is doing, at the size the orb is the subject: hearing you is
-  // `listening`, thinking `solving`, getting the line back `connecting`.
+  const scheme = useScheme();
+  // Below iOS 17 there is no ring: what the call is doing, as the orb that is
+  // the subject. Hearing you is `listening`, thinking `solving`, getting the
+  // line back `connecting`.
   const orb = orbOfTalk(phase);
 
   return (
@@ -176,11 +174,10 @@ export default function Talk() {
       <Text style={{ fontSize: 14, color: t.ink3, marginTop: 4 }}>{host?.name ?? ''}</Text>
 
       <View style={{ height: 190, alignItems: 'center', justifyContent: 'center' }}>
-        <View style={{ width: big, height: big, borderRadius: big / 2, borderWidth: 2, borderColor: ring,
-                       opacity: ended ? 0.35 : 1, alignItems: 'center', justifyContent: 'center' }}>
-          {orb ? <AgentOrb state={orb} size={64} label={T(PHASE_KEY[phase])} />
-            : <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: ended ? t.s2 : ring }} />}
-        </View>
+        {TalkRing ? (
+          <TalkRing phase={phase} dark={scheme === 'dark'} style={{ width: 190, height: 190, opacity: ended ? 0.35 : 1 }} />
+        ) : orb ? <AgentOrb state={orb} size={64} label={T(PHASE_KEY[phase])} />
+          : <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: t.s2 }} />}
       </View>
       <Text style={{ fontSize: 15, fontWeight: '500', color: t.ink2, textAlign: 'center' }}>
         {T(PHASE_KEY[phase])}

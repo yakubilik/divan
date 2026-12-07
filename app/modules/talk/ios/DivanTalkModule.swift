@@ -24,6 +24,15 @@ public class DivanTalkModule: Module {
   public func definition() -> ModuleDefinition {
     Name("DivanTalk")
     Events("talk")
+    Constants(["ringAvailable": {
+      if #available(iOS 17.0, *) { return true }
+      return false
+    }()])
+
+    View(TalkRingView.self) {
+      Prop("phase") { (view, phase: String) in view.phase = phase }
+      Prop("dark") { (view, dark: Bool) in view.dark = dark }
+    }
 
     Function("setStartAllowed") { (on: Bool) in
       self.q.sync {

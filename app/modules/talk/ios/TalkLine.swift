@@ -319,6 +319,11 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
     var mode: String = "call"
   }
 
+  /// The latest voice levels, 0-1, of whichever line is up: the caller's
+  /// and the computer's. The call screen's ring reads them every frame
+  /// (`TalkRingView`), so its motion does not wait on JavaScript.
+  static var level: (mic: Double, out: Double) = (0, 0)
+
   /// Which call this is. Every event carries it: a line that is ending while
   /// the next one starts must not be taken for the next one.
   let id: Int
@@ -982,7 +987,9 @@ final class TalkLine: NSObject, URLSessionWebSocketDelegate {
       if !playout.speaking && phase == "speaking" { setPhase("listening") }
     }
     if ticks % 5 == 0 {
-      emit(["type": "level", "mic": muted ? 0 : min(1, micPeak * 2.5), "out": min(1, r.peak * 2.5)])
+      let mic = muted ? 0 : min(1, micPeak * 2.5), out = min(1, r.peak * 2.5)
+      TalkLine.level = (Double(mic), Double(out))
+      emit(["type": "level", "mic": mic, "out": out])
       micPeak = 0
     }
     // Often at first, so the line is known before the first answer; then every two seconds.
