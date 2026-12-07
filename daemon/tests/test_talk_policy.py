@@ -538,10 +538,9 @@ def test_a_goodbye_spoken_over_does_not_end_the_call(tmp_path):
 
 
 def pooled(server: FakeServer, spent: set[str]) -> None:
-    """Two Claude subscriptions, the computer's own and `other`, with the pool on;
-    the pool records the ones in `spent` as out of room."""
+    """Two Claude subscriptions, the computer's own and `other`; the pool
+    records the ones in `spent` as out of room."""
     server.pool = SimpleNamespace(state=lambda aid, provider: SimpleNamespace(blocked=aid in spent))
-    server._pool_on = lambda chat: True
     server._account = lambda aid, provider: SimpleNamespace(id=aid or "default-claude", env=lambda: {"AS": aid or "default-claude"})
     server._default_metered = lambda provider: False
 
@@ -555,34 +554,6 @@ def pooled(server: FakeServer, spent: set[str]) -> None:
         return next((a for a in ("default-claude", "other") if a not in exclude and a not in spent), None)
     server._signed_in, server._recheck_blocked = signed_in, recheck
     server._unmetered_account = unmetered
-
-
-def test_a_call_opens_on_a_sign_in_with_room_when_the_computers_own_is_spent(tmp_path, monkeypatch):
-    from divan.talk import service
-    envs = []
-
-    class _Talker:
-        def __init__(self, system, env):
-            envs.append(env)
-
-        async def start(self):
-            raise RuntimeError("stop here")
-
-        async def close(self):
-            pass
-    monkeypatch.setattr(service, "Talker", _Talker)
-
-    async def go():
-        call, server, _ = make_call(tmp_path)
-        pooled(server, {"default-claude"})
-
-        async def open_(cfg):
-            raise RuntimeError("no engine here")
-        call.svc.link = SimpleNamespace(open=open_, done=lambda: None)
-        with pytest.raises(RuntimeError):
-            await call.start()
-    run(go())
-    assert envs == [{"AS": "other"}]
 
 
 def test_a_limit_mid_call_moves_to_another_sign_in_and_the_same_turn_is_answered(tmp_path):

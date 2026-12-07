@@ -302,8 +302,11 @@ class TalkCall:
         # A sign-in it cannot vouch for is not used either.
         signed_in = getattr(srv, "_signed_in", None)
         ok = aid not in spent and (await signed_in(account) if signed_in else True)
-        if ok and aid and getattr(srv, "pool", None) is not None and srv._pool_on({}):
-            await srv._recheck_blocked("claude", [aid])
+        # A call has no turn the pool could move, so a spent sign-in is passed
+        # over here, pool on or off, or the call says "limit" all call long.
+        if ok and aid and getattr(srv, "pool", None) is not None:
+            if recheck := getattr(srv, "_recheck_blocked", None):
+                await recheck("claude", [aid])
             ok = not srv.pool.state(aid, "claude").blocked
         metered = getattr(srv, "_default_metered", None)
         if not ok or (metered and metered("claude")):
@@ -319,9 +322,9 @@ class TalkCall:
 
     async def _move(self) -> bool:
         """The answering sign-in's limit ran out mid-call: go on on another
-        with room, where the pool is on (with it off, a chat stays too)."""
+        with room."""
         spent, srv = getattr(self.account, "id", None), self.server
-        if not spent or getattr(srv, "pool", None) is None or not srv._pool_on({}):
+        if not spent:
             return False
         self.spent.add(spent)
         try:

@@ -712,7 +712,7 @@ def test_a_call_does_not_open_on_a_spent_sign_in(tmp_path, monkeypatch):
         server._default_metered = lambda provider: False
         server.pool = SimpleNamespace(state=lambda aid, provider: SimpleNamespace(blocked=blocked))
 
-        async def unmetered(provider):
+        async def unmetered(provider, exclude=frozenset()):
             return "roomy"
         server._unmetered_account = unmetered
 
