@@ -165,7 +165,7 @@ try {
   await act(async () => line.open());
   const { prompt, ...hello } = line.control[0];
   assert.deepEqual(hello, { t: 'hello', v: 1, mode: 'dictate', lang: 'tr', codecs: ['pcm16'] });
-  assert.match(prompt, /^studio, quire, hush, .*commit/, 'the names it expects are the ones POST /dictate is given');
+  assert.match(prompt, /^studio, hush, quire, commit, /, 'the names it expects are the ones POST /dictate is given');
 
   console.log('── what is heard before `ready` is sent once it comes, in order');
   await speak(13);                                    // 1664 samples: five frames, and 64 over
@@ -250,7 +250,7 @@ try {
   assert.deepEqual(log, ['mic open', 'mic closed']);
   assert.equal(posts.length, 1);
   assert.equal(posts[0].pcm.length, 100 * 128);
-  assert.match(posts[0].url.searchParams.get('prompt'), /^studio, quire, hush, .*commit/);
+  assert.match(posts[0].url.searchParams.get('prompt'), /^studio, hush, quire, commit, /);
 
   console.log('── the computer that listens is the one that is dialled, through its gateway');
   const far = computer(true);
