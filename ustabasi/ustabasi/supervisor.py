@@ -1316,7 +1316,7 @@ def accounts(cfg: dict) -> list[dict]:
     out while Divan has none (see config `claude_accounts`)."""
     listed = list(cfg.get("claude_accounts") or [])
     if not listed:
-        return [{"name": "default", "dir": cfg["claude_config_dir"]}]
+        return [{"name": "default", "dir": os.path.expanduser(cfg["claude_config_dir"])}]
     homes = _divan_homes(cfg) if any(a.get("label") for a in listed) else {}
     out = []
     for a in listed:
@@ -1325,7 +1325,9 @@ def accounts(cfg: dict) -> list[dict]:
             if not home:
                 continue
             a = {**a, "dir": home}
-        out.append(a)
+        # "~/.claude" as written in config.json: unexpanded, a session carried to it landed
+        # in a "~" folder under the supervisor's cwd and the resume failed (7 Dec 2026)
+        out.append({**a, "dir": os.path.expanduser(a["dir"])} if a.get("dir") else a)
     return out
 
 

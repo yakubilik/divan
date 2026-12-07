@@ -7,7 +7,12 @@
  *  postMessage` (`FromDiagram` in `mermaid.ts`): the drawing's size, so the
  *  WebView can be exactly that tall, or that it could not draw, so the block
  *  shows the code instead. Mermaid's own red "syntax error" picture is never
- *  drawn: the text is parsed first, and error rendering is off. */
+ *  drawn: the text is parsed first, and error rendering is off.
+ *
+ *  The size it says is the drawing's own, whatever the page's width. In the
+ *  chat the page then shrinks a wider drawing to the WebView it is in; opened
+ *  full screen (`full`) it leaves the drawing at its size, to be moved about
+ *  and pinched. */
 import { MERMAID_JS } from './mermaid.gen';
 
 const json = (v: unknown) => JSON.stringify(v)
@@ -22,15 +27,12 @@ const BRIDGE = `(function(){
 var PAD=${PAD};
 var post=function(m){if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify(m));};
 var fail=function(e){post({t:'error',message:String((e&&e.message)||e||'error')});};
-var el=document.getElementById('d');
+var el=document.getElementById('d'),svg=null,own=null;
 // Nothing in a diagram goes anywhere: no link, no click handler.
 ['click','auxclick','dblclick'].forEach(function(k){document.addEventListener(k,function(e){e.preventDefault();e.stopPropagation();},true);});
-function size(){var r=el.getBoundingClientRect();post({t:'size',w:Math.ceil(r.width),h:Math.ceil(r.height)});}
-// A chart is shrunk to the width it is shown at; a diagram wider than that
-// keeps its size and is scrolled sideways, because its words would not survive
-// the shrinking. Either way the svg gets a width and height of its own, so the
-// page measures what is drawn.
-function fit(svg){
+function size(){var r=el.getBoundingClientRect(),w=Math.ceil(r.width);post({t:'size',w:w,h:Math.ceil(r.height)});if(own)own.posted=w;}
+// The svg gets a width and height of its own, so the page measures what is drawn.
+function measured(){
   var vb=(svg.getAttribute('viewBox')||'').split(/[\\s,]+/).map(Number);
   // Some diagrams (xychart) draw past their own viewBox; widen it to what is
   // drawn so nothing is cut off at the edge.
@@ -41,11 +43,17 @@ function fit(svg){
   var w=parseFloat(svg.getAttribute('width'));if(!(w>0)||/%/.test(svg.getAttribute('width')||''))w=vb[2];
   if(!(w>0))return;
   var ratio=vb[2]>0&&vb[3]>0?vb[3]/vb[2]:(parseFloat(svg.getAttribute('height'))||w)/w;
-  var room=window.innerWidth-2*PAD;
-  var chart=/^(pie|xychart|quadrant|radar|sankey)/i.test(svg.getAttribute('aria-roledescription')||'');
-  if(room>0&&w>room&&chart)w=room;
-  svg.setAttribute('width',String(w));svg.setAttribute('height',String(w*ratio));
+  own={w:w,h:w*ratio};
+  svg.setAttribute('width',String(own.w));svg.setAttribute('height',String(own.h));
   svg.style.maxWidth='none';
+}
+// The whole drawing, padding and all, shrunk to the page where the page is
+// narrower than the size that was posted, and never grown.
+function fit(){
+  var room=document.documentElement.clientWidth;if(!own||!(room>0))return;
+  var k=Math.min(1,room/own.posted);
+  svg.setAttribute('width',String(own.w*k));svg.setAttribute('height',String(own.h*k));
+  el.style.padding=PAD*k+'px';
 }
 try{
   mermaid.initialize({startOnLoad:false,securityLevel:'strict',suppressErrorRendering:true,theme:THEME,
@@ -57,11 +65,12 @@ try{
   Promise.resolve(mermaid.parse(SRC)).then(function(){return mermaid.render('divan-diagram',SRC);}).then(function(r){
     if(!r||!r.svg||/aria-roledescription="error"/.test(r.svg))throw new Error('no drawing');
     el.innerHTML=r.svg;
-    var svg=el.querySelector('svg');if(svg)fit(svg);
+    svg=el.querySelector('svg');if(svg)measured();
     var links=el.querySelectorAll('a');
     for(var i=0;i<links.length;i++){links[i].removeAttribute('href');links[i].removeAttribute('xlink:href');}
     // Measuring forces the layout; no frame needs to pass first.
     size();
+    if(!FULL){fit();addEventListener('resize',fit);}
   }).catch(fail);
 }catch(e){fail(e);}
 })();`;
@@ -96,20 +105,24 @@ export type DiagramPageOptions = {
   dark: boolean;
   /** The page's background: the card the diagram sits on. */
   background: string;
+  /** The full-screen view: the drawing at its own size, moved about and
+   *  pinched, instead of shrunk to the page. */
+  full?: boolean;
 };
 
 /** The whole page, as a string for the WebView's `source.html`. */
-export function mermaidPage({ code, dark, background }: DiagramPageOptions): string {
+export function mermaidPage({ code, dark, background, full = false }: DiagramPageOptions): string {
   // Functions, not strings, as the replacements: a `$&` in a diagram is text.
   const script = BRIDGE
+    .replace(/\bFULL\b/g, () => json(full))
     .replace(/\bTHEME\b/g, () => json(dark ? 'dark' : 'default'))
     .replace(/\bVARS\b/g, () => json(themeVariables(dark, background)))
     .replace(/\bSRC\b/g, () => json(code));
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,${full ? 'minimum-scale=0.1,maximum-scale=5,user-scalable=yes' : 'maximum-scale=1,user-scalable=no'}">
 <style>
-html,body{margin:0;padding:0;background:${background};-webkit-text-size-adjust:100%;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
+html,body{margin:0;padding:0;${full ? '' : 'overflow:hidden;'}background:${background};-webkit-text-size-adjust:100%;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
 #d{display:block;width:max-content;margin:0 auto;padding:${PAD}px;}
 #d svg{display:block;max-width:none;}
 </style></head><body><div id="d"></div>

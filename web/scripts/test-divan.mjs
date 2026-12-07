@@ -762,7 +762,7 @@ group('the screens the panel already had');
   ok('every screen still stands up: alone, paired, stale and unreachable',
     broken.length === 0, broken.join('\n    '));
   ok('…and that is every page of the Machine place as well as every screen',
-    DRAWER.length === 15
+    DRAWER.length === 16
     && DRAWER.every((v) => (drawn[`screen:Machine·${v} unreachable`] ?? '').length > 400),
     DRAWER.map((v) => `${v} ${(drawn[`screen:Machine·${v} unreachable`] ?? '').length}`).join(' · '));
   ok('…and none of them paints a value of its own', strayed.length === 0, strayed.join(', '));
@@ -1276,6 +1276,9 @@ group('every carried screen asks its computer for exactly what it did');
     // (`ContextMenu`) (ustabasi #282). The queue writes go through
     // lib/actions.ts, so the requests are the same.
     'src/screens/Work.tsx': ['Change', 'ContextMenu', 'KeyDown'],
+    // A diagram shrunk to the chat's width opens at its own size on a click,
+    // and a press beside it there puts it away. It asks the computer nothing.
+    'src/components/Diagram.tsx': ['Click', 'MouseDown'],
   };
   /** …and the requests gained on purpose. The folder a new chat opens in
    *  became the computer's (ustabasi #299): Settings sets it with
@@ -1289,8 +1292,9 @@ group('every carried screen asks its computer for exactly what it did');
     // from the panel to the daemon, where a computer's own pack overrides them.
     'src/lib/fleet.ts': ['host.default_cwd', 'limits.changed', 'agent.looks'],
     // An account added here whose sign-in was left is deleted only if the
-    // computer, asked again, still has it signed out.
-    'src/screens/Preferences.tsx': ['account.list'],
+    // computer, asked again, still has it signed out. The admin of a shared
+    // Mac gives a token sign-in to everyone on it, and takes it back.
+    'src/screens/Preferences.tsx': ['account.list', 'account.share', 'account.unshare'],
   };
   /** …and the requests dropped on purpose: the Agents page, the store and
    *  its install and remove left the panel on 2 Dec 2026. */

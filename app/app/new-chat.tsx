@@ -68,8 +68,9 @@ function Body() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentsLoading, setAgentsLoading] = useState(false);
   // A heading's + on the chat list opens this already where that heading is —
-  // its folder, and under a group that group — as the web's onNewChatIn does.
-  const at = useLocalSearchParams<{ cwd?: string; group?: string }>();
+  // its folder, and under a group that group, under a product that product —
+  // as the web's onNewChatIn does.
+  const at = useLocalSearchParams<{ cwd?: string; group?: string; project?: string }>();
   const [cwd, setCwd] = useState<string | null>(at.cwd || null);
   const [groupId, setGroupId] = useState<string | null>(at.group || null);
   const [query, setQuery] = useState('');
@@ -178,7 +179,7 @@ function Body() {
     try {
       const chat = await createChat({
         provider, model, effort: effort ?? undefined, perm_mode: perm, cwd: effectiveCwd ?? undefined,
-        group_id: groupId ?? undefined, account_id: account || undefined,
+        group_id: groupId ?? undefined, project_id: at.project || undefined, account_id: account || undefined,
         // An agent chat is named after the agent, as the panel names it.
         ...(agent ? { agent_id: agent.id, title: agent.label || agent.name } : {}),
         ...chatLimits(provider, maxTurns, budget),

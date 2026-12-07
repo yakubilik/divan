@@ -164,7 +164,7 @@ export function Shell({ view, onView, fleet, dots, back, onHome, inbox, lead, wo
   /** Work in flight: every ticket the queue is on, on every computer — and
    *  whether that page is the one on screen. */
   work?: { on: boolean; onOpen: () => void } | null;
-  /** The board — Plane, in the page — and whether it is the page on screen. */
+  /** The company board (screens/Board.tsx), and whether it is the page on screen. */
   board?: { on: boolean; onOpen: () => void } | null;
   /** The office — the agents as a pixel office (screens/Office.tsx). */
   office?: { on: boolean; onOpen: () => void } | null;

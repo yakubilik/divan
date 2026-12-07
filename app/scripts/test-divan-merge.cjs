@@ -514,7 +514,8 @@ checks.push(
   // of four computers' boards is not the one this phone holds a socket to.
   ['a write goes to the computer the card is on, by name',
     /async function onHost<T>\(hostId: string, type: string/.test(store)
-    && /callOnce<T>\(at\.host, at\.port, h\.token, type, data, DIVAN_TIMEOUT_MS\)/.test(store)
+    && /timeoutMs: number = DIVAN_TIMEOUT_MS\): Promise<T>/.test(store)
+    && /callOnce<T>\(at\.host, at\.port, h\.token, type, data, timeoutMs\)/.test(store)
     && /onHost\(what\.host, 'ustabasi\.note'/.test(store)
     && /onHost(<[^>]+>)?\(what\.host, 'divan\.card\.move'/.test(store)],
   ['…and only that machine is re-read afterwards',

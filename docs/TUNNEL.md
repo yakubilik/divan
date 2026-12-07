@@ -385,7 +385,7 @@ With Access but no mail list, it also has to come from an address you named.
 
 ## The board (Plane) through the tunnel
 
-The panel's Board is Plane, framed in the page. The daemon serves it through a
+A product's Board tab is Plane, framed in the page. The daemon serves it through a
 small gateway on its port + 1 (`daemon/divan/plane_gateway.py`), which the
 tunnel reaches under its own name, beside the panel's:
 

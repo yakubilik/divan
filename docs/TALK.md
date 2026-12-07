@@ -608,7 +608,9 @@ the same path a call uses (`daemon/divan/talk/dictation.py`; the wire is
 "Dictation" in `docs/PROTOCOL.md`). A tap plays the start sound and opens the
 microphone; words appear in the box while the person speaks; a second tap
 plays the stop sound, and the last phrase's final words land a moment later.
-Holding the microphone still records a voice note.
+Holding the microphone still records a voice note. The web panel's
+microphone does the same wherever the computer that hears it has calls on
+("In the web panel", below).
 
 It used to record the whole thing as an m4a, upload it when the person
 stopped, and wait for the daemon's whisper: nothing was in the box while they
@@ -736,6 +738,116 @@ what was wrong: the start sound was asked for while the engine had not yet
 come up and was skipped, then was cut off 100 ms in by the graph rebuild; and
 the computer closing the socket after `done` ended the line as `lost`, which
 cut off the stop sound.
+
+### In the web panel
+
+The panel's microphone (`web/src/components/Mic.tsx`, beside every box that
+has one) dictates over `/talk` too, where the computer that hears it reports
+`talk: true` in `host.status`. Which computer hears is unchanged
+(`listener()` in `web/src/lib/dictate.ts`: the chat's own if it is a Mac with
+a transcriber, otherwise another of the person's Macs), and so are the
+dictation language from Settings and the names Whisper is told to spell,
+which the panel sends in the `hello` (`prompt`) because it sees the projects
+of every computer it is paired with.
+
+A tap opens the microphone and plays `enter_voice_mode.mp3` the moment it is
+open; the socket is dialled beside it. The microphone is taken at 16 kHz mono
+and sent as 20 ms `pcm16` frames (`web/src/lib/talk.ts`): a page has no Opus
+encoder every browser shares, and the daemon takes both. What is heard before
+`ready` is kept and sent once it comes, in order. The box
+(`web/src/lib/dictation.ts`, by the rules of the phone's `app/src/dictation.ts`)
+shows the preview of the phrase being spoken after whatever was typed,
+revealed a word at a time; a final, once shown, becomes the box's own text and
+is never rewritten, and only the trailing preview moves. The box is read-only
+while the line is up, as on the phone. A second tap plays
+`exit_voice_mode.mp3`, sends `end`, and the last final lands when `done`
+comes. Esc gives the dictation up. The two sounds are the phone's files,
+copied into `web/public/sounds/`.
+
+Nothing else changes where `talk` is off, where the dictation language is not
+one Whisper knows, or where the person chose the browser's own engine in
+Settings: phrases go over `POST /dictate` as they end, or to the browser's
+`SpeechRecognition`. A `/talk` that does not say `ready` within 5 s, or that
+closes or errs first, is not a failed dictation: the same microphone, and
+what it heard so far, go over `POST /dictate`. A computer the panel reaches
+through another one is dictated to through `/peer/<id>/talk` there
+(docs/PROTOCOL.md, "the gateway").
+
+`web/scripts/test-dictate-talk.mjs` drives a chat's box and microphone
+against a stand-in `/talk`: the start sound, the `hello`, the frames before
+and after `ready`, the previews, the finals, the stop.
+`daemon/tests/test_panel_dictation.py` holds the daemon's two additions (the
+`prompt` and the relay). `web/scripts/e2e-dictate-browser.mjs` times the real
+thing.
+
+### Measured in the web panel
+
+7 December 2026, this computer, a throwaway daemon on loopback (its own
+`DIVAN_HOME`, `demo = true`) with the engine warm, the panel built from this
+tree and opened in headless Chrome 158 by `web/scripts/e2e-dictate-browser.mjs`.
+The phrase: 7.0 s of Turkish made with macOS `say` (the request to fix the
+payment page's bug, open a branch, run the tests and write a short summary),
+with 1 s of silence before it and 3.2 s after, 16 kHz mono. The two taps are
+mouse presses on the new-chat composer's microphone button.
+
+Chrome's own fake microphone (`--use-file-for-fake-audio-capture`) cannot be
+used here: a headless Chrome started from a background session on this Mac
+gets no audio device (`getUserMedia` waits on a permission nobody can give,
+and an `AudioContext` never starts). So the script gives the page a
+microphone before the panel's code runs, which hands the panel the
+recording's samples 128 at a time at the pace they were spoken. Everything
+after that is the panel's and the daemon's. The browser's own capture, a few
+tens of milliseconds on a real microphone, is not in these numbers.
+
+**With the GPU free** (no other job on it, load average 8-11), 8 dictations
+one after the other:
+
+| | measured |
+|---|---|
+| tap to the start sound | 1-3 ms |
+| tap to `ready` | 43-142 ms (median 77), the daemon's part 0-2 ms; 2-6 frames heard before `ready`, all sent once it came, in order |
+| frames | `pcm16`, 20 ms, numbered from 1 with no gap in all 8 |
+| first words in the box | 802-1429 ms after the first word (median 807; the 1429 is the first dictation after a quiet half hour), then a preview about every half second: 13-14 while the 7 s were spoken |
+| last word to the final's arrival | 593-754 ms (median 655). The engine's own count, from where its VAD put the end of speech (64 ms after the last loud frame), was 497-671 ms; the frames' and the words' way between the page and the engine is the other 19-32 ms |
+| last word to the final in the box | **594-779 ms (median 687)**: the reveal added 1-51 ms, the previews having shown nearly all of it |
+| stop tap to the stop sound | 0 ms (the same press) |
+| stop tap to `done` | 2-69 ms |
+| the words | right but for "open a branch" (below) |
+
+The phone's script against the same daemon in the same minutes: first words
+777-816 ms after the first word, 14 previews, the final 685-878 ms after the
+last word. The panel's dictation is the phone's, a word at a time and under a
+second from the last word to the final text in the box.
+
+**With an image model on the GPU** (a FLUX batch held the GPU for an hour
+before; load average 10-31). 12 dictations:
+
+| | measured |
+|---|---|
+| tap to the start sound | 1-31 ms, under 10 ms in 9 of 12 |
+| tap to `ready` | 54-368 ms, the daemon's part 1-95 ms; 2-18 frames heard before `ready`, all sent once it came, in order |
+| frames | `pcm16`, 20 ms, numbered from 1 with no gap in all 12 |
+| first words in the box | 2.3-6.9 s after the first word |
+| last word to the final's arrival | 1.4-6.1 s in the 6 dictations whose final came; the engine's own count of the same was 1.3-6.0 s, so the socket and the panel added 83-108 ms |
+| last word to the final in the box | 1.8-6.1 s: the reveal adds up to 0.4 s when the final brings words no preview had shown |
+| stop tap to the stop sound | 0 ms (the same press) |
+| stop tap to `done` | 17-67 ms where the final was in; 2.2-2.9 s where it was still being written |
+| the words | right but for "open a branch", where "branch" and the Turkish verb after it came out as two other Turkish words. The panel's list of names is 870 characters here and its work words come last; Whisper is given the first 600, as over `POST /dictate`. The phone's script, with the computer's own shorter list, wrote "branch" right |
+
+In the other 6 the engine had not finished the phrase 4 s after the stop,
+and the panel gave up waiting as the phone does: the box kept the preview it
+had shown. The phone's own script (`dictate_phone.py`) against the same
+daemon in the same minutes took 2.3-6.5 s from the last word to the final,
+and 0.6 s once, so the time was the engine's, waiting for the GPU, and not
+the panel's.
+
+Three more were each tapped as the batch began its next image
+(`DICTATE_BEFORE_RUN`), when the GPU is free for about six seconds while that
+image's model loads. While it was free the panel kept up as the phone does: a
+preview about every half second (8-9 while the 7 s were spoken), the first
+words in the box 1.3-1.7 s after the first word, every frame sent in order.
+The final, which comes after the speech, was then 2.9-3.7 s after the last
+word (the engine's own count 2.8-3.6 s): by then the image had the GPU again.
 
 ## Language packs
 

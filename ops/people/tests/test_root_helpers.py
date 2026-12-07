@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The root helpers' own logic, without root: divan-person's port allocation
-(a daemon owns its port and port + 1, where its board gateway listens), the
-firewall rules divan-firewall writes for a person, divan-serve's DIVAN_KEYCHAIN,
+(a daemon owns its port and port + 1, where its board gateway listens) and its
+`account` command, the firewall rules divan-firewall writes for a person, divan-serve's DIVAN_KEYCHAIN,
 chrome-bin's DevTools range, and the site pack's checks. The scripts are
 sourced or run as this user, with stand-ins for what only root may touch.
 Temp folders only; no sudo, no launchctl, no pfctl."""
@@ -185,5 +185,79 @@ r = chrome("--remote-debugging-port=9222")
 check(r.returncode == 64 and "is not yours" in r.stderr, "a port outside one's span is refused", r.stderr)
 r = chrome("--remote-debugging-address=0.0.0.0")
 check("--remote-debugging-address=127.0.0.1" in r.stdout, "DevTools never listens beyond loopback", r.stdout)
+
+# --- divan-person account: a sign-in the admin shares --------------------------------------
+# Its Python runs for real, as `as_person` would run it, against a stand-in
+# `divan` whose `_protocol` keeps the person's daemon's accounts in a file and
+# writes down every request, and the command line the snippet was given.
+print("divan-person: account")
+stub = TMP / "stub" / "divan"; stub.mkdir(parents=True)
+(stub / "__init__.py").write_text("")
+(stub / "config.py").write_text("class Config:\n    @staticmethod\n    def load():\n        return None\n")
+(stub / "__main__.py").write_text("""import json, os, sys
+STATE = os.environ["FAKE_STATE"]
+def _load():
+    return json.load(open(STATE)) if os.path.exists(STATE) else {"accounts": {}, "calls": [], "argv": []}
+_st = _load(); _st["argv"].append(sys.argv[1:]); json.dump(_st, open(STATE, "w"))
+async def _protocol(cfg, typ, data):
+    st = _load(); st["calls"].append([typ, data]); acc = st["accounts"]; out = {}
+    if typ == "account.list":
+        out = {"accounts": [dict(id=k, **v) for k, v in acc.items()]}
+    elif typ == "account.create":
+        acc[data["account_id"]] = {"label": data["label"], "logged_in": False}
+    elif typ == "account.rename":
+        acc[data["account_id"]]["label"] = data["label"]
+    elif typ == "account.login":
+        acc.setdefault(data["account_id"], {"label": ""})["logged_in"] = data["api_key"] == "sk-ant-oat-good"
+    elif typ == "account.delete":
+        acc.pop(data["account_id"])
+    json.dump(st, open(STATE, "w"))
+    return out
+""")
+py = TMP / "acct/code/daemon/.venv/bin/python"; py.parent.mkdir(parents=True)
+py.write_text(f"#!/bin/sh\nPYTHONPATH='{stub.parent}' exec '{sys.executable}' \"$@\"\n"); py.chmod(0o755)
+state = TMP / "person-daemon.json"
+def account(args, token="", have=None):
+    """`divan-person account ME ARGS` with TOKEN on stdin, on a daemon that HAVE
+    the accounts given: (result, the requests it got, its state)."""
+    state.unlink(missing_ok=True)
+    if have:
+        state.write_text(json.dumps({"accounts": have, "calls": [], "argv": []}))
+    r = subprocess.run(["/bin/bash", "-c", LIB + f'CODE="{TMP}/acct/code"\nis_person() {{ true; }}\n'
+                        'as_person() { shift; "$@"; }\ncmd_account "$@"', "x", ME, *args],
+                       input=token, capture_output=True, text=True, env={**os.environ, "FAKE_STATE": str(state)})
+    got = json.loads(state.read_text()) if state.exists() else {"calls": [], "argv": []}
+    return r, [c[0] for c in got["calls"]], got
+r, calls, got = account([], "sk-ant-oat-good\n")
+check(r.returncode == 0 and calls == ["account.login", "account.list"]
+      and got["calls"][0][1] == {"account_id": "default-claude", "method": "api_key", "api_key": "sk-ant-oat-good"},
+      "with no flag, the person's own account is signed in, as before", r.stderr + str(got))
+r, calls, got = account(["--add", "claude-aa11bb", "Team token"], "sk-ant-oat-good\n")
+check(r.returncode == 0 and calls == ["account.list", "account.create", "account.login", "account.list"]
+      and got["calls"][1][1] == {"provider": "claude", "label": "Team token", "account_id": "claude-aa11bb"}
+      and got["calls"][2][1] == {"account_id": "claude-aa11bb", "method": "api_key", "api_key": "sk-ant-oat-good"}
+      and "signed in" in r.stdout,
+      "--add makes account ID called LABEL and signs it in with the token on stdin", r.stdout + r.stderr + str(got))
+check(got["argv"] == [["--add", "claude-aa11bb", "Team token"]], "and the token is in no command line", got["argv"])
+r, calls, _ = account(["--add", "claude-aa11bb", "Team token"], "sk-ant-oat-good",
+                      have={"claude-aa11bb": {"label": "Old", "logged_in": True}})
+check(r.returncode == 0 and calls == ["account.list", "account.rename", "account.login", "account.list"],
+      "--add again finds the account and only renames it", r.stderr + str(calls))
+r, calls, _ = account(["--add", "claude-aa11bb", "Team token"], "sk-ant-oat-bad\n")
+check(r.returncode != 0 and "NOT signed in" in r.stderr, "a token the person's daemon will not take fails the command", r.stderr)
+r, calls, got = account(["--remove", "claude-aa11bb"], have={"claude-aa11bb": {"label": "Team token", "logged_in": True}})
+check(r.returncode == 0 and calls == ["account.list", "account.delete"] and not got["accounts"],
+      "--remove ID deletes that account", r.stderr + str(got))
+for label, args in [("this computer's own account", ["--remove", "default-claude"]),
+                    ("an id that is a path", ["--remove", "claude-../x"]),
+                    ("an id with capitals", ["--add", "claude-AA11BB", "Team"]),
+                    ("a label that runs a command", ["--add", "claude-aa11bb", "$(id)"]),
+                    ("a label with a line break", ["--add", "claude-aa11bb", "a\nb"]),
+                    ("a label that looks like a flag", ["--add", "claude-aa11bb", "-x"]),
+                    ("a label of 41 characters", ["--add", "claude-aa11bb", "a" * 41]),
+                    ("no label", ["--add", "claude-aa11bb"]),
+                    ("a flag it does not know", ["--share", "claude-aa11bb"])]:
+    r, calls, _ = account(args, "sk-ant-oat-good\n")
+    check(r.returncode != 0 and not calls, f"refused: {label}", r.stdout + r.stderr)
 
 print("failed" if bad else "all good"); sys.exit(bool(bad))

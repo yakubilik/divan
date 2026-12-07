@@ -5,11 +5,12 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 import { callOnce, client, httpBase, type ConnStatus } from './ws';
 import { addressOf, reach, ready as reachable, sameComputer, unreach, callHost } from './reach';
-import { activeLang, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
+import { activeLang, errText, langVersionNow, onLang, setComputerLang, setLangPref, t as tt, type Key, type LangPref } from './i18n';
 import { dismissChatNotifications } from './push';
-import type { Agent, AgentLooks, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
+import type { AccountSharing, Agent, AgentLooks, BoardItem, BoardItemDetail, BoardSame, BoardSnapshot, Catalog, Chat, CliAccount, DivanCard, DivanCardDetail, DivanColumn, DivanExecutor, DivanSnapshot, LimitWindow, LimitsEvent, PoolAccount, PoolSettings, UpdateStatus, Provider, Defaults, Group, HostConfig, HostInfo, LoginDone, LoginPrompt, Project, RacEvent, QueueNotice, Resident, RunPage, TicketReport, ToolStatus, UstabasiSnapshot } from './protocol';
 import { oldHost } from './tickets';
 import { answered, DIVAN_TIMEOUT_MS, Polls, silent, type HostDivan } from './divan';
+import { doorOf, NO_BOARD, tookBoard, withItem, type Doors, type HostBoard, type OpenBoardItem } from './board';
 import { missed, opening, took, type Open, type Say } from './card';
 import { filed, NO_DRAFT, type ComposeDraft, type Filing } from './compose';
 import { delivered, Outbox, type OutMsg } from './outbox';
@@ -26,6 +27,7 @@ const HOSTS_KEY = 'rac.hosts';
 const ACTIVE_KEY = 'rac.activeHost';
 const DEFAULTS_KEY = 'rac.defaults';
 const PREFS_KEY = 'rac.prefs';
+const DOORS_KEY = 'rac.boardDoors';
 
 export { OUTBOX_STORAGE };
 /** The language packs, kept beside the outbox (lang.ts). */
@@ -152,6 +154,9 @@ interface State {
   device: DeviceInfo | null;
   projects: Project[];
   accounts: CliAccount[];
+  /** Present only for the admin of a shared Mac: the sign-ins can be shared
+   *  with these people (`account.share`). */
+  accountSharing: AccountSharing | null;
   tools: ToolStatus[];
   npmAvailable: boolean;
   loginPrompt: LoginPrompt | null;
@@ -211,6 +216,27 @@ interface State {
   /** Ask every paired computer, or one of them, for its Divan snapshot. Gentle
    *  on purpose — on connect, on foreground, and on a slow timer. */
   loadDivan: (hostId?: string) => Promise<void>;
+  /** Where each paired computer said its company board is (`src/board.ts`
+   *  `Doors`). Kept on the phone, so the way in is drawn before any of them has
+   *  answered, and beside the pairings rather than in them: this is written
+   *  whenever a computer speaks, and that list only when somebody pairs. */
+  boardDoors: Doors;
+  /** The company board as each computer that has one last answered it. */
+  boards: Record<string, HostBoard>;
+  /** Ask one computer for its board, or for what changed on it. */
+  loadBoard: (host: string) => Promise<void>;
+  /** The computer and the product the board was last left on, for this run of
+   *  the app: the board opens where somebody was, not where it starts. */
+  boardAt: { host: string | null; project: string | null };
+  setBoardAt: (at: { host: string | null; project: string | null }) => void;
+  /** The item that is open on it, and the ask for everything about it. Here
+   *  rather than on the screen so a reopened item is drawn at once. */
+  boardItem: OpenBoardItem | null;
+  loadBoardItem: (host: string, id: string) => Promise<void>;
+  /** A write to the board on a computer, by the request's own name. The item it
+   *  answers is on the board at once; the rest is read again behind it. Throws
+   *  the daemon's refusal. */
+  writeBoard: <R = { item?: BoardItem }>(host: string, type: string, data: Record<string, unknown>, timeoutMs?: number) => Promise<R>;
   /** Answer a blocked ticket. The queue's own CLI does the work on the
    *  computer; this is the only write the wall can make. */
   noteTicket: (id: number, text: string) => Promise<string>;
@@ -407,6 +433,10 @@ interface State {
   renameAccount: (accountId: string, label: string) => Promise<void>;
   logoutAccount: (accountId: string) => Promise<void>;
   deleteAccount: (accountId: string) => Promise<void>;
+  /** Give a sign-in to everyone on this Mac, or take it back. Answers who it
+   *  did not work for, and why. */
+  shareAccount: (accountId: string) => Promise<Record<string, string>>;
+  unshareAccount: (accountId: string) => Promise<Record<string, string>>;
   loadTools: () => Promise<void>;
   installTool: (provider: Provider) => Promise<void>;
   createGroup: (name: string) => Promise<Group>;
@@ -569,6 +599,10 @@ const polls = new Polls();
  *  not be the reason the card they opened waits a minute for its first page. */
 let cardPoll: string | null = null;
 
+/** The same two for the company board and its open item. */
+const boardPolls = new Polls();
+const itemPolls = new Polls();
+
 export const useStore = create<State>((set, get) => {
   // Saved with the host list itself: a removed pairing cannot outlive its
   // cleanup intent, even if the app stops between the two disk writes.
@@ -625,7 +659,7 @@ export const useStore = create<State>((set, get) => {
       const id = get().host!.id;
       const hosts = get().hosts.map((h) => h.id === id ? { ...h, historyDenied: true } : h);
       const divan = { ...get().divan }; delete divan[id];
-      set({ hosts, host: hosts.find((h) => h.id === id)!, ...perHost(), switching: false, divan });
+      set({ hosts, host: hosts.find((h) => h.id === id)!, ...perHost(), switching: false, divan, ...withoutBoard(id) });
       void SecureStore.setItemAsync(HOSTS_KEY, storedHosts(hosts)).catch(() => {});
       void history.forgetHost(id);
     }
@@ -639,6 +673,7 @@ export const useStore = create<State>((set, get) => {
       const hello = await client.call('hello', { device_name: 'iPhone', push_token: get().pushToken ?? undefined, reconnect, lang: activeLang() });
       if (get().activeHostId !== host || get().host?.historyDenied) return;
       set({ hostInfo: hello.host, catalog: hello.catalog, device: hello.device ?? null });
+      if (host) learnDoor(host, hello.host);
       // Turkish is the one other language the phone speaks; its words are the
       // computer's (lang.ts). A daemon from before lang.get just says no.
       client.call<{ packs: Record<string, Pack> }>('lang.get', { lang: 'tr' })
@@ -668,6 +703,9 @@ export const useStore = create<State>((set, get) => {
       // be hours old. One request each, and a machine that is asleep costs one
       // timeout rather than a blank screen.
       void get().loadDivan();
+      // …and which of the others has a company board, which each of them says in
+      // its own status and this phone only hears from the one it is on.
+      void askDoors();
       await get().refresh();
       // Nothing else is caught up here on purpose. Every chat ever opened used
       // to be re-fetched, one await after another, on every single reconnect —
@@ -703,7 +741,12 @@ export const useStore = create<State>((set, get) => {
     if (s.host?.historyDenied) return;
     const cid = ev.chat_id;
     switch (ev.event) {
-      case 'host.status': set({ hostInfo: ev.data }); learnLan(ev.data); return;
+      case 'host.status': {
+        set({ hostInfo: ev.data });
+        learnLan(ev.data);
+        if (s.activeHostId) learnDoor(s.activeHostId, ev.data);
+        return;
+      }
       // The computer is stopping on purpose. Worth knowing, because a socket
       // that closes for a reason is a gap and a socket that closes for no
       // reason is a fault, and they deserve different faces. The poke is what
@@ -1008,7 +1051,7 @@ export const useStore = create<State>((set, get) => {
     historyLives.clear();
     return {
       chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, events: {}, live: {}, busy: {}, loadedChats: {}, later: {}, truncated: {}, earlier: {}, hostInfo: null, catalog: null, device: null, projects: [],
-      chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [],
+      chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, accounts: [], accountSharing: null,
       progress: {}, thinking: {}, loginPrompt: null, loginDone: null, loginBusy: false, loginSubmitting: false,
       agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
       ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
@@ -1077,6 +1120,32 @@ export const useStore = create<State>((set, get) => {
     void persistHosts(hosts, get().activeHostId).catch(() => {});
   }
 
+  /** A computer said where its company board is, or that it has none. */
+  function learnDoor(id: string, info: any) {
+    const door = doorOf(info);
+    if ((get().boardDoors[id] ?? null) === door || !get().hosts.some((h) => h.id === id)) return;
+    const boardDoors = { ...get().boardDoors };
+    if (door) boardDoors[id] = door; else delete boardDoors[id];
+    set({ boardDoors });
+    void SecureStore.setItemAsync(DOORS_KEY, JSON.stringify(boardDoors)).catch(() => {});
+  }
+
+  /** Ask every paired computer but the one on the socket. One that does not
+   *  answer keeps what it said last: asleep is not "has no board". */
+  async function askDoors() {
+    await Promise.all(get().hosts.filter((h) => !isActive(h)).map(async (h) => {
+      try { learnDoor(h.id, await onHost(h.id, 'host.info', {})); } catch { /* asleep, or away */ }
+    }));
+  }
+
+  /** Nothing of a computer's board is kept once it is not this phone's to read. */
+  function withoutBoard(id: string) {
+    const boards = { ...get().boards }; delete boards[id];
+    const boardDoors = { ...get().boardDoors }; delete boardDoors[id];
+    void SecureStore.setItemAsync(DOORS_KEY, JSON.stringify(boardDoors)).catch(() => {});
+    return { boards, boardDoors, ...(get().boardItem?.host === id ? { boardItem: null } : {}) };
+  }
+
   function connectTo(h: StoredHost | null, keepList = false) {
     historyEpoch++;
     rosterFrom = null;
@@ -1086,7 +1155,7 @@ export const useStore = create<State>((set, get) => {
     if (keepList) {
       // Hold on to `chats`/`groups` — they are what is on screen — and drop
       // everything else now, since no screen draws it without a live computer.
-      set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [],
+      set({ hostInfo: null, catalog: null, device: null, projects: [], accounts: [], accountSharing: null,
             agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
             ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null,
             chatsLoaded: false, accountsLoaded: false, projectsLoaded: false, switching: true });
@@ -1147,15 +1216,16 @@ export const useStore = create<State>((set, get) => {
    *  It throws where the computer cannot be reached, which is the honest answer
    *  and the one the screen draws: an answer that silently did not arrive is
    *  worse than one that says it did not. */
-  async function onHost<T>(hostId: string, type: string, data: Record<string, any>): Promise<T> {
+  async function onHost<T>(hostId: string, type: string, data: Record<string, any>,
+                           timeoutMs: number = DIVAN_TIMEOUT_MS): Promise<T> {
     const h = get().hosts.find((x) => x.id === hostId);
     if (!h) throw new Error(tt('wsNotConnected'));
     if (isActive(h)) {
       if (get().conn !== 'online') throw new Error(tt('wsNotConnected'));
-      return await client.call<T>(type, data, DIVAN_TIMEOUT_MS);
+      return await client.call<T>(type, data, timeoutMs);
     }
     const at = await reach(h);
-    return await callOnce<T>(at.host, at.port, h.token, type, data, DIVAN_TIMEOUT_MS);
+    return await callOnce<T>(at.host, at.port, h.token, type, data, timeoutMs);
   }
 
   /** Whether a paired computer is the one the live socket is on. By pairing
@@ -1174,13 +1244,14 @@ export const useStore = create<State>((set, get) => {
 
   return {
     ready: false, hosts: [], activeHostId: null, host: null, conn: 'idle', linkGen: 0, switching: false, hostInfo: null, catalog: null, device: null,
-    projects: [], accounts: [], tools: [], npmAvailable: true, loginPrompt: null, loginDone: null,
+    projects: [], accounts: [], accountSharing: null, tools: [], npmAvailable: true, loginPrompt: null, loginDone: null,
     loginBusy: false, loginSubmitting: false, installLog: '',
     defaults: DEFAULTS, defaultsByHost: {}, prefs: PREFS, locked: false, authAvailable: false, pushToken: null,
     compose: NO_DRAFT, drafts: {},
     chats: {}, groups: [], people: NOBODY, agentMarks: {}, projectMarks: {}, showArchived: false, archiveMore: false, archiveLoading: false, events: {}, live: {}, progress: {}, thinking: {}, busy: {}, loadedChats: {}, later: {}, truncated: {}, earlier: {},
     agents: [], agentsLoaded: false, limits: {}, pool: null, poolAccounts: [], agentActivity: {}, updateStatus: null, restarting: null,
     ustabasi: null, ustabasiError: null, ustabasiOld: false, residents: [], looks: null, divan: {}, openCard: null,
+    boardDoors: {}, boards: {}, boardAt: { host: null, project: null }, boardItem: null,
     chatsLoaded: false, accountsLoaded: false, projectsLoaded: false,
 
     init: async () => {
@@ -1220,8 +1291,9 @@ export const useStore = create<State>((set, get) => {
         ? (active ? { [active]: stored as Defaults } : {})
         : (stored as DefaultsByHost));
       const host = hosts.find((h) => h.id === active) ?? null;
+      const boardDoors = await loadJSON<Doors>(DOORS_KEY, {});
       await reachable(host);
-      set({ hosts, activeHostId: active, host, defaultsByHost: byHost,
+      set({ hosts, activeHostId: active, host, defaultsByHost: byHost, boardDoors,
             defaults: defaultsFor(byHost, active), prefs, authAvailable,
             // Before a computer is paired there is nothing behind the lock, and a
             // first launch that opens on a Face ID prompt explains nothing.
@@ -1330,7 +1402,7 @@ export const useStore = create<State>((set, get) => {
         pendingRemovals.add(id);
         await persistHosts(hosts, active);
       } catch (e) { pendingRemovals.delete(id); outbox.allowHost(id); throw e; }
-      set({ divan });
+      set({ divan, ...withoutBoard(id) });
       clearRenderCaches();
       unreach(gone, hosts);
       if (wasActive) connectTo(hosts.find((h) => h.id === active) ?? null);
@@ -1855,6 +1927,74 @@ export const useStore = create<State>((set, get) => {
       }));
     },
 
+    loadBoard: async (host) => {
+      const era = boardPolls.start(host);
+      if (era == null) return;              // the one that is out is the answer
+      const put = (next: (had: HostBoard) => HostBoard) => {
+        if (!boardPolls.keep(host, era)) return;      // from before something written since
+        set((st) => {
+          const had = st.boards[host] ?? NO_BOARD;
+          const now = next(had);
+          // An unchanged board is asked about every four seconds and draws nothing.
+          return now.snap === had.snap && now.error === had.error ? {} : { boards: { ...st.boards, [host]: now } };
+        });
+      };
+      try {
+        const rev = get().boards[host]?.snap?.rev;
+        const got = await onHost<BoardSnapshot | BoardSame>(host, 'board.snapshot', rev == null ? {} : { since: rev });
+        put((had) => ({ snap: tookBoard(had.snap, got), error: null }));
+      } catch (e: any) {
+        put((had) => ({ ...had, error: errText(e?.code, e?.message) }));
+      } finally { boardPolls.done(host); }
+    },
+
+    setBoardAt: (boardAt) => set({ boardAt }),
+
+    loadBoardItem: async (host, id) => {
+      const mine = (o: OpenBoardItem | null): o is OpenBoardItem => !!o && o.id === id && o.host === host;
+      if (!mine(get().boardItem)) set({ boardItem: { host, id, detail: null, error: null, gone: false } });
+      const key = `${host}:${id}`;
+      const era = itemPolls.start(key);
+      if (era == null) return;
+      const put = (patch: Partial<OpenBoardItem>) => {
+        if (!itemPolls.keep(key, era)) return;
+        set((st) => {
+          const had = st.boardItem;
+          if (!mine(had) || (Object.keys(patch) as (keyof OpenBoardItem)[]).every((k) => patch[k] === had[k])) return {};
+          return { boardItem: { ...had, ...patch } };
+        });
+      };
+      try {
+        const got = await onHost<BoardItemDetail>(host, 'board.item.get', { item_id: id });
+        // The same answer is the same object, so it is not drawn again.
+        const had = get().boardItem?.detail;
+        put({ detail: JSON.stringify(had) === JSON.stringify(got) ? had : got, error: null, gone: false });
+      } catch (e: any) {
+        put({ error: errText(e?.code, e?.message), gone: e?.code === 'no_such_item' });
+      } finally { itemPolls.done(key); }
+    },
+
+    writeBoard: async (host, type, data, timeoutMs) => {
+      const got = await onHost<any>(host, type, data, timeoutMs);
+      // Whatever was asked before this write is about a board that is gone.
+      boardPolls.wrote(host);
+      const item: BoardItem | undefined = got?.item;
+      const id = item?.id ?? String(data.item_id ?? '');
+      itemPolls.wrote(`${host}:${id}`);
+      if (item) set((st) => {
+        const had = st.boards[host];
+        const open = st.boardItem;
+        return {
+          ...(had?.snap ? { boards: { ...st.boards, [host]: { ...had, snap: withItem(had.snap, item) } } } : {}),
+          ...(open?.detail && open.host === host && open.id === item.id
+            ? { boardItem: { ...open, detail: { ...open.detail, item } } } : {}),
+        };
+      });
+      const open = get().boardItem;
+      await Promise.all([get().loadBoard(host), open?.host === host && open.id === id ? get().loadBoardItem(host, id) : null]);
+      return got;
+    },
+
     readRun: async (id, cursor) => {
       return await client.call<RunPage>('ustabasi.run', { id, ...(cursor ? { cursor } : {}) });
     },
@@ -1972,7 +2112,7 @@ export const useStore = create<State>((set, get) => {
 
     loadAccounts: async () => {
       const r = await client.call('account.list', {});
-      set({ accounts: r.accounts, accountsLoaded: true });
+      set({ accounts: r.accounts, accountSharing: r.sharing ?? null, accountsLoaded: true });
     },
 
     importSignIn: async (accountId, credentials) => {
@@ -2038,6 +2178,18 @@ export const useStore = create<State>((set, get) => {
       clearRenderCaches();
       await get().loadAccounts();
       await get().refresh().catch(() => {});
+    },
+
+    shareAccount: async (accountId) => {
+      const r = await client.call<{ failed?: Record<string, string> }>('account.share', { account_id: accountId });
+      await get().loadAccounts().catch(() => {});
+      return r?.failed ?? {};
+    },
+
+    unshareAccount: async (accountId) => {
+      const r = await client.call<{ failed?: Record<string, string> }>('account.unshare', { account_id: accountId });
+      await get().loadAccounts().catch(() => {});
+      return r?.failed ?? {};
     },
 
     loadTools: async () => {

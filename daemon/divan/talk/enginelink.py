@@ -13,37 +13,16 @@ import json
 import logging
 import os
 import signal
-import stat
 import struct
 import sys
 import time
 from pathlib import Path
 
+from ..security import safe_socket
 from . import wire
 
 log = logging.getLogger("divan.talk.link")
 KEEP_S = 900
-
-
-def safe_socket(path: str) -> str | None:
-    """Why the socket at `path` is not one to send a caller's voice to, or
-    None. A shared engine hears every call and answers for the computer, so
-    the socket has to be one only its owner could have put there: owned by
-    this user, root or an administrator, in a folder the same is true of, and
-    neither writable by everybody."""
-    from .. import lang
-    try:
-        st, parent = os.stat(path), os.stat(os.path.dirname(path) or ".")
-    except OSError:
-        return "it is not there"
-    if not stat.S_ISSOCK(st.st_mode):
-        return "it is not a socket"
-    for what, x in (("the socket", st), ("its folder", parent)):
-        if not lang._trusted(x.st_uid):
-            return f"{what} belongs to somebody this computer does not trust"
-        if x.st_mode & 0o002:
-            return f"{what} can be written by anybody"
-    return None
 
 
 class EngineCall:

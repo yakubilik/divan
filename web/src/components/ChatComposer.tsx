@@ -33,6 +33,7 @@ import { Icon, P, Spinner, mono } from '../ui/kit';
 import { fileUrl } from '../lib/actions';
 import { appendSpeech, dictateLang, langName } from '../lib/dictate';
 import { MicButton, useMic } from './Mic';
+import { PlusMenu } from './PlusMenu';
 import type { Chat } from '../lib/protocol';
 
 /** A file attached to a box whose chat does not exist yet: the file itself, kept
@@ -163,6 +164,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     else if (fieldRef) (fieldRef as React.MutableRefObject<HTMLTextAreaElement | null>).current = el;
   };
   const file = useRef<HTMLInputElement>(null);
+  const photo = useRef<HTMLInputElement>(null);
 
   const mic = useMic({
     hostKey, scopeKey: key, folder: chat?.cwd.split(/[/\\]/).pop(),
@@ -171,7 +173,8 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
   const listening = mic.state === 'listening';
   // The words the engine has not committed yet are shown where they are going
   // to land rather than beside it, so there is one place to read. Typing takes
-  // them over: `onChange` writes whatever is in the box, interim included.
+  // them over: `onChange` writes whatever is in the box, interim included —
+  // where there is typing: over `/talk` the box is the dictation's (`locked`).
   const shown = mic.interim ? appendSpeech(text, mic.interim) : text;
 
   // Dictation appends, so the end of the box is the part worth looking at.
@@ -215,6 +218,12 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
     if (e.clipboardData.getData('text/plain').trim()) return;
     e.preventDefault();
     addFiles(files);
+  };
+
+  // Cleared after every pick, so the same file chosen twice is still a change.
+  const picked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files?.length) addFiles(e.target.files);
+    e.target.value = '';
   };
 
   const onDrop = (e: React.DragEvent) => {
@@ -327,22 +336,23 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
           ? { padding: 6, borderRadius: R.composer, background: C.surface, border: `1px solid ${dragging ? C.accent : C.border}` }
           : { padding: '10px 10px 10px 12px', ...(dragging ? { borderColor: C.accent } : null) }),
       }}>
+        {/* Two pickers, one way in: Photo only narrows what the dialog
+            offers, and whatever either hands over is added the same way. */}
         <input
           ref={file} type="file" multiple name="attachments" style={{ display: 'none' }}
-          onChange={(e) => { if (e.target.files?.length) addFiles(e.target.files); e.target.value = ''; }}
+          onChange={picked}
         />
-        <button
-          type="button" onClick={() => file.current?.click()} title={t('chatCompAttachAFile')} aria-label={t('chatCompAttachAFile')}
-          style={{
-            width: disc, height: disc, borderRadius: disc / 2, flexShrink: 0, cursor: 'pointer',
-            background: C.surface2, border: `1px solid ${C.border}`,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-          }}
-        >
-          <Icon path={P.plus} size={compact ? 15 : 18} color={C.text} />
-        </button>
+        <input
+          ref={photo} type="file" multiple accept="image/*" name="photos" style={{ display: 'none' }}
+          onChange={picked}
+        />
+        <PlusMenu
+          press={press} glyph={compact ? 15 : 18}
+          onAttach={() => file.current?.click()} onPhoto={() => photo.current?.click()}
+        />
         <textarea
           ref={setRef} name="composer" aria-label={t('message')} value={shown} rows={1} autoFocus={autoFocus}
+          readOnly={mic.locked}
           onChange={(e) => setText(e.target.value)}
           onPaste={onPaste}
           onKeyDown={(e) => {
@@ -404,7 +414,7 @@ export function ChatComposer({ chat, hostKey, busy, sending, compact,
                       place that says it still is, and for how long. */}
                   <span data-composer-recording="" style={{ color: C.accent }}>
                     {t('chatCompRecording', { clock: clock(mic.seconds) })}
-                    {mic.writing ? t('chatCompWriting') : mic.engine === 'whisper' ? t('chatCompOnTheComputer') : ''}
+                    {mic.writing ? t('chatCompWriting') : mic.engine === 'whisper' || mic.engine === 'talk' ? t('chatCompOnTheComputer') : ''}
                   </span>
                   <span>{t('chatCompOrSpaceToStop')}</span>
                   <span>{t('chatCompEscDiscards')}</span>

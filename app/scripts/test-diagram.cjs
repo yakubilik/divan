@@ -10,8 +10,12 @@
  *
  *   · a closed ```mermaid fence → the Diagram, a WebView drawn from the page;
  *     ```ts, a bare ``` and ```bash → CodeBlock, with their language;
- *   · the page's size → the WebView exactly that tall, as wide as the bubble,
- *     scrolling sideways only when the drawing is wider;
+ *   · the page's size → the WebView exactly that tall, as wide as the bubble;
+ *     a drawing wider than the bubble is laid out at the bubble's width, its
+ *     height shrunk with it, also when the size came from the cache and the
+ *     bubble is another width now;
+ *   · a tap on a drawing that was shrunk opens it full screen at its own size,
+ *     to pinch and move about; a tap on any other does nothing;
  *   · offline and shut: whitelist about:blank/data only, the first load and
  *     nothing after it, securityLevel strict, clicks swallowed, no http(s)
  *     script or stylesheet anywhere in the page, mermaid pinned and bundled;
@@ -121,6 +125,8 @@ function mount(el, scheme = 'light') {
 const update = (r, el, scheme = 'light') => act(() => { r.update(h(ForceScheme, { scheme }, el)); });
 const ofType = (r, type) => r.root.findAll((n) => n.type === type);
 const byTest = (r, id) => r.root.findAll((n) => n.props && n.props.testID === id && typeof n.type !== 'string');
+/** Whatever in it scrolls sideways. */
+const sideways = (r) => r.root.findAll((n) => n.props && n.props.horizontal === true && n.props.scrollEnabled !== false);
 const lastPage = () => pages[pages.length - 1];
 const words = (r) => {
   const out = [];
@@ -215,25 +221,65 @@ const message = [
   post({ t: 'size', w: 300, h: 240 });
   const p1 = lastPage();
   const box1 = byTest(r, 'diagram')[0];
-  const scroll1 = r.root.findAll((n) => n.props && n.props.horizontal === true && typeof n.type !== 'string')[0];
   check('the page says its size → the WebView is exactly that tall, the box 2pt more (its border), shown',
     p1.style.height === 240 && R.flatten(box1.props.style).height === 242 && p1.style.opacity === 1, JSON.stringify(p1.style));
   check('a drawing narrower than the bubble fits it: WebView as wide as the bubble, no sideways scrolling',
-    p1.style.width === 340 && scroll1.props.scrollEnabled === false, `${p1.style.width} ${scroll1.props.scrollEnabled}`);
+    p1.style.width === 340 && p1.scrollEnabled === false && sideways(r).length === 0, `${p1.style.width} ${p1.scrollEnabled}`);
+  check('…and there is nothing on it to tap: no full-screen view to open',
+    r.root.findAll((n) => n.props && typeof n.props.onPress === 'function').length === 0 && byTest(r, 'diagram-full').length === 0);
   check('dark scheme → mermaid\'s dark theme, on the dark chat card colour',
     /theme:"dark"/.test(p1.source.html) && p1.source.html.includes(`background:${dark.card};`) && p1.style.backgroundColor === dark.card);
   r.unmount();
 
-  const w = mount(h(Diagram, { code: 'sequenceDiagram\n  A->>B: hi\n  B->>C: hi\n  C->>D: hi' }), 'light');
+  const WIDE = 'sequenceDiagram\n  A->>B: hi\n  B->>C: hi\n  C->>D: hi';
+  const w = mount(h(Diagram, { code: WIDE }), 'light');
   layout(w, 342);
   post({ t: 'size', w: 670, h: 400 });
   const pw = lastPage();
-  const scroll = w.root.findAll((n) => n.props && n.props.horizontal === true && typeof n.type !== 'string')[0];
-  check('a drawing wider than the bubble keeps its width and the box scrolls sideways',
-    pw.style.width === 670 && pw.style.height === 400 && scroll.props.scrollEnabled === true, JSON.stringify(pw.style));
+  const at = (inner) => Math.ceil(400 * inner / 670);
+  check('a drawing wider than the bubble is laid out at the bubble\'s width, its height shrunk as much, nothing scrolling sideways',
+    pw.style.width === 340 && pw.style.height === at(340) && R.flatten(byTest(w, 'diagram')[0].props.style).height === at(340) + 2
+    && pw.scrollEnabled === false && sideways(w).length === 0, JSON.stringify(pw.style));
   check('light scheme → mermaid\'s default theme, on the light chat card colour',
     /theme:"default"/.test(pw.source.html) && pw.source.html.includes(`background:${light.card};`) && pw.style.backgroundColor === light.card);
+
+  // ── full screen ──
+  const press = (id) => act(() => { byTest(w, id)[0].props.onPress(); });
+  const before = byTest(w, 'diagram-full').length;
+  press('diagram-open');
+  const modal = w.root.findAll((n) => n.type === RN.Modal)[0];
+  const big = lastPage();
+  check('a tap on a shrunk drawing opens it over the whole screen, from the page that leaves it at its own size',
+    before === 0 && modal && modal.findAll((n) => n.type === FakeWebView).length === 1 && big.style.flex === 1
+    && big.source.html === P.mermaidPage({ code: WIDE, dark: false, background: light.card, full: true })
+    && /if\(!true\)\{fit\(\)/.test(big.source.html) && /if\(!false\)\{fit\(\)/.test(pw.source.html));
+  check('…where a finger moves it any way and a pinch zooms it, which the one in the chat does not let it',
+    big.scrollEnabled === true && big.directionalLockEnabled === false && big.setBuiltInZoomControls === true
+    && /maximum-scale=5,user-scalable=yes/.test(big.source.html) && /maximum-scale=1,user-scalable=no/.test(pw.source.html));
+  check('…shut like the one in the chat: the same whitelist, its first load and nothing after it, and nobody listening',
+    big.originWhitelist === M.DIAGRAM_ORIGINS && big.onMessage === undefined && big.allowFileAccess === false
+    && big.setSupportMultipleWindows === false && big.javaScriptCanOpenWindowsAutomatically === false && big.allowsLinkPreview === false
+    && JSON.stringify(['about:blank', 'about:blank', 'https://example.com'].map((url) => big.onShouldStartLoadWithRequest({ url }))) === '[true,false,false]');
+  press('diagram-close');
+  const closed = byTest(w, 'diagram-full').length;
+  press('diagram-open');
+  act(() => { w.root.findAll((n) => n.type === RN.Modal)[0].props.onRequestClose(); });
+  check('…and its close button puts it away, as does the system\'s back', closed === 0 && byTest(w, 'diagram-full').length === 0);
+
+  // ── the same drawing at another width ──
+  layout(w, 502);
+  const turned = lastPage().style;
   w.unmount();
+  const again = mount(h(Diagram, { code: WIDE }), 'light');
+  layout(again, 602);
+  const cached = lastPage().style;
+  layout(again, 902);
+  const roomy = lastPage().style;
+  check('a bubble that changes width fits the drawing again, and so does a remembered size in a bubble of another width',
+    JSON.stringify([turned, cached, roomy].map((s) => [s.width, s.height, s.opacity]))
+      === JSON.stringify([[500, at(500), 1], [600, at(600), 1], [900, 400, 1]]) && byTest(again, 'diagram-open').length === 0,
+    JSON.stringify([turned, cached, roomy]));
+  again.unmount();
 }
 
 // ── 2. offline and shut ────────────────────────────────────────────────────

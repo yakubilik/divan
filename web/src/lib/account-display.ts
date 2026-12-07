@@ -28,3 +28,12 @@ export function sources(hosts: ReturnType<typeof useFleet.getState>['hosts'],
     };
   });
 }
+
+/** Who besides that computer has a sign-in, in a few words; null when nobody
+ *  does. All of the Mac's people (`people`, known to the admin only) is
+ *  "everyone" rather than a roll call. */
+export function sharedWith(names: string[] | undefined, people?: string[] | null): string | null {
+  if (!names?.length) return null;
+  if (people?.length && people.every((p) => names.includes(p))) return tl('accountSharedEveryone');
+  return tl('accountSharedWith', { names: names.join(', ') });
+}
