@@ -43,8 +43,10 @@ import { talkLang } from '../lib/talk';
 import { useLang } from '../lib/use-lang';
 import { ago, tilde, until, uptime, windowName } from '../lib/format';
 import { copyText } from '../lib/clipboard';
-import type {
-  Agent, CliAccount, HostConfig, LoginMethod, LoginPrompt, Provider, ShareResult, ToolStatus,
+import {
+  PROVIDERS, TOOL_NAMES,
+  type Agent, type CliAccount, type HostConfig, type LoginMethod, type LoginPrompt, type Provider, type ShareResult,
+  type ToolStatus,
 } from '../lib/protocol';
 import { refusalText } from '../lib/refusal';
 import { signInState, signInWords } from '../lib/machine';
@@ -79,6 +81,7 @@ const METHOD: Record<string, { label: string; body: string }> = {
   sso: { get label() { return t('mSso'); }, get body() { return t('mSsoBody'); } },
   api_key: { get label() { return t('mApiKey'); }, get body() { return t('preferenPasteTheKeyNo'); } },
   device: { get label() { return t('mDevice'); }, get body() { return t('mDeviceBodyPanel'); } },
+  google: { get label() { return t('mGoogle'); }, get body() { return t('mGoogleBody'); } },
   browser_here: { get label() { return t('preferenThatComputerSBrowser'); }, get body() { return t('preferenCompletesOnItsOwn'); } },
 };
 
@@ -225,7 +228,9 @@ const limitTone = (u: number): Tone => (u >= 0.9 ? 'red' : u >= 0.6 ? 'amber' : 
 
 /* ── login ────────────────────────────────────────────────────────────── */
 
-const TOOL: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
+/** The way a tool signs in when the computer has not yet said which it offers:
+ *  the one it would pick itself. */
+const FIRST_METHOD: Record<Provider, string> = { claude: 'subscription', codex: 'device', gemini: 'google' };
 
 /** A numbered step of the sheet: what to do, said once, over the thing that
  *  does it. */
@@ -281,7 +286,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   const call = useFleet((s) => s.call);
   // Before the computer has said which ways it offers, the one it would pick
   // itself.
-  const options = methods.length ? methods : [{ id: account.provider === 'codex' ? 'device' : 'subscription' }];
+  const options = methods.length ? methods : [{ id: FIRST_METHOD[account.provider] ?? 'subscription' }];
   const [method, setMethod] = useState<LoginMethod>(options[0]);
   // The first way is the one nearly everybody wants; the rest are a press away
   // rather than a list to read before starting.
@@ -402,7 +407,7 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
   return (
     <Modal onClose={onClose} width={520} pinned={inFlight(state)}>
       <ModalHead
-        title={t('preferenSignInTo', { v1: TOOL[account.provider] ?? account.provider })}
+        title={t('preferenSignInTo', { v1: TOOL_NAMES[account.provider] ?? account.provider })}
         subtitle={accountName(account)}
         onClose={onClose}
       />
@@ -732,7 +737,10 @@ function AccountCard({ slot, account, now, busy, onLogin, onLogout, onRename, on
   // admin's, and only the admin's list says whom to (`accountSharing`).
   const shared = sharedWith(account.shared_with, slot.accountSharing?.people);
   const sharing = slot.accountSharing;
-  const canShare = !!sharing && account.provider === 'claude' && !account.is_default && account.logged_in;
+  // Google's refresh token survives being copied, so any Gemini sign-in can
+  // go; a Claude one only as a token (the daemon says so if it is not).
+  const canShare = !!sharing && (account.provider === 'claude' || account.provider === 'gemini')
+    && !account.is_default && account.logged_in;
   return (
     <Card inset={false}>
       {/* W16's row, laid out by the stylesheet (`.dv-acct`) so that what can be
@@ -859,7 +867,7 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
   };
 
   const byProvider = useMemo(() => {
-    const out: Record<Provider, CliAccount[]> = { claude: [], codex: [] };
+    const out = Object.fromEntries(PROVIDERS.map((p) => [p, [] as CliAccount[]])) as Record<Provider, CliAccount[]>;
     for (const a of slot.accounts) out[a.provider]?.push(a);
     return out;
   }, [slot.accounts]);
@@ -869,15 +877,17 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
 
   // Which tool is not on the computer: its own tool report where that has been
   // read, otherwise the versions it reports with its info.
-  const missing = (['claude', 'codex'] as Provider[]).filter((p) => {
+  const missing = PROVIDERS.filter((p) => {
     const tool = tools.find((x) => x.provider === p);
     if (tool) return !tool.version;
     const v = slot.info?.versions as Record<string, string | null> | undefined;
-    return !!v && !v[p];
+    // A daemon from before a tool does not name it: that is not a tool to
+    // install from here, it is one that computer cannot run yet.
+    return !!v && v[p] === null;
   });
   // An account can only be added to a tool that is there.
-  const addable = (['claude', 'codex'] as Provider[]).filter((p) => !missing.includes(p));
-  const adds = addable.length ? addable : (['claude', 'codex'] as Provider[]);
+  const addable = PROVIDERS.filter((p) => !missing.includes(p));
+  const adds = addable.length ? addable : PROVIDERS;
   const addTo: Provider = adds.includes(newProvider) ? newProvider : adds[0];
 
   /** Adding an account is only ever the first half of signing one in, so the
@@ -925,11 +935,11 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
           One line: which tool, what to call it, and the sign-in follows. */}
       <Card>
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-          {/* A choice only where there are two tools to add one to. */}
+          {/* A choice only where there is more than one tool to add one to. */}
           {adds.length > 1 && (
             <Choice
               label={t('toolRow')} value={addTo}
-              options={adds.map((x) => ({ key: x, label: TOOL[x] ?? x }))}
+              options={adds.map((x) => ({ key: x, label: TOOL_NAMES[x] ?? x }))}
               onChange={setNewProvider}
             />
           )}
@@ -948,7 +958,7 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
         </div>
       </Card>
 
-      {(['claude', 'codex'] as Provider[]).map((p) => (
+      {PROVIDERS.map((p) => (
         byProvider[p].length ? (
           <div key={p} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Mark>{p}</Mark>
@@ -972,7 +982,7 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
       )}
 
       {/* A tool that is not on the computer is not something wrong with it —
-          plenty of computers run one of the two — so it is a quiet row under
+          plenty of computers run only some of them — so it is a quiet row under
           the sign-ins with the one button that changes it, not a warning over
           them (26 Nov 2026). */}
       {!!installed && <Aside>{installed}</Aside>}
@@ -980,7 +990,7 @@ function AccountsSection({ hostKey, slot, tools, onTools, now = Date.now() / 100
         <Card key={`missing-${p}`} inset={false}>
           <Row
             first lead={<ProviderMark provider={p} dim />}
-            title={TOOL[p] ?? p} note={t('preferenNotInstalledOnThis')}
+            title={TOOL_NAMES[p] ?? p} note={t('preferenNotInstalledOnThis')}
             right={<Button small face="outline" label={installing === p ? t('installing') : t('install')}
               disabled={!!installing || !online}
               onClick={() => {
@@ -1099,7 +1109,7 @@ function ToolsSection({ tools, npm, loading, problem, onReload, under }: {
             <Row
               key={tool.provider} first={i === 0}
               lead={<ProviderMark provider={tool.provider} dim={!tool.version} />}
-              title={TOOL[tool.provider] ?? tool.provider}
+              title={TOOL_NAMES[tool.provider] ?? tool.provider}
               note={tool.version ? (tool.path ? tilde(tool.path) : undefined) : t('preferenInstallItFromAccounts')}
               meta={tool.version ? t('preferenVersion', { version: tool.version }) : t('newChatNotInstalled')}
               tone={tool.version ? undefined : 'ink3'}
@@ -1237,7 +1247,7 @@ function DefaultsSection({ hostKey, slot }: { hostKey: string; slot: HostSlot })
   );
   // What New chat would open with right now, stored answers and all.
   const now = resolveDefaults(providerDefaults(defaults, provider), pc, accounts);
-  const installed = (['claude', 'codex'] as Provider[]).filter((p) => slot.catalog?.[p]);
+  const installed = PROVIDERS.filter((p) => slot.catalog?.[p]);
   const models = pc?.models ?? [];
   const absent = online ? t('preferenNoneOnThisComputer') : t('preferenTheComputerIsOffline');
   // Which agents exist is a question for that computer and that sign-in — an
@@ -1271,12 +1281,12 @@ function DefaultsSection({ hostKey, slot }: { hostKey: string; slot: HostSlot })
       />
 
       <Card inset={false} style={{ padding: '4px 0' }}>
-        {/* A choice only where there are two tools to choose between. */}
+        {/* A choice only where there is more than one tool to choose between. */}
         {installed.length > 1 && (
           <Setting first title={t('toolRow')} note={t('preferenTheRowsUnderIt')}>
             <Choice
               label={t('toolRow')} value={provider}
-              options={installed.map((x) => ({ key: x, label: TOOL[x] ?? x }))}
+              options={installed.map((x) => ({ key: x, label: TOOL_NAMES[x] ?? x }))}
               onChange={(x) => setDefaults(hostKey, { provider: x })}
             />
           </Setting>
@@ -1419,6 +1429,7 @@ function AboutSection({ slot, whole }: {
         <KV k={t('preferenAddress')} v={addrText(slot.cfg)} code />
         {!whole && <KV k={t('preferenClaude')} v={info?.versions?.claude ?? t('newChatNotInstalled')} code />}
         {!whole && <KV k={t('preferenCodex')} v={info?.versions?.codex ?? t('newChatNotInstalled')} code />}
+        {!whole && <KV k={t('preferenGemini')} v={info?.versions?.gemini ?? t('newChatNotInstalled')} code />}
         {info?.transcription != null && (
           <KV k={t('preferenTranscription')} v={info.transcription ? t('chatPaneOn') : t('preferenOff')} code />
         )}
