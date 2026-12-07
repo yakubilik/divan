@@ -70,6 +70,7 @@ r = person(f"home_files {ME} 8801")
 first = tomllib.loads(toml.read_text())
 check(first.get("board_home") == mine and first["port"] == 8801, "a new person's config.toml names their socket",
       r.stderr + str(first))
+check(first.get("pool", {}).get("enabled") is True, "and has the account pool on, as people share the sign-ins", str(first))
 check("\n  home_files \"$name\" \"$port\"\n" in SRC.split("cmd_add() {")[1].split("\n}\n")[0], "and `add` writes that file")
 r = person(f"cmd_board {ME} off")
 check(r.returncode == 0 and "board_home" not in tomllib.loads(toml.read_text()), "board NAME off takes the line out", r.stderr)
