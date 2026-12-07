@@ -8,6 +8,7 @@
  *  sections out, no clock read and no storage touched. */
 import type { Chat, Group } from './protocol';
 import { t } from './i18n';
+import { unseen } from './light';
 
 /** `group` is the only kind somebody made, and so the only one with a name to
  *  change or a heading to take away. `project` is a product the chats were
@@ -45,9 +46,12 @@ export const CURRENT_S = 6 * 3600;
 
 /** Whether a chat is still part of today. One that is pinned was put there to
  *  stay, and one that is working or waiting on an answer is the opposite of
- *  gone quiet, however long ago its last line was. */
+ *  gone quiet, however long ago its last line was. One whose last turn nobody
+ *  has read waits in the list for its reader, as the daemon's auto-archive
+ *  leaves it (`archive_stale`); a job's own chat is out of sight and exempt. */
 export const isCurrent = (c: Chat, now: number) =>
-  !c.archived && (!!c.pinned || c.status !== 'idle' || c.updated_at > now - CURRENT_S);
+  !c.archived && (!!c.pinned || c.status !== 'idle' || c.updated_at > now - CURRENT_S
+    || (unseen(c) && !c.background));
 
 const rank = (c: Chat) => (c.pinned ? 0 : 1);
 /** Pinned first, then the most recently active. Sorts in place. */
