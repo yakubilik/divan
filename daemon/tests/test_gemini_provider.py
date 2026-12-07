@@ -42,7 +42,8 @@ def provider(events: list, asked: list, perm: str = "ask", session_id=None) -> G
         asked.append((tool, inp))
         return "allow"
     pc = ProviderConfig(model="auto", effort=None, perm_mode=perm, cwd=tempfile.mkdtemp(prefix="dv-cwd-"),
-                        session_id=session_id, preamble="PREAMBLE")
+                        session_id=session_id, preamble="PREAMBLE",
+                        account_home=tempfile.mkdtemp(prefix="dv-gemhome-"))
     return GeminiProvider(pc, emit, approval)
 
 
