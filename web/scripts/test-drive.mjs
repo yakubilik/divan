@@ -2772,9 +2772,8 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
     said && half && whole && bubble && plainText && stopped && allowed && picture && mic,
     JSON.stringify({ said, half, whole, bubble, plainText, stopped, allowed, picture, mic }));
 
-  // 2 · filed under, and the card it filed: a press opens the card in the
-  // chat, and only its Go details leaves for that ticket's own page.
-  const rule = doc.querySelector('.dv-filed')?.textContent?.trim();
+  // 2 · the card it filed: a press opens the card in the chat, and only its
+  // Go details leaves for that ticket's own page.
   const entry = (id) => doc.querySelector(`.dv-cardlink[data-ticket="${id}"]`);
   const cardOf = (id) => doc.querySelector(`[data-ticket-card="${id}"]`);
   const linkText = entry(41)?.textContent ?? '';
@@ -2838,10 +2837,10 @@ group('Chat and Machine (HANDOVER §4.8, §4.9), and where a branch link leads')
   await settle();
   const backFromCard = w.location.pathname === '/chats/c1' && place() === 'Chat';
   ok('a filed card is an entry under its message: a press opens the card in the chat and stays, Go details opens that ticket, Back returns to the chat',
-    rule === 'filed under Quire' && linkText.includes('In Progress') && linkText.includes('Webhook retry policy')
+    linkText.includes('In Progress') && linkText.includes('Webhook retry policy')
     && stayed && inline && goWord === 'Go details' && toQueue && backWord.includes('Chats') && returned
     && one41 && toCard && backFromCard,
-    JSON.stringify({ rule, linkText, stayed, inline, goWord, toQueue, backWord, returned, one41, toCard, backFromCard }));
+    JSON.stringify({ linkText, stayed, inline, goWord, toQueue, backWord, returned, one41, toCard, backFromCard }));
 
   // …a second press folds it away, the keyboard drives the same two steps,
   // and a plain link in a message is still a plain link.

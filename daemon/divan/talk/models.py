@@ -17,6 +17,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 
 import numpy as np
@@ -87,6 +88,44 @@ class TurnModel:
 
 
 # ── speech recognition ─────────────────────────────────────────────────────
+# The scripts of the languages Whisper hears that are not written in Latin
+# letters. Latin is every language's: names and the work's own words
+# ("commit", "deploy") are spelled in it whatever is spoken around them.
+_SCRIPTS = {
+    **dict.fromkeys(("ru", "uk", "bg", "sr", "mk", "be", "kk", "mn", "tt", "ba", "tg"), ("CYRILLIC",)),
+    **dict.fromkeys(("ar", "fa", "ur", "ps", "sd"), ("ARABIC",)),
+    **dict.fromkeys(("he", "yi"), ("HEBREW",)),
+    **dict.fromkeys(("hi", "mr", "ne", "sa"), ("DEVANAGARI",)),
+    **dict.fromkeys(("bn", "as"), ("BENGALI",)),
+    **dict.fromkeys(("zh", "yue"), ("CJK",)),
+    "ja": ("CJK", "HIRAGANA", "KATAKANA"), "ko": ("HANGUL",), "el": ("GREEK",), "pa": ("GURMUKHI",),
+    "gu": ("GUJARATI",), "ta": ("TAMIL",), "te": ("TELUGU",), "kn": ("KANNADA",), "ml": ("MALAYALAM",),
+    "si": ("SINHALA",), "th": ("THAI",), "lo": ("LAO",), "km": ("KHMER",), "my": ("MYANMAR",),
+    "bo": ("TIBETAN",), "ka": ("GEORGIAN",), "hy": ("ARMENIAN",), "am": ("ETHIOPIC",),
+}
+_NON_LATIN = {s for scripts in _SCRIPTS.values() for s in scripts}
+
+
+def _foreign(word: str, lang: str) -> bool:
+    # Letters only: Bengali ends a sentence with the Devanagari danda.
+    own = _SCRIPTS.get(lang, ())
+    return any(ch.isalpha() and (s := unicodedata.name(ch, "").split(" ")[0]) in _NON_LATIN and s not in own
+               for ch in word)
+
+
+def own_script(text: str, lang: str) -> str:
+    """`text` without its words in a script `lang` is not written in.
+
+    Turkish dictation came back with Chinese and Japanese in it (7 Dec 2026):
+    told the language, Whisper still writes what it likes when it is unsure,
+    and nobody can read it, let alone send it. Dictation drops them; a call
+    hears the text as it came, since what it may do rests on the whole of it."""
+    words = text.split()
+    if not any(_foreign(w, lang) for w in words):
+        return text
+    return " ".join(w for w in words if not _foreign(w, lang))
+
+
 @dataclass
 class Heard:
     text: str
@@ -128,14 +167,20 @@ class Stt:
             # two-word answer is too little to change language on.
             best = max(p, key=p.get)
             lang = best if best == prefer or p[best] > 2.0 * p.get(prefer, 0.0) + 0.1 else prefer
-        res = None
+        tries = []
         for temp in (0.0, 0.2, 0.4):
             opt = self._dec.DecodingOptions(language=lang, task="transcribe", temperature=temp,
                                             without_timestamps=True, prompt=(hints or {}).get(lang) or None, fp16=True,
                                             sample_len=120)
             res = self._dec.decode(self.model, feats, opt)[0]
-            if res.compression_ratio <= 2.4 and res.avg_logprob >= -1.0:
+            # Words left in the language's own letters, or nothing was said.
+            readable = bool(own_script(res.text, lang).strip()) or not res.text.strip()
+            tries.append((readable, res.compression_ratio <= 2.4, res.avg_logprob, res))
+            if readable and res.compression_ratio <= 2.4 and res.avg_logprob >= -1.0:
                 break
+        # A guess sampled warmer is another guess, not a better one: when none
+        # was sure, the likeliest of them is kept, not the last.
+        res = max(tries, key=lambda t: t[:3])[3]
         return Heard(res.text.strip(), lang, float(res.avg_logprob), float(res.no_speech_prob),
                      float(res.compression_ratio), int((time.perf_counter() - t0) * 1000))
 

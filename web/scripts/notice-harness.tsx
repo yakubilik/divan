@@ -26,6 +26,7 @@ document.head.appendChild(sheet);
 
 createRoot(root).render(
   <div style={{ maxWidth: 760, margin: '0 auto', padding: 24, minHeight: '100%', boxSizing: 'border-box' }}>
-    <Timeline items={items} hostKey="test" onRespond={() => {}} />
+    <Timeline items={items} hostKey="test" onRespond={() => {}}
+      tickets={{ open: (id) => { (window as any).openedTicket = id; }, describe: () => null }} />
   </div>,
 );

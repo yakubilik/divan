@@ -359,6 +359,9 @@ def pcm(data: bytes, prompt: str | None = None, language: str | None = None,
             out = run(audio, prompt, None)
     finally:
         _run_lock.release()
+    if out and (out.get("language") or language):
+        from .talk.models import own_script
+        out["text"] = own_script(out["text"], out.get("language") or language)
     return out if out and said(out["text"]) else None
 
 
