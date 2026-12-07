@@ -269,4 +269,34 @@ for label, args in [("this computer's own account", ["--remove", "default-claude
     r, calls, _ = account(args, "sk-ant-oat-good\n")
     check(r.returncode != 0 and not calls, f"refused: {label}", r.stdout + r.stderr)
 
+# --- divan-person repos: the company's repos in a person's projects folder ---------------
+print("divan-person: repos")
+REPOS, HOMEP = TMP / "repos", TMP / "rhome"
+(HOMEP / "projects").mkdir(parents=True)
+def git(*a, cwd=None):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd,
+                          capture_output=True, text=True, check=True).stdout.strip()
+work = TMP / "rwork"
+git("init", "-q", "-b", "main", str(work)); (work / "a").write_text("1"); git("add", "a", cwd=work); git("commit", "-qm", "1", cwd=work)
+for n in ("app", "web"):
+    git("clone", "-q", "--bare", str(work), str(REPOS / f"{n}.git"))
+(REPOS / "Bad Name.git").mkdir()
+(HOMEP / "projects/web").mkdir()                       # theirs, not a clone of the mirror
+def repos():
+    return bash(LIB + f'REPOS="{REPOS}"\nis_person() {{ true; }}\n'
+                f'as_person() {{ shift; HOME="{HOMEP}" "$@"; }}\ncmd_repos {ME}')
+r = repos()
+app = HOMEP / "projects/app"
+check(r.returncode == 0 and (app / "a").read_text() == "1", "a mirror is cloned into their projects folder", r.stdout + r.stderr)
+check(not any((HOMEP / "projects/web").iterdir()) and not (HOMEP / "projects/Bad Name").exists(),
+      "a folder of theirs with the same name, and a mirror with a bad name, are left alone", r.stderr)
+(work / "a").write_text("2"); git("commit", "-qam", "2", cwd=work); git("push", "-q", str(REPOS / "app.git"), "main", cwd=work)
+r = repos()
+check((app / "a").read_text() == "2", "a clean clone on its default branch moves forward", r.stdout + r.stderr)
+(work / "a").write_text("3"); git("commit", "-qam", "3", cwd=work); git("push", "-q", str(REPOS / "app.git"), "main", cwd=work)
+(app / "a").write_text("mine")
+r = repos()
+check((app / "a").read_text() == "mine" and git("rev-parse", "origin/main", cwd=app) == git("rev-parse", "HEAD", cwd=work),
+      "a clone with changes is fetched, never moved", r.stdout + r.stderr)
+
 print("failed" if bad else "all good"); sys.exit(bool(bad))

@@ -105,6 +105,25 @@ mirrors() (
   done 3< "$REPOS_CONF"
 )
 mirrors || say "mirrors: the step did not finish"
+# Everyone's clones of them (divan-person repos), so a product is in their
+# projects folder from the day it is mirrored, and stays current. A person's
+# clone runs their own git configuration, so each one goes on beside the
+# update rather than in its way, one at a time per person, with a few lines of
+# the log, and nothing is asked of a helper installed before it knew
+# the command (root_drift says when to install).
+helper_usage=$(sudo -n "$HELPER" 2>&1 || true)
+if [ "${1:-}" != mirrors ] && [[ "$helper_usage" == *"repos NAME"* ]]; then
+  for name in $(sudo -n "$HELPER" list | awk '{print $1}'); do
+    lock="$STATE/repos-$name.lock"
+    find "$lock" -maxdepth 0 -mmin +60 -exec rmdir {} \; 2>/dev/null || true
+    mkdir "$lock" 2>/dev/null || continue           # their last one is still going
+    # A session of its own: launchd ends what is left in the job's group.
+    /usr/bin/perl -e 'use POSIX; POSIX::setsid(); exec @ARGV or die' /bin/sh -c '
+      { sudo -n "$1" repos "$2" 2>&1 || echo "repos of $2 not refreshed"; } |
+        head -c 2000 | sed "s/^/$(date "+%Y-%m-%d %H:%M:%S") /" >>"$3"
+      rmdir "$4"' sh "$HELPER" "$name" "$LOG" "$lock" </dev/null >/dev/null 2>&1 &
+  done
+fi
 [ "${1:-}" = mirrors ] && exit 0
 
 # The panel is build output, not in git: always the one the admin's daemon built.
