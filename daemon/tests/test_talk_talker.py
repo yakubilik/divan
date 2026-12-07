@@ -62,6 +62,8 @@ for line in sys.stdin:
     elif "sleepy" in said:
         import time; time.sleep(1.0); answer("SAY awake")
     elif "limit" in said:
+        out({{"type": "rate_limit_event", "uuid": "u1", "session_id": "s1", "rate_limit_info": {{
+             "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1, "utilization": 1.0}}}})
         out({{"type": "result", "subtype": "success", "is_error": True,
              "result": "Claude AI usage limit reached, resets at 9pm"}})
     else:
@@ -126,8 +128,11 @@ def test_a_turn_gets_its_own_answer_and_a_late_one_is_not_the_next_turns(fake):
         # a turn nobody wants any more by the time it comes is not asked
         assert await t.ask(lambda: None) == (None, None) and t.error == "unwanted"
         assert (await t.ask("after", timeout=ANSWER_S))[0] == "SAY you said after"
-        # the plan's limit is said as such
+        # the plan's limit is said as such, and its report handed on
+        reports = []
+        t.on_limits = reports.append
         assert (await t.ask("limit", timeout=ANSWER_S))[0] is None and t.error == "limit"
+        assert reports[0]["status"] == "rejected" and reports[0]["window"] == "five_hour"
         await t.close()
     asyncio.run(go())
 
