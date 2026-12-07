@@ -640,8 +640,17 @@ hearing in the GPU queue).
 **What the box shows** (`app/src/dictation.ts`): the finals in order after
 whatever was typed before the tap, then the preview of the phrase still being
 spoken, revealed a word at a time. A final word, once shown, is never
-rewritten; only the trailing preview changes. `app/scripts/test-dictation.cjs`
-holds that over 2000 generated dictations.
+rewritten; only the trailing preview changes, and a word in it that the next
+preview worded differently changes where it stands, with nothing after it
+typed out again. Whisper writes the same phrase with a capital or a comma one
+half second and without it the next, and going back to the first difference
+retyped whole sentences. `app/scripts/test-dictation.cjs` holds that over 2000
+generated dictations.
+
+**What is not shown**: a guess Whisper was unsure of at every temperature is
+its likeliest, not its last, and a word in a script the dictation's language
+is not written in (`own_script` in `talk/models.py`: Chinese in Turkish, as
+seen on 7 December 2026) is dropped, on `POST /dictate` too.
 
 **Leaving the app** (`app/src/use-dictation.ts`): a dictation that is up ends
 the moment the app is not in front, with what it heard kept, so no microphone
