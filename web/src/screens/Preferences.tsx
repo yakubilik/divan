@@ -490,7 +490,8 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
             {!!prompt.url && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
                 <StepHead n={prompt.code ? 2 : undefined}>
-                  {prompt.code ? t('preferenOpenThePageAnd') : t('preferenApproveTheSignIn')}
+                  {prompt.verify ? t('preferenVerifyTheAccount')
+                    : prompt.code ? t('preferenOpenThePageAnd') : t('preferenApproveTheSignIn')}
                 </StepHead>
                 {openButton}
               </div>
