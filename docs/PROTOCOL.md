@@ -1170,12 +1170,27 @@ Gemini CLI runs as `gemini --acp` (the Agent Client Protocol), one process per
 chat, in the account's `GEMINI_CLI_HOME`. Its permission modes are Claude's
 names, so the clients label them the same way; it has no effort levels.
 
-| perm_mode | --approval-mode |
-|---|---|
-| ask | default |
-| accept-edits | auto_edit |
-| plan | plan |
-| bypass | default (the daemon auto-approves anything not flagged dangerous, as on Codex) |
+| perm_mode | --approval-mode | who answers |
+|---|---|---|
+| ask | default | the phone, for every command, file write and fetch |
+| accept-edits | default | the daemon allows file writes; the phone the rest |
+| plan | plan | the CLI keeps it read-only; the phone the rest |
+| bypass | default | the daemon, except the destructive list (as on Codex) |
+
+In `default` the CLI asks before every command, file write and fetch, so each
+one comes to the daemon, which answers only ever "allow once": "allow for this
+session" is kept by the daemon, never handed to the CLI (whose own would allow
+every later command with the same first word). Before that, the computer's own
+Claude Code `PreToolUse` hooks (from its `settings.json`) are run on each
+command and file write as Claude Code would run them; one that refuses refuses
+the call. No folder is trusted (`GEMINI_CLI_TRUST_WORKSPACE=false`, the CLI's
+restricted mode), so a project's own `.gemini/settings.json`, policies, hooks
+and MCP servers never load; the project's instruction files (`CLAUDE.md`,
+`AGENTS.md`, `GEMINI.md` of the folder and the folders above it) are handed over
+by the daemon with the preamble instead. An account Divan made is set, at every
+start, to the Google sign-in, no usage statistics or telemetry, and never
+buying AI credits when the plan runs out; its `GEMINI.md` is the computer's
+own `CLAUDE.md` with its `@` imports written out.
 
 The preamble and an agent's definition ride on a new session's first prompt:
 the protocol has no system prompt.
@@ -1300,7 +1315,9 @@ Authentication failures and explicit limit refusals can still trigger account
 recovery.
 
 When every Claude sign-in is spent for longer than `wait_under_s`, or with no
-reset in sight, a Claude chat moves to another tool instead of waiting: one that
+reset in sight, and the chat's own sign-in is recorded as spent (a refusal
+nothing on record backs stops as before), a Claude chat moves to another tool
+instead of waiting: one that
 has never run to a Codex subscription, and one with a conversation (or with no
 Codex to go to) to a Gemini subscription. The move is an `account.switched`
 whose `provider` names the new tool. A chat that moves to Gemini, or that a
@@ -1431,7 +1448,10 @@ daemon gets an account with the same id and label, signed in with the token
 sign-in is shared too: what goes is its Google refresh token, which Google keeps
 valid across renewals, so the copies work side by side; the person's daemon takes
 it with `account.import` (`{credentials: {refresh_token, token_type}}`). Every
-copy spends the same Google plan.
+copy spends the same Google plan, and also carries the Google account's Cloud
+access (the CLI's sign-in has the `cloud-platform` scope): `account.unshare`
+deletes the copies Divan knows of, but only removing Gemini CLI's access in the
+Google account revokes the token. Both clients say so before sharing one.
 `account.unshare` deletes that account from theirs (`--remove ID`). `people`
 defaults to everyone `divan-person list` names; a name not among them is
 `no_person`. Each person's daemon is asked separately: the ones it did not work
