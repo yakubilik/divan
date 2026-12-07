@@ -210,6 +210,40 @@ def _end_on_result(stdout_path: Path, wfd: int | None, proc: subprocess.Popen, s
         time.sleep(2.0)
 
 
+def _stop_on(run_dir: Path, needles: list[str], proc: subprocess.Popen) -> None:
+    """End a run that prints one of `needles` outside its JSON events: a CLI that waits for a
+    sign-in nobody is there to give (agy) would otherwise wait until the runtime ceiling."""
+    want = [n.encode() for n in needles]
+    seen = {"stdout.log": 0, "stderr.log": 0}
+    while proc.poll() is None:
+        for name in seen:
+            try:
+                with open(run_dir / name, "rb") as fh:
+                    fh.seek(seen[name])
+                    chunk = fh.read()
+            except OSError:
+                continue
+            seen[name] += len(chunk)
+            for line in chunk.splitlines():
+                if line.lstrip().startswith(b"{"):
+                    continue          # an event: the model's own words, not the CLI's
+                hit = next((n for n in want if n in line), None)
+                if hit:
+                    with open(run_dir / "stderr.log", "ab") as err:
+                        err.write(b"wrap: stopped, the run waits for a sign-in: " + line[:300] + b"\n")
+                    for stop in (proc.terminate, proc.kill):
+                        try:
+                            stop()
+                        except OSError:
+                            pass
+                        for _ in range(5):
+                            if proc.poll() is not None:
+                                return
+                            time.sleep(1.0)
+                    return
+        time.sleep(2.0)
+
+
 #: how often the wrapper looks for browsers among its descendants (#375)
 BROWSER_WATCH_SECONDS = 5.0
 
@@ -323,6 +357,8 @@ def main() -> int:
                 # started keeps it alive after it has reported: the same watch ends it then
                 threading.Thread(target=_end_on_result, args=(run_dir / "stdout.log", wfd, proc, state),
                                  daemon=True).start()
+            if spec.get("stop_on"):
+                threading.Thread(target=_stop_on, args=(run_dir, list(spec["stop_on"]), proc), daemon=True).start()
             if spec.get("watch_browsers"):
                 threading.Thread(target=_watch_browsers,
                                  args=(run_dir, proc, float(spec.get("browser_watch_seconds") or BROWSER_WATCH_SECONDS)),

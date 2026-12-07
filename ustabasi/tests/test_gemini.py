@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -71,11 +72,18 @@ class MoveTest(LoopCase):
         self.assertEqual([r["role"] for r in runs], ["worker", "verifier"])
         self.assertIn("--dangerously-skip-permissions", runs[0]["argv"])
         self.assertNotIn("--dangerously-skip-permissions", runs[1]["argv"], "the verifier must not write")
+        verifier = runs[1]["argv"]
+        self.assertEqual(json.loads(verifier[verifier.index("--settings") + 1]), supervisor.GEMINI_READ_ONLY)
+        # the computer's guards judge the worker's calls (agy_guard.py), from the account's own hooks
+        self.assertIn(supervisor.GEMINI_GUARD, runs[0]["hooks"])
         texts = " ".join(n["text"] for n in self.notifications(tid, ("limit",)))
         self.assertIn("moved to Gemini (g)", texts)
         # only the account's own Google sign-in: no key, ADC or Vertex from the environment
-        run_env = json.loads(sorted((self.state / "runs").glob(f"{tid}-*/r1-worker-*/cmd.json"))[-1].read_text())["env"]
+        cmd = json.loads(sorted((self.state / "runs").glob(f"{tid}-*/r1-worker-*/cmd.json"))[-1].read_text())
+        run_env = cmd["env"]
         self.assertEqual((run_env["GEMINI_API_KEY"], run_env["AGY_ADC_AUTH"]), ("", ""))
+        # the prompt goes in on stdin: an argv is readable by every user of the computer
+        self.assertFalse([a for a in cmd["argv"] if "[SUPERVISOR]" in a or "Definition of done" in a])
         self.assertEqual(run_env["HOME"], str(self.tmp / "gem"))
 
         # the Gemini worker read the Claude session from a folder inside its workspace
@@ -137,12 +145,81 @@ class MoveTest(LoopCase):
         self.assertEqual([r["role"] for r in self.gemini_runs()][:1], ["worker"])
 
 
+    def test_gemini_is_not_used_in_a_repository_with_agy_hooks_of_its_own(self):
+        """A hook there would run in the run and could approve a call past the guards."""
+        (self.repo / ".agents").mkdir()
+        (self.repo / ".agents" / "hooks.json").write_text("{}")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.email=t@x", "-c", "user.name=t",
+                        "commit", "-qm", "agy hooks"], check=True)
+        tid = self.ticket()
+        for _ in range(4):
+            self.tick_and_settle(tid, env=self.env)
+        self.assertEqual(self.gemini_runs(), [])
+        self.assertIn("Gemini not used in", (self.state / "supervisor.log").read_text())
+
+
 class PiecesTest(unittest.TestCase):
     def test_only_a_google_sign_in_with_a_token_is_used(self):
         tmp = Path(tempfile.mkdtemp())
         cfg = {"gemini_accounts": [{"name": "gone", "dir": str(google_home(tmp / "n", token=None))},
-                                   {"name": "plan", "dir": str(google_home(tmp / "p"))}]}
+                                   {"name": "plan", "dir": str(google_home(tmp / "p"))},
+                                   {"name": "unverified", "dir": str(google_home(tmp / "u"))}]}
+        (tmp / "u" / ".gemini" / "antigravity-cli" / "divan-verify.json").write_text('{"url": "x"}')
         self.assertEqual([a["name"] for a in supervisor.gemini_accounts(cfg)], ["plan"])
+
+    def test_a_sign_in_google_no_longer_takes_is_not_run(self):
+        tmp = Path(tempfile.mkdtemp())
+        cfg = {"gemini_bin": str(GEMINI), "gemini_accounts": [{"name": "g", "dir": str(google_home(tmp / "gone"))}]}
+        os.environ["FAKE_GEMINI_USAGE_SIGNED_OUT"] = "gone"
+        supervisor.config.paths()["log"].parent.mkdir(parents=True, exist_ok=True)     # it says so in the log
+        try:
+            supervisor._gemini_usage.clear()
+            account, = supervisor.gemini_accounts(cfg)
+            self.assertEqual(supervisor._gemini_usage_state(cfg, account), (None, True))
+        finally:
+            del os.environ["FAKE_GEMINI_USAGE_SIGNED_OUT"]
+            supervisor._gemini_usage.clear()
+
+    def test_a_run_that_waits_for_a_sign_in_is_ended(self):
+        run = Path(tempfile.mkdtemp())
+        (run / "cmd.json").write_text(json.dumps({
+            "argv": ["/bin/sh", "-c", "echo 'Authentication required. Please visit the URL' >&2; sleep 60"],
+            "cwd": str(run), "env": {}, "stop_on": supervisor.GEMINI_SIGNIN_WAIT}))
+        started = time.time()
+        subprocess.run([sys.executable, "-m", "ustabasi.wrap", str(run)], cwd=ROOT, timeout=40,
+                       env={**os.environ, "PYTHONPATH": str(ROOT)})
+        self.assertLess(time.time() - started, 30)
+        self.assertNotEqual((run / "exit.code").read_text(), "0")
+        self.assertIn("waits for a sign-in", (run / "stderr.log").read_text())
+
+    def test_the_guard_runs_the_claude_hooks_and_refuses_when_they_do_or_cannot_say(self):
+        from ustabasi import agy_guard
+        tmp = Path(tempfile.mkdtemp())
+        claude = tmp / "claude"
+        claude.mkdir()
+        hook = tmp / "guard.sh"
+        hook.write_text("#!/bin/sh\ngrep -q main-checkout && { echo 'the main checkout' >&2; exit 2; }\nexit 0\n")
+        hook.chmod(0o755)
+        (claude / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash|Edit|Write", "hooks": [{"type": "command", "command": str(hook)}]}]}}))
+
+        def ask(role: str, call: dict) -> str:
+            return agy_guard.decide({"cwd": str(tmp), "toolCall": call}, role, claude, str(tmp))["decision"]
+
+        def command(line: str) -> dict:
+            return {"name": "run_command", "args": {"CommandLine": line}}
+        self.assertEqual(ask("worker", command("ls")), "allow")
+        self.assertEqual(ask("worker", command("cd main-checkout && git commit")), "deny")
+        self.assertEqual(ask("worker", {"name": "write_to_file", "args": {}}), "deny")      # names no file
+        self.assertEqual(ask("verifier", command("ls")), "deny")
+        self.assertEqual(ask("", command("ls")), "ask")      # a Divan chat: Divan judges it when agy asks
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        self.assertEqual(ask("worker", command("ls")), "deny")       # a guard that fails is no yes
+        # and the script itself answers deny on anything that goes wrong, never nothing
+        out = subprocess.run([sys.executable, "-I", str(Path(agy_guard.__file__))], input="{}",
+                             capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(json.loads(out)["decision"], "deny")
 
     def test_a_spent_bucket_holds_an_account_until_its_reset(self):
         tmp = Path(tempfile.mkdtemp())

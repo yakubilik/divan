@@ -2,8 +2,10 @@
 """Stand-in for Google's Antigravity CLI (`agy`) in print mode and `agy usage --json`, so a
 ticket's move to Gemini can be tested without a Google sign-in or a model turn.
 
-The shapes are agy 1.5.25's own: `-p` carries the prompt; HOME is the account's folder, whose
-sign-in is .gemini/antigravity-cli/antigravity-oauth-token; the stream ends in
+The shapes are agy 1.5.25's own: `-p=` with `--input-format stream-json` reads the prompt as
+one {"event": "user", "message": {"role": "user", "content": ...}} line on stdin; HOME is the
+account's folder, whose sign-in is .gemini/antigravity-cli/antigravity-oauth-token, and whose
+hooks (.gemini/config/hooks.json) are logged with the prompt; the stream ends in
 {"event": "result", "result": {conversation_id, status, response, error, finished_reason}};
 `--conversation <id>` resumes a conversation the account has; `usage --json` answers
 command.data.groups of buckets.
@@ -12,7 +14,8 @@ Role comes from USTABASI_ROLE. Knobs:
   FAKE_GEMINI_MODE    = ok | quota (the plan is spent: an error result, exit 1)   (default ok)
   FAKE_GEMINI_SIGNED_OUT = the account (USTABASI_ACCOUNT) whose Google sign-in Google refuses
   FAKE_GEMINI_SPENT   = the account whose Gemini models' 5-hour bucket `usage` reports spent
-  FAKE_GEMINI_PROMPTS = append {"role", "argv", "prompt"} as one JSON line to this file
+  FAKE_GEMINI_USAGE_SIGNED_OUT = the account (its folder's name) whose sign-in `usage` refuses
+  FAKE_GEMINI_PROMPTS = append {"role", "argv", "prompt", "hooks"} as one JSON line to this file
 Worker: writes feature.txt, and test_feature.txt too when the prompt carries verifier
 findings; commits; reports done. Verifier: pass iff test_feature.txt exists.
 """
@@ -33,6 +36,9 @@ def emit(obj):
     sys.stdout.flush()
 
 
+if argv[:1] == ["usage"] and os.path.basename(os.environ["HOME"]) == os.environ.get("FAKE_GEMINI_USAGE_SIGNED_OUT"):
+    sys.stderr.write("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n")
+    sys.exit(1)
 if argv[:1] == ["usage"]:
     spent = os.path.basename(os.environ["HOME"]) == os.environ.get("FAKE_GEMINI_SPENT", "-")
     reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
@@ -43,7 +49,12 @@ if argv[:1] == ["usage"]:
     sys.exit(0)
 
 role = os.environ.get("USTABASI_ROLE", "worker")
-prompt = argv[argv.index("-p") + 1]
+if "-p=" not in argv or argv[argv.index("--input-format") + 1] != "stream-json":
+    sys.stderr.write("fake agy: expected -p= and --input-format stream-json\n")
+    sys.exit(2)
+prompt = json.loads(sys.stdin.readline())["message"]["content"]
+hooks_file = os.path.join(os.environ["HOME"], ".gemini", "config", "hooks.json")
+hooks = json.load(open(hooks_file)) if os.path.exists(hooks_file) else {}
 
 
 def result(status, response="", error="", conversation=""):
@@ -58,7 +69,7 @@ if account == os.environ.get("FAKE_GEMINI_SIGNED_OUT", "-"):
     sys.exit(1)
 if os.environ.get("FAKE_GEMINI_PROMPTS"):
     with open(os.environ["FAKE_GEMINI_PROMPTS"], "a") as f:
-        f.write(json.dumps({"role": role, "argv": argv, "prompt": prompt}) + "\n")
+        f.write(json.dumps({"role": role, "argv": argv, "prompt": prompt, "hooks": hooks}) + "\n")
 
 conversations = os.path.join(os.environ["HOME"], ".gemini", "antigravity-cli", "conversations")
 os.makedirs(conversations, exist_ok=True)
