@@ -10,6 +10,7 @@ Run: python3 -m unittest discover -s tests -v
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
@@ -149,10 +150,38 @@ class NudgeSpawnTest(LoopCase):
         cfg = json.loads(self.cfg.read_text())
         cfg["nudge"] = nudge
         self.cfg.write_text(json.dumps(cfg))
+        # With the bell on, the worker's end is not the end of the case: the pass it wakes
+        # starts the check, whose own bell wakes the pass that starts the verifier, and so on.
+        # Such a pass runs in the checkout and names nothing of this case, so tearDown does
+        # not see it: it stopped a check that had already rung, and then found the verifier
+        # started meanwhile (macOS CI, 7 Dec 2026). A worker that reports `waiting` ends the
+        # chain at its first pass: the ticket is parked on a clock and nothing else starts.
+        env = {**self.env, "FAKE_WORKER_MODE": "waiting"} if nudge else self.env
         tid = self.ticket()
-        self.cli("tick")
-        self.wait_for_run_to_end(tid, "worker")
+        self.cli("tick", env=env)
+        # upper bounds on the waits, not delays, as in the end-to-end case below
+        self.wait_for_run_to_end(tid, "worker", timeout=120)
+        if nudge:
+            self._wait_for_the_woken_pass(tid, timeout=120)
         return self.last_run_cmd(tid, "worker")
+
+    def _wait_for_the_woken_pass(self, tid: int, timeout: float) -> None:
+        """Block until the pass the worker's bell woke has parked the ticket and is over.
+
+        Over is the queue's own lock being free, which a pass holds from start to end. It is
+        tried only once the ticket is parked: taken any earlier, it could make the very pass
+        this waits for find the queue busy and skip."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.ticket_row(tid)["wake_at"]:
+                with open(self.state / "supervisor.lock") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        return
+                    except BlockingIOError:
+                        pass
+            time.sleep(0.05)
+        self.fail(f"the bell never got #{tid} parked\n{self.cli('show', str(tid))}")
 
     def test_on_by_config(self):
         spec = self._spec(True)
