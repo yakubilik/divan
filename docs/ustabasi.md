@@ -54,9 +54,19 @@ Google sign-ins in `gemini_accounts` (an account Divan added has its folder in
 `~/.divan/accounts/gemini-<hex>`, agy's HOME for the run; the person's git and gh settings are
 named for it). Only a Google sign-in is used, the quota a Google AI subscription pays for,
 never an API key: keys, Application Default Credentials, Vertex and other credentials from the
-environment are emptied for the run. The worker and the verifier run there (`agy -p`, its
-stream-json, the report held to `--json-schema`); triage stays on Claude, so a blocked question
-goes straight to you meanwhile. The first run after a Claude account is free again goes back to
+environment are emptied for the run. The worker and the verifier run there (`agy -p` reading
+the prompt as a stream-json message on stdin, never on its command line, where every user of the
+computer could read it; its stream-json out, the report held to `--json-schema`); triage stays
+on Claude, so a blocked question goes straight to you meanwhile. The worker approves its own
+tools as Claude's worker does, past a guard Ustabasi puts in the account's agy hooks
+(`agy_guard.py`): before every call that runs or changes something it runs the computer's
+Claude Code `PreToolUse` hooks (the main-checkout guard among them) and refuses the call when
+one refuses or cannot answer. The verifier only reads (agy set to ask before every edit and
+command, and nobody answers a print-mode run). Gemini is not used for a repository with agy
+customizations that run code of their own (`hooks.json`, `plugins.json`, `plugins/`,
+`mcp_config.json` or `mcp.json` in `.agents/` or `.agent/`, up to the repository's root): a
+hook there could approve a call past the guard, so the ticket waits for a Claude account. An
+account `agy usage` says is not signed in, or that Google still wants verified, is not run. The first run after a Claude account is free again goes back to
 Claude. On each move the run starts by reading the transcript of the session the ticket leaves
 (a copy in the ticket's scratch folder: Claude Code's session, or the stream-json log of the
 Gemini run, since agy keeps no transcript a model reads), and the session it had on the tool it

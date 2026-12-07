@@ -1197,19 +1197,32 @@ carries its thinking level, so there are no effort levels.
 |---|---|---|
 | ask | default | the phone, for every command and file write |
 | accept-edits | default | the daemon allows file writes; the phone the rest |
-| plan | plan (`session/set_mode`) | the daemon refuses every command and write |
+| plan | plan | the daemon refuses everything but looking |
 | bypass | default | the daemon, except the destructive list (as on Codex) |
 
-An account Divan made has agy set, at every start, to ask before every tool
-(`toolPermission: request-review`), with no allow rules of its own and no
-telemetry; project permission rules live in that folder too, not in a
-repository. So every command and file write comes to the daemon, which
-answers only ever "allow once" (agy offers no other); "allow for this session"
-is kept by the daemon. Before that, the computer's own Claude Code
-`PreToolUse` hooks (from its `settings.json` and `settings.local.json`) are run
-on each command and file write as Claude Code would run them, with the folder
-the command runs in as `cwd` (`run_command`'s `Cwd`, else the chat's folder; a
-command whose folder cannot be read is refused). One that refuses, fails or
+Every session, new or resumed, is put in that mode with `session/set_mode` as
+it opens, and one that cannot be is not used: agy starts a session in its own
+"Auto" mode where Google offers it (which approves edits and commands itself),
+and a resumed one keeps the mode it was saved with. An account Divan made has
+agy set, at every start, to ask before every edit and command
+(`toolPermission: strict`, the one setting Auto does not overrule, and
+`agentMode: ""`), with no allow rules of its own and no telemetry; project
+permission rules live in that folder too, not in a repository. The computer's
+own agy is the person's and only read: a chat refuses to start it when it
+approves tool calls itself (`toolPermission: always-proceed`).
+
+So every command and file change comes to the daemon, which answers only ever
+"allow once" (agy offers no other); "allow for this session" is kept by the
+daemon. A call that only looks (agy's kinds `read`, `search`, `fetch`, `think`)
+passes inside the chat's folder and its scratch folder and is asked about
+elsewhere as the mode says. Every other call is first handed to the computer's
+own Claude Code `PreToolUse` hooks (from its `settings.json` and
+`settings.local.json`) as Claude Code would hand it: a command as `Bash` with
+the folder it runs in as `cwd` (`run_command`'s `Cwd`, else the chat's
+folder), a file change as `Write` or `Edit` once for each file it names (its
+arguments' paths, its locations, its diffs' paths, a `file://` URI read as the
+file; a change that names none is refused, as is one into agy's customization
+folders), anything else under agy's own tool name. One that refuses, fails or
 does not answer in time refuses the call. A session is opened with
 `session/new` or reopened with `session/resume`, given the chat's model with
 `session/set_model`, and handed the preamble, the chat's agent, the
@@ -1217,14 +1230,28 @@ computer's own `CLAUDE.md` (its `@` imports written out) and the project's
 instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` of the folder and the
 folders above it) in `_meta.antigravity.systemPrompt.append`.
 
+agy is not started, and a running session is not given another turn, while
+the chat's folder or any folder above it up to the repository's root (or the
+chat's scratch folder) has agy customizations that run code: `hooks.json`,
+`plugins.json`, `plugins/`, `mcp_config.json` or `mcp.json` in `.agents/`,
+`.agent/`, `_agents/` or `_agent/`. agy loads those as a session starts, in a
+folder nobody trusted as well, and a hook may answer a tool call itself. A
+chat moved to another folder starts a new agy session there (a session keeps
+the folder it was opened in), handed the chat's own log as on a move between
+tools.
+
 A Gemini sign-in is agy's `acp --login` on a pty: it prints Google's page,
 takes the code its last page shows, and keeps the token in
-`<folder>/.gemini/antigravity-cli/antigravity-oauth-token`. When Google wants a
-new account verified (a phone number) before Antigravity serves it, the
-sign-in sends a second `account.login.prompt` with `verify: true` and that page
-as `url`, and ends once `agy usage` answers. Its plan is read with `agy usage
---json` (no model turn): the Gemini models' 5-hour and weekly buckets are the
-`five_hour` and `seven_day` windows of `limits.get` and the pool.
+`<folder>/.gemini/antigravity-cli/antigravity-oauth-token` (an account Divan
+made is told to keep it there, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, never in
+the login keychain). When Google wants a new account verified (a phone number)
+before Antigravity serves it, the sign-in sends a second
+`account.login.prompt` with `verify: true` and that page as `url`, and ends
+once `agy usage` answers; an account still waiting on that when the sign-in
+ends reads as signed out (`logged_in: false`, the page beside its token) until
+`agy usage` answers for it. Its plan is read with `agy usage --json` (no model
+turn): the Gemini models' 5-hour and weekly buckets are the `five_hour` and
+`seven_day` windows of `limits.get` and the pool.
 
 ## Accounts and tools
 
