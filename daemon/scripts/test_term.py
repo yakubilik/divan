@@ -532,10 +532,14 @@ def test_switch(client: TestClient, srv: Server, a: Sock) -> None:
     check(made == [], "no pty and no Term was made", str(made))
     check(not srv.terms.terms, "Terms holds nothing")
     # A provider's CLI is not counted: where one is installed the server asks
-    # it for its version and its models by itself, terminal or no terminal,
-    # and whether that child is still there at this moment is a matter of timing.
+    # it for its version and its models by itself (`_warm_models`: codex, claude
+    # and gemini), terminal or no terminal, and whether that child is still there
+    # at this moment is a matter of timing. Codex and Gemini are Node scripts, and
+    # one caught between its exit and its reaping has lost its arguments: `ps`
+    # shows it as a bare `(node)`. The terminal starts $SHELL, never node.
     new = {p: c for p, c in children().items()
-           if p not in kids and not any(cli in c for cli in ("codex", "claude"))}
+           if p not in kids and c.strip() != "(node)"
+           and not any(cli in c for cli in ("codex", "claude", "gemini"))}
     check(not new, "no child process was started", str(new))
 
     print("turned on and off in config.toml, without a restart")
