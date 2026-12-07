@@ -174,6 +174,10 @@ def npm_available() -> bool:
     return shutil.which("npm") is not None
 
 
+def brew_available() -> bool:
+    return _brew() is not None
+
+
 def _brew() -> str | None:
     return shutil.which("brew") or next(
         (p for p in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew") if Path(p).exists()), None)

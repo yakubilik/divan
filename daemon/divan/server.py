@@ -741,7 +741,7 @@ class Server:
         return {"tools": [{"provider": p, "version": await tools.version_async(p),
                            "path": await tools.find_cli_async(p),
                            "login_methods": acct.methods_for(p)} for p in PROVIDERS],
-                "npm": tools.npm_available()}
+                "npm": tools.npm_available(), "brew": tools.brew_available()}
 
     async def h_tool_install(self, dev: Device, d: dict, ws: WebSocket) -> dict:
         provider = d.get("provider", "")

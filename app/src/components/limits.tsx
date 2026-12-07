@@ -115,7 +115,8 @@ export function LimitsRing({ chatId, accountId, provider, label, sub, dot, onOpe
   // row stays, and this is what stops it from reading as current.
   const newest = useMemo(
     () => windows.reduce((n, w) => Math.max(n, w.at ?? 0), 0), [windows]);
-  const reports = !provider || provider === 'claude';
+  // Claude reports its windows in a turn; Gemini's are read off `agy usage` (usage.py).
+  const reports = !provider || provider === 'claude' || provider === 'gemini';
 
   const top: LimitWindow | undefined = windows[0];
   const pct = Math.max(0, Math.min(1, top?.utilization ?? 0));
