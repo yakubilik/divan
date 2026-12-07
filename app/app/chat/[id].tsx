@@ -640,6 +640,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
       // whole message is still one tap away — iOS offers Select All beside Copy
       // in the selection menu — and now part of a message can be taken too.
       case 'user': return <UserBubble text={item.data.text} attachments={item.data.attachments} queued={item.data.queued} onTicket={openTicket}
+                                      from={item.data.from_chat ? String(item.data.from_name ?? '') : undefined}
                                       out={item.data.out} onOut={item.data.client_id ? () => onOutboxTap(item.data.client_id, item.data.error) : undefined} />;
       case 'assistant':
         // A thought is the agent's work, not something it said.

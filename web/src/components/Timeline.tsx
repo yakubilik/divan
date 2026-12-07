@@ -265,6 +265,58 @@ function Attachments({ list, hostKey }: { list: any[]; hostKey: string }) {
 function UserBubble({ item, hostKey, onTicket }: {
   item: Extract<Item, { kind: 'user' }>; hostKey: string; onTicket?: ((id: number) => void) | null;
 }) {
+  if (item.from) return <AgentNote item={item} hostKey={hostKey} />;
+  return <PersonBubble item={item} hostKey={hostKey} onTicket={onTicket} />;
+}
+
+/** A message another agent sent into this chat (`divan chat send`): not the
+ *  person talking, so one quiet line naming the sender, opened on a click.
+ *  The answer it started is drawn as any other. */
+function AgentNote({ item, hostKey }: { item: Extract<Item, { kind: 'user' }>; hostKey: string }) {
+  const [open, setOpen] = useState(false);
+  const detail = `agent-note-${useId()}`;
+  const name = item.from!.name;
+  return (
+    <div
+      data-agent-note={item.from!.chat}
+      style={{
+        alignSelf: 'stretch', minWidth: 0, background: C.surface, border: `1px solid ${C.border}`,
+        borderRadius: R.card, overflow: 'hidden',
+      }}
+    >
+      <button
+        type="button" className="dv-hit" onClick={() => setOpen((o) => !o)}
+        aria-expanded={open} aria-controls={detail} title={`Note from ${name}`}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 36,
+          padding: '0 12px', background: 'transparent', border: 'none', cursor: 'pointer',
+          textAlign: 'left', fontSize: 13, lineHeight: '19px', color: C.text2,
+        }}
+      >
+        <Icon path={P.agent} size={13} color={C.mute} />
+        <span data-agent-note-title style={{
+          flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          color: C.text,
+        }}>Note from {name}</span>
+        {item.queued && <span style={{ ...mono, flexShrink: 0, fontSize: 11, color: C.mute }}>queued</span>}
+        <Icon path={open ? P.chevronDown : P.chevronRight} size={12} color={C.faint} />
+      </button>
+      {open && (
+        <div id={detail} role="region" aria-label={`Note from ${name}`} style={{
+          borderTop: `1px solid ${C.border}`, padding: '10px 12px 12px',
+          fontSize: 14, lineHeight: '21px', whiteSpace: 'pre-wrap', color: C.text,
+        }}>
+          <Attachments list={item.attachments} hostKey={hostKey} />
+          {withSecrets(item.text)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PersonBubble({ item, hostKey, onTicket }: {
+  item: Extract<Item, { kind: 'user' }>; hostKey: string; onTicket?: ((id: number) => void) | null;
+}) {
   const notice = useMemo(
     () => (item.attachments?.length ? null : ticketNotice(item.text)), [item.text, item.attachments]);
   if (notice) {

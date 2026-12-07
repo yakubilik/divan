@@ -756,6 +756,8 @@ const en = {
   // The pill on a finished ticket's row in a chat (src/task-row.ts); the others are the
   // notice's two words above and the board's bdCancelled.
   trCompleted: 'Completed',
+  // A message another agent's chat sent here (`divan chat send`); the words match the web.
+  anNote: 'Note from {name}', anSomeone: 'another agent',
   dayToday: 'today', dayYesterday: 'yesterday',
   // Machine › Machines (Mobile11 S15): one card per computer, and the quota
   // that belongs to the account rather than to any of them over the top.

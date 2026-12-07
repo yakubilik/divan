@@ -4510,6 +4510,7 @@ class Server:
         if not text:
             raise Err("empty_message", "empty message")
         chat_id = d["chat_id"]
+        sender = self._sender(chat_id, d.get("from_chat"))
         client_id = str(d.get("client_id") or "")[:100] or None
         key = (chat_id, client_id)
         answer = None
@@ -4526,7 +4527,9 @@ class Server:
             await self.resume_interrupted(chat_id)
             async with self._send_locks.setdefault(chat_id, asyncio.Lock()):
                 s = self.sessions.get(chat_id)
-                phone = dev is not None and bool(dev.push_token)
+                # A note from another agent is not the person asking: its
+                # turn is not pushed, whichever device carried it.
+                phone = dev is not None and bool(dev.push_token) and sender is None
                 existing = self.db.delivery(chat_id, client_id) if client_id else None
                 if existing:
                     if existing["state"] == "failed":
@@ -4546,7 +4549,7 @@ class Server:
                 else:
                     await self._route_first(chat_id, text)
                     if self.draining:
-                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone)
+                        ack = await self._hold(s, chat_id, text, d.get("attachments"), client_id, phone, sender)
                     else:
                         # Older unstarted work keeps its order, but a failed
                         # preparation must not block or revive on a fresh send.
@@ -4558,7 +4561,8 @@ class Server:
                                 (prev.get("done_at") or 0) > (prev.get("seen_at") or 0):
                             self.db.mark_chat(chat_id, seen_at=time.time())
                         queued = await s.send(text, d.get("attachments"), client_id=client_id,
-                                              silent=bool(d.get("silent")) and not client_id, phone=phone)
+                                              silent=bool(d.get("silent")) and not client_id and sender is None,
+                                              phone=phone, sender=sender)
                         ack = {"accepted": True, "queued": queued,
                                **({"client_id": client_id} if client_id else {})}
             if answer is not None:
@@ -4577,6 +4581,27 @@ class Server:
                 if self._sent[old].done():
                     self._sent.pop(old)
         return dict(ack)
+
+    def _sender(self, chat_id: str, from_chat) -> dict | None:
+        """The mark a message from another agent's chat carries (`divan chat
+        send --from-chat`): that chat's id and the name the screens show for
+        it, the agent's own name where the chat has one. None for the person."""
+        if not from_chat:
+            return None
+        src = self.db.get_chat(from_chat) if isinstance(from_chat, str) else None
+        if src is None:
+            raise Err("no_chat", "the sending chat does not exist")
+        if src["id"] == chat_id:
+            raise Err("same_chat", "a chat cannot send a note to itself")
+        name = ""
+        aid = src.get("agent_id")
+        if aid and not self.cfg.demo and aid != agents.CREATOR_ID:
+            try:
+                a = agents.find(aid, self._account(src.get("account_id"), src["provider"]).home, src.get("cwd"))
+                name = (a or {}).get("label") or (a or {}).get("name") or ""
+            except Exception:
+                log.exception("could not look up the agent of chat %s", src["id"])
+        return {"from_chat": src["id"], "from_name": (name or src.get("title") or "another agent")[:80]}
 
     #: The agents a chat's first message may be handed over from: none, or
     #: the general one the phone opens chats with.
@@ -4610,8 +4635,8 @@ class Server:
                               "data": chat, "ts": time.time()})
 
     async def _hold(self, s, chat_id: str, text: str, attachments, client_id: str | None,
-                    phone: bool = False) -> dict:
-        await s.hold(text, attachments, client_id=client_id, phone=phone)
+                    phone: bool = False, sender: dict | None = None) -> dict:
+        await s.hold(text, attachments, client_id=client_id, phone=phone, sender=sender)
         return {"accepted": True, "queued": True, "held": True,
                 **({"client_id": client_id} if client_id else {})}
 
