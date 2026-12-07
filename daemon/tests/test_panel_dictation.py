@@ -1,6 +1,6 @@
-"""What the web panel's dictation needs of `/talk` and the phone's does not:
-the panel's own names given to the recogniser, and the way to a computer the
-panel only reaches through another one (`/peer/<id>/talk`).
+"""What the web panel's dictation and calls need of `/talk` and the phone's do
+not: the panel's own names given to the recogniser, and the way to a computer
+the panel only reaches through another one (`/peer/<id>/talk`).
 
     uv run python -m pytest -q tests/test_panel_dictation.py
 """
@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import tomllib
 from types import SimpleNamespace
 
 import pytest
+import tomli_w
 import websockets
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -47,8 +49,10 @@ def test_a_busy_computer_keeps_the_chats_title_and_the_work_words():
 
 
 class Peer:
-    """A computer's `/talk` on a port of its own: says `ready`, answers a frame
-    with a word and `end` with `done`, and keeps what it was sent."""
+    """A computer's `/talk` on a port of its own, keeping what it was sent. A
+    dictation is said `ready`, a frame is answered with a word and `end` with
+    `done`. A call is said `ready` and a greeting's first frame of voice, a
+    frame is answered with `state`, and `bye` with `bye`."""
 
     def __init__(self):
         self.auth, self.paths, self.got = [], [], []
@@ -64,17 +68,31 @@ class Peer:
         self.thread.start()
         assert up.wait(5)
 
+    VOICE = b"\x02" + (1).to_bytes(4, "big") + (1).to_bytes(2, "big") + b"\x05\x00" * 480
+
     async def answer(self, ws):
         self.auth.append(ws.request.headers.get("authorization"))
         self.paths.append(ws.request.path)
+        call = False
         async for msg in ws:
             self.got.append(msg)
             if isinstance(msg, bytes):
-                await ws.send(json.dumps({"t": "words", "n": 1, "text": "hello", "final": False}))
-            elif json.loads(msg)["t"] == "hello":
+                await ws.send(json.dumps({"t": "state", "s": "hearing"}) if call
+                              else json.dumps({"t": "words", "n": 1, "text": "hello", "final": False}))
+                continue
+            m = json.loads(msg)
+            if m["t"] == "hello" and m.get("mode") == "dictate":
                 await ws.send(json.dumps({"t": "ready", "mode": "dictate", "codec": "pcm16"}))
-            elif json.loads(msg)["t"] == "end":
+            elif m["t"] == "hello":
+                call = True
+                await ws.send(json.dumps({"t": "ready", "call": "k1", "codec": "pcm16", "down_rate": 24000}))
+                await ws.send(json.dumps({"t": "utt", "utt": 1, "eos_t": None}))
+                await ws.send(self.VOICE)
+            elif m["t"] == "end":
                 await ws.send(json.dumps({"t": "done", "phrases": 1}))
+                return
+            elif m["t"] == "bye":
+                await ws.send(json.dumps({"t": "bye", "reason": "hangup"}))
                 return
 
     def stop(self):
@@ -82,15 +100,21 @@ class Peer:
         self.thread.join(5)
 
 
-def test_a_dictation_reaches_a_peer_through_the_gateway_and_a_call_does_not(tmp_path, monkeypatch):
+def test_a_dictation_and_a_call_reach_a_peer_through_the_gateway_for_a_browser_allowed_it(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
     monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.toml")
     monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
     dev, token = Config.load().add_device("browser")
+    other, other_token = Config.load().add_device("somebody else's browser")
+    # Two people on the gateway, written by hand as `people` always is; the
+    # peer is the first one's, as `fleet.add` registers it for her device.
+    path = tmp_path / "config.toml"
+    raw = tomllib.loads(path.read_text())
+    path.write_text(tomli_w.dumps({**raw, "people": {"ada": [dev.id], "bo": [other.id]}}))
     srv = Server(Config.load())
     far = Peer()
     try:
-        peer, _ = srv.peers.put({"host": "127.0.0.1", "port": far.port, "token": "gateway-credential"}, "other", None)
+        peer, _ = srv.peers.put({"host": "127.0.0.1", "port": far.port, "token": "gateway-credential"}, "other", "ada")
         hello = {"t": "hello", "v": 1, "mode": "dictate", "lang": "tr", "codecs": ["pcm16"]}
         frame = b"\x01" + b"\x00" * 8 + b"\x07" * 640
         with TestClient(srv.app) as client:
@@ -107,16 +131,48 @@ def test_a_dictation_reaches_a_peer_through_the_gateway_and_a_call_does_not(tmp_
             assert far.auth == ["Bearer gateway-credential"] and far.paths == ["/talk"]
             assert far.got == [json.dumps(hello), frame, json.dumps({"t": "end"})]
 
+            # A call, both ways: its hello, the caller's sound and the hang-up
+            # up; `ready`, the voice (binary, as it was sent) and `bye` back.
+            call = {"t": "hello", "v": 1, "kind": "chat", "chat_id": "c1", "lang": "tr", "codecs": ["pcm16"]}
             with client.websocket_connect(f"/peer/{peer.id}/talk?token={token}") as ws:
-                ws.send_text(json.dumps({"t": "hello", "v": 1, "kind": "general", "lang": "tr"}))
+                ws.send_text(json.dumps(call))
+                assert ws.receive_json() == {"t": "ready", "call": "k1", "codec": "pcm16", "down_rate": 24000}
+                assert ws.receive_json() == {"t": "utt", "utt": 1, "eos_t": None}
+                assert ws.receive_bytes() == Peer.VOICE
+                ws.send_bytes(frame)
+                assert ws.receive_json() == {"t": "state", "s": "hearing"}
+                ws.send_text(json.dumps({"t": "bye"}))
+                assert ws.receive_json() == {"t": "bye", "reason": "hangup"}
                 with pytest.raises(WebSocketDisconnect):
                     ws.receive_json()
-            assert len(far.got) == 3, "a call is not passed on"
+            assert far.auth[-1] == "Bearer gateway-credential" and far.paths == ["/talk", "/talk"]
+            assert far.got[3:] == [json.dumps(call), frame, json.dumps({"t": "bye"})]
+
+            # Somebody else's browser is not allowed that peer: neither a call
+            # nor a dictation is passed on, as `/peer/<id>/ws` passes nothing.
+            for asked in (call, hello):
+                with pytest.raises(WebSocketDisconnect) as refused:
+                    with client.websocket_connect(f"/peer/{peer.id}/talk?token={other_token}") as ws:
+                        ws.send_text(json.dumps(asked))
+                        ws.receive_json()
+                assert refused.value.code == 1008
+            with pytest.raises(WebSocketDisconnect) as refused:
+                with client.websocket_connect(f"/peer/{peer.id}/ws?token={other_token}") as ws:
+                    ws.receive_json()
+            assert refused.value.code == 1008
+            assert len(far.auth) == 2 and len(far.got) == 6, "the peer was never dialled for it"
+
+            # A first frame that is not a hello opens nothing.
+            with client.websocket_connect(f"/peer/{peer.id}/talk?token={token}") as ws:
+                ws.send_text(json.dumps({"t": "ping", "n": 1}))
+                with pytest.raises(WebSocketDisconnect):
+                    ws.receive_json()
+            assert len(far.got) == 6
 
             with client.websocket_connect(f"/peer/{peer.id}/talk?token=wrong") as ws:
                 with pytest.raises(WebSocketDisconnect) as refused:
                     ws.receive_json()
-            assert refused.value.code == 4401 and len(far.auth) == 2
+            assert refused.value.code == 4401
 
             # Revoked in the middle of a sentence: closed like its other sockets.
             with client.websocket_connect(f"/peer/{peer.id}/talk?token={token}") as ws:

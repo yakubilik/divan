@@ -3456,12 +3456,17 @@ class Server:
             log.info("device %s (%s) left peer %s (%s)", dev.name, dev.id, peer.name, peer.id)
 
     async def peer_talk(self, ws: WebSocket, peer_id: str) -> None:
-        """A browser dictating to a registered peer, relayed: its sound up, the
-        peer's words back.
+        """A browser's `/talk` to a registered peer, relayed: its sound up, the
+        peer's words and voice back. A dictation or a call, whichever its
+        `hello` asks for (docs/PROTOCOL.md, "The call").
 
-        Let in and turned away as `peer_ws` is. Only a dictation is passed on:
-        it writes words into the browser's own box. A call acts on the
-        computer, and nothing a browser runs holds one.
+        Let in and turned away as `peer_ws` is, by the same rule: the browser's
+        device must be allowed that peer (`_peer_for`). That rule already lets
+        the same browser send messages to the peer's chats and answer their
+        approvals over `/peer/<id>/ws`, so a call, which can do no more than
+        that and asks for a yes before it does the rest, adds nothing the
+        relay did not give. The peer holds the call, under this computer's
+        credential, with its own rules for what a voice may do.
         """
         dev, why = self._auth(ws)
         if why == FORGED:
@@ -3491,7 +3496,9 @@ class Server:
         async def upward() -> None:
             hello = await asyncio.wait_for(ws.receive_text(), 10)
             asked = json.loads(hello)
-            if not isinstance(asked, dict) or asked.get("mode") != "dictate":
+            # The first frame is a `hello`, as `/talk` itself insists; what it
+            # opens, a dictation or a call, is the peer's to hold.
+            if not isinstance(asked, dict) or asked.get("t") != "hello":
                 return
             await up.send(hello)
             while True:
