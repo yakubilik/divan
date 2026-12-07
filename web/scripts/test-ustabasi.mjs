@@ -454,6 +454,24 @@ group('a ticket is the steps it has to go through');
     F.stepNote({ outcome: 'ok', tries: 1 }) === ''
     && F.stepNote({ outcome: 'rejected', tries: 1 }) === 'rejected'
     && F.stepNote({ outcome: 'ok', tries: 3 }) === '3 goes');
+  // The same ticket runs on Claude and on Gemini side by side to compare
+  // them: each step says which engine and model it ran on.
+  const engines = F.flow(ticket({ status: 'done', stage: 'verifier', round: 1, steps: [
+    { stage: 'worker', round: 1, at: 1000, ended_at: 1060, outcome: 'ok', model: 'gemini-4-neon-xhigh', account: 'ultra', engine: 'gemini' },
+    { stage: 'check', round: 1, at: 1100, ended_at: 1160, outcome: 'ok' },
+    { stage: 'verifier', round: 1, at: 1200, ended_at: 1260, outcome: 'ok', model: 'claude-sonnet-5-5', account: 'main', engine: 'claude' },
+  ] }));
+  ok('a step says which engine and model it ran on, a check none',
+    eq(engines[0].steps.map(F.stepOn), ['Gemini · gemini-4-neon-xhigh', '', 'Claude · claude-sonnet-5-5']),
+    JSON.stringify(engines[0].steps.map(F.stepOn)));
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  ok('…and the ticket window draws it on the step',
+    renderToStaticMarkup(createElement(TicketChat, {
+      t: ticket({ status: 'done', stage: 'verifier', steps: [
+        { stage: 'worker', round: 1, at: 1000, ended_at: 1060, outcome: 'ok', model: 'gemini-4-neon-xhigh', engine: 'gemini' }] }),
+      tone: toneFace('done', 'green'), onClose: () => {}, onNote: async () => 'note added',
+    })).includes('Gemini · gemini-4-neon-xhigh'));
   ok('…and every state has a character in front of it, not a colour alone',
     ['done', 'running', 'stopped', 'waiting'].every((s) => !!F.STEP_MARK[s]));
 }
