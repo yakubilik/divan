@@ -4,6 +4,7 @@ import { useStore, useT } from '../store';
 import { useColors } from '../theme';
 import { Card, Icon, ProviderBadge, Radio, Skeleton, Text } from './ui';
 import type { CliAccount, Group, Project, Provider } from '../protocol';
+import { PROVIDERS, TOOL_NAMES } from '../protocol';
 
 /** The accounts a tool can actually run under: the ones signed in, and only
  *  those — the computer's own login too, when it is signed in, spelled with the
@@ -24,14 +25,11 @@ export function cliVersion(v: string | null | undefined): string {
   return m ? `cli ${m[0]}` : 'cli –';
 }
 
-/** Two cards, Claude and Codex, the chosen one with an ink border. */
+/** A card per tool, the chosen one with an ink border. */
 export function ProviderCards({ value, onChange }: { value: Provider; onChange: (p: Provider) => void }) {
   const c = useColors();
   const hostInfo = useStore((s) => s.hostInfo);
-  const opts: { id: Provider; label: string; ver: string }[] = [
-    { id: 'claude', label: 'Claude', ver: cliVersion(hostInfo?.versions.claude) },
-    { id: 'codex', label: 'Codex', ver: cliVersion(hostInfo?.versions.codex) },
-  ];
+  const opts = PROVIDERS.map((id) => ({ id, label: TOOL_NAMES[id], ver: cliVersion(hostInfo?.versions[id]) }));
   return (
     <View style={{ flexDirection: 'row', gap: 8 }}>
       {opts.map((o) => {

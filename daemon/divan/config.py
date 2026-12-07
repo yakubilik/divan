@@ -46,27 +46,34 @@ def resolve_home(env=None, home: Path | None = None) -> Path:
     return new
 
 
+# The variable that names another folder for a tool. Gemini has none: its CLI
+# is pointed at the folder *above* its own (GEMINI_CLI_HOME), so a second
+# daemon of one login shares the computer's Gemini sign-in, and each person of
+# a shared Mac is a login of their own anyway.
+NAMED_HOME = {"claude": "DIVAN_CLAUDE_HOME", "codex": "DIVAN_CODEX_HOME"}
+
+
 def machine_home(provider: str, env=None) -> Path:
     """The folder a tool keeps its own things in on this computer — its
-    instructions, skills, memory and the computer's own sign-in: ~/.claude, or
-    ~/.codex.
+    instructions, skills, memory and the computer's own sign-in: ~/.claude,
+    ~/.codex or ~/.gemini.
 
     DIVAN_CLAUDE_HOME and DIVAN_CODEX_HOME name another. Beside DIVAN_HOME that
     is what makes a second daemon a second *person's*: without them her chats
     would still read the first person's instructions and notes, and run on the
     first person's sign-in, because both daemons belong to one login."""
     env = os.environ if env is None else env
-    named = env.get("DIVAN_CLAUDE_HOME" if provider == "claude" else "DIVAN_CODEX_HOME")
+    named = env.get(NAMED_HOME.get(provider, ""))
     if named:
         return Path(named).expanduser()
-    return Path.home() / (".claude" if provider == "claude" else ".codex")
+    return Path.home() / f".{provider}"
 
 
 def machine_home_moved(provider: str, env=None) -> str | None:
     """That folder, when it was named rather than left where the tool puts it.
     The tool then has to be told, as it is for an account that was added."""
     env = os.environ if env is None else env
-    if env.get("DIVAN_CLAUDE_HOME" if provider == "claude" else "DIVAN_CODEX_HOME"):
+    if env.get(NAMED_HOME.get(provider, "")):
         return str(machine_home(provider, env).resolve())
     return None
 
