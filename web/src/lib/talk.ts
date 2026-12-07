@@ -26,15 +26,16 @@ const READY_MS = 5000;
  *  four seconds, counted from the last thing it said. */
 const END_MS = 4000;
 
-/** One frame as it goes up: `0x01 | u32 seq | u32 t_ms | pcm16 little-endian`. */
-export function packFrame(seq: number, frame: Int16Array): ArrayBuffer {
+/** One frame as it goes up: `0x01 | u32 seq | u32 t_ms | pcm16 little-endian`.
+ *  A dictation sends every frame it cuts, so by default frame 1 began at 0
+ *  and the number of one is also the time of it; a call skips the frames
+ *  heard while it is muted or redialling, and says when each was heard. */
+export function packFrame(seq: number, frame: Int16Array, tMs = (seq - 1) * FRAME_MS): ArrayBuffer {
   const out = new ArrayBuffer(9 + frame.length * 2);
   const v = new DataView(out);
   v.setUint8(0, 1);
   v.setUint32(1, seq);
-  // The capture clock: frame 1 began at 0. Frames are cut back to back, so
-  // the number of one is also the time of it.
-  v.setUint32(5, (seq - 1) * FRAME_MS);
+  v.setUint32(5, tMs);
   for (let i = 0; i < frame.length; i++) v.setInt16(9 + i * 2, frame[i], true);
   return out;
 }

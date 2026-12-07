@@ -233,6 +233,10 @@
 .dv-ticket>main>section[data-human]{max-width:560px}
 .dv-ticket-title{margin:12px 0 0;font-size:28px;line-height:34px;font-weight:600;letter-spacing:-0.025em}
 .dv-ticket-body{margin-top:10px;font-size:15px;line-height:23px;color:var(--ink-2)}
+/* Every block says what it is, as on the item over the board: Description over
+   the words, and Details at the top of the side column's box. */
+.dv-ticket-head{margin:20px 0 0;font-size:13px;line-height:18px;font-weight:600;color:var(--ink)}
+.dv-ticket-head+.dv-ticket-body{margin-top:6px}
 .dv-writable{appearance:none;display:block;width:100%;text-align:left;background:transparent;border:0;padding:0;margin:0;font:inherit;color:inherit;cursor:text;white-space:pre-wrap;word-break:break-word;border-radius:6px}
 .dv-writable[data-empty="true"]{color:var(--ink-3)}
 .dv-writing{display:block;width:100%;box-sizing:border-box;margin:0;font:inherit;color:var(--ink);background:var(--hairline);border:1px solid var(--glass-edge);border-radius:10px;padding:6px 8px;outline:0;resize:none;overflow:hidden}
@@ -261,6 +265,7 @@
 .dv-side{border-radius:var(--radius-lg);padding:6px 18px}
 .dv-side-row{display:flex;align-items:center;gap:8px;min-height:44px;border-top:1px solid var(--hairline);font-size:13px;line-height:18px}
 .dv-side-row:first-child{border-top:0}
+.dv-side-head{margin:0;padding:12px 0 10px;font-size:13px;line-height:18px;font-weight:600;color:var(--ink)}
 .dv-side-row .l{flex:1;color:var(--ink-3)}
 .dv-side-row .v{color:var(--ink)}
 .dv-side-row .dv-meta.v{color:var(--ink)}
@@ -635,7 +640,12 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 /* The page is the token's colour, as drawn, under the top line too: index.html
    paints #root in the browser's own, which no class outranks. */
 #root:has([data-board-screen]){background:var(--canvas)}
-.dv-cb{flex:1;min-width:0;min-height:0;display:flex;color:var(--ink)}
+/* Kanban's three surfaces, each a step off the one under it: the page, a lane,
+   a card on it, and the card under the pointer. At night a step is lighter; by
+   day the lane is a step darker than the page, so the card is lighter than both,
+   and no darker than keeps --ink-3 on it at 4.5:1. */
+.dv-cb{flex:1;min-width:0;min-height:0;display:flex;color:var(--ink);--lane:var(--glass-1);--lane-card:var(--glass-2);--lane-card-hover:#303135}
+.dv-root[data-theme="light"] .dv-cb{--lane:#e9e9e6;--lane-card:var(--glass-1);--lane-card-hover:var(--glass-2)}
 :where(.dv-cb) button{appearance:none;font-family:inherit;cursor:pointer}
 :where(.dv-cb) :is(h1,h2,h3,p){margin:0}
 .dv-cb-projects{flex:0 0 220px;box-sizing:border-box;min-height:0;overflow-y:auto;padding:20px 12px 24px 20px;display:flex;flex-direction:column;gap:2px}
@@ -694,22 +704,25 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 .dv-cb-head h2{font-size:13px;font-weight:600}
 .dv-cb-head .n{font:400 11.5px/1 var(--font-mono);color:var(--ink-3)}
 .dv-cb-head button{margin-left:auto;width:26px;height:26px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink-3);display:grid;place-items:center}
-.dv-cb-head button:hover{background:var(--glass-1);color:var(--ink)}
+.dv-cb-head button:hover{background:var(--hairline);color:var(--ink)}
 .dv-cb-cancelled{flex:none;box-sizing:border-box;height:34px;padding:0 14px;border:1px dashed var(--hairline);border-radius:var(--radius-pill);background:transparent;display:flex;align-items:center;justify-content:center;gap:8px;font-size:13px;color:var(--ink-3)}
 .dv-cb-cancelled:hover{color:var(--ink)}
 .dv-cb-cancelled[aria-expanded="true"] svg{transform:rotate(180deg)}
 
-/* Kanban: the columns side by side, each its own scroller. A scroller's bar
-   stands in the gap beside it, so a column is as wide with one as without. */
-.dv-cb-kanban{flex:1;min-height:0;overflow-x:auto;overflow-y:hidden;padding:2px 12px 0 2px;margin:-2px -12px 0 -2px}
-.dv-cb-kanban .cols{height:100%;min-width:1040px;display:grid;grid-template:minmax(0,1fr) / repeat(4,minmax(0,1fr));gap:16px}
-.dv-cb-col{min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px}
-.dv-cb-col .dv-cb-head{height:34px}
-.dv-cb-col .cards{flex:1;min-height:0;overflow-y:auto;scrollbar-gutter:stable;margin:0 -12px 0 -2px;padding:2px 2px 32px}
-@supports not selector(::-webkit-scrollbar){.dv-cb-col .cards{scrollbar-width:none;margin-right:-2px}}
+/* Kanban: the columns side by side, each a lane: a panel one step off the page,
+   the whole height of the board whether it holds a card or none, with its head
+   at the top and its cards scrolling inside it. A lane's bar stands in its own
+   right edge, in the room its left edge leaves the cards, so the cards sit in
+   the middle of it with a bar or without. */
+.dv-cb-kanban{flex:1;min-height:0;overflow-x:auto;overflow-y:hidden;padding-bottom:16px}
+.dv-cb-kanban .cols{height:100%;min-width:1040px;display:grid;grid-template:minmax(0,1fr) / repeat(4,minmax(0,1fr));gap:12px}
+.dv-cb-col{min-width:0;min-height:0;box-sizing:border-box;display:flex;flex-direction:column;gap:2px;padding-top:6px;border-radius:var(--radius-lg);background:var(--lane)}
+.dv-cb-col .dv-cb-head{height:40px;padding:0 8px 0 16px}
+.dv-cb-col .cards{flex:1;min-height:0;overflow-y:auto;scrollbar-gutter:stable;padding:2px 2px 12px 12px}
+@supports not selector(::-webkit-scrollbar){.dv-cb-col .cards{scrollbar-width:none;padding-right:12px}}
 .dv-cb-col .stack{display:flex;flex-direction:column;gap:10px}
 .dv-cb-col .dv-cb-cancelled{width:100%;margin:10px 0}
-.dv-cb-card{position:relative;border-radius:var(--radius-md);background:var(--glass-1);box-shadow:0 0 0 1px var(--glass-edge);padding:16px}
+.dv-cb-card{position:relative;border-radius:var(--radius-md);background:var(--lane-card);box-shadow:0 0 0 1px var(--glass-edge);padding:16px}
 .dv-cb-card .ref{height:18px;display:flex;align-items:center;justify-content:space-between;font:500 11.5px/18px var(--font-mono);color:var(--ink-3)}
 .dv-cb-card h3{margin-top:6px;font-size:14px;line-height:20px;font-weight:500;overflow-wrap:anywhere}
 .dv-cb-card .props{margin-top:16px;display:flex;align-items:center;gap:8px;min-height:26px}
@@ -742,7 +755,8 @@ a.dv-wg-row:hover{background:var(--dv-s2)}
 .dv-cb [data-item] h3 a:focus-visible::after{outline:2px solid var(--focus);outline-offset:2px}
 .dv-cb-row h3 a:focus-visible::after{outline-offset:-2px}
 @media (min-width:721px){.dv-cb [data-item] :is(.needs,.label,.dv-cb-disc,[data-who]){position:relative;z-index:1}}
-.dv-cb-card:hover,.dv-cb-row:hover{background:var(--glass-2)}
+.dv-cb-card:hover{background:var(--lane-card-hover)}
+.dv-cb-row:hover{background:var(--glass-2)}
 .dv-cb-row:first-child{border-top-left-radius:var(--radius-md);border-top-right-radius:var(--radius-md)}
 .dv-cb-row:last-child{border-bottom-left-radius:var(--radius-md);border-bottom-right-radius:var(--radius-md)}
 
@@ -810,16 +824,21 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-peek .main{flex:1;min-width:0;box-sizing:border-box;padding:24px 28px 20px;display:flex;flex-direction:column;gap:20px}
 .dv-cb-peek .top{display:contents}
 .dv-cb-peek h1{flex:none;font-size:22px;line-height:1.3;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
-.dv-cb-peek .words{flex:0 1 auto;min-height:0;overflow-y:auto;margin:-10px -2px -2px;padding:2px;display:flex;flex-direction:column;gap:12px}
+/* Every block says what it is: Description, Details and Activity are headings
+   of one size, and the words give way to the activity under their own. */
+.dv-cb-peek :is(.description,.activity,.details) h2{flex:none;font-size:14px;line-height:20px;font-weight:600}
+.dv-cb-peek .description{flex:0 1 auto;min-height:0;margin-top:-4px;display:flex;flex-direction:column;gap:6px}
+.dv-cb-peek .words{flex:0 1 auto;min-height:0;overflow-y:auto;margin:-2px;padding:2px;display:flex;flex-direction:column;gap:12px}
 .dv-cb-peek .words>*{flex:none}
 .dv-cb-peek .words:empty{display:none}
+.dv-cb-peek .none{font-size:14.5px;line-height:1.6;color:var(--ink-3)}
 .dv-cb-peek .said{font-size:14.5px;line-height:1.6;color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
 .dv-cb-peek .said a{display:inline;color:var(--ink);text-decoration:underline;text-underline-offset:2px}
 .dv-cb-peek .agent summary{width:fit-content;display:flex;align-items:center;gap:6px;list-style:none;font-size:13px;line-height:20px;font-weight:500;color:var(--ink-3);cursor:pointer}
 .dv-cb-peek .agent summary::-webkit-details-marker{display:none}
 .dv-cb-peek .agent summary:hover{color:var(--ink)}
 .dv-cb-peek .agent[open] summary svg{transform:rotate(90deg)}
-.dv-cb-peek .agent h2{margin:12px 0 4px;font-size:12px;line-height:16px;font-weight:500;color:var(--ink-3)}
+.dv-cb-peek .agent h3{margin:12px 0 4px;font-size:12px;line-height:16px;font-weight:500;color:var(--ink-3)}
 .dv-cb-peek .agent :is(.said,li){font-size:13.5px;line-height:1.55;color:var(--ink-2);overflow-wrap:anywhere}
 .dv-cb-peek .agent ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
 
@@ -834,7 +853,6 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 
 /* what happened */
 .dv-cb-peek .activity{flex:1 1 0;min-height:clamp(120px,20vh,200px);display:flex;flex-direction:column;gap:8px}
-.dv-cb-peek .activity h2{flex:none;font-size:14px;line-height:20px;font-weight:600}
 .dv-cb-peek .log{position:relative;flex:1;min-height:0;border:solid var(--glass-edge);border-width:1px 0}
 .dv-cb-peek .lines{position:absolute;inset:0;overflow-y:auto;overflow-anchor:none}
 .dv-cb-peek .lines:focus-visible{outline-offset:-2px}
@@ -863,11 +881,13 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 .dv-cb-peek .say .dv-btn{flex:none;padding:0 14px;font-size:13px}
 .dv-cb-peek .say .dv-btn:disabled{opacity:.45;cursor:default}
 
-/* the properties */
-.dv-cb-peek .side{flex:none;width:236px;box-sizing:border-box;overflow-y:auto;padding:22px 16px 20px 20px;border-left:1px solid var(--glass-edge);display:flex;flex-direction:column;gap:12px}
-.dv-cb-peek dl{margin:0;display:flex;flex-direction:column;gap:6px}
+/* the properties: a box headed Details, a label and its value on each row */
+.dv-cb-peek .side{flex:none;width:280px;box-sizing:border-box;overflow-y:auto;padding:24px 20px 20px 0;display:flex;flex-direction:column;gap:12px}
+.dv-cb-peek .details{flex:none;border:1px solid var(--hairline);border-radius:var(--radius-md)}
+.dv-cb-peek .details h2{padding:12px 16px;border-bottom:1px solid var(--hairline)}
+.dv-cb-peek dl{margin:0;padding:8px 10px 10px 16px;display:flex;flex-direction:column;gap:4px}
 .dv-cb-peek .property{display:flex;gap:8px}
-.dv-cb-peek dt{flex:none;width:68px;font-size:13px;line-height:32px;color:var(--ink-3)}
+.dv-cb-peek dt{flex:none;width:76px;font-size:13px;line-height:32px;color:var(--ink-3)}
 .dv-cb-peek dd{flex:1;min-width:0;min-height:32px;margin:0;display:flex;align-items:center;gap:8px}
 .dv-cb-peek dd>.needs{margin-left:auto}
 .dv-cb-peek .value{min-width:0;display:flex;align-items:center;gap:8px;padding-left:8px;font-size:13px;line-height:20px}
@@ -882,7 +902,7 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
 
 @media (max-height:740px){
   .dv-cb-peek .top{flex:0 1 auto;min-height:0;overflow-y:auto;margin:-2px;padding:2px;display:flex;flex-direction:column;gap:20px}
-  .dv-cb-peek .words{flex:none}
+  .dv-cb-peek :is(.description,.words){flex:none}
 }
 @media (max-width:860px){
   .dv-cb{flex-direction:column}
@@ -904,9 +924,10 @@ button.dv-cb-chip:hover,button.dv-cb-chip[aria-expanded="true"]{background:var(-
   .dv-cb-peek .body{flex-direction:column;overflow-y:auto}
   .dv-cb-peek .main{flex:none;width:100%;min-height:calc(100% - 48px);padding:16px 16px 12px;gap:14px}
   .dv-cb-peek .top{display:contents}
-  .dv-cb-peek .words{flex:none;margin-top:-6px}
+  .dv-cb-peek :is(.description,.words){flex:none}
+  .dv-cb-peek .description{margin-top:0}
   .dv-cb-peek .activity{flex:1 0 300px}
-  .dv-cb-peek .side{width:100%;overflow:visible;padding:12px 16px;border:solid var(--glass-edge);border-width:1px 0 0}
+  .dv-cb-peek .side{width:100%;overflow:visible;padding:4px 16px 16px}
   .dv-cb-peek .said a{min-height:0;min-width:0}
 }
 @media (prefers-reduced-motion:reduce){.dv-cb *{transition:none!important}}

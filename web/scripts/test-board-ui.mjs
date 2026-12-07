@@ -23,6 +23,14 @@ const picture = async (name) => {
 const say = (v) => JSON.stringify(v);
 const same = (a, c) => say(a) === say(c);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** How far apart two computed colours are: the smallest step of the three
+ *  channels, so every one of them has moved at least that far. */
+const apart = (a, c) => {
+  const [x, y] = [a, c].map((v) => (String(v).match(/[\d.]+/g) ?? []).map(Number));
+  return Math.min(...[0, 1, 2].map((i) => Math.abs(x[i] - y[i])));
+};
+/** A step a person sees between two surfaces of the board, on either theme. */
+const STEP = 8;
 
 // ── reading the page, and a hand on it ──────────────────────────────────────
 
@@ -61,7 +69,12 @@ const drag = async (id, to, part = 0.2) => {
   const held = await lifted;
   if (held) {
     for (const t of ['dragEnter', 'dragOver', 'dragOver']) { await b.page('Input.dispatchDragEvent', { type: t, ...target, data: held.data }); await wait(60); }
-    drag.over = { places: await places(), aim: await b.evaluate(`return !!document.querySelector('[data-aim]');`) };
+    drag.over = { places: await places(), aim: await b.evaluate(`return !!document.querySelector('[data-aim]');`),
+      // The aim line, and the lane it is drawn on.
+      line: await b.evaluate(`const el = document.querySelector('[data-aim]');
+        if (!el) return null;
+        const line = getComputedStyle(el, el.dataset.aim === 'after' ? '::after' : '::before');
+        return { colour: line.backgroundColor, height: line.height, lane: getComputedStyle(el.closest('section')).backgroundColor };`) };
     await b.page('Input.dispatchDragEvent', { type: 'drop', ...target, data: held.data });
   }
   await b.page('Input.dispatchMouseEvent', { type: 'mouseReleased', ...target, button: 'left', clickCount: 1 });
@@ -135,8 +148,9 @@ try {
           }
         }
         const token = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; document.querySelector('.dv-cb').append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+        // A card is a step up from its lane; the list's box of rows is the plain card surface.
         const face = document.querySelector('.dv-cb-card, .dv-cb-list .stack');
-        if (getComputedStyle(face).backgroundColor !== token('--glass-1')) bad.push('a card is not the token');
+        if (getComputedStyle(face).backgroundColor !== token(${say(layout === 'kanban' ? '--lane-card' : '--glass-1')})) bad.push('a card is not the token');
         if (getComputedStyle(document.getElementById('root')).backgroundColor !== token('--canvas')) bad.push('the page is not the token');
         return bad.map((x) => ${say(`${theme} ${layout}: `)} + x);`));
     }
@@ -159,6 +173,69 @@ try {
     same(says, { words: ['QUI-66', 'Harden the identity layer: cookie prefix, CSRF check, MFA proof', 'identity', '</>'],
       asks: [true, 1], waits: [true, 1], runs: [false, 0], before: false, after: true, review: true,
       heads: ['Backlog 5', 'Queued 4', 'In progress 3', 'Done 2'] }), say(says));
+
+  console.log('── the lanes');
+  /** Every kanban column: its colour against the page and against its cards,
+   *  whether it is the board's whole height, and whether its head and cards are
+   *  inside it. */
+  const lanes = () => b.evaluate(`
+    const box = (el) => el.getBoundingClientRect();
+    const cols = box(document.querySelector('.dv-cb-kanban .cols'));
+    return [...document.querySelectorAll('.dv-cb-col')].map((s) => {
+      const r = box(s), st = getComputedStyle(s), head = box(s.querySelector('.dv-cb-head')), cards = box(s.querySelector('.cards'));
+      const inside = (x) => x.left >= r.left && x.right <= r.right && x.top >= r.top && x.bottom <= r.bottom + 0.5;
+      return {
+        state: s.dataset.state, colour: st.backgroundColor, round: parseFloat(st.borderTopLeftRadius),
+        tall: Math.abs(r.top - cols.top) < 1 && Math.abs(r.bottom - cols.bottom) < 1 && r.height > 300,
+        head: inside(head) && head.top - r.top < 12 && box(s.querySelector('.dv-cb-head > :first-child')).left - r.left >= 8,
+        cards: inside(cards) && [...s.querySelectorAll('.dv-cb-card')].every((c) => { const x = box(c); return x.left >= r.left + 8 && x.right <= r.right - 8; }),
+        card: [...s.querySelectorAll('.dv-cb-card')].map((c) => getComputedStyle(c).backgroundColor),
+      };
+    });`);
+  const page = () => b.evaluate(`return getComputedStyle(document.getElementById('root')).backgroundColor;`);
+  /** What is wrong with the lanes as drawn: each a rounded panel a clear step
+   *  off the page, the board's whole height, with its head and its cards inside
+   *  it, and its cards a clear step off it. */
+  const laneFaults = async (where) => {
+    const [all, ground] = [await lanes(), await page()];
+    const bad = all.length === 4 ? [] : [`${all.length} lanes`];
+    for (const l of all) {
+      if (!/^rgb\(/.test(l.colour) || apart(l.colour, ground) < STEP) bad.push(`${l.state} is ${l.colour} on a page of ${ground}`);
+      if (l.round < 12) bad.push(`${l.state} has square corners`);
+      if (!l.tall) bad.push(`${l.state} is not the board's height`);
+      if (!l.head || !l.cards) bad.push(`${l.state}: ${l.head ? '' : 'the head'} ${l.cards ? '' : 'the cards'} outside it`);
+      for (const c of l.card) if (apart(c, l.colour) < STEP) bad.push(`${l.state}: a card of ${c} on ${l.colour}`);
+    }
+    return bad.map((x) => `${where}: ${x}`);
+  };
+  /** A card under the pointer, against its lane and against how it was. */
+  const hover = async (id) => {
+    const at = await b.evaluate(`const r = document.querySelector('[data-item="${id}"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 12 };`);
+    const read = `const el = document.querySelector('[data-item="${id}"]'); return [getComputedStyle(el).backgroundColor, getComputedStyle(el.closest('section')).backgroundColor];`;
+    const [rest] = await b.evaluate(read);
+    await b.page('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    await wait(120);
+    const [under, lane] = await b.evaluate(read);
+    await b.page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 4, y: 4 });
+    await wait(60);
+    return { fromLane: apart(under, lane), changed: under !== rest };
+  };
+  const laneBad = [];
+  const looks = {};
+  for (const theme of ['dark', 'light']) {
+    await b.cold('/board', { theme });
+    laneBad.push(...await laneFaults(theme));
+    looks[theme] = await b.evaluate(`
+      const amber = (() => { const i = document.createElement('i'); i.style.color = 'var(--amber)'; document.querySelector('.dv-cb').append(i); const c = getComputedStyle(i).color; i.remove(); return c; })();
+      const el = document.querySelector('[data-item=i66]');
+      return { amber, edge: getComputedStyle(el).boxShadow, lane: getComputedStyle(el.closest('section')).backgroundColor };`);
+    looks[theme].hover = await hover('i62');
+  }
+  const edges = Object.entries(looks).filter(([, l]) => !l.edge.includes(l.amber) || apart(l.amber, l.lane) < 40 || l.hover.fromLane < STEP || !l.hover.changed);
+  ok('every column is a lane, a rounded panel a clear step off the page in both themes, the board’s whole height, with its head and cards inside it',
+    !laneBad.length, laneBad.join('\n    '));
+  ok('…and the cards on it stand out from it: at rest, under the pointer, and with the amber edge of one that needs somebody',
+    !edges.length, say(looks));
 
   console.log('── the queue moves an item');
   await b.cold('/board');
@@ -194,10 +271,11 @@ try {
     same(liftable, ['i67', 'i65']) && same(others, [false, false]) && !(await asked('board.item.move')).length, say({ liftable, others }));
   const lifted = await drag('i67', '[data-item="i60"]');
   const landed = await columns();
-  ok('…and their own goes where it is let go, with nothing moving until it is',
-    lifted && drag.over.aim && !moved(start, drag.over.places).length && same(landed.queued, ['i62', 'i61', 'i67', 'i60', 'i59'])
+  const aimed = drag.over?.line;
+  ok('…and their own goes where it is let go, with nothing moving until it is, along a line that stands out from the lane',
+    lifted && drag.over.aim && !!aimed && apart(aimed.colour, aimed.lane) >= 40 && aimed.height === '2px' && !moved(start, drag.over.places).length && same(landed.queued, ['i62', 'i61', 'i67', 'i60', 'i59'])
     && same(await asked('board.item.move'), [{ item_id: 'i67', column: 'queued', position: 2 }]),
-    say({ lifted, over: moved(start, drag.over?.places ?? {}), queued: landed.queued, sent: await asked('board.item.move') }));
+    say({ lifted, aimed, over: moved(start, drag.over?.places ?? {}), queued: landed.queued, sent: await asked('board.item.move') }));
   await wait(400);
   const [stood, order] = [await places(), await columns()];
   await b.evaluate('window.__board.refusing = true;');
@@ -206,6 +284,25 @@ try {
   ok('a refused drop puts the card back where it was, and moves nothing else',
     (await asked('board.item.move')).length === 2 && same(await columns(), order) && !moved(stood, await places()).length,
     say({ now: await columns(), moved: moved(stood, await places()) }));
+
+  // A lane with nothing in it is still a lane, and a card let go anywhere in it,
+  // far below where its first card would be, lands there.
+  await b.cold('/board', { theme: 'light' });
+  await b.evaluate(`for (const ref of ['QUI-66', 'QUI-68', 'QUI-58']) window.__board.put(ref, { column: 'done' });`);
+  const emptied = await b.evaluate(`const t0 = performance.now(), any = () => document.querySelector('section[data-state=in_progress] [data-item]');
+    while (performance.now() - t0 < 6000 && any()) await new Promise((r) => setTimeout(r, 50));
+    return !any();`);
+  const bare = (await lanes()).find((l) => l.state === 'in_progress');
+  const bareBad = await laneFaults('empty');
+  await picture('board-empty-lane-light');
+  const into = await drag('i67', 'section[data-state=in_progress]', 0.75);
+  const inEmpty = drag.over?.line;
+  await wait(300);
+  ok('an empty column is still a lane the board’s whole height, and a card let go low down in it lands in it',
+    emptied && bare?.tall && !bareBad.length && into && !!inEmpty && apart(inEmpty.colour, inEmpty.lane) >= 40
+    && same((await columns()).in_progress, ['i67'])
+    && same((await asked('board.item.move')), [{ item_id: 'i67', column: 'in_progress', position: 0 }]),
+    say({ emptied, bare, bareBad, into, inEmpty, now: await columns(), sent: await asked('board.item.move') }));
 
   console.log('── quick create');
   await b.cold('/board', { theme: 'light', fixture: 'long' });
@@ -326,6 +423,23 @@ try {
   ok('Filters and Display are as they were after a reload',
     same(chosen, { ice_box: ['i63'], queued: ['i61'], in_progress: ['i66', 'i68'], done: ['i48'], labels: 0, set: true })
     && same(await shows(), chosen), say({ chosen, after: await shows() }));
+
+  console.log('── the phone');
+  await b.size(390, true);
+  const narrow = [];
+  for (const theme of ['dark', 'light']) {
+    await b.cold('/board', { theme });
+    narrow.push(...await laneFaults(`${theme} phone`));
+    await picture(`board-phone-${theme}`);
+  }
+  await click('.dv-cb-tab:last-child');
+  await wait(900);
+  const rows = await b.evaluate(`return { rows: document.querySelectorAll('.dv-cb-list .dv-cb-row').length, lanes: document.querySelectorAll('.dv-cb-col').length,
+    wide: document.querySelector('.dv-cb-list').scrollWidth > innerWidth };`);
+  await picture('board-list-phone-light');
+  await b.size(1440, false);
+  ok('at a phone’s width the lanes are the same lanes, scrolled sideways, and the list is still rows',
+    !narrow.length && same(rows, { rows: 14, lanes: 0, wide: true }), narrow.concat(say(rows)).join('\n    '));
 
   const problems = b.drain();
   ok('no console errors on the way', !problems.length, problems.join('\n    '));
