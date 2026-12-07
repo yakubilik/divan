@@ -27,6 +27,7 @@ import type { WorkLayout } from './screens/Work';
 import { Composer } from './components/Composer';
 import { Onboarding } from './screens/Onboarding';
 import { useFleet, onAnyEvent, onAnyStatus, pickedKey, pokeAll, putChat } from './lib/fleet';
+import { HandoverSheet, HO_TITLE, reasonOf, where as pageAt } from './components/Handover';
 import { live, useAnswered } from './lib/first-pass';
 import { project as projectIn, useDivanView } from './lib/divan';
 import { idOf } from './lib/sessions';
@@ -51,6 +52,9 @@ import { draftChoices, draftKey, useDrafts } from './lib/drafts';
 import type { BoardItem, Chat } from './lib/protocol';
 
 interface Selection { hostKey: string; chatId: string }
+
+/** A handover open in a chat, on one computer (App's `hands`). */
+interface Hand { hostKey: string; id: string; chatId: string; reason: string; place: string }
 
 export function App() {
   // A language pack arriving for the first time re-renders the panel in it.
@@ -710,6 +714,43 @@ export function App() {
 
   const blocking = pending.find((p) => p.danger) ?? null;
 
+  // Handovers from every paired computer (captcha.py): an agent's browser
+  // waiting on the person's hands in a chat nobody has open used to time out
+  // unseen. The phone is pushed one that is never muted; here it comes up
+  // over the screen as a dangerous approval does, unless its chat is the one
+  // being read (its card is right there), and a hidden tab gets a browser
+  // notification. A computer that comes online is asked what is open, so a
+  // panel opened late still sees one.
+  const [hands, setHands] = useState<Hand[]>([]);
+  const handsAway = useRef(new Set<string>());
+  const openRef = useRef(open);
+  openRef.current = open;
+  useEffect(() => {
+    const hand = (hostKey: string, d: any): Hand => ({
+      hostKey, id: String(d.id), chatId: String(d.chat_id), reason: d.reason ?? 'captcha', place: pageAt(d.url, d.title),
+    });
+    const offEvents = onAnyEvent((key, ev) => {
+      const d: any = ev.data;
+      if (ev.event !== 'captcha' || !d?.id || !d.chat_id) return;
+      if (d.what !== 'open') { setHands((q) => q.filter((h) => h.id !== d.id)); return; }
+      setHands((q) => (q.some((h) => h.id === d.id) ? q : [...q, hand(key, d)]));
+      if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const shown = new Notification(t(HO_TITLE[reasonOf(d.reason)]), { body: pageAt(d.url, d.title), tag: `handover-${d.id}` });
+        shown.onclick = () => { window.focus(); openRef.current(key, d.chat_id); shown.close(); };
+      }
+    });
+    const offStatus = onAnyStatus((key, status) => {
+      if (status !== 'online') return;
+      useFleet.getState().call<{ handovers?: any[] }>(key, 'handover.list', {}).then((r) => {
+        const open = (r?.handovers ?? []).filter((h) => h?.id && h.chat_id && h.state === 'open');
+        setHands((q) => [...q.filter((h) => h.hostKey !== key), ...open.map((h) => hand(key, h))]);
+      }).catch(() => { /* a computer from before handovers */ });
+    });
+    return () => { offEvents(); offStatus(); };
+  }, []);
+  const handing = blocking ? null : hands.find((h) => !handsAway.current.has(h.id)
+    && !(reading && reading.hostKey === h.hostKey && reading.chatId === h.chatId)) ?? null;
+
   // Escape closes the chat held over terminal mode — but only when it is the
   // topmost thing. A field sheet or an approval opened from inside it gets the
   // key first, and taking the chat out from under them would answer a question
@@ -1248,6 +1289,17 @@ export function App() {
             setPending((q) => q.filter((p) => p.requestId !== blocking.requestId));
           }}
         />
+      )}
+
+      {handing && (
+        <HandoverSheet key={handing.id} hostKey={handing.hostKey} id={handing.id} reason={handing.reason}
+          subtitle={[fleet.hosts[handing.hostKey]?.chats.find((c) => c.id === handing.chatId)?.title, handing.place,
+                     fleet.hosts[handing.hostKey]?.info?.name].filter(Boolean).join(' · ')}
+          onOpenChat={() => open(handing.hostKey, handing.chatId)}
+          onClose={() => {
+            handsAway.current.add(handing.id);
+            setHands((q) => q.filter((h) => h.id !== handing.id));
+          }} />
       )}
 
       {field && chat && sel && (

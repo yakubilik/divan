@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { PanResponder, PixelRatio, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { PanResponder, PixelRatio, type GestureResponderEvent, type LayoutChangeEvent,
+         type TextInput, type TextInputProps } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { client } from './ws';
-import { capPoints, type CapPoint } from './captcha';
+import { capPoints, inputQueue, keyboardAfter, typedActions, type CapPoint } from './captcha';
 
 /** The live half of a handover (daemon captcha.py, docs/PROTOCOL.md
  *  *Handovers*), shared by the card in the chat (components/handover.tsx)
@@ -21,7 +23,15 @@ import { capPoints, type CapPoint } from './captcha';
  *  on a phone that was sent that very picture a moment ago.
  *
  *  `rpc` is the request family: `handover` for a card (only a daemon that
- *  writes handover events has one), `captcha` for the older full screen. */
+ *  writes handover events has one), `captcha` for the older full screen.
+ *
+ *  Typing is live: the keyboard types into a field nobody sees (`keys`, drawn
+ *  by the view), and each key goes to the page as it is pressed, Backspace and
+ *  Enter included, with no box and no Send in between (captcha.ts
+ *  `typedActions`). On a sign-in or a code page the keyboard follows the page
+ *  after a tap or an Enter, as in a phone's own browser: up once a frame
+ *  shows a field with the focus, away when none has it. On a captcha, where
+ *  most taps are on pictures, `type()` brings it up, and puts it away. */
 
 const TAP_SLOP = 8;
 
@@ -51,6 +61,15 @@ export interface HandoverView {
   onLayout: (e: LayoutChangeEvent) => void;
   send: (actions: any[]) => void;
   finish: (cancel: boolean) => void;
+  /** Spread on a hidden TextInput inside the view: what the keyboard types. */
+  keys: TextInputProps & { ref: RefObject<TextInput | null> };
+  /** The hidden TextInput's key: a new field each time the page's field
+   *  turns into a password field or out of one. */
+  field: string;
+  /** Opens the keyboard, or puts it away when it is up. */
+  type: () => void;
+  /** Types what is on the clipboard: a hidden field has no menu to paste from. */
+  paste: () => void;
 }
 
 export function useHandover(o: {
@@ -71,6 +90,11 @@ export function useHandover(o: {
   const endedRef = useRef(false);
   const frameRef = useRef<HandoverFrame | null>(null);
   const boxRef = useRef<{ w: number; h: number } | null>(null);
+  const keysRef = useRef<TextInput | null>(null);
+  // A tap or an Enter on a sign-in or a code page, waiting for a frame to
+  // say what the page made of it.
+  const asked = useRef<{ frame: number; at: number } | null>(null);
+  const openRef = useRef(() => {});
   const onEnd = useRef(o.onEnd);
   onEnd.current = o.onEnd;
   const errorText = useRef(o.errorText);
@@ -101,6 +125,11 @@ export function useHandover(o: {
             frameRef.current = f;
             setFrame(f);
             setError(null);
+            // The keyboard follows the page after a tap or an Enter.
+            const next = asked.current && keyboardAfter(asked.current, f, Date.now());
+            if (next) asked.current = null;
+            if (next === 'open' && !keysRef.current?.isFocused()) openRef.current();
+            if (next === 'close') keysRef.current?.blur();
           }
         } catch (e: any) {
           if (gone) return;
@@ -121,10 +150,10 @@ export function useHandover(o: {
     if (ev.event === 'captcha' && ev.data?.id === id && ev.data?.what === 'closed') end(ev.data.state);
   }), [id, end]);
 
-  const send = useCallback((actions: any[]) => {
-    client.call(`${rpc}.input`, { id, actions, frame: frameRef.current?.frame })
-      .catch((e: any) => setError(errorText.current(e)));
-  }, [id, rpc]);
+  const queue = useMemo(() => inputQueue(
+    (actions, frame) => client.call(`${rpc}.input`, { id, actions, frame }),
+    (e: any) => setError(errorText.current(e))), [id, rpc]);
+  const send = useCallback((actions: any[]) => queue(actions, frameRef.current?.frame), [queue]);
 
   const finish = useCallback((cancel: boolean) => {
     client.call(`${rpc}.finish`, { id, cancel }).catch(() => {});
@@ -141,6 +170,64 @@ export function useHandover(o: {
 
   const sendRef = useRef(send);
   sendRef.current = send;
+
+  // What the hidden field holds: the keys typed since the field on the page
+  // was tapped, so the next change can be told apart from them. Emptied with
+  // the field, on every tap, on Enter and whenever it gains the focus (iOS
+  // empties a password field that is typed into again after a pause, and
+  // that must not read as Backspaces).
+  const typed = useRef('');
+  const clearKeys = useCallback(() => { typed.current = ''; keysRef.current?.clear(); }, []);
+  const open = useCallback(() => { clearKeys(); keysRef.current?.focus(); }, [clearKeys]);
+  openRef.current = open;
+  const type = useCallback(() => {
+    if (keysRef.current?.isFocused()) keysRef.current.blur();
+    else open();
+  }, [open]);
+  // A password field on the page is typed through a password field here, and
+  // iOS empties one that has just become so at its next key: letters still
+  // on their way as that happened would reach the page twice. So it is a new
+  // field each time the page's turns into a password field or out of one
+  // (`field`, the TextInput's key), with the keyboard kept up if it was.
+  const field = frame?.focus?.secret ? 'secret' : 'plain';
+  const shownField = useRef(field);
+  const refocus = useRef(false);
+  if (shownField.current !== field) {
+    shownField.current = field;
+    refocus.current = !!keysRef.current?.isFocused();
+  }
+  useEffect(() => {
+    typed.current = '';
+    if (refocus.current) { refocus.current = false; keysRef.current?.focus(); }
+  }, [field]);
+  const keys = useMemo(() => ({
+    ref: keysRef,
+    onFocus: clearKeys,
+    onChangeText: (v: string) => {
+      const acts = typedActions(typed.current, v);
+      typed.current = v;
+      sendRef.current(acts);
+    },
+    // A Backspace with nothing typed yet changes no text, so it is only seen
+    // here: it deletes what was in the page's field before.
+    onKeyPress: (e: any) => {
+      if (e.nativeEvent.key === 'Backspace' && !typed.current) sendRef.current([{ type: 'key', key: 'Backspace' }]);
+    },
+    // The keyboard stays up for the next page's field, and goes once a
+    // frame shows there is none (`asked`).
+    onSubmitEditing: () => {
+      sendRef.current([{ type: 'key', key: 'Enter' }]);
+      clearKeys();
+      asked.current = { frame: frameRef.current?.frame ?? 0, at: Date.now() };
+    },
+    submitBehavior: 'submit' as const,
+    autoCapitalize: 'none' as const, autoCorrect: false, spellCheck: false, caretHidden: true,
+  }), [clearKeys]);
+  const paste = useCallback(() => {
+    Clipboard.getStringAsync().then((text) => sendRef.current(typedActions('', text))).catch(() => {});
+  }, []);
+  const clearRef = useRef(clearKeys);
+  clearRef.current = clearKeys;
   const pts = useRef<CapPoint[]>([]);
   const pan = useRef<any>(null);
   if (!pan.current) {
@@ -171,10 +258,21 @@ export function useHandover(o: {
         if (!out) return;
         Haptics.selectionAsync().catch(() => {});
         sendRef.current([out]);
+        if (out.type !== 'tap') return;
+        // A tap is a new place to type. On a sign-in or a code page (a frame
+        // the daemon names a reason for) the keyboard comes up at once on the
+        // field that has the focus, else once a frame shows the tap gave one
+        // the focus (`asked`). On a captcha most taps are on pictures.
+        clearRef.current();
+        const f = frameRef.current;
+        if (!f?.reason) return;
+        const r = f.focus;
+        if (r && out.x >= r.x && out.x <= r.x + r.w && out.y >= r.y && out.y <= r.y + r.h) openRef.current();
+        else asked.current = { frame: f.frame, at: Date.now() };
       },
       onPanResponderTerminate: () => { pts.current = []; },
     });
   }
 
-  return { frame, ended, error, panHandlers: pan.current.panHandlers, onLayout, send, finish };
+  return { frame, ended, error, panHandlers: pan.current.panHandlers, onLayout, send, finish, keys, field, type, paste };
 }

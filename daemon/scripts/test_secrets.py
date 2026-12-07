@@ -274,6 +274,9 @@ async def send_path():
 
             async def _route_first(self, *_a):
                 pass                          # which agent takes the chat is not this test's business
+
+            def _sender(self, *_a):
+                return None                   # the person's own message, not another chat's note
         host = Host()
         host.db = db
         host._send_locks = {}
