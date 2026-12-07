@@ -1041,6 +1041,9 @@ group('the fades that are left are the ones that were decided');
     'src/components/Diagram.tsx': ['drawn ? 1 : 0'],
     // The textarea a copy goes through, which is one pixel and off screen.
     'src/lib/clipboard.ts': ['0'],
+    // The field a handover's keys go through: one pixel, there to take the
+    // keyboard and the focus, never seen.
+    'src/components/Handover.tsx': ['0'],
     // The two animations: a caret blinking and the "working" dot breathing.
     // (The pixel loader's resting cells were a third until a running turn
     // became a Thinking orb, which draws on a canvas: `ui/orb.tsx`.)

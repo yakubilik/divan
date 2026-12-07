@@ -1,6 +1,6 @@
 """The call's answering model: Claude, one warm process for the whole call.
 
-A call starts its own `claude` when it opens, on the computer's own sign-in,
+A call starts its own `claude` when it opens, on the sign-in a chat would use,
 with nothing loaded (no settings, hooks, tools, MCP servers or CLAUDE.md: the
 same as `naming.call`), and speaks stream-json to it both ways until it ends.
 The conversation is the process's own, so a turn sends only what is new (the
@@ -82,6 +82,7 @@ class Talker:
         self.last_uuid: str | None = None
         self.rewinds = 0
         self.sent: list = []                 # keys of the turns written to this process
+        self.on_limits = None                # called with each plan report the process sends
 
     async def start(self) -> None:
         cli = await tools.find_cli_async("claude")
@@ -105,6 +106,15 @@ class Talker:
         self.generation += 1
         self.last_key, self.last_uuid, self.sent = None, None, []
         self._reader = asyncio.ensure_future(self._read(proc))
+
+    async def switch(self, env: dict[str, str]) -> None:
+        """Go on on another sign-in: the process is started again with `env`,
+        and the next turn sends the state again (`generation`)."""
+        async with self.lock:
+            self.env = env
+            await self._stop(self.proc)
+            if not self.closed:
+                await self.start()
 
     def alive(self) -> bool:
         """Running, and still heard. A process whose output has ended is
@@ -158,6 +168,13 @@ class Talker:
                     self._text += delta.get("text") or ""
                     if self._on_text:
                         self._on_text(self._text)
+            elif kind == "rate_limit_event" and self.on_limits:
+                from claude_agent_sdk._internal.message_parser import parse_message
+                from ..providers.claude import ClaudeProvider
+                try:
+                    self.on_limits(ClaudeProvider._limits(parse_message(ev).rate_limit_info))
+                except Exception as exc:
+                    log.warning("could not read the plan report: %s", exc)
             elif kind == "result" and self._done and not self._done.done():
                 if not ev.get("is_error") and ev.get("subtype") == "success":
                     self._done.set_result(str(ev.get("result") or self._text))

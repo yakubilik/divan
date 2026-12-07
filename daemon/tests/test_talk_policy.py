@@ -537,6 +537,51 @@ def test_a_goodbye_spoken_over_does_not_end_the_call(tmp_path):
     run(go())
 
 
+def pooled(server: FakeServer, spent: set[str]) -> None:
+    """Two Claude subscriptions, the computer's own and `other`; the pool
+    records the ones in `spent` as out of room."""
+    server.pool = SimpleNamespace(state=lambda aid, provider: SimpleNamespace(blocked=aid in spent))
+    server._account = lambda aid, provider: SimpleNamespace(id=aid or "default-claude", env=lambda: {"AS": aid or "default-claude"})
+    server._default_metered = lambda provider: False
+
+    async def signed_in(a):
+        return True
+
+    async def recheck(provider, keys):
+        pass
+
+    async def unmetered(provider, exclude=frozenset()):
+        return next((a for a in ("default-claude", "other") if a not in exclude and a not in spent), None)
+    server._signed_in, server._recheck_blocked = signed_in, recheck
+    server._unmetered_account = unmetered
+
+
+def test_a_limit_mid_call_moves_to_another_sign_in_and_the_same_turn_is_answered(tmp_path):
+    async def go():
+        call, server, engine = make_call(tmp_path)
+        pooled(server, set())
+        call.account = server._account(None, "claude")
+        talker = call.talker
+        talker.answer, talker.error = None, "limit"
+
+        async def switch(env):
+            talker.env, talker.answer, talker.error = env, "SAY Nothing is running.", None
+            talker.generation += 1
+        talker.switch = switch
+        await ask(call, "what is going on")
+        await asyncio.sleep(0.01)
+        assert talker.env == {"AS": "other"} and call.spent == {"default-claude"}
+        assert [a.splitlines()[-1] for a in talker.asked][-2:] == [talker.asked[0].splitlines()[-1]] * 2
+        assert "limit" not in engine.said()
+        assert any(o["op"] == "reply" and o.get("text") == "Nothing is running." for o in engine.ops)
+        # the other one runs out too: nothing is left, and the caller is told
+        talker.answer, talker.error = None, "limit"
+        await ask(call, "and now")
+        await asyncio.sleep(0.01)
+        assert engine.said()[-1] == "limit" and call.account.id == "other"
+    run(go())
+
+
 def test_a_call_whose_model_fails_says_why_and_a_new_one_is_told_the_state(tmp_path):
     async def go():
         call, server, engine = make_call(tmp_path)
