@@ -108,23 +108,27 @@ REASONS = ("captcha", "login", "code")
 OUTCOMES = {"solved": "done", "cancelled": "cancelled", "timeout": "timeout", "gone": "cancelled"}
 
 # The field the page has the focus on, where it is in the viewport, and whether
-# it is a password field. Never its value. A field scrolled out of the window
-# is brought back into it first, so the view can follow the person from field
-# to field on a long form.
-FOCUS_JS = """(() => {
+# it is a password field. Never its value. Called with `follow`, a field
+# scrolled out of the window is brought back into it first, so the view can
+# follow the person from field to field on a long form; without it (after the
+# person scrolled the page) it is left where they put it.
+FOCUS_JS = """((follow) => {
   let e = document.activeElement;
   while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
   if (!e || e === document.body) return null;
   const tag = (e.tagName || '').toLowerCase();
   if (!(tag === 'input' || tag === 'textarea' || e.isContentEditable)) return null;
   let r = e.getBoundingClientRect();
-  if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) {
+  if (follow && (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth)) {
     e.scrollIntoView({block: 'center', inline: 'nearest'});
     r = e.getBoundingClientRect();
   }
   return {x: r.left, y: r.top, w: r.width, h: r.height,
           secret: tag === 'input' && (e.type || '').toLowerCase() === 'password'};
 })()"""
+#: What lands at a place on the picture, and so belongs to the frame it was
+#: made on. A key or text goes to the focused field whatever was shown since.
+PLACED = ("tap", "drag", "scroll")
 #: The least of the page shown around a focused field, in CSS pixels: enough
 #: to see the label above it and the button under it.
 FOCUS_MIN_W = 480
@@ -309,11 +313,12 @@ class Page:
             return False
         return bool(r.get("nodeId"))
 
-    async def focused(self) -> dict | None:
+    async def focused(self, follow: bool = True) -> dict | None:
         """The rectangle of the field with the focus, in viewport CSS pixels,
         and whether it takes a password; None when no field has it."""
         try:
-            r = await self("Runtime.evaluate", expression=FOCUS_JS, returnByValue=True, timeout=5)
+            r = await self("Runtime.evaluate", expression=f"{FOCUS_JS}({'true' if follow else 'false'})",
+                           returnByValue=True, timeout=5)
         except CaptchaError as exc:
             if exc.code == "browser_gone":
                 raise
@@ -405,6 +410,9 @@ class Case:
     until: tuple[str, str] | None = None
     start_url: str = ""
     focus: dict | None = None        # the focused field, viewport CSS px (login, code)
+    # The person scrolled the page: the view stays where it is on the screen,
+    # rather than following the focused field back, until a tap or a key.
+    free: bool = False
 
     @property
     def outcome(self) -> str | None:
@@ -599,9 +607,9 @@ class Desk:
             vp = await c.page.viewport()
             if c.whole and c.reason != "captcha":
                 if time.monotonic() - c.box_at >= BOX_FRESH_S or not c.box:
-                    c.focus = await c.page.focused()
+                    c.focus = await c.page.focused(follow=not c.free)
                     c.box_at = time.monotonic()
-                box = around(c.focus, vp)
+                box = c.box if c.free and c.box else around(c.focus, vp)
             elif c.whole:
                 box = {"x": 0, "y": 0, "w": vp["w"], "h": vp["h"]}
             elif c.box and time.monotonic() - c.box_at < BOX_FRESH_S:
@@ -652,7 +660,12 @@ class Desk:
         c = self.get(cid)
         if c.state != "open":
             raise CaptchaError("closed", "that captcha is already done")
-        if frame is not None:
+        actions = actions[:20]
+        # Only what lands at a place is held to the picture it was made on.
+        # Keys go to the focused field: refusing them for a frame gone by
+        # (twelve are kept, for every open view together) would drop letters
+        # the person's own field had already counted.
+        if frame is not None and any(a.get("type") in PLACED for a in actions):
             box = c.shown.get(frame) if type(frame) is int else None
             if box is None:
                 # Never reinterpret an expired frame using a different crop.
@@ -671,8 +684,11 @@ class Desk:
             return box["x"] + nx * box["w"], box["y"] + ny * box["h"]
 
         pg = c.page
-        for a in actions[:20]:
+        for a in actions:
             kind = a.get("type")
+            # A scroll lets the view stay where the person moved it; a tap or
+            # a key is back at a field, and the view follows it again.
+            c.free = kind == "scroll"
             if kind == "tap":
                 x, y = at((a.get("x", 0), a.get("y", 0)))
                 # A pointer that arrives from somewhere, the way a hand's does.

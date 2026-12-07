@@ -175,7 +175,10 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     // Keys belong to the page, not to the panel's own shortcuts.
     e.stopPropagation();
-    if (e.nativeEvent.isComposing) return;
+    // Mid-word in an input method, the key is the method's. Safari ends a
+    // composition with an Enter of its own (key code 229) once isComposing is
+    // already false: that one is not the page's Enter either.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault();
       // The page is told Tab, never Shift+Tab: going back is a click.
@@ -195,6 +198,10 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
   const paste = () => {
     navigator.clipboard.readText().then((text) => v.send(typedActions('', text))).catch(() => {});
   };
+  // Next field, Keyboard and Paste act on the page's field, so the keys go
+  // back to it: a button left with the focus would take the next Enter or
+  // Space and press itself again.
+  const toKeys = () => keys.current?.focus({ preventScroll: true });
 
   // The wheel over the page scrolls it, gathered for a tenth of a second so a
   // trackpad's stream is a few calls. In the chat only once the page has
@@ -350,10 +357,15 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
         {typing ? t('hoTyping') : t(HINT[reason])}
       </div>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-        {reason !== 'captcha' && <Chip onClick={() => v.send([{ type: 'key', key: 'Tab' }])}>{t('hoTab')}</Chip>}
-        <Chip onClick={() => { clearKeys(); keys.current?.focus({ preventScroll: true }); }}>{t('hoKeyboard')}</Chip>
-        {canPaste && <Chip onClick={paste}>{t('hoPaste')}</Chip>}
+      {/* A press here does not take the focus from the hidden field: the
+          keyboard stays up on a phone, and the keys stay with the page. */}
+      <div onMouseDown={(e) => e.preventDefault()}
+        style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+        {reason !== 'captcha' && (
+          <Chip onClick={() => { v.send([{ type: 'key', key: 'Tab' }]); clearKeys(); toKeys(); }}>{t('hoTab')}</Chip>
+        )}
+        <Chip onClick={() => { if (typing) keys.current?.blur(); else { clearKeys(); toKeys(); } }}>{t('hoKeyboard')}</Chip>
+        {canPaste && <Chip onClick={() => { paste(); toKeys(); }}>{t('hoPaste')}</Chip>}
         {!!onExpand && (
           <Chip onClick={onExpand}><Icon path={P.expand} size={12} color={C.mute} />{t('hoExpand')}</Chip>
         )}

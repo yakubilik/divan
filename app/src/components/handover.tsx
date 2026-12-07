@@ -133,7 +133,7 @@ export function HandoverCard({ id, reason: raw, url, title, closed, onHold, onEx
               <View pointerEvents="none" style={{ position: 'absolute', left: f.focus.x * shownW - 3, top: f.focus.y * shownH - 3,
                 width: f.focus.w * shownW + 6, height: f.focus.h * shownH + 6, borderRadius: 6, borderWidth: 2, borderColor: c.accent }} />
             )}
-            <TextInput {...v.keys} secureTextEntry={secret} accessibilityLabel={T('hoKeyboard')}
+            <TextInput key={v.field} {...v.keys} secureTextEntry={secret} accessibilityLabel={T('hoKeyboard')}
               textContentType={reason === 'code' ? 'oneTimeCode' : secret ? 'password' : reason === 'login' ? 'username' : 'none'}
               autoComplete={reason === 'code' ? 'one-time-code' : secret ? 'current-password' : 'off'}
               pointerEvents="none" style={HIDDEN} />

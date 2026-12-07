@@ -125,7 +125,7 @@ class SignInTab:
         if method == "DOM.querySelector":
             return {"nodeId": 7 if p.get("selector") == "#welcome" and self.url.endswith("/home") else 0}
         if method == "Runtime.evaluate":
-            if p.get("expression") == captcha.FOCUS_JS and self.focus:
+            if str(p.get("expression")).startswith(captcha.FOCUS_JS) and self.focus:
                 x, y, w, h = self.FIELDS[self.focus]
                 return {"result": {"type": "object", "value": {
                     "x": x, "y": y, "w": w, "h": h, "secret": self.focus == "password"}}}

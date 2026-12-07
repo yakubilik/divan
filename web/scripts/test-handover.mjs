@@ -9,7 +9,9 @@
  *     action carries, an emoji taken off whole;
  *   - input goes one call at a time, in the order it was made, a few actions
  *     together while a call is out, never across two frames in one call, and
- *     a refused call drops what waited behind it;
+ *     a refused call drops what waited behind it; only a tap, a drag or a
+ *     scroll names a frame, so typing is never refused for an old picture;
+ *   - after a tap or an Enter a phone's keyboard follows the page;
  *   - the reading of the keys and fingers is one file, kept byte for byte in
  *     the phone app and here.
  *
@@ -38,7 +40,7 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
   const path = join(f.parentPath ?? f.path, f.name);
   writeFileSync(path, readFileSync(path, 'utf8').replace(/(from\s+['"])(\.[^'"]*?)(['"])/g, (m, a, spec, z) => spec.endsWith('.js') ? m : `${a}${spec}.js${z}`));
 }
-const { typedActions, inputQueue } = await import(pathToFileURL(join(out, 'src/lib/captcha.js')));
+const { typedActions, inputQueue, keyboardAfter } = await import(pathToFileURL(join(out, 'src/lib/captcha.js')));
 
 // ── the keys ────────────────────────────────────────────────────────────────
 const text = (s) => ({ type: 'text', text: s });
@@ -62,28 +64,38 @@ assert.deepEqual(typedActions('same', 'same'), []);
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
   send([{ type: 'tap' }], 7);
   send([text('a')], 7);
-  send([text('b')], 7);
-  send([text('c')], 8);
+  send([text('b')], 8);
+  send([{ type: 'scroll' }], 8);
   await flush();
   assert.deepEqual(calls, [{ actions: ['tap'], frame: 7 }], 'nothing more goes while a call is out');
   release.shift().done();
   await flush();
-  assert.deepEqual(calls[1], { actions: ['a', 'b'], frame: 7 }, 'what waited goes together, on its own frame');
+  assert.deepEqual(calls[1], { actions: ['a', 'b'], frame: undefined },
+    'what waited goes together, and keys name no frame, whatever picture they were typed over');
   release.shift().done();
   await flush();
-  assert.deepEqual(calls[2], { actions: ['c'], frame: 8 });
+  assert.deepEqual(calls[2], { actions: ['scroll'], frame: 8 }, 'a scroll keeps the frame it was made on');
   send(Array.from({ length: 25 }, (_, i) => text(String(i))), 9);
   send([text('lost')], 9);
   release.shift().done();
   await flush();
   assert.equal(calls[3].actions.length, 20, 'at most twenty actions a call');
-  release.shift().fail({ code: 'stale_frame' });
+  release.shift().fail({ code: 'closed' });
   await flush();
-  assert.deepEqual(calls[4], { failed: 'stale_frame' });
+  assert.deepEqual(calls[4], { failed: 'closed' });
   assert.equal(calls.length, 5, 'a refused call drops what waited behind it');
-  send([text('again')], 10);
+  send([{ type: 'tap' }], 10);
   await flush();
-  assert.deepEqual(calls[5], { actions: ['again'], frame: 10 }, 'and the next one goes');
+  assert.deepEqual(calls[5], { actions: ['tap'], frame: 10 }, 'and the next one goes');
+}
+
+// ── a phone's keyboard after a tap ──────────────────────────────────────────
+{
+  const asked = { frame: 7, at: 1000 };
+  assert.equal(keyboardAfter(asked, { frame: 7, focus: {} }, 1100), null, 'the picture the tap was made on says nothing');
+  assert.equal(keyboardAfter(asked, { frame: 8, focus: { x: 0.2 } }, 1100), 'open', 'a field the tap focused brings it up');
+  assert.equal(keyboardAfter(asked, { frame: 8, focus: null }, 1500), null, 'no field yet, a moment after, is no answer');
+  assert.equal(keyboardAfter(asked, { frame: 9, focus: null }, 2100), 'close', 'still none a second after puts it away');
 }
 
 // ── the card ────────────────────────────────────────────────────────────────

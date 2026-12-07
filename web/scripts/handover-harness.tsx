@@ -1,7 +1,8 @@
 /** A chat where an agent handed over a sign-in: the card in the thread, live,
  *  on a stand-in computer. Its page is a picture the check took of a sign-in
  *  form (`window.__frame`, `__size`, `__focus`), and its `handover.input`
- *  keeps every action that reached it, in order (`window.__inputs`). Built
+ *  keeps every action that reached it, in order, with the frame its call
+ *  named (`window.__inputs`). Built
  *  and driven by `scripts/test-handover-ui.mjs`. */
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -35,7 +36,7 @@ useFleet.setState({
     if (type === 'handover.input') {
       // A computer that takes a moment, so keys pressed meanwhile queue.
       await new Promise((r) => setTimeout(r, 30));
-      w.__inputs.push(...data.actions);
+      w.__inputs.push(...data.actions.map((a: any) => ({ ...a, frame: data.frame })));
       return { ok: true };
     }
     if (type === 'handover.finish') { w.__finished = data; return {}; }

@@ -1,5 +1,6 @@
-import React, { useCallback } from 'react';
-import { ActivityIndicator, Image, Pressable, TextInput, View, useWindowDimensions } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import { ActivityIndicator, Image, KeyboardAvoidingView, Platform, Pressable, TextInput, View,
+         useWindowDimensions } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore, useT } from '../src/store';
@@ -19,6 +20,10 @@ import { useHandover } from '../src/use-handover';
  *  times a second, a touch here goes back as the same touch at the same spot
  *  of it, and a tap on a field opens the keyboard, whose keys go to the page
  *  as they are pressed.
+ *
+ *  With the keyboard up the screen is what is left above it: the picture
+ *  shrinks to fit, and the keys under it, Keyboard among them to put it away,
+ *  stay in reach.
  *
  *  The screen closes itself when the daemon says it is over; Done and Give up
  *  are for when the page does not say so on its own. */
@@ -50,9 +55,11 @@ export default function CaptchaScreen() {
   const title: Key = reason === 'login' ? 'hoLoginTitle' : reason === 'code' ? 'hoCodeTitle' : 'capTitle';
   const hint: Key = reason === 'login' ? 'hoLoginHint' : reason === 'code' ? 'hoCodeHint' : 'capHint';
 
-  // The picture as large as the screen allows, at the region's own shape.
-  const maxW = win.width - 16;
-  const maxH = win.height - insets.top - insets.bottom - 240;
+  // The picture as large as the room between the bar and the keys allows, at
+  // the region's own shape; the room is less while the keyboard is up.
+  const [room, setRoom] = useState<{ w: number; h: number } | null>(null);
+  const maxW = (room?.w ?? win.width) - 16;
+  const maxH = (room?.h ?? win.height - insets.top - insets.bottom - 240) - 8;
   let dw = maxW;
   let dh = frame ? (maxW * frame.h) / frame.w : 0;
   if (frame && dh > maxH) { dh = maxH; dw = (maxH * frame.w) / frame.h; }
@@ -66,7 +73,10 @@ export default function CaptchaScreen() {
   );
 
   return (
-    <View style={{ flex: 1, backgroundColor: '#000', paddingTop: insets.top, paddingBottom: insets.bottom }}>
+    // Its bottom padding is the keyboard's (KeyboardAvoidingView sets it), so
+    // the home indicator's room is kept under the keys instead.
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      style={{ flex: 1, backgroundColor: '#000', paddingTop: insets.top }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, height: 48 }}>
         <Pressable onPress={() => router.back()} hitSlop={10}
           style={{ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' }}>
@@ -86,7 +96,8 @@ export default function CaptchaScreen() {
         )}
       </View>
 
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+      <View onLayout={(e) => setRoom({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}
+        style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
         {ended ? (
           <Text style={{ color: '#fff', fontSize: 16 }}>{ended === 'solved' ? t('capSolved') : t('capClosed')}</Text>
         ) : frame ? (
@@ -98,7 +109,7 @@ export default function CaptchaScreen() {
               <View pointerEvents="none" style={{ position: 'absolute', left: frame.focus.x * dw - 3, top: frame.focus.y * dh - 3,
                 width: frame.focus.w * dw + 6, height: frame.focus.h * dh + 6, borderRadius: 6, borderWidth: 2, borderColor: c.accent }} />
             )}
-            <TextInput {...v.keys} secureTextEntry={secret} accessibilityLabel={t('hoKeyboard')}
+            <TextInput key={v.field} {...v.keys} secureTextEntry={secret} accessibilityLabel={t('hoKeyboard')}
               textContentType={reason === 'code' ? 'oneTimeCode' : secret ? 'password' : reason === 'login' ? 'username' : 'none'}
               autoComplete={reason === 'code' ? 'one-time-code' : secret ? 'current-password' : 'off'}
               pointerEvents="none" style={HIDDEN} />
@@ -112,7 +123,7 @@ export default function CaptchaScreen() {
       </View>
 
       {!ended && (
-        <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 8 }}>
+        <View style={{ paddingHorizontal: 12, paddingBottom: 8 + insets.bottom, gap: 8 }}>
           {!!v.error && <Text style={{ color: '#f88', fontSize: 12 }}>{v.error}</Text>}
           <Text style={{ color: '#999', fontSize: 12, textAlign: 'center' }}>{t(hint)}</Text>
           <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'center' }}>
@@ -122,6 +133,6 @@ export default function CaptchaScreen() {
           </View>
         </View>
       )}
-    </View>
+    </KeyboardAvoidingView>
   );
 }

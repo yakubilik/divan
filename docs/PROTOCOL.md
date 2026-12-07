@@ -901,7 +901,7 @@ only inside the region the phone was shown.
 | `handover.open` | `{reason?, port?, url_match?, selector?, until?, whole?, timeout_s?, wait?}` | the handover, below; with `wait`, answered only when it ended. The command's own call; `chat_id` is taken from its `DIVAN_CHAT_ID` |
 | `handover.list` | `{}` | `{handovers: [handover]}` — the open ones |
 | `handover.frame` | `{id, width?, viewer?}` | `{state, jpeg, w, h, frame, reason?, focus?}`, or `{state, same: true, frame}` when this view already has that picture, or `{state}` once closed. `viewer` is the asking view's own key (a card, a full screen, the card again after a reopen; a new one each time a view starts asking), so a new view of a still page is sent its picture; without it the view is the device, as for app builds from before it, and a device that has not asked for 3 s is sent the picture again. `w`/`h` are the region shown, in CSS pixels. For a login or a code, `focus` is the focused field in 0..1 across the region and whether it is a password field (`{x, y, w, h, secret}`), or null; never its value |
-| `handover.input` | `{id, actions, frame?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab"}`, `{type: "scroll", x, y, dx, dy}` (the mouse wheel at that spot, `dx`/`dy` in CSS pixels, at most 3000 each way; a daemon from before it ignores it). At most 20 actions a call; a client sends its calls one after another, since the daemon answers them side by side |
+| `handover.input` | `{id, actions, frame?}` | `{ok}`. `actions`: `{type: "tap", x, y}`, `{type: "drag", points: [[x, y, ms], …]}` (0..1 across the frame's region), `{type: "text", text}` (at most 1024 characters an action), `{type: "key", key: "Enter"\|"Backspace"\|"Tab"}`, `{type: "scroll", x, y, dx, dy}` (the mouse wheel at that spot, `dx`/`dy` in CSS pixels, at most 3000 each way; a daemon from before it ignores it). At most 20 actions a call; a client sends its calls one after another, since the daemon answers them side by side. `frame` holds a tap, a drag or a scroll to the picture it was made on; keys and text go to the focused field, so a client sends them with no `frame` and a call of only those is never refused for one. After a scroll the view stays where it is on the page, rather than following the focused field back, until a tap or a key |
 | `handover.finish` | `{id, cancel?}` | the handover — the person says it is done (or gives up) before the page does |
 
 A handover is `{id, chat_id, reason, url, title, state, outcome, created,
@@ -1560,8 +1560,10 @@ cleanup retains descendants even after the initial process exits. Pipe drainage
 and process waits have deadlines, including when a pipe never closes.
 
 `captcha.input` accepts an optional integer `frame` from `captcha.frame`. When
-supplied, it must still be in the retained frame history; an expired, unknown or
-invalid identifier returns `stale_frame` before sending any page input. The next
+supplied with a tap, a drag or a scroll in the call, it must still be in the
+retained frame history; an expired, unknown or invalid identifier returns
+`stale_frame` before sending any page input. A call of only keys and text is
+not held to it. The next
 normal frame poll resends the image even if its pixels have not changed. Clients
 must wait for that refresh and must not automatically retry the rejected input.
 Older clients that omit `frame` retain the current-box behavior.

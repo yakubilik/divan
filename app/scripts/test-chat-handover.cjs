@@ -257,8 +257,8 @@ const ready = (async () => {
     await flush();
     const inputs = WS.calls.filter(([t]) => t === 'handover.input');
     const typed = inputs.flatMap(([, d]) => d.actions.map((a) => a.text ?? a.key));
-    checks.push([`live: each key reaches the page as it is pressed, a Backspace with nothing typed too, on the frame it was typed over (${typed.join(',')})`,
-      typed.join(',') === 'h,2,Backspace,Enter,Backspace,Tab' && inputs.every(([, d]) => d.id === 'hl' && d.frame === 7)]);
+    checks.push([`live: each key reaches the page as it is pressed, a Backspace with nothing typed too, and with no frame for a newer picture to refuse (${typed.join(',')})`,
+      typed.join(',') === 'h,2,Backspace,Enter,Backspace,Tab' && inputs.every(([, d]) => d.id === 'hl' && d.frame === undefined)]);
 
     // A finger on the picture: the list stops scrolling until it lifts.
     const pic = card().findAll((n) => typeof n.props?.onTouchStart === 'function')[0];

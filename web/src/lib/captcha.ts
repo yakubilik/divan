@@ -51,14 +51,22 @@ export function typedActions(before: string, after: string): any[] {
 /** The most actions the daemon replays from one `input` call. */
 const BATCH = 20;
 
+/** What lands at a place on the picture, and so belongs to the frame it was
+ *  made on. A key or a piece of text goes to whichever field has the focus:
+ *  it carries no frame, so it is never refused because newer pictures have
+ *  been shown since (the daemon keeps the last few, counted across every
+ *  open view), which would leave the page's field short of letters. */
+const PLACED = new Set(['tap', 'drag', 'scroll']);
+
 /** Sends input one call at a time, in the order it was made.
  *
  *  The daemon answers calls side by side, so a click and the first key typed
  *  after it, sent at once, could reach the page the other way round and type
  *  into the field that had the focus before. What is made while a call is out
  *  waits and goes in the next one, a few keys together: over a slow link the
- *  typing arrives in fewer calls, never out of order. Each action keeps the
- *  frame it was made on. A refused call drops what was waiting behind it: the
+ *  typing arrives in fewer calls, never out of order. A tap, a drag or a
+ *  scroll keeps the frame it was made on (`PLACED`), a key none. A refused
+ *  call drops what was waiting behind it: the
  *  person sees the error and does it again on the fresh picture
  *  (docs/PROTOCOL.md, `stale_frame`). */
 export function inputQueue(call: (actions: any[], frame?: number) => Promise<unknown>,
@@ -78,7 +86,19 @@ export function inputQueue(call: (actions: any[], frame?: number) => Promise<unk
   };
   return (actions, frame) => {
     if (!actions.length) return;
-    queue.push(...actions.map((a) => ({ a, frame })));
+    queue.push(...actions.map((a) => ({ a, frame: PLACED.has(a?.type) ? frame : undefined })));
     if (!busy) void pump();
   };
+}
+
+/** What a phone's keyboard does when a frame arrives after a tap or an Enter
+ *  on a sign-in or a code page (`asked`: the frame it was made on, and when).
+ *  The page decides, as in a phone's own browser: up once a newer frame
+ *  shows a field with the focus, away once one a second after still shows
+ *  none, and nothing yet before either. */
+export function keyboardAfter(asked: { frame: number; at: number },
+                              f: { frame: number; focus?: unknown }, now: number): 'open' | 'close' | null {
+  if (f.frame <= asked.frame) return null;
+  if (f.focus) return 'open';
+  return now - asked.at > 1000 ? 'close' : null;
 }

@@ -110,6 +110,60 @@ def test_unknown_frame_is_rejected_before_any_page_input(frame):
     asyncio.run(run())
 
 
+def test_keys_are_typed_whatever_frame_they_name_and_a_tap_is_not():
+    """Keys go to the focused field. Refusing them for a frame gone by while
+    they queued would drop letters the person's own field had already counted;
+    a tap still belongs to the picture it was made on."""
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 100, "h": 100})
+        await desk.input(c.id, [{"type": "text", "text": "pw"}, {"type": "key", "key": "Enter"}], 99)
+        assert c.page.sent[0] == ("Input.insertText", {"text": "pw"})
+        assert [p["key"] for m, p in c.page.sent if m == "Input.dispatchKeyEvent"] == ["Enter", "Enter"]
+        with pytest.raises(captcha.CaptchaError) as error:
+            await desk.input(c.id, [{"type": "text", "text": "x"}, {"type": "tap", "x": 0.5, "y": 0.5}], 99)
+        assert error.value.code == "stale_frame"
+    asyncio.run(run())
+
+
+def test_after_a_scroll_the_view_stays_put_until_a_tap_or_a_key():
+    """A sign-in page's view follows the focused field and brings it back
+    into the window when it leaves, so the wheel would move nothing. After a
+    scroll the view stays where it is, until a tap or a key."""
+    class FieldPage(StubPage):
+        def __init__(self):
+            super().__init__()
+            self.field = {"x": 600, "y": 500, "w": 200, "h": 30, "secret": False}
+            self.follow = []
+
+        async def viewport(self):
+            return {"w": 1280, "h": 800, "px": 0, "py": 0, "dpr": 1}
+
+        async def focused(self, follow=True):
+            self.follow.append(follow)
+            return dict(self.field)
+
+        async def __call__(self, method, **params):
+            return {"data": str(self.field["y"])} if method == "Page.captureScreenshot" else {}
+
+    async def run():
+        desk = captcha.Desk(lambda *_: asyncio.sleep(0))
+        c = _case(desk, {"x": 0, "y": 0, "w": 1280, "h": 800})
+        c.page, c.whole, c.reason = FieldPage(), True, "login"
+
+        async def box():
+            c.box_at = 0.0          # past BOX_FRESH_S: the focus is looked at again
+            await desk.frame(c.id, 720, "v")
+            return dict(c.box)
+        first = await box()
+        await desk.input(c.id, [{"type": "scroll", "x": 0.5, "y": 0.5, "dx": 0, "dy": 300}], c.seq)
+        c.page.field["y"] = 200     # the page moved under the wheel
+        assert await box() == first and c.page.follow[-1] is False
+        await desk.input(c.id, [{"type": "tap", "x": 0.5, "y": 0.5}], c.seq)
+        assert await box() != first and c.page.follow[-1] is True
+    asyncio.run(run())
+
+
 def test_expired_frame_forces_a_fresh_image_even_when_pixels_are_unchanged():
     async def run():
         from types import SimpleNamespace
