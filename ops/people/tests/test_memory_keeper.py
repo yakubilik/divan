@@ -28,10 +28,13 @@ conf.write_text(f"BRAIN='{brain}'\nINBOX='{inbox}'\nSTATE='{state}'\nADMIN_HOME=
 # The stand-in model: at its limit on every sign-in but claude-bbb, where it
 # writes the product's memory from the note.
 model = TMP / "claude"
+seen = TMP / "seen"
 model.write_text(f"""#!/bin/sh
+echo "${{CLAUDE_CONFIG_DIR-unset}}" >> "{seen}"
 case "${{CLAUDE_CONFIG_DIR:-}}" in
   */claude-bbb) printf '# Gri Koc\\n- the demo is local\\n' > "{brain}/memory/grikoc.md"; echo "grikoc: added" ;;
-  *) echo "You've hit your weekly limit"; exit 1 ;;
+  *) echo half >> "{brain}/memory/divan.md"; echo stray > "{brain}/memory/stray.md"
+     echo "You've hit your weekly limit"; exit 1 ;;
 esac
 """)
 model.chmod(0o755)
@@ -48,6 +51,10 @@ log = (state / "memory-keeper.log").read_text()
 check(r.returncode == 0 and "committed" in log, "a night runs on the next sign-in when the first is at its limit", log + r.stderr)
 check("failed on this computer's own sign-in" in log and "failed on sign-in claude-aaa" in log,
       "and says which ones could not", log)
+check(seen.read_text().split() == ["unset", str(accounts / "claude-aaa"), str(accounts / "claude-bbb")],
+      "the computer's own sign-in first, with no sign-in folder named, then each added one", seen.read_text())
+check(not (brain / "memory/stray.md").exists() and "half" not in (brain / "memory/divan.md").read_text(),
+      "what a failed try left behind is thrown away before the next", (brain / "memory/divan.md").read_text())
 check(not list(inbox.rglob("*.md")), "its notes leave the inbox once committed", str(list(inbox.rglob("*"))))
 index = (brain / "memory/index.md").read_text()
 check(f"@{brain}/memory/divan.md" in index and f"@{brain}/memory/grikoc.md" in index and "index.md" not in index.replace("memory/index.md", ""),
