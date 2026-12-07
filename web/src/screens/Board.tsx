@@ -3,8 +3,10 @@
  *  from the daemon's `board.*` requests.
  *
  *  Plain on purpose: names, ids, titles, labels and counts, and no sentence
- *  anywhere. A card says its id, its title and one row of properties; the amber
- *  edge is for the one thing that waits for somebody. A press on it opens the
+ *  anywhere. A card is dense, as a Jira card is: its title first, one grey line
+ *  of labels under it, and a foot with its state and its ref on the left and how
+ *  urgent it is and who has it on the right; the amber edge and dot are for the
+ *  one thing that waits for somebody. A press on it opens the
  *  item over the board (`components/BoardPeek.tsx`), which is in the address;
  *  the board stays as it is underneath.
  *
@@ -14,7 +16,7 @@
  */
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { AskEnglish, BoardCreate } from '../components/BoardCreate';
-import { LINE, Line, Needs, PriorityDisc, PriorityGlyph, StateDisc, StateGlyph, Who } from '../components/BoardMarks';
+import { LINE, Line, Needs, PriorityGlyph, PriorityMark, StateDisc, StateGlyph, StateMark, Who } from '../components/BoardMarks';
 import { DisplayMenu, FiltersMenu, ViewToggle } from '../components/BoardMenus';
 import { BoardPeek, pathTo } from '../components/BoardPeek';
 import {
@@ -304,8 +306,9 @@ const Title = ({ item }: { item: BoardItem }) => (
   <h3><a href={pathTo(item.id)} draggable={false}>{item.title}</a></h3>
 );
 
-/** How many characters of labels one row has room for: a card, a list row. */
-const ROOM = { card: 18, row: 44 };
+/** How many characters of labels one line has room for: a card's grey line, a
+ *  list row's chips. */
+const ROOM = { card: 34, row: 44 };
 
 function Labels({ labels, room }: { labels: string[]; room: number }) {
   const { shown, more } = labelsFor(labels, room);
@@ -317,17 +320,24 @@ function Labels({ labels, room }: { labels: string[]; room: number }) {
   );
 }
 
+/** Its title; its labels as one grey line, where it has any; and a foot with
+ *  its state and ref on the left, and what waits, how urgent and who on the
+ *  right. The marks have no circle round them. */
 const Card = memo(function Card(p: FaceProps) {
   const { item, hidden, admin, why } = p;
+  const labels = !hidden.includes('labels') && item.labels.length > 0;
   return (
     <article className="dv-cb-card" {...rowOf(p)}>
-      <div className="ref"><span>{item.ref}</span><Needs item={item} admin={admin} /></div>
       <Title item={item} />
-      <div className="props">
-        <StateDisc icon={why ? 'stuck' : stateIcon(item)} why={why} size={26} />
-        {!hidden.includes('priority') && <PriorityDisc priority={item.priority} size={26} />}
-        {!hidden.includes('labels') && <Labels labels={item.labels} room={ROOM.card} />}
-        {!hidden.includes('assignee') && <span className="end"><Who who={item.assignee} size={24} /></span>}
+      {labels && <p className="labels" title={item.labels.join(', ')}><Labels labels={item.labels} room={ROOM.card} /></p>}
+      <div className="foot">
+        <StateMark icon={why ? 'stuck' : stateIcon(item)} why={why} />
+        <span className="ref">{item.ref}</span>
+        <span className="end">
+          <Needs item={item} admin={admin} />
+          {!hidden.includes('priority') && <PriorityMark priority={item.priority} />}
+          {!hidden.includes('assignee') && <Who who={item.assignee} size={20} />}
+        </span>
       </div>
     </article>
   );
@@ -355,11 +365,14 @@ const Row = memo(function Row(p: FaceProps) {
 
 // ── the two ways of reading it ──────────────────────────────────────────────
 
-function Head({ group, onAdd }: { group: BoardGroup; onAdd?: () => void }) {
+/** A state's name and how many are in it, and its + where it has one. A
+ *  kanban lane's is quiet, as Jira's is: no mark, the name small, uppercase and
+ *  grey, and the count in a small badge beside it (the stylesheet). */
+function Head({ group, onAdd, mark = true }: { group: BoardGroup; onAdd?: () => void; mark?: boolean }) {
   const name = stateName(group.state);
   return (
     <div className="dv-cb-head">
-      <StateGlyph icon={COLUMN_ICON[group.state]} />
+      {mark && <StateGlyph icon={COLUMN_ICON[group.state]} />}
       <h2>{name}</h2>
       <span className="n">{group.items.length}</span>
       {!!onAdd && (
@@ -395,7 +408,7 @@ function Kanban({ groups, cancelled, onAdd, ...faces }: LayoutProps & { onAdd: (
       <div className="cols">
         {groups.map((g) => (
           <section key={g.state} className="dv-cb-col" data-state={g.state} aria-label={stateName(g.state)} {...drag.over(g.state)}>
-            <Head group={g} onAdd={() => onAdd(g.state)} />
+            <Head group={g} mark={false} onAdd={() => onAdd(g.state)} />
             {/* Each column scrolls by itself, and the browser keeps its place
                 when a card above the ones being read comes or goes. */}
             <div className="cards">
