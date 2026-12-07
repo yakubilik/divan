@@ -27,6 +27,14 @@ export type Item =
       why?: string | null;
     }
   | {
+      /** An agent's browser waiting on the person's hands (`divan handover`,
+       *  daemon captcha.py): a captcha, a site's sign-in or a code. */
+      kind: 'handover'; id: string; ts: number; handoverId: string; reason: string;
+      url: string; title: string;
+      /** How it ended (`handover.closed`): done, cancelled, timeout or dropped. */
+      closed: string | null;
+    }
+  | {
       kind: 'turn'; id: string; ts: number; costUsd: number | null; usage: any;
       durationMs: number | null; numTurns: number | null; stopReason: string | null;
     }
@@ -190,6 +198,20 @@ export function apply(items: Item[], ev: RacEvent): Item[] {
       if (i < 0) return items;
       const next = items.slice();
       next[i] = { ...(next[i] as any), decision: d.decision ?? null, why: d.why ?? null };
+      return next;
+    }
+
+    case 'handover.open':
+      return [...closeSegments(items), {
+        kind: 'handover', id: `h${d.handover_id}`, ts, handoverId: String(d.handover_id ?? ''),
+        reason: d.reason ?? 'captcha', url: d.url ?? '', title: d.title ?? '', closed: null,
+      }];
+
+    case 'handover.closed': {
+      const i = items.findIndex((it) => it.kind === 'handover' && it.id === `h${d.handover_id}`);
+      if (i < 0) return items;
+      const next = items.slice();
+      next[i] = { ...(next[i] as any), closed: d.state || 'cancelled' };
       return next;
     }
 

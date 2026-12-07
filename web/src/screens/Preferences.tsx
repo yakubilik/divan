@@ -30,6 +30,7 @@ import {
   StatusDot, Tag, Well, Write, type PanelItem,
 } from '../ui/divan';
 import { Modal, ModalHead } from '../components/Modal';
+import { HandoverView } from '../components/Handover';
 import { ProviderMark } from '../components/Sidebar';
 import { hostAddr, onAnyEvent, useFleet, type HostSlot } from '../lib/fleet';
 import { defaultAgent, hostDefaults, newChatCwd, providerDefaults, resolveDefaults, usePrefs } from '../lib/prefs';
@@ -512,9 +513,16 @@ export function LoginSheet({ hostKey, account, methods, auto, taken = [], onClos
           </div>
         )}
 
+        {/* The check claude.ai put up in this computer's browser: the page
+            itself, solved here as an agent's handover is (and on the phone). */}
         {!!prompt?.captcha_id && inFlight(state) && (
           <Note tone="amber" icon={P.warn} title={t('preferenClaudeWantsACheck')}
-            body={t('preferenItWentToYour')} />
+            body={<>
+              {t('preferenSolveItHere')}
+              <div style={{ marginTop: 10 }}>
+                <HandoverView key={prompt.captcha_id} hostKey={hostKey} id={prompt.captcha_id} rpc="captcha" reason="captcha" />
+              </div>
+            </>} />
         )}
 
         {stage === 'code' && !mailCode && !(mailed && !prompt && !!email.trim()) && (
