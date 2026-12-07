@@ -48,19 +48,21 @@ or moves to the next account in `claude_accounts` when one is spent, and records
 cost (`ustabasi show N`). `slots` (1) is how many tickets run at once; raising it multiplies
 the burn.
 
-**When every Claude account is spent**, a ticket can carry on on
-[Gemini CLI](https://github.com/google-gemini/gemini-cli) instead of the queue pausing: list
-Google sign-ins in `gemini_accounts` (an account Divan added has its home in
-`~/.divan/accounts/gemini-<hex>`). Only a Google sign-in is used, the quota a Google AI
-subscription pays for, never an API key: each run is pinned to its home's Google sign-in, and
-keys, Vertex and other credentials from the environment, a `.env` file or the repository's own
-`.gemini/settings.json` are kept out. The worker and the verifier run there; triage stays on
-Claude, so a blocked question goes straight to you meanwhile. The first run after a Claude
-account is free again goes back to Claude. On each move the run starts by reading the
-transcript of the session the ticket leaves (a copy in the ticket's scratch folder), and the
-session it had on the tool it returns to is resumed, as a Divan chat does when it changes tool.
-Gemini has no structured output, so the report schema goes in the prompt and a report that
-does not fit it counts as none. A spent Gemini account is set aside for an hour.
+**When every Claude account is spent**, a ticket can carry on on Gemini, run with Google's
+Antigravity CLI (`agy`, Homebrew's `antigravity-cli` cask) instead of the queue pausing: list
+Google sign-ins in `gemini_accounts` (an account Divan added has its folder in
+`~/.divan/accounts/gemini-<hex>`, agy's HOME for the run; the person's git and gh settings are
+named for it). Only a Google sign-in is used, the quota a Google AI subscription pays for,
+never an API key: keys, Application Default Credentials, Vertex and other credentials from the
+environment are emptied for the run. The worker and the verifier run there (`agy -p`, its
+stream-json, the report held to `--json-schema`); triage stays on Claude, so a blocked question
+goes straight to you meanwhile. The first run after a Claude account is free again goes back to
+Claude. On each move the run starts by reading the transcript of the session the ticket leaves
+(a copy in the ticket's scratch folder: Claude Code's session, or the stream-json log of the
+Gemini run, since agy keeps no transcript a model reads), and the session it had on the tool it
+returns to is resumed, as a Divan chat does when it changes tool. A Gemini account whose
+models' 5-hour or weekly bucket is spent (`agy usage --json`, asked every three minutes at
+most) waits for that bucket's reset like a limited Claude account.
 
 ## What it needs
 
@@ -101,7 +103,7 @@ the same path for both the queue and the daemon.
    | `slots` | 1 | tickets running at the same time |
    | `default_allowed` | `["merge"]` | `[]` to merge nothing by yourself |
    | `claude_accounts` | `[]` (`~/.claude`) | accounts in priority order, `{name, dir}` |
-   | `gemini_accounts` | `[]` | Gemini CLI Google sign-ins used while every Claude account is spent, `{name, dir}` |
+   | `gemini_accounts` | `[]` | Gemini (agy) Google sign-ins used while every Claude account is spent, `{name, dir}` |
    | `owner_language` | `en` | the language agents write their questions to you in |
    | `owner_only_words` | `[]` | your language's words for keys and money (they skip triage) |
    | `notify_cmd` | `[]` | a command that gets each message on stdin |
