@@ -25,7 +25,7 @@ import { OfficeFrame } from './screens/Office';
 import type { WorkLayout } from './screens/Work';
 import { Composer } from './components/Composer';
 import { Onboarding } from './screens/Onboarding';
-import { useFleet, onAnyEvent, onAnyStatus, pickedKey, pokeAll, putChat, clientFor } from './lib/fleet';
+import { useFleet, onAnyEvent, onAnyStatus, pickedKey, pokeAll, putChat } from './lib/fleet';
 import { HandoverSheet, HO_TITLE, reasonOf, where as pageAt } from './components/Handover';
 import { live, useAnswered } from './lib/first-pass';
 import { project as projectIn, useDivanView } from './lib/divan';
@@ -740,7 +740,7 @@ export function App() {
     });
     const offStatus = onAnyStatus((key, status) => {
       if (status !== 'online') return;
-      clientFor(key)?.call<{ handovers?: any[] }>('handover.list', {}).then((r) => {
+      useFleet.getState().call<{ handovers?: any[] }>(key, 'handover.list', {}).then((r) => {
         const open = (r?.handovers ?? []).filter((h) => h?.id && h.chat_id && h.state === 'open');
         setHands((q) => [...q.filter((h) => h.hostKey !== key), ...open.map((h) => hand(key, h))]);
       }).catch(() => { /* a computer from before handovers */ });

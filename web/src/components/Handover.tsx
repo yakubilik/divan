@@ -18,11 +18,12 @@
  *     for a field. Paste goes the same way.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { clientFor, onAnyEvent, useFleet } from '../lib/fleet';
+import { createPortal } from 'react-dom';
+import { onAnyEvent, useFleet } from '../lib/fleet';
 import { capPoints, inputQueue, typedActions, type CapPoint } from '../lib/captcha';
 import type { Item } from '../lib/timeline';
 import { errText, t, type Key } from '../lib/i18n';
-import { C, R } from '../lib/theme';
+import { C, MEDIA, R, useTheme } from '../lib/theme';
 import { Btn, Chip, Icon, P, Spinner, mono } from '../ui/kit';
 import { Modal, ModalHead } from './Modal';
 
@@ -56,6 +57,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function useHandover(hostKey: string, id: string, rpc: 'handover' | 'captcha', width: number,
                      onEnd?: (state: string) => void) {
   const online = useFleet((s) => s.hosts[hostKey]?.status === 'online');
+  const call = useFleet((s) => s.call);
   const [frame, setFrame] = useState<Frame | null>(null);
   const [ended, setEnded] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -83,7 +85,7 @@ function useHandover(hostKey: string, id: string, rpc: 'handover' | 'captcha', w
         // A tab nobody is looking at asks for nothing.
         if (document.hidden) { await sleep(1000); continue; }
         try {
-          const r: any = await clientFor(hostKey)?.call(`${rpc}.frame`, { id, width: px, viewer });
+          const r: any = await call(hostKey, `${rpc}.frame`, { id, width: px, viewer });
           if (gone) return;
           if (r?.state && r.state !== 'open') { end(r.state); return; }
           if (r?.jpeg) {
@@ -103,7 +105,7 @@ function useHandover(hostKey: string, id: string, rpc: 'handover' | 'captcha', w
       }
     })();
     return () => { gone = true; };
-  }, [online, hostKey, id, rpc, width, end]);
+  }, [online, call, hostKey, id, rpc, width, end]);
 
   // The daemon says when it is over; the older event is the one both kinds of
   // daemon send.
@@ -113,14 +115,14 @@ function useHandover(hostKey: string, id: string, rpc: 'handover' | 'captcha', w
   }), [hostKey, id, end]);
 
   const queue = useMemo(() => inputQueue(
-    (actions, f) => clientFor(hostKey)?.call(`${rpc}.input`, { id, actions, frame: f }) ?? Promise.reject({ code: 'offline' }),
-    (e: any) => setError(errText(e?.code, e?.message))), [hostKey, id, rpc]);
+    (actions, f) => call(hostKey, `${rpc}.input`, { id, actions, frame: f }),
+    (e: any) => setError(errText(e?.code, e?.message))), [call, hostKey, id, rpc]);
   const send = useCallback((actions: any[]) => queue(actions, frameRef.current?.frame), [queue]);
 
   const finish = useCallback((cancel: boolean) => {
-    clientFor(hostKey)?.call(`${rpc}.finish`, { id, cancel }).catch(() => {});
+    call(hostKey, `${rpc}.finish`, { id, cancel }).catch(() => {});
     end(cancel ? 'cancelled' : 'solved');
-  }, [hostKey, id, rpc, end]);
+  }, [call, hostKey, id, rpc, end]);
 
   return { frame, ended, error, send, finish };
 }
@@ -191,7 +193,7 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
     }
   };
   const paste = () => {
-    navigator.clipboard?.readText?.().then((text) => v.send(typedActions('', text))).catch(() => {});
+    navigator.clipboard.readText().then((text) => v.send(typedActions('', text))).catch(() => {});
   };
 
   // The wheel over the page scrolls it, gathered for a tenth of a second so a
@@ -229,11 +231,18 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
     const r = e.currentTarget.getBoundingClientRect();
     return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, Date.now()];
   };
+  // Where the last tap landed: the hidden field sits there, so a phone that
+  // brings its keyboard up scrolls the page's field into view, not the top
+  // of the picture.
+  const [spot, setSpot] = useState({ x: 0, y: 0 });
+  const wantKeys = useRef(false);
   const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    // No text selection, no picture dragged out, and a finger held by the
-    // picture rather than scrolling what is around it (`touchAction`).
-    e.preventDefault();
+    // No text selection and no picture dragged out by a mouse, nor the field
+    // losing the keyboard to every click. A finger is held by the picture
+    // rather than scrolling what is around it (`touchAction`), and its touch
+    // is left alone so the click after it comes.
+    if (e.pointerType === 'mouse') e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     pts.current = [at(e)];
   };
@@ -256,10 +265,22 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
     if (out.type !== 'tap') return;
     // A click is a new place to type. A mouse has a keyboard beside it; on a
     // touch screen the keyboard comes up for a page's field, while a
-    // captcha's taps are mostly on pictures and Keyboard brings it.
+    // captcha's taps are mostly on pictures and Keyboard brings it. The
+    // field is focused on the click that follows (`onClick`), the one event
+    // every phone browser lets open its keyboard.
     clearKeys();
-    if (e.pointerType === 'mouse' || reason !== 'captcha') keys.current?.focus({ preventScroll: true });
+    setSpot({ x: out.x, y: out.y });
+    wantKeys.current = e.pointerType === 'mouse' || reason !== 'captcha';
   };
+  const onClick = () => {
+    if (!wantKeys.current) return;
+    wantKeys.current = false;
+    keys.current?.focus({ preventScroll: true });
+  };
+  // A hidden field has no menu to paste from, and a phone keyboard no paste
+  // key; on a desktop the paste shortcut goes through the field by itself.
+  // The clipboard can be read only on a page served securely.
+  const canPaste = !!navigator.clipboard?.readText;
 
   if (v.ended) {
     return (
@@ -279,14 +300,14 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
   return (
     <div data-handover={id} style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
       <div ref={box} style={{
-        borderRadius: R.btn, overflow: 'hidden', background: '#000', minHeight: 120,
+        borderRadius: R.btn, overflow: 'hidden', background: MEDIA.stage, minHeight: 120,
         display: 'flex', justifyContent: 'center',
         outline: typing ? `2px solid ${C.accent}` : 'none', outlineOffset: 2,
       }}>
         {f ? (
           <div ref={pic} data-handover-page="" aria-label={t(HO_TITLE[reason])}
             onPointerDown={onDown} onPointerMove={(e) => { if (pts.current) pts.current.push(at(e)); }}
-            onPointerUp={onUp} onPointerCancel={() => { pts.current = null; }}
+            onPointerUp={onUp} onPointerCancel={() => { pts.current = null; }} onClick={onClick}
             style={{ position: 'relative', width: dw, height: dh, cursor: 'pointer', touchAction: 'none',
                      userSelect: 'none', WebkitUserSelect: 'none' }}>
             <img src={f.uri} alt="" draggable={false}
@@ -312,14 +333,14 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
                 v.send(acts);
               }}
               onKeyDown={onKey}
-              style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, padding: 0, border: 0,
-                       opacity: 0, fontSize: 16, pointerEvents: 'none' }} />
+              style={{ position: 'absolute', left: `${spot.x * 100}%`, top: `${spot.y * 100}%`, width: 1, height: 1,
+                       padding: 0, border: 0, opacity: 0, fontSize: 16, pointerEvents: 'none' }} />
           </div>
         ) : (
           <div style={{ height: 160, display: 'flex', flexDirection: 'column', alignItems: 'center',
                         justifyContent: 'center', gap: 8 }}>
-            <Spinner size={16} color="#FFFFFF" />
-            <span style={{ fontSize: 12, color: '#BBBBBB' }}>{t('capWaiting')}</span>
+            <Spinner size={16} color={MEDIA.ink} />
+            <span style={{ fontSize: 12, color: MEDIA.inkDim }}>{t('capWaiting')}</span>
           </div>
         )}
       </div>
@@ -332,7 +353,7 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
         {reason !== 'captcha' && <Chip onClick={() => v.send([{ type: 'key', key: 'Tab' }])}>{t('hoTab')}</Chip>}
         <Chip onClick={() => { clearKeys(); keys.current?.focus({ preventScroll: true }); }}>{t('hoKeyboard')}</Chip>
-        <Chip onClick={paste}>{t('hoPaste')}</Chip>
+        {canPaste && <Chip onClick={paste}>{t('hoPaste')}</Chip>}
         {!!onExpand && (
           <Chip onClick={onExpand}><Icon path={P.expand} size={12} color={C.mute} />{t('hoExpand')}</Chip>
         )}
@@ -346,21 +367,27 @@ export function HandoverView({ hostKey, id, rpc = 'handover', reason: given, ful
 }
 
 /** The larger view, over the screen: Full screen from a card, and a handover
- *  in a chat nobody has open (App.tsx), where `onOpenChat` goes to it. */
+ *  in a chat nobody has open (App.tsx), where `onOpenChat` goes to it. Drawn
+ *  on the body, as a diagram's full size is, so no pane the chat sits in (the
+ *  floating chat's window) can clip or cover it. */
 export function HandoverSheet({ hostKey, id, reason, subtitle, onClose, onOpenChat }: {
   hostKey: string; id: string; reason?: string; subtitle?: string;
   onClose: () => void; onOpenChat?: () => void;
 }) {
   const done = useRef(onClose);
   done.current = onClose;
-  return (
-    <Modal width={980} onClose={onClose}>
-      <ModalHead title={t(HO_TITLE[reasonOf(reason)])} subtitle={subtitle} onClose={onClose} />
-      <div style={{ padding: '14px 20px 18px', overflowY: 'auto' }}>
-        <HandoverView hostKey={hostKey} id={id} reason={reason} full onOpenChat={onOpenChat}
-          onEnd={() => setTimeout(() => done.current(), 1400)} />
-      </div>
-    </Modal>
+  const { scheme } = useTheme();
+  return createPortal(
+    <div className="dv-root" data-theme={scheme}>
+      <Modal width={980} onClose={onClose}>
+        <ModalHead title={t(HO_TITLE[reasonOf(reason)])} subtitle={subtitle} onClose={onClose} />
+        <div style={{ padding: '14px 20px 18px', overflowY: 'auto' }}>
+          <HandoverView hostKey={hostKey} id={id} reason={reason} full onOpenChat={onOpenChat}
+            onEnd={() => setTimeout(() => done.current(), 1400)} />
+        </div>
+      </Modal>
+    </div>,
+    document.body,
   );
 }
 

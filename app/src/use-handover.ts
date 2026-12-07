@@ -164,6 +164,11 @@ export function useHandover(o: {
   const keysRef = useRef<TextInput | null>(null);
   const typed = useRef('');
   const clearKeys = useCallback(() => { typed.current = ''; keysRef.current?.clear(); }, []);
+  // iOS also empties a field that has just become a password field once it
+  // is typed into, so the page's field turning into one, or out of one,
+  // starts the hidden field afresh too.
+  const secret = !!frame?.focus?.secret;
+  useEffect(clearKeys, [secret, clearKeys]);
   const type = useCallback(() => { clearKeys(); keysRef.current?.focus(); }, [clearKeys]);
   const keys = useMemo(() => ({
     ref: keysRef,
