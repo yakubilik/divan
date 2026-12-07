@@ -815,6 +815,7 @@ const en = {
   // …an item open over it (components/BoardPeek.tsx), and what happened to it
   boardOpenFull: 'Open full page', boardCopyRef: 'Copy {ref}',
   boardActivity: 'Activity', boardNewest: 'Newest', boardLeaveComment: 'Leave a comment',
+  boardDescription: 'Description', boardNoDescription: 'No description', boardDetails: 'Details',
   boardWaitingFor: 'Waiting for {name}', boardApprove: 'Approve', boardReject: 'Reject', boardReason: 'Reason',
   boardDidCreate: 'created the item', boardDidMove: 'moved it to {column}',
   boardDidAssign: 'assigned it to {name}', boardDidUnassign: 'removed the assignee',
