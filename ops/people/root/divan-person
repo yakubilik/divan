@@ -356,11 +356,10 @@ cmd_repos() {
       [ -d "$dst" ] && [ ! -L "$dst" ] || exit 0
       [ "$(g config --get remote.origin.url 2>/dev/null)" = "$2" ] || exit 0
       g fetch -q --upload-pack=/usr/bin/git-upload-pack origin || exit 1
-      g remote set-head origin -a >/dev/null 2>&1 || true
       [ -z "$(g status --porcelain)" ] || exit 0
-      def=$(g symbolic-ref -q --short refs/remotes/origin/HEAD) || exit 0
-      [ "$(g symbolic-ref -q --short HEAD)" = "${def#origin/}" ] || exit 0
-      g merge -q --ff-only "$def" >/dev/null 2>&1 || true
+      def=$(/usr/bin/git --git-dir="$2" symbolic-ref -q --short HEAD) || exit 0
+      [ "$(g symbolic-ref -q --short HEAD)" = "$def" ] || exit 0
+      g merge -q --ff-only "origin/$def" >/dev/null 2>&1 || true
     ' sh "$repo" "$m" || echo "divan-person: $repo is not up to date for $name" >&2
   done
 }
