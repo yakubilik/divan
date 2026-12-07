@@ -20,7 +20,7 @@ import { Pressable, ScrollView, View, type StyleProp, type ViewStyle } from 'rea
 import { Text, TextInput } from './text';
 import { Icon } from './icon';
 import { Monogram, Pill, StatusDot, Tap } from './divan';
-import { measure, openMenu } from './overlay';
+import { measure, openMenu, type MenuItem } from './overlay';
 import { LINE_HEIGHT, SUMMARY_LINES } from '../compose';
 import { em, RADIUS, useTokens, type State } from '../theme';
 
@@ -168,6 +168,9 @@ export interface ComposeChip {
   /** The amber dot and its word (`low quota`), or nothing. */
   warn?: string | null;
   options: ChipOption[];
+  /** A menu of its own instead of `options`: the Model chip's, a heading per
+   *  tool and a More under each (`modelMenuItems`). */
+  items?: () => MenuItem[];
   empty: string;
   onPick: (value: string) => void;
   onReset: () => void;
@@ -290,11 +293,11 @@ export function Composer({ to, scope, onClearScope, clearLabel, addLabel, scopeO
 
 /** Open a chip's menu under it: the app's own popover (`components/overlay`). */
 async function openChip(ref: React.RefObject<View | null>, options: ChipOption[], empty: string,
-                        onPick: (value: string) => void) {
+                        onPick: (value: string) => void, own?: MenuItem[]) {
   const anchor = await measure(ref);
   openMenu({
     anchor, align: 'left',
-    items: options.length
+    items: own?.length ? own : options.length
       ? options.map((o) => ({ label: o.label, checked: o.checked, onPress: () => onPick(o.value) }))
       : [{ kind: 'cancel', label: empty }],
   });
@@ -305,7 +308,7 @@ function ChipButton({ chip: c }: { chip: ComposeChip }) {
   const ref = React.useRef<View>(null);
   return (
     <View ref={ref} collapsable={false} style={{ flexDirection: 'row', alignItems: 'center' }}>
-      <Tap onPress={() => void openChip(ref, c.options, c.empty, c.onPick)}
+      <Tap onPress={() => void openChip(ref, c.options, c.empty, c.onPick, c.items?.())}
         style={{ minHeight: 44, justifyContent: 'center' }}>
         <View accessibilityLabel={`${c.name}: ${c.value}${c.warn ? `, ${c.warn}` : ''}`}
           style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, borderRadius: RADIUS.pill,

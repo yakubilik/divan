@@ -76,7 +76,7 @@ from .session import (NEW_CHAT_TITLE, PROVIDER_FIELDS, PROVIDERS, TITLE_MAX, TIT
                       with_project)
 from .providers.claude_models import live_models as claude_live_models
 from .providers.codex import live_models as codex_live_models
-from .providers import gemini as geminimod
+from .providers import gemini as geminimod, strength
 from .providers.demo import DemoProvider
 from .providers.settings import model_effort, validate_limits
 
@@ -6091,6 +6091,11 @@ class Server:
         for name, models in self._models.items():
             if models and name in cat:
                 cat[name]["models"] = models
+        # What a picker shows first, ranked here for both clients, over the list
+        # that is actually sent; `models` keeps its own order, because its
+        # first row is what a new chat opens on.
+        for name, c in cat.items():
+            c.update(strength.rank(c["models"] + c.get("older_models", []), PROVIDERS[name].strength))
         return cat
 
     async def catalog_async(self) -> dict:

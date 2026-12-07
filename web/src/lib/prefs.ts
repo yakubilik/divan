@@ -1,4 +1,4 @@
-import { modelEffort } from './model-settings';
+import { modelEffort, modelRows } from './model-settings';
 import { create } from 'zustand';
 import type { BoardFilter, BoardOrder, BoardProperty } from './board';
 import type { BoardPriority, CliAccount, Provider, ProviderCatalog } from './protocol';
@@ -165,7 +165,7 @@ export function defaultAgentLabel<A extends { id: string; name: string; label?: 
 export function resolveDefaults(
   pd: ProviderDefaults, pc: ProviderCatalog | null, accounts: CliAccount[] = [],
 ) {
-  const models = pc?.models ?? [];
+  const models = modelRows(pc);
   const perms = pc?.perm_modes ?? [];
   const pick = (stored: string | null, known: string[], fallback: string | null) =>
     (stored && known.includes(stored) ? stored : fallback);

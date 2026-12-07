@@ -8,7 +8,7 @@
 // the computer's default folder, and the agent the last chat was opened with (Hermes
 // where none ever was, nothing after an explicit "No agent"). No React and no
 // store, so `scripts/test-fresh-chat.cjs` holds it to that without a phone.
-import { modelEffort } from './model-settings';
+import { modelEffort, modelRows } from './model-settings';
 import { workingAccount } from './compose';
 import { permissionFor } from './permissions';
 import type { Agent, Chat, CliAccount, Defaults, HostInfo, Provider, ProviderCatalog } from './protocol';
@@ -64,7 +64,7 @@ export function freshChat(o: {
   const pd = d.byProvider?.[provider];
   // A remembered model or effort the tool no longer offers falls back the way
   // the sheet's does: this tool's own, then the general one, then its first.
-  const knows = (m: string | null | undefined) => !!m && (!cat || cat.models.some((x) => x.id === m));
+  const knows = (m: string | null | undefined) => !!m && (!cat || modelRows(cat).some((x) => x.id === m));
   const model = [pd?.model, d.model].find(knows) ?? cat?.models[0]?.id ?? pd?.model ?? d.model;
   const effort = modelEffort(cat, model, pd?.effort ?? d.effort);
   return {

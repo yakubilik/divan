@@ -82,6 +82,26 @@ def shaping() -> None:
     check("no effort setting" in rows[1]["hint"],
           "and says so when the control is missing", rows[1]["hint"])
 
+    print("\nolder versions, for a picker's More")
+    cat = {
+        "aliases": {"opus": {"default": "claude-opus-5-5"}, "haiku": {"default": "claude-haiku-5-5"}},
+        "models": [
+            {"id": "claude-opus-4-1", "family": "opus", "display_name": "Opus 4.1"},
+            {"id": "claude-opus-4-8", "family": "opus", "display_name": "Opus 4.8", "advisor_rank": 5},
+            {"id": "claude-opus-5-5", "family": "opus", "display_name": "Opus 5.5", "advisor_rank": 7},
+            {"id": "claude-haiku-5-5", "family": "haiku", "display_name": "Haiku 5.5", "advisor_rank": 4},
+            {"id": "claude-mythos-5", "family": "mythos", "display_name": "Mythos 5", "advisor_rank": 9},
+        ],
+    }
+    shaped, older = cm._shape(cat), cm._older(cat)
+    check([r["id"] for r in shaped] == ["opus", "haiku"],
+          "the list every client reads holds the aliases alone, as before", repr(shaped))
+    check([(r["id"], r["model_id"]) for r in older] == [("claude-opus-4-8", "claude-opus-4-8")],
+          "a ranked older version of an aliased family is offered apart, by its dated id; "
+          "an unranked one and a family no alias names are not offered", repr(older))
+    check(cm._families(cat) == ("opus", "haiku"),
+          "families are ordered by the rank of the model each alias points at", repr(cm._families(cat)))
+
 
 def _stub_catalog(label: str) -> bytes:
     """A file shaped like the binary: the catalog somewhere in the middle of it."""

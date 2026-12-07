@@ -362,7 +362,9 @@ pass, and the wrapper and the nudge tick are started the same way:
   `USTABASI_ACCOUNT`, `USTABASI_KEYCHAIN_KEY`), the role, `TMPDIR` and `USTABASI_TMP` for
   the ticket's scratch folder. A `null` there unsets the name: the default account runs
   without `CLAUDE_CONFIG_DIR`. A paid account's `ANTHROPIC_API_KEY` is still read from the
-  keychain by the wrapper at exec time and never written to the run directory.
+  keychain by the wrapper at exec time and never written to the run directory; a
+  `claude setup-token` token (`sk-ant-oat…`) in that item goes to `CLAUDE_CODE_OAUTH_TOKEN`
+  instead, which is how a subscription account signed in with one runs.
 
 Everything else stays behind: a chat's `CLAUDE_CODE_*` session variables (among them
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY` and `CLAUDE_CODE_MESSAGING_TOKEN`), `CLAUDE_EFFORT`,

@@ -105,6 +105,11 @@ async function main() {
         }
       }
     }
+    // A tool none of the model groups is for, the demo's, still lists its model.
+    R.store.set({ catalog: { demo: { models: [{ id: 'demo', label: 'Scripted replies', hint: '' }], efforts: [], perm_modes: ['ask'] } },
+      chats: { dummy: { id: 'dummy', provider: 'demo', model: 'demo', effort: null, perm_mode: 'ask', cwd, title: 'Sample', total_cost_usd: 0 } } });
+    R.params.set({ id: 'dummy' });
+    assert.ok(R.render('dark', h(ModelSheet)).includes('Scripted replies'), 'the demo chat\'s model sheet lists its model');
     console.log(payloadMode ? JSON.stringify({ catalog, cases, selections })
       : 'Provider settings: model efforts, visible limits and six legacy mobile payloads passed');
   } finally { R.store.reset(); R.params.reset(); }

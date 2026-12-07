@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Keyboard, Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View, type TextInput as RNTextInput } from 'react-native';
+import { Animated, Easing, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type TextInput as RNTextInput } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { FullWindowOverlay } from 'react-native-screens';
 import { Icon } from './icon';
@@ -34,7 +34,9 @@ export type MenuItem =
   | { kind?: 'item'; label: string; icon?: string; danger?: boolean; submenu?: boolean; checked?: boolean; onPress: () => void }
   | { kind: 'divider' }
   | { kind: 'back'; label: string; onPress: () => void }
-  | { kind: 'cancel'; label: string };
+  | { kind: 'cancel'; label: string }
+  /** The name over a group of items, with a mark of its own: a tool over its models. */
+  | { kind: 'heading'; label: string; lead?: React.ReactNode };
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
@@ -112,7 +114,12 @@ export function MenuHost() {
   const width = spec.width ?? 236;
   const gap = spec.preview ? 12 : 8;
   const below = spec.anchor.y + spec.anchor.height + gap;
-  const fitsBelow = below + menuH < win.height - 24;
+  // A list taller than the screen scrolls inside the menu, capped at the
+  // roomier side of its anchor; it is placed by that capped height, so a model
+  // group's More opening in place never pushes rows off the screen.
+  const roomBelow = win.height - 24 - below;
+  const cap = Math.max(roomBelow, spec.anchor.y - gap - 56);
+  const fitsBelow = menuH <= roomBelow;
   const top = fitsBelow ? below : Math.max(56, spec.anchor.y - gap - menuH);
   const left = spec.align === 'right'
     ? Math.max(12, spec.anchor.x + spec.anchor.width - width)
@@ -131,8 +138,10 @@ export function MenuHost() {
         <View onLayout={(e) => setMenuH(e.nativeEvent.layout.height)}
           style={{ position: 'absolute', left, top, width, backgroundColor: c.card, borderRadius: 14, padding: 6,
                    boxShadow: scrim ? c.shadow.menu : c.shadow.pop, borderWidth: scrim ? 0 : 1, borderColor: c.line,
-                   opacity: menuH ? 1 : 0 }}>
-          {spec.items.map((it, i) => <MenuRow key={i} item={it} />)}
+                   maxHeight: cap, opacity: menuH ? 1 : 0 }}>
+          <ScrollView bounces={false} style={{ flexGrow: 0, flexShrink: 1 }}>
+            {spec.items.map((it, i) => <MenuRow key={i} item={it} />)}
+          </ScrollView>
         </View>
       </Animated.View>
     </Layer>
@@ -148,6 +157,14 @@ function MenuRow({ item }: { item: MenuItem }) {
         <Icon name="chevron_left" size={18} color={c.muted} />
         <Text style={{ fontSize: 13, color: c.muted }}>{item.label}</Text>
       </Pressable>
+    );
+  }
+  if (item.kind === 'heading') {
+    return (
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 10, paddingHorizontal: 10, paddingBottom: 4 }}>
+        <View style={{ width: 18 }}>{item.lead}</View>
+        <Text style={{ fontSize: 12.5, fontWeight: '600', color: c.muted }}>{item.label}</Text>
+      </View>
     );
   }
   if (item.kind === 'cancel') {
