@@ -176,6 +176,9 @@ class ClaudeProvider(Provider):
             # here. Only the cached read is consulted: warming it is the server's
             # job (catalog_async), and a picker is not worth blocking a turn for.
             "models": claude_models.cached() or ClaudeProvider.FALLBACK_MODELS,
+            # Older versions, shown under a picker's More; only a client that
+            # draws More reads them, so an older one's list stays as it was.
+            "older_models": claude_models.older(),
             # Kept for a phone older than this daemon, which reads only this one.
             "efforts": EFFORTS,
             "perm_modes": list(PERM_MODES.keys()),
@@ -185,6 +188,8 @@ class ClaudeProvider(Provider):
             # Both clients read this before any remembered word of their own.
             "default_perm_mode": "bypass",
         }
+
+    strength = staticmethod(claude_models.strength)
 
     # ── permission plumbing ────────────────────────────────────────────────
     async def _pre_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:

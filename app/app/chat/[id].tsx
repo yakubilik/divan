@@ -37,6 +37,7 @@ import { useDictation } from '../../src/use-dictation';
 import { AgentLine, AgentPicture, OriginLabel } from '../../src/components/agents';
 import { HandoverCard } from '../../src/components/handover';
 import { TOOL_NAMES, type Provider } from '../../src/protocol';
+import { modelRows } from '../../src/model-settings';
 
 const HELLOS: Key[] = ['hello1', 'hello2', 'hello3', 'hello4', 'hello5', 'hello6'];
 
@@ -588,7 +589,7 @@ export function Conversation({ id, at, since }: { id: string; at?: string; since
   // and leaves when the computer is back (#292). Attachments and voice notes
   // still need it, to be uploaded first, and say so by being greyed out.
   const canSend = (!!text.trim() || pending.length > 0) && uploading === 0;
-  const modelLabel = chat ? (catalog?.[chat.provider]?.models.find((m) => m.id === chat.model)?.label ?? chat.model) : '';
+  const modelLabel = chat ? (modelRows(catalog?.[chat.provider]).find((m) => m.id === chat.model)?.label ?? chat.model) : '';
   const effortLabel = chat?.effort === 'medium' ? 'med' : chat?.effort;
   const account = useMemo(
     () => (chat ? accounts.find((a) => a.id === (chat.account_id || `default-${chat.provider}`)) : undefined),

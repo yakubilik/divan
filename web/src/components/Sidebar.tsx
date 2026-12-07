@@ -20,6 +20,7 @@ import { fleetOrder, moveHost, saveFleetOrder, savedFleetOrder } from '../lib/fl
 import { refusalText } from '../lib/refusal';
 import claudeIcon from '../assets/provider-claude.png';
 import codexIcon from '../assets/provider-codex.png';
+import geminiIcon from '../assets/provider-gemini.png';
 import { Roster } from './Roster';
 import { useAnswered } from '../lib/first-pass';
 
@@ -31,9 +32,9 @@ const NOBODY: string[] = [];
 
 /** The tools' own app icons — the same files the phone draws its rows with
  *  (`app/assets/`), so a chat says at a glance which tool it talks to. (Their
- *  trademarks; used to identify them.) A tool with no file here, Gemini for
- *  now, wears its first two letters instead. */
-const PROVIDER_ICONS: Record<string, string> = { claude: claudeIcon, codex: codexIcon };
+ *  trademarks; used to identify them.) A tool with no file here wears its
+ *  first two letters instead. */
+const PROVIDER_ICONS: Record<string, string> = { claude: claudeIcon, codex: codexIcon, gemini: geminiIcon };
 
 export function ProviderMark({ provider, dim, size = 30, agent, project }: {
   provider: string; dim?: boolean; size?: number;

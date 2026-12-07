@@ -10,10 +10,10 @@ import { Group, ListRow, RowButton, SectionHeader, Segments, Sheet, useSheet } f
 import { Icon } from '../src/components/icon';
 import { Text } from '../src/components/text';
 import { alert } from '../src/components/overlay';
-import { cliVersion, tilde } from '../src/components/pickers';
+import { ModelGroups, tilde } from '../src/components/pickers';
 import { planName } from '../src/components/limits';
 import type { Provider, ProviderDefaults } from '../src/protocol';
-import { PROVIDERS, TOOL_NAMES } from '../src/protocol';
+import { PROVIDERS } from '../src/protocol';
 
 /** Which tool runs a turn, under which model, at what effort and with what it
  *  is allowed to do. With `id` it edits that chat and applies immediately;
@@ -22,7 +22,8 @@ import { PROVIDERS, TOOL_NAMES } from '../src/protocol';
  *  Drawn out of the design system's parts: the drawer's head from Web15 W12 over
  *  a page of W18's cards, and the two settings that are a choice between three
  *  words — effort, permission mode — as the segmented control W18 draws for
- *  exactly that. */
+ *  exactly that. The tool is chosen with its model: every tool's models are
+ *  listed, a card each, as the panel lists them (`ModelGroups`). */
 export default function ModelSheet() {
   const router = useRouter();
   const T = useT();
@@ -58,8 +59,6 @@ function Gone() {
     </View>
   );
 }
-
-const capital = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 function Body() {
   const router = useRouter();
@@ -125,13 +124,13 @@ function Body() {
     void updateChat(id!, p).catch((e) => alert(T('couldNotSave'), e.message));
   }
 
-  /** Switching tool restores what was last used with that tool (or a sane catalog default). */
-  function onProvider(pv: Provider) {
+  /** A model of another tool switches the tool, with the effort and mode last
+   *  used with it (or the catalog's own). */
+  function onProvider(pv: Provider, m: string) {
     if (!online) return;
     const cc = catalog?.[pv];
     if (!cc) return;
     const last = defaults.byProvider?.[pv];
-    const m = last && cc.models.some((x) => x.id === last.model) ? last.model : (cc.models.find((x: any) => x.hint?.startsWith('default')) ?? cc.models[0]).id;
     const e = modelEffort(cc, m, last?.effort);
     const pm = permissionFor(pv, cc, defaults);
     setProvider(pv); setModel(m); setEffort(e); setPerm(pm);
@@ -177,17 +176,17 @@ function Body() {
         </Group>
       )}
       <View pointerEvents={online ? 'auto' : 'none'} style={{ gap: 14, opacity: online ? 1 : 0.45 }}>
-      <Segments value={provider} onChange={(v) => onProvider(v as Provider)}
-        segments={PROVIDERS.map((p) => ({ key: p, label: TOOL_NAMES[p], mark: cliVersion(hostInfo?.versions[p]) }))} />
+      {/* Every tool's models, each tool a card: a model of another one moves
+          the chat (or the defaults) to that tool. */}
+      <View style={{ gap: 6 }}>
+        <SectionHeader kind="mark" title={T('model')} style={{ paddingHorizontal: 4 }} />
+        {/* A tool none of the groups is for (the demo's) is drawn on its own. */}
+        <ModelGroups catalog={catalog} chosen={{ provider, model }}
+          only={PROVIDERS.includes(provider) ? undefined : provider}
+          onPick={(pv, m) => (pv === provider ? onModel(m) : onProvider(pv, m))} />
+      </View>
       {cat && (
         <>
-          <Group label={T('model')}>
-            {cat.models.map((m, i) => (
-              <ListRow key={m.id} first={i === 0} boxed chevron={false} title={m.label}
-                note={m.hint ? capital(m.hint) : null} onPress={() => onModel(m.id)}
-                right={mark(m.id === model)} />
-            ))}
-          </Group>
           {efforts.length > 0 && (
             <View style={{ gap: 6 }}>
               <SectionHeader kind="mark" title={T('effort')} style={{ paddingHorizontal: 4 }} />
