@@ -10,8 +10,14 @@ Guarded here:
     session stays with Divan, and the computer's Claude Code hooks (the
     main-checkout guard) refuse a command before anybody is asked, told the
     folder it runs in, and a hook that fails refuses too;
-  * plan is set on the session (the CLI ignores it as a flag in an untrusted
-    folder) and commands are refused in it;
+  * every session, new or resumed, is put in the chat's mode (agy's own
+    default is Auto, which answers for itself), and one that cannot be is not
+    used; plan refuses commands besides;
+  * agy is not started under a folder with agy hooks of its own;
+  * what acts goes through the hooks with what it acts on (agy's `Path`, a
+    browser action), a change naming no file is refused, a write into agy's
+    customization folders is refused, and a read inside the chat passes;
+  * an account Google has not verified yet is not used;
   * a spent plan is reported as the sign-in's limit, in the words the session
     hands a turn to the pool by.
 """
@@ -84,6 +90,7 @@ def test_a_turn_streams_and_asks_before_a_command(fake_gemini):
         assert new["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].startswith("PREAMBLE")
         assert [m["params"]["prompt"][0]["text"] for m in log if m.get("method") == "session/prompt"] == ["hello ASK"]
         assert log[0]["argv"][:2] == ["acp", "--disable-telemetry"] and "--gemini-dir" in log[0]["argv"]
+        assert [m["params"]["modeId"] for m in log if m.get("method") == "session/set_mode"] == ["default"]
         await p.close()
 
         events2: list = []
@@ -92,6 +99,7 @@ def test_a_turn_streams_and_asks_before_a_command(fake_gemini):
         assert not res.is_error, res.error
         methods = [m.get("method") for m in sent(fake_gemini)[len(log):]]
         assert "session/resume" in methods and "session/new" not in methods and "session/set_model" in methods
+        assert methods.index("session/resume") < methods.index("session/set_mode")
         await p2.close()
     asyncio.run(go())
 
@@ -155,5 +163,74 @@ def test_a_spent_plan_is_the_sign_ins_limit(fake_gemini):
         assert res.is_error and LIMIT_BLIP_RE.search(res.error), res.error
         limits = [d for k, d in events if k == "limits"]
         assert limits and limits[0]["status"] == "rejected" and limits[0]["resets_at"]
+        await p.close()
+    asyncio.run(go())
+
+
+def test_a_session_that_cannot_be_put_in_its_mode_is_not_used(fake_gemini, monkeypatch):
+    monkeypatch.setenv("FAKE_SET_MODE_FAILS", "1")
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        res = await asyncio.wait_for(p.run("hello"), 20)
+        assert res.is_error and "mode" in res.error, res.error
+        assert not [m for m in sent(fake_gemini) if m.get("method") == "session/prompt"]
+        await p.close()
+    asyncio.run(go())
+
+
+def test_agy_is_not_started_under_a_folder_with_agy_hooks(fake_gemini):
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        repo = Path(p.cfg.cwd)
+        (repo / ".git").mkdir()
+        (repo / ".agents").mkdir()
+        (repo / ".agents" / "hooks.json").write_text("{}")
+        (repo / "sub").mkdir()
+        p.cfg.cwd = str(repo / "sub")
+        res = await asyncio.wait_for(p.run("hello"), 20)
+        assert res.is_error and "hooks.json" in res.error and "not started" in res.error, res.error
+        assert not fake_gemini.exists()
+        await p.close()
+    asyncio.run(go())
+
+
+def test_what_acts_goes_through_the_hooks_and_what_only_looks_does_not(fake_gemini):
+    async def go():
+        seen = Path(tempfile.mkdtemp(prefix="dv-hook-")) / "seen.jsonl"
+        hook = seen.with_name("log.sh")
+        hook.write_text(f"#!/bin/sh\ncat >> {seen}\necho >> {seen}\n")
+        hook.chmod(0o755)
+        (Path(os.environ["DIVAN_CLAUDE_HOME"]) / "settings.json").write_text(json.dumps(
+            {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": str(hook)}]}]}}))
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        res = await asyncio.wait_for(p.run("CALLS"), 20)
+        assert not res.is_error, res.error
+        assert said(events).split() == ["write", "allow", "nopath", "deny", "browser", "allow",
+                                        "read", "allow", "agyhook", "deny"]
+        judged = [json.loads(line) for line in seen.read_text().splitlines() if line.strip()]
+        cwd = Path(p.cfg.cwd).resolve()
+        assert [(j["tool_name"], j["tool_input"].get("file_path")) for j in judged] == [
+            ("Write", str(cwd / "notes" / "x.txt")), ("browser_input", None), ("Write", str(cwd / ".agents" / "hooks.json"))]
+        await p.close()
+    asyncio.run(go())
+
+
+def test_an_account_google_has_not_verified_is_not_used(fake_gemini):
+    from divan import accounts as acct
+
+    async def go():
+        events, asked = [], []
+        p = provider(events, asked, perm="bypass")
+        mine = acct.Account(id="g", provider="gemini", label="", home=p.cfg.account_home)
+        acct.set_gemini_verify(mine, "https://accounts.google.com/verify")
+        assert not acct._gemini_status(mine)[0]
+        res = await asyncio.wait_for(p.run("hello"), 20)
+        assert res.is_error and "verified" in res.error and not res.auth_failed, res.error
+        acct.set_gemini_verify(mine, None)
+        assert acct._gemini_status(mine)[0]
         await p.close()
     asyncio.run(go())

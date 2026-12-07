@@ -10,9 +10,16 @@ conversation without replaying it. `session/prompt` {sessionId, prompt}
 answers {stopReason, usage} when the turn has ended; meanwhile the agent sends
 `session/update` notifications (text, thoughts, tool calls) and asks before a
 tool with the request `session/request_permission`. `session/cancel` is a
-notification. The chat's model is `session/set_model`, plan mode
+notification. The chat's model is `session/set_model`, its mode
 `session/set_mode`, and Divan's instructions ride in `_meta.antigravity.
 systemPrompt.append`.
+
+What would let a tool run without coming to Divan is shut: an account's agy
+settings ask before every edit and command (`accounts.AGY_SETTINGS`), each
+session is put in the chat's mode as it opens (agy's own default is "Auto",
+which answers for itself, and a resumed session keeps the mode it was saved
+with), and agy is not started in a folder whose own agy hooks, plugins or MCP
+servers would run code or answer a tool call (`agy_customizations`).
 
 The tests drive a scripted stand-in (tests/fake_gemini.py).
 """
@@ -29,6 +36,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from ..errors import Err
 from ..security import asked, destructive_reason, prints_secret, redact
@@ -38,14 +46,15 @@ from .base import Provider, ProviderConfig, TurnResult
 
 log = logging.getLogger("rac.gemini")
 
-# perm_mode -> agy's session mode. Divan's own names, so the pickers label them
-# as they do Claude's. Everything but plan keeps agy's "default", where it asks
-# before every edit and command (its settings say so, accounts.AGY_SETTINGS):
-# so each one comes to the daemon, which answers it itself where the mode says
-# so (`_decide`), after the destructive list and the computer's Claude hooks.
+# perm_mode -> agy's session mode, set on every session as it opens
+# (`_set_mode`). Divan's own names, so the pickers label them as they do
+# Claude's. Everything but plan is agy's "default", where it asks before every
+# edit and command (its settings say so, accounts.AGY_SETTINGS): so each one
+# comes to the daemon, which answers it itself where the mode says so
+# (`_decide`), after the destructive list and the computer's Claude hooks.
 # agy's own "accept-edits" and "auto" would answer those itself. Its "plan"
-# plans before it acts rather than not acting, so `_decide` refuses commands
-# and writes in it besides.
+# plans before it acts rather than not acting, so `_decide` refuses all but
+# looking in it besides.
 PERM_MODES: dict[str, str] = {"ask": "default", "accept-edits": "default",
                               "plan": "plan", "bypass": "default"}
 # The instruction files a project keeps for agents, read from the chat's
@@ -140,10 +149,51 @@ def _text_of(content) -> str:
     return "\n".join(out)
 
 
-# What a tool call's raw arguments name a command, its folder and a file by.
+# What a tool call's raw arguments name a command, its folder, a file, what a
+# command is sent and an MCP tool by. agy's own: run_command {CommandLine,
+# Cwd}, write_file {Path, Content}, send_command_input {Input}.
 COMMAND_KEYS = ("CommandLine", "command", "cmd")
 DIR_KEYS = ("Cwd", "cwd", "dir_path", "directory", "working_directory")
-PATH_KEYS = ("TargetFile", "AbsolutePath", "file_path", "path")
+PATH_KEYS = ("TargetFile", "AbsolutePath", "Path", "FilePath", "File", "NotebookPath", "SourcePath",
+             "DestinationPath", "Source", "Destination", "SearchPath", "DirectoryPath", "SearchDirectory",
+             "file_path", "path", "target_file")
+INPUT_KEYS = ("Input", "Code", "Script", "Javascript", "input", "code")
+URL_KEYS = ("Url", "URL", "url")
+MCP_KEYS = (("ServerName", "server_name", "Server", "server"), ("ToolName", "tool_name", "Tool", "tool"))
+# agy's tools that run something, and those that change a file, by name, for a
+# call whose kind does not say so.
+COMMAND_TOOLS = frozenset({"run_command", "send_command_input", "run_workflow", "notebook_execution",
+                           "execute_browser_javascript"})
+FILE_TOOLS = frozenset({"write_to_file", "write_file", "replace_file_content", "multi_replace_file_content",
+                        "sed_file", "notebook_edit"})
+WRITE_TOOLS = frozenset({"write_to_file", "write_file"})
+# The kinds of call that only look. They pass without the hooks, which guard
+# what acts; everything else is judged by them, with what it acts on.
+LOOK_KINDS = ("read", "search", "fetch", "think")
+# Where agy finds a workspace's own customizations: these folders, in the
+# chat's folder and each one above it up to the repository's root. Rules and
+# skills there only add text; these run code of their own as the session
+# starts or a tool is called (hooks, a plugin's hooks and MCP servers, MCP
+# servers), and a hook may answer a tool call itself, past Divan.
+AGY_CUSTOM_DIRS = (".agents", ".agent", "_agents", "_agent")
+AGY_CODE_FILES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json", "mcp.json")
+
+
+def agy_customizations(*folders: str) -> list[str]:
+    """The files in and above `folders` (each up to its repository's root)
+    through which agy would run a workspace's own code in a session."""
+    found: list[str] = []
+    for folder in folders:
+        here = Path(folder).expanduser().resolve()
+        for d in [here, *here.parents]:
+            for sub in AGY_CUSTOM_DIRS:
+                for name in AGY_CODE_FILES:
+                    f = d / sub / name
+                    if (f.exists() or f.is_symlink()) and str(f) not in found:
+                        found.append(str(f))
+            if (d / ".git").exists():
+                break
+    return found
 
 
 def _raw(u: dict) -> dict:
@@ -157,16 +207,51 @@ def _first(raw: dict, keys: tuple) -> str | None:
     return next((str(raw[k]) for k in keys if isinstance(raw.get(k), str) and raw[k]), None)
 
 
+def _local(path: str, cwd: str) -> str:
+    """A path a tool call names, as an absolute one: a `file://` URI is its
+    file, a relative path is the chat's folder's."""
+    if path.startswith("file://"):
+        path = unquote(urlparse(path).path)
+    return str((Path(cwd) / Path(path).expanduser()).resolve())
+
+
+def _paths_of(call: dict, cwd: str) -> list[str]:
+    """Every file a tool call names: its locations, its arguments' paths, the
+    files its diffs are of. Never its title, which is prose."""
+    raw, out = _raw(call), []
+    named = [loc.get("path") for loc in call.get("locations") or [] if isinstance(loc, dict)]
+    named += [raw.get(k) for k in PATH_KEYS]
+    named += [c.get("path") for c in call.get("content") or [] if isinstance(c, dict) and c.get("type") == "diff"]
+    for p in named:
+        if isinstance(p, str) and p.strip():
+            full = _local(p.strip(), cwd)
+            if full not in out:
+                out.append(full)
+    return out
+
+
+def _mcp_of(call: dict) -> tuple[str, str] | None:
+    """(server, tool) of a call to an MCP tool, where its arguments name both."""
+    raw = _raw(call)
+    server, tool = _first(raw, MCP_KEYS[0]), _first(raw, MCP_KEYS[1])
+    return (server, tool) if server and tool else None
+
+
+def _inside(path: str, roots: list[str]) -> bool:
+    return any(Path(path) == Path(r) or Path(r) in Path(path).parents for r in roots)
+
+
 def _tool_of(u: dict) -> tuple[str, dict]:
     """A tool call as the clients draw Claude Code's: the CLI says what kind
     of tool it is and gives a title, which for a shell is the command; its raw
-    arguments, where it sends them, say the same exactly."""
+    arguments, where it sends them, say the same exactly. For drawing only:
+    what decides a call is `GeminiProvider._judged`."""
     kind, title, raw = u.get("kind"), str(u.get("title") or ""), _raw(u)
     path = next((loc.get("path") for loc in u.get("locations") or []
                  if isinstance(loc, dict) and loc.get("path")), None) or _first(raw, PATH_KEYS)
     if kind == "execute":
         return "Bash", {"command": _first(raw, COMMAND_KEYS) or title}
-    if kind == "edit" and u.get("name") in ("write_to_file", "write_file"):
+    if kind == "edit" and u.get("name") in WRITE_TOOLS:
         return "Write", {"file_path": path or title}
     if kind == "edit" and title.startswith("Writing to "):
         return "Write", {"file_path": path or title[len("Writing to "):]}
@@ -198,13 +283,13 @@ def _shell_dir(call: dict, cwd: str) -> str | None:
     form a CLI says it in. Relative to the chat's folder."""
     raw = _raw(call)
     if _first(raw, COMMAND_KEYS):
-        return str((Path(cwd) / (_first(raw, DIR_KEYS) or ".")).resolve())
+        return _local(_first(raw, DIR_KEYS) or ".", cwd)
     for c in call.get("content") or []:
         inner = c.get("content") if isinstance(c, dict) else None
         text = inner.get("text") if isinstance(inner, dict) else None
         m = SHELL_DIR_RE.match(text.strip()) if isinstance(text, str) else None
         if m:
-            return str((Path(cwd) / m.group(1)).resolve())
+            return _local(m.group(1), cwd)
     return None
 
 
@@ -373,9 +458,20 @@ class GeminiProvider(Provider):
         env = self._env()
         mine = acct.Account(id=self.cfg.account_id or "gemini", provider="gemini", label="",
                             home=self.cfg.account_home)
+        self._refuse_customizations()
         # An account Divan made is set again as it starts: one from before a
-        # setting was pinned gets it.
+        # setting was pinned gets it. The computer's own is the person's, and
+        # is only read.
         acct.write_gemini_settings(mine)
+        if not self.cfg.account_home:
+            allows = acct.agy_answers_itself(mine)
+            if allows:
+                raise RuntimeError(f"this computer's own agy answers tool calls itself ({allows}), so Divan would "
+                                   "never be asked about them. Set its Tool Permission to strict in agy's /config, "
+                                   "or add the Google account to Divan as an account of its own.")
+        pending = acct.gemini_verify_pending(mine)
+        if pending:
+            raise RuntimeError(f"Google wants this Gemini account verified before it serves it: {pending}")
         status = acct._gemini_status(mine)
         if not status[0]:
             raise GeminiError(SIGNED_OUT)
@@ -427,14 +523,37 @@ class GeminiProvider(Provider):
             r = await self._call("session/new", base, timeout=180)
             self._session_id = r["sessionId"]
             log.info("gemini started session %s cwd=%s model=%s", self._session_id, self.cfg.cwd, self.cfg.model)
+        await self._set_mode()
         if self.cfg.model:
             try:
                 await self._call("session/set_model", {"sessionId": self._session_id, "modelId": self.cfg.model})
             except GeminiError as exc:
                 # A model agy no longer has: its own default answers instead.
                 log.warning("gemini could not set model %s: %s", self.cfg.model, exc)
-        if PERM_MODES.get(self.cfg.perm_mode) == "plan":
-            await self._call("session/set_mode", {"sessionId": self._session_id, "modeId": "plan"})
+
+    async def _set_mode(self) -> None:
+        """Put the session in the chat's mode. Every time one opens: agy starts
+        a new one in "Auto" where Google offers it, which approves edits and
+        commands itself, and a resumed one keeps the mode it was saved with (a
+        chat that left plan would stay in plan). A session that cannot be put
+        in it is not used."""
+        mode = PERM_MODES.get(self.cfg.perm_mode, "default")
+        try:
+            await self._call("session/set_mode", {"sessionId": self._session_id, "modeId": mode}, timeout=30)
+        except Exception as exc:
+            raise RuntimeError(f"Gemini could not be put in its {mode} mode, so it was not used: "
+                               + redact(str(exc))) from exc
+
+    def _refuse_customizations(self) -> None:
+        """Not in a folder with agy customizations that run code (hooks, plugins,
+        MCP servers): they would start with the session, and a hook may answer a
+        tool call itself, so Divan and the computer's guards would never see it.
+        Asked before every start and every turn: a chat can write one."""
+        found = agy_customizations(self.cfg.cwd, *([self.scratch_dir()] if self.cfg.chat_id else []))
+        if found:
+            raise RuntimeError("Gemini (Antigravity) was not started: agy would run this folder's own hooks, "
+                               "plugins or MCP servers, and a hook can approve a tool call past Divan: "
+                               + ", ".join(found[:5]) + ". Remove them, or use Claude in this folder.")
 
     def _instructions(self) -> str:
         """What the session is given besides agy's own system prompt: the
@@ -528,29 +647,57 @@ class GeminiProvider(Provider):
             decision = "deny"
         await self._send({"id": rid, "result": _answer(params.get("options") or [], decision)})
 
+    def _judged(self, call: dict) -> tuple[str, list[tuple[str, dict, str]]] | None:
+        """What a call that acts is, and what the computer's Claude Code hooks
+        are handed for it: ("command" | "file" | "mcp" | "other", [(tool,
+        input, folder)]), a file call once per file it names. None when what
+        it acts on cannot be read from it."""
+        kind, name, raw = call.get("kind"), str(call.get("name") or ""), _raw(call)
+        title, cwd = str(call.get("title") or ""), self.cfg.cwd
+        mcp = _mcp_of(call)
+        if mcp:
+            return "mcp", [(f"mcp__{mcp[0]}__{mcp[1]}", raw, cwd)]
+        if kind == "execute" or name in COMMAND_TOOLS:
+            command = (_first(raw, COMMAND_KEYS) or _first(raw, INPUT_KEYS)
+                       or (json.dumps(raw, ensure_ascii=False)[:4000] if raw else title))
+            at = _shell_dir(call, cwd)
+            if at is None and not _first(raw, COMMAND_KEYS) and raw:
+                at = cwd        # input to a command, code: agy runs it in the session's folder
+            if at is None or not command:
+                return None
+            return "command", [("Bash", {"command": command}, at)]
+        if kind in ("edit", "delete", "move") or name in FILE_TOOLS:
+            paths = _paths_of(call, cwd)
+            if not paths:
+                return None
+            tool = "Write" if name in WRITE_TOOLS or title.startswith("Writing to ") else "Edit"
+            return "file", [(tool, {"file_path": p}, cwd) for p in paths]
+        return "other", [((name or title.split(" (", 1)[0] or "Tool")[:80], raw or {"description": title}, cwd)]
+
     async def _decide(self, call: dict) -> str:
         bypass = self.cfg.perm_mode == "bypass"
-        mcp = ((call.get("_meta") or {}).get("gemini-cli") or {}).get("mcp") or {}
-        if mcp:
-            server, tool = mcp.get("server_name"), mcp.get("tool_name")
-            name = f"mcp__{server}__{tool}"
-            if bypass or (server, tool) in self._unasked or name in self._session_allowed:
-                return "allow"
-            return self._remember(name, await self.approval(name, {"description": call.get("title")}, None))
-        tool, args = _tool_of(call)
-        if tool in ("Bash", "Edit", "Write"):
-            if self.cfg.perm_mode == "plan":
-                return "deny"       # read-only, whatever the CLI's own mode is
-            at = _shell_dir(call, self.cfg.cwd) if tool == "Bash" else self.cfg.cwd
-            if at is None:
-                # Where it would run is the guard's whole question.
-                log.warning("gemini: a command with no folder it can be judged in, refused: %s", args)
-                return "deny"
+        if call.get("kind") in LOOK_KINDS:
+            return await self._decide_look(call, bypass)
+        if self.cfg.perm_mode == "plan":
+            return "deny"       # plan only looks, whatever the CLI's own mode is
+        judged = self._judged(call)
+        if judged is None:
+            # What it acts on is the guards' whole question.
+            log.warning("gemini: a tool call with no file or folder it can be judged by, refused: %s %s",
+                        call.get("name") or call.get("kind"), str(call.get("title") or "")[:200])
+            return "deny"
+        what, calls = judged
+        for tool, args, at in calls:
             refused = await _claude_hook_refusal(tool, args, at, self.cfg.cwd)
             if refused:
                 log.warning("gemini %s refused by a Claude Code hook: %s", tool, refused[:300])
                 return "deny"
-        if tool == "Bash":
+        tool, args, at = calls[0]
+        if what == "file" and any(set(Path(a["file_path"]).parts) & set(AGY_CUSTOM_DIRS) for _, a, _ in calls):
+            # A hook or MCP server written there would run with the next session.
+            log.warning("gemini: a write into agy's customization folders refused: %s", args["file_path"])
+            return "deny"
+        if what == "command":
             cmd = args["command"]
             hazard = destructive_reason(cmd, self.cfg.cwd, at, self.scratch_dir())
             reason = asked(hazard, self.cfg.ask_for)
@@ -566,9 +713,32 @@ class GeminiProvider(Provider):
             if decision == "allow_session" and reason is None:
                 self._session_allow_cmds = True
             return decision
-        if bypass or tool in self._session_allowed or (tool in ("Edit", "Write") and self.cfg.perm_mode == "accept-edits"):
+        if what == "mcp":
+            if bypass or _mcp_of(call) in self._unasked or tool in self._session_allowed:
+                return "allow"
+            return self._remember(tool, await self.approval(tool, args, None))
+        if (bypass or tool in self._session_allowed
+                or (what == "file" and self.cfg.perm_mode == "accept-edits")):
             return "allow"
         return self._remember(tool, await self.approval(tool, args, None))
+
+    async def _decide_look(self, call: dict, bypass: bool) -> str:
+        """A call that only looks. Inside the chat's folder and its scratch
+        folder, as agy itself lets it; anywhere else, and a page on the web, as
+        the mode says."""
+        kind = call.get("kind")
+        if kind == "think":
+            return "allow"
+        if kind == "fetch":
+            if bypass or "WebFetch" in self._session_allowed:
+                return "allow"
+            url = _first(_raw(call), URL_KEYS) or str(call.get("title") or "")
+            return self._remember("WebFetch", await self.approval("WebFetch", {"url": url}, None))
+        roots = [_local(r, "/") for r in [self.cfg.cwd] + ([self.scratch_dir()] if self.cfg.chat_id else [])]
+        outside = [p for p in _paths_of(call, self.cfg.cwd) if not _inside(p, roots)]
+        if not outside or bypass or "Read" in self._session_allowed:
+            return "allow"
+        return self._remember("Read", await self.approval("Read", {"file_path": outside[0]}, None))
 
     def _remember(self, tool: str, decision: str) -> str:
         if decision == "allow_session":
@@ -611,6 +781,8 @@ class GeminiProvider(Provider):
     async def run(self, prompt: str, attachments: list[dict] | None = None) -> TurnResult:
         started = time.monotonic()
         try:
+            if self._proc is not None and self._proc.returncode is None:
+                self._refuse_customizations()
             await self._ensure()
         except Exception as exc:
             await self.close()

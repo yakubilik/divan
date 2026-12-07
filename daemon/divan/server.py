@@ -4492,6 +4492,19 @@ class Server:
         # keep the recap they had.
         handoff = (self._handoff_note(prev) if switching_provider
                    and "gemini" in (provider, prev["provider"]) else None)
+        # An agy session keeps the folder it was opened in: a chat that moves
+        # starts Gemini afresh there, handed its own log, and a Gemini session
+        # kept for later belongs to the old folder.
+        moved = "cwd" in fields and fields["cwd"] != prev["cwd"]
+        if moved:
+            ids = json.loads(fields.get("session_ids") or prev.get("session_ids") or "{}")
+            stale = [k for k in ids if k.startswith("gemini:")]
+            if stale:
+                fields["session_ids"] = json.dumps({k: v for k, v in ids.items() if k not in stale})
+            if provider == "gemini":
+                fields["provider_session_id"] = None
+                if not switching_provider and prev.get("provider_session_id"):
+                    handoff = self._handoff_note(prev)
         if "project_id" in fields:
             # A person filing the chat by hand; the computer never refiles it after.
             try:
@@ -4499,7 +4512,7 @@ class Server:
             except ValueError:
                 raise Err("no_project", "no such project") from None
         chat = self.db.update_chat(cid, **fields)
-        if switching_provider and "gemini" in (provider, prev["provider"]):
+        if (switching_provider and "gemini" in (provider, prev["provider"])) or (moved and provider == "gemini"):
             # Also with no note: one still waiting from the move before is
             # about another tool (Claude to Gemini, and back before it ran).
             live = self.sessions.get(cid) if handoff else self.sessions.peek(cid)

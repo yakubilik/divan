@@ -130,9 +130,15 @@ LOGIN_METHODS: dict[str, list[dict]] = {
 }
 
 # What every Gemini account Divan made has in its agy settings, whatever was
-# there: ask before every tool, so each one comes to Divan to answer
-# (providers/gemini.py); no allow rules of its own past that; no telemetry.
-AGY_SETTINGS = {"toolPermission": "request-review", "permissions": {}, "enableTelemetry": False}
+# there: ask before every edit and command, so each one comes to Divan to
+# answer (providers/gemini.py). "strict" is the one setting agy's "Auto" and
+# "accept-edits" modes do not overrule, and "agentMode" "" keeps a session
+# from starting in Auto (agy 1.5.7 made Auto the default); no allow rules of
+# its own past that; no telemetry.
+AGY_SETTINGS = {"toolPermission": "strict", "agentMode": "", "permissions": {}, "enableTelemetry": False}
+# The settings of the computer's own agy under which it approves tool calls
+# itself, never asking Divan (`agy_answers_itself`).
+AGY_SELF_APPROVING = {"toolPermission": ("always-proceed", "proceed-in-sandbox")}
 # What the daemon's environment must not hand agy for an account Divan made: a
 # key, Application Default Credentials, Vertex AI or a gateway would sign it in
 # as something other than its own Google sign-in (the computer's own account
@@ -150,9 +156,12 @@ def scrub_gemini_env(env: dict[str, str], added: bool) -> dict[str, str]:
     """`env` without what would sign agy in as anybody else, and with agy's own
     updater off: it is Homebrew's to update (`tools.CASKS`), and a binary that
     replaces itself under a running chat is not one to run. `added`: an account
-    Divan made, not the computer's own."""
-    for k in GEMINI_ADDED_SCRUB if added else ():
-        env.pop(k, None)
+    Divan made, not the computer's own; its sign-in stays in its own folder's
+    token file, never in the login keychain all of them would share."""
+    if added:
+        for k in [*GEMINI_ADDED_SCRUB, *(k for k in env if k.startswith("AGY_LLM_GATEWAY_"))]:
+            env.pop(k, None)
+        env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "true"
     env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     return env
 
@@ -197,6 +206,51 @@ def agy_usage(acc: Account) -> tuple[dict | None, str]:
 
 VERIFY_RE = re.compile(r"eligib|verify", re.I)
 GOOGLE_LINK_RE = re.compile(r"https://accounts\.google\.com/[^\s\"'<>]+")
+
+
+# Beside agy's token: the page Google wants a newly signed-in account verified
+# at (a phone number), while it has not been. Such an account is not served,
+# so it reads as signed out until `agy usage` answers for it.
+VERIFY_FILE = "divan-verify.json"
+VERIFY_RECHECK_S = 60
+_verify_checked: dict[str, float] = {}
+
+
+def gemini_verify_pending(acc: Account) -> str | None:
+    """The page this Gemini account still has to be verified at, or None."""
+    data = _read_json(_cred_path(acc).parent / VERIFY_FILE)
+    return str(data.get("url") or "the Google account's page") if data else None
+
+
+def set_gemini_verify(acc: Account, url: str | None) -> None:
+    """Remember (or, with None, forget) that Google wants this account verified."""
+    path = _cred_path(acc).parent / VERIFY_FILE
+    if url:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"url": url, "since": time.time()}), encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _recheck_verify(acc: Account) -> None:
+    """Forget a pending verification once Google serves the account. Asked at
+    most once a minute per account: it is a request to Google."""
+    if not gemini_verify_pending(acc) or time.time() - _verify_checked.get(acc.id, 0) < VERIFY_RECHECK_S:
+        return
+    _verify_checked[acc.id] = time.time()
+    data, _ = agy_usage(acc)
+    if data is not None:
+        set_gemini_verify(acc, None)
+
+
+def agy_answers_itself(acc: Account) -> str:
+    """The setting under which the computer's own agy approves tool calls
+    itself ("toolPermission: always-proceed"), or "" when it asks."""
+    data = _read_json(_cred_path(acc).parent / "settings.json")
+    for key, values in AGY_SELF_APPROVING.items():
+        if data.get(key) in values:
+            return f"{key}: {data[key]}"
+    return ""
 
 
 def gemini_unverified(acc: Account) -> str | None:
@@ -500,6 +554,7 @@ def refresh(acc: Account) -> Account:
             if not tools.find_cli("gemini"):
                 acc.detail = "the agy CLI (Gemini) is not installed"
                 return acc
+            _recheck_verify(acc)
             acc.logged_in, acc.detail, acc.plan = _gemini_status(acc)
         else:
             cli = tools.find_cli("codex")
@@ -545,6 +600,8 @@ def _gemini_status(acc: Account) -> tuple[bool, str, str]:
     "gemini"), which bills per call."""
     data = _read_json(_cred_path(acc))
     token = data.get("token") if isinstance(data.get("token"), dict) else {}
+    if token.get("refresh_token") and gemini_verify_pending(acc):
+        return False, f"{data.get('id_token_email') or 'Google account'}: Google wants it verified first", ""
     if token.get("refresh_token"):
         return True, str(data.get("id_token_email") or "Google account"), ""
     keyed = (not acc.home and bool(os.environ.get("GEMINI_API_KEY"))
@@ -685,6 +742,9 @@ class LoginSession:
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._candidate: Account | None = None
         self._keep_candidate = False
+        # The page Google last wanted this Gemini sign-in verified at, while it
+        # still does (`_gemini_verified`).
+        self._verify_link: str | None = None
         # The daemon's captcha desk (captcha.py): a check claude.ai puts up in
         # the computer's browser is handed to the phone through it.
         self.captchas = captchas
@@ -855,6 +915,7 @@ class LoginSession:
         shown = None
         while not self.done and time.time() < self.expires_at:
             link = await asyncio.to_thread(gemini_unverified, self._candidate)
+            self._verify_link = link
             if link is None:
                 return
             if link != shown:
@@ -1142,6 +1203,12 @@ class LoginSession:
         if self.ok:
             # A genuine sign-in on this machine can be revoked here again.
             self.account.imported = False
+            if self.account.provider == "gemini":
+                # Still waiting on Google's verification as the sign-in ends:
+                # the account reads as signed out until Google serves it.
+                await asyncio.to_thread(set_gemini_verify, self.account, self._verify_link)
+                if self._verify_link:
+                    await asyncio.to_thread(refresh, self.account)
         await complete_on_cancel(asyncio.to_thread(self._cleanup_candidate))
 
     async def _keep_token(self) -> None:
