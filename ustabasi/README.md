@@ -271,6 +271,31 @@ verifier (`config.json` → `models`); `opus` is `claude-opus-5-5`, `sonnet` is
 `model_aliases`; full model ids pass through. The chat skill picks the model: opus for
 anything that writes logic, sonnet for mechanical single-file work.
 
+A model id decides the engine of its role. A Gemini model for the worker or the verifier
+(`--model gemini-4-neon-xhigh`, `--verifier-model gemini-4-neon-high`, or the same in
+`"models"`) runs that role through Antigravity (`agy --model <id>`) on a Gemini account of
+`gemini_accounts`, and every other role stays on Claude. That role never falls back to
+Claude: while no Gemini account is free (limited, spent, signed out) the ticket waits by
+itself, the way a ticket pinned to a limited account does, and the Claude tickets behind it
+run on meanwhile; nothing pauses the queue for it. A card that pins a Gemini account
+(`"account"`) gets that one for its Gemini roles. Triage always runs on Claude, as a Claude
+agent. `add` asks `agy models` on each configured, signed-in Gemini account and refuses a
+Gemini model none of them offers, or any Gemini model when no Gemini account is configured,
+saying which models they do offer.
+
+A run that moves to Gemini only because every Claude account is limited gets the model of
+`gemini_models` for its role (`{"worker": "gemini-4-neon-xhigh", "verifier":
+"gemini-4-neon-high"}`); empty leaves agy on its own default.
+
+To compare two engines on the same work, file the ticket twice, once with
+`--no-merge` (`"merge": false` on the card): a comparison run goes through worker, check and
+verifier as any ticket and ends done with its branch and worktree kept, never merged and
+never pushed, whatever `allowed` says. Merge the better branch by hand. `ustabasi show`
+prints the engine and model of each role, the merge (`merge: not merged (comparison run):
+branch … kept, not merged and not pushed`) and, under `Runs:`, every run with the engine,
+model and account it used; the board shows the same on the ticket's steps and run list,
+and marks the card.
+
 `effort` in `config.json` (`"xhigh"`, say) is passed as `--effort` to every run, worker,
 triage and verifier alike; left empty, Claude Code's own default applies.
 
@@ -596,7 +621,8 @@ Add `"push"` to push the base branch afterwards. A card's own `allowed` list is 
 default, never used instead of it: a card that lists only `["pip installs"]` is still merged.
 To keep a ticket from being merged, put `"no-merge"` in its `allowed` list
 (`--allow no-merge` on the command line); the branch is then left for you, with or without
-`push`.
+`push`. A comparison run (`--no-merge`, `"merge": false`, under Models) is never merged
+nor pushed either; either way the done message, `show` and the board say the branch is kept.
 
 When the base has moved on, it is merged into the branch in the worktree first, and if the
 card has a `verify_cmd` that runs once more on the combined tree — an ordinary check stage,
