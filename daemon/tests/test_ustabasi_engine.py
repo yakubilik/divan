@@ -34,8 +34,10 @@ def test_a_step_from_a_queue_before_engines_is_read_off_its_model():
         _start("worker round 1 pid 4 model claude-opus-5-5 account main", 1),
         _start("worker round 2 pid 5 model gemini-4-neon-high account ultra", 2),
         _start("worker round 3 pid 6 model - account ultra", 3),
+        _start("worker round 4 pid 7 model m account b", 4),
     ], "running")
-    assert [s.get("engine") for s in steps] == ["claude", "gemini", None]
+    assert [s.get("engine") for s in steps] == ["claude", "gemini", None, None]
+    assert "engine" not in steps[-1]
 
 
 def _row(card):

@@ -353,6 +353,18 @@ class PiecesTest(unittest.TestCase):
         self.assertTrue(supervisor.is_comparison({"merge": False}))
         self.assertFalse(supervisor.is_comparison({}))
 
+    def test_the_first_comparison_card_as_it_was_filed_is_never_merged_or_pushed(self):
+        """#125 (repo navi) was queued for this before it existed, with exactly this card: it must
+        never reach navi's main, whatever the config allows by default."""
+        card = {"goal": "x", "models": {"worker": "gemini-4-neon-xhigh"}, "merge": False, "allowed": []}
+        cfg = {**self.cfg, "default_allowed": ["merge", "push"]}
+        self.assertEqual(supervisor.ticket_allowed(cfg, card), [])
+        self.assertTrue(supervisor.gemini_role(cfg, card, "worker"))
+        self.assertFalse(supervisor.gemini_role(cfg, card, "verifier"))
+        row = {"card": json.dumps(card), "branch": "ustabasi/125-x"}
+        self.assertEqual(supervisor.kept_line(row, cfg),
+                         "not merged (comparison run): branch ustabasi/125-x kept, not merged and not pushed")
+
     def test_show_reads_the_engine_of_a_run_from_before_engines(self):
         rows = [{"ts": 0, "msg": "worker round 1 pid 5 model - account g"},
                 {"ts": 0, "msg": "worker round 2 pid 6 model claude-opus-5-5 account a"},

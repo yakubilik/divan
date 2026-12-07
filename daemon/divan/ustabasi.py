@@ -554,12 +554,15 @@ START_LINE = re.compile(
 
 def _engine(said: str | None, model: str | None) -> str | None:
     """The engine a run went through: the queue's word for it, or, from a queue
-    that wrote none, what its model id says. None where neither says (a check,
-    or a Gemini run on agy's default model from before engines were written)."""
+    that wrote none, what its model id says (`claude-…`, `gemini-…`). None
+    where neither says (a check, a model id of neither family, or a Gemini run
+    on agy's default model from before engines were written): a step carries
+    no key it has nothing to say with."""
     if said and said != "-":
         return said
-    if model:
-        return "gemini" if model.startswith("gemini-") else "claude"
+    for engine in ("claude", "gemini"):
+        if (model or "").startswith(f"{engine}-"):
+            return engine
     return None
 
 # What ended the step that was running, in the word the checklist marks it with.
