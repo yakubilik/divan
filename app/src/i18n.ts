@@ -195,7 +195,7 @@ const en = {
   acctSwitchBusy: 'Wait for the turn to finish, or stop it first.',
   wStarting: 'Starting…', wReconnecting: 'Reconnecting…',
   unitSec: 's', unitMin: 'm', unitHour: 'h', unitDay: 'd', unitTok: 'tok', unitTool: 'tools', unitK: 'k',
-  copied: 'Copied', secretCopied: 'Copied · cleared in 1 min', secretExpired: 'expired', secretFailed: "Couldn't copy", secretHint: 'Copies the key without showing it', archived: 'Archived', revokeDevice: "Revoke this device's access", runningFor: 'Working for {m} min', uploadsNote: 'Uploads are saved on {host} in',
+  copied: 'Copied', secretCopied: 'Copied · cleared in 1 min', secretExpired: 'expired', secretFailed: "Couldn't copy", secretHint: 'Copies the key without showing it', archived: 'Archived', revokeDevice: "Revoke this device's access", runningFor: 'Working for {m} min',
   // the account pool
   pool: 'Pool', poolSection: 'Pool', on: 'On', off: 'Off',
   poolOn: 'Pool on',
@@ -419,7 +419,6 @@ const en = {
   skillsWhere: "Skills are written to the account's folder.",
   toolInput: 'Input',
   toolOutput: 'Output',
-  uploadsLimits: 'Up to 4 photos · videos up to 120 s',
   // An empty chat opens on one of these, picked at random; `{name}` is
   // ", <name>" or nothing.
   hello1: "What's up{name}?", hello2: 'What are we building today{name}?', hello3: 'Where were we{name}?',
