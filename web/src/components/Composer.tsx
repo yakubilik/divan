@@ -31,6 +31,7 @@ import {
 } from '../lib/compose';
 import type { Agent, Provider } from '../lib/protocol';
 import { MicButton, useMic } from './Mic';
+import { ModelMenu } from './ModelGroups';
 import { t } from '../lib/i18n';
 
 const HIDDEN: React.CSSProperties = {
@@ -305,8 +306,7 @@ export function Composer({ view, onAsk, inputRef, lock = null }: ComposerProps) 
           <Picker name="Model" label={t('pickModel')} value={modelLabel} changed={picks.model !== undefined}
             open={menu === 'model'} onOpen={() => setMenu(menu === 'model' ? null : 'model')}
             onReset={() => reset('model')}>
-            <Menu label={t('draftHeaModels')} options={models} value={model ?? ''}
-              empty={t('draftHeaThisComputerHasNot')}
+            <ModelMenu catalog={slot?.catalog} value={model} empty={t('draftHeaThisComputerHasNot')}
               onPick={(v) => pick({ model: v })} />
           </Picker>
           </>)}

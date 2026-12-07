@@ -133,7 +133,8 @@ const checks = [];
     .every((v) => home.includes(`data-label="${v}`));
   press(chip('cmModel'));
   await flush();
-  const listed = R.menus.last().items.map((i) => i.label);
+  // The models come under their tool's heading, as every model picker draws them.
+  const listed = R.menus.last().items.map((i) => (i.kind === 'heading' ? `# ${i.label}` : i.label));
   R.menus.last().items.find((i) => i.label === 'Sonnet 5').onPress();
   draw();
   press(chip('cmAccount'));
@@ -149,7 +150,7 @@ const checks = [];
   const made = calls.find((c) => c[0] === 'chat.create')?.[1] ?? {};
   const after = draw();
   checks.push(['four chips show the defaults, list what the computer reports, mark a changed one with an ×, and that is what chat.create carries',
-    values && JSON.stringify(listed) === '["Opus 5","Sonnet 5"]' && marked
+    values && JSON.stringify(listed) === '["# Claude","Opus 5","Sonnet 5"]' && marked
     && made.model === 'sonnet' && made.account_id === 'a2' && made.agent_id === 'hermes'
     && after.includes('data-label="cmModel: Opus 5"')]);
 

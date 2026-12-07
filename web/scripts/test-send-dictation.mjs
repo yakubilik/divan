@@ -22,6 +22,13 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
   writeFileSync(path, readFileSync(path, 'utf8').replace(/(from\s+['"])(\.[^'"]*?)(['"])/g,
     (m, a, spec, z) => spec.endsWith('.js') ? m : `${a}${spec}.js${z}`));
 }
+
+// A picture is a URL to the bundler; to node it is a module that says which.
+// The model pickers draw each tool's icon (components/ModelGroups.tsx).
+mkdirSync(join(out, 'src', 'assets'), { recursive: true });
+for (const f of readdirSync(join(web, 'src', 'assets'))) {
+  if (f.endsWith('.png')) writeFileSync(join(out, 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
+}
 const dom = new JSDOM('<div id="root"></div>', { url: 'https://panel.invalid/' });
 const w = dom.window;
 for (const name of ['window', 'document', 'localStorage', 'Event', 'MouseEvent', 'KeyboardEvent', 'HTMLElement']) {

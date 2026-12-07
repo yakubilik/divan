@@ -449,6 +449,8 @@ const en = {
   cmAuto: 'auto', cmHermes: 'Hermes', cmNoAgent: 'No agent', cmOwnAccount: "This phone's computer",
   cmNoModel: 'none offered', cmLowQuota: 'low quota', cmReset: '{name} back to the default',
   cmClearScope: 'Clear {name}', cmMore: 'More options',
+  // A model picker's row under a tool's first models that shows the rest.
+  modelsMore: 'More',
   cmNeedsProject: 'A card needs a project: type @name or press + project.',
   cmStarting: 'starting a chat…', cmFiling: 'filing the card…', cmFiled: 'Filed in {col} on {project}.',
   cmNoComputer: 'No computer is connected.', cmNotOnHost: 'No paired computer has {project}.',

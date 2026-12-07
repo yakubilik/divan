@@ -479,6 +479,8 @@ const en = {
   draftHeaAccountThisChatWill: 'Account this chat will spend',
   draftHeaNoSignInReported: 'No sign-in reported yet.',
   draftHeaModels: 'Models',
+  // components/ModelGroups.tsx: the row under a tool's first models that shows the rest
+  modelsMore: 'More',
   draftHeaModel: 'model',
   draftHeaThisComputerHasNot: 'This computer has not said what it can open a chat on.',
   draftHeaNoEffortLevels: 'No effort levels.',

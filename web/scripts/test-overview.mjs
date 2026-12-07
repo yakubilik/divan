@@ -79,6 +79,13 @@ for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
     )));
 }
 
+// A picture is a URL to the bundler; to node it is a module that says which.
+// The model pickers draw each tool's icon (components/ModelGroups.tsx).
+mkdirSync(join(out, 'web', 'src', 'assets'), { recursive: true });
+for (const f of readdirSync(join(web, 'src', 'assets'))) {
+  if (f.endsWith('.png')) writeFileSync(join(out, 'web', 'src', 'assets', `${f}.js`), `export default ${JSON.stringify(`/assets/${f}`)};\n`);
+}
+
 // ── a browser, as far as a static render needs one ──────────────────────────
 
 const html = { dataset: {} };

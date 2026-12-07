@@ -30,6 +30,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from .strength import version
+
 log = logging.getLogger("rac.claude.models")
 
 # The catalog's own leading comment. Distinctive enough to find the object by,
@@ -51,9 +53,14 @@ _IDENT = re.compile(r"[A-Za-z_$][A-Za-z_$0-9]*")
 # `e6` looking like an identifier.
 _NUM = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
-# (path, size, mtime) → shaped models. Keyed on the file so a CLI updated under
-# a running daemon is picked up without a restart.
-_cache: tuple[tuple, list[dict]] | None = None
+# (path, size, mtime) → shaped models and their families' order. Keyed on the
+# file so a CLI updated under a running daemon is picked up without a restart.
+_cache: tuple[tuple, list[dict], tuple[str, ...]] | None = None
+
+# The families' order when the binary's catalog cannot be read, strongest
+# first, for the hand-written list in claude.py.
+FAMILIES = ("fable", "opus", "sonnet", "haiku")
+_ID = re.compile(r"claude-([a-z]+)-(\d+(?:-\d+)*)")
 
 # The alias a chat opens on when nobody picks; it heads the list.
 DEFAULT = "opus"
@@ -197,43 +204,72 @@ def _hint(row: dict, tiers: dict, is_best: bool, has_efforts: bool) -> str:
     return " · ".join(bits)
 
 
-def _shape(cat: dict) -> list[dict] | None:
-    """Catalog → the picker rows, one per alias the CLI resolves.
+def _row(choice: str, row: dict, tiers: dict, is_best: bool) -> dict:
+    """One picker row: `choice` is what a chat stores, an alias or a dated id."""
+    caps = row.get("capabilities") or []
+    efforts: list[str] = []
+    if "effort" in caps:
+        efforts = [e for e in _EFFORT_ORDER
+                   if e in _BASE_EFFORTS or _EFFORT_CAPS[e] in caps]
+    model = {
+        "id": choice,
+        "label": row.get("display_name") or row["id"],
+        "model_id": row["id"],
+        "hint": _hint(row, tiers, is_best, bool(efforts)),
+        "efforts": efforts,
+    }
+    if row.get("default_effort") in efforts:
+        model["default_effort"] = row["default_effort"]
+    return model
 
-    The aliases are the choice worth offering: they are the families this CLI
-    still points somewhere, and each one follows its family forward on its own
-    as the CLI updates. Dated ids in the catalog's long tail are not offered.
+
+def _shape(cat: dict) -> list[dict] | None:
+    """Catalog → the picker rows: one per alias the CLI resolves, then the older
+    versions of those families the CLI still ranks.
+
+    The aliases are the choice worth offering first: they are the families this
+    CLI still points somewhere, and each one follows its family forward on its
+    own as the CLI updates. A picker shows them and keeps the rest under More,
+    where a chat can be pinned to the version before. The catalog's long tail —
+    versions without an `advisor_rank`, families no alias names — is not
+    offered: nothing says this CLI still runs them.
     """
     tiers = cat.get("pricing_tiers") or {}
     rows = {m["id"]: m for m in cat.get("models") or [] if m.get("id")}
     best = cat.get("best")
-    out: list[dict] = []
+    out: list[tuple] = []
     for alias, spec in (cat.get("aliases") or {}).items():
-        model_id = (spec or {}).get("default")
-        row = rows.get(model_id)
+        row = rows.get((spec or {}).get("default"))
         if not row:
             continue
-        caps = row.get("capabilities") or []
-        efforts: list[str] = []
-        if "effort" in caps:
-            efforts = [e for e in _EFFORT_ORDER
-                       if e in _BASE_EFFORTS or _EFFORT_CAPS[e] in caps]
-        model = {
-            "id": alias,
-            "label": row.get("display_name") or model_id,
-            "model_id": model_id,
-            "hint": _hint(row, tiers, alias == best, bool(efforts)),
-            "efforts": efforts,
-        }
-        if row.get("default_effort") in efforts:
-            model["default_effort"] = row["default_effort"]
         # advisor_rank runs weakest-first in the catalog, which is the reverse of
         # how a picker reads; the fallback keeps an unranked model last.
-        out.append((row.get("advisor_rank") or 0, model))
+        out.append((row.get("advisor_rank") or 0, _row(alias, row, tiers, alias == best)))
     # The first row is what a chat opens on when nobody picks, on the daemon and
     # on every client: the latest Opus (owner, 2 Dec 2026).
     out.sort(key=lambda pair: (pair[1]["id"] != DEFAULT, -pair[0]))
-    return [m for _, m in out] or None
+    shaped = [m for _, m in out]
+    aliased = {m["model_id"] for m in shaped}
+    families = {rows[m]["family"] for m in aliased if rows[m].get("family")}
+    older = [r for r in rows.values() if r["id"] not in aliased
+             and r.get("family") in families and r.get("advisor_rank")]
+    older.sort(key=lambda r: -r["advisor_rank"])
+    shaped += [_row(r["id"], r, tiers, False) for r in older]
+    return shaped or None
+
+
+def _families(cat: dict) -> tuple[str, ...]:
+    """The families the aliases name, strongest first: by the CLI's own
+    advisor_rank of the model each alias points at. The rank is per model and
+    families overlap in it (Haiku 5.5 and Sonnet 5 share one), so a family is
+    placed by its newest model only."""
+    rows = {m["id"]: m for m in cat.get("models") or [] if m.get("id")}
+    ranks: dict[str, int] = {}
+    for spec in (cat.get("aliases") or {}).values():
+        row = rows.get((spec or {}).get("default"))
+        if row and row.get("family"):
+            ranks[row["family"]] = row.get("advisor_rank") or 0
+    return tuple(sorted(ranks, key=lambda f: -ranks[f]))
 
 
 def models() -> list[dict] | None:
@@ -254,12 +290,14 @@ def models() -> list[dict] | None:
         if not src:
             log.warning("no model catalog found in %s", path)
             return None
-        shaped = _shape(json.loads(_to_json(src)))
+        cat = json.loads(_to_json(src))
+        shaped = _shape(cat)
+        families = _families(cat)
     except Exception as exc:
         log.warning("model catalog in %s unreadable: %s", path, exc)
         return None
     if shaped:
-        _cache = (key, shaped)
+        _cache = (key, shaped, families)
     return shaped
 
 
@@ -267,6 +305,16 @@ def cached() -> list[dict] | None:
     """What models() last read, without going near the disk. For the callers on
     a turn's path, which must not stop to scan a 200 MB binary."""
     return _cache[1] if _cache else None
+
+
+def strength(model: dict) -> tuple | None:
+    """Where a picker row stands (`strength.py`): its family by the order the
+    CLI ranks them in, and its version out of the id it runs, `claude-opus-4-8`."""
+    hit = _ID.fullmatch(str(model.get("model_id") or model.get("id")))
+    families = (_cache[2] if _cache else None) or FAMILIES
+    if not hit or hit[1] not in families:
+        return None
+    return families.index(hit[1]), version(hit[2])
 
 
 def resolved(alias: str) -> str | None:

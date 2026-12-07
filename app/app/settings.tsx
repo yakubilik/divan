@@ -12,6 +12,7 @@ import { permissionFor } from '../src/permissions';
 import { TOOL_NAMES } from '../src/protocol';
 import { Text } from '../src/components/text';
 import { alert, measure, openMenu } from '../src/components/overlay';
+import { modelMenuItems } from '../src/components/pickers';
 import { activeLang, LANG_PREFS, type Key, type LangPref } from '../src/i18n';
 import { hasLang } from '../src/lang';
 
@@ -101,8 +102,9 @@ export default function Settings() {
           <View ref={modelRef} collapsable={false}>
             <ListRow boxed title={T('stDefaultModel')}
               meta={chipModels.find((m) => m.id === chipModel)?.label ?? chipModel ?? T('stNoModel')}
-              onPress={() => void pickFrom(modelRef, chipModels.map((m) => ({ value: m.id, label: m.label || m.id })), chipModel,
-                (v) => void setDefaults(withDefault(defaults, chipTool, { model: v })))} />
+              onPress={() => void measure(modelRef).then((anchor) => openMenu({ anchor, align: 'right',
+                items: modelMenuItems(catalog, { provider: chipTool, model: chipModel },
+                  (_, v) => void setDefaults(withDefault(defaults, chipTool, { model: v })), T('modelsMore'), chipTool) }))} />
           </View>
           <ListRow boxed title={T('stToolPerm')} monoMeta={false}
             meta={`${TOOL_NAMES[defaults.provider] ?? 'Claude'} · ${permissionFor(defaults.provider, catalog?.[defaults.provider], defaults)}`}

@@ -79,11 +79,13 @@ async function main() {
   await store.getState().setDefaults(withDefault(store.getState().defaults, 'claude', { account_id: 'claude-second' }));
   R.params.set({ defaults: '1' });
   await mount(ModelSheet);
-  await act(async () => root.root.findAllByType(ListRow).find((n) => n.props.title === 'claude two').props.onPress());
+  const row = (title) => act(async () => root.root.findAllByType(ListRow).find((n) => n.props.title === title).props.onPress());
+  await row('claude two');
   await select('low', 'low');
   await select('bypass', 'bypass');
-  await select('codex', 'codex');
-  await select('claude', 'claude');
+  // A tool is chosen with one of its models, each tool's under its own heading.
+  await row('codex one');
+  await row('claude two');
   await unmount();
   const saved = JSON.parse(disk.get('rac.defaults')).fixture;
   assert.equal(saved.byProvider.claude.account_id, 'claude-second');

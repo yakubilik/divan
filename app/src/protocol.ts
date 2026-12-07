@@ -129,6 +129,11 @@ export interface ProviderCatalog {
   efforts: string[];
   perm_modes: string[];
   default_perm_mode?: string;
+  /** What a picker shows first, ranked by the daemon (docs/PROTOCOL.md):
+   *  every model it could place, strongest first, and the newest of each of the
+   *  four strongest families. Absent from a daemon older than this app. */
+  ranked?: string[];
+  top?: string[];
 }
 export type Catalog = Record<Provider, ProviderCatalog>;
 

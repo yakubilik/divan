@@ -40,6 +40,7 @@ import {
   Greeting, LiveRow, Note, NoteFoot, QuietRow, Rows, Tile, WaitCard,
 } from '../src/components/dashboard';
 import { Composer } from '../src/components/compose';
+import { modelMenuItems } from '../src/components/pickers';
 import { BoardSummary, ProjectHead, QuietNote, StateLines } from '../src/components/project';
 import { statusDot } from '../src/components/board';
 import { Text } from '../src/components/text';
@@ -501,6 +502,7 @@ function DashComposer({ view, lock = null }: {
         { name: T('cmModel'), value: models.find((o) => o.value === model)?.label ?? T('cmNoModel'),
           changed: picks.model !== undefined,
           options: models.map((o) => ({ ...o, checked: o.value === model })), empty: T('cmNoModel'),
+          items: () => modelMenuItems(catalog, readModel(model), (pv, m) => pick({ model: modelValue(pv, m) }), T('modelsMore')),
           onPick: (v) => pick({ model: v }), onReset: () => reset('model'),
           resetLabel: T('cmReset', { name: T('cmModel') }) },
       ]} />

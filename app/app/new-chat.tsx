@@ -18,7 +18,7 @@ import { useStore, useT } from '../src/store';
 import { useColors } from '../src/theme';
 import { Button, Icon, Label, Rule, Segmented, Skeleton, Text, TextInput } from '../src/components/ui';
 import { alert, prompt } from '../src/components/overlay';
-import { FolderRadios, GroupChips, OptionCard, ProviderCards, accountOptions } from '../src/components/pickers';
+import { FolderRadios, GroupChips, ModelGroups, OptionCard, ProviderCards, accountOptions } from '../src/components/pickers';
 import { Sheet, SheetBar, useSheet } from '../src/components/sheet';
 import { permissionFor } from '../src/permissions';
 import { freshCwd } from '../src/fresh-chat';
@@ -241,8 +241,8 @@ function Body() {
           <>
             <View style={{ gap: 6 }}>
               <Label>{T('model')}</Label>
-              <OptionCard options={cat.models.map((m: any) => ({ id: m.id, label: m.label || m.id, hint: m.hint }))}
-                value={model} onChange={setModel} />
+              <ModelGroups catalog={catalog} only={provider} chosen={{ provider, model }}
+                onPick={(_, m) => setModel(m)} />
             </View>
             {efforts.length > 0 && (
               <View style={{ gap: 6 }}>

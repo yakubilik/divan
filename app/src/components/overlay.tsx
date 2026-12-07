@@ -34,7 +34,9 @@ export type MenuItem =
   | { kind?: 'item'; label: string; icon?: string; danger?: boolean; submenu?: boolean; checked?: boolean; onPress: () => void }
   | { kind: 'divider' }
   | { kind: 'back'; label: string; onPress: () => void }
-  | { kind: 'cancel'; label: string };
+  | { kind: 'cancel'; label: string }
+  /** The name over a group of items, with a mark of its own: a tool over its models. */
+  | { kind: 'heading'; label: string; lead?: React.ReactNode };
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
@@ -148,6 +150,14 @@ function MenuRow({ item }: { item: MenuItem }) {
         <Icon name="chevron_left" size={18} color={c.muted} />
         <Text style={{ fontSize: 13, color: c.muted }}>{item.label}</Text>
       </Pressable>
+    );
+  }
+  if (item.kind === 'heading') {
+    return (
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 10, paddingHorizontal: 10, paddingBottom: 4 }}>
+        <View style={{ width: 18 }}>{item.lead}</View>
+        <Text style={{ fontSize: 12.5, fontWeight: '600', color: c.muted }}>{item.label}</Text>
+      </View>
     );
   }
   if (item.kind === 'cancel') {

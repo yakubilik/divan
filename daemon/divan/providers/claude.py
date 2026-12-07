@@ -186,6 +186,8 @@ class ClaudeProvider(Provider):
             "default_perm_mode": "bypass",
         }
 
+    strength = staticmethod(claude_models.strength)
+
     # ── permission plumbing ────────────────────────────────────────────────
     async def _pre_tool_hook(self, input_data: dict, tool_use_id: str | None, context: Any) -> dict:
         """The phone's say over Bash.
