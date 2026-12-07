@@ -1,4 +1,5 @@
 import { ApprovalForm } from './ApprovalForm';
+import { HandoverCard } from './Handover';
 import { structuredInput, type ApprovalResponse } from '../lib/approval-input';
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import { C, MEDIA, R } from '../lib/theme';
@@ -686,6 +687,7 @@ const Row = memo(function Row({ item, prevTs, hostKey, chatId, onRespond, onTick
       {item.kind === 'approval' && (
         <Approval item={item} onRespond={(d, response) => onRespond(item.requestId, d, response)} />
       )}
+      {item.kind === 'handover' && <HandoverCard hostKey={hostKey} item={item} />}
       {item.kind === 'turn' && <TurnSummary item={item} />}
       {item.kind === 'error' && <Failure item={item} />}
     </div>
