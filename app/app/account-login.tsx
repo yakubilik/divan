@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from 'react-native';
+import { KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
@@ -9,8 +9,8 @@ import { em, useColors } from '../src/theme';
 import { BackBar, Button, Eyebrow, Icon, Label, LinkText, Note, Text, TextInput, WaitBars } from '../src/components/ui';
 import { alert } from '../src/components/overlay';
 import type { Provider } from '../src/protocol';
+import { TOOL_NAMES } from '../src/protocol';
 
-const NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 
 export default function AccountLogin() {
   const router = useRouter();
@@ -77,9 +77,12 @@ export default function AccountLogin() {
   const opened = useRef<string | null>(null);
   const openPage = useCallback(() => {
     if (!prompt?.url) return;
+    // Google refuses to sign in inside an app's own browser, so Gemini's page
+    // opens in Safari; its last page shows the code to paste back here.
+    if (provider === 'gemini') { void Linking.openURL(prompt.url).catch(() => {}); return; }
     router.push({ pathname: '/login-web',
                   params: { id: id! } });
-  }, [prompt?.url, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [prompt?.url, id, provider]); // eslint-disable-line react-hooks/exhaustive-deps
   // Codex needs its one-time code on screen before the page is any use, so it
   // waits for the code; Claude has nothing to wait for.
   useEffect(() => {
@@ -113,7 +116,7 @@ export default function AccountLogin() {
   const otherWay = () => router.replace({ pathname: '/login-method', params: { id: id!, provider: provider ?? 'claude' } });
 
   const who = account ? (account.is_default ? T('ownShort') : account.label) : '';
-  const eyebrow = [NAMES[provider ?? 'claude'], who].filter(Boolean).join(' · ');
+  const eyebrow = [TOOL_NAMES[provider ?? 'claude'], who].filter(Boolean).join(' · ');
   // Plain functions, not components: a component made in render is a new
   // type every render, and React would rebuild the buttons under a finger.
   const title = (children: string) => (
@@ -296,7 +299,7 @@ export default function AccountLogin() {
     body = (
       <>
         <View style={{ paddingTop: 6, paddingHorizontal: 20, gap: 8 }}>
-          <Eyebrow color={c.faint}>{`${NAMES[provider ?? 'claude']} · ${T('deviceCode')}`}</Eyebrow>
+          <Eyebrow color={c.faint}>{`${TOOL_NAMES[provider ?? 'claude']} · ${T('deviceCode')}`}</Eyebrow>
           <Text style={{ fontSize: 28, fontWeight: '600', letterSpacing: em(28, -0.02) }}>{T('deviceTitle')}</Text>
           <Text style={{ fontSize: 14, color: c.muted, lineHeight: 21 }}>{T('deviceBody')}</Text>
         </View>

@@ -10,7 +10,7 @@ const en = {
   // welcome (the two steps before pairing)
   welStep1: 'Step 1 of 2', welStep2: 'Step 2 of 2',
   welTitle1: 'Install the daemon on your computer',
-  welBody1: 'It runs next to Claude Code and Codex and relays your chats to this phone. Run this in a terminal:',
+  welBody1: 'It runs next to Claude Code, Codex and Gemini CLI and relays your chats to this phone. Run this in a terminal:',
   welCopy: 'Tap to copy', welCopied: 'Copied',
   welWindows: 'On Windows, run daemon\\install.ps1 in PowerShell instead.',
   welTitle2: 'Put both devices on one private network',
@@ -124,6 +124,7 @@ const en = {
   mSso: 'SSO', mSsoBody: "Your company's identity provider.",
   mApiKey: 'API key', mApiKeyBody: "Paste a key; it's stored on the computer.",
   mDevice: 'Device code', mDeviceBody: 'Enter a short code on any browser.',
+  mGoogle: 'Google account', mGoogleBody: 'Opens Google in Safari; paste the code its last page shows.',
   mBrowserHere: 'Browser on that computer', mBrowserHereBody: 'Finishes by itself, if you are sitting at that computer.',
   keyTitle: 'Paste your API key', 
   keyCheckingTitle: 'Checking the key', keyChecking: 'Trying the key on the computer…',
