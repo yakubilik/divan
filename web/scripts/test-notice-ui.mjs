@@ -168,6 +168,17 @@ try {
   s = await state(157);
   ok('Space opens it too', s.expanded === 'true');
 
+  console.log('── the way to the ticket');
+  const went = await evaluate(`
+    const b = document.querySelector('[data-notice="157"] [data-go-details]');
+    if (!b) return { shown: false };
+    b.click();
+    await new Promise((r) => setTimeout(r, 50));
+    return { shown: true, label: b.innerText, opened: window.openedTicket ?? null };
+  `);
+  ok('an opened notice has a Go details button', went.shown && /Go details/.test(went.label), JSON.stringify(went));
+  ok('pressing it opens that ticket', went.opened === 157, JSON.stringify(went));
+
   console.log('── a long title');
   const long = await evaluate(`
     const t = document.querySelector('[data-notice="139"] [data-notice-title]');

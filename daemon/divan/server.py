@@ -6323,8 +6323,11 @@ class Server:
         # Named after its agent for good: the chat is the agent's, whatever it talks about.
         if not _agentless(key):
             self.db.update_chat(chat["id"], pinned=1, title_by="user")
+        # The resident's own model and effort stay; the chat's only fill a gap.
         self.db.residents.put_resident(key, home_chat_id=chat["id"], provider=chat["provider"],
-                                       account_id=chat.get("account_id"), model=chat.get("model"),
+                                       account_id=chat.get("account_id"),
+                                       model=res.get("model") or chat.get("model"),
+                                       effort=res.get("effort") or chat.get("effort"),
                                        cwd=chat.get("cwd"))
         log.info("opened home chat %s for agent %s", chat["id"], key)
         return chat["id"]
@@ -6604,7 +6607,7 @@ class Server:
         return {"resident": self._resident_row(self.db.residents.resident(res["agent_id"])), "chat_id": cid}
 
     async def h_resident_set(self, dev: Device, d: dict) -> dict:
-        """`{agent_id | chat_id, proactivity?, quiet_hours?, paused?}`."""
+        """`{agent_id | chat_id, proactivity?, quiet_hours?, paused?, model?, effort?}`."""
         self._not_from_a_run(d)
         res = await self._resident_for(d, create=True)
         fields: dict = {}
@@ -6619,9 +6622,36 @@ class Server:
                 raise self._resident_err(exc)
         if d.get("paused") is not None:
             fields["paused"] = 1 if d["paused"] else 0
+        if "model" in d or "effort" in d:
+            fields.update(self._resident_model(res, d))
         res = self.db.residents.put_resident(res["agent_id"], **fields)
         self.resident_changed(res["agent_id"])
         return {"resident": self._resident_row(res)}
+
+    def _resident_model(self, res: dict, d: dict) -> dict:
+        """The model and effort a resident's runs open with, checked against
+        the catalog `chat.create` uses. An empty value clears it: the run then
+        opens on the tool's default."""
+        cat = self.catalog().get(res.get("provider") or "claude")
+        if cat is None:
+            raise Err("unknown_provider", "unknown tool")
+        out: dict = {}
+        model = res.get("model")
+        if "model" in d:
+            model = d["model"] or None
+            if model:
+                model_effort(cat, model, None, strict=True)
+            out["model"] = model
+        effort = res.get("effort")
+        if "effort" in d:
+            effort = d["effort"] or None
+            if effort:
+                model_effort(cat, model or cat["models"][0]["id"], effort, strict=True)
+            out["effort"] = effort
+        elif model and effort and model_effort(cat, model, effort) != effort:
+            # A new model that has no such effort would refuse every run.
+            out["effort"] = None
+        return out
 
     async def h_routine_list(self, dev: Device, d: dict) -> dict:
         """`{agent_id? | chat_id?}` -> `{routines, runs}`: every routine (of one

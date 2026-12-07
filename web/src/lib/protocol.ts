@@ -792,6 +792,9 @@ export interface Resident {
   proactivity: 'off' | 'low' | 'normal' | 'high';
   quiet_hours: string | null;
   paused: boolean;
+  /** What its routines run on when they name none; null is the tool's default. */
+  model?: string | null;
+  effort?: string | null;
   /** Deciding on its own routines, in the first run of its life. */
   settling?: boolean;
   routines: number;
