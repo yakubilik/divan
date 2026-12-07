@@ -2392,7 +2392,12 @@ def start_stage(conn, t, cfg: dict) -> None:
         if not cmd:
             db.update(conn, t["id"], stage="verifier", status="queued")
             db.event(conn, t["id"], "check", "no verify_cmd, skipping to verifier")
-            start_stage(conn, db.get(conn, t["id"]), cfg)
+            t = db.get(conn, t["id"])
+            if pick_account(conn, cfg, card, folder=t["worktree"] or t["repo"], role="verifier") is None:
+                # no account for it now (a verifier on a Gemini model, no Gemini account free):
+                # it waits in the queue, where the next pass holds it, rather than fail to start
+                return
+            start_stage(conn, t, cfg)
             return
         _check_lock_taken(conn, t)
         # marks the check's own processes, so a build its verify_cmd runs under `build-lock`

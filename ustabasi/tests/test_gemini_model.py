@@ -156,6 +156,17 @@ class OwnModelTest(GeminiModelCase):
         self.assertIn("runs on gemini-4-neon-xhigh, so it waits for a Gemini account", show)
         self.assertTrue(all(w["argv"][0] == str(GEMINI) for w in self.runs_of(tid, "worker")))
 
+    def test_a_gemini_verifier_with_no_check_waits_for_its_account_instead_of_failing(self):
+        tid = self.ticket(verify_cmd=None, models={"verifier": "gemini-4-neon-high"})
+        self.tick_and_settle(tid)                     # the worker, on Claude
+        self.limit_account("g")
+        for _ in range(3):
+            self.cli("tick")
+        row = self.ticket_row(tid)
+        self.assertEqual((row["status"], row["stage"]), ("queued", "verifier"), self.cli("show", str(tid)))
+        self.assertEqual(self.runs_of(tid, "verifier"), [])
+        self.assertIsNone(self.meta("paused_until"))
+
     def test_triage_stays_on_claude(self):
         card = {"models": {"worker": "gemini-4-neon-xhigh", "triage": "gemini-4-neon-high"}}
         self.assertTrue(supervisor.gemini_role({}, card, "worker"))
